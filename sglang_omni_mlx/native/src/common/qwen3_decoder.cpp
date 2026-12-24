@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <stdexcept>
 
 #include "common/generation.h"
 #include "common/kv_cache.h"
@@ -34,6 +35,19 @@ Qwen3DecoderConfig::FromJson(const nlohmann::json &text_config) {
                             rope.at("rope_theta").get<float>()};
   config.hidden_size = text_config.at("hidden_size").get<int>();
   config.vocab_size = text_config.at("vocab_size").get<int>();
+  if (text_config.value("use_sliding_window", false) &&
+      text_config.contains("sliding_window") &&
+      !text_config.at("sliding_window").is_null()) {
+    const int window = text_config.at("sliding_window").get<int>();
+    if (window <= 0) {
+      throw std::invalid_argument(
+          "Qwen3DecoderConfig sliding_window must be positive");
+    } else {
+    }
+    config.sliding_window = window;
+    config.max_window_layers = text_config.value("max_window_layers", 0);
+  } else {
+  }
   return config;
 }
 
@@ -114,7 +128,16 @@ BatchedKVCache::Append(const mx::array &keys, const mx::array &values) {
 
 Qwen3Decoder::Qwen3Decoder(const omni_common::Checkpoint &checkpoint,
                            std::string prefix, Qwen3DecoderConfig config)
-    : checkpoint_(checkpoint), prefix_(std::move(prefix)), config_(config) {}
+    : checkpoint_(checkpoint), prefix_(std::move(prefix)), config_(config) {
+  if (config_.sliding_window == 0 || config_.sliding_window < -1) {
+    throw std::invalid_argument(
+        "Qwen3Decoder sliding_window must be positive or -1");
+  } else if (config_.max_window_layers < 0) {
+    throw std::invalid_argument(
+        "Qwen3Decoder max_window_layers must be non-negative");
+  } else {
+  }
+}
 
 std::string Qwen3Decoder::Name(const std::string &suffix) const {
   return prefix_.empty() ? suffix : prefix_ + "." + suffix;
@@ -164,6 +187,12 @@ float Qwen3Decoder::AttentionScale() const {
       std::pow(static_cast<double>(config_.head_dim), -0.5));
 }
 
+int Qwen3Decoder::WindowSize(int layer) const {
+  return (config_.sliding_window > 0 && layer >= config_.max_window_layers)
+             ? config_.sliding_window
+             : -1;
+}
+
 mx::array Qwen3Decoder::AttentionOutputAndMlp(const mx::array &x,
                                               const mx::array &attended,
                                               const std::string &prefix) const {
@@ -201,12 +230,13 @@ mx::array Qwen3Decoder::Layer(
   }
   const auto [keys, values] = UnrotatedKeysValues(normed, prefix);
   const auto filled = AppendRows(keys, values, layer, row_lengths, row_caches);
+  const int window_size = WindowSize(layer);
   std::vector<mx::array> attended;
   for (size_t row = 0; row < row_lengths.size(); ++row) {
     attended.push_back(mx::fast::scaled_dot_product_attention(
         row_queries[row], filled[row].first, filled[row].second,
-        AttentionScale(), /*window_size=*/-1,
-        row_lengths[row] > 1 ? "causal" : ""));
+        AttentionScale(), window_size,
+        (row_lengths[row] > 1 || window_size > 0) ? "causal" : ""));
   }
   return AttentionOutputAndMlp(x, mx::concatenate(attended, 2), prefix);
 }
@@ -313,12 +343,15 @@ void Qwen3Decoder::AppendKeysValuesRows(
   }
 }
 
+mx::array Qwen3Decoder::Normalize(const mx::array &hidden_states) const {
+  return checkpoint_.RmsNorm(hidden_states, Name("norm"), config_.rms_norm_eps);
+}
+
 mx::array Qwen3Decoder::LastLogits(const mx::array &hidden_states) const {
   const int length = hidden_states.shape(1);
-  const mx::array last = checkpoint_.RmsNorm(
+  const mx::array last = Normalize(
       mx::slice(hidden_states, {0, length - 1, 0},
-                {hidden_states.shape(0), length, hidden_states.shape(2)}),
-      Name("norm"), config_.rms_norm_eps);
+                {hidden_states.shape(0), length, hidden_states.shape(2)}));
   const mx::array logits = OutputProjection(last);
   return mx::reshape(logits, {logits.shape(-1)});
 }
@@ -330,8 +363,7 @@ mx::array Qwen3Decoder::Rotated(const mx::array &heads,
 }
 
 mx::array Qwen3Decoder::Logits(const mx::array &hidden_states) const {
-  const mx::array logits = OutputProjection(
-      checkpoint_.RmsNorm(hidden_states, Name("norm"), config_.rms_norm_eps));
+  const mx::array logits = OutputProjection(Normalize(hidden_states));
   return mx::reshape(logits, {hidden_states.shape(1), logits.shape(-1)});
 }
 
@@ -350,7 +382,7 @@ mx::array Qwen3Decoder::BatchLayer(const mx::array &x, int layer,
   auto [cached_keys, cached_values] = cache.Append(rotated(keys), values);
   const mx::array attended = mx::fast::scaled_dot_product_attention(
       rotated(Queries(normed, prefix)), cached_keys, cached_values,
-      AttentionScale(), /*window_size=*/-1, "array", mask);
+      AttentionScale(), WindowSize(layer), "array", mask);
   return AttentionOutputAndMlp(x, attended, prefix);
 }
 
@@ -430,8 +462,7 @@ mx::array Qwen3Decoder::DecodeBatch(const mx::array &embeddings,
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
     hidden = BatchLayer(hidden, layer, caches[layer], offsets, mask);
   }
-  const mx::array normed =
-      checkpoint_.RmsNorm(hidden, Name("norm"), config_.rms_norm_eps);
+  const mx::array normed = Normalize(hidden);
   const mx::array logits = OutputProjection(normed);
   return mx::reshape(logits, {logits.shape(0), logits.shape(-1)});
 }
@@ -474,7 +505,12 @@ void Qwen3Decoder::DecodePlain(
 }
 
 std::vector<KVCache> Qwen3Decoder::NewCaches() const {
-  return std::vector<KVCache>(config_.num_hidden_layers);
+  std::vector<KVCache> caches;
+  caches.reserve(config_.num_hidden_layers);
+  for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
+    caches.emplace_back(WindowSize(layer));
+  }
+  return caches;
 }
 
 } // namespace omni_common
