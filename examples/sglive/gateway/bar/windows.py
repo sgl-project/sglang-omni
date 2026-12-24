@@ -27,6 +27,8 @@ MDT_EFFECTIVE_DPI = 0
 WDA_EXCLUDEFROMCAPTURE = 0x11
 ULW_ALPHA = 2
 AC_SRC_ALPHA = 1
+LABEL_FONTS = ("consolab.ttf", "consola.ttf", "lucon.ttf")
+BODY_FONTS = ("msyh.ttc", "segoeui.ttf", "arial.ttf")
 
 
 class BITMAPINFOHEADER(ctypes.Structure):
@@ -110,6 +112,15 @@ user32.UpdateLayeredWindow.argtypes = [
 ]
 
 
+def load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont:
+    for name in candidates:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size)
+
+
 def main() -> None:
     in_use = user32.GetForegroundWindow()
     # Note (Yanchuan Tang): per monitor, as in the gateway. With one setting for the whole process, Windows stretches the bar on a monitor whose scaling differs from it, which blurs it.
@@ -131,8 +142,8 @@ def main() -> None:
     left = work_area.left + (work_area.right - work_area.left - width) // 2
     top = work_area.bottom - height - round(MARGIN * scale)
     fonts = BarFonts(
-        label=ImageFont.truetype("consolab.ttf", round(11 * scale)),
-        body=ImageFont.truetype("msyh.ttc", round(13.5 * scale)),
+        label=load_font(LABEL_FONTS, round(11 * scale)),
+        body=load_font(BODY_FONTS, round(13.5 * scale)),
     )
     # Note (Yanchuan Tang): the window only holds the place and runs the loop. Its own canvas cannot draw a smooth edge or a half-opaque pixel, so the bar is a picture handed to the window as a whole.
     root = tkinter.Tk()
