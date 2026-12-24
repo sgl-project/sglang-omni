@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
 )
@@ -70,5 +71,40 @@ func TestRunAnswersAQuestion(t *testing.T) {
 				t.Errorf("printed\n%s", out.String())
 			}
 		})
+	}
+}
+
+// Note (Jiaxin Deng): the y must not go out as a request, which would decline the other client's action.
+func TestRunLeavesTheConfirmationOfAnotherClient(t *testing.T) {
+	url := sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`,
+		`< {"request": "other", "type":"confirm_request","action":{"action":"click","element":"Submit"},"id":1}`})
+	in, input := io.Pipe()
+	out := typist{cue: "confirm_request", line: "y\nn\n", input: input}
+	ended := make(chan error, 1)
+	go func() { ended <- run(t.Context(), url, in, &out, nil) }()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("y or n went out as a request, and the program waits for its end")
+	}
+	const refused = "no confirmation of your request is open\n"
+	if want := "confirm_request click Submit\n" + refused + refused; out.String() != want {
+		t.Errorf("printed\n%s\nwant\n%s", out.String(), want)
+	}
+}
+
+// The hint stays on the program's own confirmation, and y approves it.
+func TestRunConfirmsItsOwnRequest(t *testing.T) {
+	url := sglivetest.Serve(t, sglivetest.Lines(t, recordings+"confirmed.txt"))
+	in, input := io.Pipe()
+	out := typist{cue: "click Submit? y or n", line: "y\n", input: input}
+	if err := run(t.Context(), url, io.MultiReader(strings.NewReader("send the form\n"), in), &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(out.String(), "done Sent.\n-- ended\n") {
+		t.Errorf("printed\n%s", out.String())
 	}
 }

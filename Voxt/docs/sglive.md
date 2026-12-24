@@ -46,7 +46,7 @@ If the gateway runs from a folder that must not change, such as a signed app, pa
 go run ./cmd/voxt-sglive -url ws://127.0.0.1:8900/ws
 ```
 
-Type one request a line. `y` or `n` answers a confirmation, and the line after a question answers it. `stop` or Ctrl-C stops the task. If the gateway works on the desktop, you cannot answer here: the key press goes to the terminal, so it stops the task.
+Type one request a line. `y` or `n` answers the confirmation of your own request, and the line after a question answers it. The confirmation of another client has no "y or n", and `y` or `n` then sends nothing (`TestRunLeavesTheConfirmationOfAnotherClient`). `stop` or Ctrl-C stops the task. If the gateway works on the desktop, you cannot answer here: the key press goes to the terminal, so it stops the task.
 
 ## Who does what
 

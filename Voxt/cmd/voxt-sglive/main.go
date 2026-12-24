@@ -19,7 +19,7 @@ import (
 func main() {
 	url := flag.String("url", "ws://127.0.0.1:8900/ws", "the gateway's WebSocket")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "voxt-sglive [-url ws://127.0.0.1:8900/ws]\nOne request a line. y or n answers a confirmation, a line answers a question, stop or Ctrl-C stops the task.")
+		fmt.Fprintln(flag.CommandLine.Output(), "voxt-sglive [-url ws://127.0.0.1:8900/ws]\nOne request a line. y or n answers the confirmation of your request, a line answers a question, stop or Ctrl-C stops the task.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -79,6 +79,9 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 			if turn.Ask.Confirms() && line != "" && line != "y" && line != "n" && line != "stop" {
 				// A request would decline the action.
 				fmt.Fprintln(out, "answer y or n, or stop")
+			} else if turn.Ask.ID == 0 && (line == "y" || line == "n") {
+				// Note (Jiaxin Deng): as a request it would decline the confirmation of another client.
+				fmt.Fprintln(out, "no confirmation of your request is open")
 			} else if err := command(ctx, client, &turn, line); err != nil {
 				return err
 			}
@@ -93,7 +96,7 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 			}
 			own := turn.Live(e.Request)
 			turn.Apply(e)
-			print(out, e)
+			print(out, e, own)
 			if own && e.Type == "ended" {
 				fmt.Fprintln(out, "-- ended")
 			}
@@ -126,7 +129,8 @@ func command(ctx context.Context, client *sglive.Client, turn *sglive.Turn, line
 	}
 }
 
-func print(out io.Writer, e sglive.Event) {
+// print shows one event. own: it belongs to a request of this program.
+func print(out io.Writer, e sglive.Event, own bool) {
 	var detail string
 	switch e.Type {
 	case "task":
@@ -134,7 +138,9 @@ func print(out io.Writer, e sglive.Event) {
 	case "action", "declined":
 		detail = e.ActionText()
 	case "confirm_request":
-		detail = e.ActionText() + "? y or n"
+		if detail = e.ActionText(); own {
+			detail += "? y or n"
+		}
 	case "done":
 		detail = e.Answer
 	case "error":
