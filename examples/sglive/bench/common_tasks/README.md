@@ -57,7 +57,7 @@ python bench/common_tasks/run.py --family voice --runs 3 --env ASR_BASE_URL=http
 ```
 
 * Every time counts from the end of the recording, so `first_action_ms` includes the silence the gateway waits for and the recognition. A recording can end with up to 0.26 s of sound too quiet for the gateway, which is the same in every run, so compare a task only with itself.
-* The recordings are synthetic, no real person's voice: `recordings/make.py` spoke `recordings/texts.json` with Qwen3-TTS, in voices made with Kokoro. The bystander is a different voice and quieter, but loud enough for the gateway to hear.
+* The recordings are synthetic, no real person's voice: `recordings/make.py` spoke `recordings/texts.json` with Qwen3-TTS, in voices made with Kokoro. Kokoro itself spoke `search_great_wall` and `change_search`, in the same voice. The bystander is a different voice and quieter, but loud enough for the gateway to hear.
 * `spoken("fill_name", 2.0, "name_margaret", after_actions=1)` in place of `Utterance(...)` plays recordings with seconds of silence between them. `confirm_recording` answers the expected confirmation, and `watch_s` keeps watching after the last request for actions that should not come.
 
 ## What a row holds
