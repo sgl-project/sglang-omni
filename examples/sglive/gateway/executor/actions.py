@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 
-from gateway.executor.browser import BROWSER_ARROWS, HOLD_NAMES
-from gateway.executor.options import DESKTOP, NOTES
+from gateway.executor.browser import BROWSER_KEYS
+from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
@@ -53,6 +54,8 @@ LINE_COMMANDS = (
     "open",
     "type",
     "append",
+    "type_json",
+    "append_json",
     "enter",
     "select",
     "scroll",
@@ -80,7 +83,7 @@ DRAG_COORDINATES_LINE = re.compile(
     re.IGNORECASE,
 )
 DRAW_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\S.*)$")
-HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join([*BROWSER_ARROWS, *HOLD_NAMES])})|\S)"
+HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 
 
@@ -99,8 +102,10 @@ def is_command(line: str, in_text: bool = False) -> bool:
     elif kind == "draw":
         return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
-        form = MOUSE_HOLD_LINE.match(rest.strip()) or HOLD_LINE.match(rest.strip())
-        return not DESKTOP and bool(form)
+        arguments = rest.strip()
+        if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
+            return True
+        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(arguments))
     else:
         return kind in LINE_COMMANDS
 
@@ -121,7 +126,18 @@ def split_point(rest: str) -> tuple[str, str, str]:
 
 
 def parse_action(line: str) -> dict:
-    lines = line.strip().strip("`").strip().splitlines()
+    cleaned = line.strip().strip("`").strip()
+    kind, _, payload = cleaned.partition(" ")
+    if kind in ("type_json", "append_json"):
+        # Note (Jinyan): splitlines also splits valid JSON string characters U+2028 and U+2029.
+        text = json.loads(payload)
+        if not isinstance(text, str):
+            raise ValueError("encoded text must be a JSON string")
+        else:
+            return {"action": kind.removesuffix("_json"), "text": text}
+    else:
+        pass
+    lines = cleaned.splitlines()
     line = next(part for part in lines if part.strip()).strip()
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
@@ -283,7 +299,10 @@ ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
 
 def presses_focused(action: dict) -> bool:
     if action["action"] == "hold":
-        return any(map(ACTIVATE_KEY.fullmatch, action["key"].split("+")))
+        return any(
+            ACTIVATE_KEY.fullmatch(part.strip() or " ")
+            for part in action["key"].split("+")
+        )
     return action["action"] == "enter" or bool(
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")

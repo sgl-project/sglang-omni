@@ -378,7 +378,17 @@ class ModelCalls:
                             held = [line]
                         elif is_command(line):
                             yielded += 1
-                            yield self.read_action(line), line.strip()
+                            action, call = self.read_line(line)
+                            yield action, call
+                            if action["action"] == "unreadable" and call.split(" ", 1)[
+                                0
+                            ] in (
+                                "type_json",
+                                "append_json",
+                            ):
+                                return
+                            else:
+                                pass
                     if yielded == MAX_LINES and not held and not question:
                         return
                     if leaked:
@@ -413,7 +423,7 @@ class ModelCalls:
                 done.strip() + "\n" + pending
             ).strip()
         elif is_command(pending) and yielded < MAX_LINES:
-            yield self.read_action(pending), pending.strip()
+            yield self.read_line(pending)
 
     async def ask_for_action(
         self,
@@ -600,12 +610,56 @@ class ModelCalls:
         action = self.read_action(lines[0])
         text = "\n".join([action["text"], *lines[1:]])
         action["text"] = text.lstrip("\n") if action["action"] == "type" else text
+        try:
+            decoded = json.loads(action["text"])
+        except ValueError:
+            pass
+        else:
+            if isinstance(decoded, str) and any(
+                char in decoded for char in ("\n", "\r", "\t")
+            ):
+                return {
+                    "action": "unreadable",
+                    "message": (
+                        f"Plain {action['action']} takes literal text, not a JSON string. No text was entered. "
+                        f"Use {action['action']}_json followed by the complete JSON string. "
+                        "To enter literal quotes or backslashes, encode those characters in that JSON string."
+                    ),
+                }, " ".join(lines)
+            else:
+                pass
         # no_effect takes three spaces in the history for the start of a note.
         return action, "\n".join(" ".join(line.split()) for line in lines).strip()
+
+    def read_line(self, line: str) -> tuple[dict, str]:
+        action = self.read_action(line)
+        kind = line.strip().strip("`").strip().partition(" ")[0]
+        if kind in ("type_json", "append_json"):
+            if action["action"] != "unreadable":
+                payload = (
+                    json.dumps(action["text"], ensure_ascii=False)
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029")
+                )
+                return action, f"{kind} {payload}"
+            else:
+                return action, " ".join(line.split())
+        else:
+            return action, line.strip()
 
     def read_action(self, line: str) -> dict:
         try:
             return self.from_pixels(parse_action(line))
+        except json.JSONDecodeError:
+            return {
+                "action": "unreadable",
+                "message": (
+                    "The JSON string is incomplete or invalid and may have been cut off by the token limit. "
+                    "No text was entered. Split long text into short complete JSON strings: "
+                    "type_json for the first chunk, then append_json for later chunks in the browser; "
+                    "on the desktop use successive type_json chunks at the cursor."
+                ),
+            }
         except (ValueError, IndexError, AttributeError):
             # Note (Jiaxin Deng): a malformed line ("scroll DY", "click the Send button") used to raise and end the whole
             # task; as a failed step the model sees it and rewrites the line.

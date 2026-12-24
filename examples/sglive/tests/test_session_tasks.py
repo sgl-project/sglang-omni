@@ -374,11 +374,37 @@ def test_browser_arrow_keys(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "pressed"),
+    [
+        ("Esc", ["Escape"]),
+        ("return", ["Enter"]),
+        ("ctrl+shift+home", ["Control", "Shift", "Home"]),
+        ("Command+a", ["Meta" if sys.platform == "darwin" else "Control", "a"]),
+    ],
+)
+def test_browser_accepts_the_key_names_of_the_desktop(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, pressed: list[str]
+) -> None:
+    """These names work on the desktop, but in the browser the key was not pressed."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = "<script>pressed=[];onkeydown=e=>pressed.push(e.key)</script>"
+        async with session(content) as (gateway, _, page):
+            await ask(gateway, f"Press {shortcut}")
+            assert await page.evaluate("pressed") == pressed
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("fast", "shortcut", "unknown_key"),
     [
         pytest.param(True, "Shift+ArrowLef", "ArrowLef", id="router"),
         pytest.param(False, "Shift+ArrowLef", "ArrowLef", id="executor"),
+        pytest.param(True, "shift+ArrowLef", "ArrowLef", id="lower-case"),
         pytest.param(True, "Shift+BadKey+Alt+Left", "BadKey", id="middle"),
         pytest.param(False, "Control+++Shift+ArrowLef", "ArrowLef", id="literal-plus"),
     ],
@@ -912,6 +938,7 @@ def test_dictation_editing_keys_record_instructions_and_follow_platform_shortcut
 ) -> None:
     monkeypatch.setattr(router, "MACOS", macos)
     monkeypatch.setattr(router, "DESKTOP", desktop)
+    monkeypatch.setattr(executor_browser, "DESKTOP", desktop)
 
     async def run() -> None:
         gateway = Gateway()

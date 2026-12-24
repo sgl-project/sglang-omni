@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -88,6 +89,22 @@ def sequence_feedback(
     return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
+def history_parts(line: str) -> tuple[str, str]:
+    """Separate feedback from an action without treating spaces inside JSON text as feedback."""
+    kind, _, payload = line.partition(" ")
+    if kind in ("type_json", "append_json"):
+        try:
+            _, end = json.JSONDecoder().raw_decode(payload)
+        except ValueError:
+            pass
+        else:
+            return f"{kind} {payload[:end]}", payload[end:].removeprefix("   ")
+    else:
+        pass
+    action, _, feedback = line.partition("   ")
+    return action, feedback
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
@@ -100,7 +117,7 @@ def no_effect(
         previous is not None
         and previous.data
         and history
-        and "   " not in history[-1]
+        and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
         and looks_same(sample, previous)
     ):

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from gateway.executor import browser, prompts
+from gateway.executor import requests as executor_requests
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.tabs import Tabs
@@ -151,7 +152,10 @@ def flags(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_same_request_uses_the_draft() -> None:
     run = Run([FIRST, "done drafted"])
     assert asyncio.run(run.answer()) == "drafted"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 300]
+    assert [body["max_tokens"] for body in run.bodies] == [
+        executor_requests.LINE_MAX_TOKENS,
+        executor_requests.LINE_MAX_TOKENS,
+    ]
     assert [event["drafted"] for event in run.events("done")] == [True]
 
 
@@ -294,7 +298,11 @@ def test_off_only_prefills(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_all(monkeypatch, "executor", "DRAFT", False)
     run = Run([FIRST, "x", "done ok"])
     assert asyncio.run(run.answer()) == "ok"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 1, 300]
+    assert [body["max_tokens"] for body in run.bodies] == [
+        executor_requests.LINE_MAX_TOKENS,
+        1,
+        executor_requests.LINE_MAX_TOKENS,
+    ]
     assert "drafted" not in run.actions[0]
     assert run.events("done") == [
         {"type": "done", "status": "completed", "answer": "ok"}

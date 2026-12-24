@@ -31,13 +31,18 @@ screenshot afterwards. {coords} NAME is the control's label in a
 few words."""
 # Note (Jiaxin Deng): the desktop prompt keeps them. Without them, Qwen and DeepSeek guess a missing fact more often.
 DESKTOP_RULES = f"{LINE_RULES} {COMMUNICATION_RULES}A progress or question command ends the preceding type/append text. "
-BROWSER_LINES = """You control a web browser for a user who talks to you by voice.
+HOLD_RULE = """
+In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
+BROWSER_LINES = (
+    """You control a web browser for a user who talks to you by voice.
 {rules}
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the content of the focused field; click the field first. TEXT may take several lines
-append TEXT          adds TEXT at the end of the focused field, keeping what is there
+type TEXT            replaces the focused field with literal single-line TEXT; no JSON quotes or escapes
+append TEXT          adds literal single-line TEXT at the end; for a line break, use append_json "\\neggs\\nbread"
+type_json JSON_STRING    replaces the focused field with one complete JSON string; escape newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short type_json then append_json chunks
+append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
 scroll DY
@@ -47,8 +52,9 @@ progress TEXT        a short, important update for the user, not routine clicks;
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn.
-In a game where a character runs while a key is down, write hold KEY MS (milliseconds, at most 3000): hold ArrowRight 800, or hold ArrowRight+d 800 for two characters at once."""
+A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+    + HOLD_RULE
+)
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
@@ -56,7 +62,8 @@ click #N             click control N of the Controls list; use it whenever the t
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
-type TEXT            types at the cursor of the focused window. TEXT may take several lines
+type TEXT            types literal single-line TEXT at the cursor; no JSON quotes or escapes
+type_json JSON_STRING    types one complete decoded JSON string at the cursor, preserving whitespace; encode newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short complete type_json chunks
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY
@@ -113,7 +120,7 @@ BATCH_RULE = (
     "form), and end the step after anything that changes the screen a lot. "
 )
 SYSTEM_PROMPT = (
-    (DESKTOP_LINES if DESKTOP else BROWSER_LINES)
+    (DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES)
     .format(
         rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
             "{coords}", GRID_COORDS
@@ -257,6 +264,7 @@ if DESKTOP:
             for entry in TOOLS
             if entry["function"]["name"]
             in ("type", "key", "scroll", "answer", "ignore")
+            or (MACOS and entry["function"]["name"] == "hold")
         ],
     ]
     if MACOS:
