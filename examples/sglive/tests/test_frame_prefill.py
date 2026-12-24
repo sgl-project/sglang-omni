@@ -40,6 +40,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
     async def run_task(
         self,
         *,
+        event_driven: bool = False,
         loads: httpx.Response = httpx.Response(404),
         shots: Iterator[bytes] | None = None,
         **fields: str,
@@ -88,6 +89,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         agent.may_act.set()
         with (
             patch.object(browser, "DRAFT_STEPS", True),
+            patch.object(executor, "EVENT_DRIVEN", event_driven),
             patch.dict("os.environ", {"EXECUTOR_API_KEY": "key"}),
             patch.object(
                 executor.httpx,
@@ -99,13 +101,26 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         return early, steps, agent.metrics
 
     async def test_settle_prefills_the_next_step(self) -> None:
-        early, steps, metrics = await self.run_task()
-        self.assertEqual(self.bearers, ["Bearer key"] * 7)
-        # One early request a settle, since the page shows the same frame all through it.
-        self.assertEqual(early, steps[1:])
-        self.assertEqual(len(steps), 3)
-        self.assertIn("NO EFFECT", steps[1]["messages"][1]["content"][1]["text"])
-        self.assertEqual([metric.prefilled for metric in metrics], [False, True])
+        for event_driven in (False, True):
+            with self.subTest(event_driven=event_driven):
+                early, steps, metrics = await self.run_task(event_driven=event_driven)
+                self.assertEqual(self.bearers, ["Bearer key"] * 7)
+                # One early request a settle, since the page shows the same frame all through it.
+                self.assertEqual(early, steps[1:])
+                self.assertEqual(len(steps), 3)
+                self.assertIn(
+                    "NO EFFECT", steps[1]["messages"][1]["content"][1]["text"]
+                )
+                self.assertEqual(
+                    [metric.prefilled for metric in metrics], [False, True]
+                )
+                for request in steps[1:]:
+                    self.assertEqual(
+                        request["messages"][0]["content"].count(
+                            executor.WAIT_INSTRUCTION
+                        ),
+                        int(event_driven),
+                    )
 
     async def test_prefill_uses_the_vision_key_and_reasoning_body(self) -> None:
         with patch.dict(

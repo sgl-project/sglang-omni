@@ -827,8 +827,6 @@ class BrowserActions:
             and STYLE == "line"
             and not DESKTOP
             and not self.claude
-            # Note (Wilson Zheng): a draft assumes the fixed settle time, and waking early is chosen by hand, so it wins.
-            and not self.adaptive_wait_enabled()
         ):
             kind = FramePrefill if is_own_server(self.base_url) else HostedDraft
             self.prefill = kind(self.base_url, client, self.emit, self.key_variable)

@@ -71,7 +71,6 @@ CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 
 EVENT_DRIVEN = os.environ.get("EXECUTOR_EVENT_DRIVEN", "0") == "1"
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
-LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL", "0") == "1"
 WAIT_INSTRUCTION = (
     "wait                 the requested task is active but the page or opponent is not ready; "
     "wait for a new observation and decide again. Do not use ignore or done just because no action is available."
@@ -241,7 +240,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             and not DESKTOP
             and STYLE == "line"
             and not LISTEN_AHEAD
-            and not LISTEN_PREFILL
             and self.drafted is None
         )
 

@@ -6,11 +6,15 @@ import io
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Literal
+from unittest.mock import create_autospec
 
 import httpx
 import pytest
 from gateway.executor import browser, executor, model, wait
 from gateway.executor.executor import Executor, Tabs
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import data_url
 from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
@@ -18,6 +22,7 @@ from gateway.executor.screen import (
     spatial_visual_change,
 )
 from gateway.executor.targets import changed_under
+from gateway.session import speech
 from PIL import Image
 from playwright.async_api import async_playwright
 
@@ -30,7 +35,8 @@ def offline(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
     monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     monkeypatch.setattr(executor, "LISTEN_AHEAD", False)
-    monkeypatch.setattr(executor, "LISTEN_PREFILL", False)
+    monkeypatch.setattr(speech, "LISTEN_PREFILL", False)
+    monkeypatch.setattr(browser, "DRAFT_STEPS", False)
     monkeypatch.setattr(executor, "DESKTOP", False)
     monkeypatch.setattr(executor, "STYLE", "line")
     monkeypatch.setattr(browser, "DESKTOP", False)
@@ -56,7 +62,7 @@ def runner_for(page):
     async def confirm(action):
         return True
 
-    runner = Executor("", "local", Tabs([page]), emit, confirm)
+    runner = Executor("http://127.0.0.1:1/v1", "local", Tabs([page]), emit, confirm)
     runner.may_act.set()
     return runner
 
@@ -1107,13 +1113,19 @@ def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch, mixed_r
 
 
 @pytest.mark.parametrize(
-    ("mixed_reply", "invalidation"),
-    [(False, mode) for mode in (None, "age", "surface", "navigation", "hold", "aged")]
-    + [(True, None), (True, "surface"), (True, "quiet")],
+    ("mixed_reply", "invalidation", "prefill"),
+    [(False, mode, False) for mode in (None, "age", "surface", "navigation", "hold", "aged")]
+    + [(True, None, False), (True, "surface", False), (True, "quiet", False)]
+    + [(False, None, True), (False, "navigation", True)],
 )
 def test_releasing_frame_is_handed_to_next_decision_once(
-    monkeypatch, mixed_reply, invalidation
-):
+    monkeypatch: pytest.MonkeyPatch,
+    mixed_reply: bool,
+    invalidation: Literal["age", "surface", "navigation", "hold", "quiet", "aged"] | None,
+    prefill: bool,
+) -> None:
+    monkeypatch.setattr(browser, "DRAFT_STEPS", prefill)
+
     async def run():
         html = '<body style="background:black">'
         if mixed_reply:
@@ -1138,6 +1150,8 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                 [],
                 [],
             )
+            claim = create_autospec(FramePrefill.claim, side_effect=FramePrefill.claim)
+            warm = create_autospec(FramePrefill.warm, side_effect=FramePrefill.warm)
             adaptive = wait.WaitPace.wait
             physical_capture = page.screenshot
             capture_starts, release_starts, accelerated_delays, wait_capture_counts = (
@@ -1241,8 +1255,18 @@ def test_releasing_frame_is_handed_to_next_decision_once(
             monkeypatch.setattr(Executor, "deltas", deltas)
             if invalidation == "aged":
                 monkeypatch.setattr(wait, "sleep", sleep)
+            monkeypatch.setattr(FramePrefill, "claim", claim)
+            monkeypatch.setattr(FramePrefill, "warm", warm)
             assert await runner.run("Observe the update") == "finished"
             assert len(frames) == 3
+            claimed_images = [
+                call.args[1]["messages"][1]["content"][0]["image_url"]["url"]
+                for call in claim.await_args_list
+            ]
+            assert claimed_images == (
+                [data_url(frame) for frame in frames] if prefill else []
+            )
+            warm.assert_not_called()
             prefix = captured[:4] + anchors if mixed_reply else [frames[0]]
             if invalidation == "aged":
                 assert len(released) == 2 and frames[1:] == released
@@ -1264,6 +1288,10 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                 with Image.open(io.BytesIO(frames[1])) as new_surface:
                     red, _, blue = new_surface.getpixel((20, 700))
                     assert blue > 220 and red < 30
+                if invalidation == "navigation":
+                    assert captured == prefix + [released[0], frames[1], frames[2]]
+                else:
+                    pass
             else:
                 assert captured == prefix + [released[0], frames[1], frames[2]]
 
@@ -1271,25 +1299,39 @@ def test_releasing_frame_is_handed_to_next_decision_once(
 
 
 @pytest.mark.parametrize(
-    "flag,desktop,style,listen,draft,listen_prefill",
+    "flag,prefill,desktop,style,listen,draft,listen_prefill,eligible",
     [
-        (True, False, "line", False, False, False),
-        (False, False, "line", False, False, False),
-        (True, True, "line", False, False, False),
-        (True, False, "tools", False, False, False),
-        (True, False, "line", True, False, False),
-        (True, False, "line", False, True, False),
-        (True, False, "line", False, False, True),
+        (True, False, False, "line", False, False, False, True),
+        (False, False, False, "line", False, False, False, False),
+        (True, True, False, "line", False, False, False, True),
+        (True, False, True, "line", False, False, False, False),
+        (True, False, False, "tools", False, False, False, False),
+        (True, False, False, "line", True, False, False, False),
+        (True, False, False, "line", False, True, False, False),
+        (True, False, False, "line", False, False, True, True),
+        (True, True, False, "line", False, False, True, True),
+    ],
+    ids=[
+        "browser",
+        "disabled",
+        "executor-prefill",
+        "desktop",
+        "tools",
+        "listen-ahead",
+        "adopted-draft",
+        "listen-prefill",
+        "both-prefills",
     ],
 )
-def test_ineligible_modes_keep_original_prompt(
-    monkeypatch, flag, desktop, style, listen, draft, listen_prefill
+def test_adaptive_wait_eligibility_and_prompt(
+    monkeypatch, flag, prefill, desktop, style, listen, draft, listen_prefill, eligible
 ):
     monkeypatch.setattr(executor, "EVENT_DRIVEN", flag)
+    monkeypatch.setattr(browser, "DRAFT_STEPS", prefill)
     monkeypatch.setattr(executor, "DESKTOP", desktop)
     monkeypatch.setattr(executor, "STYLE", style)
     monkeypatch.setattr(executor, "LISTEN_AHEAD", listen)
-    monkeypatch.setattr(executor, "LISTEN_PREFILL", listen_prefill)
+    monkeypatch.setattr(speech, "LISTEN_PREFILL", listen_prefill)
 
     async def run():
         runner = runner_for(None)
@@ -1300,9 +1342,7 @@ def test_ineligible_modes_keep_original_prompt(
             return "request"
 
         monkeypatch.setattr(Executor, "step_text", step_text)
-        eligible = flag and not any(
-            (desktop, style != "line", listen, draft, listen_prefill)
-        )
+        assert runner.adaptive_wait_enabled() is eligible
         for model_name in ("local", "claude-sonnet", "deepseek-v4-flash"):
             runner.model = model_name
             upstream_prompt = model.ModelCalls.line_system_prompt(runner)
@@ -1322,16 +1362,18 @@ def test_ineligible_modes_keep_original_prompt(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("flag", [True, False])
-def test_event_driven_wait_turns_off_step_drafts(monkeypatch, flag):
-    monkeypatch.setattr(executor, "EVENT_DRIVEN", flag)
+@pytest.mark.parametrize("event_driven", [False, True])
+def test_event_driven_wait_and_step_drafts_are_independent(
+    monkeypatch: pytest.MonkeyPatch, event_driven: bool
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     monkeypatch.setattr(browser, "DRAFT_STEPS", True)
 
-    async def run():
+    async def run() -> None:
         runner = runner_for(None)
-        runner.base_url = "http://127.0.0.1:1/v1"
         async with httpx.AsyncClient() as client, runner.prefilling(client):
-            assert (runner.prefill is None) == flag
+            assert runner.adaptive_wait_enabled() is event_driven
+            assert runner.prefill is not None
 
     asyncio.run(run())
 

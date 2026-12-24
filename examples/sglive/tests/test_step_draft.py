@@ -7,10 +7,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from gateway.executor import browser, prompts
+from gateway.executor import browser, executor, prompts
 from gateway.executor import requests as executor_requests
+from gateway.executor import wait
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
+from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
 from test_frame_prefill import jpeg
 
@@ -153,13 +155,20 @@ def flags(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(browser, "DRAFT_STEPS", True)
 
 
-def test_same_request_uses_the_draft() -> None:
+@pytest.mark.parametrize("event_driven", [False, True])
+def test_same_request_uses_the_draft(
+    monkeypatch: pytest.MonkeyPatch, event_driven: bool
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     run = Run([FIRST, "done drafted"])
     assert asyncio.run(run.answer()) == "drafted"
     assert [body["max_tokens"] for body in run.bodies] == [
         executor_requests.LINE_MAX_TOKENS,
         executor_requests.LINE_MAX_TOKENS,
     ]
+    assert run.bodies[1]["messages"][0]["content"].count(
+        executor.WAIT_INSTRUCTION
+    ) == int(event_driven)
     assert [event["drafted"] for event in run.events("done")] == [True]
 
 
@@ -218,11 +227,47 @@ def test_every_line_of_a_draft_runs_and_is_counted() -> None:
     assert [event["drafted"] for event in run.actions] == [False, True, True]
 
 
+def test_drafted_wait_uses_adaptive_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
+    run = Run([FIRST, "wait\n", "done fresh"])
+    run.page.is_closed.return_value = False
+    adaptive_wait = wait.WaitPace.wait
+    released_frames: list[bytes] = []
+
+    async def observe(self: wait.WaitPace, capture) -> ScreenSample:
+        run.shades = itertools.repeat(40)
+        released = await adaptive_wait(self, capture)
+        assert released is not None
+        released_frames.append(released.data)
+        run.shades = itertools.repeat(80)
+        return released
+
+    monkeypatch.setattr(wait.WaitPace, "wait", observe)
+
+    assert asyncio.run(run.answer()) == "fresh"
+    assert run.clicks == 1
+    assert len(run.bodies) == 3
+    assert [event["action"]["action"] for event in run.actions] == ["click", "wait"]
+    assert [event["drafted"] for event in run.actions] == [False, True]
+    assert len(released_frames) == 1
+    actual_image = run.bodies[-1]["messages"][1]["content"][0]["image_url"]["url"]
+    assert actual_image == executor_requests.data_url(released_frames[0])
+    assert [event["drafted"] for event in run.events("done")] == [False]
+
+
 @pytest.mark.parametrize("end", ["done", "hang"])
-def test_changed_frame_gets_a_fresh_reply(end: str) -> None:
-    run = Run([FIRST, "done fresh"], draft=Reply("done stale", end), moving=True)
+@pytest.mark.parametrize("event_driven", [False, True])
+def test_changed_frame_gets_a_fresh_reply(
+    monkeypatch: pytest.MonkeyPatch, end: str, event_driven: bool
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
+    draft = Reply("done stale", end)
+    run = Run([FIRST, "done fresh"], draft=draft, moving=True)
     assert asyncio.run(run.answer()) == "fresh"
     assert len(run.bodies) >= 3
+    assert draft in run.streams and draft.closed
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
