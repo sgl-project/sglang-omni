@@ -383,6 +383,12 @@ class InputMonitor:
                 is_bar_input = process == self.client_process_id
             if not is_bar_input:
                 self.generation += 1
+            # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,
+            # but no finger is on the trackpad, so the task goes on.
+            if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(
+                event, Q.kCGScrollWheelEventMomentumPhase
+            ):
+                return
             self.callback(is_escape, is_bar_input)
 
     def run(self) -> None:
