@@ -103,6 +103,8 @@ extension SessionProblem {
 extension SessionProblem {
     /// H4: its message already says what was kept.
     var isCleanupSkip: Bool { if case .cleanupSkipped = self { true } else { false } }
+    /// The line under a finished result.
+    var resultNote: String { isCleanupSkip ? message : L("Kept as recognised: %@", message) }
 }
 
 extension CleanupSkip {
