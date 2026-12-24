@@ -62,6 +62,8 @@ What each setting does: [docs/settings.md](docs/settings.md)
 
 To run speech recognition and the router on an Apple-silicon Mac, see [docs/local-mac.md](docs/local-mac.md).
 
+Once the microphone is on, the page lists the microphones and speakers and remembers your choice. If the chosen microphone delivers no sound at all for 3 s, for example because the browser's default is a virtual device, the page says so and names it. The speaker applies to spoken replies (`--front-ws` or `--tts-base-url`); its list is hidden in a browser that cannot choose one.
+
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with `CDP_PORT` set to the gateway's `--cdp-port`, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
 
