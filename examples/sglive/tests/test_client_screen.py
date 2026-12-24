@@ -22,7 +22,7 @@ import httpx
 import pytest
 import websockets
 from gateway import remote, router
-from gateway.executor import browser, checks, executor, tabs
+from gateway.executor import actions, browser, checks, executor, model, tabs
 from gateway.executor.tabs import Tabs
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
@@ -307,6 +307,8 @@ async def work(
         monkeypatch.setattr(module, "CLIENT", True)
         monkeypatch.setattr(module, "DESKTOP", True)
         monkeypatch.setattr(module, "MACOS", False)
+    for module in (actions, model):
+        monkeypatch.setattr(module, "DESKTOP", True)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
     events: list[dict] = []
     asked: list[str] = []
