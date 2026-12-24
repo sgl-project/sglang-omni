@@ -36,12 +36,14 @@ def make_engine(
     *,
     batch_size: int = 8,
     wait_ms: float = 0,
+    max_batch_audio_s: float = 960,
     max_pcm_bytes: int = 1024 * 1024,
 ) -> NemotronBatchEngine:
     return NemotronBatchEngine(
         runner,
         max_batch_size=batch_size,
         max_batch_wait_ms=wait_ms,
+        max_batch_audio_s=max_batch_audio_s,
         max_pending_tasks=128,
         max_open_sessions=64,
         max_state_bytes=1 << 30,
@@ -76,6 +78,7 @@ def test_pool_capacity_follows_session_reservation_budget() -> None:
         runner,
         max_batch_size=8,
         max_batch_wait_ms=0,
+        max_batch_audio_s=960,
         max_pending_tasks=8,
         max_open_sessions=4,
         max_state_bytes=2 * reservation,
@@ -512,3 +515,44 @@ def test_fatal_owner_error_settles_every_future(
     assert not engine.tasks and not engine.thread.is_alive()
     assert not runner.encoder_state_pool.active_slots
     assert runner.encoder_state_pool.nbytes == 0
+
+
+def test_offline_batches_stay_within_the_padded_audio_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = FakeRunner()
+    durations_s = {"a": 10.0, "b": 10.0, "c": 60.0, "d": 200.0, "e": 10.0}
+    built: list[str] = []
+    batches: list[list[str]] = []
+
+    def build_request(payload: StagePayload) -> Nemotron3_5ASRRequest:
+        built.append(payload.request_id)
+        return Nemotron3_5ASRRequest(
+            waveform=np.zeros(1, dtype=np.float32),
+            duration_s=durations_s[payload.request_id],
+            language="auto",
+            stage_payload=payload,
+        )
+
+    def run_batch(requests: Sequence[Nemotron3_5ASRRequest]) -> list[StagePayload]:
+        batches.append([request.stage_payload.request_id for request in requests])
+        return [request.stage_payload for request in requests]
+
+    monkeypatch.setattr(runner, "run_batch", run_batch)
+    engine = make_engine(runner, batch_size=5, wait_ms=200, max_batch_audio_s=120)
+    monkeypatch.setattr(engine, "build_request", build_request)
+    try:
+        futures = [
+            engine.submit_offline(
+                StagePayload(request_id=name, request=OmniRequest(None), data=None),
+                threading.Event(),
+            )
+            for name in durations_s
+        ]
+        for name, future in zip(durations_s, futures, strict=True):
+            assert future.result(5).request_id == name
+    finally:
+        engine.shutdown()
+
+    assert batches == [["a", "b"], ["c"], ["d"], ["e"]]
+    assert built == list(durations_s)

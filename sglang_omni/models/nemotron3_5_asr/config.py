@@ -15,6 +15,7 @@ class Nemotron3_5ASRFactoryArgs(FactoryArgs):
     """Deployment knobs for the model-owned RNN-T stage."""
 
     num_lookahead_tokens: int | None = None
+    max_batch_audio_s: float | None = Field(default=None, gt=0)
     enable_encoder_cuda_graph: bool | None = None
     encoder_graph_max_batch_size: int | None = Field(default=None, ge=1)
     session_max_concurrency: int | None = Field(default=None, ge=1)

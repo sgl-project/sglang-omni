@@ -45,6 +45,7 @@ class ModelTask:
     cancelled: threading.Event = field(default_factory=threading.Event)
     future: Future[TaskResult] = field(default_factory=Future)
     ready_since_seconds: float = field(default_factory=time.monotonic)
+    offline_request: Nemotron3_5ASRRequest | None = None
     previous_text: str = ""
     is_first_output: bool = False
 
@@ -59,6 +60,7 @@ class NemotronBatchEngine:
         *,
         max_batch_size: int,
         max_batch_wait_ms: float,
+        max_batch_audio_s: float,
         max_pending_tasks: int,
         max_open_sessions: int,
         max_state_bytes: int,
@@ -73,6 +75,7 @@ class NemotronBatchEngine:
         )
         self.max_batch_size = max_batch_size
         self.max_batch_wait_s = max_batch_wait_ms / 1000
+        self.max_batch_audio_s = max_batch_audio_s
         self.max_pending_tasks = max_pending_tasks
         self.max_open_sessions = max_open_sessions
         self.max_state_bytes = max_state_bytes
@@ -408,16 +411,28 @@ class NemotronBatchEngine:
     def run_offline_batch(self) -> None:
         lanes: list[ModelTask] = []
         requests: list[Nemotron3_5ASRRequest] = []
+        longest_audio_s = 0.0
         for _ in range(min(len(self.offline), self.max_batch_size)):
             task = self.offline.popleft()
             try:
                 if task.cancelled.is_set() or task.future.done():
                     self.finish(task)
+                    continue
+                elif task.offline_request is None:
+                    task.offline_request = self.build_request(task.payload)
                 else:
-                    requests.append(self.build_request(task.payload))
-                    lanes.append(task)
+                    pass
             except Exception as exc:
                 self.finish(task, error=exc)
+                continue
+            longest_audio_s = max(longest_audio_s, task.offline_request.duration_s)
+            # note (tc3oliver): clips are padded to the longest one, so memory follows the padded total.
+            if lanes and longest_audio_s * (len(lanes) + 1) > self.max_batch_audio_s:
+                self.offline.appendleft(task)
+                break
+            else:
+                requests.append(task.offline_request)
+                lanes.append(task)
         if not lanes:
             return
         else:
