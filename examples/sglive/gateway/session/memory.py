@@ -128,6 +128,14 @@ class SessionMemory:
         while len("\n".join(self.lines())) > self.budget_characters:
             self.shrink()
 
+    def replace_action(self, text: str) -> None:
+        """Takes the newest action down again with more of the text it is still typing."""
+        if self.events and self.events[-1].kind is EventKind.ACTION:
+            self.events.pop()
+            self.record(EventKind.ACTION, text)
+        else:
+            pass
+
     def shrink(self) -> None:
         """Gives up the least valuable part of the context; the branches are in the order parts are given up."""
         clarified = [request for request in self.folded if request.clarifications]

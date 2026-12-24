@@ -279,12 +279,29 @@ class BrowserActions:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
-    async def enter_text(self, text: str) -> None:
-        if DESKTOP or not any(char in text for char in ("\n", "\r")):
+    async def enter_text(self, text: str, inserted: bool = False) -> None:
+        """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
+        if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
             await self.page.keyboard.insert_text(text)
+
+    async def enter_part(self, action: dict, kept: bool) -> bool:
+        """Enters more of a long text after action["typed"]. kept: the editor has had all of it so far; returns that again."""
+        text = action["typed"] + action["text"]
+        kept = kept and await self.holds(action["typed"])
+        if kept and action["text"]:
+            await self.enter_text(action["text"], action["inserted"])
+            kept = not action["final"] or await self.holds(text)
+        else:
+            pass
+        if action["final"] and not kept:
+            # note (Haoling Pu): Lexical drops lines that are entered after others, but takes the whole text at once.
+            await self.execute({"action": "type", "text": text})
+        else:
+            pass
+        return kept
 
     async def mark(self, point: tuple[float, float] | None) -> None:
         try:
@@ -389,7 +406,7 @@ class BrowserActions:
         elif kind == "type":
             if not DESKTOP:
                 await self.page.keyboard.press("ControlOrMeta+a")
-            await self.enter_text(action["text"])
+            await self.enter_text(action["text"], action.pop("inserted", False))
         elif kind == "append":
             if DESKTOP:
                 await self.page.keyboard.press("Control+End")
@@ -411,7 +428,7 @@ class BrowserActions:
                     await self.page.keyboard.press("ArrowRight")
                 else:
                     pass
-            await self.enter_text(action["text"])
+            await self.enter_text(action["text"], action.pop("inserted", False))
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select" and DESKTOP:

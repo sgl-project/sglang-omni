@@ -719,7 +719,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 )
                 calls, results = [], []
-                typed_text = ""
+                typed_text, unfinished = "", False
                 batch: list[tuple[int, int]] = []
                 communication_results = 0
                 last_screen_result = ""
@@ -759,7 +759,65 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         line = (
                             self.tool_line(action, call) if STYLE == "tools" else call
                         )
-                        calls.append(call)
+                        if action.get("typed"):
+                            # note (Haoling Pu): the rest of a long text belongs to the action that typed its start, and must not land in another field.
+                            typing_started = time.perf_counter()
+                            try:
+                                moved = await self.moved_on(
+                                    shot,
+                                    action,
+                                    fence,
+                                    focused,
+                                    layout,
+                                    None,
+                                    False,
+                                    True,
+                                )
+                                if self.stopped.is_set():
+                                    return None
+                                elif not moved:
+                                    kept = await self.enter_part(action, kept)
+                                else:
+                                    pass
+                            except PlaywrightError:
+                                moved = True
+                            metric.exec_ms += (
+                                time.perf_counter() - typing_started
+                            ) * 1000
+                            if moved:
+                                history.append(
+                                    "SKIPPED: the text field lost the keyboard focus or did not answer, so the rest of the text "
+                                    "was not typed; look at where it ends and continue from there"
+                                )
+                                results.append(history[-1])
+                                await self.emit(
+                                    {
+                                        "type": "action_feedback",
+                                        "action_id": action_id,
+                                        "action": metric.action,
+                                        "status": "skipped",
+                                        "message": history[-1],
+                                    }
+                                )
+                                break
+                            else:
+                                unfinished = not action["final"]
+                                metric.action["text"] += action["text"]
+                                calls[-1] = history[-1] = line
+                                results[-1] = last_screen_result = f"{line}   ok"
+                                await self.emit(
+                                    {
+                                        "type": "action_text",
+                                        "action_id": action_id,
+                                        "action": metric.action,
+                                    }
+                                )
+                                started = time.perf_counter()
+                                continue
+                        else:
+                            calls.append(call)
+                            # Only the first part of a long text says how it is entered.
+                            kept, unfinished = True, "inserted" in action
                         if step == 0 and len(calls) == 1 and self.drafted:
                             done = await self.drafted
                             if done is not None:
@@ -1403,6 +1461,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                     if pause_s is None or planned_without_draft:
                         raise self.lost_reply
+                    if unfinished:
+                        history[-1] += (
+                            "   CUT OFF: the connection to the model broke before the rest of this text was typed; "
+                            "look at where it ends and append the rest, with a space in front if the next word needs one"
+                        )
+                    else:
+                        pass
                     # Note (Jiaxin Deng): what ran before the break is in the history and the next step looks again, so nothing is done twice.
                     logger.warning(
                         f"Lost the model's reply, looking again in {pause_s} s: {self.lost_reply!r}"
