@@ -1902,6 +1902,57 @@ def test_what_is_not_a_control_is_clicked_on_the_look_after_a_skip(
     run_script(monkeypatch, ["click 156 162\n"] * 2 + ["done"], check, content)
 
 
+# A button component: the button is in its shadow root, its label in the page and only shown in its slot.
+SLOTTED = f"""<ul style="margin:0"><li style="{BOX};list-style:none"><x-btn id=t>Accept</x-btn><b id=who>Ann</b></li></ul><script>
+customElements.define('x-btn', class extends HTMLElement {{ connectedCallback() {{
+  this.attachShadow({{mode: 'open'}}).innerHTML = '<button style="width:110px;height:60px" onclick="window.clicks = 1">INSIDE</button>' }} }})
+</script>"""
+
+
+@pytest.mark.parametrize(
+    "inside",
+    [
+        "<slot></slot>",
+        "<span><slot></slot></span>",
+        "<slot>Button</slot>",
+        "<x-label><slot></slot></x-label>",
+    ],
+)
+@pytest.mark.parametrize(
+    "change,clicked",
+    [
+        ("n => { t.textContent = ['Decline', 'Unfollow', 'Block'][n - 1] }", False),
+        ("n => { who.textContent = ['Bob', 'Cleo', 'Dan'][n - 1] }", False),
+        ("n => { if (n === 1) t.textContent = 'Decline' }", True),
+    ],
+    ids=["another-label", "another-row", "same-label"],
+)
+def test_a_button_component_is_known_by_the_label_in_its_slot(
+    monkeypatch: pytest.MonkeyPatch, inside: str, change: str, clicked: bool
+) -> None:
+    original, looks = Executor.step_text, 0
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        nonlocal looks
+        text = await original(self, task, history)
+        looks += 1
+        if looks <= 3:
+            await self.page.evaluate(change, looks)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "SKIPPED" in texts[1]
+        assert await page.evaluate("window.clicks || 0") == clicked
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(
+        monkeypatch,
+        ["click 120 162\n"] * 2 + ["done"],
+        check,
+        SLOTTED.replace("INSIDE", inside),
+    )
+
+
 def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> None:
     original, reads = Executor.focused, 0
 

@@ -38,13 +38,18 @@ SNAP_JS = (
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
 # Open shadow roots and frames of the same origin are searched too; a frame counts from its own corner.
 CONTROL_JS = (
-    "const ROWS='li,tr,[role=row],[role=listitem]',row=new Map(),lists=new Map(),own=e=>e.tagName+e.textContent;"
+    "const ROWS='li,tr,[role=row],[role=listitem]',row=new Map(),lists=new Map();"
+    # The label of a button component is in the page and only shown in its slot.
+    "const said=e=>e.textContent+[...e.querySelectorAll('slot')].flatMap(s=>s.assignedNodes({flatten:true}))"
+    ".map(n=>n.textContent).join('');const own=e=>e.tagName+said(e);"
+    # The row of a button in a shadow root can be outside it.
+    "const rowOf=e=>{for(;e;e=e.getRootNode().host){const r=e.closest(ROWS);if(r)return r}return null};"
     # Outside a marked row, the parent stands for the row, unless it is the page itself or holds controls of one name,
     # as a list of rows does: text that changes anywhere in those says nothing about this control.
     f"const list=p=>{{if(!lists.has(p)){{const names=[...p.querySelectorAll('{CONTROLS}')].map(own);"
     "lists.set(p,p===p.ownerDocument.body||new Set(names).size<names.length)}return lists.get(p)};"
-    "const around=e=>e.closest(ROWS)||(e.parentElement&&!list(e.parentElement)?e.parentElement:null);"
-    "const text=e=>{const r=around(e);if(r&&!row.has(r))row.set(r,r.textContent);return own(e)+'|'+(r?row.get(r):'')};"
+    "const around=e=>rowOf(e)||(e.parentElement&&!list(e.parentElement)?e.parentElement:null);"
+    "const text=e=>{const r=around(e);if(r&&!row.has(r))row.set(r,said(r));return own(e)+'|'+(r?row.get(r):'')};"
     # A frame can be drawn larger or smaller than the page in it.
     "const corner=f=>{const r=f.getBoundingClientRect(),sx=r.width/f.offsetWidth||1,sy=r.height/f.offsetHeight||1;"
     "return [r.x+f.clientLeft*sx,r.y+f.clientTop*sy,sx,sy]};"
@@ -76,7 +81,7 @@ CONTROL_JS = (
     f"const all=()=>roots().flatMap(root=>[...root.querySelectorAll('{CONTROLS},[contenteditable],video,canvas')]);"
     # An element that holds others is known by its row alone: its text is all of theirs. A dialog that was hidden and
     # has opened is not what was there.
-    "const mark=e=>{const r=e.closest(ROWS);if(r&&!row.has(r))row.set(r,r.textContent);"
+    "const mark=e=>{const r=rowOf(e);if(r&&!row.has(r))row.set(r,said(r));"
     "return [e.childElementCount?'':own(e)+(e.currentSrc||e.src||''),r?row.get(r):'',"
     "e.checkVisibility({opacityProperty:true,visibilityProperty:true}),e.childElementCount?'':e.textContent]};"
 )
@@ -146,7 +151,7 @@ IN_PLACE_JS = (
     "const same=live(c)&&text(c)===old?[c]:all().filter(e=>was.get(e)!==old&&text(e)===old);"
     "const digits=()=>bare(text(c))===bare(old),named=()=>own(c)===name||(eased&&bare(own(c))===bare(name));"
     "const longer=()=>grown(old.slice(name.length+1),text(c).slice(own(c).length+1),name.slice(c.tagName.length));"
-    "const kept=()=>named()&&(c.closest(ROWS)?eased&&(digits()||longer()):eased||digits());"
+    "const kept=()=>named()&&(rowOf(c)?eased&&(digits()||longer()):eased||digits());"
     "const now=same.length||!live(c)||!kept()?same:[c];"
     "if(!now.length)return (live(c)&&[aim,land].some(p=>on(rect(c),...p)))||layout.some(([e,r,t])=>!on(r,...aim)&&"
     "(live(e)||drawn.has(t))&&[aim,land].some(p=>on(rect(live(e)?e:drawn.get(t)),...p)))?false:null;"
