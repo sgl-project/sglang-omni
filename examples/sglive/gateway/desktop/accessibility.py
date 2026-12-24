@@ -97,11 +97,18 @@ def attribute(
     return value if error == AX.kAXErrorSuccess else None
 
 
-def label(element: AXUIElementRef) -> str:
+def explicit_label(element: AXUIElementRef) -> str:
     for name in ("AXTitle", "AXDescription", "AXPlaceholderValue"):
         text = attribute(element, name)
         if text:
             return " ".join(str(text).split())[:100]
+    return ""
+
+
+def label(element: AXUIElementRef) -> str:
+    text = explicit_label(element)
+    if text:
+        return text
     subrole = attribute(element, "AXSubrole")
     return {
         "AXCloseButton": "Close window",

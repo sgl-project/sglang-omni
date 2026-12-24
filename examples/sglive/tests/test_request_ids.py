@@ -78,6 +78,7 @@ class Session:
         self.steps = asyncio.Semaphore(0)
         self.acted: list[str] = []
         self.failure: Exception = ValueError("no such model")
+        self.answer = "Friday"
 
     async def route(self, http, url, model, words: str, *context) -> dict:
         if words == "route slowly":
@@ -89,7 +90,7 @@ class Session:
         if name == "fail":
             raise self.failure
         if name == "ask":
-            assert await agent.ask("Which day?") == "Friday"
+            assert await agent.ask("Which day?") == self.answer
         while name == "work":
             await self.steps.acquire()
             if not await agent.allowed(TYPE, None):
@@ -305,6 +306,7 @@ def test_speech_that_interrupts_a_routed_text_names_it_before_it_ends(
         (PlaywrightError('Keyboard.press: Unknown key: "Nope"'), "internal"),
         (PlaywrightError("unknown key 'nope'"), "internal"),
         (PlaywrightError("Unknown macOS shortcut 'nope'"), "internal"),
+        (PlaywrightError("Unknown macOS keys to hold 'nope'"), "internal"),
     ],
 )
 def test_an_error_says_what_failed(
@@ -337,6 +339,44 @@ def test_on_a_mac_the_client_window_may_answer_a_question(
             await until(lambda: "a" in socket.ended())
             assert monitor.client_process_id is None
             assert socket.of("done")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("owner", ["a", None])
+def test_a_reply_starts_no_task_that_its_client_cannot_follow(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owner: str | None
+) -> None:
+    """A reply has no request id, so a task that it started would have none either."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            session.answer = "new task: open"
+            socket.send(text("ask", owner))
+            await until(lambda: socket.of("assistant_message"))
+            question = socket.of("assistant_message")[0]["id"]
+            socket.send(
+                {"type": "question_response", "id": question, "text": session.answer}
+            )
+            await until(lambda: socket.of("done"))
+            assert session.acted == (["ask"] if owner else ["open"])
+            assert all(event.get("request") == owner for event in socket.of("task"))
+
+    asyncio.run(run())
+
+
+def test_a_text_with_an_id_replaces_the_task_that_asks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("ask", "a"))
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(text("new task: open", "b"))
+            await until(lambda: len(socket.ended()) == 2)
+            assert session.acted == ["open"]
+            assert socket.ended() == ["a", "b"]
+            assert [event["request"] for event in socket.of("task")] == ["a", "b"]
 
     asyncio.run(run())
 

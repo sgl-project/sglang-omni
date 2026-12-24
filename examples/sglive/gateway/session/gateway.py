@@ -91,6 +91,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.question_replying: asyncio.Future[str] | None = None
         self.question_id = 0
         self.question_owner: tuple[Executor, asyncio.Task] | None = None
+        self.question_request: str | None = None
         self.speech_question_id: int | None = None
         self.front = None
         self.front_task = None
