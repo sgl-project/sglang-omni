@@ -293,10 +293,10 @@ class DesktopPage:
     def __init__(self) -> None:
         # Per-monitor DPI awareness, so screenshot pixels and pointer coordinates are the same pixels.
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        width, height = ImageGrab.grab().size
+        self.mouse = DesktopMouse()
+        width, height = self.mouse.size
         # The model sees the screen at its own aspect ratio, 1280 wide.
         VIEWPORT["height"] = round(VIEWPORT["width"] * height / width)
-        self.mouse = DesktopMouse()
         self.keyboard = DesktopKeyboard()
         # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
         self.no_controls: set[int] = set()
@@ -304,7 +304,7 @@ class DesktopPage:
     async def screenshot(
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
     ) -> bytes:
-        def grab() -> bytes:
+        def grab() -> tuple[bytes, tuple[int, int]]:
             try:
                 screen = ImageGrab.grab()
             except OSError as error:
@@ -314,9 +314,11 @@ class DesktopPage:
             )
             buffer = io.BytesIO()
             image.save(buffer, "JPEG", quality=quality)
-            return buffer.getvalue()
+            return buffer.getvalue(), screen.size
 
-        return await asyncio.to_thread(grab)
+        # Note (Damon1934): a cancelled capture can finish in the worker after a newer frame has arrived.
+        jpeg, self.mouse.size = await asyncio.to_thread(grab)
+        return jpeg
 
     async def wait_for_load_state(self, state: str, timeout: float = 0) -> None:
         pass

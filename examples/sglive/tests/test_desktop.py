@@ -1747,6 +1747,36 @@ def test_windows_elements_caches_empty_result_from_successful_read(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows capture")
+def test_windows_pointer_tracks_the_last_successful_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a desktop resize, a click at the screenshot center used to miss the screen center."""
+    controller = Mock()
+    monkeypatch.setattr(
+        windows_desktop.ctypes.windll.shcore, "SetProcessDpiAwareness", Mock()
+    )
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock())
+    monkeypatch.setattr(windows_desktop, "VIEWPORT", {"width": 1280, "height": 720})
+    frame = Image.new("RGB", (1920, 1080))
+    monkeypatch.setattr(windows_desktop.ImageGrab, "grab", lambda: frame)
+    page = windows_desktop.DesktopPage()
+    for size in ((1920, 1080), (1280, 720), (1600, 1200)):
+        frame = Image.new("RGB", size)
+        with Image.open(io.BytesIO(asyncio.run(page.screenshot()))) as shot:
+            page.mouse.move(shot.width / 2, shot.height / 2)
+        assert controller.position == (size[0] // 2, size[1] // 2)
+
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", Mock(side_effect=OSError("no screen"))
+    )
+    with pytest.raises(PlaywrightError):
+        asyncio.run(page.screenshot())
+    page.mouse.move(320, 180)
+    assert controller.position == (400, 300)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows capture")
 def test_a_failed_windows_capture_is_a_screen_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
