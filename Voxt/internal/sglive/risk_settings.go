@@ -32,10 +32,11 @@ var (
 		`|共享|需要密码|隐私|安全性|隐私与安全性|辅助功能|输入监控|自动化|App管理|录屏|录屏与系统录音|文件与文件夹|开发者工具|摄像头|麦克风` +
 		`|定位服务|本地网络|通讯录|联系人|设备控制和数据访问|日历|提醒事项|照片|语音识别|媒体与Apple Music|运动与健身|访问网页浏览器的通行密钥|从其他App粘贴)$`)
 
-	// harmlessPage has no switch that protects or shares the Mac, but for one that security names.
+	// harmlessPage has no switch that protects or shares the Mac, but for one that security names. A laptop's page Battery has its
+	// charge in the title.
 	harmlessPage = regexp.MustCompile(`(?i)^(?:appearance|displays|desktop & dock|wallpaper|screen saver|sound|keyboard|trackpad|mouse|game controllers|notifications` +
-		`|menu bar|control center|battery|date & time|language & region` +
-		`|外观|显示器|桌面与程序坞|墙纸|屏幕保护程序|声音|键盘|触控板|鼠标|游戏控制器|通知|菜单栏|控制中心|电池|日期与时间|语言与地区)$`)
+		`|menu bar|control center|battery(?: – .*)?|date & time|language & region` +
+		`|外观|显示器|桌面与程序坞|墙纸|屏幕保护程序|声音|键盘|触控板|鼠标|游戏控制器|通知|菜单栏|控制中心|电池(?: – .*)?|日期与时间|语言与地区)$`)
 	// harmlessSwitch asks on no page but one of security.
 	harmlessSwitch = regexp.MustCompile(`(?i)^(?:wi[-‑]fi|bluetooth|蓝牙|allow notifications|允许通知)$`)
 

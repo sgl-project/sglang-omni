@@ -33,11 +33,12 @@ SECURITY = re.compile(
     r"|定位服务|本地网络|通讯录|联系人|设备控制和数据访问|日历|提醒事项|照片|语音识别|媒体与Apple Music|运动与健身|访问网页浏览器的通行密钥|从其他App粘贴)$",
     re.IGNORECASE,
 )
-# No switch there protects or shares the Mac, but for one that SECURITY names.
+# No switch there protects or shares the Mac, but for one that SECURITY names. A laptop's page Battery has its
+# charge in the title.
 HARMLESS_PAGE = re.compile(
     r"^(?:appearance|displays|desktop & dock|wallpaper|screen saver|sound|keyboard|trackpad|mouse|game controllers|notifications"
-    r"|menu bar|control center|battery|date & time|language & region"
-    r"|外观|显示器|桌面与程序坞|墙纸|屏幕保护程序|声音|键盘|触控板|鼠标|游戏控制器|通知|菜单栏|控制中心|电池|日期与时间|语言与地区)$",
+    r"|menu bar|control center|battery(?: – .*)?|date & time|language & region"
+    r"|外观|显示器|桌面与程序坞|墙纸|屏幕保护程序|声音|键盘|触控板|鼠标|游戏控制器|通知|菜单栏|控制中心|电池(?: – .*)?|日期与时间|语言与地区)$",
     re.IGNORECASE,
 )
 # Asks on no page but one of SECURITY.

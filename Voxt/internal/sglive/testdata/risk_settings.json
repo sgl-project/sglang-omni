@@ -115,6 +115,8 @@
     ["System Settings", "Desktop & Dock", "checkbox", "Automatically hide and show the Dock"],
     ["System Settings", "Wi-Fi", "checkbox", "Wi-Fi"],
     ["System Settings", "Displays", "checkbox", "True Tone"],
+    ["System Settings", "Battery – ￼ Fully Charged", "radio", "Last 10 Days"],
+    ["系统设置", "电池 – ￼ 已充满", "radio", "过去10天"],
     ["System Settings", "Appearance", "radio", "Always"],
     ["Notes", "Network", "checkbox", "Firewall"],
     ["Safari", "System Settings", "checkbox", "Remote Login"],
