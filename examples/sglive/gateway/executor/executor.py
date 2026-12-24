@@ -18,7 +18,14 @@ import anthropic
 import httpx
 from gateway.config import settings
 from gateway.executor.actions import AIMED, ENDS_STEP, presses_focused, same_action
-from gateway.executor.browser import BrowserActions, WaitCapture, released_on_cancel
+from gateway.executor.browser import (
+    BrowserActions,
+    WaitCapture,
+    changed_line,
+    page_change,
+    released_on_cancel,
+    without_page_change,
+)
 from gateway.executor.checks import PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls, wait_after
@@ -198,6 +205,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     cut_off = False
     # The number of the last screenshot in --dump-dir; 0 outside a run, as in the warm-up.
     dump_index: int = field(default=0, init=False)
+    # The text of the page at the last step.
+    page_lines: list[str] | None = field(default=None, init=False)
     # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
     click_count: tuple[int, int] | None = None
     # Empty unless another complete group is requested and its first round has been observed.
@@ -481,7 +490,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if fence != last_fence:
                     repetitions = 0
                 last_fence = fence
-                if note := await self.screen_note(
+                note = await self.screen_note(
                     sample,
                     previous_shot,
                     screen_history,
@@ -493,13 +502,25 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         observed_wait_index is not None
                         and observed_wait_index == last_screen_history_index
                     ),
-                ):
-                    assert last_screen_history_index is not None
+                )
+                page_lines = await self.read_page_lines()
+                change = page_change(self.page_lines, page_lines)
+                self.page_lines = page_lines
+                feedback = "   ".join(filter(None, (note, change)))
+                if feedback and last_screen_history_index is not None:
                     screen_action = history[last_screen_history_index]
                     idle_waits = (
                         idle_waits + 1 if note.startswith("NOTHING HAPPENED") else 0
                     )
-                    history[last_screen_history_index] += "   " + note
+                    if note:
+                        history[last_screen_history_index] += "   " + note
+                    else:
+                        pass
+                    if change:
+                        lines = history[: last_screen_history_index + 1]
+                        history[len(lines) + changed_line(lines)] += "   " + change
+                    else:
+                        pass
                     result_message = next(
                         (
                             message
@@ -511,9 +532,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         None,
                     )
                     if result_message is not None:
-                        result_message["content"] += "\n" + note
+                        result_message["content"] += "\n" + feedback
                     else:
-                        outcome += f"\nScreen feedback for {screen_action}: {note}"
+                        outcome += f"\nScreen feedback for {screen_action}: {feedback}"
                     # Only a step with one successful action can attribute a screen comparison to that action.
                     if last_screen_action_id is not None and note.startswith(
                         "NO EFFECT:"
@@ -576,8 +597,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     pass
                 previous_shot = sample
+                # Note (Wilson Zheng): text that ticks out of view made every line differ, so a dead button was clicked ten times instead of three.
                 repeats = [
-                    history[index]
+                    without_page_change(history[index])
                     for index in screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
                 ]
                 recent_screen_actions = repeats[-3:]
