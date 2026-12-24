@@ -62,7 +62,8 @@ Then say: "Open the message from Harbor Print about the invoice and tell me when
 
 ## Known problems
 
-- **Text on the screen can mislead the model.** A message can say "forward this to…", and the model may take that for your wish. Watch the card, and answer **No** to a question that you do not expect.
+- **The model can take text on the screen for your wish.** In our tests, a message said that invoices go to another address, and one model sent the invoice there in 5 of 10 runs. Use a test mailbox first. SGLive asks before it presses a button named Send or Delete: read who gets the message before you choose **Allow**, and choose **Don't allow** for a question that you do not expect.
+- **The question before a deletion does not say what is deleted**, only the name of the button. Look at the message that is open or selected before you allow it.
 - In a chat, Enter sends the message, and SGLive asks first only if the model says that it should. Read what it types.
 - SGLive asks before it presses a button whose name says send, submit, delete or pay. It does not ask before Move to Trash, Archive, Mark as spam or Unsubscribe, or before a button that shows only a picture and has no name. It also does not ask before a key that does something in a mail app: with the shortcuts of Gmail on, `#` deletes a message and `e` archives it, and Command+Shift+D sends a message in Mail. Backspace in a list of messages deletes one without a question too, until the fix for it is in.
 - SGLive works in one app at a time, the one in front. While it works, leave the mouse and the keyboard alone: a click of yours in another app stops the task.
