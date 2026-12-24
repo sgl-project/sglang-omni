@@ -132,16 +132,12 @@ class BatchedStreamingVAEDecoder:
                         self.window_history[stream_id] = window[:, :, start_frame:]
                         windows = windows_by_frame_count.setdefault(window.size(-1), {})
                         windows[stream_id] = window
-                    audio_by_stream_id: dict[Hashable, torch.Tensor] = {}
+                    audio_by_stream_id = dict.fromkeys(stream_ids)
                     for windows in windows_by_frame_count.values():
                         decoded = self.vae.decode(torch.cat(list(windows.values())))
                         audio = decoded[:, :, -patch_size * audio_samples_per_latent :]
                         audio_by_stream_id.update(zip(windows, audio.split(1)))
-                    audio_patches.append(
-                        torch.cat(
-                            [audio_by_stream_id[stream_id] for stream_id in stream_ids]
-                        )
-                    )
+                    audio_patches.append(torch.cat(list(audio_by_stream_id.values())))
                 return torch.cat(audio_patches, dim=-1)
             else:
                 return self.decode_active_streams(chunks, stream_ids)

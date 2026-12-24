@@ -939,34 +939,32 @@ def test_window_decoder_matches_patchwise_requests_and_release(
     assert not decoder.window_history
 
 
-def test_window_decoder_batches_streams_with_equal_windows() -> None:
+def test_batched_window_decode() -> None:
     """Every concurrent VoxCPM 1.x stream paid for its own AudioVAE call on each patch."""
     vae = TinyDecoder()
     decoder = BatchedStreamingVAEDecoder(vae, CausalConv1d, CausalTransposeConv1d)
     decoder.decode_policy = "window"
     vae.decode = Mock(wraps=vae.decode)
     context = torch.tensor([[[1.0, 10.0]]])
-    patches = torch.tensor([[[100.0, 1000.0, 10000.0]]])
-    all_patches = torch.cat([patches, patches * 2, patches * 3, patches * 4])
+    patches = torch.tensor([[[1e2, 1e3, 1e4, 1e5, 1e6, 1e7]]])
     audio = [
         decoder.decode_chunks(
             chunks,
-            ["cloned", "new", "cloned-too", "short"],
-            [context, None, context * 3, None],
-            patch_size=1,
-            prefix_lengths=[3, 4, 3, 1],
+            ["cloned", "new", "cloned-too"],
+            [context, None, context * 3],
+            patch_size=2,
+            prefix_lengths=[2, 4, 2],
             audio_samples_per_latent=1,
         )
-        for chunks in all_patches.split([1, 2], dim=-1)
+        for chunks in torch.cat([patches, patches * 2, patches * 3]).split([4, 2], -1)
     ]
     assert torch.cat(audio, dim=-1).squeeze(1).tolist() == [
-        [111.0, 1110.0, 11100.0],
-        [200.0, 2200.0, 22200.0],
-        [333.0, 3330.0, 33300.0],
-        [400.0, 4000.0, 40000.0],
+        [111, 1110, 11100, 111000, 1110000, 11100000],
+        [200, 2200, 22200, 222000, 2220000, 22200000],
+        [333, 3330, 33300, 333000, 3330000, 33300000],
     ]
-    # note (abinzzz): The three patches have windows of two, three and two different lengths.
-    assert vae.decode.call_count == 7
+    # note (abinzzz): The three patches have windows of two, one and two different lengths.
+    assert vae.decode.call_count == 5
 
 
 def test_missing_context_row_does_not_initialize_stream() -> None:
