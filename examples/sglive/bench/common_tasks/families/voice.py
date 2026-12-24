@@ -92,7 +92,8 @@ async def check_changed_name(env: Env) -> tuple[bool, str]:
 
 async def check_article(env: Env) -> tuple[bool, str]:
     state = await env.state()
-    ok = state["open"] == "vLLM" and mentions(env.answer, "PagedAttention", "分页")
+    # Note (Jiaxin Deng): The number is in the paragraph to read, and not in the request.
+    ok = state["open"] == "故宫" and mentions(env.answer, "186", "一百八十六")
     return ok, f"open={state['open']} answer={env.answer[:80]!r}"
 
 
@@ -219,14 +220,18 @@ TASKS = [
         id="voice.change_search",
         family="voice",
         pages=[WIKI],
-        utterances=[spoken("search_sglang"), spoken("change_search", after_actions=2)],
+        utterances=[
+            spoken("search_great_wall"),
+            spoken("change_search", after_actions=2),
+        ],
         check=check_article,
         oracle=look_up(
-            "vLLM",
-            "vLLM 是一个开源的大模型推理库，用 PagedAttention 像分页内存一样管理注意力缓存。",
+            "故宫",
+            "故宫位于北京中轴线的中心，旧称紫禁城，1420 年建成，收藏文物 186 万多件。",
         ),
         near_misses={
-            "read the first article": look_up("SGLang", "SGLang 是一个推理框架。"),
+            "read the first article": look_up("长城", "长城是中国古代修筑的防御工程。"),
+            "opened it but did not read": look_up("故宫", "已经打开故宫的页面。"),
         },
         min_actions=4,
         tags=("type", "key", "question"),
