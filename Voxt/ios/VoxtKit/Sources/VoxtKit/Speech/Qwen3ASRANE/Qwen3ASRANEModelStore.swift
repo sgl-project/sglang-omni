@@ -171,19 +171,35 @@ public final class Qwen3ASRANEModelStore: Sendable {
                     name: "models.asr17", reserveBytes: LocalRecognitionChoice.qwen3_17B.compileSpace, reuseFolders: [store.rootDirectory])
     }
 
-    /// Moves the downloader's checked files into place of an older version. Interrupted after the removal, the next launch
-    /// finds the checked files in the staging and installs them.
+    /// The older version, from the install of the new one until that has compiled.
+    private var replacedDirectory: URL { rootDirectory.appendingPathExtension("older") }
+
+    /// Moves the downloader's checked files into place of an older version. Interrupted after the older one has moved, the
+    /// next launch finds the checked files in the staging and installs them.
     func install(from ready: URL) throws {
         defer { statusCache.set(nil) }
         ModelLoad.forget(LocalRecognitionChoice.qwen3_17B)
         let fm = FileManager.default
         try? fm.removeItem(at: ready.appendingPathComponent("manifest.json"))
-        try? fm.removeItem(at: rootDirectory)
+        if isOlder {
+            try? fm.removeItem(at: replacedDirectory)
+            try fm.moveItem(at: rootDirectory, to: replacedDirectory)
+        } else { try? fm.removeItem(at: rootDirectory) }
         try fm.moveItem(at: ready, to: rootDirectory)
         var root = rootDirectory, values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? root.setResourceValues(values)
         try? fm.removeItem(at: stagingDirectory)
+    }
+
+    /// The new version did not compile: the older one takes its place again.
+    func restoreOlder() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: replacedDirectory.path) else { return }
+        try? fm.removeItem(at: rootDirectory)
+        try? fm.moveItem(at: replacedDirectory, to: rootDirectory)
+        statusCache.set(nil)
+        if isCompiled { ModelLoad.remember(LocalRecognitionChoice.qwen3_17B) }
     }
 
     public func fileURL(for relativePath: String) -> URL {
@@ -287,6 +303,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
         try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         var url = compiledMarkerURL
         try? Data(install.utf8).write(to: url, options: .atomic)
+        try? fm.removeItem(at: replacedDirectory)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? url.setResourceValues(values)
@@ -301,6 +318,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
         defer { statusCache.set(nil) }
         ModelLoad.forget(LocalRecognitionChoice.qwen3_17B)
         let fm = FileManager.default
+        try? fm.removeItem(at: replacedDirectory)
         if fm.fileExists(atPath: rootDirectory.path) {
             try fm.removeItem(at: rootDirectory)
         }

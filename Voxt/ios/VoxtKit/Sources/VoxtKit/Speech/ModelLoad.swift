@@ -102,6 +102,15 @@ public final class ModelLoad: @unchecked Sendable {
         try? FileManager.default.removeItem(at: records.appendingPathComponent(choice.rawValue))
     }
 
+    /// This install compiled the model.
+    static func remember(_ choice: some LocalModelChoice) {
+        var folder = records, values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? folder.setResourceValues(values)
+        try? Data(Qwen3ASRANEModelStore.currentInstall.utf8).write(to: folder.appendingPathComponent(choice.rawValue), options: .atomic)
+    }
+
     private init(_ choice: any LocalModelChoice) throws {
         self.choice = choice
         let install = try? String(contentsOf: Self.records.appendingPathComponent(choice.rawValue), encoding: .utf8)
@@ -151,11 +160,7 @@ public final class ModelLoad: @unchecked Sendable {
 
     private func ready<T>(_ model: T) -> T {
         end(failed: false)
-        var folder = Self.records, values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? folder.setResourceValues(values)
-        try? Data(Qwen3ASRANEModelStore.currentInstall.utf8).write(to: folder.appendingPathComponent(choice.rawValue), options: .atomic)
+        Self.remember(choice)
         return model
     }
 

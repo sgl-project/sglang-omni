@@ -1112,6 +1112,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
             } catch is CancellationError {
                 self.refreshStatus()
             } catch {
+                self.store.restoreOlder()
                 self.phase = .failed(error.localizedDescription)
             }
         }

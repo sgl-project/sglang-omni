@@ -21,8 +21,8 @@ import Testing
         return (store, whole)
     }
 
-    private func manager(_ store: Qwen3ASRANEModelStore, _ fixture: ModelsFixture) -> Qwen3ASRANEModelManager {
-        let manager = Qwen3ASRANEModelManager(engine: Qwen3ASRANESpeechEngine(store: store, capabilityProvider: { .supported })) {
+    private func manager(_ store: Qwen3ASRANEModelStore, _ fixture: ModelsFixture, _ device: Qwen3ASRANEDeviceCapability = .supported) -> Qwen3ASRANEModelManager {
+        let manager = Qwen3ASRANEModelManager(engine: Qwen3ASRANESpeechEngine(store: store, capabilityProvider: { device })) {
             func configuration(_ name: String) -> URLSessionConfiguration {
                 let c = URLSessionConfiguration.ephemeral
                 c.protocolClasses = [ChunkServer.self]
@@ -140,5 +140,24 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: store.fileURL(for: "enc.bin").path))
         for (path, data) in files { #expect(try Data(contentsOf: store.fileURL(for: path)) == data) }
         #expect(!FileManager.default.fileExists(atPath: store.stagingDirectory.path))
+        let kept = store.rootDirectory.appendingPathExtension("older")
+        #expect(FileManager.default.fileExists(atPath: kept.path), "kept until the new one has compiled")
+        store.markCompiled()
+        #expect(!FileManager.default.fileExists(atPath: kept.path))
+    }
+
+    /// The new version does not compile: the older one is back, and the new one is offered again.
+    @Test func aNewVersionThatDoesNotCompileGivesTheOlderOneBack() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let older = ["cai/main.bin": Data("old".utf8), "enc.bin": Data("kept".utf8), "vocab.json": Data("{}".utf8)]
+        let (store, fixture) = try make(dir, older: older)
+        let manager = manager(store, fixture, .unsupportedOS)  // its compile fails before it reads a file
+        manager.busy = { false }
+        manager.startDownload()
+        await wait("failed") { if case .failed = manager.phase { true } else { false } }
+        #expect(store.isDownloaded && store.isOlder)
+        for (path, data) in older { #expect(try Data(contentsOf: store.fileURL(for: path)) == data) }
+        #expect(!FileManager.default.fileExists(atPath: store.rootDirectory.appendingPathExtension("older").path))
     }
 }
