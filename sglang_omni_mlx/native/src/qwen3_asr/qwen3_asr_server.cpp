@@ -88,7 +88,6 @@ public:
         omni_common::FormFlag(
             asr_service::TextField(form, "guess_auto_language")) &&
         !options.language.has_value() && !guessed_text.has_value() &&
-        options.repetition_penalty == 1.0f &&
         !omni_common::FormFlag(asr_service::TextField(form, "preview"));
     // note (XXXXRT666): a session holds one prompt's windows, and longer audio
     // is decoded in chunks.
@@ -117,8 +116,7 @@ public:
       }
       // note (XXXXRT666): the session's shadow Final decided the early text on
       // more audio than the preview did.
-      if (final_reuse.shadow_guess.has_value() &&
-          options.repetition_penalty == 1.0f) {
+      if (final_reuse.shadow_guess.has_value()) {
         const auto guesses = [&](const qwen3_asr::FinalPreviewGuess &guess) {
           return options.language.has_value()
                      ? transcriber_.RetainedPrefix(guess.text, 0).prefix_ids

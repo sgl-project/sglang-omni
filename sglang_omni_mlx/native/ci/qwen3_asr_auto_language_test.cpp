@@ -164,10 +164,10 @@ void AppendAudio(RealtimeSession &session,
   Require(handled, "realtime session closed during audio append");
 }
 
-void TestWrongAutoLanguageGuess(TranscriptionWorker &worker,
-                                const Qwen3ASRTranscriber &transcriber,
-                                const std::vector<float> &final_audio_samples,
-                                bool uses_draft) {
+void TestAutoLanguageGuesses(TranscriptionWorker &worker,
+                             const Qwen3ASRTranscriber &transcriber,
+                             const std::vector<float> &final_audio_samples,
+                             bool uses_draft, float repetition_penalty) {
   const std::string guessed_language = "Chinese";
   const std::string guessed_text = "这是故意错误的转录内容。";
   TranscriptionOptions baseline_options;
@@ -176,6 +176,7 @@ void TestWrongAutoLanguageGuess(TranscriptionWorker &worker,
   baseline_options.stop_at_end_of_text = true;
   baseline_options.stop_on_token_loop = true;
   baseline_options.layout = AudioLayout::kReference;
+  baseline_options.repetition_penalty = repetition_penalty;
 
   TranscriptionOptions candidate_options = baseline_options;
   std::vector<int> guessed_token_ids;
@@ -205,26 +206,40 @@ void TestWrongAutoLanguageGuess(TranscriptionWorker &worker,
   Require(*baseline_result.language != guessed_language &&
               baseline_result.text != guessed_text,
           "the test's language and transcript guess was not incorrect");
-  Require(candidate_result.text == baseline_result.text,
-          "incorrect guessed language or transcript changed the final text");
-  Require(candidate_result.language == baseline_result.language,
-          "incorrect guessed language or transcript changed detected language");
-  Require(
-      candidate_result.generated_token_count ==
-          baseline_result.generated_token_count,
-      "incorrect guessed language or transcript changed generated token count");
+  RequireSameFinalOutput(baseline_result, candidate_result,
+                         "incorrect auto-language guess");
   Require(candidate_result.verified_guess_token_count ==
               static_cast<int>(candidate_options.guessed_token_ids.size()),
           "the target did not verify every token in the wrong guess");
   Require(candidate_result.accepted_guess_token_count <
               candidate_result.verified_guess_token_count,
           "the target accepted the deliberately incorrect guess in full");
-  Require(candidate_result.finish_reason == baseline_result.finish_reason,
-          "incorrect guessed language or transcript changed finish reason");
   if (uses_draft) {
     Require(candidate_result.draft_statistics.verify_round_count > 0 &&
                 candidate_result.draft_statistics.proposed_token_count > 0,
             "DFlash comparison did not verify draft proposals");
+  } else if (repetition_penalty != 1.0f) {
+    auto &guesses = candidate_options.guessed_token_ids;
+    worker.Transcribe(
+        [&transcriber, &guesses, &baseline_result](const std::atomic<bool> &) {
+          guesses = transcriber.AutoLanguageGuesses(*baseline_result.language,
+                                                    baseline_result.text);
+          return TranscriptionResult();
+        },
+        NewCancelFlag());
+    guesses.resize(guesses.size() / 2);
+    Require(!guesses.empty(),
+            "penalized auto-language prefix must contain at least one token");
+    const auto partial = DecodeFinalTranscription(
+        worker, transcriber, final_audio_samples, candidate_options);
+    Require(partial.accepted_guess_token_count > 0 &&
+                partial.verified_guess_token_count ==
+                    static_cast<int>(guesses.size()) &&
+                partial.accepted_guess_token_count <
+                    partial.generated_token_count,
+            "penalized plain decoding must continue after accepted guesses");
+    RequireSameFinalOutput(baseline_result, partial,
+                           "penalized auto-language prefix");
   } else {
   }
 }
@@ -489,8 +504,10 @@ int main(int argc, char **argv) {
             "wrong_guess does not accept a follow-up WAV");
       } else {
       }
-      TestWrongAutoLanguageGuess(worker, *transcriber, audio_samples,
-                                 !draft_directory.empty());
+      for (float repetition_penalty : {1.0f, 1.1f}) {
+        TestAutoLanguageGuesses(worker, *transcriber, audio_samples,
+                                !draft_directory.empty(), repetition_penalty);
+      }
     } else if (test_mode == "rollback_guess_parity") {
       if (argc != 6) {
         throw std::invalid_argument(

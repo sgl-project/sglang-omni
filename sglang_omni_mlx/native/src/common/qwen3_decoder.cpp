@@ -436,14 +436,76 @@ mx::array Qwen3Decoder::DecodeBatch(const mx::array &embeddings,
   return mx::reshape(logits, {logits.shape(0), logits.shape(-1)});
 }
 
-void Qwen3Decoder::DecodePlain(
-    mx::array &next_token, std::vector<KVCache> &caches,
-    float repetition_penalty, const std::function<bool(int)> &commit,
-    const std::atomic<bool> &cancel, const std::vector<int> &capture_layers,
-    std::vector<std::vector<mx::array>> *captured) const {
-  // Note (Minyi Tang): only generated tokens are penalized, as on CUDA; the
-  // scales stay lazy so penalizing adds no host sync to the queued step.
-  mx::array penalty_by_token_id = mx::ones({config_.vocab_size}, mx::float32);
+mx::array RecordPenalizedTokens(const mx::array &penalty_by_token_id,
+                                const mx::array &token_ids,
+                                float repetition_penalty) {
+  if (token_ids.size() == 0) {
+    return penalty_by_token_id;
+  } else {
+    return mx::put_along_axis(penalty_by_token_id, token_ids,
+                              mx::array(repetition_penalty), 0);
+  }
+}
+
+mx::array ApplyRepetitionPenalty(const mx::array &logits,
+                                 const mx::array &penalty_by_token_id) {
+  const mx::array scores = mx::astype(logits, mx::float32);
+  return mx::where(mx::less(scores, mx::array(0.0f)),
+                   mx::multiply(scores, penalty_by_token_id),
+                   mx::divide(scores, penalty_by_token_id));
+}
+
+mx::array ApplyVerifyRepetitionPenalty(const mx::array &logits,
+                                       const mx::array &speculative_ids,
+                                       const mx::array &penalty_by_token_id,
+                                       float repetition_penalty) {
+  if (repetition_penalty == 1.0f) {
+    return logits;
+  } else {
+  }
+  const mx::array penalized =
+      ApplyRepetitionPenalty(logits, penalty_by_token_id);
+  const int token_count = speculative_ids.shape(0);
+  if (token_count == 0) {
+    return penalized;
+  } else {
+  }
+  // MLX may write duplicate indices in any order, so all copies must agree.
+  const mx::array same_token =
+      mx::equal(mx::expand_dims(speculative_ids, 1), speculative_ids);
+  const mx::array first_occurrence =
+      mx::min(mx::where(same_token, mx::arange(token_count, mx::int32),
+                        mx::array(token_count)),
+              1);
+  const mx::array uncommitted = mx::equal(
+      mx::take(penalty_by_token_id, speculative_ids, 0), mx::array(1.0f));
+  const int row_count = logits.shape(0);
+  const mx::array rows = mx::expand_dims(mx::arange(row_count, mx::int32), 1);
+  const mx::array needs_penalty =
+      mx::logical_and(mx::less(first_occurrence, rows), uncommitted);
+  const mx::array indices =
+      mx::broadcast_to(speculative_ids, {row_count, token_count});
+  const mx::array gathered = mx::take_along_axis(penalized, indices, 1);
+  const mx::array scaled =
+      ApplyRepetitionPenalty(gathered, mx::array(repetition_penalty));
+  return mx::put_along_axis(penalized, indices,
+                            mx::where(needs_penalty, scaled, gathered), 1);
+}
+
+void Qwen3Decoder::DecodePlain(mx::array &next_token,
+                               std::vector<KVCache> &caches,
+                               float repetition_penalty,
+                               const std::function<bool(int)> &commit,
+                               const std::atomic<bool> &cancel,
+                               const std::vector<int> &capture_layers,
+                               std::vector<std::vector<mx::array>> *captured,
+                               mx::array *penalty_by_token_id) const {
+  std::optional<mx::array> local_penalty;
+  if (repetition_penalty != 1.0f && penalty_by_token_id == nullptr) {
+    penalty_by_token_id =
+        &local_penalty.emplace(mx::ones({config_.vocab_size}, mx::float32));
+  } else {
+  }
   bool finished = false;
   while (!finished) {
     if (cancel.load()) {
@@ -458,13 +520,9 @@ void Qwen3Decoder::DecodePlain(
         Forward(embeddings, caches, capture_layers,
                 captured == nullptr ? nullptr : &captured->emplace_back()));
     if (repetition_penalty != 1.0f) {
-      penalty_by_token_id =
-          mx::put_along_axis(penalty_by_token_id, mx::reshape(token, {1}),
-                             mx::array(repetition_penalty), 0);
-      logits = mx::astype(logits, mx::float32);
-      logits = mx::where(mx::less(logits, mx::array(0.0f)),
-                         mx::multiply(logits, penalty_by_token_id),
-                         mx::divide(logits, penalty_by_token_id));
+      *penalty_by_token_id = RecordPenalizedTokens(
+          *penalty_by_token_id, mx::reshape(token, {1}), repetition_penalty);
+      logits = ApplyRepetitionPenalty(logits, *penalty_by_token_id);
     } else {
     }
     next_token = mx::argmax(logits);

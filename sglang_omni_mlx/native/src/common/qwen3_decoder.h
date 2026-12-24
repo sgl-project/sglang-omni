@@ -66,6 +66,18 @@ struct PrefilledSequence {
   mlx::core::array first_token;
 };
 
+mlx::core::array
+RecordPenalizedTokens(const mlx::core::array &penalty_by_token_id,
+                      const mlx::core::array &token_ids,
+                      float repetition_penalty);
+mlx::core::array
+ApplyRepetitionPenalty(const mlx::core::array &logits,
+                       const mlx::core::array &penalty_by_token_id);
+// Row i predicts after the committed output and the first i speculative ids.
+mlx::core::array ApplyVerifyRepetitionPenalty(
+    const mlx::core::array &logits, const mlx::core::array &speculative_ids,
+    const mlx::core::array &penalty_by_token_id, float repetition_penalty);
+
 class Qwen3Decoder {
 public:
   // Weights under prefix (layers, norm, embed_tokens), or at the top level
@@ -110,12 +122,16 @@ public:
   mlx::core::array Logits(const mlx::core::array &hidden_states) const;
   // Continues the queued next token; leaves its successor queued when commit
   // stops. Probes capture hidden states to resume the draft without prefill.
-  void DecodePlain(
-      mlx::core::array &next_token, std::vector<omni_common::KVCache> &caches,
-      float repetition_penalty, const std::function<bool(int)> &commit,
-      const std::atomic<bool> &cancel,
-      const std::vector<int> &capture_layers = {},
-      std::vector<std::vector<mlx::core::array>> *captured = nullptr) const;
+  // A supplied penalty vector includes all committed output on entry and
+  // return, excluding the queued token. A penalty of 1 leaves it untouched.
+  void
+  DecodePlain(mlx::core::array &next_token,
+              std::vector<omni_common::KVCache> &caches,
+              float repetition_penalty, const std::function<bool(int)> &commit,
+              const std::atomic<bool> &cancel,
+              const std::vector<int> &capture_layers = {},
+              std::vector<std::vector<mlx::core::array>> *captured = nullptr,
+              mlx::core::array *penalty_by_token_id = nullptr) const;
   std::vector<omni_common::KVCache> NewCaches() const;
   const Qwen3DecoderConfig &config() const { return config_; }
   // Greedy decoding of sequences together, left-padded to the longest prompt:
