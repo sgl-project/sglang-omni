@@ -84,6 +84,8 @@ user32.SetClipboardData.restype, user32.SetClipboardData.argtypes = wintypes.HAN
 ]
 user32.RegisterClipboardFormatW.restype = wintypes.UINT
 user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.GetClipboardSequenceNumber.argtypes = []
 UNICODE_TEXT = 13
 DWORD_ZERO = b"\x00\x00\x00\x00"
 # Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
@@ -112,7 +114,10 @@ def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
 
 
 def swap_clipboard(
-    text: str | None, *, exclude_from_history: bool = False
+    text: str | None,
+    *,
+    exclude_from_history: bool = False,
+    expected_sequence: int | None = None,
 ) -> str | None:
     """Puts text on the clipboard (None empties it) and returns the text that was there."""
     for _ in range(20):
@@ -122,6 +127,11 @@ def swap_clipboard(
     else:
         raise PlaywrightError("the clipboard is busy")
     try:
+        if (
+            expected_sequence is not None
+            and user32.GetClipboardSequenceNumber() != expected_sequence
+        ):
+            return None
         previous = None
         if handle := user32.GetClipboardData(UNICODE_TEXT):
             locked = kernel32.GlobalLock(handle)
@@ -265,10 +275,12 @@ class DesktopKeyboard:
         # Note (Jiaxin Deng): pasted, not keyed. Key presses pass through an active Chinese input method ("SGLang Omni"
         # came out as "SGL昂O模拟") and injected Unicode packets lost characters in Notepad ("SGLang 示示").
         previous = swap_clipboard(text, exclude_from_history=True)
+        # CloseClipboard synthesizes legacy text formats and bumps the sequence number, so read it after swap_clipboard.
+        owned_sequence = user32.GetClipboardSequenceNumber()
         try:
             await self.press("control+v")
         finally:
-            swap_clipboard(previous)
+            swap_clipboard(previous, expected_sequence=owned_sequence or None)
 
     async def type_keys(self, text: str) -> None:
         self.controller.type(text)
