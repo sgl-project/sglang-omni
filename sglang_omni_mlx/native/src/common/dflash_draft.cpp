@@ -23,7 +23,6 @@ namespace mx = mlx::core;
 
 namespace {
 
-constexpr int kQuantizationGroupSize = 64;
 // note (ZaneZhang-67): warm one useful plain token, then time four pipelined
 // steps.
 constexpr int kPlainProbeTokenCount = 5;
@@ -212,7 +211,7 @@ DraftNetwork::DraftNetwork(DraftCheckpoint draft,
                            const QuantizationBits &bits_for)
     : checkpoint_(omni_common::QuantizedCheckpoint(
           std::move(draft.weights), nlohmann::json::object(),
-          kQuantizationGroupSize, bits_for)),
+          kDraftQuantizationGroupSize, bits_for)),
       decoder_(checkpoint_, "",
                Qwen3DecoderConfig::FromJson(
                    draft.config.at("transformer_layer_config"))),

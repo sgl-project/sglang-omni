@@ -235,8 +235,21 @@ public struct Incoming: Sendable {
         do {
             return try JSONDecoder().decode(T.self, from: params ?? Data("{}".utf8))
         } catch {
-            throw RPCError(Code.badRequest, "Bad params for \(method ?? "?"): \(error)")
+            throw RPCError(Code.badRequest, "Bad params for \(method ?? "?"): \(Self.reason(error))")
         }
+    }
+
+    /// Which field is wrong, without its value: that can be what the user types.
+    private static func reason(_ error: Error) -> String {
+        let why: String, path: [any CodingKey]
+        switch error as? DecodingError {
+        case .keyNotFound(let key, let context)?: (why, path) = ("missing", context.codingPath + [key])
+        case .valueNotFound(_, let context)?: (why, path) = ("empty", context.codingPath)
+        case .typeMismatch(_, let context)?: (why, path) = ("of another type", context.codingPath)
+        case .dataCorrupted(let context)?: (why, path) = ("wrong", context.codingPath)
+        default: return "they cannot be read"
+        }
+        return path.isEmpty ? "they are \(why)" : "\(path.map(\.stringValue).joined(separator: ".")) is \(why)"
     }
 
     public func decodeResult<T: Decodable>(_ type: T.Type) throws -> T {

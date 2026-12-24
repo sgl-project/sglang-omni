@@ -88,11 +88,12 @@ class BarControl:
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:
             return
-        # Note (Jinyan): the Windows bar is read-only, so the browser receives the clicks and keys used to answer.
+        # Note (Jinyan): the Windows bar is read-only, so a browser client without hello.pid receives the clicks and keys used to answer.
         if (
             DESKTOP
             and not MACOS
             and not is_escape
+            and self.client_process_id is None
             and self.pending_confirm is None
             and self.pending_question is not None
             and self.owns_question(self.question_id, self.pending_question)
@@ -154,6 +155,10 @@ class BarControl:
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
             had_speech = bool(self.speech)
+            if self.dictating:
+                self.mark_speech_consumed(
+                    "Dictation ended when the microphone was muted."
+                )
             self.drop_speech()
             self.preroll.clear()
             self.carried = self.pending_audio = b""

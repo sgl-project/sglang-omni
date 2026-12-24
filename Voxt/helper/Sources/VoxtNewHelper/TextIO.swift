@@ -83,7 +83,7 @@ final class TextIO: @unchecked Sendable {
         try requireTrust()
         let frontApp = await front.current()
         let pid = frontApp.pid
-        guard let e = focusedElement(pid: pid_t(pid)) else { return FocusResult(pid: pid, app: pid != 0 ? frontApp : nil, error: "no focused element") }
+        guard let e = focusedElement(pid: pid_t(pid)) else { return FocusResult(pid: pid, app: pid != 0 ? frontApp : nil, error: "no focused element", systemPrompt: SystemPrompts.own(frontApp)) }
         var p: pid_t = 0
         AXUIElementGetPid(e, &p)
         var settable = DarwinBoolean(false)
@@ -94,7 +94,7 @@ final class TextIO: @unchecked Sendable {
         return FocusResult(pid: Int(p), app: owner, role: role, subrole: string(e, kAXSubroleAttribute),
                            editable: settable.boolValue || Self.textRoles.contains(role ?? "") || inEditableRegion(e),
                            selection: r.map { TextRange(location: $0.location, length: $0.length) },
-                           valueLength: string(e, kAXValueAttribute)?.utf16.count ?? 0)
+                           valueLength: string(e, kAXValueAttribute)?.utf16.count ?? 0, systemPrompt: SystemPrompts.own(frontApp, owner))
     }
 
     /// A web page's contenteditable region (WebKit and Chromium name its
@@ -321,6 +321,9 @@ final class TextIO: @unchecked Sendable {
         let targetOnly = p.targetOnly == true
         if targetOnly {
             let now = await front.current()
+            if p.yieldToPrompt == true, ScreenWindow.systemAsks(front: now) {
+                return PasteResult(posted: false, restored: false, clipboardTaken: false, ms: round1(monotonicMs() - t0), front: now, systemPrompt: true)
+            }
             guard let original = originalField(p.taskField), original.pid == p.targetPid, original.matches(taskField(in: now.pid, skipOwn: false)) else {
                 return PasteResult(posted: false, restored: false, clipboardTaken: false, ms: round1(monotonicMs() - t0))
             }
@@ -362,6 +365,7 @@ final class TextIO: @unchecked Sendable {
                 return TaskPaste.send(target: p.targetPid, front: now, original: self.originalField(p.taskField),
                                       focused: self.taskField(in: now.pid, skipOwn: false),
                                       ready: wrote && board.board.changeCount == ours,
+                                      asks: p.yieldToPrompt == true && ScreenWindow.systemAsks(front: now),
                                       start: t0, post: TaskPaste.post, putBack: {
                                           let restored = board.restore(ours)
                                           return (restored, !restored)

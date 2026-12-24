@@ -40,6 +40,9 @@ from gateway.session.tts import (
 
 # note (Wilson Zheng): people pause longer than httpx's 5 s between two spoken requests, and a new connection to a hosted endpoint took 0.6 s.
 HTTP_LIMITS = httpx.Limits(keepalive_expiry=60)
+# note (Wilson Zheng): an SGLang server closes after 5 s idle; a request sent around then failed in 36 of 150 tries through an SSH tunnel.
+# Note (Jiaxin Deng): so the first retry is immediate; the second gives a restarting server time. A 429 needs a longer wait, and by then the screenshot is old.
+RETRY_PAUSES_S = (0, 1)
 # A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
 # Note (Wilson Zheng): a desktop session names the user's own windows and texts, so it is kept only with --dump-dir.
 SESSION_LOG = (
@@ -58,14 +61,21 @@ MEMORY_BUDGET_CHARACTERS = 2000
 
 
 class ModelClient(httpx.AsyncClient):
-    """Sends a request again when the server closed the idle connection while the request was on its way."""
+    """Sends a request again when the model server dropped it or failed before any part of a reply."""
 
     async def send(self, request: httpx.Request, **options: bool) -> httpx.Response:
-        try:
-            return await super().send(request, **options)
-        except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
-            # note (Wilson Zheng): an SGLang server closes after 5 s idle; a request sent around then failed in 36 of 150 tries through an SSH tunnel.
-            return await super().send(request, **options)
+        for pause_s in RETRY_PAUSES_S:
+            try:
+                response = await super().send(request, **options)
+            except (httpx.NetworkError, httpx.RemoteProtocolError):
+                pass
+            else:
+                # Note (Jiaxin Deng): a proxy sends a 504 after a long wait of its own, which the user would sit through again.
+                if response.status_code < 500 or response.status_code == 504:
+                    return response
+                await response.aclose()
+            await asyncio.sleep(pause_s)
+        return await super().send(request, **options)
 
 
 class Gateway(Speech, Routing, Questions, BarControl, Front):
@@ -115,6 +125,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancelled_response_ids: dict[str, None] = {}
         self.cancel_pending = False
         self.front_seq = 0
+        self.front_delegate_ready = False
+        self.delegate_call_id: str | None = None
+        self.delegate_received_at: float | None = None
+        self.deferred_delegate: asyncio.Task | None = None
+        self.confirm_declined = False
+        self.stop_generation = 0
+        self.speech_generation = 0
+        self.consumed_speech_reason: str | None = None
+        self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
         self.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
         self.connecting: asyncio.Task[None] | None = None
@@ -127,6 +146,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         )
         self.quiet_s = 0.0
         self.speech_end: float | None = None
+        self.last_speech_end: float | None = None
         # What was said and done so far, in words: the memory every new request starts from.
         self.memory = SessionMemory(
             recent_events=MEMORY_RECENT_EVENTS,
@@ -135,11 +155,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.tts: SpeechSynthesizer | None = self.build_tts()
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
+        # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
+        self.tts_barge_in_speech_seconds = 0.0
+        self.is_tts_interrupted_by_voice = False
         self.ready_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
             "speech_end_to_first_action_ms": [],
+            "delegate_to_first_action_ms": [],
             "action_interval_ms": [],
             "interrupt_to_stop_ms": [],
             "asr_ms": [],
@@ -178,7 +202,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
         # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
-        if request_id is not None and event["type"] not in ("stopped", "screen_upload"):
+        # Note (Zihao Wang): TTS playback can outlive its request or be stopped by a later one, so TTS events carry no request id.
+        if request_id is not None and event["type"] not in (
+            "stopped",
+            "screen_upload",
+            "tts_audio",
+            "tts_done",
+            "tts_stop",
+        ):
             event = {"request": request_id, **event}
         else:
             pass
@@ -273,6 +304,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                     "speech_end_to_first_action_ms", (now - self.speech_end) * 1000
                 )
                 self.speech_end = None
+            if self.delegate_received_at is not None:
+                self.record(
+                    "delegate_to_first_action_ms",
+                    (now - self.delegate_received_at) * 1000,
+                )
+                self.delegate_received_at = None
             if self.last_action_t is not None:
                 self.record("action_interval_ms", (now - self.last_action_t) * 1000)
             self.last_action_t = now
@@ -290,6 +327,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             event = {**event, "summary": self.summary()}
+        elif event["type"] == "action_text":
+            action = event["action"]
+            self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
         elif event["type"] == "assistant_message":
             self.memory.record(EventKind.DIALOGUE, f"Assistant: {event['text']}")
         elif event["type"] == "done":
@@ -299,6 +339,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 else EventKind.RESULT
             )
             self.memory.record(kind, event["answer"][:200])
+            if self.delegate_call_id is not None:
+                await self.report_delegate_output(
+                    self.delegate_call_id, event.get("answer") or "Done."
+                )
         if event["type"] != "frame":
             await self.broadcast(event)
 
@@ -310,6 +354,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if reason == "superseded":
             pending = None
         else:
+            self.stop_generation += 1
             self.dictating, self.typed_target = False, None
             pending, self.pending = self.pending, None
             self.pending_text = None
@@ -327,6 +372,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.pending_confirm.set_result(False)
         active = self.task
         self.task = self.task_text = None
+        cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
+        self.delegate_received_at = None
         self.last_action_t = None
         # A spoken stop is itself the pending request.
         interrupted = [
@@ -368,6 +415,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.remember_cancelled_response(self.front_response_id)
                 self.cancel_pending = False
             await self.front_send({"type": "response.cancel"})
+        if cancelled_call_id is not None and self.front:
+            outcome = (
+                "Task superseded by a new request."
+                if reason == "superseded"
+                else f"Task stopped ({reason})."
+            )
+            await self.send_delegate_output(cancelled_call_id, outcome)
         await self.broadcast(
             {
                 "type": "stopped",

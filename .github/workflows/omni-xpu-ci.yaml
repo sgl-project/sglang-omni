@@ -119,6 +119,7 @@ jobs:
               - 'tests/unit_test/magenta_rt3/**'
               - 'tests/unit_test/irodori_tts/**'
               - 'tests/unit_test/voxcpm/test_model_core.py'
+              - 'tests/unit_test/voxcpm/test_runtime.py'
               - 'tests/unit_test/nemotron_voicechat/test_duplex_ar.py'
               - 'tests/unit_test/nemotron_voicechat/test_duplex_hooks.py'
               - 'tests/unit_test/nemotron_voicechat/test_streaming_codec.py'
@@ -389,6 +390,7 @@ jobs:
               tests/unit_test/irodori_tts/test_xpu.py \
               tests/unit_test/voxcpm/test_model_core.py::test_fractional_guidance_survives_graph_replay \
               tests/unit_test/voxcpm/test_model_core.py::test_audio_vae_graph_replay_matches_eager_decode \
+              tests/unit_test/voxcpm/test_runtime.py::test_one_patch_window_excludes_reference_from_offline_audio \
               tests/unit_test/magenta_rt3/test_engine_rows.py -v -x
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/nemotron_voicechat/test_duplex_ar.py \

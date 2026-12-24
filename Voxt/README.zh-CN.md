@@ -116,7 +116,7 @@ https://github.com/user-attachments/assets/ab31c202-9415-47a1-b1d3-bc91a7285e8b
 - **更多本地模型**：Nemotron 3.5 ASR 0.6B（28 种语言，实时显示文字）、Qwen3-ASR 1.7B (6bit)、Whisper Large v3 Turbo / Large v3 / Small（约 100 种语言）、Parakeet TDT 0.6B v3（25 种欧洲语言）、SenseVoice Small（中文、粤语、英语、日语、韩语）和 Cohere Transcribe 03-2026（14 种语言）。macOS 自带的系统听写也可以用，无需下载。
 - **Qwen3-ASR** 支持 30 种语言和 22 种中文方言，并且会用到你的词典；其他可下载的模型不用词典。
 - **加速模型**可在 Qwen3-ASR 1.7B (8bit 和 6bit)、Qwen3-ASR 0.6B (4bit)、MOSS-Transcribe-Diarize 和 Whisper Large v3 的卡片上开启。打开开关后，Qwen3-ASR 可下载 DFlash 草稿模型（726 MB，1.7B 的 8bit 和 6bit 共用，下载一次即可；0.6B 为 262 MB），MOSS 为 262 MB，Whisper 可下载 Distil 草稿模型（1.5 GB）。关闭开关后恢复普通解码，草稿模型留在本地。
-- **云端语音 API**，如果你更想用：OpenAI Transcribe、豆包（火山引擎）、智谱 GLM-ASR、阿里云百炼、阶跃星辰、小米 MiMo 和 Google Gemini。
+- **云端语音 API**，如果你更想用：OpenAI Transcribe、豆包（火山引擎）、智谱 GLM-ASR、阿里云百炼、阶跃星辰、小米 MiMo、Google Gemini 和 [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text)。
 
 ### 语言模型
 
@@ -137,7 +137,8 @@ https://github.com/user-attachments/assets/ab31c202-9415-47a1-b1d3-bc91a7285e8b
 | **语音识别** | 录音在你的 Mac 上识别，留在本机。这是默认设置。 | 这个功能把录音发给对应的语音识别服务。如果功能和模型支持，Voxt 还可能发送你写的识别上下文和识别提示词。打开“语音识别提示”后，支持这项功能的服务可能收到已启用词典里的词条，但不会收到别名。 |
 | **语言模型**（整理、翻译、改写、会议校对和总结） | 请求发给本机上的服务（Ollama、LM Studio、oMLX、SGLang MLX）时，内容留在本机。 | 处理每个请求的服务商会收到请求内容。根据功能和设置，请求可能包含语音识别出的文字、你选中或输入的文字、会议转录稿和之前的对话内容、你的识别上下文、你的规则和已启用词典里的内容，以及匹配到应用增强规则时的 App 名称。打开“发送截图”后，转录、翻译和改写可能带上目标窗口的截图；打开“发送复制的图片”后，改写可能改为带上你复制的图片。这两个开关默认都关。翻译改用备用模型时，备用模型的服务商也会收到同一个请求。 |
 
-- **音频从不发给语言模型。** 它收到的是文字，打开上面两个开关后才有图片。
+- **音频从不发给语言模型。** 它收到的是文字；只有打开上面两个开关，或者使用 SGLive 实验功能时，才有图片。
+- **SGLive 实验功能会发送屏幕画面。** 只有启动 Voxt 时设了 `VOXTNEW_SGLIVE` 才会启用。如果它的 gateway 带 `--client-screen` 运行，任务进行期间，Voxt 会把整个显示器的画面（不含 Voxt 自己的窗口），以及 App、窗口和其中控件的名称，发给你 Mac 上的这个 gateway，gateway 再发到你为它设置的模型地址，那可能是外部 API。这个显示器上能看到的其他内容也会在画面里。[工作方式](docs/sglive.md)（英文）。
 - **API Key 保存在 macOS 钥匙串里**，导出资料库时默认不包含密钥。在“设置 → 存储 → 导出资料库”中勾选“包含 API Key”后，密钥会以明文写入文件。请只把文件传给自己的设备，导入后删除文件。在另一台 Mac 上导入资料库时，可为本机已配置且地址一致的服务补齐密钥，已有密钥会保留。
 - **不需要账号，也不做统计。** Voxt 没有接收你音频或文字的服务器。除此之外，它只在下载你选择的模型、读取 Voxt 的公告和向 GitHub 查询最新版本时联网，这些请求除了 Voxt 的版本号不带任何关于你的信息。
 - **数据在两个文件夹里**：历史、可选保存的录音、词典和设置在 `~/Library/Application Support/VoxtNew/`，模型在 `~/Library/Application Support/SGLang Omni/models`。

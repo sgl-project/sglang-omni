@@ -80,16 +80,16 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await gateway.pending
             await server.client_socket(leaving_client)
 
-            gateway.start_text("Still dictating.", 0.0)
+            gateway.start_text("Still talking.", 0.0)
             await gateway.pending
-            self.page.keyboard.type.assert_awaited_once_with("Still dictating.")
+            self.page.keyboard.type.assert_awaited_once_with("Still talking.")
             router.assert_not_awaited()
 
             await server.client_socket(remaining_client)
             gateway.start_text("Open settings.", 0.0)
             await gateway.pending
 
-        self.page.keyboard.type.assert_awaited_once_with("Still dictating.")
+        self.page.keyboard.type.assert_awaited_once_with("Still talking.")
         router.assert_awaited_once()
         self.assertEqual(router.await_args.args[3], "Open settings.")
 
@@ -265,6 +265,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(
             events.index(interrupted), events.index({"type": "speech_started"})
         )
+        # The speculative step started with the request releases its page reads before the cancelled task ends, which
+        # takes more loop turns than the empty utterance on Python 3.11.
+        await asyncio.gather(pending, return_exceptions=True)
         self.assertTrue(pending.cancelled())
         self.page.keyboard.press.assert_not_awaited()
 

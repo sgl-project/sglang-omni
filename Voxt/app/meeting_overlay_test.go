@@ -259,7 +259,7 @@ func TestMeetingOverlayMenus(t *testing.T) {
 	}
 	a.meetOvUI.abandon = false
 	click("Meeting mode")
-	if _, ok := tt.Find("Each line with its translation"); !ok || a.meetOvUI.menu != meetingMenuMode {
+	if _, ok := tt.Find("Show the latest phrase in a subtitle band"); !ok || a.meetOvUI.menu != meetingMenuMode {
 		t.Fatalf("the modes do not show: menu %v", a.meetOvUI.menu)
 	}
 	click("Subtitles")

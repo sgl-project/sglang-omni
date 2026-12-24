@@ -138,8 +138,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 page.pointer_bar = gateway.bar
                 gateway.tabs = Tabs([page])
             else:
-                gateway.tabs = Tabs([DesktopPage()])
+                page = DesktopPage()
+                gateway.tabs = Tabs([page])
                 listeners = on_physical_input(notify)
+                page.monitor = listeners
             frames = (
                 asyncio.create_task(gateway.frame_loop())
                 if not NATIVE_CLIENT or FRONT_WS
@@ -377,7 +379,9 @@ async def client_socket(socket: WebSocket) -> None:
                     if CLIENT:
                         gateway.tabs.page.ready = event.get("screen") is True
                 elif event["type"] == "call_result" and CLIENT:
-                    gateway.tabs.page.answer(event.get("call_id"), event.get("output"))
+                    gateway.tabs.page.answer(
+                        event.get("call_id"), event.get("output"), event.get("image")
+                    )
                 elif event["type"] == "goto" and not DESKTOP:
                     await gateway.tabs.page.goto(event["url"])
     except WebSocketDisconnect:
@@ -386,6 +390,11 @@ async def client_socket(socket: WebSocket) -> None:
         gateway.clients.discard(socket)
         gateway.without_frames.discard(socket)
         gateway.browser_senders.pop(socket, None)
+        if sender is not None:
+            sender.closed = True
+            sender.writable.set()
+        else:
+            pass
         if socket in gateway.composing_clients:
             gateway.composing_clients.remove(socket)
             if not DESKTOP:

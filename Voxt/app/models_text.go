@@ -11,13 +11,22 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
+// omniRuns is omni.Runs (the tests show every model).
+var omniRuns = omni.Runs
+
+// omniWarmOnInstall is omni.WarmOnInstall (the tests set it).
+var omniWarmOnInstall = omni.WarmOnInstall
+
 func modelShown(m models.Model, status models.Status) bool {
 	switch {
 	case m.NeuralEngine(): // listed in Settings → Experimental
+		return false
+	case m.Runtime == models.Omni && !omniRuns(m.ID): // not built for this platform
 		return false
 	case m.Retired:
 		return status.Installed || status.Downloading || status.Done > 0

@@ -98,13 +98,10 @@ func (r *run) prepareWarmup() (llm.Prefiller, context.Context, llm.Request, bool
 // transcribeInput is Transcribe's request to compose for raw, its
 // snippets' triggers marked for the model to keep (expandSnippets).
 func (r *run) transcribeInput(raw string) compose.Input {
-	feature := r.settings.Features.Transcribe
 	text, marked := snippet.Mark(raw, r.snippets)
-	return compose.Input{
-		Task: compose.Transcribe, PieceWords: r.settings.Tuning.Clean.PartWords, Cleanup: feature.Cleanup, Structure: feature.Structure, TaskPrompt: feature.Prompt,
-		MainLanguage: MainLanguage(r.settings, r.m.cfg.Locale()), OtherLanguages: r.settings.General.OtherLanguages, Text: text, Snippets: len(marked) > 0,
-		Glossary: r.glossary(), Dictionary: PromptDictionary(r.settings), Scene: r.composeScene(),
-	}
+	in := SpeechInput(r.settings, r.m.cfg.Locale(), compose.Transcribe, r.glossary())
+	in.Text, in.Snippets, in.Scene = text, len(marked) > 0, r.composeScene()
+	return in
 }
 
 func (r *run) glossary() []compose.Term {

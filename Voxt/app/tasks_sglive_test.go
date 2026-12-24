@@ -180,7 +180,7 @@ func TestSGLiveSecondTask(t *testing.T) {
 // sgliveRunning is a task that sent the requests, on a link without a gateway.
 func sgliveRunning(requests ...string) *sgliveRun {
 	l := &sgliveLink{turned: func(harness.Snapshot) {}}
-	l.run = &sgliveRun{link: l, changes: make(chan struct{}, 1), snap: harness.Snapshot{State: harness.Working}}
+	l.run = &sgliveRun{link: l, sent: map[string]*sgliveScreen{}, changes: make(chan struct{}, 1), snap: harness.Snapshot{State: harness.Working}}
 	for _, id := range requests {
 		l.run.turn.Sent(id)
 	}

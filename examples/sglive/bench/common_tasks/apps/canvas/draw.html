@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sketchpad</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { overflow: hidden; }
+  .work { display: grid; grid-template-columns: 104px 1fr; height: 744px; }
+  nav { display: flex; flex-direction: column; gap: 5px; padding: 10px; background: #fff; border-right: 1px solid #e2e5ea; }
+  nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; height: 67px; padding: 0; border-color: transparent; font-size: 14px; }
+  nav svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .bar { display: flex; align-items: center; gap: 8px; height: 58px; padding: 0 20px; }
+  .bar .swatch { width: 34px; height: 34px; padding: 0; border: 2px solid #fff; border-radius: 8px; box-shadow: 0 0 0 1px #b6bcc8; }
+  .bar .swatch[aria-pressed=true] { box-shadow: 0 0 0 3px #2f6fed; }
+  .bar .gap { width: 1px; height: 28px; margin: 0 10px; background: #d5d9e0; }
+  #sheet { position: relative; width: 1136px; height: 666px; margin-left: 20px; border: 1px solid #d5d9e0; background: #fff; }
+  #editor { position: absolute; width: 260px; height: 38px; padding: 0; border: 1px dashed #2f6fed; border-radius: 0; background: none; font: 24px "Segoe UI", "Microsoft YaHei", sans-serif; text-align: center; color: transparent; caret-color: #20242c; outline: none; }
+</style>
+</head>
+<body>
+<header><b id="app"></b><span class="quiet" id="file"></span><span class="end"><button id="undo"></button><button id="redo"></button></span></header>
+<div class="work">
+  <nav id="tools"></nav>
+  <div>
+    <div class="bar" id="bar"></div>
+    <div id="sheet"><canvas id="canvas" width="1134" height="664"></canvas></div>
+  </div>
+</div>
+<script>
+const query = new URLSearchParams(location.search);
+const LANGUAGE = query.get("lang") || "en";
+const COLORS = {
+  black: "#20242c", gray: "#8d94a1", white: "#ffffff", red: "#e03131", orange: "#f76707", yellow: "#fcc419",
+  green: "#2f9e44", blue: "#1c7ed6", purple: "#7048e8", pink: "#f783ac", brown: "#7f4f24",
+};
+const TEXT = {
+  en: {
+    app: "Sketchpad", undo: "Undo", redo: "Redo", outline: "Outline", solid: "Solid",
+    tools: {move: "Move", pencil: "Pencil", line: "Line", arrow: "Arrow", rect: "Rectangle", ellipse: "Ellipse", triangle: "Triangle", text: "Text", fill: "Fill", eraser: "Eraser"},
+    colors: {black: "Black", gray: "Gray", white: "White", red: "Red", orange: "Orange", yellow: "Yellow", green: "Green", blue: "Blue", purple: "Purple", pink: "Pink", brown: "Brown"},
+  },
+  zh: {
+    app: "画板", undo: "撤销", redo: "重做", outline: "空心", solid: "实心",
+    tools: {move: "移动", pencil: "铅笔", line: "直线", arrow: "箭头", rect: "矩形", ellipse: "圆形", triangle: "三角形", text: "文字", fill: "填充", eraser: "橡皮"},
+    colors: {black: "黑色", gray: "灰色", white: "白色", red: "红色", orange: "橙色", yellow: "黄色", green: "绿色", blue: "蓝色", purple: "紫色", pink: "粉色", brown: "棕色"},
+  },
+}[LANGUAGE];
+const ICONS = {
+  move: "M12 3v18M3 12h18M12 3l-3 3m3-3 3 3M12 21l-3-3m3 3 3-3M3 12l3-3m-3 3 3 3M21 12l-3-3m3 3-3 3", pencil: "M4 20l1-5L16 4l4 4L9 19z", line: "M4 20 20 4",
+  arrow: "M4 20 20 4M11 4h9v9", rect: "M3 6h18v12H3z", ellipse: "M12 5a9 7 0 1 0 .1 0z", triangle: "M12 4 21 20H3z", text: "M5 6V4h14v2M12 4v16M9 20h6",
+  fill: "M4 12 12 4l8 8-8 8zM21 17v3", eraser: "M9 20 3 14 14 3l7 7L11 20zM8 9l7 7",
+};
+const box = (id, kind, x1, y1, x2, y2, stroke, fill = null, text = "") => ({id, kind, x1, y1, x2, y2, stroke, fill, text});
+const label = (id, x, y, text) => box(id, "text", x, y, x, y, "black", null, text);
+const SCENES = {
+  blank: {file: {en: "Untitled drawing", zh: "未命名作品"}, style: "solid", shapes: []},
+  balloons: {
+    file: {en: "Birthday card", zh: "生日贺卡"}, style: "solid", shapes: [
+      box("grass", "rect", 0, 560, 1134, 664, "green", "green"),
+      box("sun", "ellipse", 980, 40, 1080, 140, "orange", "orange"),
+      box("string1", "line", 330, 300, 560, 520, "gray"),
+      box("string2", "line", 560, 280, 560, 520, "gray"),
+      box("string3", "line", 790, 300, 560, 520, "gray"),
+      box("gift", "rect", 490, 510, 630, 610, "black", "pink"),
+      box("balloon1", "ellipse", 255, 130, 405, 305, "black", "red"),
+      box("balloon2", "ellipse", 485, 100, 635, 280, "black", "yellow"),
+      box("balloon3", "ellipse", 715, 130, 865, 305, "black", "blue"),
+    ],
+  },
+  flow: {
+    file: {en: "How an order moves", zh: "点单流程"}, style: "outline", shapes: [
+      label("title", 567, 60, "How an order moves"),
+      box("customer", "rect", 40, 260, 220, 360, "black"), label("customerName", 130, 310, "Customer"),
+      box("cashier", "rect", 325, 260, 505, 360, "black"), label("cashierName", 415, 310, "Cashier"),
+      box("kitchen", "rect", 610, 260, 790, 360, "black"), label("kitchenName", 700, 310, "Kitchen"),
+      box("arrow1", "arrow", 222, 310, 323, 310, "black"), label("arrow1Name", 272, 282, "order"),
+      box("arrow2", "arrow", 507, 310, 608, 310, "black"), label("arrow2Name", 557, 282, "ticket"),
+    ],
+  },
+};
+const SCENE = SCENES[query.get("scene") || "blank"];
+const canvas = document.getElementById("canvas"), pen = canvas.getContext("2d");
+const state = {tool: "pencil", color: "black", style: SCENE.style, background: "white", shapes: structuredClone(SCENE.shapes)};
+let past = [], future = [], draft = null, grabbed = null, editor = null;
+
+const isBox = shape => ["rect", "ellipse", "triangle"].includes(shape.kind);
+const edges = s => [Math.min(s.x1, s.x2), Math.min(s.y1, s.y2), Math.max(s.x1, s.x2), Math.max(s.y1, s.y2)];
+const plain = s => ({kind: s.kind, box: edges(s), from: [s.x1, s.y1], to: [s.x2, s.y2], color: s.fill || s.stroke, filled: !!s.fill, text: s.text || ""});
+
+function appState() {
+  const edited = {};
+  for (const before of SCENE.shapes) {
+    const now = state.shapes.find(shape => shape.id === before.id);
+    if (JSON.stringify(now) !== JSON.stringify(before)) edited[before.id] = now ? plain(now) : null;
+  }
+  const added = state.shapes.filter(shape => !shape.id && (shape.kind !== "text" || shape.text.trim())).map(plain);
+  return {tool: state.tool, color: state.color, style: state.style, background: state.background, added, edited};
+}
+
+function remember() {
+  past.push(JSON.stringify([state.shapes, state.background]));
+  future = [];
+}
+
+function travel(from, to) {
+  closeEditor();
+  if (!from.length) return;
+  to.push(JSON.stringify([state.shapes, state.background]));
+  [state.shapes, state.background] = JSON.parse(from.pop());
+  draw();
+}
+
+function trace(shape) {
+  const [left, top, right, bottom] = edges(shape);
+  pen.beginPath();
+  if (shape.kind === "rect") pen.rect(left, top, right - left, bottom - top);
+  if (shape.kind === "ellipse") pen.ellipse((left + right) / 2, (top + bottom) / 2, (right - left) / 2, (bottom - top) / 2, 0, 0, 7);
+  if (shape.kind === "triangle") {
+    pen.moveTo((left + right) / 2, top);
+    pen.lineTo(right, bottom);
+    pen.lineTo(left, bottom);
+    pen.closePath();
+  }
+  if (shape.kind === "line" || shape.kind === "arrow") {
+    pen.moveTo(shape.x1, shape.y1);
+    pen.lineTo(shape.x2, shape.y2);
+  }
+  if (shape.kind === "arrow") {
+    const angle = Math.atan2(shape.y2 - shape.y1, shape.x2 - shape.x1);
+    for (const turn of [2.6, -2.6]) {
+      pen.moveTo(shape.x2, shape.y2);
+      pen.lineTo(shape.x2 + 16 * Math.cos(angle + turn), shape.y2 + 16 * Math.sin(angle + turn));
+    }
+  }
+  if (shape.kind === "pencil") shape.points.forEach(([x, y], i) => i ? pen.lineTo(x, y) : pen.moveTo(x, y));
+}
+
+function drawShape(shape) {
+  pen.strokeStyle = COLORS[shape.stroke];
+  pen.lineWidth = 3;
+  if (shape.kind === "text") {
+    pen.fillStyle = COLORS[shape.stroke];
+    pen.font = '24px "Segoe UI", "Microsoft YaHei", sans-serif';
+    pen.textAlign = "center";
+    pen.textBaseline = "middle";
+    pen.fillText(shape.text, shape.x1, shape.y1);
+    return;
+  }
+  trace(shape);
+  if (shape.fill) {
+    pen.fillStyle = COLORS[shape.fill];
+    pen.fill();
+  }
+  pen.stroke();
+}
+
+function draw() {
+  pen.fillStyle = COLORS[state.background];
+  pen.fillRect(0, 0, canvas.width, canvas.height);
+  for (const shape of draft ? [...state.shapes, draft] : state.shapes) drawShape(shape);
+  for (const button of document.querySelectorAll("[data-pick]")) {
+    button.setAttribute("aria-pressed", state[button.dataset.pick] === button.dataset.value);
+  }
+  document.getElementById("undo").disabled = !past.length;
+  document.getElementById("redo").disabled = !future.length;
+}
+
+function covers(shape, x, y) {
+  const [left, top, right, bottom] = edges(shape);
+  if (shape.kind === "text") return Math.abs(x - shape.x1) < 8 + shape.text.length * 7 && Math.abs(y - shape.y1) < 18;
+  if (shape.kind === "rect") return x >= left && x <= right && y >= top && y <= bottom;
+  trace(shape);
+  pen.lineWidth = 14;
+  return isBox(shape) ? pen.isPointInPath(x, y) : pen.isPointInStroke(x, y);
+}
+const shapeAt = (x, y, wanted = () => true) => state.shapes.findLast(shape => wanted(shape) && covers(shape, x, y));
+
+function closeEditor() {
+  if (!editor) return;
+  const {input, shape} = editor;
+  editor = null;
+  input.remove();
+  if (!shape.text.trim()) state.shapes = state.shapes.filter(one => one !== shape);
+  draw();
+}
+
+function openEditor(x, y) {
+  remember();
+  let shape = shapeAt(x, y, one => one.kind === "text");
+  if (!shape) {
+    shape = {kind: "text", x1: x, y1: y, x2: x, y2: y, stroke: state.color, fill: null, text: ""};
+    state.shapes.push(shape);
+  }
+  const input = Object.assign(document.createElement("input"), {id: "editor", autocomplete: "off", value: shape.text});
+  input.setAttribute("aria-label", TEXT.tools.text);
+  input.style.left = `${shape.x1 - 130}px`;
+  input.style.top = `${shape.y1 - 19}px`;
+  input.oninput = () => { shape.text = input.value; draw(); };
+  input.onkeydown = event => { if (event.key === "Enter" || event.key === "Escape") closeEditor(); };
+  document.getElementById("sheet").append(input);
+  editor = {input, shape};
+  input.focus();
+  draw();
+}
+
+const at = event => [Math.round(event.offsetX), Math.round(event.offsetY)];
+
+canvas.onpointerdown = event => {
+  closeEditor();
+  const [x, y] = at(event), {tool, color, style} = state;
+  canvas.setPointerCapture(event.pointerId);
+  if (tool === "move") {
+    const shape = shapeAt(x, y);
+    grabbed = shape && {shape, x, y, before: structuredClone(shape), saved: false};
+  } else if (tool === "pencil") {
+    draft = {kind: "pencil", x1: x, y1: y, x2: x, y2: y, stroke: color, fill: null, points: [[x, y]]};
+  } else if (!["text", "fill", "eraser"].includes(tool)) {
+    draft = {kind: tool, x1: x, y1: y, x2: x, y2: y, stroke: color, fill: null};
+    if (isBox(draft) && style === "solid") draft.fill = color;
+  }
+};
+
+canvas.onpointermove = event => {
+  const [x, y] = at(event);
+  if (draft) {
+    [draft.x2, draft.y2] = [x, y];
+    draft.points?.push([x, y]);
+  } else if (grabbed) {
+    if (!grabbed.saved) remember();
+    grabbed.saved = true;
+    const {shape, before} = grabbed, dx = x - grabbed.x, dy = y - grabbed.y;
+    Object.assign(shape, {x1: before.x1 + dx, y1: before.y1 + dy, x2: before.x2 + dx, y2: before.y2 + dy});
+    if (before.points) shape.points = before.points.map(([px, py]) => [px + dx, py + dy]);
+  } else {
+    return;
+  }
+  draw();
+};
+
+canvas.onpointerup = () => {
+  if (draft && Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) > 5) {
+    remember();
+    state.shapes.push(draft);
+  }
+  draft = grabbed = null;
+  draw();
+};
+
+canvas.onclick = event => {
+  const [x, y] = at(event);
+  if (state.tool === "text") return openEditor(x, y);
+  if (state.tool === "fill") {
+    remember();
+    const shape = shapeAt(x, y, isBox);
+    if (shape) shape.fill = state.color;
+    else state.background = state.color;
+  }
+  if (state.tool === "eraser") {
+    const shape = shapeAt(x, y);
+    if (!shape) return;
+    remember();
+    state.shapes = state.shapes.filter(one => one !== shape);
+  }
+  draw();
+};
+
+function picker(kind, value, className = "") {
+  const button = Object.assign(document.createElement("button"), {className});
+  Object.assign(button.dataset, {pick: kind, value});
+  button.onclick = () => { closeEditor(); state[kind] = value; draw(); };
+  return button;
+}
+
+document.documentElement.lang = LANGUAGE === "zh" ? "zh-CN" : "en";
+document.title = `${SCENE.file[LANGUAGE]} - ${TEXT.app}`;
+document.getElementById("app").textContent = TEXT.app;
+document.getElementById("file").textContent = SCENE.file[LANGUAGE];
+for (const [tool, name] of Object.entries(TEXT.tools)) {
+  const button = picker("tool", tool);
+  button.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICONS[tool]}"/></svg>${name}`;
+  document.getElementById("tools").append(button);
+}
+const bar = document.getElementById("bar");
+for (const [color, name] of Object.entries(TEXT.colors)) {
+  const button = picker("color", color, "swatch");
+  button.style.background = COLORS[color];
+  button.setAttribute("aria-label", name);
+  bar.append(button);
+}
+bar.append(Object.assign(document.createElement("span"), {className: "gap"}));
+for (const style of ["outline", "solid"]) {
+  const button = picker("style", style);
+  button.textContent = TEXT[style];
+  bar.append(button);
+}
+for (const [id, from, to] of [["undo", () => past, () => future], ["redo", () => future, () => past]]) {
+  const button = document.getElementById(id);
+  button.textContent = TEXT[id];
+  button.onclick = () => travel(from(), to());
+}
+draw();
+</script>
+</body>
+</html>
