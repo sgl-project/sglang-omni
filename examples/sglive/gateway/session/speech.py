@@ -28,6 +28,8 @@ from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000
 VAD_RMS = settings.vad_rms
+TTS_BARGE_IN = settings.tts_barge_in
+TTS_BARGE_IN_MIN_SECONDS = settings.tts_barge_in_min_seconds
 # note (Haoling Pu): people talking nearby stay above VAD_RMS, so an utterance among them never ended. The window is 12 s of the page's 128 ms chunks, and its 6th quietest chunk falls between the user's own words. Both ratios were measured on recordings with 8 to 20 background talkers.
 NOISE_WINDOW_CHUNKS = 94
 NOISE_QUIETEST_CHUNKS = 6
@@ -224,6 +226,8 @@ class Speech:
         if is_speech:
             starting = not self.speech
             if starting:
+                self.tts_barge_in_speech_seconds = 0.0
+                self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
                 self.hold()
                 question_id = self.current_question_id()
@@ -273,7 +277,12 @@ class Speech:
                     await self.broadcast(event)
                     if not self.speech:
                         return
-                if self.tts is not None:
+                if (
+                    TTS_BARGE_IN
+                    and TTS_BARGE_IN_MIN_SECONDS <= 0
+                    and self.tts is not None
+                ):
+                    self.is_tts_interrupted_by_voice = True
                     await self.tts.cancel("speech_started")
                     if not self.speech:
                         return
@@ -282,6 +291,20 @@ class Speech:
                 else:
                     pass
                 await self.broadcast({"type": "speech_started"})
+            if TTS_BARGE_IN and TTS_BARGE_IN_MIN_SECONDS > 0:
+                self.tts_barge_in_speech_seconds += seconds
+                if (
+                    self.tts is not None
+                    and not self.is_tts_interrupted_by_voice
+                    and self.tts.active_state is not None
+                    and self.tts_barge_in_speech_seconds >= TTS_BARGE_IN_MIN_SECONDS
+                ):
+                    self.is_tts_interrupted_by_voice = True
+                    await self.tts.cancel("speech_started")
+                else:
+                    pass
+            else:
+                pass
         elif not self.speech:
             self.preroll.append(pcm)
         else:

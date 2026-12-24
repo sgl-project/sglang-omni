@@ -96,6 +96,14 @@ class Settings(BaseModel):
         gt=0,
         allow_inf_nan=False,
     )
+    tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
+    tts_barge_in_min_seconds: float = option(
+        1.0,
+        "voice",
+        "seconds of continuous speech before a spoken reply is interrupted",
+        ge=0,
+        allow_inf_nan=False,
+    )
 
     executor_style: Literal["line", "tools"] = option(
         "line", "executor", "action lines or streamed function calls"

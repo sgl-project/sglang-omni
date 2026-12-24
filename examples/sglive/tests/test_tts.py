@@ -20,6 +20,7 @@ from gateway import server
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import EVENT_HIGH_WATER, BrowserSender
 from gateway.session import gateway as gateway_module
+from gateway.session import speech as speech_module
 from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
 from gateway.session.tts import (
@@ -282,8 +283,9 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         assert self.events[1]["channels"] == 1
         self.elapsed_seconds = 0.5
         loud = array("h", [2000] * 2048).tobytes()
-        await self.gateway.on_mic(loud)
-        await self.gateway.on_mic(loud)
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.0):
+            await self.gateway.on_mic(loud)
+            await self.gateway.on_mic(loud)
         assert self.events[-3:] == [
             {"type": "tts_done", "speech_id": 1, "duration_s": 1.0},
             {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"},
@@ -293,6 +295,33 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             "  you: done Hello world.",
             '  conversation: Assistant speech interrupted after 0.5s (heard: "Hello...")',
         ]
+
+    async def test_short_sound_does_not_interrupt_tts_before_the_minimum(self) -> None:
+        """A notification sound must not cut off a reply before it lasts long enough."""
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        for _ in range(5):
+            await self.gateway.on_mic(loud)
+        assert all(event["type"] != "tts_stop" for event in self.events)
+        for _ in range(3):
+            await self.gateway.on_mic(loud)
+        assert self.events[-1] == {
+            "type": "tts_stop",
+            "speech_id": 1,
+            "reason": "speech_started",
+        }
+
+    async def test_disabled_barge_in_keeps_tts_playing(self) -> None:
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN", False):
+            for _ in range(10):
+                await self.gateway.on_mic(loud)
+        assert all(event["type"] != "tts_stop" for event in self.events)
 
     async def test_in_flight_interruption_is_limited_to_delivered_pcm(self) -> None:
         stream = PcmStream(bytes(24000), pause=True)
@@ -387,10 +416,11 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         await self.synthesizer.speak("Checking", "progress")
         await asyncio.wait_for(stream.paused.wait(), timeout=5)
         self.response = httpx.Response(200, content=bytes(2400))
-        await asyncio.gather(
-            self.gateway.broadcast({"type": "done", "answer": "All done."}),
-            self.gateway.on_mic(array("h", [2000] * 2048).tobytes()),
-        )
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.0):
+            await asyncio.gather(
+                self.gateway.broadcast({"type": "done", "answer": "All done."}),
+                self.gateway.on_mic(array("h", [2000] * 2048).tobytes()),
+            )
         assert stream.closed
         assert self.events[-1] == {"type": "speech_started"}
         assert [event["type"] for event in self.events].count("tts_audio") == 1
@@ -451,14 +481,15 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
             await asyncio.sleep(0)
             assert not interrupted_broadcast.done()
-            mic_task = asyncio.create_task(
-                self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
-            )
-            await asyncio.sleep(0)
-            release.set()
-            await asyncio.wait_for(
-                asyncio.gather(interrupted_broadcast, mic_task), timeout=5
-            )
+            with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.0):
+                mic_task = asyncio.create_task(
+                    self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+                )
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.wait_for(
+                    asyncio.gather(interrupted_broadcast, mic_task), timeout=5
+                )
             assert len(self.requests) == 1
             assert self.synthesizer.active_task is None
         finally:
@@ -644,7 +675,8 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
                 pass
 
         self.socket.send_text.side_effect = stop_on_tts_stop
-        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.0):
+            await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
         assert stop_task is not None
         await asyncio.wait_for(stop_task, timeout=5)
         assert [event["type"] for event in self.events] == [
