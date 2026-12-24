@@ -184,6 +184,8 @@ import Testing
         let telemetryText = try Self.read(Self.uiSourcesURL().appendingPathComponent("DeveloperTelemetryView.swift"))
         #expect(!telemetryText.contains("exportDiagnosticBundle"), "DeveloperTelemetryView must not duplicate the diagnostics ZIP export button")
         #expect(!telemetryText.contains("Export diagnostics"), "DeveloperTelemetryView must not expose a second Export diagnostics label")
+        #expect(!telemetryText.contains("clearTelemetryRuns"), "DeveloperTelemetryView must be read-only without a separate clear button")
+        #expect(!telemetryText.contains("Clear telemetry history"), "DeveloperTelemetryView must not duplicate the clear action")
 
         let settingsText = try Self.read(Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"))
         let devStart = try #require(settingsText.range(of: "struct DeveloperSettings: View"))
@@ -194,7 +196,25 @@ import Testing
         let diagnosticsSlice = settingsText[diagStart.lowerBound..<advDiagStart.lowerBound]
 
         #expect(!developerSlice.contains("DeveloperTelemetryView"), "DeveloperSettings must not duplicate the Telemetry entry point")
-        #expect(diagnosticsSlice.contains("DeveloperTelemetryView"), "DiagnosticsSettings must own the single Telemetry entry point")
+        let enabledGate = try #require(diagnosticsSlice.range(of: "if model.settings.diagnostics.enabled"))
+        let telemetryLink = try #require(diagnosticsSlice.range(of: "DeveloperTelemetryView"))
+        #expect(telemetryLink.lowerBound > enabledGate.lowerBound, "DiagnosticsSettings must hide Telemetry inside `if model.settings.diagnostics.enabled`")
         #expect(diagnosticsSlice.contains("exportDiagnosticBundle"), "DiagnosticsSettings must own the single diagnostics ZIP export button")
+
+        let logText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKit/Diagnostics/DiagnosticsLog.swift"))
+        let recStart = try #require(logText.range(of: "public func recordTelemetryRun("))
+        let recEnd = try #require(logText.range(of: "public func queryTelemetryRuns("))
+        let recSlice = logText[recStart.lowerBound..<recEnd.lowerBound]
+        #expect(recSlice.contains("guard config.enabled"), "recordTelemetryRun must respect DiagnosticsConfig.enabled")
+
+        let historyText = try Self.read(Self.uiSourcesURL().appendingPathComponent("HistoryView.swift"))
+        #expect(
+            !historyText.contains("if model.settings.developer.enabled || model.settings.diagnostics.enabled"),
+            "HistoryView must gate debug controls on hasSensitiveCapture, never bare diagnostics.enabled"
+        )
+        #expect(
+            !historyText.contains("if (model.settings.developer.enabled || model.settings.diagnostics.enabled)"),
+            "HistoryView must gate performance card on hasSensitiveCapture, never bare diagnostics.enabled"
+        )
     }
 }

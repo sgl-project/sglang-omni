@@ -1534,7 +1534,7 @@ struct HistoryDetail: View {
                                     .foregroundStyle(theme.colors.textPrimary.color)
                             }
                         }
-                        if model.settings.developer.enabled || model.settings.diagnostics.enabled {
+                        if model.settings.developer.enabled || (model.settings.diagnostics.enabled && model.settings.diagnostics.hasSensitiveCapture) {
                             Button {
                                 guard !exportingDebug else { return }
                                 exportingDebug = true
@@ -1571,7 +1571,7 @@ struct HistoryDetail: View {
                 }
             }
 
-            if (model.settings.developer.enabled || model.settings.diagnostics.enabled), let metrics = entry.metrics {
+            if (model.settings.developer.enabled || (model.settings.diagnostics.enabled && model.settings.diagnostics.hasSensitiveCapture)), let metrics = entry.metrics {
                 Section {
                     HistoryPerformanceCard(metrics: metrics)
                 } header: {
@@ -2061,7 +2061,7 @@ struct UnsentTakeDetail: View {
                     .disabled(model.retryingID != nil)
                 }
 
-                if model.settings.developer.enabled || model.settings.diagnostics.enabled {
+                if model.settings.developer.enabled || (model.settings.diagnostics.enabled && model.settings.diagnostics.hasSensitiveCapture) {
                     Button {
                         guard !exportingDebug else { return }
                         exportingDebug = true

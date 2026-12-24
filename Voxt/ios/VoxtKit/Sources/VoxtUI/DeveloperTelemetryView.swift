@@ -10,7 +10,6 @@ struct DeveloperTelemetryView: View {
     @State private var selectedWindow: TelemetryTimeWindow = .hour24
     @State private var selectedMetric: ChartMetric = .latency
     @State private var summary: TelemetrySummary?
-    @State private var confirmClear = false
     @Environment(\.voxtTheme) private var theme
 
     private enum ChartMetric: String, CaseIterable, Identifiable {
@@ -128,12 +127,6 @@ struct DeveloperTelemetryView: View {
                         .textCase(nil)
                 }
             }
-
-            Section {
-                Button(L("Clear telemetry history"), role: .destructive) {
-                    confirmClear = true
-                }
-            }
         }
         .voxtGroupedSurface()
         .navigationTitle(L("Telemetry & Performance"))
@@ -141,13 +134,6 @@ struct DeveloperTelemetryView: View {
         .hideTabBarOnPush()
         .onAppear { reload() }
         .onChange(of: selectedWindow) { _, _ in reload() }
-        .confirmationDialog(L("Clear telemetry history?"), isPresented: $confirmClear, titleVisibility: .visible) {
-            Button(L("Clear telemetry history"), role: .destructive) {
-                model.clearTelemetryRuns()
-                reload()
-            }
-            Button(L("Cancel"), role: .cancel) {}
-        }
     }
 
     private var windowPicker: some View {

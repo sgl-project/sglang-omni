@@ -232,8 +232,12 @@ public struct DiagnosticsConfig: Codable, Equatable, Sendable {
     public var includePrompts: Bool
     public var includeAudioDiagnostics: Bool
 
+    public var hasSensitiveCapture: Bool {
+        includeTextContent || includePrompts || includeAudioDiagnostics
+    }
+
     public init(
-        enabled: Bool = false,
+        enabled: Bool = true,
         includeTextContent: Bool = false,
         includePrompts: Bool = false,
         includeAudioDiagnostics: Bool = false
@@ -270,9 +274,11 @@ public struct DiagnosticsEvent: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// Thread-safe, privacy-tiered ring-buffer diagnostics logger for troubleshooting.
-/// Off by default (zero overhead); when enabled, redacts text/prompts unless
-/// explicitly opted in and always strips API keys / auth tokens.
+/// Thread-safe, privacy-tiered ring-buffer diagnostics and telemetry logger.
+/// Lightweight standard mode (timings, error codes, memory, battery) is on by
+/// default (< 3 MB, 7-day rolling window). Text, prompts, and audio stay off
+/// unless explicitly opted in, and API keys / auth tokens are always stripped.
+/// Turning `enabled` off immediately stops recording and clears both events and telemetry.
 public final class DiagnosticsLog: @unchecked Sendable {
     public static let shared = DiagnosticsLog()
 
@@ -317,10 +323,13 @@ public final class DiagnosticsLog: @unchecked Sendable {
             config = newConfig
             if wasEnabled && !newConfig.enabled {
                 buffer.removeAll(keepingCapacity: false)
+                telemetryBuffer.removeAll(keepingCapacity: false)
             }
-            return ((!newConfig.enabled || !newConfig.includeAudioDiagnostics) && (wasEnabled || hadAudio), wasEnabled && !newConfig.enabled ? store : nil)
+            let shouldPurgeAudio = (wasEnabled && !newConfig.enabled) || (hadAudio && !newConfig.includeAudioDiagnostics)
+            return (shouldPurgeAudio, wasEnabled && !newConfig.enabled ? store : nil)
         }
         activeStore?.clear(source: "app")
+        activeStore?.clearTelemetryRuns()
         if shouldPurgeAudio {
             removeAudioComparisonFiles()
         }
@@ -328,6 +337,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
 
     public func recordTelemetryRun(_ run: DiagnosticsStore.TelemetryRun) {
         let activeStore: DiagnosticsStore? = lock.withLock {
+            guard config.enabled else { return nil }
             if let store { return store }
             telemetryBuffer.append(run)
             if telemetryBuffer.count > 2000 {
@@ -474,9 +484,11 @@ public final class DiagnosticsLog: @unchecked Sendable {
     public func clear() {
         let activeStore: DiagnosticsStore? = lock.withLock {
             buffer.removeAll(keepingCapacity: false)
+            telemetryBuffer.removeAll(keepingCapacity: false)
             return store
         }
         activeStore?.clear(source: "app")
+        activeStore?.clearTelemetryRuns()
         removeAudioComparisonFiles()
     }
 
@@ -550,7 +562,15 @@ public final class DiagnosticsLog: @unchecked Sendable {
 
     private func removeAudioComparisonFiles() {
         lock.withLock {
-            try? FileManager.default.removeItem(at: audioComparisonDir)
+            if let dbURL = store?.url,
+               dbURL.deletingLastPathComponent().standardizedFileURL == audioComparisonDir.standardizedFileURL {
+                let items = (try? FileManager.default.contentsOfDirectory(at: audioComparisonDir, includingPropertiesForKeys: nil)) ?? []
+                for item in items where ["wav", "m4a", "caf"].contains(item.pathExtension.lowercased()) {
+                    try? FileManager.default.removeItem(at: item)
+                }
+            } else {
+                try? FileManager.default.removeItem(at: audioComparisonDir)
+            }
         }
     }
 

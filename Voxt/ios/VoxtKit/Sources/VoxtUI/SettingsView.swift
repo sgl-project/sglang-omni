@@ -357,7 +357,9 @@ struct SettingsView: View {
                         } label: {
                             VoxtSettingRow(
                                 title: L("Diagnostics"),
-                                value: model.settings.diagnostics.enabled ? L("On") : L("Off")
+                                value: !model.settings.diagnostics.enabled
+                                    ? L("Off")
+                                    : (model.settings.diagnostics.hasSensitiveCapture ? L("Extended") : L("Standard"))
                             )
                         }
                         .accessibilityIdentifier("settings.diagnostics")
@@ -705,27 +707,27 @@ struct DiagnosticsSettings: View {
     var body: some View {
         Form {
             Section {
-                NavigationLink {
-                    DeveloperTelemetryView(model: model)
-                } label: {
-                    VoxtSettingRow(
-                        title: L("Telemetry & Performance"),
-                        subtitle: L("Latency, error rates, memory, and battery impact")
-                    )
-                }
-                .accessibilityIdentifier("diagnostics.telemetry")
-            }
-
-            Section {
-                Toggle(L("Enable debug logging"), isOn: $model.settings.diagnostics.enabled)
+                Toggle(L("Local diagnostics & telemetry"), isOn: $model.settings.diagnostics.enabled)
                     .accessibilityIdentifier("diagnostics.enabled")
             } footer: {
-                Text(L("Default debug logging records only timings, character counts, and error codes—never your text, prompts, or audio."))
+                Text(L("Records timings, error codes, memory, and battery impact locally (< 3 MB, 7-day window)—never your text, prompts, or audio unless opted in."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
 
             if model.settings.diagnostics.enabled {
+                Section {
+                    NavigationLink {
+                        DeveloperTelemetryView(model: model)
+                    } label: {
+                        VoxtSettingRow(
+                            title: L("Telemetry & Performance"),
+                            subtitle: L("Latency, error rates, memory, and battery impact")
+                        )
+                    }
+                    .accessibilityIdentifier("diagnostics.telemetry")
+                }
+
                 Section {
                     Toggle(
                         L("Include text content"),
@@ -835,7 +837,7 @@ struct DiagnosticsSettings: View {
                         eventCount = 0
                         shareItem = nil
                     } label: {
-                        Text(L("Clear logs"))
+                        Text(L("Clear diagnostics data"))
                     }
                     .accessibilityIdentifier("diagnostics.clear")
                 } footer: {
