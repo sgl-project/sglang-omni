@@ -313,6 +313,19 @@ def test_an_app_that_opens_slowly_is_unsure_and_not_an_unknown_error(
     asyncio.run(run())
 
 
+def test_an_app_that_loads_long_before_it_comes_to_the_front_is_unsure(
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+) -> None:
+    """macOS answers at once for such an app, so the wait for the front is the one that ends."""
+    other = SimpleNamespace(processIdentifier=lambda: 7)
+    monkeypatch.setattr(macos, "front_app", lambda: other)
+    monkeypatch.setattr(macos, "APP_FRONT_TIMEOUT_S", 0.02)
+    workspace.paths["Big Game"] = "/Applications/Big Game.app"
+    with pytest.raises(Unanswered, match="Big Game is open but has not come"):
+        asyncio.run(macos.open_app("Big Game", nobody_took_over))
+    assert workspace.opened == ["/Applications/Big Game.app"]
+
+
 def test_takeover_during_display_lookup_prevents_launch(
     monkeypatch: pytest.MonkeyPatch, workspace: Workspace
 ) -> None:
