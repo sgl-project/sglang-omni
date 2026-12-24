@@ -54,6 +54,7 @@ from sglang_omni.utils.gpu_memory import (
 
 if current_platform.is_cuda():
     from sglang_omni.vendor.flashinfer.norm import keep_norm_kernel_choice
+    from sglang_omni.vendor.sglang.sampling_params_pool import build_argmax_rows_pools
 else:
     pass
 
@@ -798,6 +799,7 @@ class SGLModelRunner(ModelRunner):
         get_flags().capture.enable_torch_compile = get_exec().graph.enable_torch_compile
         if current_platform.is_cuda():
             keep_norm_kernel_choice()
+            build_argmax_rows_pools()
         else:
             pass
 
