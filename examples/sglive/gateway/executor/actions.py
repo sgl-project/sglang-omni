@@ -344,12 +344,13 @@ def is_risky_key(combo: str) -> bool:
 
 # A host label or a path segment of a page where a button buys something, whatever the button says.
 CHECKOUT = re.compile(
-    r"(?:(?:secure|guest|express)-?)?check-?outs?(?:-?now|-step.*)?|payments?|pay(?:-?now)?|place-?order",
+    r"(?:(?:secure|guest|express)-?)?check-?outs?(?:-?now|-(?:step|external).*)?|payments?|pay(?:-?now)?|place-?order",
     re.IGNORECASE,
 )
+CHECKOUT_HOST = re.compile(r"buy\.stripe\.com|cashier\..+")
 # Note (Jiaxin Deng): pages about a checkout, not of one: docs.stripe.com/payments, github.com/actions/checkout.
 REFERENCE = re.compile(
-    r"docs?|documentation|developers?|help|support|questions|packages?|wiki|github|gitlab|gitee",
+    r"docs?|documentation|developers?|help|questions|wiki|github|gitlab|gitee|npmjs",
     re.IGNORECASE,
 )
 # The whole label of a button that leaves a page.
@@ -368,9 +369,16 @@ def is_checkout(url: str) -> bool:
         return False
     # A shop that is one script keeps its route after the #; a plain #payments is a place in the page.
     route = parts.fragment if parts.fragment.startswith(("/", "!/")) else ""
-    hosts = (parts.hostname or "").split(".")
+    host = parts.hostname or ""
+    # Only as a host: a charity takes payments at /support/payment.
+    if host.startswith("support."):
+        return False
+    elif CHECKOUT_HOST.fullmatch(host):
+        return True
     segments = f"{parts.path}/{route.partition('?')[0]}".replace("_", "-").split("/")
-    names = [*hosts, *(re.sub(r"\.\w+$", "", segment) for segment in segments)]
+    # A segment without its ;jsessionid=… and its .html.
+    paths = (re.sub(r"(?:\.\w+)?(?:;.*)?$", "", segment) for segment in segments)
+    names = [*host.split("."), *paths]
     return any(map(CHECKOUT.fullmatch, names)) and not any(
         map(REFERENCE.fullmatch, names)
     )
@@ -386,6 +394,12 @@ def presses_focused(action: dict) -> bool:
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")
     )
+
+
+def presses_enter(action: dict) -> bool:
+    """Whether an action that presses the focused control does so with Enter, which a text field also takes."""
+    key = str(action.get("key", "enter")).lower()
+    return presses_focused(action) and ("enter" in key or "return" in key)
 
 
 # Actions that land on a point of the screenshot they were planned on.
