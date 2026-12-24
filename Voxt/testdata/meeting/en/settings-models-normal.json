@@ -551,6 +551,21 @@
                 "status_text": "Not set up",
                 "key_text": "…",
                 "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "openai-live",
+                "account": "asr.openai-live",
+                "name": "OpenAI Live Transcribe",
+                "model": "gpt-live-transcribe",
+                "where": "Remote",
+                "realtime": true,
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
               }
             ]
           }

@@ -175,7 +175,7 @@ func TestSpeechErrorsHideKey(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s %s: %v", pr.ID, model, err)
 				}
-				_, err = asr.Recognize(context.Background(), c, asr.Silence(time.Second), "", nil, "", asr.Feed{})
+				_, err = asr.Recognize(context.Background(), c, asr.Silence(time.Second), asr.StreamRequest{}, asr.Feed{})
 				if err == nil || strings.Contains(err.Error(), key[:12]) || !strings.Contains(err.Error(), "[key]") {
 					t.Errorf("%s %s (%d bytes before the key): %v", pr.ID, model, len(pad), err)
 				}

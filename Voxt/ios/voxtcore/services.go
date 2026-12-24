@@ -152,7 +152,9 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		hints = append(hints, t.Term)
 	}
 	start := time.Now()
-	res, err := asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, asr.Feed{})
+	res, err := asr.Recognize(ctx, p, pcm, asr.StreamRequest{
+		Lang: req.Language, OtherLanguages: req.OtherLanguages, Hints: hints, Prompt: req.Prompt,
+	}, asr.Feed{})
 	if err != nil {
 		return SpeechResult{}, err
 	}

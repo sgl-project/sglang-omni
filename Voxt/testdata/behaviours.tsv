@@ -136,6 +136,7 @@ Local speech models	M	TestMacE2EOmni	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechUpload	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechStreaming	none
 Remote speech recognition and system dictation	L	TestMuseDictation	none
+Remote speech recognition and system dictation	L	TestOpenAILiveDictation	none
 Remote speech recognition and system dictation	L	TestSessionSystemDictation	none
 Remote language models	L	TestRemoteModelEndToEnd	none
 Remote language models	L	TestSavedOllamaSetupMenuIsTheServersModels	none

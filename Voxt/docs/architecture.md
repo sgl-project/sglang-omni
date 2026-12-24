@@ -55,7 +55,7 @@ github.com/sgl-project/sglang-omni/Voxt
 │   │                     kinds, WAV/PCM helpers, the remote endpoint policy and WebSocket dial
 │   │                     (the local models are internal/local's); its subpackages are the
 │   │                     remote speech services' clients: openai (OpenAI, StepFun, Zhipu
-│   │                     uploads), doubao, aliyun, gemini (streams), mimo, muse (streams and uploads),
+│   │                     uploads), doubao, aliyun, gemini, openailive (streams), mimo, muse (streams and uploads),
 │   │                     asrtest; and ane, the
 │   │                     client of voxtnew-ane (Cohere Transcribe 2 and Nemotron 3 on the Neural Engine, meetings)
 │   ├── llm/              chat models (from AudioSmith): request and response types, skills, Backend,

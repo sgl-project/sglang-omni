@@ -21,6 +21,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/muse"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openailive"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -76,6 +77,8 @@ var speechPresets = []Speech{
 		KeyURL: "https://aistudio.google.com/apikey"},
 	{ID: muse.ID, Name: "Meta Muse Voice", Stream: true, NoPrompt: true, Endpoint: muse.DefaultEndpoint, Model: muse.DefaultModel, Models: []string{muse.DefaultModel},
 		KeyURL: "https://dev.meta.ai/"},
+	{ID: openailive.ID, Name: "OpenAI Live Transcribe", Stream: true, Endpoint: openailive.DefaultEndpoint, Model: openailive.DefaultModel, Models: []string{openailive.DefaultModel},
+		KeyURL: "https://platform.openai.com/api-keys"},
 }
 
 // SpeechPresets returns the remote speech services, in display order (a
@@ -170,6 +173,8 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 	}
 	cfg := asr.Config{Endpoint: p.Endpoint, Model: SpeechModel(p), Key: key, AppID: p.AppID, HTTPClient: client}
 	switch pr.ID {
+	case openailive.ID:
+		return openailive.New(cfg)
 	case openai.ID:
 		return openai.New(cfg)
 	case StepFunASR, ZhipuASR:
@@ -216,7 +221,7 @@ func TestSpeech(ctx context.Context, p settings.Provider, key string, client *ht
 		if st, ok := c.(asr.Streamer); ok && c.Caps().Stream && c.Caps().File {
 			_, err = asr.StreamAll(ctx, st, asr.StreamRequest{SampleRate: asr.SampleRate}, silence, asr.Feed{Pace: 1})
 		} else {
-			_, err = asr.Recognize(ctx, c, silence, "", nil, "", asr.Feed{})
+			_, err = asr.Recognize(ctx, c, silence, asr.StreamRequest{}, asr.Feed{})
 		}
 	}
 	res.Latency, res.Err = time.Since(res.At), err

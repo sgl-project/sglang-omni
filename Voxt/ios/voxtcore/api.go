@@ -108,14 +108,15 @@ type ProcessResult struct {
 // in providers.SpeechPresets; defaults to openai when Preset is empty).
 type SpeechRequest struct {
 	// Path is a WAV file the app wrote.
-	Path     string `json:"path"`
-	Preset   string `json:"preset,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Key      string `json:"key,omitempty"`
-	AppID    string `json:"appID,omitempty"`
-	Language string `json:"language,omitempty"`
-	Prompt   string `json:"prompt,omitempty"`
+	Path           string   `json:"path"`
+	Preset         string   `json:"preset,omitempty"`
+	Endpoint       string   `json:"endpoint,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Key            string   `json:"key,omitempty"`
+	AppID          string   `json:"appID,omitempty"`
+	Language       string   `json:"language,omitempty"`
+	OtherLanguages []string `json:"otherLanguages,omitempty"`
+	Prompt         string   `json:"prompt,omitempty"`
 	// Terms become the request's hints.
 	Terms []Term `json:"terms,omitempty"`
 }

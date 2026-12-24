@@ -211,7 +211,7 @@ func TestStreamAll(t *testing.T) {
 		t.Errorf("paced feed took %v", d)
 	}
 	want := &asr.Error{Kind: asr.KindAuth}
-	if _, err := asr.Recognize(context.Background(), fakeStreamer{fail: want}, nil, "", nil, "", asr.Feed{}); err != want {
+	if _, err := asr.Recognize(context.Background(), fakeStreamer{fail: want}, nil, asr.StreamRequest{}, asr.Feed{}); err != want {
 		t.Errorf("open error %v", err)
 	}
 }

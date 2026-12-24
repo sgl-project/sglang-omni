@@ -10,10 +10,12 @@ package asrtest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +62,87 @@ func (c *Conn) WriteBinary(b []byte) {
 	c.T.Helper()
 	if err := c.Write(c.Ctx, websocket.MessageBinary, b); err != nil {
 		c.T.Errorf("server write: %v", err)
+	}
+}
+
+// OpenAILiveSession confirms the effective input settings on the loopback server.
+const OpenAILiveSession = `{"type":"session.updated","session":{"type":"transcription","audio":{"input":{
+	"format":{"type":"audio/pcm","rate":24000},"turn_detection":null,
+	"transcription":{"model":"gpt-live-transcribe"}
+}}}}`
+
+// CheckOpenAISetup checks the first client frame before acknowledging the session.
+func (c *Conn) CheckOpenAISetup(prompt string, keywords, languages []string) {
+	c.T.Helper()
+	_, payload := c.Read()
+	var update struct {
+		Type    string
+		Session struct {
+			Type  string
+			Audio struct {
+				Input struct {
+					Format struct {
+						Type string
+						Rate int
+					}
+					Transcription struct {
+						Model, Prompt       string
+						Language            json.RawMessage
+						Keywords, Languages []string
+					}
+					VAD json.RawMessage `json:"turn_detection"`
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(payload, &update); err != nil {
+		c.T.Error(err)
+		return
+	}
+	input := update.Session.Audio.Input
+	tr := input.Transcription
+	if update.Type != "session.update" || update.Session.Type != "transcription" ||
+		input.Format.Type != "audio/pcm" || input.Format.Rate != 24000 || string(input.VAD) != "null" ||
+		tr.Model != "gpt-live-transcribe" || tr.Language != nil || tr.Prompt != prompt ||
+		!slices.Equal(tr.Keywords, keywords) || !slices.Equal(tr.Languages, languages) ||
+		(languages == nil && tr.Languages != nil) {
+		c.T.Errorf("unexpected OpenAI Live setup: %s", payload)
+	}
+}
+
+// ReadOpenAIAudio consumes one manual turn after session.updated.
+// Each append carries base64 PCM. A disconnect is never a commit.
+func (c *Conn) ReadOpenAIAudio(onFrame func([]byte)) bool {
+	c.T.Helper()
+	for {
+		_, data, ok := c.TryRead()
+		if !ok {
+			c.T.Error("connection closed before input_audio_buffer.commit")
+			return false
+		}
+		var event struct {
+			Type  string
+			Audio []byte
+		}
+		if err := json.Unmarshal(data, &event); err != nil {
+			c.T.Error(err)
+			return false
+		}
+		switch event.Type {
+		case "input_audio_buffer.commit":
+			return true
+		case "input_audio_buffer.append":
+			if len(event.Audio) == 0 {
+				c.T.Error("empty audio append")
+				return false
+			}
+			if onFrame != nil {
+				onFrame(event.Audio)
+			}
+		default:
+			c.T.Errorf("unexpected audio event %q", event.Type)
+			return false
+		}
 	}
 }
 

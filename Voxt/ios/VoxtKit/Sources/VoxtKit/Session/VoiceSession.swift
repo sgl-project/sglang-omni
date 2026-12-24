@@ -4,6 +4,10 @@ import Foundation
 import CallKit
 #endif
 
+private extension AppSettings.Speech {
+    var acceptsLanguageList: Bool { engine == .remote && preset == "openai-live" }
+}
+
 /// Why a session ended without a result.
 public enum SessionProblem: Codable, Equatable, Sendable {
     case microphoneDenied
@@ -89,9 +93,11 @@ public struct SessionEnvironment: Sendable {
             case .local:
                 return LocalEngines.speech(settings.speech)
             case .remote:
+                let other = settings.speech.acceptsLanguageList ? settings.general.otherLanguages : []
                 return RemoteSpeechEngine(core: core, preset: settings.speech.preset, endpoint: settings.speech.endpoint,
                                           model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
-                                          appID: settings.speech.appID, scratch: scratch)
+                                          appID: settings.speech.appID, otherLanguages: other.isEmpty ? nil : other,
+                                          scratch: scratch)
             }
         }
     }
@@ -520,6 +526,11 @@ public final class VoiceSession: ObservableObject {
     private func speechLanguage(for settings: AppSettings) -> String? {
         if settings.speech.engine == .onDevice {
             return settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
+        }
+        // A single-language recognizer shouldn't be forced to the main
+        // language for mixed speech. OpenAI Live accepts the whole list.
+        if settings.speech.acceptsLanguageList {
+            return settings.mainLanguage()
         }
         return feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
     }

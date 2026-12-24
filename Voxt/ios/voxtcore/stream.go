@@ -41,14 +41,15 @@ type WarmupResult struct {
 // StreamStartRequest opens a live streaming ASR session when the chosen speech
 // provider implements asr.Streamer (e.g. Doubao, Aliyun Qwen3-ASR).
 type StreamStartRequest struct {
-	Preset   string `json:"preset,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Key      string `json:"key,omitempty"`
-	AppID    string `json:"appID,omitempty"`
-	Language string `json:"language,omitempty"`
-	Prompt   string `json:"prompt,omitempty"`
-	Terms    []Term `json:"terms,omitempty"`
+	Preset         string   `json:"preset,omitempty"`
+	Endpoint       string   `json:"endpoint,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Key            string   `json:"key,omitempty"`
+	AppID          string   `json:"appID,omitempty"`
+	Language       string   `json:"language,omitempty"`
+	OtherLanguages []string `json:"otherLanguages,omitempty"`
+	Prompt         string   `json:"prompt,omitempty"`
+	Terms          []Term   `json:"terms,omitempty"`
 }
 
 type StreamStartResult struct {
@@ -197,11 +198,12 @@ func (c *Calls) streamStart(ctx context.Context, req StreamStartRequest) (Stream
 	// Honor caller cancellation during the Open handshake.
 	stopWatch := context.AfterFunc(ctx, streamCancel)
 	s, err := streamer.Open(streamCtx, asr.StreamRequest{
-		SampleRate:  asr.SampleRate,
-		Lang:        req.Language,
-		Hints:       hints,
-		Prompt:      req.Prompt,
-		EarlyPieces: true,
+		SampleRate:     asr.SampleRate,
+		Lang:           req.Language,
+		OtherLanguages: req.OtherLanguages,
+		Hints:          hints,
+		Prompt:         req.Prompt,
+		EarlyPieces:    true,
 	})
 	if !stopWatch() {
 		if s != nil {
