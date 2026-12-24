@@ -365,7 +365,6 @@ class BrowserActions:
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select":
-            # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
             x, y = self.pixel(action)
             element = await self.innermost(x, y)
             select = (
@@ -383,7 +382,15 @@ class BrowserActions:
                 raise PlaywrightError(
                     f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
                 )
-            labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
+            # Note (Yuanfan Chen): Chromium can leave the native picker over the next controls even after select_option.
+            labels, picker_open = await select.evaluate(
+                "e=>[[...e.options].map(o=>o.label),"
+                "CSS.supports('selector(:open)')&&e.matches(':focus:open')]"
+            )
+            if picker_open:
+                await select.press("Escape")
+            else:
+                pass
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
             if match is None:
