@@ -1134,7 +1134,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     if client_message
                                     else f"The screen keeps changing where {planned} would land; it was not done"
                                 )
-                            if planned_url is not None and self.page.url != planned_url:
+                            if (
+                                len(results) == communication_results
+                                and planned_url is not None
+                                and self.page.url != planned_url
+                            ):
                                 changed = (
                                     f"changed before {planned}, so it was not done. You are on a different page. "
                                     "Check the request against this page before acting. If it is the wrong page, "

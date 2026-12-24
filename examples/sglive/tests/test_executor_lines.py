@@ -5,6 +5,7 @@ import html
 import io
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -46,6 +47,7 @@ def run_script(
     requested_clicks: int | None = None,
     group_width: int = 1,
     on_request=None,
+    start_url: str | None = None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
@@ -67,7 +69,10 @@ def run_script(
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page(viewport=options.VIEWPORT)
-            await page.set_content(content)
+            if start_url is None:
+                await page.set_content(content)
+            else:
+                await page.goto(start_url)
 
             async def emit(event: dict) -> None:
                 if events is not None:
@@ -931,6 +936,33 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
             assert clicks == 1
 
     asyncio.run(run())
+
+
+def test_next_click_in_the_same_reply_can_change_the_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The first Next takes us to page two. Aim again there to reach page three."""
+    for number in (1, 2, 3):
+        (tmp_path / f"{number}.html").write_text(
+            f'<title>Page {number}</title><button style="position:absolute;left:540px;top:360px;width:200px;height:80px" '
+            f"""onclick="location.href='{number + 1}.html'">Next</button>""",
+            encoding="utf-8",
+        )
+
+    click = "click 500 500 Next\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "Page 3"
+        assert "SKIPPED: the screen changed" in texts[1]
+        assert "different page" not in texts[1]
+        assert "aim again" in texts[1]
+
+    run_script(
+        monkeypatch,
+        [click + click, click, "done reached page three"],
+        check,
+        start_url=(tmp_path / "1.html").as_uri(),
+    )
 
 
 BUTTON = """<body style="margin:0"><button style="position:absolute;left:540px;top:360px;width:200px;height:80px"
