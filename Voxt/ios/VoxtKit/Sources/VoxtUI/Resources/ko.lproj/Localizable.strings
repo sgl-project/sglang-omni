@@ -308,6 +308,8 @@
 "Discard?" = "취소할까요?";
 "Disconnect %@?" = "%@ 연결을 해제할까요?";
 "Disconnect" = "연결 해제";
+"Discover models" = "모델 자동 검색";
+"Discovering models…" = "모델 검색 중…";
 "Dismiss" = "닫기";
 "Don't Allow" = "허용 안 함";
 "Done" = "완료";
@@ -334,6 +336,7 @@
 "English" = "영어";
 "Enter Linear team key or ID" = "Linear 팀 키 또는 ID";
 "Enter a model ID or add one in Manage models." = "모델 ID를 입력하거나 '모델 관리'에서 추가하세요.";
+"Enter a provider base URL first." = "먼저 제공업체 기본 URL을 입력하세요.";
 "Enter a valid speech service address in Settings → Speech models." = "설정 → 음성 인식 모델에서 올바른 주소를 입력하세요.";
 "Enter the API address in Settings → Language models." = "설정 → 언어 모델에서 API 주소를 입력하세요.";
 "Enter your %@ API key in Settings to start using it." = "사용하려면 설정에서 %@ API 키를 입력하세요.";
@@ -376,6 +379,7 @@
 "For translate, rewrite & summaries" = "번역, 다시 쓰기 및 요약용";
 "Formatted transcript, translation, or rewrite" = "다듬기, 번역 또는 다시 쓰기를 거친 텍스트";
 "Formatting" = "서식";
+"Found %d models" = "모델 %d개를 찾았습니다";
 "Found a bug or have feedback? Tag @thejingtao on X." = "버그를 찾았거나 의견이 있나요? X에서 @thejingtao를 태그해 주세요.";
 "Free storage" = "여유 저장 공간";
 "From %d recordings" = "녹음 %d개에서 생성";
@@ -577,6 +581,7 @@
 "Not supported by %@. Saved here if you switch speech engines." = "%@에서는 지원되지 않습니다. 다른 음성 엔진으로 전환할 때를 대비해 여기에 저장됩니다.";
 "Not supported on this iPhone" = "이 iPhone에서 지원되지 않음";
 "Notion" = "Notion";
+"OAuth sign-in did not return an access token." = "OAuth 로그인에서 액세스 토큰을 받지 못했습니다.";
 "OAuth sign-in" = "OAuth 로그인";
 "OK" = "확인";
 "Off (raw transcript)" = "끄기 (원문 유지)";
@@ -613,6 +618,7 @@
 "Optional steering instruction…" = "추가 요청(예: 기술 결정 위주로 정리)…";
 "Optional: When Meeting Focus turns off" = "선택: 회의 집중 모드가 꺼질 때";
 "Optional: When Meeting Focus turns on" = "선택: 회의 집중 모드가 켜질 때";
+"Optional: auto-discovers OAuth 2.1 login and models if supported by your provider." = "선택 사항: 제공업체가 표준 OAuth 2.1을 지원하면 로그인과 모델을 자동으로 찾습니다.";
 "Organization & MDM" = "조직 및 MDM";
 "Organization" = "조직";
 "Original speech recognition text before cleanup" = "다듬기 전의 원본 음성 인식 텍스트";
@@ -812,6 +818,7 @@
 "Show timings in History" = "기록에 소요 시간 표시";
 "Sign in again" = "다시 로그인";
 "Sign in with ChatGPT" = "ChatGPT로 로그인";
+"Sign in with OAuth" = "표준 OAuth로 로그인";
 "Sign in with OpenRouter" = "OpenRouter로 로그인";
 "Sign in with your ChatGPT account to use language models." = "ChatGPT 계정에 로그인해 언어 모델을 사용할 수 있습니다.";
 "Sign in" = "로그인";

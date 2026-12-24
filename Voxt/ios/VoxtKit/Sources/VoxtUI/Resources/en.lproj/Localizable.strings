@@ -308,6 +308,8 @@
 "Discard?" = "Discard?";
 "Disconnect %@?" = "Disconnect %@?";
 "Disconnect" = "Disconnect";
+"Discover models" = "Discover models";
+"Discovering models…" = "Discovering models…";
 "Dismiss" = "Dismiss";
 "Don't Allow" = "Don't Allow";
 "Done" = "Done";
@@ -334,6 +336,7 @@
 "English" = "English";
 "Enter Linear team key or ID" = "Enter Linear team key or ID";
 "Enter a model ID or add one in Manage models." = "Enter a model ID or add one in Manage models.";
+"Enter a provider base URL first." = "Enter a provider base URL first.";
 "Enter a valid speech service address in Settings → Speech models." = "Enter a valid speech service address in Settings → Speech models.";
 "Enter the API address in Settings → Language models." = "Enter the API address in Settings → Language models.";
 "Enter your %@ API key in Settings to start using it." = "Enter your %@ API key in Settings to start using it.";
@@ -376,6 +379,7 @@
 "For translate, rewrite & summaries" = "For translate, rewrite & summaries";
 "Formatted transcript, translation, or rewrite" = "Formatted transcript, translation, or rewrite";
 "Formatting" = "Formatting";
+"Found %d models" = "Found %d models";
 "Found a bug or have feedback? Tag @thejingtao on X." = "Found a bug or have feedback? Tag @thejingtao on X.";
 "Free storage" = "Free storage";
 "From %d recordings" = "From %d recordings";
@@ -577,6 +581,7 @@
 "Not supported by %@. Saved here if you switch speech engines." = "Not supported by %@. Saved here if you switch speech engines.";
 "Not supported on this iPhone" = "Not supported on this iPhone";
 "Notion" = "Notion";
+"OAuth sign-in did not return an access token." = "OAuth sign-in did not return an access token.";
 "OAuth sign-in" = "OAuth sign-in";
 "OK" = "OK";
 "Off (raw transcript)" = "Off (raw transcript)";
@@ -613,6 +618,7 @@
 "Optional steering instruction…" = "Optional steering instruction…";
 "Optional: When Meeting Focus turns off" = "Optional: When Meeting Focus turns off";
 "Optional: When Meeting Focus turns on" = "Optional: When Meeting Focus turns on";
+"Optional: auto-discovers OAuth 2.1 login and models if supported by your provider." = "Optional: auto-discovers OAuth 2.1 login and models if supported by your provider.";
 "Organization & MDM" = "Organization & MDM";
 "Organization" = "Organization";
 "Original speech recognition text before cleanup" = "Original speech recognition text before cleanup";
@@ -812,6 +818,7 @@
 "Show timings in History" = "Show timings in History";
 "Sign in again" = "Sign in again";
 "Sign in with ChatGPT" = "Sign in with ChatGPT";
+"Sign in with OAuth" = "Sign in with OAuth";
 "Sign in with OpenRouter" = "Sign in with OpenRouter";
 "Sign in with your ChatGPT account to use language models." = "Sign in with your ChatGPT account to use language models.";
 "Sign in" = "Sign in";

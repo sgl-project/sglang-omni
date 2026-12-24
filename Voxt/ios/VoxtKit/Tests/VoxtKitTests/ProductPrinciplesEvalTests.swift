@@ -253,5 +253,10 @@ import Testing
 
         let agentsText = try Self.read(Self.iosURL().appendingPathComponent("AGENTS.md"))
         #expect(agentsText.contains("8. **Imported / external engine parity & single-owner governance**"), "AGENTS.md must codify Invariant #8")
+
+        let providersText = try Self.read(Self.uiSourcesURL().appendingPathComponent("ProvidersHubView.swift"))
+        #expect(providersText.contains("providers.custom.oauthSignIn"), "Custom providers must offer optional standardized OAuth 2.1 sign-in")
+        #expect(providersText.contains("providers.custom.discoverModels"), "Custom providers must offer 1-tap /v1/models discovery")
+        #expect(providersText.contains("API key (optional)"), "Standardized OAuth must remain optional alongside API key entry")
     }
 }

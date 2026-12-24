@@ -183,6 +183,7 @@ public final class AppModel: ObservableObject {
     var pendingCodexSession: CodexAuthStartResult?
     var pendingProviderAuthSession: ProviderAuthStartResult?
     var pendingMCPSessions: [String: MCPOAuthStartResult] = [:]
+    var pendingCustomProviderOAuth: MCPOAuthStartResult?
     var mcpRefreshTasks: [String: Task<MCPOAuthTokenBundle?, Never>] = [:]
 
     /// Persistent device-local RFC 4122 host identifier sent as `ext_agent_host_id`

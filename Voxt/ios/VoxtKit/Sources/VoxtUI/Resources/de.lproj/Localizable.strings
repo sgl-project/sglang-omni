@@ -308,6 +308,8 @@
 "Discard?" = "Verwerfen?";
 "Disconnect %@?" = "%@ trennen?";
 "Disconnect" = "Trennen";
+"Discover models" = "Modelle erkennen";
+"Discovering models…" = "Modelle werden gesucht…";
 "Dismiss" = "Schließen";
 "Don't Allow" = "Nicht erlauben";
 "Done" = "Fertig";
@@ -334,6 +336,7 @@
 "English" = "Englisch";
 "Enter Linear team key or ID" = "Linear-Team-Schlüssel oder ID";
 "Enter a model ID or add one in Manage models." = "Gib eine Modell-ID ein oder füge unter „Modelle verwalten“ eine hinzu.";
+"Enter a provider base URL first." = "Gib zuerst eine Basis-URL ein.";
 "Enter a valid speech service address in Settings → Speech models." = "Gib eine gültige Adresse unter Einstellungen → Spracherkennungsmodelle ein.";
 "Enter the API address in Settings → Language models." = "Gib die API-Adresse unter Einstellungen → Sprachmodelle ein.";
 "Enter your %@ API key in Settings to start using it." = "Gib deinen %@-API-Schlüssel in den Einstellungen ein, um ihn zu verwenden.";
@@ -376,6 +379,7 @@
 "For translate, rewrite & summaries" = "Für Übersetzen, Umschreiben & Zusammenfassen";
 "Formatted transcript, translation, or rewrite" = "Formatiertes Transkript, Übersetzung oder Umschreibung";
 "Formatting" = "Formatierung";
+"Found %d models" = "%d Modelle gefunden";
 "Found a bug or have feedback? Tag @thejingtao on X." = "Fehler gefunden oder Feedback? Erwähne @thejingtao auf X.";
 "Free storage" = "Freier Speicher";
 "From %d recordings" = "Aus %d Aufnahmen";
@@ -577,6 +581,7 @@
 "Not supported by %@. Saved here if you switch speech engines." = "Von %@ nicht unterstützt. Bleibt hier gesichert, falls du die Sprach-Engine wechselst.";
 "Not supported on this iPhone" = "Auf diesem iPhone nicht unterstützt";
 "Notion" = "Notion";
+"OAuth sign-in did not return an access token." = "Die OAuth-Anmeldung hat kein Zugriffstoken zurückgegeben.";
 "OAuth sign-in" = "OAuth-Anmeldung";
 "OK" = "OK";
 "Off (raw transcript)" = "Aus (Rohtranskript)";
@@ -613,6 +618,7 @@
 "Optional steering instruction…" = "Optionale Anweisung…";
 "Optional: When Meeting Focus turns off" = "Optional: Wenn Meeting-Fokus deaktiviert wird";
 "Optional: When Meeting Focus turns on" = "Optional: Wenn Meeting-Fokus aktiviert wird";
+"Optional: auto-discovers OAuth 2.1 login and models if supported by your provider." = "Optional: Erkennt OAuth 2.1 und verfügbare Modelle automatisch, falls unterstützt.";
 "Organization & MDM" = "Organisation & MDM";
 "Organization" = "Organisation";
 "Original speech recognition text before cleanup" = "Ursprünglicher Text der Spracherkennung vor der Bereinigung";
@@ -812,6 +818,7 @@
 "Show timings in History" = "Zeiten im Verlauf anzeigen";
 "Sign in again" = "Erneut anmelden";
 "Sign in with ChatGPT" = "Mit ChatGPT anmelden";
+"Sign in with OAuth" = "Mit OAuth anmelden";
 "Sign in with OpenRouter" = "Mit OpenRouter anmelden";
 "Sign in with your ChatGPT account to use language models." = "Melde dich mit deinem ChatGPT-Konto an, um Sprachmodelle zu nutzen.";
 "Sign in" = "Anmelden";

@@ -699,6 +699,218 @@ extension AppModel {
         _ = saveProviderAccount(updated)
     }
 
+    // MARK: - Standardized OAuth 2.1 + PKCE & /v1/models Auto-Discovery (Custom Providers)
+
+    private static func customOAuthBundleAccount(for accountID: String) -> String {
+        "oauth.custom.\(accountID)"
+    }
+
+    /// Discovers OpenAI-compatible models via `GET /models`, adds them to `customModelIDs`,
+    /// and selects a sensible default language model if none is set yet.
+    @discardableResult
+    public func discoverModelsForCustomAccount(
+        accountID: String,
+        baseURLOverride: String? = nil,
+        tokenOverride: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> [String] {
+        guard let account = configuredProviderAccounts.first(where: { $0.id == accountID }) else {
+            return []
+        }
+        let base = (baseURLOverride?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (!account.llmBaseURL.isEmpty ? account.llmBaseURL : account.speechEndpoint)
+        let token = tokenOverride ?? {
+            let existing = accountKey(for: account)
+            return existing.isEmpty ? nil : existing
+        }()
+        let discovered = try await ProviderModelDiscovery.fetchModels(
+            baseURL: base,
+            bearerToken: token,
+            session: session
+        )
+        guard !discovered.isEmpty else { return [] }
+
+        var updated = configuredProviderAccounts.first(where: { $0.id == accountID }) ?? account
+        for id in discovered {
+            if !updated.customModelIDs.contains(id) && updated.customModelIDs.count < ProviderModelDiscovery.maxDiscoveredModels {
+                updated.customModelIDs.append(id)
+            }
+            if !updated.enabledModels.contains(id) && updated.enabledModels.count < ProviderModelDiscovery.maxDiscoveredModels {
+                updated.enabledModels.append(id)
+            }
+        }
+        let existingSavedModel: String = {
+            guard updated.supportsLanguage, let llmSlot = llmSlotID(for: updated) else { return "" }
+            return settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }()
+        _ = saveProviderAccount(updated)
+
+        if updated.supportsLanguage,
+           existingSavedModel.isEmpty,
+           let defaultModel = ProviderModelDiscovery.pickDefaultLanguageModel(from: discovered) {
+            setCustomPrimaryModelID(defaultModel, for: accountID)
+        }
+        return discovered
+    }
+
+    /// Runs optional standardized RFC 9728 / 8414 / 7591 OAuth 2.1 + PKCE sign-in for any
+    /// custom OpenAI-compatible provider, then best-effort auto-discovers its `/v1/models`.
+    public func startCustomProviderOAuthSignIn(
+        targetAccountID: String?,
+        label: String,
+        baseURL: String,
+        speechEndpoint: String = "",
+        supportsSpeech: Bool = false,
+        supportsLanguage: Bool = true,
+        session: URLSession = .shared
+    ) async throws -> (account: ProviderAccount, discoveredModels: [String]) {
+        guard !isScopeLocked(.providers) else {
+            throw CoreError(code: CoreError.config, message: L("Disabled by your organization's policy."))
+        }
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBase.isEmpty else {
+            throw CoreError(code: CoreError.config, message: L("Enter a provider base URL first."))
+        }
+        let existingClientID: String? = targetAccountID.flatMap { aid in
+            guard let raw = keys.key(Self.customOAuthBundleAccount(for: aid)),
+                  let data = raw.data(using: .utf8),
+                  let bundle = try? JSONDecoder().decode(MCPOAuthTokenBundle.self, from: data) else {
+                return nil
+            }
+            return bundle.clientID
+        }
+        let started = try await core.mcpOAuthStart(
+            MCPOAuthStartRequest(endpoint: cleanBase, clientName: "Voxt iOS", clientID: existingClientID)
+        )
+        pendingCustomProviderOAuth = started
+        guard let authURL = URL(string: started.authorizeURL) else {
+            pendingCustomProviderOAuth = nil
+            throw CoreError(code: CoreError.config, message: L("Invalid authorization URL."))
+        }
+        let presented = OAuthBrowserPresenter.shared.present(url: authURL) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, let sid = self.pendingCustomProviderOAuth?.sessionID else { return }
+                try? await self.core.mcpOAuthCancel(MCPOAuthCancelRequest(sessionID: sid))
+            }
+        }
+        guard presented else {
+            throw CoreError(code: CoreError.cancelled, message: L("Browser unavailable. Paste the callback link instead."))
+        }
+        defer {
+            OAuthBrowserPresenter.shared.dismiss(notify: false)
+        }
+        let tokens = try await core.mcpOAuthWait(MCPOAuthWaitRequest(sessionID: started.sessionID))
+        pendingCustomProviderOAuth = nil
+        return try await finalizeCustomProviderOAuth(
+            tokens: tokens,
+            targetAccountID: targetAccountID,
+            label: label,
+            baseURL: cleanBase,
+            speechEndpoint: speechEndpoint,
+            supportsSpeech: supportsSpeech,
+            supportsLanguage: supportsLanguage,
+            session: session
+        )
+    }
+
+    /// Manual callback paste fallback for standardized custom-provider OAuth 2.1 + PKCE sign-in.
+    public func completeCustomProviderOAuthManual(
+        input: String,
+        targetAccountID: String?,
+        label: String,
+        baseURL: String,
+        speechEndpoint: String = "",
+        supportsSpeech: Bool = false,
+        supportsLanguage: Bool = true,
+        session: URLSession = .shared
+    ) async throws -> (account: ProviderAccount, discoveredModels: [String]) {
+        guard !isScopeLocked(.providers) else {
+            throw CoreError(code: CoreError.config, message: L("Disabled by your organization's policy."))
+        }
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanBase.isEmpty else {
+            throw CoreError(code: CoreError.config, message: L("Enter a provider base URL first."))
+        }
+        var req = MCPOAuthExchangeRequest(input: input)
+        if let pending = pendingCustomProviderOAuth {
+            req.sessionID = pending.sessionID
+            req.tokenEndpoint = pending.tokenEndpoint
+            req.clientID = pending.clientID
+            req.clientSecret = pending.clientSecret
+            req.redirectURI = pending.redirectURI
+            req.state = pending.state
+            req.verifier = pending.verifier
+            req.resource = pending.resource
+        }
+        let tokens = try await core.mcpOAuthExchange(req)
+        pendingCustomProviderOAuth = nil
+        OAuthBrowserPresenter.shared.dismiss(notify: false)
+        return try await finalizeCustomProviderOAuth(
+            tokens: tokens,
+            targetAccountID: targetAccountID,
+            label: label,
+            baseURL: cleanBase,
+            speechEndpoint: speechEndpoint,
+            supportsSpeech: supportsSpeech,
+            supportsLanguage: supportsLanguage,
+            session: session
+        )
+    }
+
+    private func finalizeCustomProviderOAuth(
+        tokens: MCPOAuthTokenBundle,
+        targetAccountID: String?,
+        label: String,
+        baseURL: String,
+        speechEndpoint: String,
+        supportsSpeech: Bool,
+        supportsLanguage: Bool,
+        session: URLSession
+    ) async throws -> (account: ProviderAccount, discoveredModels: [String]) {
+        let token = tokens.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            throw CoreError(code: CoreError.config, message: L("OAuth sign-in did not return an access token."))
+        }
+        let account: ProviderAccount
+        if let targetID = targetAccountID,
+           var existing = configuredProviderAccounts.first(where: { $0.id == targetID }) {
+            let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedLabel.isEmpty { existing.label = trimmedLabel }
+            existing.llmBaseURL = baseURL
+            existing.speechEndpoint = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            existing.supportsSpeech = supportsSpeech
+            existing.supportsLanguage = supportsLanguage || !supportsSpeech
+            _ = saveProviderAccount(existing, apiKey: token)
+            account = existing
+        } else {
+            let (created, err) = createCustomOpenAICompatibleAccount(
+                label: label,
+                llmBaseURL: baseURL,
+                speechEndpoint: speechEndpoint,
+                apiKey: token,
+                supportsSpeech: supportsSpeech,
+                supportsLanguage: supportsLanguage
+            )
+            if let err {
+                throw CoreError(code: CoreError.config, message: L("Couldn't save key (%d).", Int(err)))
+            }
+            account = created
+        }
+        if let encoded = try? JSONEncoder().encode(tokens),
+           let raw = String(data: encoded, encoding: .utf8) {
+            _ = saveKey(raw, for: Self.customOAuthBundleAccount(for: account.id))
+        }
+        let discovered = (try? await discoverModelsForCustomAccount(
+            accountID: account.id,
+            baseURLOverride: baseURL,
+            tokenOverride: token,
+            session: session
+        )) ?? []
+        let refreshed = configuredProviderAccounts.first(where: { $0.id == account.id }) ?? account
+        return (refreshed, discovered)
+    }
+
     public func togglePinSpeechModel(_ refKey: String) {
         if let idx = settings.pinnedSpeechModels.firstIndex(of: refKey) {
             settings.pinnedSpeechModels.remove(at: idx)

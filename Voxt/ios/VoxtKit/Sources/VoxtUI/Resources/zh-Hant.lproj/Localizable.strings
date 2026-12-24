@@ -308,6 +308,8 @@
 "Discard?" = "捨棄？";
 "Disconnect %@?" = "中斷 %@ 連線？";
 "Disconnect" = "中斷連線";
+"Discover models" = "自動探索模型";
+"Discovering models…" = "正在探索模型…";
 "Dismiss" = "知道了";
 "Don't Allow" = "不允許";
 "Done" = "完成";
@@ -334,6 +336,7 @@
 "English" = "英文";
 "Enter Linear team key or ID" = "填寫 Linear 團隊代碼或 ID";
 "Enter a model ID or add one in Manage models." = "請填寫模型 ID，或在「管理模型」中新增。";
+"Enter a provider base URL first." = "請先填寫提供方網址。";
 "Enter a valid speech service address in Settings → Speech models." = "請在「設定 → 語音辨識模型」中填寫有效的介面位址。";
 "Enter the API address in Settings → Language models." = "請在「設定 → 語言模型」中填寫 API 位址。";
 "Enter your %@ API key in Settings to start using it." = "請在「設定」中填寫您的 %@ API 金鑰以開始使用。";
@@ -376,6 +379,7 @@
 "For translate, rewrite & summaries" = "用於翻譯、改寫和總結";
 "Formatted transcript, translation, or rewrite" = "經模型整理、翻譯或改寫後的結果";
 "Formatting" = "排版格式";
+"Found %d models" = "已發現 %d 個模型";
 "Found a bug or have feedback? Tag @thejingtao on X." = "發現問題或有建議？歡迎在 X 上標記 @thejingtao。";
 "Free storage" = "可用空間";
 "From %d recordings" = "來自 %d 段錄音";
@@ -577,6 +581,7 @@
 "Not supported by %@. Saved here if you switch speech engines." = "目前語音引擎（%@）不支援此項目。內容已保留，切換引擎後即可生效。";
 "Not supported on this iPhone" = "此 iPhone 不支援";
 "Notion" = "Notion";
+"OAuth sign-in did not return an access token." = "OAuth 登入未傳回存取權杖。";
 "OAuth sign-in" = "一鍵 OAuth 登入";
 "OK" = "好";
 "Off (raw transcript)" = "關閉（保留轉錄原文）";
@@ -613,6 +618,7 @@
 "Optional steering instruction…" = "補充要求，例如只關注技術與排期決策…";
 "Optional: When Meeting Focus turns off" = "選用：關閉「會議」專注模式時";
 "Optional: When Meeting Focus turns on" = "選用：開啟「會議」專注模式時";
+"Optional: auto-discovers OAuth 2.1 login and models if supported by your provider." = "選用：如果提供方支援標準 OAuth 2.1，將自動登入並探索模型。";
 "Organization & MDM" = "組織和 MDM 設定";
 "Organization" = "組織";
 "Original speech recognition text before cleanup" = "未經整理的語音辨識原文";
@@ -812,6 +818,7 @@
 "Show timings in History" = "在歷史紀錄中顯示耗時";
 "Sign in again" = "重新登入";
 "Sign in with ChatGPT" = "使用 ChatGPT 登入";
+"Sign in with OAuth" = "使用標準 OAuth 登入";
 "Sign in with OpenRouter" = "使用 OpenRouter 登入";
 "Sign in with your ChatGPT account to use language models." = "登入 ChatGPT 帳號即可使用語言模型。";
 "Sign in" = "帳號登入";

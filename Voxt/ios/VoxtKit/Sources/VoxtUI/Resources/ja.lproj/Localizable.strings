@@ -308,6 +308,8 @@
 "Discard?" = "破棄しますか？";
 "Disconnect %@?" = "%@ の接続を解除しますか？";
 "Disconnect" = "接続を解除";
+"Discover models" = "モデルを自動検出";
+"Discovering models…" = "モデルを検出中…";
 "Dismiss" = "閉じる";
 "Don't Allow" = "許可しない";
 "Done" = "完了";
@@ -334,6 +336,7 @@
 "English" = "英語";
 "Enter Linear team key or ID" = "Linear チームキーまたは ID";
 "Enter a model ID or add one in Manage models." = "モデル ID を入力するか、「モデルを管理」で追加してください。";
+"Enter a provider base URL first." = "先にプロバイダーのベース URL を入力してください。";
 "Enter a valid speech service address in Settings → Speech models." = "「設定 → 音声認識モデル」で有効なアドレスを指定してください。";
 "Enter the API address in Settings → Language models." = "「設定 → 言語モデル」で API アドレスを入力してください。";
 "Enter your %@ API key in Settings to start using it." = "使い始めるには、設定で %@ の API キーを入力してください。";
@@ -376,6 +379,7 @@
 "For translate, rewrite & summaries" = "翻訳、書き直し、まとめ用";
 "Formatted transcript, translation, or rewrite" = "整形・翻訳・書き換え済みの結果";
 "Formatting" = "書式";
+"Found %d models" = "%d 件のモデルを検出しました";
 "Found a bug or have feedback? Tag @thejingtao on X." = "不具合やご意見があれば、X で @thejingtao までお知らせください。";
 "Free storage" = "空き容量";
 "From %d recordings" = "%d 件の録音から作成";
@@ -577,6 +581,7 @@
 "Not supported by %@. Saved here if you switch speech engines." = "%@ では非対応ですが、音声エンジンを切り替えた際に使えるようここに保存されます。";
 "Not supported on this iPhone" = "この iPhone には対応していません";
 "Notion" = "Notion";
+"OAuth sign-in did not return an access token." = "OAuth サインインでアクセストークンが返されませんでした。";
 "OAuth sign-in" = "OAuth サインイン";
 "OK" = "OK";
 "Off (raw transcript)" = "オフ（原文のまま）";
@@ -613,6 +618,7 @@
 "Optional steering instruction…" = "任意の指示（例：決定事項のみ抽出）…";
 "Optional: When Meeting Focus turns off" = "任意：会議集中モードがオフになったとき";
 "Optional: When Meeting Focus turns on" = "任意：会議集中モードがオンになったとき";
+"Optional: auto-discovers OAuth 2.1 login and models if supported by your provider." = "任意: プロバイダーが OAuth 2.1 に対応していれば、ログインとモデル検出を自動で行います。";
 "Organization & MDM" = "組織と MDM";
 "Organization" = "組織";
 "Original speech recognition text before cleanup" = "整形前の音声認識テキスト";
@@ -812,6 +818,7 @@
 "Show timings in History" = "履歴に処理時間を表示";
 "Sign in again" = "再ログイン";
 "Sign in with ChatGPT" = "ChatGPT でサインイン";
+"Sign in with OAuth" = "標準 OAuth でサインイン";
 "Sign in with OpenRouter" = "OpenRouter でサインイン";
 "Sign in with your ChatGPT account to use language models." = "ChatGPT アカウントにサインインして言語モデルを利用できます。";
 "Sign in" = "サインイン";

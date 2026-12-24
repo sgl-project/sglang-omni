@@ -812,6 +812,7 @@ struct ProviderAccountDetailView: View {
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var testing = false
+    @State private var discoveringModels = false
     @State private var confirmRemove = false
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
@@ -967,6 +968,48 @@ struct ProviderAccountDetailView: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    if isCustom && !providersLocked {
+                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                            Button {
+                                signInCustomOAuth()
+                            } label: {
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    if oauthBusy { ProgressView().controlSize(.small) }
+                                    Text(L("Sign in with OAuth"))
+                                }
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                            .disabled(oauthBusy || llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("providers.custom.oauthSignIn")
+
+                            Text(L("Optional: auto-discovers OAuth 2.1 login and models if supported by your provider."))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showManualPaste.toggle()
+                                }
+                            } label: {
+                                Text(L("Having trouble? Paste sign-in link"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showManualPaste {
+                                TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                    .noAutoCap()
+                                    .autocorrectionDisabled()
+                                Button(L("Complete sign-in")) {
+                                    completeCustomOAuthManual()
+                                }
+                                .buttonStyle(.voxt(.secondary, size: .compact))
+                                .disabled(oauthBusy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
                     SecureField(
                         providersLocked
                             ? L("Configured by your organization")
@@ -1079,6 +1122,22 @@ struct ProviderAccountDetailView: View {
                         )
                     }
                     .accessibilityIdentifier("providers.manageModels")
+
+                    if isCustom && !providersLocked {
+                        Button {
+                            discoverModels(for: account.id)
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                if discoveringModels {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(discoveringModels ? L("Discovering models…") : L("Discover models"))
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                            }
+                        }
+                        .disabled(discoveringModels || llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("providers.custom.discoverModels")
+                    }
                 } header: {
                     VoxtSectionHeader(L("Models"))
                         .textCase(nil)
@@ -1287,6 +1346,112 @@ struct ProviderAccountDetailView: View {
                     statusIsError = false
                     statusMessage = L("Signed in to OpenRouter.")
                 }
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func discoverModels(for accountID: String) {
+        discoveringModels = true
+        statusMessage = nil
+        let cleanBase = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { discoveringModels = false }
+            do {
+                let found = try await model.discoverModelsForCustomAccount(
+                    accountID: accountID,
+                    baseURLOverride: cleanBase.isEmpty ? nil : cleanBase,
+                    tokenOverride: cleanKey.isEmpty ? nil : cleanKey
+                )
+                statusIsError = false
+                statusMessage = L("Found %d models", found.count)
+                if let acct = model.configuredProviderAccounts.first(where: { $0.id == accountID }),
+                   defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let resolved = model.resolvedTestLanguageModelID(for: acct)
+                    if !resolved.isEmpty {
+                        defaultModelID = resolved
+                        initialSavedModelID = resolved
+                    }
+                }
+            } catch {
+                statusIsError = true
+                statusMessage = VoxtErrorDisplay.message(for: error)
+            }
+        }
+    }
+
+    private func signInCustomOAuth() {
+        oauthBusy = true
+        statusMessage = nil
+        let targetID = liveAccount?.id
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBase = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { oauthBusy = false }
+            do {
+                let res = try await model.startCustomProviderOAuthSignIn(
+                    targetAccountID: targetID,
+                    label: cleanLabel,
+                    baseURL: cleanBase,
+                    speechEndpoint: cleanSpeech,
+                    supportsSpeech: supportsSpeech,
+                    supportsLanguage: supportsLanguage
+                )
+                currentAccountID = res.account.id
+                apiKey = model.accountKey(for: res.account)
+                let resolved = model.resolvedTestLanguageModelID(for: res.account)
+                if !resolved.isEmpty {
+                    defaultModelID = resolved
+                    initialSavedModelID = resolved
+                }
+                statusIsError = false
+                statusMessage = L("Found %d models", res.discoveredModels.count)
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func completeCustomOAuthManual() {
+        oauthBusy = true
+        statusMessage = nil
+        let raw = manualCallback
+        let targetID = liveAccount?.id
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBase = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { oauthBusy = false }
+            do {
+                let res = try await model.completeCustomProviderOAuthManual(
+                    input: raw,
+                    targetAccountID: targetID,
+                    label: cleanLabel,
+                    baseURL: cleanBase,
+                    speechEndpoint: cleanSpeech,
+                    supportsSpeech: supportsSpeech,
+                    supportsLanguage: supportsLanguage
+                )
+                currentAccountID = res.account.id
+                apiKey = model.accountKey(for: res.account)
+                manualCallback = ""
+                showManualPaste = false
+                let resolved = model.resolvedTestLanguageModelID(for: res.account)
+                if !resolved.isEmpty {
+                    defaultModelID = resolved
+                    initialSavedModelID = resolved
+                }
+                statusIsError = false
+                statusMessage = L("Found %d models", res.discoveredModels.count)
             } catch {
                 if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
                     statusIsError = true
@@ -1529,6 +1694,48 @@ struct AddProviderAccountSheet: View {
                                 }
                                 .padding(.vertical, 4)
                             }
+                            if isCustom {
+                                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                    Button {
+                                        signInCustomOAuthSheet()
+                                    } label: {
+                                        HStack(spacing: VoxtSpacing.sp2) {
+                                            if busy { ProgressView().controlSize(.small) }
+                                            Text(L("Sign in with OAuth"))
+                                        }
+                                    }
+                                    .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                                    .disabled(busy || baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    .accessibilityIdentifier("providers.custom.oauthSignIn")
+
+                                    Text(L("Optional: auto-discovers OAuth 2.1 login and models if supported by your provider."))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            showManualPaste.toggle()
+                                        }
+                                    } label: {
+                                        Text(L("Having trouble? Paste sign-in link"))
+                                            .voxtText(.caption)
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if showManualPaste {
+                                        TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                            .noAutoCap()
+                                            .autocorrectionDisabled()
+                                        Button(L("Complete sign-in")) {
+                                            completeCustomOAuthSheetManual()
+                                        }
+                                        .buttonStyle(.voxt(.secondary, size: .compact))
+                                        .disabled(busy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
                             SecureField(isCustom ? L("API key (optional)") : L("API key"), text: $apiKey)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
@@ -1684,6 +1891,58 @@ struct AddProviderAccountSheet: View {
             defer { busy = false }
             do {
                 _ = try await model.exchangeOpenRouterCallback(raw, targetAccountID: nil, label: label)
+                dismiss()
+                onSaved?()
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    errorMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func signInCustomOAuthSheet() {
+        busy = true
+        errorMessage = nil
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.startCustomProviderOAuthSignIn(
+                    targetAccountID: nil,
+                    label: label,
+                    baseURL: cleanBase,
+                    speechEndpoint: speechEndpoint,
+                    supportsSpeech: supportsSpeech,
+                    supportsLanguage: supportsLanguage
+                )
+                dismiss()
+                onSaved?()
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    errorMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func completeCustomOAuthSheetManual() {
+        busy = true
+        errorMessage = nil
+        let raw = manualCallback
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.completeCustomProviderOAuthManual(
+                    input: raw,
+                    targetAccountID: nil,
+                    label: label,
+                    baseURL: cleanBase,
+                    speechEndpoint: speechEndpoint,
+                    supportsSpeech: supportsSpeech,
+                    supportsLanguage: supportsLanguage
+                )
                 dismiss()
                 onSaved?()
             } catch {

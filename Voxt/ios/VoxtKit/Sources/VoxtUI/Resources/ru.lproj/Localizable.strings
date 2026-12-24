@@ -308,6 +308,8 @@
 "Discard?" = "Отменить?";
 "Disconnect %@?" = "Отключить %@?";
 "Disconnect" = "Отключить";
+"Discover models" = "Найти модели";
+"Discovering models…" = "Поиск моделей…";
 "Dismiss" = "Закрыть";
 "Don't Allow" = "Не разрешать";
 "Done" = "Готово";
@@ -334,6 +336,7 @@
 "English" = "Английский";
 "Enter Linear team key or ID" = "Укажите ключ или ID команды Linear";
 "Enter a model ID or add one in Manage models." = "Введите ID модели или добавьте её в разделе «Управление моделями».";
+"Enter a provider base URL first." = "Сначала укажите базовый URL провайдера.";
 "Enter a valid speech service address in Settings → Speech models." = "Укажите корректный адрес в разделе «Настройки → Модели распознавания речи».";
 "Enter the API address in Settings → Language models." = "Введите адрес API в меню Настройки → Языковые модели.";
 "Enter your %@ API key in Settings to start using it." = "Введите ваш ключ API %@ в Настройках, чтобы начать работу.";
@@ -376,6 +379,7 @@
 "For translate, rewrite & summaries" = "Для перевода, перефразирования и сводок";
 "Formatted transcript, translation, or rewrite" = "Отформатированная расшифровка, перевод или редактура";
 "Formatting" = "Форматирование";
+"Found %d models" = "Найдено моделей: %d";
 "Found a bug or have feedback? Tag @thejingtao on X." = "Нашли ошибку или есть отзыв? Отметьте @thejingtao в X.";
 "Free storage" = "Свободное место";
 "From %d recordings" = "Из %d записей";
@@ -577,6 +581,7 @@
 "Not supported by %@. Saved here if you switch speech engines." = "Не поддерживается %@. Сохранено на случай смены движка распознавания.";
 "Not supported on this iPhone" = "Не поддерживается на этом iPhone";
 "Notion" = "Notion";
+"OAuth sign-in did not return an access token." = "Вход через OAuth не вернул токен доступа.";
 "OAuth sign-in" = "Вход через OAuth";
 "OK" = "ОК";
 "Off (raw transcript)" = "Выкл. (исходный текст)";
@@ -613,6 +618,7 @@
 "Optional steering instruction…" = "Дополнительное пожелание…";
 "Optional: When Meeting Focus turns off" = "Опционально: при выключении фокуса «Встреча»";
 "Optional: When Meeting Focus turns on" = "Опционально: при включении фокуса «Встреча»";
+"Optional: auto-discovers OAuth 2.1 login and models if supported by your provider." = "Необязательно: автоматически определяет вход OAuth 2.1 и модели, если провайдер их поддерживает.";
 "Organization & MDM" = "Организация и MDM";
 "Organization" = "Организация";
 "Original speech recognition text before cleanup" = "Исходный текст распознавания речи до обработки";
@@ -812,6 +818,7 @@
 "Show timings in History" = "Показывать тайминги в истории";
 "Sign in again" = "Войти снова";
 "Sign in with ChatGPT" = "Войти через ChatGPT";
+"Sign in with OAuth" = "Войти через OAuth";
 "Sign in with OpenRouter" = "Войти через OpenRouter";
 "Sign in with your ChatGPT account to use language models." = "Войдите через аккаунт ChatGPT, чтобы использовать языковые модели.";
 "Sign in" = "Вход";
