@@ -325,7 +325,10 @@ class PageChecks:
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
-        self.approved_desktop_text_focus = focus if exempted_line_delete else None
+        is_typing = MACOS and action["action"] in ("type", "type_text")
+        self.approved_desktop_text_focus = (
+            focus if is_typing or exempted_line_delete else None
+        )
         if sensitive and not checkout and not action.get("disabled"):
             self.irreversible.append(action)
         return True
