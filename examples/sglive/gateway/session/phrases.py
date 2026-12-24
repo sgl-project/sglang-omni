@@ -43,6 +43,9 @@ QUESTION_REPLACEMENT = re.compile(
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_SPACE = r"[^\S\r\n]+"
 DICTATION_PAUSE = r"[ \t,，]+"
+# Spoken particles and thanks around a Chinese command are not dictated text: 开始听写吧, 结束听写，谢谢。
+DICTATION_PARTICLES = r"(?:吧|啊|呀|哇|啦|嘛|哦|呗)"
+DICTATION_THANKS = r"(?:谢谢|多谢|感谢|谢了|谢啦)"
 DICTATION_LEAD_WORDS = r"(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s)"
 DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank[ \t]+you)"
 # note (CruxZhou): After a separator, a dot can start a word or number such as .NET or .5.
@@ -52,7 +55,10 @@ DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # to stop dictation" stay ordinary text. Comma-separated courtesies are only stripped at a sentence end so opening
 # dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
-    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}(?:\s|{DICTATION_START_PUNCTUATION})*"
+    rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}"
+    rf"(?:{DICTATION_PARTICLES}(?={DICTATION_SEPARATOR}|$))?"
+    rf"(?:(?:\s|{DICTATION_START_PUNCTUATION})*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?(?={DICTATION_SEPARATOR}*$))?"
+    rf"(?:\s|{DICTATION_START_PUNCTUATION})*"
     rf"|(?:{DICTATION_LEAD_WORDS}{DICTATION_SEPARATOR}+)*"
     rf"(?:(?:start|begin|enter|turn on){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
@@ -68,6 +74,8 @@ DICTATION_OFF = re.compile(
     r"""(?:(?:^|(?<=[，,。.!！?？:：;；、…”’」』"'\n]))\s*|[ \t\u3000]+)"""
     r"(?:(?:请你?|麻烦你?|帮我|我要|现在|那就|好[的了]?|嗯)[ \t,，]*){0,4}"
     rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕))"
+    rf"(?:{DICTATION_PARTICLES})?"
+    rf"(?:{DICTATION_SEPARATOR}*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?)?"
     r"""[^\w?？"'“”‘’「」『』]*$"""
     rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
     rf"(?:(?:stop|end|finish|exit|leave|turn off){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating)"
