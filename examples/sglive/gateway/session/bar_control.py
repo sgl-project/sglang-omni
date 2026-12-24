@@ -179,6 +179,7 @@ class BarControl:
             self.request_target = self.typed_target = None
             if self.dictating:
                 self.dictating = False
+                await self.clear_dictation_caret()
                 await self.broadcast({"type": "dictation", "on": False})
         await self.broadcast(
             {

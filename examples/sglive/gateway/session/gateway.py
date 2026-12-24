@@ -37,6 +37,7 @@ from gateway.session.tts import (
     format_interrupted_memory_entry,
     speech_text_for_event,
 )
+from playwright.async_api import JSHandle, Page
 
 # note (Wilson Zheng): people pause longer than httpx's 5 s between two spoken requests, and a new connection to a hosted endpoint took 0.6 s.
 HTTP_LIMITS = httpx.Limits(keepalive_expiry=60)
@@ -135,6 +136,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.tts: SpeechSynthesizer | None = self.build_tts()
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
+        self.dictation_caret: tuple[Page, JSHandle, str] | None = None
         self.ready_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
@@ -360,6 +362,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 (time.perf_counter() - (since or started)) * 1000,
             )
         if stopped_dictation and not self.dictating:
+            await self.clear_dictation_caret()
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
             if self.front_response_id is None:

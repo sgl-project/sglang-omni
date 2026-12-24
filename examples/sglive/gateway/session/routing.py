@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from contextlib import suppress
 from copy import deepcopy
 
 import anthropic
@@ -14,6 +15,7 @@ from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
+from gateway.executor.page_scripts import INNERMOST_JS
 from gateway.executor.requests import executor_headers
 from gateway.remote import client_result
 from gateway.router import (
@@ -42,11 +44,23 @@ from gateway.session.phrases import (
     YES_WORDS,
     is_stop,
     match_dictation_start,
+    needs_dictation_space,
 )
 from gateway.session.questions import question_replacement
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
 
+# note (Ivan Wang): Match the actual field and caret across pauses. Keep its value in the page.
+DICTATION_CARET_JS = (
+    f"()=>{{const field=({INNERMOST_JS})([]);"
+    "if(!field?.matches('textarea,input:not([type]),input[type=text],input[type=search]'))return null;"
+    "const start=field.selectionStart;"
+    "if(start!==field.selectionEnd||start!==field.value.length)return null;"
+    "return text=>{const end=start+text.length;"
+    "return field.isConnected&&field.matches(':focus')&&field.selectionStart===end"
+    "&&field.selectionEnd===end&&field.value.length===end&&field.value.endsWith(text)}}"
+)
 CONNECT_TIMEOUT_S = 5
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
@@ -214,7 +228,13 @@ class Routing:
             else:
                 text = utterance
             if text and self.pending is asyncio.current_task():
-                await self.route_utterance(text, since, final, question_id=question_id)
+                await self.route_utterance(
+                    text,
+                    since,
+                    final,
+                    question_id=question_id,
+                    spoken=isinstance(utterance, bytes),
+                )
             elif self.pending is asyncio.current_task():
                 await final.wait()
                 await self.broadcast(
@@ -262,6 +282,7 @@ class Routing:
         final: asyncio.Event,
         *,
         question_id: int | None = None,
+        spoken: bool = False,
     ) -> None:
         stopping = is_stop(text)
         partial = not final.is_set() and not stopping
@@ -326,7 +347,7 @@ class Routing:
             ):
                 return
             partial = False
-        if not await self.dictate(text, since, final, partial=partial):
+        if not await self.dictate(text, since, final, partial=partial, spoken=spoken):
             await self.broadcast({"type": "phase", "phase": "routing"})
             started = time.perf_counter()
             page = self.tabs.page
@@ -505,6 +526,53 @@ class Routing:
             "do not change. If they continue one, carry on. Either way start from the current state of the screen."
         )
 
+    async def clear_dictation_caret(self) -> None:
+        previous, self.dictation_caret = self.dictation_caret, None
+        if previous:
+            with suppress(PlaywrightError):
+                await previous[1].dispose()
+        else:
+            pass
+
+    async def type_spoken(self, page: Page, text: str) -> str:
+        """Join only consecutive speech in the same browser field at the expected insertion point."""
+        previous, self.dictation_caret = self.dictation_caret, None
+        caret = None
+        try:
+            # note (Ivan Wang): A page can move focus during typing. Remember the field before the first key.
+            with suppress(PlaywrightError):
+                caret = await self.executor.answered(
+                    page.evaluate_handle(DICTATION_CARET_JS)
+                )
+                if previous:
+                    last_page, check, last = previous
+                    if (
+                        last_page is page
+                        and needs_dictation_space(last, text)
+                        and await self.executor.answered(
+                            check.evaluate("(check,last)=>check?.(last)", last)
+                        )
+                    ):
+                        text = " " + text
+                    else:
+                        pass
+                else:
+                    pass
+            await page.keyboard.type(text)
+            if caret and self.dictating:
+                self.dictation_caret = page, caret, text
+                caret = None
+            else:
+                pass
+            return text
+        finally:
+            for handle in (caret, previous[1] if previous else None):
+                if handle:
+                    with suppress(PlaywrightError):
+                        await handle.dispose()
+                else:
+                    pass
+
     async def dictate(
         self,
         text: str,
@@ -512,6 +580,7 @@ class Routing:
         final: asyncio.Event,
         *,
         partial: bool = False,
+        spoken: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
         # Note (Jiaxin Deng): each task of the client begins with the phrase, also while the mode is still on.
@@ -558,17 +627,18 @@ class Routing:
                 ),
                 text,
             )
-            await self.fast(
-                (
-                    {"action": "press_key", "key": editing_key}
-                    if editing_key
-                    else {"action": "type_text", "text": text}
-                ),
-                0.0,
-            )
+            if editing_key:
+                await self.clear_dictation_caret()
+                await self.fast({"action": "press_key", "key": editing_key}, 0.0)
+            elif spoken and not DESKTOP:
+                await self.fast({"action": "type_text", "text": text}, 0.0, spoken=True)
+            else:
+                await self.clear_dictation_caret()
+                await self.fast({"action": "type_text", "text": text}, 0.0)
         finally:
             if leaving and self.dictating:
                 self.dictating, self.typed_target = False, None
+                await self.clear_dictation_caret()
                 await self.broadcast({"type": "dictation", "on": False})
             else:
                 pass
@@ -584,7 +654,9 @@ class Routing:
             # The window is unknown when a client types the words.
             return typed is not None and typed == current
 
-    async def fast(self, action: dict, route_ms: float) -> None:
+    async def fast(
+        self, action: dict, route_ms: float, *, spoken: bool = False
+    ) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
@@ -628,6 +700,8 @@ class Routing:
                     expected_hits=self.executor.approved_desktop_hits,
                     expected_text_focus=self.executor.approved_desktop_text_focus,
                 )
+            elif spoken:
+                action["text"] = await self.type_spoken(page, action["text"])
             elif kind == "type_text":
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":

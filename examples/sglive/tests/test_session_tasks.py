@@ -818,6 +818,77 @@ def test_chinese_dictation_strips_particles_and_thanks(start: str, stop: str) ->
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("Hello", "world.", "Hello world."),
+        ("First draft.", "Next sentence.", "First draft. Next sentence."),
+        ("Hello,", "world.", "Hello, world."),
+        ("Hello", ", world.", "Hello, world."),
+        ("今天", "开会。", "今天开会。"),
+        ("report.", "pdf", "report.pdf"),
+        ("https://example.", "com", "https://example.com"),
+        ("Price 3.", "14 dollars.", "Price 3.14 dollars."),
+    ],
+)
+def test_spoken_dictation_spacing(
+    monkeypatch: pytest.MonkeyPatch, first: str, second: str, expected: str
+) -> None:
+    """A pause between English words used to join them in the focused field."""
+    transcripts = [f"Start dictation. {first}", second, "Stop dictation."]
+    monkeypatch.setattr(Gateway, "transcribe", AsyncMock(side_effect=transcripts))
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, client, page):
+            await page.focus("textarea")
+            for _ in transcripts:
+                await hear(gateway)
+                await asyncio.wait_for(gateway.pending, timeout=5)
+            assert await page.locator("textarea").input_value() == expected
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
+            assert [event["text"] for event in client.of("user_text")] == transcripts
+
+    asyncio.run(run())
+
+
+def test_spoken_dictation_spacing_follows_the_caret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A different field can have the same text and cursor position."""
+    monkeypatch.setattr(
+        Gateway,
+        "transcribe",
+        AsyncMock(side_effect=["Start dictation. One", "two", "three", "four", "five"]),
+    )
+
+    async def run() -> None:
+        content = """<input id=a><input id=b value=One>
+<script>a.oninput=()=>{if(a.value==='One'){b.focus();b.setSelectionRange(3,3)}}</script>"""
+        async with session(content) as (gateway, _, page):
+
+            async def speak() -> None:
+                await hear(gateway)
+                await asyncio.wait_for(gateway.pending, timeout=5)
+
+            await page.focus("#a")
+            await speak()
+            field = page.locator("#b")
+            assert await field.evaluate("e => e === document.activeElement")
+            await speak()
+            assert await field.input_value() == "Onetwo"
+            await speak()
+            assert await field.input_value() == "Onetwo three"
+            await field.evaluate("e => e.setSelectionRange(3, 3)")
+            await speak()
+            assert await field.input_value() == "Onefourtwo three"
+            await field.press("End")
+            await ask(gateway, "Text")
+            await speak()
+            assert await field.input_value() == "Onefourtwo threeTextfive"
+
+    asyncio.run(run())
+
+
 def test_english_dictation_keeps_a_leading_decimal_point() -> None:
     """The gateway used to type .5 percent as 5 percent in the focused field."""
 
