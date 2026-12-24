@@ -86,7 +86,7 @@ class StreamingSimpleScheduler:
         self.pending_messages: collections.deque[IncomingMessage] = collections.deque()
         self.pending_done: set[str] = set()
         self.stream_payloads: dict[str, StagePayload] = {}
-        self.aborted_request_ids: set[str] = set()
+        self.aborted_request_ids: dict[str, None] = {}
         self.completed_non_streaming_request_ids: set[str] = set()
         self.state_lock = threading.RLock()
         self.abort_lock = threading.Lock()
@@ -251,14 +251,14 @@ class StreamingSimpleScheduler:
 
     def record_aborted_request_id(self, request_id: str) -> None:
         with self.abort_lock:
-            self.aborted_request_ids.add(request_id)
+            self.aborted_request_ids[request_id] = None
             if len(self.aborted_request_ids) <= ABORTED_REQUEST_ID_LIMIT:
                 return
             else:
                 pass
             excess = len(self.aborted_request_ids) - ABORTED_REQUEST_ID_RETAINED
             for stale_request_id in list(self.aborted_request_ids)[:excess]:
-                self.aborted_request_ids.discard(stale_request_id)
+                self.aborted_request_ids.pop(stale_request_id)
 
     def is_aborted(self, request_id: str) -> bool:
         with self.abort_lock:
@@ -273,7 +273,7 @@ class StreamingSimpleScheduler:
             self.clear_stream_state(request_id)
             if not keep_aborted:
                 with self.abort_lock:
-                    self.aborted_request_ids.discard(request_id)
+                    self.aborted_request_ids.pop(request_id, None)
             else:
                 pass
 
@@ -613,7 +613,7 @@ class StreamingSimpleScheduler:
         payload: StagePayload,
     ) -> None:
         with self.abort_lock:
-            self.aborted_request_ids.discard(request_id)
+            self.aborted_request_ids.pop(request_id, None)
         with self.state_lock:
             self.completed_non_streaming_request_ids.discard(request_id)
             self.stream_payloads[request_id] = payload

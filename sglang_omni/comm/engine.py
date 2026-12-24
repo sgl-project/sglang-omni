@@ -161,7 +161,7 @@ class CommEngine:
         self.kv_ready: dict[str, asyncio.Future[KVTransferReadyMessage]] = {}
         self.outbound_kv_requests: dict[str, str] = {}
         self.inbound_kv: dict[str, InboundKVTransfer] = {}
-        self.aborted_kv_requests: set[str] = set()
+        self.aborted_kv_requests: dict[str, None] = {}
         self.rank_recv_socket: PullSocket | None = None
         self.rank_send_sockets: dict[str, PushSocket] = {}
         self.rank_control_task: asyncio.Task[None] | None = None
@@ -847,11 +847,11 @@ class CommEngine:
         )
 
     def cleanup(self, request_id: str) -> None:
-        self.aborted_kv_requests.add(request_id)
+        self.aborted_kv_requests[request_id] = None
         if len(self.aborted_kv_requests) > 10000:
             excess = len(self.aborted_kv_requests) - 5000
             for stale_request_id in list(self.aborted_kv_requests)[:excess]:
-                self.aborted_kv_requests.discard(stale_request_id)
+                self.aborted_kv_requests.pop(stale_request_id)
         else:
             pass
         error = RuntimeError(f"KV transfer request {request_id!r} was cleaned up")
