@@ -215,7 +215,7 @@ class BrowserActions:
         return await self.page.screenshot(type="jpeg", quality=70)
 
     async def enter_text(self, text: str) -> None:
-        if DESKTOP or "\n" not in text.rstrip():
+        if DESKTOP or not any(char in text for char in ("\n", "\r")):
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.

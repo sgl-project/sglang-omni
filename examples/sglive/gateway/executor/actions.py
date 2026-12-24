@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 
@@ -49,6 +50,8 @@ LINE_COMMANDS = (
     "open",
     "type",
     "append",
+    "type_json",
+    "append_json",
     "enter",
     "select",
     "scroll",
@@ -111,7 +114,18 @@ def split_point(rest: str) -> tuple[str, str, str]:
 
 
 def parse_action(line: str) -> dict:
-    lines = line.strip().strip("`").strip().splitlines()
+    cleaned = line.strip().strip("`").strip()
+    kind, _, payload = cleaned.partition(" ")
+    if kind in ("type_json", "append_json"):
+        # Note (Jinyan): splitlines also splits valid JSON string characters U+2028 and U+2029.
+        text = json.loads(payload)
+        if not isinstance(text, str):
+            raise ValueError("encoded text must be a JSON string")
+        else:
+            return {"action": kind.removesuffix("_json"), "text": text}
+    else:
+        pass
+    lines = cleaned.splitlines()
     line = next(part for part in lines if part.strip()).strip()
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")

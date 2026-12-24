@@ -39,8 +39,10 @@ BROWSER_LINES = (
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the content of the focused field; click the field first. TEXT may take several lines
-append TEXT          adds TEXT at the end of the focused field, keeping what is there
+type TEXT            replaces the focused field with literal single-line TEXT; no JSON quotes or escapes
+append TEXT          adds literal single-line TEXT at the end; for a line break, use append_json "\\neggs\\nbread"
+type_json JSON_STRING    replaces the focused field with one complete JSON string; escape newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short type_json then append_json chunks
+append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
 scroll DY
@@ -60,7 +62,8 @@ click #N             click control N of the Controls list; use it whenever the t
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
-type TEXT            types at the cursor of the focused window. TEXT may take several lines
+type TEXT            types literal single-line TEXT at the cursor; no JSON quotes or escapes
+type_json JSON_STRING    types one complete decoded JSON string at the cursor, preserving whitespace; encode newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short complete type_json chunks
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll DY

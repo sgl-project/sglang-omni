@@ -35,10 +35,10 @@ from gateway.session.phrases import (
     DICTATION_OFF,
     DICTATION_ON,
     QUESTION_FILLER,
-    QUESTION_REPLACEMENT,
     YES_WORDS,
     is_stop,
 )
+from gateway.session.questions import question_replacement
 
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
@@ -258,14 +258,27 @@ class Routing:
                     {"type": "ignored", "text": text, "reason": "filler"}
                 )
                 return
-            replacement = QUESTION_REPLACEMENT.fullmatch(text)
+            replacement = question_replacement(text)
             if replacement is None:
                 await self.answer_question(question_id, text, publish_text=False)
                 return
-            text = replacement.group(1).strip()
+            elif self.question_replying is pending:
+                return
+            else:
+                text = replacement
+            owner = self.executor
             # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
             await self.stop("superseded" if text else "voice", since)
-            if not text or self.pending is not asyncio.current_task():
+            if (
+                not text
+                or self.pending is not asyncio.current_task()
+                or self.executor is not owner
+                or self.task is not None
+                or self.question_id != question_id
+                or self.pending_confirm is not None
+                or not self.clients
+                or self.desktop_ending
+            ):
                 return
             partial = False
         if not await self.dictate(text, since, final, partial=partial):

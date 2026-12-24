@@ -38,6 +38,7 @@ from gateway.executor.screen import (
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
     ScreenSample,
+    history_parts,
     screen_change,
 )
 from gateway.executor.tabs import Tabs
@@ -487,7 +488,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             for action in previous
                         )
                         and all(
-                            "   FAILED:" not in line and "   UNSURE:" not in line
+                            not history_parts(line)[1].startswith(
+                                ("FAILED:", "UNSURE:")
+                            )
                             for line in history
                         )
                     ):
@@ -512,9 +515,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 recent_screen_actions = repeats[-3:]
                 only_small = (
                     len(repeats) == SMALL_CHANGE_REPEATS
-                    and len({line.split("   ")[0] for line in repeats}) == 1
+                    and len({history_parts(line)[0] for line in repeats}) == 1
                     and all(
-                        "   SMALL CHANGE:" in line or "   NO EFFECT:" in line
+                        history_parts(line)[1].startswith(
+                            ("SMALL CHANGE:", "NO EFFECT:")
+                        )
                         for line in repeats
                     )
                 )
@@ -522,9 +527,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     len(recent_screen_actions) == 3
                     and len(set(recent_screen_actions)) == 1
                     and (
-                        STOPPED_NOTE in recent_screen_actions[-1]
+                        STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
                         or (
-                            "NO EFFECT" in recent_screen_actions[-1]
+                            history_parts(recent_screen_actions[-1])[1].startswith(
+                                "NO EFFECT:"
+                            )
                             and not (
                                 len(self.expected_clicks) == 1
                                 and self.metrics[-1].action["action"] == "click"
@@ -537,10 +544,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         {
                             "type": "done",
                             "status": "stuck",
-                            "answer": f"Stuck: '{recent_screen_actions[-1].split('   ')[0]}' "
+                            "answer": f"Stuck: '{history_parts(recent_screen_actions[-1])[0]}' "
                             + (
                                 "opens a page that does not answer."
-                                if STOPPED_NOTE in recent_screen_actions[-1]
+                                if STOPPED_NOTE
+                                in history_parts(recent_screen_actions[-1])[1]
                                 else (
                                     f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
                                     if only_small
@@ -725,9 +733,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # window changes, and the model then clicked "Add New Tab" a second time.
                             line = f'{entry["role"]} "{entry["name"]}" ({action["action"]})'
                         if action["action"] == "unreadable":
-                            history.append(
-                                f"{line}   FAILED: not a valid command, write it exactly in one of the forms above"
+                            explanation = action.get(
+                                "message",
+                                "not a valid command, write it exactly in one of the forms above",
                             )
+                            history.append(f"{line}   FAILED: {explanation}")
                             results.append(history[-1])
                             action_id += 1
                             await self.emit(
@@ -1117,7 +1127,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "action_id": action_id,
                                 "status": status,
                                 "message": message,
-                                "failed": "FAILED" in history[-1],
+                                "failed": status == "failed",
                                 **{
                                     key: value
                                     for key, value in metric.__dict__.items()
@@ -1186,7 +1196,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         started = time.perf_counter()
                         # A failed call ends the step too: the calls after it were planned on its success.
                         if action["action"] in ENDS_STEP or any(
-                            word in history[-1] for word in ("FAILED", "UNSURE")
+                            history_parts(history[-1])[1].startswith(word)
+                            for word in ("FAILED:", "UNSURE:")
                         ):
                             break
                 if pending_question is not None:
