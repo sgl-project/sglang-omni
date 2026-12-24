@@ -271,7 +271,7 @@ def test_observed_wait_feedback_does_not_claim_it_is_your_move(monkeypatch, mode
             monkeypatch.setattr(Executor, "deltas", deltas)
             assert await runner.run("Wait for an update") == "finished"
             assert len(prompts) == 2
-            assert ("NOTHING HAPPENED: it is your move" in prompts[1]) == (
+            assert ("do not do it again while the screen" in prompts[1]) == (
                 mode == "disabled"
             )
             assert ("a new tab is still opening" in prompts[1]) == (mode == "opening")

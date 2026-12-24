@@ -54,6 +54,12 @@ MODIFIERS = {
     "alt": Q.kCGEventFlagMaskAlternate,
     "shift": Q.kCGEventFlagMaskShift,
 }
+MODIFIER_KEY_CODES = {
+    Q.kCGEventFlagMaskCommand: 55,
+    Q.kCGEventFlagMaskShift: 56,
+    Q.kCGEventFlagMaskAlternate: 58,
+    Q.kCGEventFlagMaskControl: 59,
+}
 EVENT_MASK = sum(
     1 << kind
     for kind in (
@@ -87,8 +93,7 @@ def keypress(combo: str) -> None:
         flags |= Q.kCGEventFlagMaskShift
     if key not in KEYS or any(name not in MODIFIERS for name in modifiers):
         raise PlaywrightError(f"Unknown macOS shortcut {combo!r}")
-    for name in modifiers:
-        flags |= MODIFIERS[name]
+    flags |= modifier_flags(modifiers)
     for down in (True, False):
         event = Q.CGEventCreateKeyboardEvent(None, KEYS[key], down)
         # Note (Shuo Huang): macOS keeps the modifiers of the last key event as held. A key-up that still carries Command
@@ -137,8 +142,19 @@ def type_characters(text: str) -> None:
             post(event)
 
 
+def modifier_flags(names: list[str]) -> int:
+    flags = 0
+    for name in names:
+        flags |= MODIFIERS[name]
+    return flags
+
+
 async def click(
-    x: float, y: float, double: bool, before_press: Callable[[], Awaitable[None]]
+    x: float,
+    y: float,
+    double: bool,
+    before_press: Callable[[], Awaitable[None]],
+    flags: int = 0,
 ) -> None:
     """Move, hover and press. before_press runs after the hover and may raise to leave the button alone."""
     post(
@@ -154,15 +170,25 @@ async def click(
     def button(kind: int, count: int) -> None:
         event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)
         Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, count)
+        if flags:
+            Q.CGEventSetFlags(event, flags)
         post(event)
 
-    for count in range(1, 3 if double else 2):
-        button(Q.kCGEventLeftMouseDown, count)
-        try:
-            await asyncio.sleep(HOLD_S)
-        finally:
-            # A task cancelled during the hold must not leave the button down.
-            button(Q.kCGEventLeftMouseUp, count)
+    try:
+        for count in range(1, 3 if double else 2):
+            button(Q.kCGEventLeftMouseDown, count)
+            try:
+                await asyncio.sleep(HOLD_S)
+            finally:
+                # A task cancelled during the hold must not leave the button down.
+                button(Q.kCGEventLeftMouseUp, count)
+    finally:
+        # Note (Shuo Huang): macOS keeps the modifiers of the last event as held, so every later click would extend the selection.
+        for flag, key_code in MODIFIER_KEY_CODES.items():
+            if flags & flag:
+                event = Q.CGEventCreateKeyboardEvent(None, key_code, False)
+                Q.CGEventSetFlags(event, 0)
+                post(event)
 
 
 async def drag(
@@ -212,7 +238,10 @@ async def drag(
 
 
 def scroll(pixels: int) -> None:
-    post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
+    event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
+    # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
+    Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventScrollCount, 1)
+    post(event)
 
 
 def window_frames(

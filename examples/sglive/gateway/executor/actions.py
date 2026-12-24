@@ -6,7 +6,7 @@ import json
 import re
 import sys
 
-from gateway.executor.browser import BROWSER_KEYS
+from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
 from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
@@ -78,6 +78,10 @@ DRAG_COORDINATES_LINE = re.compile(
 )
 HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
+CLICK_KEY = "|".join(CLICK_KEYS)
+HELD_CLICK_LINE = re.compile(
+    rf"^click\s+((?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*)\s+(?=#?-?\d)", re.IGNORECASE
+)
 
 
 def is_command(line: str, in_text: bool = False) -> bool:
@@ -127,6 +131,11 @@ def parse_action(line: str) -> dict:
         pass
     lines = cleaned.splitlines()
     line = next(part for part in lines if part.strip()).strip()
+    if held := HELD_CLICK_LINE.match(line):
+        return {
+            **parse_action("click " + line[held.end() :]),
+            "modifiers": held.group(1),
+        }
     line = COPIED_NAME.sub(r"\1", line)
     kind, _, rest = line.partition(" ")
     rest = rest.strip()
