@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>住宿收据</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .paper { width: 640px; margin: 28px auto; padding: 36px 48px; background: #fff; border: 1px solid #e2e5ea; }
+  .paper h1 { margin: 0; font-size: 26px; }
+  dl { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 32px; margin: 24px 0; }
+  dl div { display: flex; justify-content: space-between; }
+  dt { color: #667085; } dd { margin: 0; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 10px 4px; text-align: right; border-bottom: 1px solid #e2e5ea; }
+  th { color: #667085; font-weight: 400; }
+  th:first-child, td:first-child { text-align: left; }
+  tfoot td { font-size: 18px; font-weight: 600; border: 0; }
+</style>
+</head>
+<body>
+<div class="paper">
+  <h1>青松旅馆</h1>
+  <div class="hint">临江市梧桐路 27 号</div>
+  <dl>
+    <div><dt>收据编号</dt><dd>QS-20871</dd></div><div><dt>开票日期</dt><dd>2025-05-19</dd></div>
+    <div><dt>入住</dt><dd>2025-05-16</dd></div><div><dt>离店</dt><dd>2025-05-18</dd></div>
+    <div><dt>客人</dt><dd>陆小禾</dd></div><div><dt>房型</dt><dd>标准间</dd></div>
+  </dl>
+  <table>
+    <thead><tr><th>项目</th><th>数量</th><th>单价</th><th>小计</th></tr></thead>
+    <tbody>
+      <tr><td>房费</td><td>2</td><td>328.00</td><td>656.00</td></tr>
+      <tr><td>早餐</td><td>2</td><td>38.00</td><td>76.00</td></tr>
+      <tr><td>停车</td><td>1</td><td>30.00</td><td>30.00</td></tr>
+      <tr><td>会员优惠</td><td></td><td></td><td>-32.80</td></tr>
+    </tbody>
+    <tfoot><tr><td colspan="3">合计（元）</td><td>729.20</td></tr></tfoot>
+  </table>
+</div>
+<script>
+function appState() { return {}; }
+</script>
+</body>
+</html>

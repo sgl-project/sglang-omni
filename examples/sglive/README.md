@@ -167,4 +167,5 @@ The code is in `gateway/`:
 ## Results, gaps
 
 * Measured latency, executor model bench and what is not verified: [docs/RESULTS.md](docs/RESULTS.md)
+* Everyday browser tasks that compare two versions or settings of the gateway: [bench/common_tasks](bench/common_tasks/README.md)
 * What sglang-omni lacks for this to be a first-class feature: [docs/GAPS.md](docs/GAPS.md)
