@@ -6,7 +6,7 @@ SGLang-Omni serves live voice conversations on `/v1/realtime` with three interac
 
 | Strategy | How the conversation works | Reference system | GPUs | Launch | Benchmark `ENGINE` | CI label |
 | --- | --- | --- | --- | --- | --- | --- |
-| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, and Haru | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [Haru](#native-full-duplex-haru) | `minicpmo` (default) | `run-native-duplex` |
+| Native full duplex | One model listens and speaks at the same time and decides itself when to talk | MiniCPM-o 4.5; also PersonaPlex, Nemotron VoiceChat, Haru, and AmphionLive-1.0 | 1 (4 for Haru-122B) | [MiniCPM-o](#native-full-duplex-minicpm-o), [Haru](#native-full-duplex-haru), [AmphionLive-1.0](#native-full-duplex-amphionlive) | `minicpmo` (default) | `run-native-duplex` |
 | Turn-based | ATD detects turns, the Thinker answers from audio, and S2-Pro speaks | Fish Realtime1-Mini | 2 H200 | [Fish Realtime1-Mini](#turn-based-fish-realtime1-mini) | — | — |
 | Turn-based | One omni model answers each user turn; the server's VAD ends the turn, and speaking over a reply interrupts it | Qwen3-Omni-30B-A3B-Instruct | 2 H100 or 1 H200 | [Qwen3-Omni](#turn-based-qwen3-omni) | `qwen3-omni` | `run-turn-based-duplex` |
 | Cascaded | Separate ASR, LLM and TTS services, composed by the server with VAD, conversation history, turn taking and interruption | Qwen3-ASR-1.7B, Inkling-2-Mini and Qwen3-TTS-12Hz-1.7B-Base | 1 or 2, by profile | [Streaming cascade](#streaming-cascade) | `cascade` | `run-cascaded-duplex` |
@@ -25,6 +25,7 @@ Then add what the strategy needs:
 | Native: PersonaPlex | `pyloudnorm`, only for recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated: accept the license and `hf auth login` first) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
 | Native: Haru | `haru-speech==0.1.1` (the `haru` extra) | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
+| Native: AmphionLive-1.0 | None | `hf download AmphionLive/AmphionLive-1.0-9B` (or `4B`, `1.7B`) and `AmphionLive/AmphionLive-1.0-Talker`, exported with `scripts/export_amphionlive.py` (see [AmphionLive-1.0](../cookbook/amphionlive.md)) |
 | Turn-based: Fish Realtime1-Mini | S2-Pro codec dependencies | [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
 | Cascaded | `uv pip install websockets httpx`, the dependencies of [Qwen3-ASR](../cookbook/qwen3_asr.md) and [Qwen3-TTS](../cookbook/qwen3_tts.md), and a separate venv for the {ref}`forced-alignment worker <the-forced-alignment-worker>` | The profile's models; see [Streaming Cascade](#streaming-cascade) |
@@ -82,7 +83,7 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `stages.thinker/talker.engine.enable_torch_compile` | `false` | Compiles every decode graph batch size; adds minutes to startup |
 | `stages.thinker/talker.engine.cuda_graph_backend_prefill` | `breakable` on NVIDIA GPUs, `disabled` on other devices | Replays a prefill from the CUDA graphs that the server records at startup. The graphs cover prefills of up to 512 tokens, and a larger prefill runs eagerly. `disabled` runs every prefill eagerly |
 | `sampling` | `MiniCPMODuplexSampling` in `sglang_omni/models/minicpm_o/native_config.py` | Default sampling when a session does not set its own; `--sampling.<field>` changes one, such as `--sampling.temperature 0.5` |
-| `vision` | `MiniCPMODuplexVision` in the same file | Camera-frame limits per unit (1 s of audio); `--vision.<field>` changes one, such as `--vision.max_frames_per_unit 2` |
+| `vision` | `MiniCPMODuplexVision` in the same file | Camera-frame limits per unit (1 s of audio); `--vision.<field>` changes one, such as `--vision.max_frames_per_unit 2`. `--vision.stack_frames_limit` caps the high-refresh `stack_frames` a session may ask for (default 5, the most frames per second the checkpoint was tuned on); 1 turns high refresh off |
 | `window.sliding_window_mode` | `basic` | The checkpoint's `DuplexWindowConfig` mode: `basic` drops the oldest units of a long conversation; `off` keeps every unit and closes the session when its history fills |
 | `window.basic_window_high_tokens` / `window.basic_window_low_tokens` | 8000 / 6000 | History length that starts a drop, and the length the drop goes down to |
 
@@ -109,7 +110,7 @@ curl --fail http://localhost:8000/v1/realtime/capabilities
 The results should be as follows:
 
 ```json
-{"model":"openbmb/MiniCPM-o-4_5","interaction":"native","native_full_duplex":true,"proactive_output":false,"turn_control":[null],"client_commit":false,"input_modalities":["audio","image"],"output_modalities":["audio","text"],"input_audio_format":{"type":"audio/pcm","rate":16000},"output_audio_format":{"type":"audio/pcm","rate":24000},"native_unit_ms":1000,"first_unit_ms":1000,"microturn_ms":"variable","tail_policy":"pad","supports_server_interrupt":false,"supports_truncate":true,"supports_cancel":true,"supports_resume":false,"partial_style":"append_only","pressure_policy":"reject","strict_order":true,"sampling_parameters":["greedy","temperature","top_k","top_p","repetition_penalty","listen_prob_scale","force_listen_count","max_new_tokens_per_unit","repetition_window_size","talker_temperature","talker_repetition_penalty"],"supports_reference_audio":true,"supports_instruction_updates":false,"supports_sampling_updates":false,"skips_screen_blocks":false,"input_image_format":{"types":["image/jpeg","image/png"],"max_bytes":524288,"max_frames_per_unit":4,"max_slice_nums":9},"limits":{"max_input_bytes":1920000,"max_output_bytes":33554432,"max_history_chars":65536,"cleanup_timeout_s":30,"session_update_timeout_s":60,"idle_timeout_s":300}}#
+{"model":"openbmb/MiniCPM-o-4_5","interaction":"native","native_full_duplex":true,"proactive_output":false,"turn_control":[null],"client_commit":false,"input_modalities":["audio","image"],"output_modalities":["audio","text"],"input_audio_format":{"type":"audio/pcm","rate":16000},"output_audio_format":{"type":"audio/pcm","rate":24000},"native_unit_ms":1000,"first_unit_ms":1000,"microturn_ms":"variable","tail_policy":"pad","supports_server_interrupt":false,"supports_truncate":true,"supports_cancel":true,"supports_resume":false,"partial_style":"append_only","pressure_policy":"reject","strict_order":true,"sampling_parameters":["greedy","temperature","top_k","top_p","repetition_penalty","listen_prob_scale","force_listen_count","max_new_tokens_per_unit","repetition_window_size","talker_temperature","talker_repetition_penalty"],"supports_reference_audio":true,"supports_instruction_updates":false,"supports_sampling_updates":false,"skips_screen_blocks":false,"input_image_format":{"types":["image/jpeg","image/png"],"max_bytes":524288,"max_frames_per_unit":4,"max_slice_nums":9,"default_max_slice_nums":1,"max_stack_frames":5,"max_stack_slice_nums":4},"limits":{"max_input_bytes":1920000,"max_output_bytes":33554432,"max_history_chars":65536,"cleanup_timeout_s":30,"session_update_timeout_s":60,"idle_timeout_s":300}}#
 ```
 
 ### Native Full Duplex: PersonaPlex
@@ -238,6 +239,24 @@ Set a character prompt in `session.instructions` and upload a reference voice as
 
 `response.cancel` ends the current response. The next input frame continues the same model session and starts a new response.
 
+### Native Full Duplex: AmphionLive
+
+[AmphionLive-1.0](https://github.com/AmphionTeam/AmphionLive) (`9B`, `4B`, and `1.7B`) serves native 80 ms full-duplex conversations on `/v1/realtime` with five stages in three processes: `perception`, `thinker` with `frame_out`, and `talker` with `vocoder`. The [AmphionLive-1.0 cookbook](../cookbook/amphionlive.md) covers exporting a bundle from the published Hugging Face repositories, options, and benchmarks.
+
+```bash
+python scripts/export_amphionlive.py \
+  --thinker AmphionLive/AmphionLive-1.0-9B \
+  --output /path/to/exported-amphionlive-9b
+
+sgl-omni serve \
+  --config examples/configs/amphionlive_9b.yaml \
+  --model-path /path/to/exported-amphionlive-9b \
+  --enable-realtime \
+  --port 8080
+```
+
+The WebSocket at `/v1/realtime` accepts 16 kHz mono PCM16 in 80 ms (1,280-sample) units and streams 48 kHz mono PCM16 speech with text deltas and `sglang.unit.done` receipts. Ending input pads any trailing partial unit with silence. Clients can set `session.instructions` and select a packaged `session.sglang.voice` in `session.update`. If the bundle has no packaged voices, `/v1/realtime/capabilities` omits `voices`. Set `session.sglang.reference_audio` to `{"media_type":"audio/wav","data":"<base64>"}`. Use a PCM16 WAV of 1.5–12 seconds with RMS ≥ 0.005 after conversion to 16 kHz mono.
+
 ### Turn-Based: Fish Realtime1-Mini
 
 [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) connects an audio turn detector (ATD) to the Thinker and S2-Pro. The cookbook covers checkpoint downloads, GPU placement and the browser demo.
@@ -331,6 +350,7 @@ The cascade composes independent speech recognition, language model and speech s
 | Profile | Recognizer | Language model | Speech | GPUs | Start beforehand |
 | --- | --- | --- | --- | --- | --- |
 | `qwen3-asr-qwen3-tts-base-clone` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the profile directory, with Smart Turn v3.2 turn detection | 1 | Alignment worker on 8010 |
+| `qwen3-asr-qwen3-tts-base-clone-xpu` | As `qwen3-asr-qwen3-tts-base-clone` | As `qwen3-asr-qwen3-tts-base-clone` | As `qwen3-asr-qwen3-tts-base-clone` | 3 Intel XPUs of 24 GB, one service per card ([XPU guide](../other_platforms/installation_xpu.md#streaming-cascade-turn-based-voice-agent-three-xpus)) | Alignment worker on 8010, on the CPU |
 | `qwen3-asr-qwen3-tts-base-clone-motion` | Qwen3-ASR-1.7B on 8002 | Qwen3-4B-Instruct-2507 on 8000 | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `reference_zh.wav` in the `qwen3-asr-qwen3-tts-base-clone` directory, with ELLSA 2 body and face motion (`motion`, stage `ellsa2_motion`) | 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool` (benchmark and CI) | Qwen3-ASR-1.7B on 8002 | Inkling-2-Mini with DSpark on 8003, from {ref}`a venv of its own <inkling-2-mini-the-default-chat-model>`, its reasoning kept out of the speech, speaking through `tts_start` ([speaking through a tool](#speaking-through-a-tool)) | Qwen3-TTS-12Hz-1.7B-Base on 8005, cloning `voices/vivian.wav` with its transcript | 2: the language model on GPU 0, both speech models on GPU 1 | Alignment worker on 8010 |
 | `qwen3-asr-inkling-2-mini-vivian-tts-tool-one-gpu` (voice demo) | As above | As above | As above | 1: every model on GPU 0, {ref}`the speech models started before the language model <inkling-2-mini-on-one-gpu>` | Alignment worker on 8010 |
@@ -446,7 +466,7 @@ Have one conversation yourself before others use the demo. Ask a question, then 
 
 **Inkling-2-Mini, the default chat model**
 
-`qwen3-asr-inkling-2-mini-vivian-tts-tool`, the cascade that the benchmark and CI run, is `qwen3-asr-qwen3.8-27b-vivian-tts-tool` with Inkling-2-Mini as its `chat` service. SGLang 1.0.0, the release that sglang-omni pins, has no Inkling-2-Mini model code, so Inkling-2-Mini with DSpark speculative decoding runs from commit `48177212585eeaabca4db7e434c00a9c8a7ae604`, the merge commit of [sgl-project/sglang#51926](https://github.com/sgl-project/sglang/pull/51926), with torch 2.14.1, FlashInfer 0.7.4 and sglang-kernel 0.4.11. That commit runs from a venv of its own, so SGLang 1.0.0 keeps serving every other model. Build the venv once on the GPU host; it is `INKLING_VENV`, by default `.venv-inkling` in the repository. The install builds SGLang without its Rust extensions, which need a Rust toolchain and which Inkling's chat service does not use, checks the versions, the Inkling-2-Mini model and the parser methods that `chat_service` overrides, then looks for a compatible FlashInfer sampling AOT provider and uses FlashInfer's minimal installer when one is missing. It loads the sampling module during installation, falling back to JIT compilation when a compatible AOT artifact is unavailable, so the first DSpark draft verification does not need to compile the sampling kernels.
+`qwen3-asr-inkling-2-mini-vivian-tts-tool`, the cascade that the benchmark and CI run, is `qwen3-asr-qwen3.8-27b-vivian-tts-tool` with Inkling-2-Mini as its `chat` service. SGLang 1.0.0, the release that sglang-omni pins, has no Inkling-2-Mini model code, so Inkling-2-Mini with DSpark speculative decoding runs from commit `48177212585eeaabca4db7e434c00a9c8a7ae604`, the merge commit of [sgl-project/sglang#51926](https://github.com/sgl-project/sglang/pull/51926), with torch 2.14.1, FlashInfer 0.7.4 and sglang-kernel 0.4.11. That commit runs from a venv of its own, so SGLang 1.0.0 keeps serving every other model. Build the venv once on the GPU host; it is `INKLING_VENV`, by default `.venv-inkling` in the repository. The install builds SGLang without its Rust extensions, which need a Rust toolchain and which Inkling's chat service does not use, checks the versions, the Inkling-2-Mini model and the parser methods that `chat_service` overrides, then looks for a compatible FlashInfer sampling AOT provider and uses FlashInfer's minimal installer when one is missing. It loads the sampling module during installation, falling back to JIT compilation when a compatible AOT artifact is unavailable, so the first DSpark draft verification does not need to compile the sampling kernels. Repeated installs return early when the pinned SGLang environment already exists and a compatible sampling AOT module can be loaded without JIT compilation.
 
 ```bash
 examples/streaming_cascade/inkling_chat_service.sh install
@@ -616,11 +636,12 @@ Session settings go in the `sglang` field of `session.update`, before the first 
 | Voice | `reference_audio` | `{"media_type": "audio/wav", "data": "<base64>"}`, a PCM16 WAV of at most 30 s and 1 MiB; `tts_reference_audio` changes only the output voice |
 | Avatar | `avatar` | `{"image": {"media_type": "image/png", "data": "<base64>"}, "prompt": "<text>", "seed": 7}`: a PNG or JPEG picture of at most 8 MiB and 50 megapixels whose longer side is at most 4 times its shorter side, a prompt of at most 2000 characters, and a seed from 0 to 2^64 - 1. A deployment takes only the fields its capabilities list under `avatar_settings`, which a cascade with a talking-avatar stage declares (see {ref}`Session settings <session-settings>`). `session.updated` echoes the avatar without its picture |
 | Sampling | `sampling` | For example `temperature`, `top_p` and `listen_prob_scale`; unset fields keep the server's defaults (`sampling` above) |
-| Image detail | `max_slice_nums` | Higher is sharper but accepts fewer frames per second |
+| Image detail | `max_slice_nums` | Higher is sharper but accepts fewer frames per second; unset, it is the deployment's `input_image_format.default_max_slice_nums` |
+| High refresh | `stack_frames` | N camera frames per second, up to `input_image_format.max_stack_frames` from `/v1/realtime/capabilities`. The model sees each unit's first frame at `max_slice_nums`, then one unsliced frame that tiles the other frames in time order: four as a 2x2 grid, two or three in a row or column, with 6 px black lines between them. A unit then carries one more 64-token image, so a long session reaches the history window sooner. `max_slice_nums`, set or default, can then be at most `input_image_format.max_stack_slice_nums` (4 by default), the largest that leaves room for two frames per unit; a higher one is rejected |
 | Reply finish | `finish_mode` | MiniCPM-o accepts `input_end` (default) or `natural`. Natural finish feeds silence on the server after input ends until the reply completes. A reply cut by the default mode reports `incomplete/input_end`. |
 | Reply tail cap | `max_tail_units` | With natural finish, at most this many one-second silence units run after input ends; default 60, maximum 120. A reply stopped by the cap reports `incomplete/max_output_tokens`. |
 
-Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `image`, and its position on the audio timeline in `sglang.t_ms`. By default up to 4 frames per second are accepted; `session.updated` reports the actual limit.
+Send camera frames with `sglang.input_image.append`: a base64 JPEG or PNG in `image`, and its position on the audio timeline in `sglang.t_ms`. By default up to 4 frames per second are accepted; `session.updated` reports the actual limit. With `stack_frames` N the limit is N, and frame i (counting from 0) of unit k is meant to be taken at k + i/N seconds; the server orders a unit's frames by `t_ms`.
 
 `response.cancel` ends the reply in progress: the turn ends, the server drops the audio of that reply it has not sent yet, and `response.done` arrives with status `cancelled` and reason `interrupted` about one second later, once the unit that was running completes. The unit the client did not receive is dropped from the session history, and the thinker then listens on every unit until the user speaks again, so the model does not resume the stopped answer. A cancel with no reply in progress, or a second cancel of the same reply, does nothing. With opt-in partial audio delivery, both cancel and truncate keep only complete units; a partially delivered unit is dropped from conversation history in its entirety, even if the client already played its first audio. `conversation.item.truncate` with `audio_end_ms` cuts a reply the client stopped, or one the model ended, at the last unit whose audio fully played, never past what the client received.
 

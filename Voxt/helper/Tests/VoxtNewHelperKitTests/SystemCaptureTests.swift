@@ -13,6 +13,11 @@ final class SystemCaptureTests: XCTestCase {
         XCTAssertFalse(p.muted, "the user must still hear the call")
     }
 
+    func testTapNamesNoOutputOnMacOS15() {
+        XCTAssertFalse(systemTapNamesOutput(macOS: 15), "a mono tap on one output does not record there (#4939)")
+        XCTAssertTrue(systemTapNamesOutput(macOS: 26))
+    }
+
     func testSelfTestTapsTheHelperAloneAndMuted() {
         let p = systemAudioTestPlan(helperPID: 812)
         XCTAssertEqual(p.pids, [812])

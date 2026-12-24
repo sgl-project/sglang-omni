@@ -347,7 +347,8 @@ func (l *livePieces) discard() {
 }
 
 // finalRequest is the file request a track's final pass sends, and the
-// transcriber that writes Chinese in the track's script.
+// transcriber that writes Chinese in the track's script and the
+// dictionary's terms.
 func finalRequest(ta TrackASR, rate int) (asr.FileTranscriber, asr.FileRequest) {
-	return scriptedFile{ta.File, ta.Script}, asr.FileRequest{SampleRate: rate, Lang: ta.Lang, Prompt: ta.Prompt, Hints: ta.Hints, Format: "pcm"}
+	return scriptedFile{ta.File, ta.Script, ta.Spoken}, asr.FileRequest{SampleRate: rate, Lang: ta.Lang, Prompt: ta.Prompt, Hints: ta.Hints, Format: "pcm"}
 }

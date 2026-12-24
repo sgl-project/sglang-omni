@@ -28,16 +28,18 @@ import (
 const meetingLogSource = "meeting"
 
 type meetingState struct {
+	micTee                  *session.MicTee // mic()
 	voiceModel              atomic.Pointer[meeting.VoiceModel]
 	voiceSetup              int
 	enableSpeakersOnInstall bool
 	speakerSetupGeneration  int
 	meetMgr                 *meeting.Manager
 	meetSnap                meeting.Snapshot
-	meetSummarizing         func(id string) (time.Time, bool) // meetMgr.Summarizing; tests set their own
-	meetingUI               *meetingSettingsUI                // settings_meeting.go
-	meetingDetectState                                        // meeting_detect.go
-	meetingANEState                                           // meeting_ane.go: power-saving meeting mode
+	meetSummarizing         func(id string) (time.Time, bool)          // meetMgr.Summarizing; tests set their own
+	meetFinishing           func(id string) (time.Time, float64, bool) // meetMgr.Finishing; tests set their own
+	meetingUI               *meetingSettingsUI                         // settings_meeting.go
+	meetingDetectState                                                 // meeting_detect.go
+	meetingANEState                                                    // meeting_ane.go: power-saving meeting mode
 	// savedNotice is the meeting "Meeting saved" was last shown for: a
 	// meeting kept from its question says it once, after its final pass.
 	savedNotice string
@@ -57,7 +59,7 @@ func (a *app) openMeetings() {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:      session.HelperAudio{H: a.host.sup},
+		Mic:      a.mic(),
 		System:   session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
@@ -104,6 +106,7 @@ func (a *app) openMeetings() {
 		},
 	})
 	a.meetSummarizing = a.meetMgr.Summarizing
+	a.meetFinishing = a.meetMgr.Finishing
 	a.meetMgr.Subscribe(func(s meeting.Snapshot) {
 		a.post(func() {
 			// Audio and caption callbacks may post in a different order than they committed.
@@ -144,6 +147,15 @@ func (a *app) languageModelIsLocal(id string) bool {
 	}
 	u, err := url.Parse(preset.BaseURL)
 	return err == nil && core.IsLoopback(u.Hostname())
+}
+
+// mic is the microphone a meeting records, which sessions hear while it
+// does: the helper records one capture.start at a time.
+func (a *app) mic() *session.MicTee {
+	if a.micTee == nil {
+		a.micTee = &session.MicTee{Audio: session.HelperAudio{H: a.host.sup}}
+	}
+	return a.micTee
 }
 
 func (a *app) meetingActive() bool {
@@ -240,7 +252,7 @@ func (a *app) startMeetingThen(failed func(msg string, err error)) {
 	if a.meetMgr == nil {
 		return
 	}
-	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)}
+	req := meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting), Context: a.takeNextMeetingContext()}
 	target, main := a.meetingTranslateTarget()
 	pick := meeting.Mode(a.prefs.Features.Meeting.Mode)
 	if pick == meeting.ModeCaptions {
@@ -250,6 +262,9 @@ func (a *app) startMeetingThen(failed func(msg string, err error)) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		id, err := a.meetMgr.Start(ctx, req)
+		if err == nil {
+			a.post(func() { a.clearNextMeetingContext(req.Context) })
+		}
 		if err == nil && pick == meetingModeTranslate {
 			err = a.meetMgr.SetTranslate(id, target, main)
 		}
@@ -399,10 +414,7 @@ func (a *app) meetingCorrect(id string) {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
-		err := a.meetMgr.CorrectTranscript(ctx, id)
-		if err == nil {
-			err = a.meetMgr.GenerateMeetingSummary(ctx, id)
-		}
+		err := a.meetMgr.CorrectAndSummarize(ctx, id)
 		a.post(func() {
 			if err != nil {
 				a.toast(i18n.T("Could not correct the transcript: %v", err))
@@ -435,12 +447,16 @@ func (a *app) meetingDiscard() {
 		return
 	}
 	id := a.meetSnap.ID
+	repo := a.lib.store.Meetings()
 	a.async(func() {
+		mt, _, _ := repo.Meeting(context.Background(), id) // its context, before the row goes
 		if err := a.meetMgr.Discard(context.Background(), id); err != nil {
 			a.post(func() {
 				a.meetingFailed("discard", i18n.T("Could not discard the meeting: %v", err), err)
 			})
+			return
 		}
+		a.post(func() { a.restoreNextMeetingContext(mt.Context) })
 	})
 }
 

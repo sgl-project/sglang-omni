@@ -2857,6 +2857,29 @@ def test_the_one_gpu_inkling_profile_is_the_two_gpu_profile_with_every_model_on_
     assert one_gpu == two_gpu
 
 
+def test_the_xpu_profile_is_base_clone_with_each_service_on_its_own_xpu() -> None:
+    xpu = yaml.safe_load(
+        (PROFILES / "qwen3-asr-qwen3-tts-base-clone-xpu/launch.yaml").read_text()
+    )
+    base = yaml.safe_load(
+        (PROFILES / "qwen3-asr-qwen3-tts-base-clone/launch.yaml").read_text()
+    )
+    assert xpu.pop("model_path") == str(PROFILES / "qwen3-asr-qwen3-tts-base-clone-xpu")
+    base.pop("model_path")
+    xpu_services = xpu.pop("services")
+    base_services = base.pop("services")
+    for card, (xpu_service, base_service) in enumerate(
+        zip(xpu_services, base_services, strict=True)
+    ):
+        assert xpu_service.pop("env") == {"ZE_AFFINITY_MASK": str(card)}
+        xpu_command = xpu_service["command"]
+        assert xpu_command.pop(xpu_command.index("--mem-fraction-static") + 1) == "0.60"
+        base_command = base_service["command"]
+        base_command.pop(base_command.index("--mem-fraction-static") + 1)
+    assert xpu_services == base_services
+    assert xpu == base
+
+
 @pytest.mark.parametrize("profile", PROFILE_NAMES)
 def test_profiles_expand_components_into_independent_session_nodes(profile):
     config = profile_config(profile)
@@ -3118,6 +3141,124 @@ async def test_tentative_recovery_rejects_incompatible_effective_contracts() -> 
         )
 
     await session.close()
+
+
+def test_component_hooks_open_parses_tentative_barge_in_context() -> None:
+    settings = recovery_component_settings()
+    hooks = ComponentHooks("asr2", settings, timeout_s=5)
+    identity = SessionIdentity(id="barge-in-open", open_index=0)
+    admission_identity = SessionIdentity(id="barge-in-admission", open_index=0)
+    context = TentativeBargeInContext(reply_owner="dialog", transcript_source="asr")
+    context_with_admission = TentativeBargeInContext(
+        reply_owner="dialog",
+        transcript_source="asr",
+        reply_admission_target="tts",
+    )
+    try:
+        hooks.open(
+            identity,
+            OmniRequest(None, metadata={TENTATIVE_BARGE_IN_METADATA_KEY: context}),
+        )
+        assert hooks.sessions[identity].tentative_barge_in_context == context
+        hooks.close(identity)
+
+        hooks.open(
+            admission_identity,
+            OmniRequest(
+                None,
+                metadata={TENTATIVE_BARGE_IN_METADATA_KEY: context_with_admission},
+            ),
+        )
+        assert (
+            hooks.sessions[admission_identity].tentative_barge_in_context
+            == context_with_admission
+        )
+        hooks.close(admission_identity)
+
+        with pytest.raises(ValueError, match=TENTATIVE_BARGE_IN_METADATA_KEY):
+            hooks.open(
+                SessionIdentity(id="barge-in-invalid-type", open_index=0),
+                OmniRequest(
+                    None, metadata={TENTATIVE_BARGE_IN_METADATA_KEY: "invalid"}
+                ),
+            )
+
+        with pytest.raises(ValueError, match="transcript_source"):
+            hooks.open(
+                SessionIdentity(id="barge-in-missing-fields", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {"reply_owner": "dialog"}
+                    },
+                ),
+            )
+
+        with pytest.raises(ValueError, match="reply_owner"):
+            hooks.open(
+                SessionIdentity(id="barge-in-invalid-owner-type", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": 1,
+                            "transcript_source": "asr",
+                        }
+                    },
+                ),
+            )
+
+        with pytest.raises(ValueError, match="reply_admission_target"):
+            hooks.open(
+                SessionIdentity(id="barge-in-none-admission", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": "dialog",
+                            "transcript_source": "asr",
+                            "reply_admission_target": None,
+                        }
+                    },
+                ),
+            )
+
+        with pytest.raises(ValueError, match="reply_admission_target"):
+            hooks.open(
+                SessionIdentity(id="barge-in-invalid-admission", open_index=0),
+                OmniRequest(
+                    None,
+                    metadata={
+                        TENTATIVE_BARGE_IN_METADATA_KEY: {
+                            "reply_owner": "dialog",
+                            "transcript_source": "asr",
+                            "reply_admission_target": 123,
+                        }
+                    },
+                ),
+            )
+
+        extra_identity = SessionIdentity(id="barge-in-extra-field", open_index=0)
+        hooks.open(
+            extra_identity,
+            OmniRequest(
+                None,
+                metadata={
+                    TENTATIVE_BARGE_IN_METADATA_KEY: {
+                        "reply_owner": "dialog",
+                        "transcript_source": "asr",
+                        "extra_field": "ignored",
+                    }
+                },
+            ),
+        )
+        assert hooks.sessions[extra_identity].tentative_barge_in_context == context
+        hooks.close(extra_identity)
+    finally:
+        hooks.close(identity)
+        hooks.close(admission_identity)
+        hooks.loop.call_soon_threadsafe(hooks.loop.stop)
+        hooks.thread.join(timeout=5)
 
 
 @pytest.mark.asyncio

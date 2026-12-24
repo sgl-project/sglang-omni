@@ -1061,7 +1061,7 @@ class Coordinator(SessionGraphRunner):
                     if request_id in self.requests:
                         try:
                             await self.abort(request_id)
-                        except Exception:
+                        except Exception:  # noqa: S110  # abort logs failure
                             # The coordinator-owned abort task logs its own failure.
                             # Do not replace the exception already leaving the stream.
                             pass
@@ -1296,7 +1296,7 @@ class Coordinator(SessionGraphRunner):
             pass
         try:
             await self.abort(request_id)
-        except Exception:
+        except Exception:  # noqa: S110  # abort task logs its own failure
             # The coordinator-owned abort task logs its own failure and the
             # request stays owned until a later abort or stop releases it.
             pass
