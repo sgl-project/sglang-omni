@@ -425,6 +425,7 @@ def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) 
     [
         ("Left", [5, 5]),
         ("Shift+Left", [5, 6]),
+        ("shift + Left", [5, 6]),
         ("ArrowLeft", [5, 5]),
         ("Shift+ArrowLeft", [5, 6]),
         ("right", [7, 7]),
@@ -459,6 +460,7 @@ def test_browser_arrow_keys(
         ("return", ["Enter"]),
         ("ctrl+shift+home", ["Control", "Shift", "Home"]),
         ("Command+a", ["Meta" if sys.platform == "darwin" else "Control", "a"]),
+        ("ctrl + +", ["Control", "+"]),
     ],
 )
 def test_browser_accepts_the_key_names_of_the_desktop(
@@ -737,6 +739,13 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("The teacher said “Hello. Stop dictation.”", None),
         ('She wrote "Hello. Stop dictation, thanks."', None),
         ("He said “Hello.” Then left. Stop dictation.", "He said “Hello.” Then left."),
+        ("She said “Hello.” Stop dictation.", "She said “Hello.”"),
+        ('She asked "Ready?" Stop dictation.', 'She asked "Ready?"'),
+        ("He said “Done!” Please stop dictating.", "He said “Done!”"),
+        ("她说：「再见。」 Stop dictation.", "她说：「再见。」"),
+        ("He left… Stop dictation.", "He left…"),
+        ("Don't let “please” stop dictation.", None),
+        ("She said “Hello.” Stop dictation?", None),
         ("When you finish dictating, save.", None),
         ("Did you finish dictating?", None),
         ("Press the button to end dictating.", None),
@@ -916,6 +925,21 @@ def test_dictation_keeps_mode_heading_on_the_next_line() -> None:
             await ask(gateway, "Start dictation\nMode: review")
             assert gateway.dictating
             assert await page.locator("textarea").input_value() == "Mode: review"
+
+    asyncio.run(run())
+
+
+def test_english_dictation_stops_after_a_quoted_sentence() -> None:
+    """The gateway typed the stop command after a closing quote and kept listening."""
+
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation.")
+            await ask(gateway, "She said “Hello.” Stop dictation.")
+            assert await page.locator("input").input_value() == "She said “Hello.”"
+            assert not gateway.dictating
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
 
     asyncio.run(run())
 

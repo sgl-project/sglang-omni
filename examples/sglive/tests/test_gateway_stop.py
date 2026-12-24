@@ -15,6 +15,7 @@ from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
 from gateway.session import phrases, routing, speech
 from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind
 from patching import patch_all, patched
 
 
@@ -163,6 +164,39 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(pending, return_exceptions=True)
         self.assertTrue(pending.cancelled())
         stop_loading.assert_not_awaited()
+
+    async def test_stop_marks_the_old_request_before_browser_cleanup(self) -> None:
+        """A request that finished during stop_loading was remembered as interrupted."""
+        gateway = self.gateway
+        gateway.memory.record(EventKind.INSTRUCTION, "Find flights to Paris")
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.executor = gateway.make_executor(True, gateway.on_executor_event)
+        route = AsyncMock(return_value={"action": "look"})
+
+        async def next_request() -> bool:
+            gateway.start_text("Check the weather", 0.0)
+            await gateway.pending
+            return False
+
+        async def answer(task: str) -> str:
+            await gateway.on_executor_event({"type": "done", "answer": "Sunny"})
+            return "Sunny"
+
+        with (
+            patch.object(gateway.executor, "stop_loading", side_effect=next_request),
+            patch.object(routing, "route_request", route),
+            patch.object(routing.Executor, "run", side_effect=answer),
+        ):
+            await gateway.stop("button")
+
+        previous = ['User: "Find flights to Paris"', "  (interrupted: button)"]
+        self.assertEqual(route.await_args.args[4], previous)
+        expected = previous + ['User: "Check the weather"', "  you: done Sunny"]
+        self.assertEqual(gateway.memory.lines(), expected)
+        gateway.memory.record(EventKind.INSTRUCTION, "Fill the form")
+        for step in range(30):
+            gateway.memory.record(EventKind.ACTION, f"click field {step}")
+        self.assertEqual(gateway.memory.lines()[:4], expected)
 
     async def test_browser_dictation_ends_before_disconnect_cleanup(self) -> None:
         """A reconnect during browser cleanup could still inherit dictation mode."""

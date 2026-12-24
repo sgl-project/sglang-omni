@@ -139,6 +139,49 @@ def test_dictation_check_accepts_only_the_listed_actions(
     assert asyncio.run(dictation_route_run.main()) == wrong
 
 
+@pytest.mark.parametrize(
+    ("text", "function_name", "arguments", "exit_code"),
+    [
+        ("切换到 Chrome", "open_app", {"name": " Google CHROME "}, 0),
+        ("切换到 Chrome", "open_app", {"name": "notepad"}, 1),
+        ("切换到 Chrome", "open_app", {"name": "edge"}, 1),
+        ("启动浏览器", "open_app", {"name": "edge"}, 0),
+        ("启动浏览器", "open_app", {"name": "notepad"}, 1),
+        ("写作业。", "dictate", {"skip": ""}, 0),
+        ("写作业。", "dictate", {"skip": "写"}, 1),
+        ("帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 0),
+        ("帮我挑西瓜的师傅很热心。", "dictate", {"skip": "帮我"}, 1),
+        (
+            "帮我记一下，帮我挑西瓜的师傅很热心。",
+            "dictate",
+            {"skip": "帮我记一下，"},
+            0,
+        ),
+        ("帮我记一下，帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 1),
+    ],
+)
+def test_dictation_check_scores_the_app_and_typed_text(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    function_name: str,
+    arguments: dict[str, str],
+    exit_code: int,
+) -> None:
+    """The check counted both opening the wrong app and dropping a word as correct."""
+    case = next(case for case in dictation_route_run.CASES if case[1] == text)
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        call = {"function": {"name": function_name, "arguments": arguments}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(dictation_route_run.main()) == exit_code
+
+
 def test_matches_expected_checks_action_and_key_arguments() -> None:
     open_case = route_run.RouteCase(
         (), "Active window: Claude", "launch Slack", "open_app", {"name": ("Slack",)}

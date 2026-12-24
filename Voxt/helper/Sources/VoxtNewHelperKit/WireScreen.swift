@@ -1,6 +1,6 @@
 import Foundation
 
-// screen.look on the wire: internal/helper/proto/screen_act.go field for field.
+// screen.look, screen.watch, screen.target and screen.act on the wire: internal/helper/proto/screen_act.go field for field.
 
 public struct ScreenLookParams: Codable, Sendable {
     /// Voxt's process: the picture leaves its windows out.
@@ -56,4 +56,88 @@ public struct ScreenLookResult: Codable, Sendable {
         self.cut = cut
         self.jpeg = jpeg
     }
+}
+
+// screen.watch, screen.target and screen.act.
+
+public struct ScreenWatchParams: Codable, Sendable {
+    /// On again starts a new watch, which forgets the input seen before.
+    public var on: Bool
+    /// Voxt's process: input on its windows does not count.
+    public var ignore: Int?
+}
+
+public struct ScreenTargetParams: Codable, Sendable {
+    /// The newest screen.look's.
+    public var view: String
+    /// ScreenAction.
+    public var action: String
+    /// Its number in that look, from 1.
+    public var control: Int
+}
+
+public enum ScreenAction {
+    public static let click = "click"
+}
+
+/// Without target, result says why not.
+public struct ScreenTargetResult: Codable, Sendable {
+    public var target: String?
+    public var labels: [String]?
+    /// ScreenOutcome.viewChanged or failed.
+    public var result: String?
+    public var message: String?
+
+    public init(target: String, labels: [String]) {
+        self.target = target
+        self.labels = labels
+    }
+
+    public init(_ miss: ScreenMiss) {
+        result = miss.result
+        message = miss.message
+    }
+}
+
+public struct ScreenActParams: Codable, Sendable {
+    public var target: String
+}
+
+/// Only done and unsure can have changed the screen.
+public struct ScreenActResult: Codable, Equatable, Sendable {
+    /// ScreenOutcome.
+    public var result: String
+    /// Of refused: ScreenReason.
+    public var reason: String?
+    public var message: String?
+    /// Of done and unsure: ScreenVia.
+    public var via: String?
+
+    public init(result: String, reason: String? = nil, message: String? = nil, via: String? = nil) {
+        self.result = result
+        self.reason = reason
+        self.message = message
+        self.via = via
+    }
+
+    public init(_ miss: ScreenMiss) { self.init(result: miss.result, message: miss.message) }
+}
+
+public enum ScreenOutcome {
+    public static let done = "done"
+    public static let refused = "refused"
+    public static let viewChanged = "view_changed"
+    public static let failed = "failed"
+    public static let unsure = "unsure"
+}
+
+public enum ScreenReason {
+    public static let cancelled = "cancelled"
+    public static let userInput = "user_input"
+}
+
+public enum ScreenVia {
+    /// The control's press action.
+    public static let ax = "ax"
+    public static let mouse = "mouse"
 }

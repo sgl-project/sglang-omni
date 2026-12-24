@@ -505,6 +505,30 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         await self.finish_stream()
         assert self.events[-1]["type"] == "tts_done"
 
+    async def test_stream_failure_keeps_queued_audio_interruptible(
+        self,
+    ) -> None:
+        """A broken stream left the browser playing the old reply after a new one started."""
+
+        async def interrupted_stream() -> AsyncIterator[bytes]:
+            yield bytes(2400)
+            raise httpx.ReadError("speech stream disconnected")
+
+        self.response = httpx.Response(200, content=interrupted_stream())
+        await self.synthesizer.speak("First reply", "done")
+        await self.finish_stream()
+        assert [event["type"] for event in self.events] == ["tts_audio"]
+
+        self.response = httpx.Response(200, content=bytes(2400))
+        await self.synthesizer.speak("Next reply", "done")
+        await self.finish_stream()
+        assert [(event["type"], event["speech_id"]) for event in self.events] == [
+            ("tts_audio", 1),
+            ("tts_stop", 1),
+            ("tts_audio", 2),
+            ("tts_done", 2),
+        ]
+
     async def test_speech_does_not_fall_back_to_executor_credentials(self) -> None:
         for tts_key in (None, "  "):
             env = {"EXECUTOR_API_KEY": "executor-only"}

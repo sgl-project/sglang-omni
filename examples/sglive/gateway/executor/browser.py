@@ -66,13 +66,21 @@ CLICK_KEYS = {
 }
 
 
+def shortcut_key_names(shortcut: str) -> list[str]:
+    """Trim key names but keep a literal space as the final key in "Shift+ "."""
+    *prefix, key = shortcut.split("+")
+    names = [part.strip() for part in prefix]
+    names.append(key.strip() or key)
+    return names
+
+
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
     if desktop:
         return shortcut
     else:
         return "+".join(
-            BROWSER_KEYS.get(key_name.lower(), key_name)
-            for key_name in shortcut.split("+")
+            BROWSER_KEYS.get(name.lower(), name)
+            for name in shortcut_key_names(shortcut)
         )
 
 
@@ -344,14 +352,27 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.keyboard.press("Control+End")
             else:
-                # Control+End does not move the caret on a Mac; ArrowRight leaves a selection at its end.
                 await self.page.keyboard.press("ControlOrMeta+a")
-                await self.page.keyboard.press("ArrowRight")
+                # note (XinhhD): ArrowRight collapses a selection to the start of right-to-left text.
+                field = await self.answered(self.innermost())
+                if field is None:
+                    positioned = False
+                else:
+                    self.handles.append(field)
+                    positioned = await self.answered(
+                        field.evaluate(
+                            "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"
+                            "e.setSelectionRange(e.value.length,e.value.length);return true}"
+                        )
+                    )
+                if not positioned:
+                    await self.page.keyboard.press("ArrowRight")
+                else:
+                    pass
             await self.enter_text(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select":
-            # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
             x, y = self.pixel(action)
             element = await self.innermost(x, y)
             select = (
@@ -369,7 +390,15 @@ class BrowserActions:
                 raise PlaywrightError(
                     f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
                 )
-            labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
+            # Note (Yuanfan Chen): Chromium can leave the native picker over the next controls even after select_option.
+            labels, picker_open = await select.evaluate(
+                "e=>[[...e.options].map(o=>o.label),"
+                "CSS.supports('selector(:open)')&&e.matches(':focus:open')]"
+            )
+            if picker_open:
+                await select.press("Escape")
+            else:
+                pass
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
             if match is None:
@@ -471,7 +500,9 @@ class BrowserActions:
             # Note (Wilson Zheng): a draft assumes the fixed settle time, and waking early is chosen by hand, so it wins.
             and not self.adaptive_wait_enabled()
         ):
-            self.prefill = FramePrefill(self.base_url, client, self.key_variable)
+            self.prefill = FramePrefill(
+                self.base_url, client, self.emit, self.key_variable
+            )
         try:
             yield
         finally:

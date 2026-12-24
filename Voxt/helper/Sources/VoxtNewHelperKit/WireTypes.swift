@@ -826,7 +826,8 @@ public enum WireTypes {
     public static func params(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloParams.self
-        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying:
+        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying,
+             Method.screenUserInput:
             Empty.self
         case Method.jobCancel: CancelParams.self
         case Method.permissionsRequest: PermissionsRequestParams.self
@@ -845,6 +846,9 @@ public enum WireTypes {
         case Method.appIcons: AppIconsParams.self
         case Method.screenWindow: ScreenWindowParams.self
         case Method.screenLook: ScreenLookParams.self
+        case Method.screenWatch: ScreenWatchParams.self
+        case Method.screenTarget: ScreenTargetParams.self
+        case Method.screenAct: ScreenActParams.self
         case Method.clipboardImage: ClipboardImageParams.self
         case Method.outputWatch: OutputWatchParams.self
         case Method.outputMute: OutputMuteParams.self
@@ -874,7 +878,7 @@ public enum WireTypes {
     public static func result(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloResult.self
-        case Method.shutdown, Method.appConfigure, Method.speechAudio: Empty.self
+        case Method.shutdown, Method.appConfigure, Method.speechAudio, Method.screenWatch: Empty.self
         case Method.jobCancel: CancelResult.self
         case Method.permissionsStatus, Method.permissionsRequest: PermissionsResult.self
         case Method.captureDevices: DevicesResult.self
@@ -893,6 +897,8 @@ public enum WireTypes {
         case Method.appIcons: AppIconsResult.self
         case Method.screenWindow: ScreenWindowResult.self
         case Method.screenLook: ScreenLookResult.self
+        case Method.screenTarget: ScreenTargetResult.self
+        case Method.screenAct: ScreenActResult.self
         case Method.clipboardImage: ClipboardImageResult.self
         case Method.outputWatch: OutputState.self
         case Method.outputMute: OutputMuteResult.self

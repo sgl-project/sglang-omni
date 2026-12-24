@@ -1100,9 +1100,46 @@ def test_windows_physical_input(
     listener = mouse if virtual_key is None else keyboard
     injected = 0x01 if virtual_key is None else 0x10
     event_filter = listener.call_args.kwargs["win32_event_filter"]
-    assert event_filter(message, Mock(flags=injected, vkCode=virtual_key))
+    assert event_filter(
+        message, Mock(flags=injected, vkCode=virtual_key, dwExtraInfo=None)
+    )
     assert interruptions == []
-    assert event_filter(message, Mock(flags=0, vkCode=virtual_key))
+    assert event_filter(message, Mock(flags=0, vkCode=virtual_key, dwExtraInfo=None))
+    assert interruptions == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "message, extra_info, expected",
+    [
+        # Windows marks the mouse messages it promotes from a touch or pen contact with the 0xFF5157xx signature in
+        # the extra information (the low byte's top bit set for touch, clear for a pen); both arrive flagged
+        # injected. The values were seen on a ThinkPad X1 Yoga: 0xFF515789 for a finger, 0xFF51570A for a pen tip.
+        pytest.param(0x201, 0xFF515789, [False], id="touch-tap"),
+        pytest.param(0x204, 0xFF515789, [False], id="touch-press-and-hold"),
+        pytest.param(0x201, 0xFF51570A, [False], id="pen-tap"),
+        pytest.param(0x200, 0xFF515789, [], id="touch-move"),
+        pytest.param(0x202, 0xFF515789, [], id="touch-lift"),
+        # This program's own events through pynput carry no extra information; ctypes reads the null pointer as None.
+        pytest.param(0x201, None, [], id="own-click"),
+        pytest.param(0x20A, None, [], id="own-wheel"),
+        # Injected input from other software is still not the user.
+        pytest.param(0x201, 0x12345678, [], id="other-program"),
+        pytest.param(0x201, 0xFF515600, [], id="near-signature"),
+    ],
+)
+def test_windows_touch_and_pen_taps_count_as_the_user(
+    message: int, extra_info: int | None, expected: list[bool]
+) -> None:
+    interruptions: list[bool] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener"),
+        patch("gateway.desktop.windows.mouse.Listener") as mouse,
+    ):
+        on_physical_input(interruptions.append)
+
+    event_filter = mouse.call_args.kwargs["win32_event_filter"]
+    assert event_filter(message, Mock(flags=0x01, vkCode=None, dwExtraInfo=extra_info))
     assert interruptions == expected
 
 
@@ -1398,6 +1435,214 @@ def test_windows_swap_clipboard_skips_unreadable_previous_handle(
     kernel32.GlobalUnlock.assert_called_once_with(101)
     kernel32.GlobalFree.assert_not_called()
     user32.CloseClipboard.assert_called_once_with()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_windows_type_marks_pasted_clipboard_as_unrecorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Text pasted on Windows carries history and cloud exclusion markers only while pasting."""
+    format_ids = {
+        "ExcludeClipboardContentFromMonitorProcessing": 0xC101,
+        "CanIncludeInClipboardHistory": 0xC102,
+        "CanUploadToCloudClipboard": 0xC103,
+    }
+    previous_bytes = "copied by the user".encode("utf-16-le") + b"\x00\x00"
+    allocations: dict[int, bytearray] = {1: bytearray(previous_bytes)}
+    clipboard: dict[int, int] = {windows_desktop.UNICODE_TEXT: 1}
+    next_handle = 2
+
+    def global_alloc(flags: int, size: int) -> int:
+        nonlocal next_handle
+        handle = next_handle
+        next_handle += 1
+        allocations[handle] = bytearray(size)
+        return handle
+
+    def fake_memmove(destination: int, source: bytes, size: int) -> None:
+        allocations[destination][:size] = source[:size]
+
+    def fake_wstring_at(handle: int) -> str:
+        raw = bytes(allocations[handle])
+        return raw.decode("utf-16-le").rstrip("\x00")
+
+    def empty_clipboard() -> int:
+        clipboard.clear()
+        return 1
+
+    def set_clipboard_data(format_id: int, handle: int) -> int:
+        clipboard[format_id] = handle
+        return handle
+
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.side_effect = lambda format_id: clipboard.get(format_id, 0)
+    user32.EmptyClipboard.side_effect = empty_clipboard
+    user32.SetClipboardData.side_effect = set_clipboard_data
+    user32.RegisterClipboardFormatW.side_effect = lambda name: format_ids.get(name, 0)
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.side_effect = global_alloc
+    kernel32.GlobalLock.side_effect = lambda handle: handle
+    kernel32.GlobalUnlock.return_value = 0
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", fake_memmove)
+    monkeypatch.setattr(windows_desktop.ctypes, "wstring_at", fake_wstring_at)
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    during_paste: dict[int, bytes] = {}
+
+    async def fake_press(combo: str) -> None:
+        assert combo == "control+v"
+        for format_id, handle in clipboard.items():
+            during_paste[format_id] = bytes(allocations[handle])
+
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(desktop_keyboard, "press", fake_press)
+
+    asyncio.run(desktop_keyboard.type("dictated"))
+
+    assert during_paste[windows_desktop.UNICODE_TEXT] == (
+        "dictated".encode("utf-16-le") + b"\x00\x00"
+    )
+    for format_id in format_ids.values():
+        assert during_paste.get(format_id) == b"\x00\x00\x00\x00"
+
+    restored = {
+        format_id: bytes(allocations[handle]) for format_id, handle in clipboard.items()
+    }
+    assert restored == {windows_desktop.UNICODE_TEXT: previous_bytes}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param("lock-marker", id="global-lock-marker-fails"),
+        pytest.param("set-marker", id="set-clipboard-marker-fails"),
+    ],
+)
+def test_windows_swap_clipboard_frees_marker_handle_on_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A failed write of an exclusion marker frees only the marker handle."""
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.return_value = 0
+    user32.EmptyClipboard.return_value = 1
+    user32.RegisterClipboardFormatW.return_value = 0xC101
+    user32.SetClipboardData.side_effect = (
+        [41, 0] if failure == "set-marker" else [41, 42]
+    )
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.side_effect = [101, 102]
+    kernel32.GlobalLock.side_effect = (
+        [201, 0] if failure == "lock-marker" else [201, 202]
+    )
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", Mock())
+
+    with pytest.raises(PlaywrightError):
+        windows_desktop.swap_clipboard("hello", exclude_from_history=True)
+
+    kernel32.GlobalFree.assert_called_once_with(102)
+    user32.CloseClipboard.assert_called_once_with()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+def test_windows_type_restores_only_its_own_clipboard(
+    monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    """Restoring after a Windows paste must not overwrite new clipboard contents."""
+    previous_bytes = "copied by the user".encode("utf-16-le") + b"\x00\x00"
+    external_bytes = "copied during paste".encode("utf-16-le") + b"\x00\x00"
+    allocations: dict[int, bytearray] = {1: bytearray(previous_bytes)}
+    clipboard: dict[int, int] = {windows_desktop.UNICODE_TEXT: 1}
+    next_handle = 2
+    sequence = 10
+    dirty = False
+
+    def global_alloc(flags: int, size: int) -> int:
+        nonlocal next_handle
+        handle = next_handle
+        next_handle += 1
+        allocations[handle] = bytearray(size)
+        return handle
+
+    def fake_memmove(destination: int, source: bytes, size: int) -> None:
+        allocations[destination][:size] = source[:size]
+
+    def fake_wstring_at(handle: int) -> str:
+        return bytes(allocations[handle]).decode("utf-16-le").rstrip("\x00")
+
+    def empty_clipboard() -> int:
+        nonlocal sequence, dirty
+        clipboard.clear()
+        sequence += 1
+        dirty = True
+        return 1
+
+    def set_clipboard_data(format_id: int, handle: int) -> int:
+        nonlocal sequence, dirty
+        clipboard[format_id] = handle
+        sequence += 1
+        dirty = True
+        return handle
+
+    def close_clipboard() -> int:
+        nonlocal sequence, dirty
+        # Mirror Windows synthesizing legacy text formats on CloseClipboard.
+        if dirty:
+            sequence += 3
+            dirty = False
+        return 1
+
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.side_effect = lambda format_id: clipboard.get(format_id, 0)
+    user32.EmptyClipboard.side_effect = empty_clipboard
+    user32.SetClipboardData.side_effect = set_clipboard_data
+    user32.CloseClipboard.side_effect = close_clipboard
+    user32.RegisterClipboardFormatW.return_value = 0
+    user32.GetClipboardSequenceNumber.side_effect = lambda: sequence
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.side_effect = global_alloc
+    kernel32.GlobalLock.side_effect = lambda handle: handle
+    kernel32.GlobalUnlock.return_value = 0
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", fake_memmove)
+    monkeypatch.setattr(windows_desktop.ctypes, "wstring_at", fake_wstring_at)
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    async def fake_press(combo: str) -> None:
+        nonlocal next_handle, sequence
+        assert combo == "control+v"
+        if changed:
+            handle = next_handle
+            next_handle += 1
+            allocations[handle] = bytearray(external_bytes)
+            clipboard.clear()
+            clipboard[windows_desktop.UNICODE_TEXT] = handle
+            sequence += 1
+
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(desktop_keyboard, "press", fake_press)
+
+    asyncio.run(desktop_keyboard.type("dictated"))
+
+    expected_bytes = external_bytes if changed else previous_bytes
+    assert bytes(allocations[clipboard[windows_desktop.UNICODE_TEXT]]) == expected_bytes
+    assert user32.EmptyClipboard.call_count == (1 if changed else 2)
+    assert user32.CloseClipboard.call_count == 2
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
@@ -3199,6 +3444,14 @@ def test_text_that_does_not_appear_may_still_be_typed(
     [
         (True, {"AXRole": "AXWebArea"}, False, False),
         (True, {"AXRole": "AXButton"}, False, False),
+        (True, {"AXRole": "AXStaticText"}, False, False),
+        (False, {"AXRole": "AXOutline"}, False, False),
+        # A spreadsheet selection can accept paste without an editable attribute.
+        (True, {"AXRole": "AXCell", "AXSelected": True}, False, True),
+        (False, {"AXRole": "AXCell"}, False, True),
+        (True, {"AXRole": "AXRow"}, False, True),
+        (False, {"AXRole": "AXTable"}, False, True),
+        (True, {"AXRole": "AXCell", "AXEditable": True}, False, True),
         (False, {"AXRole": "AXList"}, False, False),
         (True, {"AXRole": "AXTextField"}, False, False),
         (False, {"AXRole": "AXTextField", "AXEditable": False}, False, False),
@@ -5113,6 +5366,32 @@ def test_a_moved_control_is_read_again_once(
         with pytest.raises(ax.ControlMoved):
             asyncio.run(run)
         assert pressed == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("role,closing", [("menu", True), ("button", False)])
+@pytest.mark.parametrize("pressed", [True, False])
+def test_the_next_click_waits_until_a_chosen_menu_has_closed(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    closing: bool,
+    pressed: bool,
+) -> None:
+    page, target, _ = quartz_page
+    waits = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(ax, "press_control", Mock(return_value=pressed))
+    monkeypatch.setattr(macos, "click", AsyncMock())
+    monkeypatch.setattr(macos.asyncio, "sleep", sleep)
+    control = ax.Control(
+        element=1, role=role, name="Dark", rect=(10, 10, 20, 20), state=""
+    )
+    asyncio.run(page.act(target, {"action": "click", "x": 150, "y": 150}, control))
+    assert (sum(waits) >= 0.35) is closing
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
