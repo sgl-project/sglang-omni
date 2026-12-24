@@ -10,3 +10,4 @@ bench/sgs/
 *.webm
 *.mp4
 *.wav
+!bench/common_tasks/recordings/*.wav

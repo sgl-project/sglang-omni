@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>小百科</title>
+<style>
+  body { max-width: 760px; margin: 40px auto; padding: 0 20px; font: 18px/1.7 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; color: #1f2430; }
+  form { display: flex; gap: 12px; }
+  input { flex: 1; padding: 9px 12px; font: inherit; border: 1px solid #c9ced8; border-radius: 8px; }
+  button { padding: 9px 22px; font: inherit; border: 0; border-radius: 8px; background: #2f6fed; color: #fff; }
+  li { margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>小百科</h1>
+<form id="search"><input id="words" placeholder="搜索条目" autocomplete="off"><button>搜索</button></form>
+<main id="main"></main>
+<script>
+const ARTICLES = {
+  "长城": "长城是中国古代修筑的防御工程，2012 年公布的总长度是 21196.18 千米。",
+  "故宫": "故宫位于北京中轴线的中心，旧称紫禁城，1420 年建成，收藏文物 186 万多件。",
+  "兵马俑": "兵马俑位于西安市临潼区，1974 年由打井的农民发现。",
+};
+const find = id => document.getElementById(id);
+const state = {searched: [], open: null};
+
+// Read by the benchmark; nothing on the page shows it.
+function appState() {
+  return {...state, words: find("words").value};
+}
+
+function show(name) {
+  state.open = name;
+  const title = document.createElement("h2"), text = document.createElement("p");
+  title.textContent = name;
+  text.textContent = ARTICLES[name];
+  find("main").replaceChildren(title, text);
+}
+
+find("search").onsubmit = event => {
+  event.preventDefault();
+  const words = find("words").value.trim();
+  state.searched.push(words);
+  state.open = null;
+  const list = document.createElement("ul");
+  for (const name of Object.keys(ARTICLES).filter(name => words && name.toLowerCase().includes(words.toLowerCase()))) {
+    const link = Object.assign(document.createElement("a"), {href: "#", textContent: name});
+    link.onclick = click => { click.preventDefault(); show(name); };
+    const row = document.createElement("li");
+    row.append(link);
+    list.append(row);
+  }
+  find("main").replaceChildren(list.childElementCount ? list : "没有找到相关条目。");
+};
+</script>
+</body>
+</html>
