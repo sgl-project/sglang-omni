@@ -216,3 +216,55 @@ def test_an_eager_npu_decode_graph_needs_no_queue_settings(
     monkeypatch.delenv("PER_STREAM_QUEUE", raising=False)
 
     FunCosyVoice3EngineBuilder().validate_before_infrastructure(server_args)
+
+
+@pytest.mark.parametrize(
+    ("changes", "decodes_ahead"),
+    [
+        ({}, True),
+        ({"decode_attention_backend": "fa4"}, False),
+        ({"max_running_requests": 64}, False),
+        ({"backend": CudaGraphBackend.DISABLED}, False),
+        ({"has_draft_model": False}, False),
+        ({"is_cuda": False}, False),
+        ({"enable_async_decode": False}, False),
+    ],
+)
+def test_decode_launches_ahead_only_over_fa3_graphs_of_every_batch(
+    monkeypatch: pytest.MonkeyPatch, changes: dict[str, object], decodes_ahead: bool
+) -> None:
+    values = {
+        "decode_attention_backend": None,
+        "max_running_requests": 32,
+        "backend": CudaGraphBackend.FULL,
+        "has_draft_model": True,
+        "is_cuda": True,
+        "enable_async_decode": True,
+        **changes,
+    }
+    monkeypatch.setattr(
+        engine_builder_module,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: values["is_cuda"], is_npu=lambda: False),
+    )
+    monkeypatch.setattr(
+        engine_builder_module, "resolved_view", lambda server_args: server_args
+    )
+    builder = FunCosyVoice3EngineBuilder(
+        enable_async_decode=values["enable_async_decode"]
+    )
+    builder.has_draft_model = values["has_draft_model"]
+
+    builder.validate_before_infrastructure(
+        SimpleNamespace(
+            attention_backend="fa3",
+            prefill_attention_backend=None,
+            decode_attention_backend=values["decode_attention_backend"],
+            max_running_requests=values["max_running_requests"],
+            cuda_graph_config=SimpleNamespace(
+                decode=SimpleNamespace(backend=values["backend"], max_bs=32)
+            ),
+        )
+    )
+
+    assert builder.enable_async_decode is decodes_ahead
