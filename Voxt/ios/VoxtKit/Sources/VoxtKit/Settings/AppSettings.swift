@@ -399,6 +399,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var localRecognition = LocalRecognitionChoice.qwen3_06B
         /// Which local model does it.
         public var localCleanupModel = LocalCleanupChoice.qwen3_4B
+        /// Whether the user explicitly added the peer `On-Device ANE` provider in Settings → Providers.
+        public var localANEProviderAdded = false
         /// Whether recognition and clean-up stay in memory together; nil: not chosen, so Voxt's recommendation.
         public var localMemory: LocalMemoryMode?
         /// The mode in use.
@@ -438,7 +440,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, localRecognition, localCleanupModel, localMemory
+            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, localRecognition, localCleanupModel, localANEProviderAdded, localMemory
         }
 
         public init(from decoder: Decoder) throws {
@@ -462,6 +464,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             // a model this build does not know (settings synced from a newer one) reads as the default
             self.localRecognition = try c.decodeIfPresent(String.self, forKey: .localRecognition).flatMap(LocalRecognitionChoice.init) ?? .qwen3_06B
             self.localCleanupModel = try c.decodeIfPresent(String.self, forKey: .localCleanupModel).flatMap(LocalCleanupChoice.init) ?? .qwen3_4B
+            self.localANEProviderAdded = try c.decodeIfPresent(Bool.self, forKey: .localANEProviderAdded) ?? false
             self.localMemory = try c.decodeIfPresent(String.self, forKey: .localMemory).flatMap(LocalMemoryMode.init)
         }
     }

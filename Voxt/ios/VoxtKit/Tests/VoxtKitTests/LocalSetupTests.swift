@@ -66,7 +66,7 @@ import Testing
         let pickerSource = try String(contentsOf: LocalizationTests.ui.appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
         #expect(pickerSource.components(separatedBy: "facts: choice.facts").count == 3, "ModelPickerSheet.swift: one row each for recognition and cleanup")
         let settingsSource = try String(contentsOf: LocalizationTests.ui.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
-        #expect(settingsSource.components(separatedBy: "LocalModelRow(").count >= 4, "OnDeviceModelsView uses compact LocalModelRow entries without LocalFactsText walls")
+        #expect(settingsSource.components(separatedBy: "LocalModelRow(").count >= 4, "LocalANEModelsView uses compact LocalModelRow entries without LocalFactsText walls")
     }
 
     /// Before the first tap: the exact size from the catalog, the room (with the shortfall when short), the network

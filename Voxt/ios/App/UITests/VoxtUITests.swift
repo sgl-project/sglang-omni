@@ -683,12 +683,12 @@ final class VoxtUITests: XCTestCase {
 
     private func openLocalModels() {
         tab(2)
-        for id in ["settings.providers", "providers.onDevice"] {
+        for id in ["settings.providers", "providers.localANE", "localANE.manageModels"] {
             let row = app.buttons[id].firstMatch
             swipeTo(row, in: app, named: id)
             row.tap()
         }
-        _ = app.descendants(matching: .any)["speech.localRecognition"].firstMatch.waitForExistence(timeout: 5)
+        _ = app.descendants(matching: .any)["speech.ane.download"].firstMatch.waitForExistence(timeout: 5)
     }
 
     private func choose(_ name: String, in picker: String) {

@@ -23,11 +23,9 @@ private extension View {
     }
 }
 
-/// Layer 1: Single source of truth for AI provider accounts (`Settings → Providers & accounts`).
-/// Follows the iOS Mail / Cherry Studio 3-layer pattern:
-/// - Shows ONLY On-Device + Connected accounts (zero 20-item greyed-out wall, zero top-right `+` dropdown)
-/// - Bottom `+ Add provider account` opens the searchable provider catalog (supports multi-account & custom gateways)
-/// - Each connected account pushes `Manage models` (Layer 2) to curate which models appear in Layer 3 pickers.
+/// Layer 1: Single source of truth for AI provider accounts (`Settings → Providers`).
+/// Every provider—built-in (`Apple Speech`), local runtime (`On-Device ANE`), or cloud/self-hosted—
+/// sits symmetrically in one neutral list with zero forced priority.
 struct ProvidersHubView: View {
     @ObservedObject var model: AppModel
     @State private var search = ""
@@ -36,6 +34,22 @@ struct ProvidersHubView: View {
 
     private var trimmedQuery: String {
         search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var showAppleSpeechRow: Bool {
+        trimmedQuery.isEmpty
+            || "apple speech ios offline built-in 语音 系统 苹果".contains(trimmedQuery)
+            || L("Apple Speech").lowercased().contains(trimmedQuery)
+            || L("Speech only, built-in").lowercased().contains(trimmedQuery)
+    }
+
+    private var showLocalANERow: Bool {
+        guard model.isLocalANEProviderActive else { return false }
+        return trimmedQuery.isEmpty
+            || "on-device ane local qwen offline coreml coreai 本机 离线 模型".contains(trimmedQuery)
+            || L("On-Device ANE").lowercased().contains(trimmedQuery)
+            || L("Speech & Language, on-device").lowercased().contains(trimmedQuery)
+            || L("Speech only, on-device").lowercased().contains(trimmedQuery)
     }
 
     private var filteredConfiguredAccounts: [ProviderAccount] {
@@ -51,6 +65,10 @@ struct ProvidersHubView: View {
         }
     }
 
+    private var visibleProviderCount: Int {
+        (showAppleSpeechRow ? 1 : 0) + (showLocalANERow ? 1 : 0) + filteredConfiguredAccounts.count
+    }
+
     var body: some View {
         Form {
             Section {
@@ -63,78 +81,93 @@ struct ProvidersHubView: View {
                 .listRowBackground(Color.clear)
             }
 
-            // 1. On-Device provider (always built-in, zero API key required)
-            if trimmedQuery.isEmpty
-                || "apple speech on-device offline qwen 本机 离线".contains(trimmedQuery)
-                || L("On-device").lowercased().contains(trimmedQuery)
-                || L("Offline recognition").lowercased().contains(trimmedQuery) {
-                Section {
+            // Single neutral peer list: Apple Speech, optional On-Device ANE, and connected cloud/self-hosted accounts.
+            Section {
+                if showAppleSpeechRow {
                     NavigationLink {
-                        OnDeviceModelsView(model: model)
+                        AppleSpeechProviderDetailView(model: model)
                     } label: {
                         HStack(spacing: VoxtSpacing.sp3) {
-                            VoxtIconBadge("iphone", size: 32, cornerRadius: 8, bordered: true)
+                            VoxtIconBadge("waveform", size: 32, cornerRadius: 8, bordered: true)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(L("On-device"))
+                                Text(L("Apple Speech"))
                                     .voxtText(.body)
                                     .foregroundStyle(theme.colors.textPrimary.color)
-                                Text(L("Offline recognition"))
+                                Text(L("Speech only, built-in"))
                                     .voxtText(.caption)
                                     .foregroundStyle(theme.colors.textSecondary.color)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: VoxtSpacing.sp2)
-                            let models = model.installedOnDeviceSpeechModels.count
-                            Text(models == 1 ? L("1 model") : L("%d models", models))
+                            Text(L("1 model"))
                                 .voxtText(.caption)
                                 .foregroundStyle(theme.colors.textSecondary.color)
                         }
                         .padding(.vertical, 2)
                     }
-                    .accessibilityIdentifier("providers.onDevice")
-                } header: {
-                    VoxtSectionHeader(L("On-device"))
-                        .textCase(nil)
+                    .accessibilityIdentifier("providers.appleSpeech")
                 }
-            }
 
-            // 2. Configured accounts/instances ONLY
-            Section {
-                if filteredConfiguredAccounts.isEmpty {
-                    Text(trimmedQuery.isEmpty ? L("No cloud providers connected yet.") : L("No matching providers."))
+                if showLocalANERow {
+                    NavigationLink {
+                        LocalANEProviderDetailView(model: model)
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            VoxtIconBadge("cpu", size: 32, cornerRadius: 8, bordered: true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("On-Device ANE"))
+                                    .voxtText(.body)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                Text(LocalEngines.available ? L("Speech & Language, on-device") : L("Speech only, on-device"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: VoxtSpacing.sp2)
+                            let count = model.installedLocalANEModelCount
+                            Text(count == 0 ? L("Not installed") : (count == 1 ? L("1 model") : L("%d models", count)))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .accessibilityIdentifier("providers.localANE")
+                }
+
+                ForEach(filteredConfiguredAccounts) { account in
+                    NavigationLink {
+                        if account.providerID == "codex" {
+                            CodexAccountDetailView(model: model, accountID: account.id)
+                        } else {
+                            ProviderAccountDetailView(
+                                model: model,
+                                existingAccount: account,
+                                entry: model.catalogEntry(for: account)
+                            )
+                        }
+                    } label: {
+                        configuredAccountRow(account)
+                    }
+                    .accessibilityIdentifier("providers.configured.\(account.id)")
+                    .swipeActions(edge: .trailing) {
+                        if !model.isScopeLocked(.providers) {
+                            Button(L("Delete"), role: .destructive) {
+                                model.removeProviderAccount(id: account.id)
+                            }
+                        }
+                    }
+                }
+
+                if visibleProviderCount == 0 {
+                    Text(L("No matching providers."))
                         .voxtText(.callout)
                         .foregroundStyle(theme.colors.textSecondary.color)
-                } else {
-                    ForEach(filteredConfiguredAccounts) { account in
-                        NavigationLink {
-                            if account.providerID == "codex" {
-                                CodexAccountDetailView(model: model, accountID: account.id)
-                            } else {
-                                ProviderAccountDetailView(
-                                    model: model,
-                                    existingAccount: account,
-                                    entry: model.catalogEntry(for: account)
-                                )
-                            }
-                        } label: {
-                            configuredAccountRow(account)
-                        }
-                        .accessibilityIdentifier("providers.configured.\(account.id)")
-                    }
-                    .onDelete { offsets in
-                        guard !model.isScopeLocked(.providers) else { return }
-                        let items = filteredConfiguredAccounts
-                        for idx in offsets where items.indices.contains(idx) {
-                            model.removeProviderAccount(id: items[idx].id)
-                        }
-                    }
-                    .deleteDisabled(model.isScopeLocked(.providers))
                 }
             } header: {
                 VoxtSectionHeader(
-                    filteredConfiguredAccounts.isEmpty
-                        ? L("Cloud")
-                        : "\(L("Cloud")) (\(filteredConfiguredAccounts.count))"
+                    visibleProviderCount == 0
+                        ? L("Providers")
+                        : "\(L("Providers")) (\(visibleProviderCount))"
                 )
                 .textCase(nil)
             } footer: {
@@ -145,7 +178,7 @@ struct ProvidersHubView: View {
                 }
             }
 
-            // 3. Single clear bottom action: + Add provider account (hidden when locked by MDM)
+            // Single clear bottom action: + Add provider account (hidden when locked by MDM)
             if !model.isScopeLocked(.providers) {
                 Section {
                     Button {
@@ -253,6 +286,12 @@ struct ProviderCatalogSheet: View {
         }
     }
 
+    private var showLocalANECatalogRow: Bool {
+        query.isEmpty
+            || "on-device ane local qwen offline neural engine 本机 离线 模型".contains(query)
+            || L("On-Device ANE").lowercased().contains(query)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -267,6 +306,43 @@ struct ProviderCatalogSheet: View {
                 }
 
                 Section {
+                    if showLocalANECatalogRow {
+                        let alreadyAdded = model.isLocalANEProviderActive
+                        Button {
+                            if !alreadyAdded {
+                                model.addLocalANEProvider()
+                                VoxtHaptics.success()
+                            }
+                            dismiss()
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp3) {
+                                VoxtIconBadge("cpu", size: 32, cornerRadius: 8, bordered: true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("On-Device ANE"))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(LocalEngines.available ? L("Speech & Language, on-device") : L("Speech only, on-device"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer()
+                                if alreadyAdded {
+                                    Text(L("Added"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textMuted.color)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("providers.available.localANE")
+                    }
+
                     ForEach(entries) { entry in
                         Button {
                             selectedEntry = entry

@@ -60,9 +60,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Everything this build lists, both clean-up models included.
     private let full: ModelCatalog
     private let asksForCleanup: Bool
-    /// The build's base URL, then its mirrors. A transfer that fails moves on to the next one; every chunk is checked
-    /// against its SHA-256 whichever host served it.
+    /// The build's base URL, then optional mirrors chosen manually via `selectSource(index:)`.
+    /// When `autoFailoverMirrors` is false (the default), downloads never silently redirect to a mirror.
     private let baseURLs: [URL]
+    public let autoFailoverMirrors: Bool
     private var base: URL { baseURLs[(settings.base ?? 0) % baseURLs.count] }
     /// The transfers and bytes at the last checkStall, and how many checks in a row found the same.
     private var lastSeen: (ids: Set<Int>, bytes: Int64)?
@@ -127,7 +128,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     ///   - asksForCleanup: a first download leaves the 4B out until addCleanup.
     ///   - foreground: for the transfers started while the app is in front (`setForeground`).
     ///   - reuseFolders: folders (the installed Models) whose matching files are cloned instead of fetched.
-    public init(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL, configuration: URLSessionConfiguration,
+    public init(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], autoFailoverMirrors: Bool = false, root: URL, configuration: URLSessionConfiguration,
                 foreground: URLSessionConfiguration? = nil, maximumConcurrentChunks: Int = 3, reserveBytes: Int64? = nil,
                 asksForCleanup: Bool = false, reuseFolders: [URL] = [],
                 freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) },
@@ -138,6 +139,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         full = catalog
         self.asksForCleanup = asksForCleanup
         baseURLs = [baseURL] + mirrors
+        self.autoFailoverMirrors = autoFailoverMirrors
         self.root = root
         chunksFolder = root.appendingPathComponent("chunks", isDirectory: true)
         incomingFolder = root.appendingPathComponent("incoming", isDirectory: true)
@@ -169,13 +171,13 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Create it once, at launch, so that it re-attaches to the session's tasks; root defaults to Application
     /// Support/ModelDownload, on the same volume as the Models folder.
     /// `name` tells the sessions of two downloaders apart.
-    public static func background(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], root: URL? = nil, name: String = "models",
+    public static func background(catalog: ModelCatalog, baseURL: URL, mirrors: [URL] = [], autoFailoverMirrors: Bool = false, root: URL? = nil, name: String = "models",
                                   reserveBytes: Int64? = nil, asksForCleanup: Bool = false, reuseFolders: [URL] = []) -> ModelDownloader {
         let configuration = URLSessionConfiguration.background(withIdentifier: (Bundle.main.bundleIdentifier ?? "voxt") + "." + name)
         configuration.sessionSendsLaunchEvents = true
         configuration.isDiscretionary = false
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL, mirrors: mirrors,
+        let downloader = ModelDownloader(catalog: catalog, baseURL: baseURL, mirrors: mirrors, autoFailoverMirrors: autoFailoverMirrors,
                                          root: root ?? support.appendingPathComponent("ModelDownload", isDirectory: true),
                                          configuration: configuration, foreground: .ephemeral, reserveBytes: reserveBytes,
                                          asksForCleanup: asksForCleanup, reuseFolders: reuseFolders)
@@ -191,15 +193,15 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Where the models take turns in memory the 4B is a trial, so its download is asked for apart.
     /// `root` and `configuration`: tests only; the app's are the defaults of `background`.
     public static func forBuild(catalog: Data?, baseURL: String?, models: URL, root: URL? = nil,
-                                configuration: URLSessionConfiguration? = nil) -> ModelDownloader? {
+                                configuration: URLSessionConfiguration? = nil, autoFailoverMirrors: Bool = false) -> ModelDownloader? {
         let asks = LocalEngines.littleMemory
         guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
               let catalog = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
         let mirrors = Self.mirrors(of: base)
         guard let root, let configuration else {
-            return background(catalog: catalog, baseURL: base, mirrors: mirrors, asksForCleanup: asks, reuseFolders: [models])
+            return background(catalog: catalog, baseURL: base, mirrors: mirrors, autoFailoverMirrors: autoFailoverMirrors, asksForCleanup: asks, reuseFolders: [models])
         }
-        return ModelDownloader(catalog: catalog, baseURL: base, mirrors: mirrors, root: root, configuration: configuration,
+        return ModelDownloader(catalog: catalog, baseURL: base, mirrors: mirrors, autoFailoverMirrors: autoFailoverMirrors, root: root, configuration: configuration,
                                asksForCleanup: asks, reuseFolders: [models])
     }
 
@@ -424,12 +426,26 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     public func restart(from index: Int) {
         queue.async {
             self.settings.paused = false
-            self.settings.base = index
+            self.settings.base = max(0, min(index, self.baseURLs.count - 1))
             self.networkFailures = 0
             self.retryPending = false
             self.saveSettings()
         }
         repair()
+    }
+
+    /// Explicitly chooses `baseURLs[index]` (0 = official, 1 = optional mirror) without automatic failover.
+    public func selectSource(index: Int) {
+        queue.async {
+            let clamped = max(0, min(index, self.baseURLs.count - 1))
+            guard self.settings.base != clamped else { return }
+            self.settings.base = clamped
+            self.saveSettings()
+            if self.started && !self.settings.paused && !self.inflight.isEmpty {
+                self.cancelTransfers()
+                self.schedule()
+            }
+        }
     }
 
     /// The app's downloaders by the identifier of their background session. Main thread.
@@ -463,7 +479,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// A background session keeps trying a host it cannot reach and reports no error, so the mirror would never get its
     /// turn: 30 s of the app running without one new byte moves on to it. Time spent suspended counts as one check.
     private func watchForStalls() {
-        guard baseURLs.count > 1 else { return }
+        guard autoFailoverMirrors, baseURLs.count > 1 else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 10, repeating: 10)
         timer.setEventHandler { [weak self] in self?.checkStall() }
@@ -899,8 +915,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         switch (error, rejection) {
         case (.some, _), (nil, .server(statusCode: 429)), (nil, .server(statusCode: 500..<600)):
             networkFailures += 1
-            // transfers that fail together move on once
-            if task.originalRequest?.url?.host == base.host { useNextBase() }
+            // Only switch hosts automatically when caller explicitly opted in to `autoFailoverMirrors`.
+            if autoFailoverMirrors, task.originalRequest?.url?.host == base.host { useNextBase() }
             if !retryPending {
                 retryPending = true
                 let delay = min(pow(2, Double(networkFailures - 1)), Self.maximumBackoffSeconds), generation = retryGeneration

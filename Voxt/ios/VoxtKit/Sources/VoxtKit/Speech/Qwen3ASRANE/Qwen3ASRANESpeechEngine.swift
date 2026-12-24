@@ -959,8 +959,14 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         case failed(String)
     }
 
+    private static let mirrorDefaultsKey = "voxt.local.downloadMirror"
     @Published public internal(set) var phase: Phase = .notDownloaded
-    @Published public var mirror: Qwen3ASRANEMirror = .huggingFace
+    @Published public var mirror: Qwen3ASRANEMirror = .huggingFace {
+        didSet {
+            UserDefaults.standard.set(mirror.rawValue, forKey: Self.mirrorDefaultsKey)
+            downloader?.selectSource(index: mirror == .huggingFace ? 0 : 1)
+        }
+    }
     @Published public private(set) var lastTelemetry: Qwen3ASRANETelemetry?
     @Published public private(set) var isLoadedInMemory: Bool = false
     @Published public private(set) var selfTestMessage: String?
@@ -984,6 +990,10 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
                 downloader: @escaping (Qwen3ASRANEModelStore) -> ModelDownloader = Qwen3ASRANEModelStore.downloader) {
         self.engine = engine
         makeDownloader = downloader
+        if let raw = UserDefaults.standard.string(forKey: Self.mirrorDefaultsKey),
+           let saved = Qwen3ASRANEMirror(rawValue: raw) {
+            self.mirror = saved
+        }
         refreshStatus()
         if !store.isDownloaded, FileManager.default.fileExists(atPath: store.stagingDirectory.path) { follow().start() }
     }
@@ -997,6 +1007,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
     private func follow() -> ModelDownloader {
         if let downloader { return downloader }
         let made = makeDownloader(store)
+        made.selectSource(index: mirror == .huggingFace ? 0 : 1)
         made.setForeground(inForeground == true)
         downloader = made
         downloads = made.$state.sink { state in MainActor.assumeIsolated { [weak self] in self?.show(state, from: made.readyFolder) } }

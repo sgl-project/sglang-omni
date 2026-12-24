@@ -344,10 +344,13 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
         XCTAssertLessThan(providersRange.lowerBound, speechSheetRange.lowerBound)
         XCTAssertLessThan(speechSheetRange.lowerBound, languageSheetRange.lowerBound)
 
-        // 3. ProvidersHubView routes On-device strictly to pure OnDeviceModelsView (never legacy SpeechSettings).
-        XCTAssertTrue(providersSrc.contains("OnDeviceModelsView(model: model)"))
+        // 3. ProvidersHubView routes built-in Apple Speech and peer On-Device ANE symmetrically (never legacy SpeechSettings).
+        XCTAssertTrue(providersSrc.contains("AppleSpeechProviderDetailView(model: model)"))
+        XCTAssertTrue(providersSrc.contains("LocalANEProviderDetailView(model: model)"))
         XCTAssertFalse(providersSrc.contains("SpeechSettings("))
-        XCTAssertTrue(settingsSrc.contains("struct OnDeviceModelsView:"))
+        XCTAssertTrue(settingsSrc.contains("struct AppleSpeechProviderDetailView:"))
+        XCTAssertTrue(settingsSrc.contains("struct LocalANEProviderDetailView:"))
+        XCTAssertTrue(settingsSrc.contains("struct LocalANEModelsView:"))
 
         // 4. History swipe-to-retry shows retrying indicator even when showRetry == false, and avoids dark-mode white-on-white tint.
         let unsentFuncRange = try XCTUnwrap(historySrc.range(of: "private func unsentRowContent("))

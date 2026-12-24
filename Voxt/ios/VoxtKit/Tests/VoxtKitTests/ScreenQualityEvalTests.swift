@@ -40,34 +40,59 @@ import AppKit
         return urls
     }
 
-    // MARK: - Invariant 1: Single-owner On-device screen (no stacked rival panels or footer walls)
+    // MARK: - Invariant 1: Provider-First neutral architecture & single-owner screens
 
-    @Test func evalOnDeviceModelsViewHasSingleOwnerAndCompactFooter() throws {
+    @Test func evalProviderFirstLocalArchitecture() throws {
         let settingsText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"), encoding: .utf8)
-        guard let startRange = settingsText.range(of: "struct OnDeviceModelsView: View") else {
-            Issue.record("OnDeviceModelsView missing from SettingsView.swift")
+        let providersText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("ProvidersHubView.swift"), encoding: .utf8)
+
+        // ProvidersHubView must keep ONE neutral peer list (no privileged On-device vs Cloud split).
+        #expect(!providersText.contains("VoxtSectionHeader(L(\"On-device\"))"), "ProvidersHubView must not pin a privileged On-device section")
+        #expect(!providersText.contains("VoxtSectionHeader(L(\"Cloud\"))"), "ProvidersHubView must not split On-device away from Cloud")
+
+        // Settings outer row must use neutral provider count, never "On-device + %d".
+        #expect(!settingsText.contains("On-device + %d"), "SettingsView must not imply priority via 'On-device + %d'")
+
+        func structBody(_ name: String, in source: String) -> String? {
+            guard let startRange = source.range(of: "struct \(name): View") else { return nil }
+            let tail = String(source[startRange.lowerBound...])
+            if let endRange = tail.range(of: "\nstruct ", range: tail.index(after: tail.startIndex)..<tail.endIndex) {
+                return String(tail[..<endRange.lowerBound])
+            }
+            if let endRange = tail.range(of: "\nprivate struct ", range: tail.index(after: tail.startIndex)..<tail.endIndex) {
+                return String(tail[..<endRange.lowerBound])
+            }
+            return tail
+        }
+
+        // AppleSpeechProviderDetailView must stay strictly scoped to Apple Speech.
+        guard let appleBody = structBody("AppleSpeechProviderDetailView", in: settingsText) else {
+            Issue.record("AppleSpeechProviderDetailView missing from SettingsView.swift")
             return
         }
-        let tail = String(settingsText[startRange.lowerBound...])
-        let bodyChunk: String
-        if let endRange = tail.range(of: "\nstruct ", range: tail.index(after: tail.startIndex)..<tail.endIndex) {
-            bodyChunk = String(tail[..<endRange.lowerBound])
-        } else if let endRange = tail.range(of: "\nprivate struct ", range: tail.index(after: tail.startIndex)..<tail.endIndex) {
-            bodyChunk = String(tail[..<endRange.lowerBound])
-        } else {
-            bodyChunk = tail
+        #expect(!appleBody.contains("Qwen"), "AppleSpeechProviderDetailView must not mix Qwen models in")
+        #expect(!appleBody.contains("LocalModelRow("), "AppleSpeechProviderDetailView must not embed ANE model rows")
+
+        // LocalANEProviderDetailView must mirror ProviderAccountDetailView (no stacked model walls).
+        guard let aneDetailBody = structBody("LocalANEProviderDetailView", in: settingsText) else {
+            Issue.record("LocalANEProviderDetailView missing from SettingsView.swift")
+            return
         }
+        #expect(!aneDetailBody.contains("LocalModelsSection("), "LocalANEProviderDetailView must not embed LocalModelsSection")
+        #expect(!aneDetailBody.contains("Qwen3ASRANESettingsSection("), "LocalANEProviderDetailView must not embed Qwen3ASRANESettingsSection")
+        #expect(!aneDetailBody.contains("LocalModelRow("), "LocalANEProviderDetailView must delegate model rows to LocalANEModelsView")
 
-        // Must never stack two competing model-management sections on one screen.
-        let hasLegacyLocalSection = bodyChunk.contains("LocalModelsSection(")
-        let hasLegacyANESection = bodyChunk.contains("Qwen3ASRANESettingsSection(")
+        // LocalANEModelsView must have zero LocalFactsText walls and include non-endorsing Tested header/footer.
+        guard let aneModelsBody = structBody("LocalANEModelsView", in: settingsText) else {
+            Issue.record("LocalANEModelsView missing from SettingsView.swift")
+            return
+        }
+        #expect(!aneModelsBody.contains("LocalFactsText("), "LocalANEModelsView must not render LocalFactsText walls")
+        #expect(aneModelsBody.contains("L(\"Tested\")"), "LocalANEModelsView must label curated models neutrally as Tested")
         #expect(
-            !(hasLegacyLocalSection && hasLegacyANESection),
-            "OnDeviceModelsView stacks competing LocalModelsSection and Qwen3ASRANESettingsSection on the same screen"
+            aneModelsBody.contains("Third-party open models tested with Voxt, downloaded directly from Hugging Face."),
+            "LocalANEModelsView must carry the concise non-endorsing origin line"
         )
-
-        // Primary On-device screen must never embed a ForEach capsule/spec wall in a Form footer.
-        #expect(!bodyChunk.contains("LocalFactsText("), "OnDeviceModelsView must not render LocalFactsText walls")
 
         let localStatusText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("LocalModelStatus.swift"), encoding: .utf8)
         if let footerIdx = localStatusText.range(of: "} footer: {") {
@@ -263,13 +288,28 @@ import AppKit
                 for lang in ["en", "zh-Hans"] {
                     for dark in [false, true] {
                         let tag = "local\(localAvailable ? 1 : 0)-\(Int(width))-\(lang)-\(dark ? "dark" : "light")"
-                        let onDeviceURL: URL? = (width == 390 && lang == "zh-Hans" && localAvailable)
-                            ? exportDir?.appendingPathComponent("on-device-\(dark ? "dark" : "light").png")
+                        let aneModelsURL: URL? = (width == 390 && lang == "zh-Hans" && localAvailable)
+                            ? exportDir?.appendingPathComponent("local-ane-models-\(dark ? "dark" : "light").png")
                             : nil
-                        let onDeviceSize = measureView(OnDeviceModelsView(model: model), width: width, dark: dark, lang: lang, exportTo: onDeviceURL)
-                        #expect(onDeviceSize.height > 100, "OnDeviceModelsView empty (\(tag))")
-                        #expect(onDeviceSize.width <= width + 1.0, "OnDeviceModelsView horizontal overflow \(onDeviceSize.width) > \(width) (\(tag))")
-                        #expect(onDeviceSize.height <= 920, "OnDeviceModelsView too tall in default state: \(onDeviceSize.height)pt (\(tag))")
+                        let aneModelsSize = measureView(LocalANEModelsView(model: model), width: width, dark: dark, lang: lang, exportTo: aneModelsURL)
+                        #expect(aneModelsSize.height > 100, "LocalANEModelsView empty (\(tag))")
+                        #expect(aneModelsSize.width <= width + 1.0, "LocalANEModelsView horizontal overflow \(aneModelsSize.width) > \(width) (\(tag))")
+                        #expect(aneModelsSize.height <= 920, "LocalANEModelsView too tall in default state: \(aneModelsSize.height)pt (\(tag))")
+
+                        let aneDetailURL: URL? = (width == 390 && lang == "zh-Hans" && localAvailable)
+                            ? exportDir?.appendingPathComponent("local-ane-detail-\(dark ? "dark" : "light").png")
+                            : nil
+                        let aneDetailSize = measureView(LocalANEProviderDetailView(model: model), width: width, dark: dark, lang: lang, exportTo: aneDetailURL)
+                        #expect(aneDetailSize.height > 100, "LocalANEProviderDetailView empty (\(tag))")
+                        #expect(aneDetailSize.width <= width + 1.0, "LocalANEProviderDetailView overflow \(aneDetailSize.width) > \(width) (\(tag))")
+
+                        let appleURL: URL? = (width == 390 && lang == "zh-Hans" && localAvailable && !dark)
+                            ? exportDir?.appendingPathComponent("apple-speech-light.png")
+                            : nil
+                        let appleSize = measureView(AppleSpeechProviderDetailView(model: model), width: width, dark: dark, lang: lang, exportTo: appleURL)
+                        #expect(appleSize.height > 40, "AppleSpeechProviderDetailView empty (\(tag))")
+                        #expect(appleSize.height <= 450, "AppleSpeechProviderDetailView unexpectedly bloated: \(appleSize.height)pt (\(tag))")
+                        #expect(appleSize.width <= width + 1.0, "AppleSpeechProviderDetailView overflow \(appleSize.width) > \(width) (\(tag))")
 
                         let speechURL: URL? = (width == 390 && lang == "zh-Hans" && localAvailable)
                             ? exportDir?.appendingPathComponent("speech-picker-\(dark ? "dark" : "light").png")
@@ -285,11 +325,17 @@ import AppKit
                         #expect(langSize.height > 100, "ActiveLanguagePickerSheet empty (\(tag))")
                         #expect(langSize.width <= width + 1.0, "ActiveLanguagePickerSheet overflow (\(tag))")
 
+                        let hubURL: URL? = (width == 390 && lang == "zh-Hans" && localAvailable)
+                            ? exportDir?.appendingPathComponent("providers-hub-\(dark ? "dark" : "light").png")
+                            : nil
+                        let hubSize = measureView(ProvidersHubView(model: model), width: width, dark: dark, lang: lang, exportTo: hubURL)
+                        #expect(hubSize.height > 100, "ProvidersHubView empty (\(tag))")
+                        #expect(hubSize.width <= width + 1.0, "ProvidersHubView overflow \(hubSize.width) > \(width) (\(tag))")
+
                         // Fast pass for remaining primary screens at canonical width/locale.
                         if width == 390 && lang == "zh-Hans" && !dark {
                             let others: [(String, AnyView)] = [
                                 ("SettingsView", AnyView(SettingsView(model: model))),
-                                ("ProvidersHubView", AnyView(ProvidersHubView(model: model))),
                                 ("VoiceView", AnyView(VoiceView(model: model, session: model.session))),
                                 ("HistoryView", AnyView(HistoryView(model: model))),
                                 ("ConnectorsView", AnyView(ConnectorsView(model: model))),

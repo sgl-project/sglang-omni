@@ -17,7 +17,9 @@ import sys
 REQUIRED_SCREENS = [
     "SettingsView",
     "ProvidersHubView",
-    "OnDeviceModelsView",
+    "AppleSpeechProviderDetailView",
+    "LocalANEProviderDetailView",
+    "LocalANEModelsView",
     "ActiveSpeechPickerSheet",
     "ActiveLanguagePickerSheet",
     "VoiceView",

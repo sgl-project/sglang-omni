@@ -157,10 +157,11 @@ public final class Qwen3ASRANEModelStore: Sendable {
     /// Where a download stands until every file is there and checked.
     var stagingDirectory: URL { rootDirectory.appendingPathExtension("download") }
 
-    /// The app's downloader for this model: it goes on while the app is away and takes the other mirror when one fails.
+    /// The app's downloader for this model: it goes on while the app is away. Uses official Hugging Face by default
+    /// and never auto-switches to the mirror; users can opt in manually via `selectSource(index: 1)`.
     public static func downloader(_ store: Qwen3ASRANEModelStore) -> ModelDownloader {
-        .background(catalog: catalog, baseURL: baseURL(.huggingFace), mirrors: [baseURL(.hfMirror)], root: store.stagingDirectory,
-                    name: "models.asr17", reserveBytes: LocalRecognitionChoice.qwen3_17B.compileSpace)
+        .background(catalog: catalog, baseURL: baseURL(.huggingFace), mirrors: [baseURL(.hfMirror)], autoFailoverMirrors: false,
+                    root: store.stagingDirectory, name: "models.asr17", reserveBytes: LocalRecognitionChoice.qwen3_17B.compileSpace)
     }
 
     /// Moves the downloader's checked files into place.

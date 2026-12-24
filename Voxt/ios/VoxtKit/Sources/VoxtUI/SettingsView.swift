@@ -159,14 +159,14 @@ struct SettingsView: View {
             // Group 2: Models (Provider-first: configure Providers, then pick Speech & Language models directly)
             if showAISection {
                 Section {
-                    if matches(L("Providers"), L("On-device"), "openai", "chatgpt", "provider", "api", "key", "提供方", "本机", "登录") {
+                    if matches(L("Providers"), L("Apple Speech"), L("On-Device ANE"), "openai", "chatgpt", "provider", "api", "key", "ane", "提供方", "本机", "登录") {
                         NavigationLink {
                             ProvidersHubView(model: model)
                         } label: {
-                            let count = model.configuredProviderAccountsCount
+                            let total = 1 + (model.isLocalANEProviderActive ? 1 : 0) + model.configuredProviderAccountsCount
                             VoxtSettingRow(
                                 title: L("Providers"),
-                                value: count > 0 ? L("On-device + %d", count) : L("On-device")
+                                value: total == 1 ? L("1 provider") : L("%d providers", total)
                             )
                         }
                         .accessibilityIdentifier("settings.providers")
@@ -890,14 +890,197 @@ struct DiagnosticsSettings: View {
     }
 }
 
-/// Dedicated On-Device provider management screen (`Settings → Providers → On-device`).
-/// Single unified registry for Apple Speech, Qwen3-ASR 0.6B/1.7B, and dictation cleanup models (0.8B/4B).
-/// Zero competing panels, zero duplicate pickers, zero raw engineering telemetry, zero decorative dots.
-struct OnDeviceModelsView: View {
+/// Dedicated provider detail screen for iOS built-in Apple Speech (`Settings → Providers → Apple Speech`).
+/// Strictly scoped to Apple Speech with zero third-party open-weight models mixed in.
+struct AppleSpeechProviderDetailView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.voxtTheme) private var theme
+
+    private var speechLocked: Bool { model.isScopeLocked(.speechModel) }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    VoxtIconBadge("waveform", size: 36, cornerRadius: 9, bordered: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("Apple Speech"))
+                            .voxtText(.cardTitle)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Text(L("Speech only, built-in"))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+
+                Toggle(L("Only on this iPhone"), isOn: $model.settings.speech.requireOffline)
+                    .disabled(speechLocked)
+            } footer: {
+                Text(L("Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(L("Apple Speech"))
+        .inlineTitle()
+        .hideTabBarOnPush()
+    }
+}
+
+/// Peer runtime provider detail screen (`Settings → Providers → On-Device ANE`).
+/// Mirrors `ProviderAccountDetailView` structure so local runtimes and cloud providers stay symmetric.
+struct LocalANEProviderDetailView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.voxtTheme) private var theme
+    @State private var confirmRemove = false
+
+    private var providersLocked: Bool { model.isScopeLocked(.providers) }
+    private var installedCount: Int { model.installedLocalANEModelCount }
+
+    private var countLabel: String {
+        if installedCount == 0 { return L("Not installed") }
+        return installedCount == 1 ? L("1 model") : L("%d models", installedCount)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: VoxtSpacing.sp3) {
+                    VoxtIconBadge("cpu", size: 36, cornerRadius: 9, bordered: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("On-Device ANE"))
+                            .voxtText(.cardTitle)
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                        Text(LocalEngines.available ? L("Speech & Language, on-device") : L("Speech only, on-device"))
+                            .voxtText(.caption)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+            }
+
+            Section {
+                NavigationLink {
+                    LocalANEModelsView(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Manage models"),
+                        subtitle: L("Download and manage tested ANE models"),
+                        value: countLabel
+                    )
+                }
+                .accessibilityIdentifier("localANE.manageModels")
+            } header: {
+                VoxtSectionHeader(L("Models"))
+                    .textCase(nil)
+            }
+
+            Section {
+                NavigationLink {
+                    OnDeviceAdvancedDiagnosticsView(model: model, manager: model.aneModelManager)
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Advanced & diagnostics"),
+                        subtitle: L("Memory mode, download source, and run history")
+                    )
+                }
+                .accessibilityIdentifier("onDevice.advanced")
+            } header: {
+                VoxtSectionHeader(L("More"))
+                    .textCase(nil)
+            } footer: {
+                Text(L("Installed models appear automatically in your Speech and Language pickers."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            if !providersLocked {
+                Section {
+                    Button(L("Remove provider"), role: .destructive) {
+                        if installedCount > 0 {
+                            confirmRemove = true
+                        } else {
+                            model.removeLocalANEProvider()
+                            dismiss()
+                        }
+                    }
+                    .accessibilityIdentifier("localANE.remove")
+                }
+            }
+        }
+        .voxtGroupedSurface()
+        .navigationTitle(L("On-Device ANE"))
+        .inlineTitle()
+        .hideTabBarOnPush()
+        .confirmationDialog(
+            L("Remove On-Device ANE?"),
+            isPresented: $confirmRemove,
+            titleVisibility: .visible
+        ) {
+            Button(L("Remove provider"), role: .destructive) {
+                model.removeLocalANEProvider()
+                dismiss()
+            }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("Downloaded weights will be removed from this iPhone. You can add On-Device ANE again anytime."))
+        }
+    }
+}
+
+/// Curated, searchable model library for the peer `On-Device ANE` provider (`Manage models`).
+/// Mirrors `ProviderModelCatalogView` filter pills and separates tested third-party open models clearly.
+struct LocalANEModelsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var aneManager: Qwen3ASRANEModelManager
     @Environment(\.voxtTheme) private var theme
+    @State private var search = ""
+    @State private var filter: CatalogFilter = .all
     @State private var confirmHighRiskDownload = false
+
+    private enum CatalogFilter: String, CaseIterable {
+        case all
+        case installed
+        case speech
+        case language
+    }
+
+    private enum ModelItem: Identifiable {
+        case qwen06B
+        case qwen17B
+        case qwen35_08B
+        case qwen3_4B
+
+        var id: String {
+            switch self {
+            case .qwen06B: return "qwen3-asr-0.6b"
+            case .qwen17B: return "qwen3-asr-1.7b"
+            case .qwen35_08B: return "qwen3.5-0.8b"
+            case .qwen3_4B: return "qwen3-4b"
+            }
+        }
+
+        var name: String {
+            switch self {
+            case .qwen06B: return LocalRecognitionChoice.qwen3_06B.name
+            case .qwen17B: return LocalRecognitionChoice.qwen3_17B.name
+            case .qwen35_08B: return LocalCleanupChoice.qwen35_08B.name
+            case .qwen3_4B: return LocalCleanupChoice.qwen3_4B.name
+            }
+        }
+
+        var isSpeech: Bool {
+            switch self {
+            case .qwen06B, .qwen17B: return true
+            case .qwen35_08B, .qwen3_4B: return false
+            }
+        }
+    }
 
     init(model: AppModel) {
         self.model = model
@@ -913,110 +1096,73 @@ struct OnDeviceModelsView: View {
         diskGB <= 0 || Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: diskGB)
     }
 
+    private var allItems: [ModelItem] {
+        var list: [ModelItem] = []
+        if LocalEngines.available { list.append(.qwen06B) }
+        list.append(.qwen17B)
+        if LocalEngines.available {
+            list.append(.qwen35_08B)
+            list.append(.qwen3_4B)
+        }
+        return list
+    }
+
+    private func isInstalled(_ item: ModelItem) -> Bool {
+        switch item {
+        case .qwen06B: return model.isLocal06BInstalled
+        case .qwen17B: return model.isLocal17BInstalled
+        case .qwen35_08B: return model.isLocalCleanupModelInstalled(.qwen35_08B)
+        case .qwen3_4B: return model.isLocalCleanupModelInstalled(.qwen3_4B)
+        }
+    }
+
+    private var filteredItems: [ModelItem] {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return allItems.filter { item in
+            switch filter {
+            case .all: break
+            case .installed: if !isInstalled(item) { return false }
+            case .speech: if !item.isSpeech { return false }
+            case .language: if item.isSpeech { return false }
+            }
+            guard !q.isEmpty else { return true }
+            return item.name.lowercased().contains(q)
+                || item.id.lowercased().contains(q)
+                || (item.isSpeech ? "speech recognition 语音" : "language cleanup 语言 整理").contains(q)
+        }
+    }
+
     var body: some View {
+        let items = filteredItems
         Form {
-            // Section 1: Apple Speech
             Section {
-                HStack(spacing: VoxtSpacing.sp3) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(L("Apple Speech"))
-                                .voxtText(.body)
-                                .foregroundStyle(theme.colors.textPrimary.color)
-                            VoxtBadge(L("System"))
-                        }
-                        Text(L("Built into iOS"))
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                    }
-                    Spacer(minLength: 8)
-                }
+                filterBar
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                    .listRowBackground(Color.clear)
+            }
 
-                Toggle(L("Only on this iPhone"), isOn: $model.settings.speech.requireOffline)
-                    .disabled(speechLocked)
+            Section {
+                if items.isEmpty {
+                    Text(L("No matching models."))
+                        .voxtText(.callout)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                } else {
+                    ForEach(items) { item in
+                        modelRow(item)
+                    }
+                }
             } header: {
-                VoxtSectionHeader(L("Apple Speech"))
+                VoxtSectionHeader(L("Tested"))
                     .textCase(nil)
             } footer: {
-                Text(L("Uses Apple's built-in speech recognition. Offline-only blocks cloud fallback."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-            }
-
-            // Section 2: Speech Recognition Models (symmetrical single-owner rows)
-            Section {
-                if LocalEngines.available {
-                    localPackageRow(
-                        title: LocalRecognitionChoice.qwen3_06B.name,
-                        badge: L("Fast"),
-                        benefit: L("Everyday dictation"),
-                        bytes: LocalRecognitionChoice.qwen3_06B.facts.downloadBytes,
-                        installed: model.isLocal06BInstalled,
-                        readyInRAM: model.settings.speech.localRecognition == .qwen3_06B && model.localReadiness.asr == .ready,
-                        disabled: speechLocked
-                    )
-                }
-
-                qwen17BRow
-            } header: {
-                VoxtSectionHeader(L("Speech models"))
-                    .textCase(nil)
-            }
-
-            // Section 3: Dictation Cleanup Models (shown when VoxtLocal is linked)
-            if LocalEngines.available {
-                Section {
-                    localPackageRow(
-                        title: LocalCleanupChoice.qwen35_08B.name,
-                        badge: L("Fast"),
-                        benefit: L("Light cleanup"),
-                        bytes: LocalCleanupChoice.qwen35_08B.facts.downloadBytes,
-                        installed: model.isLocalCleanupModelInstalled(.qwen35_08B),
-                        readyInRAM: model.settings.speech.localCleanupModel == .qwen35_08B && model.localReadiness.cleanup == .ready,
-                        disabled: languageLocked || !LocalCleanupChoice.qwen35_08B.runs()
-                    )
-                    localPackageRow(
-                        title: LocalCleanupChoice.qwen3_4B.name,
-                        badge: L("Most thorough"),
-                        benefit: L("Follows mid-sentence corrections"),
-                        bytes: LocalCleanupChoice.qwen3_4B.facts.downloadBytes,
-                        installed: model.isLocalCleanupModelInstalled(.qwen3_4B),
-                        readyInRAM: model.settings.speech.localCleanupModel == .qwen3_4B && model.localReadiness.cleanup == .ready,
-                        disabled: languageLocked || !LocalCleanupChoice.qwen3_4B.runs()
-                    )
-                } header: {
-                    VoxtSectionHeader(L("Dictation cleanup models"))
-                        .textCase(nil)
-                }
-            }
-
-            // Section 4: Progressive disclosure entry for memory, mirror, telemetry & cache diagnostics
-            Section {
-                NavigationLink {
-                    OnDeviceAdvancedDiagnosticsView(model: model, manager: aneManager)
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("Advanced & diagnostics"))
-                            .voxtText(.body)
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                        Text(L("Memory mode, download source, and run history"))
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                    }
-                    .padding(.vertical, 2)
-                }
-                .accessibilityIdentifier("onDevice.advanced")
-            } header: {
-                VoxtSectionHeader(L("More"))
-                    .textCase(nil)
-            } footer: {
-                Text(L("Installed models appear automatically in your Speech and Language pickers."))
+                Text(L("Third-party open models tested with Voxt, downloaded directly from Hugging Face."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
         .voxtGroupedSurface()
-        .navigationTitle(L("On-device"))
+        .searchable(text: $search, prompt: Text(L("Search models…")))
+        .navigationTitle(L("Manage models"))
         .inlineTitle()
         .hideTabBarOnPush()
         .onAppear {
@@ -1025,10 +1171,85 @@ struct OnDeviceModelsView: View {
         .alert(L("High memory warning"), isPresented: $confirmHighRiskDownload) {
             Button(L("Cancel"), role: .cancel) {}
             Button(L("Download anyway"), role: .destructive) {
-                aneManager.startDownload()
+                model.downloadLocalSpeechModel(.qwen3_17B)
             }
         } message: {
             Text(L("Qwen3-ASR 1.7B may freeze your device or crash Voxt on %.1f GB devices. Continue anyway?", ramGB))
+        }
+    }
+
+    private var filterBar: some View {
+        let installedCount = allItems.filter { isInstalled($0) }.count
+        let choices: [CatalogFilter] = LocalEngines.available
+            ? [.all, .installed, .speech, .language]
+            : [.all, .installed]
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: VoxtSpacing.sp2) {
+                ForEach(choices, id: \.self) { item in
+                    let active = filter == item
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { filter = item }
+                    } label: {
+                        Text(filterLabel(item, installedCount: installedCount))
+                            .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? theme.colors.onInk.color : theme.colors.textSecondary.color)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(active ? theme.colors.ink.color : theme.colors.control.color))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func filterLabel(_ item: CatalogFilter, installedCount: Int) -> String {
+        switch item {
+        case .all: return L("All")
+        case .installed: return "\(L("Installed")) (\(installedCount))"
+        case .speech: return L("Speech")
+        case .language: return L("Language")
+        }
+    }
+
+    @ViewBuilder
+    private func modelRow(_ item: ModelItem) -> some View {
+        switch item {
+        case .qwen06B:
+            localPackageRow(
+                title: LocalRecognitionChoice.qwen3_06B.name,
+                badge: L("Fast"),
+                benefit: L("Everyday dictation"),
+                bytes: LocalRecognitionChoice.qwen3_06B.facts.downloadBytes,
+                installed: model.isLocal06BInstalled,
+                readyInRAM: model.settings.speech.localRecognition == .qwen3_06B && model.localReadiness.asr == .ready,
+                disabled: speechLocked,
+                onDownload: { model.downloadLocalSpeechModel(.qwen3_06B) }
+            )
+        case .qwen17B:
+            qwen17BRow
+        case .qwen35_08B:
+            localPackageRow(
+                title: LocalCleanupChoice.qwen35_08B.name,
+                badge: L("Fast"),
+                benefit: L("Light cleanup"),
+                bytes: LocalCleanupChoice.qwen35_08B.facts.downloadBytes,
+                installed: model.isLocalCleanupModelInstalled(.qwen35_08B),
+                readyInRAM: model.settings.speech.localCleanupModel == .qwen35_08B && model.localReadiness.cleanup == .ready,
+                disabled: languageLocked || !LocalCleanupChoice.qwen35_08B.runs(),
+                onDownload: { model.downloadLocalCleanupModel(.qwen35_08B) }
+            )
+        case .qwen3_4B:
+            localPackageRow(
+                title: LocalCleanupChoice.qwen3_4B.name,
+                badge: L("Most thorough"),
+                benefit: L("Follows mid-sentence corrections"),
+                bytes: LocalCleanupChoice.qwen3_4B.facts.downloadBytes,
+                installed: model.isLocalCleanupModelInstalled(.qwen3_4B),
+                readyInRAM: model.settings.speech.localCleanupModel == .qwen3_4B && model.localReadiness.cleanup == .ready,
+                disabled: languageLocked || !LocalCleanupChoice.qwen3_4B.runs(),
+                onDownload: { model.downloadLocalCleanupModel(.qwen3_4B) }
+            )
         }
     }
 
@@ -1048,7 +1269,7 @@ struct OnDeviceModelsView: View {
                     if capability.requiresHighRiskConfirmation {
                         confirmHighRiskDownload = true
                     } else {
-                        aneManager.startDownload()
+                        model.downloadLocalSpeechModel(.qwen3_17B)
                     }
                 }
             )
@@ -1111,7 +1332,7 @@ struct OnDeviceModelsView: View {
                     if aneManager.store.isDownloaded {
                         model.prepareANEModelSafely()
                     } else {
-                        aneManager.startDownload()
+                        model.downloadLocalSpeechModel(.qwen3_17B)
                     }
                 }
             )
@@ -1126,7 +1347,8 @@ struct OnDeviceModelsView: View {
         bytes: Int64,
         installed: Bool,
         readyInRAM: Bool,
-        disabled: Bool
+        disabled: Bool,
+        onDownload: @escaping () -> Void
     ) -> some View {
         let sizeText = AppModel.decimalSize(bytes)
         if installed {
@@ -1153,13 +1375,13 @@ struct OnDeviceModelsView: View {
                 actionTitle: model.downloader != nil ? L("Download") : L("Unavailable"),
                 actionProminent: false,
                 actionDisabled: disabled || model.downloader == nil,
-                onAction: { model.useLocalModels() }
+                onAction: onDownload
             )
         }
     }
 }
 
-/// Secondary diagnostics & advanced engineering controls moved out of primary `OnDeviceModelsView`.
+/// Secondary diagnostics & advanced engineering controls moved out of primary `LocalANEProviderDetailView`.
 struct OnDeviceAdvancedDiagnosticsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var manager: Qwen3ASRANEModelManager
@@ -1201,10 +1423,13 @@ struct OnDeviceAdvancedDiagnosticsView: View {
 
             Section {
                 Picker(L("Download source"), selection: $manager.mirror) {
-                    Text(verbatim: "HuggingFace").tag(Qwen3ASRANEMirror.huggingFace)
+                    Text(verbatim: "Hugging Face").tag(Qwen3ASRANEMirror.huggingFace)
                     Text(L("HF Mirror (hf-mirror)")).tag(Qwen3ASRANEMirror.hfMirror)
                 }
                 .disabled(isBusy)
+                .onChange(of: manager.mirror) { _, next in
+                    model.applyLocalDownloadMirror(next)
+                }
 
                 if let downloader = model.downloader {
                     Toggle(L("Use cellular data"), isOn: Binding(
@@ -1215,6 +1440,10 @@ struct OnDeviceAdvancedDiagnosticsView: View {
             } header: {
                 VoxtSectionHeader(L("Downloads"))
                     .textCase(nil)
+            } footer: {
+                Text(L("Downloads use Hugging Face by default and never switch mirrors automatically."))
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
 
             Section {

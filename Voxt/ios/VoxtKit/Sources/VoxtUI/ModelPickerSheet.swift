@@ -274,7 +274,8 @@ struct ActiveSpeechPickerSheet: View {
     var onSelect: ((SpeechModelSelection) -> Void)? = nil
     var selectedSelection: SpeechModelSelection? = nil
 
-    private static let onDeviceSectionID = "__on_device__"
+    private static let appleSpeechSectionID = "__apple_speech__"
+    private static let localANESectionID = "__local_ane__"
 
     @State private var search = ""
     @State private var collapsedAccountIDs: Set<String> = []
@@ -313,15 +314,16 @@ struct ActiveSpeechPickerSheet: View {
         return onSelect == nil && model.settings.speech.engine == .local
     }
 
-    private var installedOnDevice: [AppModel.InstalledOnDeviceSpeechModel] {
-        model.installedOnDeviceSpeechModels
+    private var installedLocalANE: [AppModel.InstalledOnDeviceSpeechModel] {
+        model.installedLocalANESpeechModels
     }
 
     private func isOnDeviceSelected(_ entry: AppModel.InstalledOnDeviceSpeechModel) -> Bool {
         switch entry.engine {
         case .onDevice: return isAppleActive
         case .localANE: return isQwenActive
-        case .local: return isVoxtActive
+        case .local:
+            return isVoxtActive && (entry.recognitionChoice == nil || entry.recognitionChoice == model.settings.speech.localRecognition)
         default: return false
         }
     }
@@ -401,46 +403,99 @@ struct ActiveSpeechPickerSheet: View {
                     }
                 }
 
-                // On-Device engines (collapsible just like cloud provider sections)
-                let onDeviceMatches = query.isEmpty
-                    || ["apple speech", "on-device", "offline", "qwen3-asr 1.7b", "qwen3-asr 0.6b", "qwen3", "本机", "离线", "苹果"]
-                        .contains(where: { $0.contains(query) || query.contains($0) })
-                if onDeviceMatches {
-                    let onDeviceItems = installedOnDevice
-                    let onDeviceCount = onDeviceItems.count
-                    let isOnDeviceCollapsed = query.isEmpty && collapsedAccountIDs.contains(Self.onDeviceSectionID)
+                // Apple Speech (peer system built-in provider section)
+                let appleMatches = query.isEmpty
+                    || ["apple speech", "offline", "ios", "built-in", "苹果", "系统"].contains(where: { $0.contains(query) || query.contains($0) })
+                    || L("Apple Speech").lowercased().contains(query)
+                if appleMatches {
+                    let isAppleCollapsed = query.isEmpty && collapsedAccountIDs.contains(Self.appleSpeechSectionID)
                     Section {
                         if query.isEmpty {
                             Button {
                                 withAnimation(.easeInOut(duration: 0.16)) {
-                                    if isOnDeviceCollapsed {
-                                        collapsedAccountIDs.remove(Self.onDeviceSectionID)
+                                    if isAppleCollapsed {
+                                        collapsedAccountIDs.remove(Self.appleSpeechSectionID)
                                     } else {
-                                        collapsedAccountIDs.insert(Self.onDeviceSectionID)
+                                        collapsedAccountIDs.insert(Self.appleSpeechSectionID)
                                     }
                                 }
                             } label: {
                                 HStack {
-                                    VoxtIconBadge("iphone", size: 22, cornerRadius: 5, bordered: true)
-                                    Text(verbatim: "\(L("On-device")) (\(onDeviceCount))")
+                                    VoxtIconBadge("waveform", size: 22, cornerRadius: 5, bordered: true)
+                                    Text(verbatim: "\(L("Apple Speech")) (1)")
                                         .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundStyle(theme.colors.textPrimary.color)
                                     Spacer()
-                                    Image(systemName: isOnDeviceCollapsed ? "chevron.right" : "chevron.down")
+                                    Image(systemName: isAppleCollapsed ? "chevron.right" : "chevron.down")
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(theme.colors.textSecondary.color)
                                 }
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityIdentifier("picker.provider.toggle.onDevice")
+                            .accessibilityIdentifier("picker.provider.toggle.appleSpeech")
                         }
 
-                        if !isOnDeviceCollapsed {
-                            ForEach(onDeviceItems) { item in
+                        if !isAppleCollapsed {
+                            localRow(
+                                title: L("Apple Speech"),
+                                subtitle: L("Fast streaming"),
+                                icon: "waveform",
+                                engine: .onDevice,
+                                selected: isAppleActive
+                            )
+                        }
+                    } header: {
+                        if !query.isEmpty {
+                            VoxtSectionHeader(L("Apple Speech"))
+                                .textCase(nil)
+                        }
+                    }
+                }
+
+                // On-Device ANE (peer local runtime provider section, shown only when models are installed)
+                let aneItems = installedLocalANE.filter { item in
+                    query.isEmpty
+                        || item.title.lowercased().contains(query)
+                        || "on-device ane qwen local offline 本机 离线".contains(query)
+                        || L("On-Device ANE").lowercased().contains(query)
+                }
+                if !aneItems.isEmpty {
+                    let isANECollapsed = query.isEmpty && collapsedAccountIDs.contains(Self.localANESectionID)
+                    Section {
+                        if query.isEmpty {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    if isANECollapsed {
+                                        collapsedAccountIDs.remove(Self.localANESectionID)
+                                    } else {
+                                        collapsedAccountIDs.insert(Self.localANESectionID)
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    VoxtIconBadge("cpu", size: 22, cornerRadius: 5, bordered: true)
+                                    Text(verbatim: "\(L("On-Device ANE")) (\(aneItems.count))")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Spacer()
+                                    Image(systemName: isANECollapsed ? "chevron.right" : "chevron.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("picker.provider.toggle.localANE")
+                        }
+
+                        if !isANECollapsed {
+                            ForEach(aneItems) { item in
                                 localRow(
                                     title: item.title,
                                     subtitle: item.subtitle,
+                                    icon: "cpu",
+                                    item: item,
                                     engine: item.engine,
                                     selected: isOnDeviceSelected(item)
                                 )
@@ -448,7 +503,7 @@ struct ActiveSpeechPickerSheet: View {
                         }
                     } header: {
                         if !query.isEmpty {
-                            VoxtSectionHeader(L("On-device"))
+                            VoxtSectionHeader(L("On-Device ANE"))
                                 .textCase(nil)
                         }
                     }
@@ -641,19 +696,27 @@ struct ActiveSpeechPickerSheet: View {
                         if case .remote(let acctID, _) = selectedSelection { return acctID }
                         return nil
                     }()
-                    let selectedIsLocal: Bool = {
+                    let selectedIsApple: Bool = {
                         if allowInheritDefault && isInheritedSelected { return false }
-                        if case .local = selectedSelection { return true }
-                        return selectedSelection == nil && (isAppleActive || isQwenActive || isVoxtActive)
+                        if case .local(.onDevice) = selectedSelection { return true }
+                        return selectedSelection == nil && isAppleActive
                     }()
-                    if !selectedIsLocal {
-                        collapsedAccountIDs.insert(Self.onDeviceSectionID)
+                    let selectedIsANE: Bool = {
+                        if allowInheritDefault && isInheritedSelected { return false }
+                        if case .local(let eng) = selectedSelection { return eng != .onDevice }
+                        return selectedSelection == nil && (isQwenActive || isVoxtActive)
+                    }()
+                    if !selectedIsApple {
+                        collapsedAccountIDs.insert(Self.appleSpeechSectionID)
+                    }
+                    if !selectedIsANE {
+                        collapsedAccountIDs.insert(Self.localANESectionID)
                     }
                     for acct in accounts {
                         let keepExpanded: Bool
                         if let selectedRemoteAccountID {
                             keepExpanded = (acct.id == selectedRemoteAccountID)
-                        } else if selectedIsLocal || (allowInheritDefault && isInheritedSelected) {
+                        } else if selectedIsApple || selectedIsANE || (allowInheritDefault && isInheritedSelected) {
                             keepExpanded = false
                         } else {
                             keepExpanded = (model.speechSlotID(for: acct) == activeSlotID)
@@ -692,11 +755,13 @@ struct ActiveSpeechPickerSheet: View {
     @ViewBuilder
     private func quickAccessRow(_ ref: String) -> some View {
         if ref == "local::onDevice" {
-            localRow(title: L("Apple Speech"), subtitle: L("On-device"), engine: .onDevice, selected: isAppleActive)
+            localRow(title: L("Apple Speech"), subtitle: L("Apple Speech"), icon: "waveform", engine: .onDevice, selected: isAppleActive)
         } else if ref == "local::local" {
-            localRow(title: model.settings.speech.localRecognition.name, subtitle: L("On-device"), engine: .local, selected: isVoxtActive)
+            let item = installedLocalANE.first(where: { $0.recognitionChoice == model.settings.speech.localRecognition })
+            localRow(title: model.settings.speech.localRecognition.name, subtitle: L("On-Device ANE"), icon: "cpu", item: item, engine: .local, selected: isVoxtActive)
         } else if ref == "local::localANE" {
-            localRow(title: L("Qwen3-ASR 1.7B"), subtitle: L("On-device"), engine: .localANE, selected: isQwenActive)
+            let item = installedLocalANE.first(where: { $0.recognitionChoice == .qwen3_17B })
+            localRow(title: L("Qwen3-ASR 1.7B"), subtitle: L("On-Device ANE"), icon: "cpu", item: item, engine: .localANE, selected: isQwenActive)
         } else if let parsed = AppModel.parseModelRefKey(ref),
                   let account = model.configuredSpeechAccounts.first(where: { $0.id == parsed.accountID }),
                   let slotID = model.speechSlotID(for: account) {
@@ -704,18 +769,20 @@ struct ActiveSpeechPickerSheet: View {
         }
     }
 
-    private func localRow(title: String, subtitle: String, choice: LocalRecognitionChoice? = nil, engine: SpeechEngineKind, selected: Bool) -> some View {
+    private func localRow(title: String, subtitle: String, icon: String = "cpu", choice: LocalRecognitionChoice? = nil, item: AppModel.InstalledOnDeviceSpeechModel? = nil, engine: SpeechEngineKind, selected: Bool) -> some View {
         Button {
             VoxtHaptics.selection()
             if let onSelect {
                 onSelect(.local(engine))
+            } else if let item {
+                model.activateLocalANESpeech(item)
             } else {
                 model.activateLocalSpeech(engine)
             }
             dismiss()
         } label: {
             HStack(spacing: VoxtSpacing.sp3) {
-                VoxtIconBadge("iphone", size: 26, cornerRadius: 6, bordered: true)
+                VoxtIconBadge(icon, size: 26, cornerRadius: 6, bordered: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .voxtText(.body)
@@ -946,18 +1013,51 @@ struct ActiveLanguagePickerSheet: View {
                     }
                 }
 
-                // dictation recognised by Voxt's own model is cleaned up on the iPhone only; the cloud rows are for the rest
+                // Dictation recognized by On-Device ANE uses on-device cleanup; cloud providers handle everything else.
                 if onSelect == nil && !allowInheritDefault && LocalEngines.available && model.settings.speech.engine == .local {
-                    let choices = LocalCleanupChoice.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) }
+                    let choices = LocalCleanupChoice.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) || L("On-Device ANE").lowercased().contains(query) }
                     if !choices.isEmpty {
+                        let localANEID = "__local_ane__"
+                        let isANECollapsed = query.isEmpty && collapsedAccountIDs.contains(localANEID)
                         Section {
-                            ForEach(choices, id: \.self) { localCleanupRow($0) }
+                            if query.isEmpty {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        if isANECollapsed {
+                                            collapsedAccountIDs.remove(localANEID)
+                                        } else {
+                                            collapsedAccountIDs.insert(localANEID)
+                                        }
+                                    }
+                                } label: {
+                                    HStack {
+                                        VoxtIconBadge("cpu", size: 22, cornerRadius: 5, bordered: true)
+                                        Text(verbatim: "\(L("On-Device ANE")) (\(choices.count))")
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                        Spacer()
+                                        Image(systemName: isANECollapsed ? "chevron.right" : "chevron.down")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("picker.provider.toggle.localANE")
+                            }
+
+                            if !isANECollapsed {
+                                ForEach(choices, id: \.self) { localCleanupRow($0) }
+                            }
                         } header: {
-                            VoxtSectionHeader(L("On-device"))
-                                .textCase(nil)
+                            if !query.isEmpty {
+                                VoxtSectionHeader(L("On-Device ANE"))
+                                    .textCase(nil)
+                            }
                         } footer: {
-                            Text(LocalModelStatus.preparation + "\n"
-                                + L("Dictation uses the on-device model. Everything else uses the cloud model below."))
+                            if !isANECollapsed {
+                                Text(L("Dictation uses the on-device model. Everything else uses the cloud model below."))
+                            }
                         }
                     }
                 }

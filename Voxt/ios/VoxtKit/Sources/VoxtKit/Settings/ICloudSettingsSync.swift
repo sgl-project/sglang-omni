@@ -410,6 +410,7 @@ private extension AppSettings.Speech {
         speech.localCleanup = device.localCleanup
         speech.localRecognition = device.localRecognition
         speech.localCleanupModel = device.localCleanupModel
+        speech.localANEProviderAdded = device.localANEProviderAdded
         speech.localMemory = device.localMemory
         return speech
     }

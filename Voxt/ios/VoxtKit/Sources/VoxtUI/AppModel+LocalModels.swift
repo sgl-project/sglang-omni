@@ -71,6 +71,7 @@ extension AppModel {
         self.downloader = downloader
         self.models = models
         downloader.choose(settings.speech.localCleanupModel)
+        downloader.selectSource(index: aneModelManager.mirror == .huggingFace ? 0 : 1)
         modelsInstalled = downloader.catalog.isInstalled(in: models)
         download = downloader.state
         Task { [weak self] in
@@ -121,6 +122,7 @@ extension AppModel {
     func cleanupModelChanged() {
         guard let downloader, let models else { return }
         downloader.choose(settings.speech.localCleanupModel)
+        downloader.selectSource(index: aneModelManager.mirror == .huggingFace ? 0 : 1)
         modelsInstalled = downloader.catalog.isInstalled(in: models)
         if downloader.wasStarted, !modelsInstalled { downloader.start() }
     }
@@ -195,17 +197,9 @@ extension AppModel {
             || (settings.speech.localCleanupModel == choice && localReadiness.cleanup == .ready)
     }
 
-    /// Single source of truth for BOTH `ProvidersHubView` count and `ActiveSpeechPickerSheet` rows.
-    public var installedOnDeviceSpeechModels: [InstalledOnDeviceSpeechModel] {
-        var list: [InstalledOnDeviceSpeechModel] = [
-            InstalledOnDeviceSpeechModel(
-                id: "apple-speech",
-                title: L("Apple Speech"),
-                subtitle: L("Fast streaming"),
-                engine: .onDevice,
-                recognitionChoice: nil
-            ),
-        ]
+    /// Disk-backed speech models belonging strictly to the peer `On-Device ANE` provider (excludes Apple Speech).
+    public var installedLocalANESpeechModels: [InstalledOnDeviceSpeechModel] {
+        var list: [InstalledOnDeviceSpeechModel] = []
         if LocalEngines.available && isLocal06BInstalled {
             list.append(
                 InstalledOnDeviceSpeechModel(
@@ -218,7 +212,6 @@ extension AppModel {
             )
         }
         if isLocal17BInstalled {
-            // Exactly ONE 1.7B entry regardless of whether `.local` or `.localANE` is active.
             let targetEngine: SpeechEngineKind = LocalEngines.available && settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_17B
                 ? .local
                 : .localANE
@@ -232,6 +225,110 @@ extension AppModel {
                 )
             )
         }
+        return list
+    }
+
+    /// Disk-backed cleanup models belonging strictly to the peer `On-Device ANE` provider.
+    public var installedLocalANECleanupModels: [LocalCleanupChoice] {
+        guard LocalEngines.available else { return [] }
+        return LocalCleanupChoice.allCases.filter { isLocalCleanupModelInstalled($0) }
+    }
+
+    /// Total installed models (speech + cleanup) owned by the peer `On-Device ANE` provider.
+    public var installedLocalANEModelCount: Int {
+        installedLocalANESpeechModels.count + installedLocalANECleanupModels.count
+    }
+
+    /// Whether the peer `On-Device ANE` provider should appear in `Providers` (hidden for cloud-only users until added or installed).
+    public var isLocalANEProviderActive: Bool {
+        settings.speech.localANEProviderAdded
+            || installedLocalANEModelCount > 0
+            || settings.speech.engine == .local
+            || settings.speech.engine == .localANE
+            || settings.speech.effectiveLocalModel == .qwen3ASR17BANE
+            || downloader?.wasStarted == true
+    }
+
+    /// Explicitly adds the peer `On-Device ANE` provider from the provider catalog.
+    public func addLocalANEProvider() {
+        guard !isScopeLocked(.providers) else { return }
+        settings.speech.localANEProviderAdded = true
+        saveNow()
+        objectWillChange.send()
+    }
+
+    /// Removes the peer `On-Device ANE` provider, clears downloaded weights, and falls back to Apple Speech if active.
+    public func removeLocalANEProvider() {
+        guard !isScopeLocked(.providers) else { return }
+        aneModelManager.deleteDownloadedModel()
+        downloader?.pause()
+        if settings.speech.engine == .local
+            || settings.speech.engine == .localANE
+            || settings.speech.effectiveLocalModel == .qwen3ASR17BANE {
+            settings.speech.engine = .onDevice
+            settings.speech.localModel = .appleSpeech
+        }
+        settings.speech.localANEProviderAdded = false
+        LocalEngines.makeRoom()
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
+    }
+
+    /// Starts downloading an individual speech model inside `On-Device ANE → Manage models`.
+    public func downloadLocalSpeechModel(_ choice: LocalRecognitionChoice) {
+        guard !isScopeLocked(.speechModel) else { return }
+        settings.speech.localANEProviderAdded = true
+        settings.speech.localRecognition = choice
+        switch choice {
+        case .qwen3_17B:
+            aneModelManager.startDownload()
+        case .qwen3_06B:
+            useLocalModels()
+        }
+        saveNow()
+        objectWillChange.send()
+    }
+
+    /// Starts downloading an individual cleanup model inside `On-Device ANE → Manage models`.
+    public func downloadLocalCleanupModel(_ choice: LocalCleanupChoice) {
+        guard !isScopeLocked(.languageModel) else { return }
+        settings.speech.localANEProviderAdded = true
+        settings.speech.localCleanupModel = choice
+        downloader?.choose(choice)
+        _ = downloader?.addCleanup()
+        useLocalModels()
+        saveNow()
+        objectWillChange.send()
+    }
+
+    /// Activates a speech model owned by the peer `On-Device ANE` provider while keeping recognition choice aligned.
+    public func activateLocalANESpeech(_ item: InstalledOnDeviceSpeechModel) {
+        guard !isScopeLocked(.speechModel) else { return }
+        if let choice = item.recognitionChoice {
+            settings.speech.localRecognition = choice
+        }
+        activateLocalSpeech(item.engine)
+    }
+
+    /// Explicitly updates the manual download source for all local model downloaders (never auto-switched).
+    public func applyLocalDownloadMirror(_ mirror: Qwen3ASRANEMirror) {
+        aneModelManager.mirror = mirror
+        downloader?.selectSource(index: mirror == .huggingFace ? 0 : 1)
+    }
+
+    /// Single source of truth for combined on-device speech model list (Apple Speech + `On-Device ANE`).
+    public var installedOnDeviceSpeechModels: [InstalledOnDeviceSpeechModel] {
+        var list: [InstalledOnDeviceSpeechModel] = [
+            InstalledOnDeviceSpeechModel(
+                id: "apple-speech",
+                title: L("Apple Speech"),
+                subtitle: L("Fast streaming"),
+                engine: .onDevice,
+                recognitionChoice: nil
+            ),
+        ]
+        list.append(contentsOf: installedLocalANESpeechModels)
         return list
     }
 

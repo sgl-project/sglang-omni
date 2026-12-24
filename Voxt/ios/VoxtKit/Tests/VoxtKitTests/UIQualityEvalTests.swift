@@ -314,7 +314,8 @@ import AppKit
         let pickerText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
         #expect(pickerText.contains("collapsedAccountIDs"), "ModelPickerSheet must support collapsing by provider account")
         #expect(pickerText.contains("picker.provider.toggle."), "ModelPickerSheet provider headers must be interactive toggles")
-        #expect(pickerText.contains("picker.provider.toggle.onDevice"), "ModelPickerSheet On-device section must also be collapsible")
+        #expect(pickerText.contains("picker.provider.toggle.appleSpeech"), "ModelPickerSheet Apple Speech section must be collapsible")
+        #expect(pickerText.contains("picker.provider.toggle.localANE"), "ModelPickerSheet On-Device ANE section must be collapsible")
     }
 
     // MARK: - Eval 8: Build 127 UI consistency (sheet theming, semantic red delete, inline search, honest Shortcuts)
