@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
 from sglang_omni.proto.session import OutputChunk, TimedChunk
 
@@ -28,6 +29,8 @@ MAX_HISTORY_CHARS = 64 * 1024
 TEXT_DELTA = "text_delta"
 # {"messages": [{"role", "content"}, ...], "language"?: str, "tool_choice"?: str}
 MESSAGES = "messages"
+# A snapshot of the conversation before the current utterance has a transcript; it never opens a reply.
+HISTORY_PREFIX = "history_prefix"
 # {"text": str, "full_text": str, "is_first_output": bool}; an ASR stage's one running text
 RUNNING_TEXT = "text"
 # {"text": str, "is_final": bool, "language"?: str, "image"?: bytes, "segments"?: [{"speaker": str, "start_ms": float, "end_ms": float, "text": str}, ...]}; a final one may carry its utterance's camera frame; segments are on the session clock
@@ -97,6 +100,23 @@ SPOKEN_TEXT_END = "spoken_text_end"
 CONFIGURED = "configured"  # {"nodes": {name: kind}}
 # {"text_end": int, "audio_ms": float}; the reply text's first text_end characters have audio, ending audio_ms after the reply's first sample
 REPLY_PROGRESS = "reply.progress"
+# A spoken word's reply-relative text and audio interval; paced with the PCM that follows it.
+REPLY_WORD_TIMING = "reply.word_timing"
+# Diagnostic markers carry host-monotonic time independently of the reply's media clock.
+REPLY_TRACE = "reply.trace"
+ReplyTraceStage = Literal[
+    "llm.start",
+    "llm.first_delta",
+    "llm.done",
+    "speech.span_ready",
+    "tts.request",
+    "tts.first_pcm",
+    "tts.pcm_progress",
+    "tts.done",
+    "align.start",
+    "align.done",
+    "tts.emit",
+]
 # {"audio_ms": float}; an interrupt stopped the reply after audio_ms of its audio reached the client
 REPLY_DELIVERED = "reply.delivered"
 # {"text_end": int}; after the client's truncate, the history keeps the cut reply's first text_end characters, sent again whenever the cut moves

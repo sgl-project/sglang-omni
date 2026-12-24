@@ -3,8 +3,10 @@
 
 import base64
 import json
+import select
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
 
@@ -37,12 +39,25 @@ def tentative_tts_events():
 
 @pytest.fixture(params=["streaming"])
 def backends(request, backend_requests, tentative_tts_events):
+    with loopback_backends(
+        request.param, backend_requests, tentative_tts_events
+    ) as services:
+        yield services
+
+
+@contextmanager
+def loopback_backends(
+    scenario,
+    backend_requests,
+    tentative_tts_events,
+    *,
+    first_chat_closed=None,
+):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
     speech service has sent audio, so a cascade that waits for the whole reply fails.
     """
-    scenario = request.param
     audio_sent = threading.Event()
     received_audio, received_words, received_messages = [], [], []
 
@@ -162,6 +177,16 @@ def backends(request, backend_requests, tentative_tts_events):
                 return
             else:
                 received_messages.append(request["messages"])
+            if first_chat_closed is not None and len(received_messages) == 1:
+                self.event({"delta": {"content": "Hello. More "}})
+                try:
+                    while not select.select([self.connection], [], [], 0.25)[0]:
+                        self.event({"delta": {"content": " more"}})
+                    assert self.connection.recv(1) == b""
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                first_chat_closed.set()
+                return
             if scenario.startswith("speech_tool"):
                 self.call_speech_tool(request["messages"])
                 return
