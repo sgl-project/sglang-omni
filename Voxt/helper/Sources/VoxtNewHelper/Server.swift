@@ -110,6 +110,7 @@ final class Server: @unchecked Sendable {
     let hotkeys: HotkeyTap
     let keyRecorder: HotkeyRecorder
     let textio: TextIO
+    let screen: ScreenLook
     let output: Output
     let mic: Mic
     let speech: SpeechJobs
@@ -126,6 +127,7 @@ final class Server: @unchecked Sendable {
         hotkeys = HotkeyTap(out: out, front: front)
         keyRecorder = HotkeyRecorder()
         textio = TextIO(front: front)
+        screen = ScreenLook(front: front)
         output = Output(out: out)
         mic = Mic(out: out)
         speech = SpeechJobs(out: out)
@@ -283,6 +285,8 @@ final class Server: @unchecked Sendable {
             return try AppIcons.icons(try msg.decodeParams(AppIconsParams.self))
         case Method.screenWindow:
             return try await ScreenWindow.capture(try msg.decodeParams(ScreenWindowParams.self))
+        case Method.screenLook:
+            return try await screen.look(try msg.decodeParams(ScreenLookParams.self))
         case Method.clipboardImage:
             return await ClipboardImage.read(try msg.decodeParams(ClipboardImageParams.self), from: textio.clipboard)
         case Method.appConfigure:

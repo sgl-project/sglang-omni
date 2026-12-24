@@ -844,6 +844,7 @@ public enum WireTypes {
         case Method.appConfigure: AppConfigureParams.self
         case Method.appIcons: AppIconsParams.self
         case Method.screenWindow: ScreenWindowParams.self
+        case Method.screenLook: ScreenLookParams.self
         case Method.clipboardImage: ClipboardImageParams.self
         case Method.outputWatch: OutputWatchParams.self
         case Method.outputMute: OutputMuteParams.self
@@ -891,6 +892,7 @@ public enum WireTypes {
         case Method.appList: AppListResult.self
         case Method.appIcons: AppIconsResult.self
         case Method.screenWindow: ScreenWindowResult.self
+        case Method.screenLook: ScreenLookResult.self
         case Method.clipboardImage: ClipboardImageResult.self
         case Method.outputWatch: OutputState.self
         case Method.outputMute: OutputMuteResult.self

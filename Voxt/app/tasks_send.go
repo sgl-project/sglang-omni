@@ -142,6 +142,8 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	// default changes. A live runtime may still have its old working directory.
 	bound := a.task(item.id) != nil
 	sleeping := item.sleeping
+	// The gateway acts in the app in front, and the click on Send left VoxtNew there.
+	front := item.sglive && target.PID != 0 && target.PID != os.Getpid() && frontmostPID() == os.Getpid()
 	a.async(func() {
 		// Idle cleanup may already be checking for services. Let it finish
 		// before starting a new turn on that conversation.
@@ -166,6 +168,9 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 		}
 		if err == nil && fresh && run != nil {
 			run.Close() // a conversation is in one process at a time
+		}
+		if err == nil && front {
+			_, _ = activateTarget(target.PID) // before the words go out: the gateway looks at once
 		}
 		a.post(func() {
 			draft := a.tasks.sendingDraft
@@ -391,6 +396,7 @@ func (a *app) draftSent(words string) {
 	} else if rest, ok := strings.CutPrefix(draft, words+"\n"); ok {
 		a.tasksUI.draft = strings.TrimSpace(rest)
 	}
+	a.syncTaskComposing()
 }
 
 // taskContext is what a task is told of the user's screen: the text

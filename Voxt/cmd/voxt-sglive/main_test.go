@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 
@@ -30,6 +31,36 @@ func TestRunDeclinesAtTheEndOfTheInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(out.String(), "declined click Submit\n-- ended\n") {
+		t.Errorf("printed\n%s", out.String())
+	}
+}
+
+// typist types its line when the output shows the cue, and then ends the input.
+type typist struct {
+	bytes.Buffer
+	cue, line string
+	input     *io.PipeWriter
+}
+
+func (y *typist) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), y.cue) {
+		go func() {
+			_, _ = io.WriteString(y.input, y.line) // an error fails the test: the line is missing
+			_ = y.input.Close()                    // always nil
+		}()
+	}
+	return y.Buffer.Write(p)
+}
+
+// The line after a question answers it, and is not a request.
+func TestRunAnswersAQuestion(t *testing.T) {
+	url := sglivetest.Serve(t, sglivetest.Lines(t, recordings+"question.txt"))
+	in, input := io.Pipe()
+	out := typist{cue: "Which day?", line: "Friday\n", input: input}
+	if err := run(t.Context(), url, io.MultiReader(strings.NewReader("book the workshop\n"), in), &out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(out.String(), "question_answered Friday\ndone Booked for Friday.\n-- ended\n") {
 		t.Errorf("printed\n%s", out.String())
 	}
 }

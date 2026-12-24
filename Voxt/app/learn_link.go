@@ -1,8 +1,8 @@
 package main
 
 // Learning from the user's corrections: after a Transcribe result went
-// into another app's field, internal/learn watches that field and proposes
-// what the user corrects (the Dictionary page's suggestions). A new
+// into another app's field, internal/learn watches for corrections and either
+// suggests a term or saves an opted-in alias. A new
 // session ends the watch; turning learning off drops it.
 
 import (
@@ -11,6 +11,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/learn"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -45,10 +46,19 @@ func (a *app) learnFromSession(s session.Snapshot) {
 		return
 	}
 	ins := learn.Insertion{Text: s.Result, Landing: *s.Landing}
+	if d.AutoAdd {
+		ins.ProfileID = a.activeDictionaryProfile().ID
+		ins.LearnedNote = i18n.T("Auto-learned · Delete to undo")
+	}
 	learner, ctx := a.learner, a.learnCtx
 	go func() {
 		if learner.Learn(ctx, ins) > 0 {
-			a.post(a.loadSuggestions)
+			a.post(func() {
+				a.loadSuggestions()
+				if ins.ProfileID != "" {
+					a.loadDict()
+				}
+			})
 		}
 	}()
 }

@@ -8,10 +8,10 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
-    from gateway import macos
+    from gateway.desktop import macos
 
-from gateway import server
-from gateway.server import Gateway
+from gateway.session.gateway import Gateway
+from patching import patch_all
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer")
@@ -38,8 +38,8 @@ def test_click_does_not_wait_for_overlay(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_unavailable_overlay_cleanup_does_not_block_gateway(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "MACOS", True)
-    monkeypatch.setattr(server, "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
+    patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
