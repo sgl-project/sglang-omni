@@ -76,7 +76,9 @@ question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
 Prefer keyboard shortcuts to clicking menus.
-A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
+Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
+write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
+until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait."""
 # TODO (Jiaxin Deng): the other actions, each once the client can do it.
 CLIENT_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}

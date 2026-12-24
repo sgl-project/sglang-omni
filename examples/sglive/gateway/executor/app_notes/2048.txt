@@ -1,1 +1,1 @@
-2048 is played with the arrow keys, never by clicking tiles. Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn write 4 key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play until something happens, write done only once the screenshot shows it.
+2048 is played with the arrow keys, never by clicking tiles.
