@@ -932,6 +932,25 @@ class DesktopPage:
                             )
                         else:
                             pass
+                    elif matches and not double:
+                        hit = self.hit(target, action)
+                        element = hit[0] if hit is not None else None
+                        if element is not None and ax.attribute(element, "AXRole") in (
+                            "AXStaticText",
+                            "AXImage",
+                        ):
+                            element = ax.attribute(element, "AXParent")
+                        else:
+                            pass
+                        control = next(
+                            (
+                                entry
+                                for entry in matches
+                                if entry["role"] in ax.SAME_ANYWHERE
+                                and entry["element"] == element
+                            ),
+                            None,
+                        )
                     else:
                         pass
                 else:
