@@ -3845,6 +3845,33 @@ def test_a_listed_row_is_clicked_with_the_mouse_while_it_shows_the_same_text(
         ax.press_control(row, 50, 5, False)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_the_chosen_one_of_several_buttons_is_listed_as_selected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def attribute(element, key):
+        if key == "AXFocusedWindow":
+            return "window"
+        if key == "AXChildren":
+            return ["Light", "Dark"] if element == "window" else None
+        if key == "AXRole":
+            return "AXWindow" if element == "window" else "AXButton"
+        if key == "AXSelected":
+            return True if element == "Light" else None
+        return key == "AXEnabled" or None
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+    monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", lambda *args: 0)
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(ax, "label", lambda element: element)
+    monkeypatch.setattr(ax, "bounds", lambda element: (10, 10, 20, 20))
+    found = ax.controls(1, (0, 0, 100, 100))
+    assert [control["name"] + control["state"] for control in found] == [
+        "Light [selected]",
+        "Dark",
+    ]
+
+
 @pytest.fixture
 def quartz_page(monkeypatch: pytest.MonkeyPatch):
     """A desktop page whose events, sleeps and lookups are recorded in order; nothing reaches the real desktop."""
