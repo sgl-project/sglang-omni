@@ -1032,7 +1032,7 @@ struct ResultCard: View {
                         }
                     }
                     if let problem = session.warningProblem {
-                        VoxtNotice(tone: .warning, message: L("Kept as recognised: %@", problem.message))
+                        VoxtNotice(tone: .warning, message: problem.resultNote)
                     }
                     if !shouldShowMeetingDualTab {
                         if let receipts = session.meetingSummary?.sentReceipts, !receipts.isEmpty {

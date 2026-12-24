@@ -1503,6 +1503,8 @@ extension LocalEnginesTests {
         defer { UILanguage.current = previous }
         UILanguage.current = "en"
         #expect(SessionProblem.cleanupSkipped(.refused(.number)).message == "Kept your wording: a number changed.")
+        #expect(SessionProblem.cleanupSkipped(.refused(.number)).resultNote == "Kept your wording: a number changed.")
+        #expect(SessionProblem.other("slow").resultNote == "Kept as recognised: slow")
         #expect(SessionProblem.cleanupSkipped(.held(.lowPower)).message == "Recognition only: cleanup waits while Low Power Mode is on.")
         UILanguage.current = "zh-Hans"
         #expect(SessionProblem.cleanupSkipped(.notLoaded).message == "仅识别结果：整理模型未加载。")

@@ -954,7 +954,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             var converting = false
         }
         let tapState = TapState()
-        try engine.startTap(profile: profile) { [weak self] buffer in
+        let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
             // A held microphone that does not record converts nothing; a
             // new recording starts the converter afresh.
             guard let self, self.lock.withLock({ self.running }) else {
@@ -970,6 +970,23 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     onLevel(Self.level(chunk))
                 }
             }
+        }
+        do {
+            try engine.startTap(profile: profile, onBuffer: onBuffer)
+        } catch {
+            let e = error as NSError
+            guard error as? RecorderError == .noInput || e.code == Int(kAudioUnitErr_FormatNotSupported)
+                && (e.domain == "com.apple.coreaudio.avfaudio" || e.domain == NSOSStatusErrorDomain) else { throw error }
+            // An engine kept across a route change can still read the previous route's input format (0 Hz after a
+            // Bluetooth input goes, or one the new route rejects). Try a fresh engine once.
+            rebuildEngineObserver()
+            do {
+                try engine.startTap(profile: profile, onBuffer: onBuffer)
+            } catch {
+                DiagnosticsLog.shared.record(.audio, "audio.engine.rebuild", fields: ["ok": "false", "osStatus": "\((error as NSError).code)"])
+                throw error
+            }
+            DiagnosticsLog.shared.record(.audio, "audio.engine.rebuild", fields: ["ok": "true", "osStatus": "\(e.code)"])
         }
     }
 

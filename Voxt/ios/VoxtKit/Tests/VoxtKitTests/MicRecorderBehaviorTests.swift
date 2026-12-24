@@ -72,6 +72,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     var stopAndResetCount = 0
     var rebuildCount = 0
     var startTapError: Error?
+    var errorUntilRebuild: Error?
     private var bufferHandler: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private var configHandler: (@Sendable () -> Void)?
 
@@ -84,7 +85,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         try lock.withLock {
             startTapCount += 1
-            if let error = startTapError {
+            if let error = startTapError ?? errorUntilRebuild {
                 _running = false
                 throw error
             }
@@ -104,6 +105,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     func rebuild() {
         lock.withLock {
             rebuildCount += 1
+            errorUntilRebuild = nil
             _running = false
             bufferHandler = nil
         }
@@ -345,6 +347,25 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
             #expect(ok, "failed converting \(rate)Hz \(ch)ch")
             #expect(count > 1000 && count < 2200, "expected ~1600 samples for 0.1s at \(rate)Hz, got \(count)")
         }
+    }
+
+    /// After a Bluetooth input goes, the kept engine can read a 0 Hz input or a format the new route rejects.
+    @Test(arguments: [RecorderError.noInput as NSError, NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioUnitErr_FormatNotSupported))])
+    func anUnusableInputFormatGetsAFreshEngineOnce(error: NSError) async throws {
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        engine.errorUntilRebuild = error.domain == NSOSStatusErrorDomain ? error : RecorderError.noInput
+        try await recorder.hold {}
+        #expect(engine.rebuildCount == 1 && engine.isRunning)
+        recorder.release()
+    }
+
+    @Test func anotherStartErrorGetsNoFreshEngine() async {
+        let engine = FakeAudioEngineDriver()
+        engine.startTapError = NSError(domain: "test.audio", code: -1)
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        await #expect(throws: (any Error).self) { try await recorder.hold {} }
+        #expect(engine.rebuildCount == 0)
     }
 
     @Test func failedStartReleasesSessionAndLeavesNoDanglingObservers() async {
