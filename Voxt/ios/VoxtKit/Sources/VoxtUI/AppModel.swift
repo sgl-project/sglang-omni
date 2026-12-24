@@ -150,6 +150,9 @@ public final class AppModel: ObservableObject {
             } else if !wasUses17B && isUses17B && !isLocal {
                 aneModelManager.prewarmIfCompiled()
             }
+            if settings.speech != oldValue.speech {
+                dictation?.refreshCompileNeeded()
+            }
             if settings.languageModel.preset != oldValue.languageModel.preset {
                 codexRotationBridge.setActivePreset(settings.languageModel.preset)
             }
@@ -273,6 +276,8 @@ public final class AppModel: ObservableObject {
     @Published public var keyboardWakeError: String?
     /// True when a `voxt://settings/mic` deep link asks Settings to push `KeyboardSettings`.
     @Published public var openKeyboardSettingsRequested = false
+    /// True when a `voxt://settings/local-models` deep link asks Settings to push `LocalANEModelsView`.
+    @Published public var openLocalModelsRequested = false
     /// Programmatic navigation triggers from skippable feature onboarding into Settings sub-screens.
     @Published public var openConnectorsRequested = false
     @Published public var openSystemShortcutsRequested = false
@@ -369,6 +374,10 @@ public final class AppModel: ObservableObject {
 
     /// What the local models can do now, as their loader last said (LocalEngines.readiness).
     @Published public private(set) var localReadiness = LocalEngines.readiness
+
+    func syncLocalReadiness(_ readiness: LocalReadiness) {
+        localReadiness = readiness
+    }
     /// P0 UI: the in-app download of the local models, as its downloader last said; nil when this build has none.
     @Published public internal(set) var download: DownloadState?
     var downloader: ModelDownloader?
@@ -397,6 +406,9 @@ public final class AppModel: ObservableObject {
                 liveActivityDriver: VoxtLiveActivityDriving? = nil,
                 microphoneAllowed: @escaping @Sendable () async -> Bool) {
         self.aneModelManager = aneModelManager ?? Qwen3ASRANEModelManager()
+        #if os(iOS)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        #endif
         self.saveDelay = saveDelay
         let rotationBridge = self.codexRotationBridge
         var wiredCore = core
@@ -564,7 +576,10 @@ public final class AppModel: ObservableObject {
             .store(in: &liveActivityCancellables)
         self.aneModelManager.$phase
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .sink { [weak self] _ in
+                self?.dictation?.refreshCompileNeeded()
+                self?.objectWillChange.send()
+            }
             .store(in: &liveActivityCancellables)
         self.aneModelManager.$isLoadedInMemory
             .receive(on: DispatchQueue.main)
@@ -594,12 +609,14 @@ public final class AppModel: ObservableObject {
         }
         dictation?.onIdleEnd = { [weak self] in self?.releaseModelsBeforeSuspension() }
         dictation?.onKeyboardAppeared = { [weak self] in self?.keyboardAppeared() }
+        dictation?.compileNeededModelProvider = { [weak self] in self?.activeUncompiledLocalModelName }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
                 self?.localReadiness = LocalEngines.readiness
                 self?.screenAwakeCoordinator.setPreparingModels(LocalEngines.readiness.preparing)
                 self?.dictation?.localReadinessChanged()
+                self?.dictation?.refreshCompileNeeded()
             }
         }
         dictation?.onLearnedTerms = { [weak self] items in
@@ -948,6 +965,19 @@ public final class AppModel: ObservableObject {
             openKeyboardSettingsRequested = true
             keyboardMicFocusNonce &+= 1
             requestedRootTab = 2
+            return
+        }
+        if DictationChannel.isLocalModelsSettings(url) {
+            showAppUpdateSheet = false
+            activeFeatureOnboarding = nil
+            requestedRootTab = 2
+            openLocalModelsRequested = true
+            let shouldCompile = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .contains(where: { $0.name == "compile" && $0.value == "1" }) == true
+            if shouldCompile {
+                compileActiveUncompiledLocalModelIfNeeded()
+            }
             return
         }
         if DictationChannel.isStart(url) {
@@ -1827,6 +1857,16 @@ public final class AppModel: ObservableObject {
             anonymize: anonymize,
             compactPrompts: compactPrompts
         )
+    }
+
+    func telemetrySummary(for window: TelemetryTimeWindow) -> TelemetrySummary {
+        let runs = DiagnosticsLog.shared.queryTelemetryRuns(since: window.cutoffDate(), limit: 5000)
+        return TelemetryAnalytics.summarize(runs: runs, window: window)
+    }
+
+    func clearTelemetryRuns() {
+        DiagnosticsLog.shared.clearTelemetryRuns()
+        objectWillChange.send()
     }
 
     func exportDiagnosticBundle(

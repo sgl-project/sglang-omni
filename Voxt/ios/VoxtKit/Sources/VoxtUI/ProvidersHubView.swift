@@ -268,6 +268,7 @@ struct ProviderCatalogSheet: View {
     @State private var search = ""
     @State private var selectedEntry: AIProviderEntry?
     @State private var showingCustom = false
+    @State private var confirmAddLocalANE = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
 
@@ -309,11 +310,11 @@ struct ProviderCatalogSheet: View {
                     if showLocalANECatalogRow {
                         let alreadyAdded = model.isLocalANEProviderActive
                         Button {
-                            if !alreadyAdded {
-                                model.addLocalANEProvider()
-                                VoxtHaptics.success()
+                            if alreadyAdded {
+                                dismiss()
+                            } else {
+                                confirmAddLocalANE = true
                             }
-                            dismiss()
                         } label: {
                             HStack(spacing: VoxtSpacing.sp3) {
                                 VoxtIconBadge("cpu", size: 32, cornerRadius: 8, bordered: true)
@@ -409,6 +410,16 @@ struct ProviderCatalogSheet: View {
             .sheet(isPresented: $showingCustom) {
                 AddProviderAccountSheet(model: model, preselectedEntry: nil, onSaved: { dismiss() })
                     .voxtThemed()
+            }
+            .alert(L("Experimental feature"), isPresented: $confirmAddLocalANE) {
+                Button(L("Cancel"), role: .cancel) {}
+                Button(L("Continue")) {
+                    model.addLocalANEProvider()
+                    VoxtHaptics.success()
+                    dismiss()
+                }
+            } message: {
+                Text(L("On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone."))
             }
         }
         .presentationDetents([.large])

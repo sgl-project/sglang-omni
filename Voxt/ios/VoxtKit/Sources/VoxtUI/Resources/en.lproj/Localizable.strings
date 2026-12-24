@@ -1,4 +1,5 @@
 "%.1f s" = "%.1f s";
+"%.1f%% errors" = "%.1f%% errors";
 "%.1fx faster than mobile typing" = "%.1fx faster than mobile typing";
 "%@" = "%@";
 "%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ is currently downloading. Wait for it to finish or pause it before downloading %@.";
@@ -22,6 +23,7 @@
 "%d new API key(s) ready to save" = "%d new API key(s) ready to save";
 "%d of %d selected have saved audio" = "%d of %d selected have saved audio";
 "%d providers" = "%d providers";
+"%d runs" = "%d runs";
 "%d s" = "%d s";
 "%d selected" = "%d selected";
 "%d sessions" = "%d sessions";
@@ -38,6 +40,7 @@
 "1 term" = "1 term";
 "1:1" = "1:1";
 "AI model ready" = "AI model ready";
+"ANE compile" = "ANE compile";
 "API key" = "API key";
 "API key (optional)" = "API key (optional)";
 "API keys already saved on this iPhone" = "API keys already saved on this iPhone";
@@ -121,6 +124,7 @@
 "Ask Siri directly" = "Ask Siri directly";
 "Ask about this recording…" = "Ask about this recording…";
 "Ask my recent voice memory in Voxt" = "Ask my recent voice memory in Voxt";
+"Audio DSP" = "Audio DSP";
 "Audio recording" = "Audio recording";
 "Audio recordings" = "Audio recordings";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model.";
@@ -130,9 +134,12 @@
 "Auto-save new summaries" = "Auto-save new summaries";
 "Auto-space English & numbers" = "Auto-space English & numbers";
 "Available" = "Available";
+"Avg / P95 latency" = "Avg / P95 latency";
 "Background mic" = "Background mic";
 "Background mic ready — switch back to speak" = "Background mic ready — switch back to speak";
 "Base URL, https://…/v1" = "Base URL, https://…/v1";
+"Battery" = "Battery";
+"Battery drain counts unplugged runs only. Underlying runs are exported inside diagnostics ZIP as telemetry_metrics.json." = "Battery drain counts unplugged runs only. Underlying runs are exported inside diagnostics ZIP as telemetry_metrics.json.";
 "Bearer token" = "Bearer token";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt.";
 "Brand owners" = "Brand owners";
@@ -143,7 +150,9 @@
 "Built-in" = "Built-in";
 "Built-in providers" = "Built-in providers";
 "Built-in system prompts" = "Built-in system prompts";
+"By provider and API" = "By provider and API";
 "By scenario" = "By scenario";
+"By stage" = "By stage";
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — spreadsheet table with UTF-8 encoding.";
 "Cancel" = "Cancel";
 "Cancelled" = "Cancelled";
@@ -176,6 +185,8 @@
 "Clear all history…" = "Clear all history…";
 "Clear logs" = "Clear logs";
 "Clear pickup in noisy places %d times" = "Clear pickup in noisy places %d times";
+"Clear telemetry history" = "Clear telemetry history";
+"Clear telemetry history?" = "Clear telemetry history?";
 "Cloud sync" = "Cloud sync";
 "Combine" = "Combine";
 "Combine Voxt Summaries" = "Combine Voxt Summaries";
@@ -184,9 +195,12 @@
 "Combined summary created" = "Combined summary created";
 "Combines every recording captured today into one summary with Action Items." = "Combines every recording captured today into one summary with Action Items.";
 "Combining %d items…" = "Combining %d items…";
+"Compile %@ before using" = "Compile %@ before using";
 "Compile & load" = "Compile & load";
+"Compile now" = "Compile now";
 "Compiled, in RAM, %@" = "Compiled, in RAM, %@";
 "Compiled, not in RAM, %@" = "Compiled, not in RAM, %@";
+"Compiled, ready to load" = "Compiled, ready to load";
 "Compiling %@ for ANE (first time takes ~1 min)…" = "Compiling %@ for ANE (first time takes ~1 min)…";
 "Compiling %@ for ANE… (%d s)" = "Compiling %@ for ANE… (%d s)";
 "Compiling for ANE (first time takes ~1 min)…" = "Compiling for ANE (first time takes ~1 min)…";
@@ -320,6 +334,8 @@
 "Enter a valid speech service address in Settings → Speech models." = "Enter a valid speech service address in Settings → Speech models.";
 "Enter the API address in Settings → Language models." = "Enter the API address in Settings → Language models.";
 "Enter your %@ API key in Settings to start using it." = "Enter your %@ API key in Settings to start using it.";
+"Error rate" = "Error rate";
+"Errors" = "Errors";
 "Estimated typing time saved: %@" = "Estimated typing time saved: %@";
 "Everyday dictation" = "Everyday dictation";
 "Exact spellings and common mishearings, used by both speech recognition and cleanup." = "Exact spellings and common mishearings, used by both speech recognition and cleanup.";
@@ -327,10 +343,13 @@
 "Executive" = "Executive";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "Existing documents stay untouched. Voxt will stop sending new items until you reconnect.";
 "Experimental" = "Experimental";
+"Experimental feature" = "Experimental feature";
+"Experimental: On-Device ANE uses higher memory and battery and may warm up your iPhone. Qwen3.5-0.8B performs single-line cleanup only and ignores custom rules; Qwen3-4B follows custom instructions. Installed models appear automatically in your Speech and Language pickers." = "Experimental: On-Device ANE uses higher memory and battery and may warm up your iPhone. Qwen3.5-0.8B performs single-line cleanup only and ignores custom rules; Qwen3-4B follows custom instructions. Installed models appear automatically in your Speech and Language pickers.";
 "Explore what's new in Voxt" = "Explore what's new in Voxt";
 "Export" = "Export";
 "Export %d files" = "Export %d files";
 "Export (%d)" = "Export (%d)";
+"Export diagnostics (.zip)" = "Export diagnostics (.zip)";
 "Export settings…" = "Export settings…";
 "Failed to load" = "Failed to load";
 "Fair" = "Fair";
@@ -343,12 +362,13 @@
 "File format" = "File format";
 "Find Voxt Summaries" = "Find Voxt Summaries";
 "Finish the current recording before preparing %@." = "Finish the current recording before preparing %@.";
+"First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail." = "First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail.";
 "Fix context-specific words, numbers, or formatting after transcription." = "Fix context-specific words, numbers, or formatting after transcription.";
 "Focus" = "Focus";
 "Follow your primary language model" = "Follow your primary language model";
 "Follow your primary speech model" = "Follow your primary speech model";
 "Follow-up" = "Follow-up";
-"Follows mid-sentence corrections" = "Follows mid-sentence corrections";
+"Follows custom rules and corrections" = "Follows custom rules and corrections";
 "For important text" = "For important text";
 "For translate, rewrite & summaries" = "For translate, rewrite & summaries";
 "Formatted transcript, translation, or rewrite" = "Formatted transcript, translation, or rewrite";
@@ -380,6 +400,7 @@
 "Import settings…" = "Import settings…";
 "Import these settings?" = "Import these settings?";
 "Imported settings: %d dictionary terms and %d snippets updated." = "Imported settings: %d dictionary terms and %d snippets updated.";
+"In RAM" = "In RAM";
 "In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere).";
 "In Shortcuts Automations, run Start Voxt Recording with Run Immediately enabled." = "In Shortcuts Automations, run Start Voxt Recording with Run Immediately enabled.";
 "In turns: uses less memory, but cleanup starts later." = "In turns: uses less memory, but cleanup starts later.";
@@ -395,7 +416,6 @@
 "Include text content in logs?" = "Include text content in logs?";
 "Includes plain-text keys when on; resets automatically after sharing" = "Includes plain-text keys when on; resets automatically after sharing";
 "Installed" = "Installed";
-"Installed models appear automatically in your Speech and Language pickers." = "Installed models appear automatically in your Speech and Language pickers.";
 "Installing %@ (%d%%)…" = "Installing %@ (%d%%)…";
 "Installing %@…" = "Installing %@…";
 "Installing model files…" = "Installing model files…";
@@ -442,12 +462,13 @@
 "Last 30 min" = "Last 30 min";
 "Last 5 min" = "Last 5 min";
 "Last ANE run" = "Last ANE run";
+"Latency" = "Latency";
+"Latency, error rates, memory, and battery impact" = "Latency, error rates, memory, and battery impact";
 "Later" = "Later";
 "Latest" = "Latest";
 "Let go: low memory" = "Let go: low memory";
 "License text" = "License text";
 "Light and quick, for everyday dictation." = "Light and quick, for everyday dictation.";
-"Light cleanup" = "Light cleanup";
 "Linear teams" = "Linear teams";
 "Linked summaries" = "Linked summaries";
 "Listening… tap to stop" = "Listening… tap to stop";
@@ -481,6 +502,7 @@
 "Memory mode, download source, and run history" = "Memory mode, download source, and run history";
 "Merged with existing items; nothing on this iPhone is erased." = "Merged with existing items; nothing on this iPhone is erased.";
 "Merges today's notes into one digest" = "Merges today's notes into one digest";
+"Metric" = "Metric";
 "Microphone" = "Microphone";
 "Model" = "Model";
 "Model ID (e.g. gpt-4.1-mini)" = "Model ID (e.g. gpt-4.1-mini)";
@@ -498,6 +520,7 @@
 "Name" = "Name";
 "Name (e.g. Company Gateway)" = "Name (e.g. Company Gateway)";
 "Need the full walkthrough again?" = "Need the full walkthrough again?";
+"Needs setup" = "Needs setup";
 "New conversation" = "New conversation";
 "New keys save end-to-end encrypted in iCloud Keychain. Existing keys stay untouched." = "New keys save end-to-end encrypted in iCloud Keychain. Existing keys stay untouched.";
 "New keys save in this iPhone's Keychain. Existing keys stay untouched." = "New keys save in this iPhone's Keychain. Existing keys stay untouched.";
@@ -521,6 +544,7 @@
 "No summaries selected." = "No summaries selected.";
 "No summaries yet." = "No summaries yet.";
 "No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed." = "No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed.";
+"No telemetry runs recorded in this window." = "No telemetry runs recorded in this window.";
 "No terms yet" = "No terms yet";
 "No transcripts selected." = "No transcripts selected.";
 "No writable action found on %@." = "No writable action found on %@.";
@@ -528,6 +552,7 @@
 "Noise reduction ready — switch back to speak" = "Noise reduction ready — switch back to speak";
 "Nominal" = "Nominal";
 "None" = "None";
+"Not compiled, compile in app first" = "Not compiled, compile in app first";
 "Not compiled, not in RAM, %@" = "Not compiled, not in RAM, %@";
 "Not connected: %@" = "Not connected: %@";
 "Not enough free storage to download %@." = "Not enough free storage to download %@.";
@@ -544,6 +569,7 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "OAuth sign-in";
 "OK" = "OK";
+"Observability" = "Observability";
 "Off" = "Off";
 "Off (raw transcript)" = "Off (raw transcript)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "Off: Voxt only starts background mic the first time you tap the keyboard mic.";
@@ -551,6 +577,7 @@
 "Omit trailing period" = "Omit trailing period";
 "On" = "On";
 "On-Device ANE" = "On-Device ANE";
+"On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone." = "On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone.";
 "On-device" = "On-device";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain.";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed.";
@@ -599,6 +626,7 @@
 "Paused" = "Paused";
 "Paused by interruption" = "Paused by interruption";
 "Paused to save energy" = "Paused to save energy";
+"Peak RAM" = "Peak RAM";
 "Performance" = "Performance";
 "Permanently reset everything?" = "Permanently reset everything?";
 "Personal Automation trigger" = "Personal Automation trigger";
@@ -776,6 +804,7 @@
 "Signed in as %@" = "Signed in as %@";
 "Signed in to OpenRouter." = "Signed in to OpenRouter.";
 "Simplified Chinese" = "Simplified Chinese";
+"Single-line cleanup (ignores custom rules)" = "Single-line cleanup (ignores custom rules)";
 "Siri & Shortcuts" = "Siri & Shortcuts";
 "Siri, Shortcuts, and system recording" = "Siri, Shortcuts, and system recording";
 "Skip" = "Skip";
@@ -845,6 +874,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Tap the microphone on the Voxt keyboard and say anything.";
 "Tap to allow so iOS registers microphone access" = "Tap to allow so iOS registers microphone access";
 "Tap to see why or switch your speech model." = "Tap to see why or switch your speech model.";
+"Telemetry & Performance" = "Telemetry & Performance";
 "Template" = "Template";
 "Template language" = "Template language";
 "Term, as it must be written" = "Term, as it must be written";
@@ -880,6 +910,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "The models could not be loaded. Try again; if it keeps failing, copy the models again.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "The models were not copied completely. Copy them again and wait until the copy finishes.";
+"Thermal states" = "Thermal states";
 "Thinking…" = "Thinking…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Third-party open models tested with Voxt, downloaded directly from Hugging Face.";
 "Third-party trademarks" = "Third-party trademarks";
@@ -894,12 +925,15 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept.";
 "Time range" = "Time range";
 "Time saved" = "Time saved";
+"Time window" = "Time window";
 "Timed out waiting for the recording transcript to finish." = "Timed out waiting for the recording transcript to finish.";
 "Today" = "Today";
 "Toggle recording from Action Button, Back Tap, or Meeting Focus" = "Toggle recording from Action Button, Back Tap, or Meeting Focus";
 "Token auth" = "Token auth";
 "Too noisy — open Voxt for noise cancel" = "Too noisy — open Voxt for noise cancel";
 "Total" = "Total";
+"Total runs" = "Total runs";
+"Total utterance" = "Total utterance";
 "Trademarks" = "Trademarks";
 "Transcribe" = "Transcribe";
 "Transcribe system prompt" = "Transcribe system prompt";
@@ -930,6 +964,7 @@
 "Underlying recordings will be kept." = "Underlying recordings will be kept.";
 "Unload" = "Unload";
 "Unload RAM now" = "Unload RAM now";
+"Unplugged battery drain" = "Unplugged battery drain";
 "Unsupported" = "Unsupported";
 "Unsupported language model API: %@" = "Unsupported language model API: %@";
 "Up to date" = "Up to date";

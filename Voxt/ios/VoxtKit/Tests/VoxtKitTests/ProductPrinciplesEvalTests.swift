@@ -159,4 +159,24 @@ import Testing
             "Download buttons must explain why they are blocked instead of silently disabling"
         )
     }
+
+    @Test func evalLocalRuntimeTruthStreamingAndKeyboardCompileSafety() throws {
+        let localEngineText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtLocal/LocalEngine.swift"))
+        #expect(localEngineText.contains("func setPartialHandler("), "LocalStream must forward early transcripts via setPartialHandler")
+
+        let localModelsText = try Self.read(Self.uiSourcesURL().appendingPathComponent("AppModel+LocalModels.swift"))
+        #expect(localModelsText.contains("localReadiness.loadedASR"), "0.6B RAM state must come from LocalReadiness.loadedASR, never settings")
+        #expect(localModelsText.contains("localReadiness.loadedCleanup"), "Cleanup RAM state must come from LocalReadiness.loadedCleanup, never settings")
+        #expect(localModelsText.contains("LocalEngines.unloadCleanup()"), "Unloading a cleanup model must not evict the ASR model")
+        #expect(!localModelsText.contains("if settings.speech.localCleanupModel == choice"), "localCleanupRuntimeState must never guess residency from settings")
+
+        let keyboardViewText = try Self.read(Self.iosURL().appendingPathComponent("VoxtKit/Sources/VoxtKeyboard/KeyboardView.swift"))
+        #expect(keyboardViewText.contains("observeScenePhase: false"), "Keyboard waveform must never pause on extension .background scenePhase")
+        #expect(keyboardViewText.contains("compileNeededModel"), "Keyboard must show a 1-tap foreground compile action when an uncompiled local model is selected")
+
+        let pickerText = try Self.read(Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"))
+        #expect(pickerText.contains("localSpeechPickerSubtitle"), "Speech picker must display live compile/RAM state for local models")
+        #expect(pickerText.contains("localCleanupPickerSubtitle"), "Language picker must display live compile/RAM state for local models")
+        #expect(pickerText.contains("openLocalModelsAndCompile"), "Pickers must guide users to foreground compilation when selecting an uncompiled model")
+    }
 }

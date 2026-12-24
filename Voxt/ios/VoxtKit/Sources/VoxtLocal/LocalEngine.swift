@@ -294,9 +294,8 @@ public struct LocalSpeechEngine: StreamingSpeechEngine {
 /// One recording. append hands its samples to the model queue and returns
 /// at once; an early transcript of the newest whole 4 s runs there when
 /// due, at most one waiting at a time (only the newest snapshot matters,
-/// no audio is dropped). No partial text is shown: a partial must never
-/// stand in for the transcript (shortcut: no live text in the keyboard,
-/// add it once partials are marked incomplete end to end).
+/// no audio is dropped), and forwards display-only preview partials via
+/// `setPartialHandler` without ever replacing `finish()`.
 final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     let models: LocalModels
     /// The take may use the clean-up: off, no early draft or part clean-up runs.
@@ -304,9 +303,15 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
     let live: LiveASRSession
     private let lock = NSLock()
     private var seq = 0, earlyQueued = false, cancelled = false, finishing = false, cleaning = false, keeping = false
+    private var onPartial: (@Sendable (String) -> Void)?
+    private var lastPartial = ""
     /// A chunk the live session refused (out of order, or after the end): the take's transcript is not whole.
     private var lost: Error?
     private var id = 0  // the models' recording number, set on the queue before any other work of this stream
+
+    func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
+        lock.withLock { self.onPartial = onPartial }
+    }
 
     init(models: LocalModels, cleanup: Bool, prompt: String? = nil) {
         self.models = models
@@ -391,6 +396,15 @@ final class LocalStream: StreamingSpeechSession, @unchecked Sendable {
             if let r = try? live.earlyIfDue(cancelled: { self.isCancelled }) {
                 let upto = live.lastEarly  // ENG-015: how far recognition has got against what has arrived
                 CoreMLDecoder.trace?("stream asr upto=\(upto)")
+                let trimmed = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    let handler = lock.withLock { () -> (@Sendable (String) -> Void)? in
+                        guard !cancelled, !finishing, trimmed != lastPartial else { return nil }
+                        lastPartial = trimmed
+                        return onPartial
+                    }
+                    handler?(trimmed)
+                }
                 relay(r.text, upto: upto)
             }
         }

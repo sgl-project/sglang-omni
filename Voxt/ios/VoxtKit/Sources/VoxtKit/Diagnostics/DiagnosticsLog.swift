@@ -285,6 +285,7 @@ public final class DiagnosticsLog: @unchecked Sendable {
     private let lock = NSLock()
     private var config = DiagnosticsConfig()
     private var buffer: [DiagnosticsEvent] = []
+    private var telemetryBuffer: [DiagnosticsStore.TelemetryRun] = []
     private var store: DiagnosticsStore?
     private let audioComparisonDir: URL
 
@@ -323,6 +324,37 @@ public final class DiagnosticsLog: @unchecked Sendable {
         if shouldPurgeAudio {
             removeAudioComparisonFiles()
         }
+    }
+
+    public func recordTelemetryRun(_ run: DiagnosticsStore.TelemetryRun) {
+        let activeStore: DiagnosticsStore? = lock.withLock {
+            if let store { return store }
+            telemetryBuffer.append(run)
+            if telemetryBuffer.count > 2000 {
+                telemetryBuffer.removeFirst(telemetryBuffer.count - 2000)
+            }
+            return nil
+        }
+        activeStore?.recordTelemetryRun(run)
+    }
+
+    public func queryTelemetryRuns(since cutoff: Date? = nil, limit: Int = 5000) -> [DiagnosticsStore.TelemetryRun] {
+        let (activeStore, fallback): (DiagnosticsStore?, [DiagnosticsStore.TelemetryRun]) = lock.withLock {
+            (store, telemetryBuffer)
+        }
+        if let activeStore {
+            return activeStore.queryTelemetryRuns(since: cutoff, limit: limit)
+        }
+        let filtered = cutoff.map { cut in fallback.filter { $0.timestamp >= cut } } ?? fallback
+        return Array(filtered.suffix(max(1, limit)))
+    }
+
+    public func clearTelemetryRuns() {
+        let activeStore: DiagnosticsStore? = lock.withLock {
+            telemetryBuffer.removeAll(keepingCapacity: false)
+            return store
+        }
+        activeStore?.clearTelemetryRuns()
     }
 
     public func record(
@@ -996,6 +1028,14 @@ public final class DiagnosticsLog: @unchecked Sendable {
                 ("events.json", eventsData),
                 ("eval_samples.json", evalData),
             ]
+            let telemetryRuns = queryTelemetryRuns(since: TelemetryTimeWindow.day7.cutoffDate(from: now), limit: 5000)
+            let telemetryPayload = TelemetryAnalytics.makeExportPayload(runs: telemetryRuns, now: now)
+            let telemetryEncoder = JSONEncoder()
+            telemetryEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            telemetryEncoder.dateEncodingStrategy = .iso8601
+            if let telemetryData = try? telemetryEncoder.encode(telemetryPayload) {
+                entries.append(("telemetry_metrics.json", telemetryData))
+            }
             if let systemSnapshot, let sysData = try? encoder.encode(systemSnapshot) {
                 entries.append(("system.json", sysData))
             }

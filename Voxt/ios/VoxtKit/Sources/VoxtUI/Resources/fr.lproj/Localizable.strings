@@ -1,4 +1,5 @@
 "%.1f s" = "%.1f s";
+"%.1f%% errors" = "%.1f%% d’erreurs";
 "%.1fx faster than mobile typing" = "%.1f× plus rapide que la saisie mobile";
 "%@" = "%@";
 "%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ est en cours de téléchargement. Attendez la fin ou mettez-le en pause avant de télécharger %@.";
@@ -22,6 +23,7 @@
 "%d new API key(s) ready to save" = "%d nouvelle(s) clé(s) API prête(s) à enregistrer";
 "%d of %d selected have saved audio" = "%d sur %d sélectionnés ont un audio enregistré";
 "%d providers" = "%d fournisseurs";
+"%d runs" = "%d exécutions";
 "%d s" = "%d s";
 "%d selected" = "%d sélectionné(s)";
 "%d sessions" = "%d sessions";
@@ -38,6 +40,7 @@
 "1 term" = "1 terme";
 "1:1" = "1:1";
 "AI model ready" = "Modèle IA prêt";
+"ANE compile" = "Compilation ANE";
 "API key" = "Clé API";
 "API key (optional)" = "Clé API (facultative)";
 "API keys already saved on this iPhone" = "Clés API déjà enregistrées sur cet iPhone";
@@ -121,6 +124,7 @@
 "Ask Siri directly" = "Demander directement à Siri";
 "Ask about this recording…" = "Poser une question sur cet enregistrement…";
 "Ask my recent voice memory in Voxt" = "Interroger ma mémoire vocale récente dans Voxt";
+"Audio DSP" = "DSP audio";
 "Audio recording" = "Enregistrement audio";
 "Audio recordings" = "Enregistrements audio";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "Le segment audio dépasse la limite du modèle sur l'appareil. Essayez un extrait plus court ou un modèle distant.";
@@ -130,9 +134,12 @@
 "Auto-save new summaries" = "Enregistrer automatiquement les nouveaux résumés";
 "Auto-space English & numbers" = "Espaces autour de l’anglais et des chiffres";
 "Available" = "Disponible";
+"Avg / P95 latency" = "Latence moy. / P95";
 "Background mic" = "Micro en arrière-plan";
 "Background mic ready — switch back to speak" = "Micro en arrière-plan prêt — revenez pour parler";
 "Base URL, https://…/v1" = "URL de base, https://…/v1";
+"Battery" = "Batterie";
+"Battery drain counts unplugged runs only. Underlying runs are exported inside diagnostics ZIP as telemetry_metrics.json." = "La batterie ne compte que les exécutions sur batterie. Les données sont exportées dans le ZIP sous telemetry_metrics.json.";
 "Bearer token" = "Jeton Bearer";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "Les deux modèles en mémoire : la correction démarre plus tôt, mais utilise plus de mémoire et iOS peut fermer Voxt.";
 "Brand owners" = "Titulaires des marques";
@@ -143,7 +150,9 @@
 "Built-in" = "Intégré";
 "Built-in providers" = "Fournisseurs intégrés";
 "Built-in system prompts" = "Prompts système intégrés";
+"By provider and API" = "Par fournisseur et API";
 "By scenario" = "Par scénario";
+"By stage" = "Par étape";
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — tableau tableur encodé en UTF-8.";
 "Cancel" = "Annuler";
 "Cancelled" = "Annulé";
@@ -176,6 +185,8 @@
 "Clear all history…" = "Effacer tout l’historique…";
 "Clear logs" = "Effacer les journaux";
 "Clear pickup in noisy places %d times" = "Captation claire en milieu bruyant %d fois";
+"Clear telemetry history" = "Effacer l’historique de télémétrie";
+"Clear telemetry history?" = "Effacer l’historique de télémétrie ?";
 "Cloud sync" = "Synchronisation cloud";
 "Combine" = "Combiner";
 "Combine Voxt Summaries" = "Combiner les résumés Voxt";
@@ -184,9 +195,12 @@
 "Combined summary created" = "Résumé combiné créé";
 "Combines every recording captured today into one summary with Action Items." = "Fusionne tous les enregistrements du jour en un résumé avec actions.";
 "Combining %d items…" = "Combinaison de %d éléments…";
+"Compile %@ before using" = "Compilez %@ avant utilisation";
 "Compile & load" = "Compiler et charger";
+"Compile now" = "Compiler maintenant";
 "Compiled, in RAM, %@" = "Compilé, en RAM, %@";
 "Compiled, not in RAM, %@" = "Compilé, hors RAM, %@";
+"Compiled, ready to load" = "Compilé, prêt à charger";
 "Compiling %@ for ANE (first time takes ~1 min)…" = "Première compilation de %@ (~1 min)…";
 "Compiling %@ for ANE… (%d s)" = "Compilation de %@ pour ANE… (%d s)";
 "Compiling for ANE (first time takes ~1 min)…" = "Première compilation ANE (~1 min)…";
@@ -320,6 +334,8 @@
 "Enter a valid speech service address in Settings → Speech models." = "Saisissez une adresse valide dans Réglages → Modèles vocaux.";
 "Enter the API address in Settings → Language models." = "Saisissez l’adresse API dans Réglages → Modèles de langage.";
 "Enter your %@ API key in Settings to start using it." = "Saisissez votre clé API %@ dans Réglages pour commencer à l’utiliser.";
+"Error rate" = "Taux d’erreur";
+"Errors" = "Erreurs";
 "Estimated typing time saved: %@" = "Temps de saisie estimé économisé : %@";
 "Everyday dictation" = "Dictée quotidienne";
 "Exact spellings and common mishearings, used by both speech recognition and cleanup." = "Orthographes exactes et confusions fréquentes, utilisées pour la reconnaissance vocale et la correction.";
@@ -327,10 +343,13 @@
 "Executive" = "Synthèse";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "Les documents existants restent intacts. Voxt n'enverra plus rien jusqu'à reconnexion.";
 "Experimental" = "Expérimental";
+"Experimental feature" = "Fonctionnalité expérimentale";
+"Experimental: On-Device ANE uses higher memory and battery and may warm up your iPhone. Qwen3.5-0.8B performs single-line cleanup only and ignores custom rules; Qwen3-4B follows custom instructions. Installed models appear automatically in your Speech and Language pickers." = "Expérimental : ANE sur l’appareil consomme plus de mémoire et de batterie et peut chauffer l’iPhone. Qwen3.5-0.8B nettoie sur une seule ligne et ignore les règles personnalisées ; Qwen3-4B suit vos instructions. Les modèles installés apparaissent automatiquement dans les sélecteurs.";
 "Explore what's new in Voxt" = "Découvrir les nouveautés de Voxt";
 "Export" = "Exporter";
 "Export %d files" = "Exporter %d fichiers";
 "Export (%d)" = "Exporter (%d)";
+"Export diagnostics (.zip)" = "Exporter le diagnostic (.zip)";
 "Export settings…" = "Exporter les réglages…";
 "Failed to load" = "Échec du chargement";
 "Fair" = "Modéré";
@@ -343,12 +362,13 @@
 "File format" = "Format de fichier";
 "Find Voxt Summaries" = "Rechercher des résumés Voxt";
 "Finish the current recording before preparing %@." = "Terminez l’enregistrement en cours avant de préparer %@.";
+"First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail." = "La première compilation ANE prend environ 1 minute au premier plan. Sans compilation préalable, le clavier peut se bloquer ou échouer.";
 "Fix context-specific words, numbers, or formatting after transcription." = "Corrigez les mots selon le contexte, les nombres ou la mise en forme après la transcription.";
 "Focus" = "Orientation";
 "Follow your primary language model" = "Suivre le modèle de langage principal";
 "Follow your primary speech model" = "Suivre le modèle vocal principal";
 "Follow-up" = "Questions";
-"Follows mid-sentence corrections" = "Suit les corrections en cours";
+"Follows custom rules and corrections" = "Suit les règles et corrections";
 "For important text" = "Pour les textes importants";
 "For translate, rewrite & summaries" = "Pour traduire, réécrire et résumer";
 "Formatted transcript, translation, or rewrite" = "Transcription mise en forme, traduction ou réécriture";
@@ -380,6 +400,7 @@
 "Import settings…" = "Importer les réglages…";
 "Import these settings?" = "Importer ces réglages ?";
 "Imported settings: %d dictionary terms and %d snippets updated." = "Réglages importés : %d termes du dictionnaire et %d extraits mis à jour.";
+"In RAM" = "En mémoire";
 "In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "Dans Réglages → Général → Clavier → Claviers, ajoutez Voxt et activez Autoriser l’accès complet (le clavier communique ainsi avec cette app ; il n’envoie rien ailleurs).";
 "In Shortcuts Automations, run Start Voxt Recording with Run Immediately enabled." = "Dans Automatisations de Raccourcis, exécutez Démarrer l'enregistrement Voxt avec Exécuter immédiatement activé.";
 "In turns: uses less memory, but cleanup starts later." = "En alternance : utilise moins de mémoire, mais la correction démarre plus tard.";
@@ -395,7 +416,6 @@
 "Include text content in logs?" = "Inclure le contenu texte dans les journaux ?";
 "Includes plain-text keys when on; resets automatically after sharing" = "Inclut les clés en clair si activé ; se désactive automatiquement après le partage";
 "Installed" = "Installé";
-"Installed models appear automatically in your Speech and Language pickers." = "Les modèles installés s'affichent automatiquement dans les sélecteurs.";
 "Installing %@ (%d%%)…" = "Installation de %@ (%d%%)…";
 "Installing %@…" = "Installation de %@…";
 "Installing model files…" = "Installation des fichiers du modèle…";
@@ -442,12 +462,13 @@
 "Last 30 min" = "30 dernières min";
 "Last 5 min" = "5 dernières min";
 "Last ANE run" = "Dernière exécution ANE";
+"Latency" = "Latence";
+"Latency, error rates, memory, and battery impact" = "Latence, erreurs, mémoire et batterie";
 "Later" = "Plus tard";
 "Latest" = "Récent";
 "Let go: low memory" = "Déchargé : mémoire insuffisante";
 "License text" = "Texte de la licence";
 "Light and quick, for everyday dictation." = "Léger et rapide, pour la dictée de tous les jours.";
-"Light cleanup" = "Nettoyage léger";
 "Linear teams" = "Équipes Linear";
 "Linked summaries" = "Résumés associés";
 "Listening… tap to stop" = "Écoute… touchez pour arrêter";
@@ -481,6 +502,7 @@
 "Memory mode, download source, and run history" = "Mémoire, source et historique";
 "Merged with existing items; nothing on this iPhone is erased." = "Fusionné avec les éléments existants ; rien n’est effacé sur cet iPhone.";
 "Merges today's notes into one digest" = "Fusionne les notes du jour en un résumé";
+"Metric" = "Métrique";
 "Microphone" = "Micro";
 "Model" = "Modèle";
 "Model ID (e.g. gpt-4.1-mini)" = "ID de modèle (ex. gpt-4.1-mini)";
@@ -498,6 +520,7 @@
 "Name" = "Nom";
 "Name (e.g. Company Gateway)" = "Nom (ex. Passerelle d'entreprise)";
 "Need the full walkthrough again?" = "Besoin de revoir le guide complet ?";
+"Needs setup" = "Configuration requise";
 "New conversation" = "Nouvelle conversation";
 "New keys save end-to-end encrypted in iCloud Keychain. Existing keys stay untouched." = "Les nouvelles clés sont enregistrées avec chiffrement de bout en bout dans le trousseau iCloud. Les clés existantes restent intactes.";
 "New keys save in this iPhone's Keychain. Existing keys stay untouched." = "Les nouvelles clés sont enregistrées dans le trousseau de cet iPhone. Les clés existantes restent intactes.";
@@ -521,6 +544,7 @@
 "No summaries selected." = "Aucun résumé sélectionné.";
 "No summaries yet." = "Aucun résumé pour l’instant.";
 "No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed." = "Sans retour dans Voxt et sans témoin de micro persistant. Se met en pause à la fermeture du clavier ou au verrouillage de l’écran. Désactivez si vous souhaitez poursuivre l’enregistrement clavier fermé.";
+"No telemetry runs recorded in this window." = "Aucune exécution enregistrée sur cette période.";
 "No terms yet" = "Aucun terme pour le moment";
 "No transcripts selected." = "Aucune transcription sélectionnée.";
 "No writable action found on %@." = "Aucune action d'écriture trouvée sur %@.";
@@ -528,6 +552,7 @@
 "Noise reduction ready — switch back to speak" = "Réduction du bruit prête — revenez pour parler";
 "Nominal" = "Normal";
 "None" = "Aucun";
+"Not compiled, compile in app first" = "Non compilé, compilez d’abord dans l’app";
 "Not compiled, not in RAM, %@" = "Non compilé, hors RAM, %@";
 "Not connected: %@" = "Non connecté : %@";
 "Not enough free storage to download %@." = "Espace de stockage insuffisant pour télécharger %@.";
@@ -544,6 +569,7 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "Connexion OAuth";
 "OK" = "OK";
+"Observability" = "Observabilité";
 "Off" = "Désactivé";
 "Off (raw transcript)" = "Désactivé (texte brut)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "Désactivé : Voxt ne démarre le micro en arrière-plan qu’au premier appui sur le micro du clavier.";
@@ -551,6 +577,7 @@
 "Omit trailing period" = "Omettre le point final";
 "On" = "Activé";
 "On-Device ANE" = "ANE local";
+"On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone." = "Les modèles ANE sur l’appareil sont expérimentaux. Ils consomment beaucoup plus de mémoire et de batterie et peuvent chauffer l’iPhone.";
 "On-device" = "Sur l'appareil";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "Les modèles locaux fonctionnent hors ligne. Les services distants ne reçoivent que l'audio ou le texte que vous leur envoyez ; les clés API restent dans le trousseau Apple.";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "Un seul geste partage un fichier .zip contenant journaux, réglages, données d’évaluation structurées et audio récent (si activé) — sans copie ni sélection manuelle.";
@@ -599,6 +626,7 @@
 "Paused" = "En pause";
 "Paused by interruption" = "En pause après interruption";
 "Paused to save energy" = "En pause pour économiser l’énergie";
+"Peak RAM" = "RAM max";
 "Performance" = "Performances";
 "Permanently reset everything?" = "Tout réinitialiser définitivement ?";
 "Personal Automation trigger" = "Déclencheur d'automatisation personnelle";
@@ -612,7 +640,7 @@
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "Préparer le micro en arrière-plan au lancement";
 "Prepare now" = "Préparer maintenant";
-"Preparing export…" = "Préparation de l'export…";
+"Preparing export…" = "Préparation de l’export…";
 "Preparing recognition" = "Préparation de la reconnaissance vocale";
 "Preparing the cleanup" = "Préparation de la correction";
 "Preparing the model again" = "Nouvelle préparation du modèle";
@@ -776,6 +804,7 @@
 "Signed in as %@" = "Connecté en tant que %@";
 "Signed in to OpenRouter." = "Connecté à OpenRouter.";
 "Simplified Chinese" = "Chinois simplifié";
+"Single-line cleanup (ignores custom rules)" = "Nettoyage sur une ligne (ignore les règles)";
 "Siri & Shortcuts" = "Siri et Raccourcis";
 "Siri, Shortcuts, and system recording" = "Siri, Raccourcis et enregistrement système";
 "Skip" = "Ignorer";
@@ -845,6 +874,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Touchez le micro sur le clavier Voxt et dites ce que vous voulez.";
 "Tap to allow so iOS registers microphone access" = "Touchez pour autoriser afin qu’iOS enregistre l’accès au micro";
 "Tap to see why or switch your speech model." = "Touchez pour voir pourquoi ou changer de modèle vocal.";
+"Telemetry & Performance" = "Télémétrie et performances";
 "Template" = "Modèle";
 "Template language" = "Langue du modèle";
 "Term, as it must be written" = "Terme tel qu’il doit s’écrire";
@@ -880,6 +910,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "Impossible de charger les modèles. Réessayez ; si le problème persiste, copiez-les à nouveau.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "Les modèles ne correspondent pas à cette version de Voxt. Supprimez les anciens dossiers de modèles, puis copiez ceux de cette version.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "Les modèles n’ont pas été copiés entièrement. Copiez-les à nouveau et attendez la fin de la copie.";
+"Thermal states" = "États thermiques";
 "Thinking…" = "Réflexion…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Modèles ouverts tiers testés avec Voxt, téléchargés directement depuis Hugging Face.";
 "Third-party trademarks" = "Marques tierces";
@@ -894,12 +925,15 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "Cela supprimera les %d transcriptions, résumés et enregistrements enregistrés. Vos statistiques cumulées seront conservées.";
 "Time range" = "Période";
 "Time saved" = "Temps gagné";
+"Time window" = "Période";
 "Timed out waiting for the recording transcript to finish." = "Délai dépassé en attendant la fin de la transcription.";
 "Today" = "Aujourd’hui";
 "Toggle recording from Action Button, Back Tap, or Meeting Focus" = "Lancez ou arrêtez l'enregistrement via le bouton Action, Toucher le dos ou Concentration";
 "Token auth" = "Auth par jeton";
 "Too noisy — open Voxt for noise cancel" = "Trop bruyant — ouvrez Voxt pour réduire le bruit";
 "Total" = "Total";
+"Total runs" = "Total des exécutions";
+"Total utterance" = "Énoncé complet";
 "Trademarks" = "Marques déposées";
 "Transcribe" = "Transcrire";
 "Transcribe system prompt" = "Prompt système de transcription";
@@ -930,6 +964,7 @@
 "Underlying recordings will be kept." = "Les enregistrements d'origine seront conservés.";
 "Unload" = "Décharger";
 "Unload RAM now" = "Libérer la RAM maintenant";
+"Unplugged battery drain" = "Batterie consommée (débranché)";
 "Unsupported" = "Non pris en charge";
 "Unsupported language model API: %@" = "API de modèle de langue non prise en charge : %@";
 "Up to date" = "À jour";

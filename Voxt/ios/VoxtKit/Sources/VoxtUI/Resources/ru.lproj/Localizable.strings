@@ -1,4 +1,5 @@
 "%.1f s" = "%.1f с";
+"%.1f%% errors" = "%.1f%% ошибок";
 "%.1fx faster than mobile typing" = "В %.1f раза быстрее набора на телефоне";
 "%@" = "%@";
 "%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ сейчас загружается. Дождитесь завершения или приостановите загрузку перед загрузкой %@.";
@@ -22,6 +23,7 @@
 "%d new API key(s) ready to save" = "Готово к сохранению новых ключей API: %d";
 "%d of %d selected have saved audio" = "У %d из %d выбранных есть сохранённое аудио";
 "%d providers" = "%d провайдеров";
+"%d runs" = "%d запусков";
 "%d s" = "%d с";
 "%d selected" = "Выбрано: %d";
 "%d sessions" = "%d сессий";
@@ -38,6 +40,7 @@
 "1 term" = "1 термин";
 "1:1" = "1 на 1";
 "AI model ready" = "ИИ-модель готова";
+"ANE compile" = "Компиляция ANE";
 "API key" = "Ключ API";
 "API key (optional)" = "Ключ API (необязательно)";
 "API keys already saved on this iPhone" = "Ключи API уже сохранены на этом iPhone";
@@ -121,6 +124,7 @@
 "Ask Siri directly" = "Скажите Siri напрямую";
 "Ask about this recording…" = "Спросить об этой записи…";
 "Ask my recent voice memory in Voxt" = "Спросить недавнюю голосовую память в Voxt";
+"Audio DSP" = "Аудио DSP";
 "Audio recording" = "Аудиозапись";
 "Audio recordings" = "Аудиозаписи";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "Фрагмент аудио слишком длинный для локальной нейросети. Попробуйте более короткую запись или облачную модель.";
@@ -130,9 +134,12 @@
 "Auto-save new summaries" = "Автосохранение новых итогов";
 "Auto-space English & numbers" = "Пробелы вокруг английских слов и цифр";
 "Available" = "Доступно";
+"Avg / P95 latency" = "Средняя / P95 задержка";
 "Background mic" = "Фоновый микрофон";
 "Background mic ready — switch back to speak" = "Фоновый микрофон готов — вернитесь, чтобы говорить";
 "Base URL, https://…/v1" = "Базовый URL, https://…/v1";
+"Battery" = "Батарея";
+"Battery drain counts unplugged runs only. Underlying runs are exported inside diagnostics ZIP as telemetry_metrics.json." = "Расход батареи считается только без зарядки. Исходные данные выгружаются в ZIP как telemetry_metrics.json.";
 "Bearer token" = "Bearer-токен";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "Обе модели в памяти: обработка начинается раньше, но расход памяти выше, и iOS может закрыть Voxt.";
 "Brand owners" = "Правообладатели";
@@ -143,7 +150,9 @@
 "Built-in" = "Встроенный";
 "Built-in providers" = "Встроенные провайдеры";
 "Built-in system prompts" = "Встроенные системные промпты";
+"By provider and API" = "По провайдерам и API";
 "By scenario" = "По сценарию";
+"By stage" = "По этапам";
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — таблица в кодировке UTF-8.";
 "Cancel" = "Отмена";
 "Cancelled" = "Отменено";
@@ -176,6 +185,8 @@
 "Clear all history…" = "Очистить всю историю…";
 "Clear logs" = "Очистить журналы";
 "Clear pickup in noisy places %d times" = "Чёткая запись в шуме: %d раз";
+"Clear telemetry history" = "Очистить историю телеметрии";
+"Clear telemetry history?" = "Очистить историю телеметрии?";
 "Cloud sync" = "Облачная синхронизация";
 "Combine" = "Объединить";
 "Combine Voxt Summaries" = "Объединить сводки Voxt";
@@ -184,9 +195,12 @@
 "Combined summary created" = "Объединённая сводка создана";
 "Combines every recording captured today into one summary with Action Items." = "Объединяет все записи за сегодня в одну сводку с задачами.";
 "Combining %d items…" = "Объединение %d записей…";
+"Compile %@ before using" = "Скомпилируйте %@ перед использованием";
 "Compile & load" = "Скомпилировать и загрузить";
+"Compile now" = "Скомпилировать";
 "Compiled, in RAM, %@" = "Скомпилировано, в ОЗУ, %@";
 "Compiled, not in RAM, %@" = "Скомпилировано, не в ОЗУ, %@";
+"Compiled, ready to load" = "Скомпилировано, готово к загрузке";
 "Compiling %@ for ANE (first time takes ~1 min)…" = "Первая компиляция %@ (~1 мин)…";
 "Compiling %@ for ANE… (%d s)" = "Компиляция %@ для ANE… (%d с)";
 "Compiling for ANE (first time takes ~1 min)…" = "Первая компиляция для ANE (~1 мин)…";
@@ -320,6 +334,8 @@
 "Enter a valid speech service address in Settings → Speech models." = "Укажите корректный адрес в разделе «Настройки → Модели распознавания речи».";
 "Enter the API address in Settings → Language models." = "Введите адрес API в меню Настройки → Языковые модели.";
 "Enter your %@ API key in Settings to start using it." = "Введите ваш ключ API %@ в Настройках, чтобы начать работу.";
+"Error rate" = "Доля ошибок";
+"Errors" = "Ошибки";
 "Estimated typing time saved: %@" = "Сэкономлено на наборе: %@";
 "Everyday dictation" = "Повседневная диктовка";
 "Exact spellings and common mishearings, used by both speech recognition and cleanup." = "Точное написание и частые ослышки — используются и при распознавании, и при обработке текста.";
@@ -327,10 +343,13 @@
 "Executive" = "Кратко";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "Существующие документы не изменятся. Voxt перестанет отправлять записи до повторного подключения.";
 "Experimental" = "Эксперимент";
+"Experimental feature" = "Экспериментальная функция";
+"Experimental: On-Device ANE uses higher memory and battery and may warm up your iPhone. Qwen3.5-0.8B performs single-line cleanup only and ignores custom rules; Qwen3-4B follows custom instructions. Installed models appear automatically in your Speech and Language pickers." = "Экспериментально: ANE на устройстве расходует больше памяти и батареи и может нагревать iPhone. Qwen3.5-0.8B выполняет только однострочную очистку и игнорирует правила; Qwen3-4B следует инструкциям. Установленные модели автоматически появляются в списках выбора.";
 "Explore what's new in Voxt" = "Новые возможности Voxt";
 "Export" = "Экспорт";
 "Export %d files" = "Экспортировать файлов: %d";
 "Export (%d)" = "Экспорт (%d)";
+"Export diagnostics (.zip)" = "Экспорт диагностики (.zip)";
 "Export settings…" = "Экспорт настроек…";
 "Failed to load" = "Не удалось загрузить";
 "Fair" = "Умеренный";
@@ -343,12 +362,13 @@
 "File format" = "Формат файла";
 "Find Voxt Summaries" = "Найти сводки Voxt";
 "Finish the current recording before preparing %@." = "Завершите текущую запись перед подготовкой %@.";
+"First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail." = "Первая компиляция ANE на переднем плане занимает около 1 минуты. Без неё клавиатура может зависнуть или завершиться ошибкой.";
 "Fix context-specific words, numbers, or formatting after transcription." = "Исправляйте слова по контексту, числа или форматирование после расшифровки.";
 "Focus" = "Фокус";
 "Follow your primary language model" = "Использовать основную языковую модель";
 "Follow your primary speech model" = "Использовать основную модель речи";
 "Follow-up" = "Вопросы";
-"Follows mid-sentence corrections" = "Учитывает правки на ходу";
+"Follows custom rules and corrections" = "Следует правилам и исправлениям";
 "For important text" = "Для важного текста";
 "For translate, rewrite & summaries" = "Для перевода, перефразирования и сводок";
 "Formatted transcript, translation, or rewrite" = "Отформатированная расшифровка, перевод или редактура";
@@ -380,6 +400,7 @@
 "Import settings…" = "Импорт настроек…";
 "Import these settings?" = "Импортировать эти настройки?";
 "Imported settings: %d dictionary terms and %d snippets updated." = "Настройки импортированы: обновлено терминов словаря — %d, фрагментов — %d.";
+"In RAM" = "В памяти";
 "In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "В меню Настройки → Основные → Клавиатура → Клавиатуры добавьте Voxt и включите «Разрешить полный доступ» (клавиатура связывается через него с этим приложением и никуда больше ничего не отправляет).";
 "In Shortcuts Automations, run Start Voxt Recording with Run Immediately enabled." = "В «Автоматизациях» выберите «Начать запись Voxt» и включите «Немедленный запуск».";
 "In turns: uses less memory, but cleanup starts later." = "По очереди: используется меньше памяти, но обработка начинается позже.";
@@ -395,7 +416,6 @@
 "Include text content in logs?" = "Включать текст в журналы?";
 "Includes plain-text keys when on; resets automatically after sharing" = "При включении файл содержит ключи в открытом виде; выключается автоматически после отправки";
 "Installed" = "Установлено";
-"Installed models appear automatically in your Speech and Language pickers." = "Установленные модели автоматически появляются в списках выбора.";
 "Installing %@ (%d%%)…" = "Установка %@ (%d%%)…";
 "Installing %@…" = "Установка %@…";
 "Installing model files…" = "Установка файлов модели…";
@@ -442,12 +462,13 @@
 "Last 30 min" = "Последние 30 мин";
 "Last 5 min" = "Последние 5 мин";
 "Last ANE run" = "Последний запуск ANE";
+"Latency" = "Задержка";
+"Latency, error rates, memory, and battery impact" = "Задержка, ошибки, память и батарея";
 "Later" = "Позже";
 "Latest" = "Последнее";
 "Let go: low memory" = "Модель выгружена: недостаточно памяти";
 "License text" = "Текст лицензии";
 "Light and quick, for everyday dictation." = "Лёгкая и быстрая, для повседневной диктовки.";
-"Light cleanup" = "Лёгкая очистка";
 "Linear teams" = "Команды Linear";
 "Linked summaries" = "Связанные итоги";
 "Listening… tap to stop" = "Слушаю… нажмите, чтобы остановить";
@@ -481,6 +502,7 @@
 "Memory mode, download source, and run history" = "Память, источник и журнал запусков";
 "Merged with existing items; nothing on this iPhone is erased." = "Объединяется с существующими записями; данные на этом iPhone не удаляются.";
 "Merges today's notes into one digest" = "Объединяет сегодняшние заметки в сводку";
+"Metric" = "Метрика";
 "Microphone" = "Микрофон";
 "Model" = "Модель";
 "Model ID (e.g. gpt-4.1-mini)" = "ID модели (напр. gpt-4.1-mini)";
@@ -498,6 +520,7 @@
 "Name" = "Название";
 "Name (e.g. Company Gateway)" = "Название (напр. Корпоративный шлюз)";
 "Need the full walkthrough again?" = "Нужно снова пройти обучение?";
+"Needs setup" = "Требуется настройка";
 "New conversation" = "Новый диалог";
 "New keys save end-to-end encrypted in iCloud Keychain. Existing keys stay untouched." = "Новые ключи сохраняются со сквозным шифрованием в Связке ключей iCloud. Существующие ключи не затрагиваются.";
 "New keys save in this iPhone's Keychain. Existing keys stay untouched." = "Новые ключи сохраняются в Связке ключей этого iPhone. Существующие ключи не затрагиваются.";
@@ -521,6 +544,7 @@
 "No summaries selected." = "Сводки не выбраны.";
 "No summaries yet." = "Сводок пока нет.";
 "No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed." = "Без возврата в Voxt и постоянного индикатора микрофона. Приостанавливается при скрытии клавиатуры или блокировке экрана. Выключите, чтобы запись продолжалась в свёрнутом виде.";
+"No telemetry runs recorded in this window." = "В этом периоде записей нет.";
 "No terms yet" = "Терминов пока нет";
 "No transcripts selected." = "Расшифровки не выбраны.";
 "No writable action found on %@." = "На %@ не найдено действий записи.";
@@ -528,6 +552,7 @@
 "Noise reduction ready — switch back to speak" = "Шумоподавление готово — вернитесь, чтобы говорить";
 "Nominal" = "Норма";
 "None" = "Нет";
+"Not compiled, compile in app first" = "Не скомпилировано, сначала скомпилируйте в приложении";
 "Not compiled, not in RAM, %@" = "Не скомпилировано, не в ОЗУ, %@";
 "Not connected: %@" = "Нет подключения: %@";
 "Not enough free storage to download %@." = "Недостаточно свободного места для загрузки %@.";
@@ -544,6 +569,7 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "Вход через OAuth";
 "OK" = "ОК";
+"Observability" = "Наблюдаемость";
 "Off" = "Выкл.";
 "Off (raw transcript)" = "Выкл. (исходный текст)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "Выкл.: Voxt запустит фоновый микрофон только при первом нажатии микрофона на клавиатуре.";
@@ -551,6 +577,7 @@
 "Omit trailing period" = "Не ставить точку в конце";
 "On" = "Вкл.";
 "On-Device ANE" = "Локальный ANE";
+"On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone." = "Локальные модели ANE экспериментальны. Они расходуют значительно больше памяти и заряда батареи и могут нагревать iPhone.";
 "On-device" = "На устройстве";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "Локальные модели работают офлайн. Внешние сервисы получают только отправляемые им аудио или текст; API-ключи хранятся в Связке ключей Apple.";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "Одним нажатием отправляется .zip с журналами, настройками, структурированными данными и недавним аудио (если включено) — без ручного копирования и выбора файлов.";
@@ -599,6 +626,7 @@
 "Paused" = "На паузе";
 "Paused by interruption" = "Приостановлено из-за прерывания";
 "Paused to save energy" = "Приостановлено для экономии энергии";
+"Peak RAM" = "Пиковая память";
 "Performance" = "Производительность";
 "Permanently reset everything?" = "Сбросить всё навсегда?";
 "Personal Automation trigger" = "Триггер личной автоматизации";
@@ -776,6 +804,7 @@
 "Signed in as %@" = "Вход выполнен: %@";
 "Signed in to OpenRouter." = "Вход в OpenRouter выполнен.";
 "Simplified Chinese" = "Упрощённый китайский";
+"Single-line cleanup (ignores custom rules)" = "Однострочная очистка (без правил)";
 "Siri & Shortcuts" = "Siri и Команды";
 "Siri, Shortcuts, and system recording" = "Siri, Команды и системная запись";
 "Skip" = "Пропустить";
@@ -845,6 +874,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Нажмите на микрофон на клавиатуре Voxt и скажите что-нибудь.";
 "Tap to allow so iOS registers microphone access" = "Нажмите, чтобы разрешить и зарегистрировать доступ к микрофону в iOS";
 "Tap to see why or switch your speech model." = "Нажмите, чтобы узнать причину или сменить речевую модель.";
+"Telemetry & Performance" = "Телеметрия и производительность";
 "Template" = "Шаблон";
 "Template language" = "Язык шаблона";
 "Term, as it must be written" = "Термин в правильном написании";
@@ -880,6 +910,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "Не удалось загрузить модели. Повторите попытку; если ошибка повторится, скопируйте модели ещё раз.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "Модели не соответствуют этой версии Voxt. Удалите старые папки моделей, затем скопируйте модели для этой версии.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "Модели скопированы не полностью. Скопируйте их ещё раз и дождитесь завершения копирования.";
+"Thermal states" = "Тепловые состояния";
 "Thinking…" = "Думает…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Сторонние открытые модели, проверенные с Voxt. Загружаются напрямую с Hugging Face.";
 "Third-party trademarks" = "Товарные знаки третьих лиц";
@@ -894,12 +925,15 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "Будут удалены все %d расшифровок, сводок и сохранённых записей. Общая статистика голоса сохранится.";
 "Time range" = "Период";
 "Time saved" = "Сэкономлено";
+"Time window" = "Период";
 "Timed out waiting for the recording transcript to finish." = "Истекло время ожидания завершения расшифровки.";
 "Today" = "Сегодня";
 "Toggle recording from Action Button, Back Tap, or Meeting Focus" = "Переключайте запись кнопкой действия, касанием крышки или фокусом «Встреча»";
 "Token auth" = "Токен";
 "Too noisy — open Voxt for noise cancel" = "Слишком шумно — откройте Voxt для шумоподавления";
 "Total" = "Всего";
+"Total runs" = "Всего запусков";
+"Total utterance" = "Вся фраза";
 "Trademarks" = "Товарные знаки";
 "Transcribe" = "Расшифровка";
 "Transcribe system prompt" = "Системный промпт расшифровки";
@@ -930,6 +964,7 @@
 "Underlying recordings will be kept." = "Исходные записи будут сохранены.";
 "Unload" = "Выгрузить";
 "Unload RAM now" = "Выгрузить из ОЗУ";
+"Unplugged battery drain" = "Расход батареи без зарядки";
 "Unsupported" = "Не поддерживается";
 "Unsupported language model API: %@" = "Неподдерживаемый API языковой модели: %@";
 "Up to date" = "Установлена последняя версия";

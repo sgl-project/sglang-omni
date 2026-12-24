@@ -165,6 +165,10 @@ public enum LocalEngines {
             if !next.preparingAgain, next.cleanup != .loading || next.cleanupWasReady { next.cleanupLoaded = nil }  // a warm reload takes no bar
             if next.cleanup != .released(.memory) { next.cleanupRetryAt = nil }
             if next.asr == .released(.memory) && current.asr != next.asr { asrMemoryReleaseAt = ProcessInfo.processInfo.systemUptime }
+            if case .released = next.asr { next.loadedASR = nil }
+            if next.asr == .notInstalled { next.loadedASR = nil }
+            if case .released = next.cleanup { next.loadedCleanup = nil }
+            if next.cleanup == .notInstalled { next.loadedCleanup = nil }
             if case .installing = next.cleanup { next.cleanupWasReady = false }  // new files: their first load may compile
             guard next != current else { return (nil, []) }
             current = next
@@ -261,22 +265,50 @@ public enum LocalEngines {
         let now = stateLock.withLock { idleTimer }
         DispatchQueue.global(qos: .utility).async { _ = unloadIdle? { stateLock.withLock { idleTimer == now } } }
     }
+    /// Set by the loader: unloads only the cleanup model from RAM while leaving recognition loaded.
+    nonisolated(unsafe) public static var unloadCleanupOnly: (@Sendable () -> Void)?
+    /// Unloads only the cleanup model from RAM while keeping recognition resident.
+    public static func unloadCleanup() {
+        DispatchQueue.global(qos: .utility).async { unloadCleanupOnly?() }
+    }
+    /// Set by the loader: loads only the specified cleanup model into RAM without changing user settings.
+    nonisolated(unsafe) public static var loadCleanupOnly: (@Sendable (LocalCleanupChoice, Bool) -> Void)?
+    /// Explicitly loads (and compiles if needed) the specified cleanup model into RAM.
+    public static func preloadCleanupOnly(_ choice: LocalCleanupChoice, busy: Bool = false) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            forgetFailures?()
+            loadCleanupOnly?(choice, busy)
+        }
+    }
 
     static func load(_ s: AppSettings.Speech) throws -> Loaded {
         guard let factory else { throw LocalEngineError.notInThisBuild }
         let id = stateLock.withLock { started += 1; idleTimer += 1; loadedMode = s.memoryMode; return started }
         // a load that finds the models in memory returns at once: a ready ASR does not blink to loading; nor does a
         // noSpace failure the loader refuses to retry (it says loading itself when it does load)
-        update(load: id) { if $0.asr != .ready && PackageProblem($0.asr.reason ?? "") != .noSpace { $0.asr = .loading } }
+        update(load: id) {
+            if $0.asr != .ready && PackageProblem($0.asr.reason ?? "") != .noSpace {
+                $0.asr = .loading
+                $0.loadedASR = s.localRecognition
+            }
+        }
         do {
             let loaded = try factory(s)
-            update(load: id) { $0.asr = .ready }
+            update(load: id) {
+                $0.asr = .ready
+                $0.loadedASR = s.localRecognition
+            }
             restartIdleTimer()
             return loaded
         } catch {
             let error = loadFailure(error)
             // the factory may have said more (damaged, when to retry): keep that
-            update(load: id) { if [.loading, .ready].contains($0.asr) { $0.asr = LocalReadiness.Model(problem: error.localizedDescription) } }
+            update(load: id) {
+                if [.loading, .ready].contains($0.asr) {
+                    $0.asr = LocalReadiness.Model(problem: error.localizedDescription)
+                    $0.loadedASR = nil
+                }
+            }
             throw error
         }
     }
@@ -437,6 +469,10 @@ public struct LocalReadiness: Equatable, Sendable {
 
     public var asr: Model
     public var cleanup: Model
+    /// The exact recognition model currently loading or resident in RAM (`nil` when unloaded).
+    public var loadedASR: LocalRecognitionChoice?
+    /// The exact cleanup model currently loading or resident in RAM (`nil` when unloaded).
+    public var loadedCleanup: LocalCleanupChoice?
     /// The user's choice of the 4B, apart from whether it can run.
     public var cleanupWanted: Bool
     /// Why newer model files on disk were refused while the models in use keep working (a bad or half-copied swap).
@@ -457,10 +493,18 @@ public struct LocalReadiness: Equatable, Sendable {
         [asr, cleanup].contains { if case .installing = $0 { true } else { $0 == .loading } }
     }
 
-    public init(asr: Model = .released(.idle), cleanup: Model = .released(.idle), cleanupWanted: Bool = true) {
+    public init(
+        asr: Model = .released(.idle),
+        cleanup: Model = .released(.idle),
+        cleanupWanted: Bool = true,
+        loadedASR: LocalRecognitionChoice? = nil,
+        loadedCleanup: LocalCleanupChoice? = nil
+    ) {
         self.asr = asr
         self.cleanup = cleanup
         self.cleanupWanted = cleanupWanted
+        self.loadedASR = loadedASR
+        self.loadedCleanup = loadedCleanup
     }
 }
 

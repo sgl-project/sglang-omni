@@ -49,6 +49,7 @@ public struct RootView: View {
         if DictationChannel.isRecording(url) { return 0 }
         if DictationChannel.isHistory(url) { return 1 }
         if DictationChannel.isKeyboardMicSettings(url) { return 2 }
+        if DictationChannel.isLocalModelsSettings(url) { return 2 }
         return nil
     }
 

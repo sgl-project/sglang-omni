@@ -800,23 +800,68 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
               let runtime = runtimeBox as? Qwen3ASRANERuntime else {
             throw SpeechError.unavailable("Qwen3-ASR ANE requires iOS 27 / macOS 27.")
         }
-        let elapsed = try await runtime.prepareAndCompile(store: store)
-        store.markCompiled()
-        let battery = await Self.sampleBatteryState()
-        var fields: [String: String] = [
-            "memPeakMB": String(format: "%.0f", Qwen3ASRANEMemory.residentFootprintMB()),
-            "thermal": Qwen3ASRANEMemory.thermalStateLabel(),
-            "batteryState": battery.state,
-            "lowPower": Qwen3ASRANEMemory.isLowPowerModeEnabled() ? "true" : "false",
-        ]
-        if let avail = Qwen3ASRANEMemory.availableMemoryMB() {
-            fields["availMemMB"] = String(format: "%.0f", avail)
+        let batBefore = await Self.sampleBatteryState()
+        let startWall = CFAbsoluteTimeGetCurrent()
+        do {
+            let elapsed = try await runtime.prepareAndCompile(store: store)
+            store.markCompiled()
+            let battery = await Self.sampleBatteryState()
+            let footprintMB = Qwen3ASRANEMemory.residentFootprintMB()
+            let thermal = Qwen3ASRANEMemory.thermalStateLabel()
+            var fields: [String: String] = [
+                "memPeakMB": String(format: "%.0f", footprintMB),
+                "thermal": thermal,
+                "batteryState": battery.state,
+                "lowPower": Qwen3ASRANEMemory.isLowPowerModeEnabled() ? "true" : "false",
+            ]
+            if let avail = Qwen3ASRANEMemory.availableMemoryMB() {
+                fields["availMemMB"] = String(format: "%.0f", avail)
+            }
+            if let pct = battery.percent {
+                fields["batteryPct"] = "\(pct)%"
+            }
+            DiagnosticsLog.shared.record(.asr, "asr.ane.compile", durationMs: Int((elapsed * 1000.0).rounded()), fields: fields)
+            let charging = battery.state == "charging" || battery.state == "full" || batBefore.state == "charging" || batBefore.state == "full"
+            let batDelta: Double? = {
+                guard !charging, let b = batBefore.percent, let a = battery.percent else { return nil }
+                return Double(max(0, b - a))
+            }()
+            DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+                source: "app",
+                stage: "ane_compile",
+                speechProvider: "Qwen3-ASR 1.7B (ANE)",
+                totalMs: Int((elapsed * 1000.0).rounded()),
+                success: true,
+                batteryBeforePct: batBefore.percent,
+                batteryAfterPct: battery.percent,
+                batteryDeltaPct: batDelta,
+                batteryCharging: charging,
+                residentMB: footprintMB,
+                peakResidentMB: footprintMB,
+                thermalState: thermal
+            ))
+            return elapsed
+        } catch {
+            let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - startWall) * 1000.0).rounded())
+            let battery = await Self.sampleBatteryState()
+            let footprintMB = Qwen3ASRANEMemory.residentFootprintMB()
+            let charging = battery.state == "charging" || battery.state == "full" || batBefore.state == "charging" || batBefore.state == "full"
+            DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+                source: "app",
+                stage: "ane_compile",
+                speechProvider: "Qwen3-ASR 1.7B (ANE)",
+                totalMs: elapsedMs,
+                success: false,
+                errorCategory: "ane_compile",
+                batteryBeforePct: batBefore.percent,
+                batteryAfterPct: battery.percent,
+                batteryCharging: charging,
+                residentMB: footprintMB,
+                peakResidentMB: footprintMB,
+                thermalState: Qwen3ASRANEMemory.thermalStateLabel()
+            ))
+            throw error
         }
-        if let pct = battery.percent {
-            fields["batteryPct"] = "\(pct)%"
-        }
-        DiagnosticsLog.shared.record(.asr, "asr.ane.compile", durationMs: Int((elapsed * 1000.0).rounded()), fields: fields)
-        return elapsed
         #else
         throw SpeechError.unavailable("This build does not include Apple Core AI.")
         #endif

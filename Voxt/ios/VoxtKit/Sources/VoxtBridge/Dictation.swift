@@ -90,10 +90,12 @@ public struct DictationState: Codable, Equatable, Sendable {
     /// True while the Main App's own VoiceSession is actively recording/busy so the keyboard
     /// refuses competing WebKit `getUserMedia` capture.
     public var mainAppRecording: Bool
+    /// Name of the active local model that is downloaded on disk but not yet compiled in the foreground.
+    public var compileNeededModel: String?
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
-                inputDevice: String? = nil, mainAppRecording: Bool = false) {
+                inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -106,10 +108,11 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.partial = partial
         self.inputDevice = inputDevice
         self.mainAppRecording = mainAppRecording
+        self.compileNeededModel = compileNeededModel
     }
 
     private enum CodingKeys: String, CodingKey {
-        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, inputDevice, mainAppRecording
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, inputDevice, mainAppRecording, compileNeededModel
     }
 
     public init(from decoder: Decoder) throws {
@@ -126,6 +129,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         partial = try c.decodeIfPresent(String.self, forKey: .partial)
         inputDevice = try c.decodeIfPresent(String.self, forKey: .inputDevice)
         mainAppRecording = try c.decodeIfPresent(Bool.self, forKey: .mainAppRecording) ?? false
+        compileNeededModel = try c.decodeIfPresent(String.self, forKey: .compileNeededModel)
     }
 
     /// Whether the app is there to answer a command at now.
@@ -979,6 +983,16 @@ public final class DictationChannel: @unchecked Sendable {
     /// Whether url asks the app to focus the active Voice recording screen.
     public static func isRecording(_ url: URL) -> Bool {
         url.scheme?.lowercased() == "voxt" && url.host?.lowercased() == "recording"
+    }
+
+    /// Deep link from the keyboard directly to Manage models to compile an uncompiled local model in the foreground.
+    public static let localModelsCompileURL = URL(string: "voxt://settings/local-models?compile=1")!
+
+    /// Whether url asks the app to open Manage models for local ANE models.
+    public static func isLocalModelsSettings(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "voxt"
+            && url.host?.lowercased() == "settings"
+            && url.path.lowercased() == "/local-models"
     }
 
     /// Deep link from the keyboard post-dismiss pill directly to Settings -> Voxt keyboard mic toggle.

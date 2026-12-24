@@ -393,6 +393,9 @@ struct SettingsView: View {
         .navigationDestination(isPresented: $model.openKeyboardSettingsRequested) {
             KeyboardSettings(model: model, focusMicToggle: true)
         }
+        .navigationDestination(isPresented: $model.openLocalModelsRequested) {
+            LocalANEModelsView(model: model)
+        }
         .navigationDestination(isPresented: $model.openConnectorsRequested) {
             ConnectorsView(model: model)
         }
@@ -465,6 +468,21 @@ struct DeveloperSettings: View {
 
     var body: some View {
         Form {
+            Section {
+                NavigationLink {
+                    DeveloperTelemetryView(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Telemetry & Performance"),
+                        subtitle: L("Latency, error rates, memory, and battery impact")
+                    )
+                }
+                .accessibilityIdentifier("developer.telemetry")
+            } header: {
+                VoxtSectionHeader(L("Observability"))
+                    .textCase(nil)
+            }
+
             Section {
                 Toggle(isOn: $model.settings.developer.liveStreamingEnabled) {
                     VoxtSettingRow(
@@ -994,7 +1012,7 @@ struct LocalANEProviderDetailView: View {
                 VoxtSectionHeader(L("More"))
                     .textCase(nil)
             } footer: {
-                Text(L("Installed models appear automatically in your Speech and Language pickers."))
+                Text(L("Experimental: On-Device ANE uses higher memory and battery and may warm up your iPhone. Qwen3.5-0.8B performs single-line cleanup only and ignores custom rules; Qwen3-4B follows custom instructions. Installed models appear automatically in your Speech and Language pickers."))
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
             }
@@ -1280,7 +1298,7 @@ struct LocalANEModelsView: View {
                 parts: LocalCleanupChoice.qwen35_08B.parts,
                 title: LocalCleanupChoice.qwen35_08B.name,
                 badge: L("Fast"),
-                benefit: L("Light cleanup"),
+                benefit: L("Single-line cleanup (ignores custom rules)"),
                 bytes: LocalCleanupChoice.qwen35_08B.facts.downloadBytes,
                 installed: model.isLocalCleanupModelInstalled(.qwen35_08B),
                 runtimeState: model.localCleanupRuntimeState(.qwen35_08B),
@@ -1295,7 +1313,7 @@ struct LocalANEModelsView: View {
                 parts: LocalCleanupChoice.qwen3_4B.parts,
                 title: LocalCleanupChoice.qwen3_4B.name,
                 badge: L("Most thorough"),
-                benefit: L("Follows mid-sentence corrections"),
+                benefit: L("Follows custom rules and corrections"),
                 bytes: LocalCleanupChoice.qwen3_4B.facts.downloadBytes,
                 installed: model.isLocalCleanupModelInstalled(.qwen3_4B),
                 runtimeState: model.localCleanupRuntimeState(.qwen3_4B),

@@ -439,4 +439,79 @@ import Testing
         )
         #expect(dlBlock06b == nil)
     }
+
+    @Test @MainActor func evalLocalReadinessTracksModelIdentityWithoutSettingsPollution() throws {
+        let savedReadiness = LocalEngines.readiness
+        defer { LocalEngines.update { $0 = savedReadiness } }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-readiness-id-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let modelsDir = dir.appendingPathComponent("Models")
+        try FileManager.default.createDirectory(at: modelsDir.appendingPathComponent("coreai-08b"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: modelsDir.appendingPathComponent("coreml-4b-am"), withIntermediateDirectories: true)
+        try Data("stub".utf8).write(to: modelsDir.appendingPathComponent("coreai-08b/model.bin"))
+        try Data("stub".utf8).write(to: modelsDir.appendingPathComponent("coreml-4b-am/model.bin"))
+        try Data("stub".utf8).write(to: modelsDir.appendingPathComponent("q4b.gguf"))
+
+        let suite = "voxt.readiness.id.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            channel: nil,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        let dl = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { dl.invalidate() }
+        model.attach(dl, models: modelsDir)
+
+        // User's selected cleanup model is 4B, while RAM actually holds 0.8B.
+        model.settings.speech.localCleanupModel = .qwen3_4B
+        let readiness = LocalReadiness(
+            asr: .ready,
+            cleanup: .ready,
+            cleanupWanted: true,
+            loadedASR: .qwen3_06B,
+            loadedCleanup: .qwen35_08B
+        )
+        LocalEngines.update { $0 = readiness }
+        model.syncLocalReadiness(readiness)
+
+        #expect(model.localCleanupRuntimeState(.qwen35_08B) == .inRAM)
+        if case .inRAM = model.localCleanupRuntimeState(.qwen3_4B) {
+            Issue.record("Unloaded 4B must NEVER appear in RAM just because settings.speech.localCleanupModel == .qwen3_4B")
+        }
+
+        // Loading another model must not overwrite the user's selected default cleanup model.
+        let beforeCleanupChoice = model.settings.speech.localCleanupModel
+        model.loadLocalCleanupModelIntoRAM(.qwen35_08B)
+        #expect(model.settings.speech.localCleanupModel == beforeCleanupChoice)
+
+        // Deep link routing for keyboard -> foreground local model compile screen.
+        #expect(DictationChannel.isLocalModelsSettings(DictationChannel.localModelsCompileURL))
+        #expect(RootView.targetTab(for: DictationChannel.localModelsCompileURL) == 2)
+
+        // DictationState round-trips compileNeededModel and tolerates legacy JSON missing the field.
+        let encoded = try JSONEncoder().encode(DictationState(phase: .ready, compileNeededModel: "Qwen3-ASR 1.7B"))
+        let decoded = try JSONDecoder().decode(DictationState.self, from: encoded)
+        #expect(decoded.compileNeededModel == "Qwen3-ASR 1.7B")
+
+        let legacyJSON = #"{"phase":"ready","feature":"transcribe","level":0,"result":"","resultID":0,"message":"","command":0,"aliveUntil":0}"#
+        let legacyDecoded = try JSONDecoder().decode(DictationState.self, from: Data(legacyJSON.utf8))
+        #expect(legacyDecoded.compileNeededModel == nil)
+
+        // Picker subtitles clearly differentiate RAM, compiled, and uncompiled states.
+        let inRAMSub = model.localRuntimeSubtitle(for: .inRAM)
+        let compiledSub = model.localRuntimeSubtitle(for: .onDisk(compiled: true))
+        let uncompiledSub = model.localRuntimeSubtitle(for: .onDisk(compiled: false))
+        #expect(inRAMSub != compiledSub)
+        #expect(compiledSub != uncompiledSub)
+        #expect(inRAMSub != uncompiledSub)
+    }
 }

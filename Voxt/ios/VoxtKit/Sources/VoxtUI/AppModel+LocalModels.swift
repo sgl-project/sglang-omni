@@ -192,8 +192,7 @@ extension AppModel {
             }
         case .qwen3_06B:
             guard isLocal06BInstalled else { return .notDownloaded }
-            let isTarget = settings.speech.localRecognition == .qwen3_06B
-            if isTarget {
+            if localReadiness.loadedASR == .qwen3_06B {
                 switch localReadiness.asr {
                 case .installing(let frac):
                     return .installing(frac)
@@ -215,7 +214,7 @@ extension AppModel {
 
     public func localCleanupRuntimeState(_ choice: LocalCleanupChoice) -> LocalModelRuntimeState {
         guard isLocalCleanupModelInstalled(choice) else { return .notDownloaded }
-        if settings.speech.localCleanupModel == choice {
+        if localReadiness.loadedCleanup == choice {
             switch localReadiness.cleanup {
             case .installing(let frac):
                 return .installing(frac)
@@ -234,6 +233,77 @@ extension AppModel {
         return .onDisk(compiled: ModelLoad.isCompiled(choice))
     }
 
+    public var activeUncompiledLocalModelName: String? {
+        if (settings.speech.engine == .localANE || (settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_17B))
+            && isLocal17BInstalled && !aneModelManager.store.isCompiled {
+            return LocalRecognitionChoice.qwen3_17B.name
+        }
+        if settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_06B
+            && isLocal06BInstalled && !ModelLoad.isCompiled(LocalRecognitionChoice.qwen3_06B) {
+            return LocalRecognitionChoice.qwen3_06B.name
+        }
+        if settings.speech.engine == .local && settings.speech.localCleanup
+            && isLocalCleanupModelInstalled(settings.speech.localCleanupModel)
+            && !ModelLoad.isCompiled(settings.speech.localCleanupModel) {
+            return settings.speech.localCleanupModel.name
+        }
+        return nil
+    }
+
+    public func compileActiveUncompiledLocalModelIfNeeded() {
+        if (settings.speech.engine == .localANE || (settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_17B))
+            && isLocal17BInstalled && !aneModelManager.store.isCompiled {
+            loadLocalSpeechModelIntoRAM(.qwen3_17B)
+            return
+        }
+        if settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_06B
+            && isLocal06BInstalled && !ModelLoad.isCompiled(LocalRecognitionChoice.qwen3_06B) {
+            loadLocalSpeechModelIntoRAM(.qwen3_06B)
+            return
+        }
+        if settings.speech.engine == .local && settings.speech.localCleanup
+            && isLocalCleanupModelInstalled(settings.speech.localCleanupModel)
+            && !ModelLoad.isCompiled(settings.speech.localCleanupModel) {
+            loadLocalCleanupModelIntoRAM(settings.speech.localCleanupModel)
+        }
+    }
+
+    public func openLocalModelsAndCompile(speech: LocalRecognitionChoice? = nil, cleanup: LocalCleanupChoice? = nil) {
+        requestedRootTab = 2
+        openLocalModelsRequested = true
+        if let speech {
+            loadLocalSpeechModelIntoRAM(speech)
+        } else if let cleanup {
+            loadLocalCleanupModelIntoRAM(cleanup)
+        } else {
+            compileActiveUncompiledLocalModelIfNeeded()
+        }
+    }
+
+    public func localRuntimeSubtitle(for state: LocalModelRuntimeState) -> String {
+        switch state {
+        case .inRAM:
+            return L("In RAM")
+        case .installing, .compiling, .loading:
+            return L("Preparing…")
+        case .onDisk(let compiled):
+            return compiled ? L("Compiled, ready to load") : L("Not compiled, compile in app first")
+        case .failed:
+            return L("Needs setup")
+        case .notDownloaded:
+            return L("On-Device ANE")
+        }
+    }
+
+    public func localSpeechPickerSubtitle(_ item: InstalledOnDeviceSpeechModel) -> String {
+        guard let choice = item.recognitionChoice else { return L("On-Device ANE") }
+        return localRuntimeSubtitle(for: localSpeechRuntimeState(choice))
+    }
+
+    public func localCleanupPickerSubtitle(_ choice: LocalCleanupChoice) -> String {
+        localRuntimeSubtitle(for: localCleanupRuntimeState(choice))
+    }
+
     public var activeLocalPrepareModelName: String? {
         activeLocalPrepareModelName(readiness: localReadiness, anePhase: aneModelManager.phase)
     }
@@ -244,13 +314,13 @@ extension AppModel {
         }
         switch readiness.asr {
         case .installing, .loading:
-            return settings.speech.localRecognition.name
+            return readiness.loadedASR?.name ?? settings.speech.localRecognition.name
         default:
             break
         }
         switch readiness.cleanup {
         case .installing, .loading:
-            return settings.speech.localCleanupModel.name
+            return readiness.loadedCleanup?.name ?? settings.speech.localCleanupModel.name
         default:
             break
         }
@@ -305,7 +375,7 @@ extension AppModel {
         return nil
     }
 
-    /// Explicitly compiles (if needed) and loads a downloaded local speech model into RAM without hijacking the active engine.
+    /// Explicitly compiles (if needed) and loads a downloaded local speech model into RAM without hijacking the active engine or selection.
     public func loadLocalSpeechModelIntoRAM(_ choice: LocalRecognitionChoice) {
         guard !isScopeLocked(.speechModel) else { return }
         guard localPrepareBlockedReason(for: choice.name) == nil else { return }
@@ -315,29 +385,21 @@ extension AppModel {
             aneModelManager.precompile()
         case .qwen3_06B:
             if !dictating { aneModelManager.unloadWeightsNow() }
-            settings.speech.localRecognition = .qwen3_06B
             var s = settings.speech
             s.engine = .local
             s.localRecognition = .qwen3_06B
             s.localCleanup = false
             LocalEngines.retry(s, busy: dictating, cleanup: false)
-            saveNow()
             objectWillChange.send()
         }
     }
 
-    /// Explicitly compiles (if needed) and loads a downloaded local cleanup model into RAM.
+    /// Explicitly compiles (if needed) and loads a downloaded local cleanup model into RAM without hijacking the user's selection.
     public func loadLocalCleanupModelIntoRAM(_ choice: LocalCleanupChoice) {
         guard !isScopeLocked(.languageModel) else { return }
         guard localPrepareBlockedReason(for: choice.name) == nil else { return }
         if !dictating { aneModelManager.unloadWeightsNow() }
-        settings.speech.localCleanupModel = choice
-        var s = settings.speech
-        s.engine = .local
-        s.localCleanup = true
-        s.localCleanupModel = choice
-        LocalEngines.retry(s, busy: dictating, cleanup: true)
-        saveNow()
+        LocalEngines.preloadCleanupOnly(choice, busy: dictating)
         objectWillChange.send()
     }
 
@@ -352,9 +414,9 @@ extension AppModel {
         objectWillChange.send()
     }
 
-    /// Explicitly releases local cleanup models from RAM while keeping their files and compiled cache on disk.
+    /// Explicitly releases only the local cleanup model from RAM while keeping recognition resident and compiled caches on disk.
     public func unloadLocalCleanupModelFromRAM(_ choice: LocalCleanupChoice) {
-        LocalEngines.makeRoom()
+        LocalEngines.unloadCleanup()
         objectWillChange.send()
     }
 

@@ -110,6 +110,7 @@ import AppKit
     @Test func evalPrimaryScreensNeverLeakEngineeringTelemetry() throws {
         let allowedFiles: Set<String> = [
             "DeveloperSettings.swift",
+            "DeveloperTelemetryView.swift",
             "DiagnosticsSettings.swift",
             "DiagnosticsViews.swift",
             "OpenSourceLicensesView.swift",

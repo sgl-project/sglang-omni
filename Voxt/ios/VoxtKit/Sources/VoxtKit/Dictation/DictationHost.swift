@@ -40,6 +40,12 @@ public final class DictationHost: ObservableObject {
     private var explicitMainAppRecording = false
     /// The app's words for the local model a take waits for, "" when it waits for none.
     public var waitingMessage: () -> String = { "" }
+    /// Name of the active downloaded local model that still needs foreground compilation, or nil.
+    public var compileNeededModelProvider: () -> String? = { nil }
+    /// Publishes an updated `compileNeededModel` state immediately to the keyboard.
+    public func refreshCompileNeeded() {
+        publish()
+    }
     /// The microphone was let go after idleTimeout: iOS suspends an app in the background soon after.
     public var onIdleEnd: () -> Void = {}
     /// The keyboard came on screen while the session is on.
@@ -512,6 +518,7 @@ public final class DictationHost: ObservableObject {
 
     private func publish() {
         state.mainAppRecording = isExternalRecordingActive() || explicitMainAppRecording
+        state.compileNeededModel = compileNeededModelProvider()
         state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast
         try? channel.publish(state) // the keyboard reads it again on its next beat
     }

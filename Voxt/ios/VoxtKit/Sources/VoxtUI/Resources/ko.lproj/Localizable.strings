@@ -1,4 +1,5 @@
 "%.1f s" = "%.1f초";
+"%.1f%% errors" = "오류 %.1f%%";
 "%.1fx faster than mobile typing" = "모바일 타이핑보다 %.1f배 빠름";
 "%@" = "%@";
 "%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@이(가) 다운로드 중입니다. 완료되기를 기다리거나 일시 중지한 후 %@을(를) 다운로드하세요.";
@@ -22,6 +23,7 @@
 "%d new API key(s) ready to save" = "저장할 수 있는 새 API 키 %d개";
 "%d of %d selected have saved audio" = "선택한 항목 중 %d/%d개에 저장된 오디오가 있습니다";
 "%d providers" = "제공자 %d개";
+"%d runs" = "%d회";
 "%d s" = "%d초";
 "%d selected" = "%d개 선택됨";
 "%d sessions" = "%d개 통합";
@@ -38,6 +40,7 @@
 "1 term" = "용어 1개";
 "1:1" = "1:1 미팅";
 "AI model ready" = "AI 모델 준비 완료";
+"ANE compile" = "ANE 컴파일";
 "API key" = "API 키";
 "API key (optional)" = "API 키(선택)";
 "API keys already saved on this iPhone" = "이 iPhone에 이미 저장된 API 키";
@@ -121,6 +124,7 @@
 "Ask Siri directly" = "Siri에게 바로 말하기";
 "Ask about this recording…" = "이 녹음에 대해 질문…";
 "Ask my recent voice memory in Voxt" = "Voxt의 최근 음성 기억에 질문";
+"Audio DSP" = "오디오 DSP";
 "Audio recording" = "오디오 녹음";
 "Audio recordings" = "오디오 녹음";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "오디오 구간이 기기 내 모델의 처리 한도를 초과했습니다. 더 짧게 녹음하거나 원격 음성 인식 모델을 사용해 보세요.";
@@ -130,9 +134,12 @@
 "Auto-save new summaries" = "새 요약 자동 저장";
 "Auto-space English & numbers" = "영문과 숫자 앞뒤 공백 자동 추가";
 "Available" = "사용 가능";
+"Avg / P95 latency" = "평균 / P95 지연";
 "Background mic" = "백그라운드 마이크";
 "Background mic ready — switch back to speak" = "백그라운드 마이크 준비 완료 — 이전 앱으로 돌아가 말하세요";
 "Base URL, https://…/v1" = "기본 URL, https://…/v1";
+"Battery" = "배터리";
+"Battery drain counts unplugged runs only. Underlying runs are exported inside diagnostics ZIP as telemetry_metrics.json." = "배터리 소모는 미충전 상태 실행만 집계합니다. 원본 데이터는 진단 ZIP의 telemetry_metrics.json으로 내보내집니다.";
 "Bearer token" = "Bearer 토큰";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "두 모델 모두 로드됨: 다듬기가 더 빨리 시작되지만 메모리를 더 많이 사용하며 iOS가 Voxt를 종료할 수 있습니다.";
 "Brand owners" = "브랜드 소유자";
@@ -143,7 +150,9 @@
 "Built-in" = "내장";
 "Built-in providers" = "기본 제공자";
 "Built-in system prompts" = "내장 시스템 프롬프트";
+"By provider and API" = "제공업체 및 API별";
 "By scenario" = "상황별";
+"By stage" = "단계별";
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — UTF-8 인코딩 스프레드시트 표.";
 "Cancel" = "취소";
 "Cancelled" = "취소됨";
@@ -176,6 +185,8 @@
 "Clear all history…" = "전체 기록 지우기…";
 "Clear logs" = "로그 지우기";
 "Clear pickup in noisy places %d times" = "시끄러운 환경에서 또렷하게 인식 %d회";
+"Clear telemetry history" = "텔레메트리 기록 지우기";
+"Clear telemetry history?" = "텔레메트리 기록을 지울까요?";
 "Cloud sync" = "클라우드 동기화";
 "Combine" = "합쳐서 요약";
 "Combine Voxt Summaries" = "Voxt 요약 합치기";
@@ -184,9 +195,12 @@
 "Combined summary created" = "통합 요약을 생성했습니다";
 "Combines every recording captured today into one summary with Action Items." = "오늘 녹음한 모든 내용을 실행 항목이 포함된 하나의 요약으로 합칩니다.";
 "Combining %d items…" = "%d개 항목 통합 중…";
+"Compile %@ before using" = "사용하기 전에 %@을(를) 컴파일하세요";
 "Compile & load" = "컴파일 및 로드";
+"Compile now" = "지금 컴파일";
 "Compiled, in RAM, %@" = "컴파일됨, 메모리 로드됨, %@";
 "Compiled, not in RAM, %@" = "컴파일됨, 메모리 미로드, %@";
+"Compiled, ready to load" = "컴파일됨, 로드 대기";
 "Compiling %@ for ANE (first time takes ~1 min)…" = "%@ 첫 컴파일 중 (약 1분 소요)…";
 "Compiling %@ for ANE… (%d s)" = "%@ 컴파일 중… (%d초)";
 "Compiling for ANE (first time takes ~1 min)…" = "ANE 첫 컴파일 중 (약 1분 소요)…";
@@ -320,6 +334,8 @@
 "Enter a valid speech service address in Settings → Speech models." = "설정 → 음성 인식 모델에서 올바른 주소를 입력하세요.";
 "Enter the API address in Settings → Language models." = "설정 → 언어 모델에서 API 주소를 입력하세요.";
 "Enter your %@ API key in Settings to start using it." = "사용하려면 설정에서 %@ API 키를 입력하세요.";
+"Error rate" = "오류율";
+"Errors" = "오류";
 "Estimated typing time saved: %@" = "예상 절약 타이핑 시간: %@";
 "Everyday dictation" = "일상 받아쓰기";
 "Exact spellings and common mishearings, used by both speech recognition and cleanup." = "정확한 표기와 자주 오인식되는 표현을 등록하면 음성 인식과 다듬기에 모두 활용됩니다.";
@@ -327,10 +343,13 @@
 "Executive" = "핵심 요약";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "기존 문서는 그대로 유지됩니다. 다시 연결하기 전까지 새 항목을 보내지 않습니다.";
 "Experimental" = "실험적";
+"Experimental feature" = "실험적 기능";
+"Experimental: On-Device ANE uses higher memory and battery and may warm up your iPhone. Qwen3.5-0.8B performs single-line cleanup only and ignores custom rules; Qwen3-4B follows custom instructions. Installed models appear automatically in your Speech and Language pickers." = "실험적 기능: 온디바이스 ANE는 메모리와 배터리 사용량이 높고 iPhone이 따뜻해질 수 있습니다. Qwen3.5-0.8B는 한 줄 기본 정리만 수행하며 사용자 규칙을 무시합니다. Qwen3-4B는 사용자 지침을 따릅니다. 설치된 모델은 음성 및 언어 선택기에 자동으로 표시됩니다.";
 "Explore what's new in Voxt" = "Voxt의 새로운 기능 살펴보기";
 "Export" = "내보내기";
 "Export %d files" = "파일 %d개 내보내기";
 "Export (%d)" = "내보내기(%d)";
+"Export diagnostics (.zip)" = "진단 로그 내보내기 (.zip)";
 "Export settings…" = "설정 내보내기…";
 "Failed to load" = "로드 실패";
 "Fair" = "약간 따뜻함";
@@ -343,12 +362,13 @@
 "File format" = "파일 형식";
 "Find Voxt Summaries" = "Voxt 요약 찾기";
 "Finish the current recording before preparing %@." = "%@을(를) 준비하기 전에 현재 녹음을 종료하세요.";
+"First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail." = "첫 ANE 컴파일은 포그라운드에서 약 1분 정도 걸립니다. 컴파일 없이 키보드에서 사용하면 지연되거나 실패할 수 있습니다.";
 "Fix context-specific words, numbers, or formatting after transcription." = "받아쓰기 후 문맥에 맞는 단어, 숫자 또는 서식을 바로잡습니다.";
 "Focus" = "초점";
 "Follow your primary language model" = "기본 언어 모델 사용";
 "Follow your primary speech model" = "기본 음성 인식 모델 사용";
 "Follow-up" = "후속 질문";
-"Follows mid-sentence corrections" = "중간 정정도 반영";
+"Follows custom rules and corrections" = "사용자 규칙, 단락 및 수정 사항 반영";
 "For important text" = "중요한 텍스트용";
 "For translate, rewrite & summaries" = "번역, 다시 쓰기 및 요약용";
 "Formatted transcript, translation, or rewrite" = "다듬기, 번역 또는 다시 쓰기를 거친 텍스트";
@@ -380,6 +400,7 @@
 "Import settings…" = "설정 가져오기…";
 "Import these settings?" = "이 설정을 가져올까요?";
 "Imported settings: %d dictionary terms and %d snippets updated." = "설정을 가져왔습니다: 사전 용어 %d개와 상용구 %d개가 업데이트되었습니다.";
+"In RAM" = "메모리에 로드됨";
 "In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "설정 → 일반 → 키보드 → 키보드에서 Voxt를 추가하고 전체 접근을 허용하세요(키보드가 이 앱과 통신하는 데만 사용되며 외부로 데이터를 보내지 않습니다).";
 "In Shortcuts Automations, run Start Voxt Recording with Run Immediately enabled." = "단축어 자동화에서 'Voxt 녹음 시작'을 실행하고 '즉시 실행'을 켜세요.";
 "In turns: uses less memory, but cleanup starts later." = "번갈아 로드: 메모리를 적게 사용하지만 다듬기가 늦게 시작됩니다.";
@@ -395,7 +416,6 @@
 "Include text content in logs?" = "로그에 텍스트 내용을 포함할까요?";
 "Includes plain-text keys when on; resets automatically after sharing" = "켜면 파일에 평문 키가 포함되며 공유 후 자동으로 꺼집니다";
 "Installed" = "설치됨";
-"Installed models appear automatically in your Speech and Language pickers." = "설치된 모델은 음성 및 언어 모델 선택기에 자동으로 표시됩니다.";
 "Installing %@ (%d%%)…" = "%@ 설치 중 (%d%%)…";
 "Installing %@…" = "%@ 설치 중…";
 "Installing model files…" = "모델 파일 설치 중…";
@@ -442,12 +462,13 @@
 "Last 30 min" = "최근 30분";
 "Last 5 min" = "최근 5분";
 "Last ANE run" = "최근 ANE 실행";
+"Latency" = "지연";
+"Latency, error rates, memory, and battery impact" = "지연 시간, 오류율, 메모리 및 배터리 영향";
 "Later" = "나중에";
 "Latest" = "최근";
 "Let go: low memory" = "메모리 부족으로 해제됨";
 "License text" = "라이선스 전문";
 "Light and quick, for everyday dictation." = "가볍고 빨라 일상적인 받아쓰기에 알맞습니다.";
-"Light cleanup" = "가벼운 정리";
 "Linear teams" = "Linear 팀";
 "Linked summaries" = "연결된 요약";
 "Listening… tap to stop" = "듣는 중… 탭하여 중지";
@@ -481,6 +502,7 @@
 "Memory mode, download source, and run history" = "메모리 모드, 다운로드 소스, 실행 기록";
 "Merged with existing items; nothing on this iPhone is erased." = "기존 항목과 병합되며 이 iPhone의 데이터는 삭제되지 않습니다.";
 "Merges today's notes into one digest" = "오늘 녹음을 하나의 요약으로 통합";
+"Metric" = "지표";
 "Microphone" = "마이크";
 "Model" = "모델";
 "Model ID (e.g. gpt-4.1-mini)" = "모델 ID (예: gpt-4.1-mini)";
@@ -498,6 +520,7 @@
 "Name" = "이름";
 "Name (e.g. Company Gateway)" = "이름 (예: 회사 게이트웨이)";
 "Need the full walkthrough again?" = "전체 가이드를 다시 보시겠어요?";
+"Needs setup" = "설정 필요";
 "New conversation" = "새 대화";
 "New keys save end-to-end encrypted in iCloud Keychain. Existing keys stay untouched." = "새 키는 iCloud 키체인에 종단간 암호화되어 저장되며 기존 키는 유지됩니다.";
 "New keys save in this iPhone's Keychain. Existing keys stay untouched." = "새 키는 이 iPhone의 키체인에 저장되며 기존 키는 유지됩니다.";
@@ -521,6 +544,7 @@
 "No summaries selected." = "선택된 요약이 없습니다.";
 "No summaries yet." = "아직 요약이 없습니다.";
 "No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed." = "Voxt로 전환하지 않으며 마이크 표시등이 계속 켜지지 않습니다. 키보드를 닫거나 화면을 잠그면 일시 중지됩니다. 닫힌 상태에서도 계속 녹음하려면 끄세요.";
+"No telemetry runs recorded in this window." = "이 기간에 기록된 실행이 없습니다.";
 "No terms yet" = "등록된 용어 없음";
 "No transcripts selected." = "선택된 기록이 없습니다.";
 "No writable action found on %@." = "%@에서 쓰기 가능한 작업을 찾을 수 없습니다.";
@@ -528,6 +552,7 @@
 "Noise reduction ready — switch back to speak" = "소음 제거 준비 완료 — 이전 앱으로 돌아가 말하세요";
 "Nominal" = "정상";
 "None" = "없음";
+"Not compiled, compile in app first" = "컴파일 안 됨, 앱에서 먼저 컴파일 필요";
 "Not compiled, not in RAM, %@" = "미컴파일, 메모리 미로드, %@";
 "Not connected: %@" = "연결되지 않음: %@";
 "Not enough free storage to download %@." = "%@을(를) 다운로드할 저장 공간이 부족합니다.";
@@ -544,6 +569,7 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "OAuth 로그인";
 "OK" = "확인";
+"Observability" = "관측 가능성";
 "Off" = "끔";
 "Off (raw transcript)" = "끄기 (원문 유지)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "끄면 키보드 마이크를 처음 탭할 때만 Voxt가 백그라운드 마이크를 시작합니다.";
@@ -551,6 +577,7 @@
 "Omit trailing period" = "문장 끝 마침표 생략";
 "On" = "켬";
 "On-Device ANE" = "기기 내 ANE";
+"On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone." = "온디바이스 ANE 모델은 실험적 기능입니다. 메모리와 배터리를 크게 사용하며 iPhone이 따뜻해질 수 있습니다.";
 "On-device" = "온디바이스";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "온디바이스 모델은 오프라인으로 실행됩니다. 원격 서비스는 지정한 음성과 텍스트만 받으며 API 키는 Apple 키체인에 저장됩니다.";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "한 번의 탭으로 로그, 설정, 구조화된 평가 데이터 및 최근 오디오(선택 시)가 담긴 .zip 파일 하나를 공유합니다. 복사나 파일 선택이 필요 없습니다.";
@@ -599,6 +626,7 @@
 "Paused" = "일시 정지됨";
 "Paused by interruption" = "중단되어 일시 정지됨";
 "Paused to save energy" = "전력 절약을 위해 일시 중지됨";
+"Peak RAM" = "최대 메모리";
 "Performance" = "성능";
 "Permanently reset everything?" = "모든 항목을 영구적으로 재설정할까요?";
 "Personal Automation trigger" = "개인화 자동화 트리거";
@@ -776,6 +804,7 @@
 "Signed in as %@" = "%@(으)로 로그인됨";
 "Signed in to OpenRouter." = "OpenRouter에 로그인되었습니다.";
 "Simplified Chinese" = "중국어 간체";
+"Single-line cleanup (ignores custom rules)" = "한 줄 기본 정리 (사용자 규칙 무시)";
 "Siri & Shortcuts" = "Siri 및 단축어";
 "Siri, Shortcuts, and system recording" = "Siri, 단축어 및 시스템 녹음";
 "Skip" = "건너뛰기";
@@ -845,6 +874,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt 키보드의 마이크를 탭하고 아무 말이나 해 보세요.";
 "Tap to allow so iOS registers microphone access" = "iOS에 마이크 권한을 등록하려면 탭하여 허용하세요";
 "Tap to see why or switch your speech model." = "탭하여 이유를 확인하거나 음성 모델을 전환하세요.";
+"Telemetry & Performance" = "텔레메트리 및 성능";
 "Template" = "템플릿";
 "Template language" = "템플릿 언어";
 "Term, as it must be written" = "표기할 정확한 용어";
@@ -880,6 +910,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "모델을 로드하지 못했습니다. 다시 시도하고, 계속 실패하면 모델을 다시 복사하세요.";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "모델이 이 Voxt 버전과 일치하지 않습니다. 기존 모델 폴드러를 삭제하고 이 버전에 맞는 모델을 복사하세요.";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "모델이 완전히 복사되지 않았습니다. 다시 복사하고 복사가 완료될 때까지 기다리세요.";
+"Thermal states" = "발열 상태";
 "Thinking…" = "생각 중…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Voxt에서 테스트된 서드파티 오픈 모델이며 Hugging Face에서 직접 다운로드됩니다.";
 "Third-party trademarks" = "타사 상표";
@@ -894,12 +925,15 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "%d개의 전사, 요약 및 저장된 녹음을 모두 삭제합니다. 누적 음성 통계는 유지됩니다.";
 "Time range" = "기간";
 "Time saved" = "절약한 시간";
+"Time window" = "시간 범위";
 "Timed out waiting for the recording transcript to finish." = "녹음 전사 완료 대기 시간이 초과되었습니다.";
 "Today" = "오늘";
 "Toggle recording from Action Button, Back Tap, or Meeting Focus" = "동작 버튼, 뒷면 탭으로 녹음 전환 또는 회의 집중 모드 연동";
 "Token auth" = "토큰 인증";
 "Too noisy — open Voxt for noise cancel" = "주변이 시끄러워요 — Voxt를 열어 소음 제거 켜기";
 "Total" = "전체";
+"Total runs" = "총 실행 횟수";
+"Total utterance" = "전체 발화";
 "Trademarks" = "상표 안내";
 "Transcribe" = "받아쓰기";
 "Transcribe system prompt" = "받아쓰기 시스템 프롬프트";
@@ -930,6 +964,7 @@
 "Underlying recordings will be kept." = "원본 녹음은 그대로 유지됩니다.";
 "Unload" = "메모리 해제";
 "Unload RAM now" = "지금 RAM 해제";
+"Unplugged battery drain" = "미충전 배터리 소모";
 "Unsupported" = "지원 안 됨";
 "Unsupported language model API: %@" = "지원하지 않는 언어 모델 API: %@";
 "Up to date" = "최신 버전";

@@ -282,6 +282,7 @@ struct ActiveSpeechPickerSheet: View {
     @State private var expandedAllAccountIDs: Set<String> = []
     @State private var initializedCollapse = false
     @State private var showingLongRolePicker = false
+    @State private var pendingCompileSpeech: AppModel.InstalledOnDeviceSpeechModel?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
 
@@ -493,7 +494,7 @@ struct ActiveSpeechPickerSheet: View {
                             ForEach(aneItems) { item in
                                 localRow(
                                     title: item.title,
-                                    subtitle: item.subtitle,
+                                    subtitle: model.localSpeechPickerSubtitle(item),
                                     icon: "cpu",
                                     item: item,
                                     engine: item.engine,
@@ -730,6 +731,28 @@ struct ActiveSpeechPickerSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .alert(
+            L("Compile %@ before using", pendingCompileSpeech?.title ?? ""),
+            isPresented: Binding(
+                get: { pendingCompileSpeech != nil },
+                set: { if !$0 { pendingCompileSpeech = nil } }
+            )
+        ) {
+            Button(L("Cancel"), role: .cancel) {
+                pendingCompileSpeech = nil
+            }
+            Button(L("Compile now")) {
+                if let item = pendingCompileSpeech {
+                    model.activateLocalANESpeech(item)
+                    let choice = item.recognitionChoice
+                    pendingCompileSpeech = nil
+                    dismiss()
+                    model.openLocalModelsAndCompile(speech: choice)
+                }
+            }
+        } message: {
+            Text(L("First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail."))
+        }
     }
 
     private var quickAccessRefs: [String] {
@@ -758,10 +781,10 @@ struct ActiveSpeechPickerSheet: View {
             localRow(title: L("Apple Speech"), subtitle: L("Apple Speech"), icon: "waveform", engine: .onDevice, selected: isAppleActive)
         } else if ref == "local::local" {
             let item = installedLocalANE.first(where: { $0.recognitionChoice == model.settings.speech.localRecognition })
-            localRow(title: model.settings.speech.localRecognition.name, subtitle: L("On-Device ANE"), icon: "cpu", item: item, engine: .local, selected: isVoxtActive)
+            localRow(title: model.settings.speech.localRecognition.name, subtitle: item.map { model.localSpeechPickerSubtitle($0) } ?? L("On-Device ANE"), icon: "cpu", item: item, engine: .local, selected: isVoxtActive)
         } else if ref == "local::localANE" {
             let item = installedLocalANE.first(where: { $0.recognitionChoice == .qwen3_17B })
-            localRow(title: L("Qwen3-ASR 1.7B"), subtitle: L("On-Device ANE"), icon: "cpu", item: item, engine: .localANE, selected: isQwenActive)
+            localRow(title: L("Qwen3-ASR 1.7B"), subtitle: item.map { model.localSpeechPickerSubtitle($0) } ?? L("On-Device ANE"), icon: "cpu", item: item, engine: .localANE, selected: isQwenActive)
         } else if let parsed = AppModel.parseModelRefKey(ref),
                   let account = model.configuredSpeechAccounts.first(where: { $0.id == parsed.accountID }),
                   let slotID = model.speechSlotID(for: account) {
@@ -772,6 +795,13 @@ struct ActiveSpeechPickerSheet: View {
     private func localRow(title: String, subtitle: String, icon: String = "cpu", choice: LocalRecognitionChoice? = nil, item: AppModel.InstalledOnDeviceSpeechModel? = nil, engine: SpeechEngineKind, selected: Bool) -> some View {
         Button {
             VoxtHaptics.selection()
+            if onSelect == nil,
+               let item,
+               let recognitionChoice = item.recognitionChoice,
+               case .onDisk(compiled: false) = model.localSpeechRuntimeState(recognitionChoice) {
+                pendingCompileSpeech = item
+                return
+            }
             if let onSelect {
                 onSelect(.local(engine))
             } else if let item {
@@ -896,6 +926,7 @@ struct ActiveLanguagePickerSheet: View {
     @State private var expandedAllAccountIDs: Set<String> = []
     @State private var initializedCollapse = false
     @State private var showingSummaryRolePicker = false
+    @State private var pendingCompileCleanup: LocalCleanupChoice?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
 
@@ -1293,6 +1324,27 @@ struct ActiveLanguagePickerSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .alert(
+            L("Compile %@ before using", pendingCompileCleanup?.name ?? ""),
+            isPresented: Binding(
+                get: { pendingCompileCleanup != nil },
+                set: { if !$0 { pendingCompileCleanup = nil } }
+            )
+        ) {
+            Button(L("Cancel"), role: .cancel) {
+                pendingCompileCleanup = nil
+            }
+            Button(L("Compile now")) {
+                if let choice = pendingCompileCleanup {
+                    model.cleanUpDictation(with: choice)
+                    pendingCompileCleanup = nil
+                    dismiss()
+                    model.openLocalModelsAndCompile(cleanup: choice)
+                }
+            }
+        } message: {
+            Text(L("First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail."))
+        }
     }
 
     private var quickAccessRefs: [String] {
@@ -1310,6 +1362,10 @@ struct ActiveLanguagePickerSheet: View {
     private func localCleanupRow(_ choice: LocalCleanupChoice) -> some View {
         Button {
             VoxtHaptics.selection()
+            if case .onDisk(compiled: false) = model.localCleanupRuntimeState(choice) {
+                pendingCompileCleanup = choice
+                return
+            }
             model.cleanUpDictation(with: choice)
             dismiss()
         } label: {
@@ -1319,7 +1375,7 @@ struct ActiveLanguagePickerSheet: View {
                     Text(verbatim: choice.name)
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
-                    Text(choice == .qwen35_08B ? L("Light cleanup") : L("Follows mid-sentence corrections"))
+                    Text(model.localCleanupPickerSubtitle(choice))
                         .voxtText(.caption)
                         .foregroundStyle(theme.colors.textSecondary.color)
                 }

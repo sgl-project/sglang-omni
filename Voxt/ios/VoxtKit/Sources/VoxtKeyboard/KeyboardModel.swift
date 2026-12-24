@@ -148,6 +148,8 @@ public final class KeyboardModel: ObservableObject {
     /// Shown briefly after a dismiss-paused Route B recording finishes so users know the mic paused
     /// while closed and can 1-tap straight to Settings -> Voxt keyboard mic toggle (`voxt://settings/mic`).
     @Published public private(set) var showPausedWhileClosedPill = false
+    /// Non-nil when the active local model is downloaded but not yet compiled in the foreground.
+    @Published public private(set) var compileNeededModel: String? = nil
     private var sessionWasResumedAfterDismiss = false
 
     public var isRecording: Bool { stage != nil }
@@ -1058,6 +1060,10 @@ public final class KeyboardModel: ObservableObject {
         openApp(DictationChannel.keyboardMicSettingsURL)
     }
 
+    public func openLocalModelsToCompile() {
+        openApp(DictationChannel.localModelsCompileURL)
+    }
+
     private static func dismissStoppedNote(language: String) -> String {
         K("Recording stopped when keyboard closed.", language: language)
     }
@@ -1591,6 +1597,12 @@ public final class KeyboardModel: ObservableObject {
         }
         let waiting = state.map { $0.phase == .processing && $0.isAlive(at: now) ? $0.message : "" } ?? ""
         if waitingMessage != waiting { waitingMessage = waiting }
+        let nextCompileNeeded: String? = {
+            guard let state, stage == nil, state.phase != .recording, state.phase != .processing else { return nil }
+            let trimmed = state.compileNeededModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }()
+        if compileNeededModel != nextCompileNeeded { compileNeededModel = nextCompileNeeded }
         guard let state else {
             if saved != nil { saved = nil }
             show(inKeyboardBackend?.isAvailable == true ? .ready : .off)

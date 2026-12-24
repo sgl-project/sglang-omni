@@ -1,4 +1,5 @@
 "%.1f s" = "%.1f 秒";
+"%.1f%% errors" = "出错率 %.1f%%";
 "%.1fx faster than mobile typing" = "比手机打字快 %.1f 倍";
 "%@" = "%@ 字";
 "%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ 正在下载中。请等待其完成或先暂停它，再下载 %@。";
@@ -22,6 +23,7 @@
 "%d new API key(s) ready to save" = "包含 %d 个新 API 密钥可保存";
 "%d of %d selected have saved audio" = "%d / %d 条包含已保存音频";
 "%d providers" = "%d 个提供方";
+"%d runs" = "%d 次";
 "%d s" = "%d 秒";
 "%d selected" = "已选 %d 项";
 "%d sessions" = "%d 段录音";
@@ -38,6 +40,7 @@
 "1 term" = "1 个词条";
 "1:1" = "一对一";
 "AI model ready" = "AI 模型已就绪";
+"ANE compile" = "ANE 编译";
 "API key" = "API 密钥";
 "API key (optional)" = "API 密钥（可不填）";
 "API keys already saved on this iPhone" = "本机已存有对应 API 密钥";
@@ -121,6 +124,7 @@
 "Ask Siri directly" = "可直接对 Siri 说";
 "Ask about this recording…" = "针对这条记录提问…";
 "Ask my recent voice memory in Voxt" = "在 Voxt 追问近期语音记忆";
+"Audio DSP" = "音频降噪";
 "Audio recording" = "原始录音";
 "Audio recordings" = "音频文件";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "这段音频超出了本机神经网络模型的单段上限，请尝试更短录音或切换云端语音识别模型。";
@@ -130,9 +134,12 @@
 "Auto-save new summaries" = "自动保存新总结";
 "Auto-space English & numbers" = "英文、数字前后加空格";
 "Available" = "可用";
+"Avg / P95 latency" = "平均 / P95 时延";
 "Background mic" = "后台收音";
 "Background mic ready — switch back to speak" = "后台收音已就绪，切回刚才的 App 即可说话";
 "Base URL, https://…/v1" = "基础地址，https://…/v1";
+"Battery" = "电量";
+"Battery drain counts unplugged runs only. Underlying runs are exported inside diagnostics ZIP as telemetry_metrics.json." = "电量消耗仅统计未充电时的运行。底层明细会以 telemetry_metrics.json 一并打包进诊断 ZIP。";
 "Bearer token" = "Bearer 令牌";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "都留在内存里：整理开始得更快，但占内存多，iOS 可能会关闭 Voxt。";
 "Brand owners" = "品牌权利方";
@@ -143,7 +150,9 @@
 "Built-in" = "内置";
 "Built-in providers" = "内置模型提供方";
 "Built-in system prompts" = "内置系统提示词模板";
+"By provider and API" = "按提供方和 API";
 "By scenario" = "按场景指定";
+"By stage" = "按阶段";
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — 表格格式（UTF-8 编码，可直接用表格软件打开）。";
 "Cancel" = "取消";
 "Cancelled" = "已取消";
@@ -176,6 +185,8 @@
 "Clear all history…" = "清空全部历史…";
 "Clear logs" = "清空日志";
 "Clear pickup in noisy places %d times" = "在嘈杂环境中清晰拾音 %d 次";
+"Clear telemetry history" = "清空遥测历史";
+"Clear telemetry history?" = "确定清空遥测历史？";
 "Cloud sync" = "云同步";
 "Combine" = "合并总结";
 "Combine Voxt Summaries" = "合并 Voxt 总结";
@@ -184,9 +195,12 @@
 "Combined summary created" = "合并总结已生成";
 "Combines every recording captured today into one summary with Action Items." = "将今天录下的所有内容合并成一份带待办事项的总结。";
 "Combining %d items…" = "正在合并 %d 条记录…";
+"Compile %@ before using" = "使用前请先编译 %@";
 "Compile & load" = "编译并加载";
+"Compile now" = "立即编译";
 "Compiled, in RAM, %@" = "已编译，已在内存，%@";
 "Compiled, not in RAM, %@" = "已编译，未在内存，%@";
+"Compiled, ready to load" = "已编译，待加载";
 "Compiling %@ for ANE (first time takes ~1 min)…" = "正在首次编译 %@（约需 1 分钟）…";
 "Compiling %@ for ANE… (%d s)" = "正在编译 %@（%d 秒）…";
 "Compiling for ANE (first time takes ~1 min)…" = "正在首次编译到 ANE（约需 1 分钟）…";
@@ -320,6 +334,8 @@
 "Enter a valid speech service address in Settings → Speech models." = "请在「设置 → 语音识别模型」中填写有效的接口地址。";
 "Enter the API address in Settings → Language models." = "请在“设置 → 语言模型”中填写 API 地址。";
 "Enter your %@ API key in Settings to start using it." = "前往设置填写你的 %@ API 密钥即可开始使用。";
+"Error rate" = "出错率";
+"Errors" = "出错";
 "Estimated typing time saved: %@" = "预计省下打字：%@";
 "Everyday dictation" = "日常听写";
 "Exact spellings and common mishearings, used by both speech recognition and cleanup." = "单独添加固定写法和常见错听，语音识别和整理都会参考。";
@@ -327,10 +343,13 @@
 "Executive" = "高层摘要";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "已有文档不会受影响；在重新连接前，Voxt 将不再向其发送新内容。";
 "Experimental" = "实验功能";
+"Experimental feature" = "实验性功能";
+"Experimental: On-Device ANE uses higher memory and battery and may warm up your iPhone. Qwen3.5-0.8B performs single-line cleanup only and ignores custom rules; Qwen3-4B follows custom instructions. Installed models appear automatically in your Speech and Language pickers." = "实验性功能：本机 ANE 会增加内存和电量消耗并可能使 iPhone 发热。Qwen3.5-0.8B 仅做单行基础整理，不遵循自定义规则或分段；Qwen3-4B 支持完整指令。已安装模型会自动出现在语音和语言选择器中。";
 "Explore what's new in Voxt" = "探索 Voxt 新能力";
 "Export" = "导出";
 "Export %d files" = "导出 %d 个文件";
 "Export (%d)" = "导出（%d 项）";
+"Export diagnostics (.zip)" = "导出诊断日志 (.zip)";
 "Export settings…" = "导出配置…";
 "Failed to load" = "加载失败";
 "Fair" = "偏温";
@@ -343,12 +362,13 @@
 "File format" = "文件格式";
 "Find Voxt Summaries" = "查找 Voxt 总结";
 "Finish the current recording before preparing %@." = "请先结束当前录音，再准备 %@。";
+"First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail." = "首次在前台编译 ANE 约需 1 分钟。如果未先编译直接切去键盘使用，可能会导致卡顿或失败。";
 "Fix context-specific words, numbers, or formatting after transcription." = "识别后按语境修正易混词、数字或格式";
 "Focus" = "补充要求";
 "Follow your primary language model" = "与默认语言模型一致";
 "Follow your primary speech model" = "与默认语音识别模型一致";
 "Follow-up" = "追问";
-"Follows mid-sentence corrections" = "边说边改口也能跟上";
+"Follows custom rules and corrections" = "支持自定义规则、分段和改口修正";
 "For important text" = "重要内容更准";
 "For translate, rewrite & summaries" = "用于翻译、改写和总结";
 "Formatted transcript, translation, or rewrite" = "经模型整理、翻译或改写后的结果";
@@ -380,6 +400,7 @@
 "Import settings…" = "导入配置…";
 "Import these settings?" = "要导入这些配置吗？";
 "Imported settings: %d dictionary terms and %d snippets updated." = "已导入配置：新增或更新 %d 条词典、%d 条常用短语。";
+"In RAM" = "已在内存中";
 "In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "在“设置 → 通用 → 键盘 → 键盘”中添加 Voxt，并打开“完全访问”（键盘靠它连上本 App，不会把内容发到别处）。";
 "In Shortcuts Automations, run Start Voxt Recording with Run Immediately enabled." = "在快捷指令「自动化」中选择「开始 Voxt 录音」，并开启「立即运行」。";
 "In turns: uses less memory, but cleanup starts later." = "轮流加载：占内存少，但整理开始得晚一些。";
@@ -395,7 +416,6 @@
 "Include text content in logs?" = "确认在日志中包含文本内容？";
 "Includes plain-text keys when on; resets automatically after sharing" = "开启后文件含明文密钥，分享完自动关闭";
 "Installed" = "已安装";
-"Installed models appear automatically in your Speech and Language pickers." = "模型下载后会自动出现在对应的语音和语言模型选择器中。";
 "Installing %@ (%d%%)…" = "正在安装 %@（%d%%）…";
 "Installing %@…" = "正在安装 %@…";
 "Installing model files…" = "正在安装模型文件…";
@@ -442,12 +462,13 @@
 "Last 30 min" = "最近 30 分钟";
 "Last 5 min" = "最近 5 分钟";
 "Last ANE run" = "最近一次 ANE 实测";
+"Latency" = "时延";
+"Latency, error rates, memory, and battery impact" = "各阶段时延、出错率、内存和电量消耗";
 "Later" = "稍后提醒";
 "Latest" = "最近";
 "Let go: low memory" = "内存不足，已释放";
 "License text" = "协议全文";
 "Light and quick, for everyday dictation." = "轻快，适合日常听写。";
-"Light cleanup" = "轻量整理";
 "Linear teams" = "Linear 团队";
 "Linked summaries" = "关联总结";
 "Listening… tap to stop" = "正在聆听… 轻点停止";
@@ -481,6 +502,7 @@
 "Memory mode, download source, and run history" = "内存策略、下载源和运行记录";
 "Merged with existing items; nothing on this iPhone is erased." = "与现有内容合并，不会抹掉本机已有词条。";
 "Merges today's notes into one digest" = "把今天零碎录音合并为一份总结";
+"Metric" = "指标";
 "Microphone" = "麦克风";
 "Model" = "模型";
 "Model ID (e.g. gpt-4.1-mini)" = "模型 ID（例如 gpt-4.1-mini）";
@@ -498,6 +520,7 @@
 "Name" = "名称";
 "Name (e.g. Company Gateway)" = "名称（如：公司网关）";
 "Need the full walkthrough again?" = "需要重新查看完整引导？";
+"Needs setup" = "需要设置";
 "New conversation" = "新对话";
 "New keys save end-to-end encrypted in iCloud Keychain. Existing keys stay untouched." = "新密钥会端到端加密存入 iCloud 钥匙串，已有密钥不会被覆盖。";
 "New keys save in this iPhone's Keychain. Existing keys stay untouched." = "新密钥会存入本机钥匙串，已有密钥不会被覆盖。";
@@ -521,6 +544,7 @@
 "No summaries selected." = "未选择任何总结。";
 "No summaries yet." = "还没有总结。";
 "No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed." = "不用切回 Voxt，平时顶部也不常亮麦克风；收起键盘或锁屏时会暂停。如果希望收起键盘或锁屏时也能继续录，关掉这个开关即可。";
+"No telemetry runs recorded in this window." = "该时间范围内暂无记录。";
 "No terms yet" = "还没有词条";
 "No transcripts selected." = "未选择任何转录记录。";
 "No writable action found on %@." = "%@ 未提供可用的写入动作。";
@@ -528,6 +552,7 @@
 "Noise reduction ready — switch back to speak" = "系统降噪已开启，切回刚才的 App 即可说话";
 "Nominal" = "正常";
 "None" = "无";
+"Not compiled, compile in app first" = "未编译，需先在 App 内编译";
 "Not compiled, not in RAM, %@" = "未编译，未在内存，%@";
 "Not connected: %@" = "未连接：%@";
 "Not enough free storage to download %@." = "可用存储空间不足，无法下载 %@。";
@@ -544,6 +569,7 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "一键 OAuth 登录";
 "OK" = "好的";
+"Observability" = "可观测性";
 "Off" = "已关闭";
 "Off (raw transcript)" = "关闭（保留转录原文）";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "关闭后，只有第一次点键盘麦克风时才会打开 Voxt 开启后台收音。";
@@ -551,6 +577,7 @@
 "Omit trailing period" = "省略句末句号";
 "On" = "已开启";
 "On-Device ANE" = "本机 ANE";
+"On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone." = "本机 ANE 模型属于实验性功能，会显著增加内存和电量消耗，并可能导致 iPhone 发热。";
 "On-device" = "本机引擎";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "本机模型完全离线识别；远程服务仅向你选定的提供方发送数据，API 密钥存放在 Apple 钥匙串中。";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "点一下即可直接发出单个 .zip（含日志、配置、结构化评测样本及最近录音），无需复制粘贴或手动挑文件。";
@@ -599,6 +626,7 @@
 "Paused" = "已暂停";
 "Paused by interruption" = "因系统中断已暂停";
 "Paused to save energy" = "为省电已暂停";
+"Peak RAM" = "峰值内存";
 "Performance" = "性能耗时";
 "Permanently reset everything?" = "最后确认：彻底清零？";
 "Personal Automation trigger" = "创建个人自动化触发器";
@@ -776,6 +804,7 @@
 "Signed in as %@" = "已登录：%@";
 "Signed in to OpenRouter." = "已登录 OpenRouter。";
 "Simplified Chinese" = "简体中文";
+"Single-line cleanup (ignores custom rules)" = "单行基础整理（不遵循自定义规则）";
 "Siri & Shortcuts" = "Siri 和快捷指令";
 "Siri, Shortcuts, and system recording" = "Siri、快捷指令和系统录音";
 "Skip" = "跳过";
@@ -824,7 +853,7 @@
 "Summarize Today's Voxt Recordings" = "总结今日 Voxt 录音";
 "Summarize highlights, risks, and next week's priorities." = "汇总本周重点进展、风险和下周优先事项。";
 "Summarize today's recordings in Voxt" = "总结我在 Voxt 的今日录音";
-"Summary" = "总结";
+"Summary" = "总览";
 "Summary + Transcript" = "总结 + 逐字稿";
 "Summary created" = "总结已生成";
 "Summary model" = "总结语言模型";
@@ -845,6 +874,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "点按 Voxt 键盘上的麦克风，随便说一句试试。";
 "Tap to allow so iOS registers microphone access" = "点一下授权，让 Voxt 可以使用麦克风";
 "Tap to see why or switch your speech model." = "轻点查看原因或切换语音识别模型。";
+"Telemetry & Performance" = "遥测和性能分析";
 "Template" = "模板";
 "Template language" = "模板语言";
 "Term, as it must be written" = "词条（按正确写法）";
@@ -880,6 +910,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "模型加载失败。请重试；如果一直失败，请重新拷贝模型。";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "模型和这个版本的 Voxt 不匹配。请先删除旧的模型文件夹，再拷贝这个版本的模型。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "模型没有拷贝完整。请重新拷贝，并等拷贝完成。";
+"Thermal states" = "发热状态";
 "Thinking…" = "正在思考…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "已在 Voxt 上测试的第三方开源模型，直接从 Hugging Face 下载。";
 "Third-party trademarks" = "第三方商标";
@@ -894,12 +925,15 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "这将清空全部 %d 条转录、总结和已保存录音，累计语音统计仍会保留。";
 "Time range" = "时间范围";
 "Time saved" = "省下打字";
+"Time window" = "时间范围";
 "Timed out waiting for the recording transcript to finish." = "等待录音转录完成超时。";
 "Today" = "今天";
 "Toggle recording from Action Button, Back Tap, or Meeting Focus" = "支持操作按钮、轻点背面一键开关录音，也可搭配会议专注自动启停";
 "Token auth" = "令牌认证";
 "Too noisy — open Voxt for noise cancel" = "环境太吵，打开 Voxt 开启降噪";
 "Total" = "总耗时";
+"Total runs" = "总运行次数";
+"Total utterance" = "单次完整听写";
 "Trademarks" = "商标声明";
 "Transcribe" = "转录";
 "Transcribe system prompt" = "转录系统提示词";
@@ -930,6 +964,7 @@
 "Underlying recordings will be kept." = "原录音将完整保留。";
 "Unload" = "释放内存";
 "Unload RAM now" = "立即释放内存";
+"Unplugged battery drain" = "未充电耗电";
 "Unsupported" = "不支持";
 "Unsupported language model API: %@" = "暂不支持的语言模型接口：%@";
 "Up to date" = "已是最新";

@@ -387,6 +387,9 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var lastResumeError: String?
     @Published public private(set) var lastResumeProblem: SessionProblem?
     @Published public private(set) var activeInputDevice: String?
+    private var telemetryStartBatteryPct: Int?
+    private var telemetryStartBatteryCharging: Bool = false
+    private var telemetryStartResidentMB: Double?
     @Published public private(set) var liveTranscript = ""
     @Published public private(set) var liveSegments: [KotoSpeakerSegment] = []
     @Published public private(set) var liveNotes: [KotoSessionNote] = []
@@ -750,6 +753,10 @@ public final class VoiceSession: ObservableObject {
             activeInputDevice = env.recorder.activeInputDeviceName
             continuity.beginSession()
             state = .recording
+            let bat = TelemetryAnalytics.currentBatterySample()
+            telemetryStartBatteryPct = bat.percent
+            telemetryStartBatteryCharging = bat.charging
+            telemetryStartResidentMB = TelemetryAnalytics.currentResidentMB()
             let startSnapshot = effectiveSettingsSnapshot()
             env.diagnostics.record(.session, "session.start", fields: [
                 "feature": feature.rawValue,
@@ -2257,6 +2264,35 @@ public final class VoiceSession: ObservableObject {
                 ttftMs: aneRun?.ttftMs,
                 chunks: aneRun?.chunks
             )
+            let endBat = TelemetryAnalytics.currentBatterySample()
+            let endResident = TelemetryAnalytics.currentResidentMB()
+            let batDelta: Double? = {
+                guard let before = telemetryStartBatteryPct, let after = endBat.percent, !telemetryStartBatteryCharging, !endBat.charging else { return nil }
+                return Double(max(0, before - after))
+            }()
+            let peakMB: Double? = {
+                let value = max(telemetryStartResidentMB ?? 0, endResident ?? 0)
+                return value > 0 ? value : nil
+            }()
+            env.diagnostics.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+                source: "app",
+                stage: "utterance",
+                speechProvider: speechLabel,
+                llmProvider: llmLabel,
+                audioDurationMs: Int((latestRecordingSeconds ?? 0) * 1000.0),
+                totalMs: stopToDoneMs,
+                dspMs: dspMs,
+                asrMs: asrMs,
+                llmMs: llmMs,
+                success: true,
+                batteryBeforePct: telemetryStartBatteryPct,
+                batteryAfterPct: endBat.percent,
+                batteryDeltaPct: batDelta,
+                batteryCharging: telemetryStartBatteryCharging || endBat.charging,
+                residentMB: endResident,
+                peakResidentMB: peakMB,
+                thermalState: TelemetryAnalytics.currentThermalState()
+            ))
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
@@ -2328,6 +2364,53 @@ public final class VoiceSession: ObservableObject {
     private func finish(problem: SessionProblem) {
         guard !Task.isCancelled else { return }
         env.diagnostics.record(.session, "session.failed", fields: ["problem": String(describing: problem)])
+        let snap = effectiveSettingsSnapshot()
+        let speechLabel: String = {
+            if snap.speech.engine == .onDevice {
+                return snap.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+            }
+            if snap.speech.engine == .local { return snap.speech.localRecognition.name }
+            let label = snap.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snap.speech.preset : label
+        }()
+        let llmLabel: String = {
+            if let model = snap.speech.localCleanupName(for: feature) { return model }
+            let label = snap.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snap.languageModel.preset : label
+        }()
+        let errCat: String = {
+            switch problem {
+            case .noSpeech, .speechNotAuthorized, .notOffline, .speech, .speechConfig: return "asr"
+            case .languageModel, .config, .missing, .notTranslated, .truncated, .emptyAnswer: return "llm"
+            default: return "session"
+            }
+        }()
+        let endBat = TelemetryAnalytics.currentBatterySample()
+        let endResident = TelemetryAnalytics.currentResidentMB()
+        let batDelta: Double? = {
+            guard let before = telemetryStartBatteryPct, let after = endBat.percent, !telemetryStartBatteryCharging, !endBat.charging else { return nil }
+            return Double(max(0, before - after))
+        }()
+        let peakMB: Double? = {
+            let value = max(telemetryStartResidentMB ?? 0, endResident ?? 0)
+            return value > 0 ? value : nil
+        }()
+        env.diagnostics.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            source: "app",
+            stage: "utterance",
+            speechProvider: speechLabel,
+            llmProvider: llmLabel,
+            audioDurationMs: latestRecordingSeconds.map { Int($0 * 1000.0) },
+            success: false,
+            errorCategory: errCat,
+            batteryBeforePct: telemetryStartBatteryPct,
+            batteryAfterPct: endBat.percent,
+            batteryDeltaPct: batDelta,
+            batteryCharging: telemetryStartBatteryCharging || endBat.charging,
+            residentMB: endResident,
+            peakResidentMB: peakMB,
+            thermalState: TelemetryAnalytics.currentThermalState()
+        ))
         keepTake(.failed, problem: problem)
         elapsedRecordedSeconds = 0
         state = .failed(problem)

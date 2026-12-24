@@ -348,4 +348,21 @@ import VoxtBridge
             #expect(p0.stroke.description != p1.stroke.description)
         }
     }
+
+    @Test func siriWaveNeverFreezesInKeyboardExtensionBackgroundScenePhase() throws {
+        // Keyboard extensions host SwiftUI inside UIHostingController where scenePhase is .background.
+        #expect(!VoxtSiriWave.shouldPauseTimeline(isActive: true, reduceMotion: false, isBackground: true, observeScenePhase: false))
+        #expect(VoxtSiriWave.shouldPauseTimeline(isActive: true, reduceMotion: false, isBackground: true, observeScenePhase: true))
+        #expect(VoxtSiriWave.shouldPauseTimeline(isActive: true, reduceMotion: true, isBackground: false, observeScenePhase: false))
+        #expect(VoxtSiriWave.shouldPauseTimeline(isActive: false, reduceMotion: false, isBackground: false, observeScenePhase: false))
+
+        let testFile = URL(fileURLWithPath: #filePath)
+        let keyboardViewURL = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxtKeyboard/KeyboardView.swift")
+        let keyboardSrc = try String(contentsOf: keyboardViewURL, encoding: .utf8)
+        #expect(keyboardSrc.contains("observeScenePhase: false"), "KeyboardView must pass observeScenePhase: false so VoxtSiriWave flows horizontally in extensions")
+    }
 }

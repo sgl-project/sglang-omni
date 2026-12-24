@@ -466,6 +466,11 @@ public struct KeyboardView: View {
                         model.dismissRecovery()
                     }
                 }
+            } else if let compileModel = model.compileNeededModel {
+                VoxtKeyPill(String(format: K("Compile %@ in Voxt"), compileModel), symbol: "cpu") {
+                    VoxtHaptics.lightImpact()
+                    model.openLocalModelsToCompile()
+                }
             } else {
                 Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
                     .font(.system(size: 12, weight: .medium))
@@ -738,14 +743,21 @@ public struct KeyboardView: View {
                 }
                 .frame(width: 106, height: 106)
 
-                Text(K("Open Voxt once so iOS keeps the mic ready"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.85)
-                    .frame(minHeight: 26)
-                    .padding(.horizontal, VoxtSpacing.sp5)
+                if let compileModel = model.compileNeededModel {
+                    VoxtKeyPill(String(format: K("Compile %@ in Voxt"), compileModel), symbol: "cpu") {
+                        VoxtHaptics.lightImpact()
+                        model.openLocalModelsToCompile()
+                    }
+                } else {
+                    Text(K("Open Voxt once so iOS keeps the mic ready"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .frame(minHeight: 26)
+                        .padding(.horizontal, VoxtSpacing.sp5)
+                }
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -1008,6 +1020,7 @@ private struct KeyboardListeningCapsule: View {
             width: width,
             height: 54,
             accessibilityLabel: accessibilityLabel,
+            observeScenePhase: false,
             action: onFinish
         )
         .onReceive(model.$status) { status in

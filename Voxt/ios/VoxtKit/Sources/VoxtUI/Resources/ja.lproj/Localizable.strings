@@ -1,4 +1,5 @@
 "%.1f s" = "%.1f 秒";
+"%.1f%% errors" = "エラー率 %.1f%%";
 "%.1fx faster than mobile typing" = "スマホ入力より %.1f 倍高速";
 "%@" = "%@ 文字";
 "%@ is currently downloading. Wait for it to finish or pause it before downloading %@." = "%@ をダウンロード中です。完了を待つか一時停止してから %@ をダウンロードしてください。";
@@ -22,6 +23,7 @@
 "%d new API key(s) ready to save" = "%d 件の新しい API キーを保存できます";
 "%d of %d selected have saved audio" = "選択中の %d / %d 件に音声が保存されています";
 "%d providers" = "%d 個のプロバイダー";
+"%d runs" = "%d 回";
 "%d s" = "%d秒";
 "%d selected" = "%d 件を選択中";
 "%d sessions" = "%d 件の統合";
@@ -38,6 +40,7 @@
 "1 term" = "1 件の用語";
 "1:1" = "1対1";
 "AI model ready" = "AI モデルの準備完了";
+"ANE compile" = "ANE コンパイル";
 "API key" = "API キー";
 "API key (optional)" = "API キー（任意）";
 "API keys already saved on this iPhone" = "API キーはこの iPhone に保存済みです";
@@ -121,6 +124,7 @@
 "Ask Siri directly" = "Siri にそのまま話しかける";
 "Ask about this recording…" = "この録音について質問…";
 "Ask my recent voice memory in Voxt" = "Voxt で最近の音声メモリに質問";
+"Audio DSP" = "音声 DSP";
 "Audio recording" = "録音音声";
 "Audio recordings" = "音声録音";
 "Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model." = "音声区間がオンデバイスモデルの処理上限を超えました。短い録音かリモート音声認識モデルをお試しください。";
@@ -130,9 +134,12 @@
 "Auto-save new summaries" = "新しい要約を自動保存";
 "Auto-space English & numbers" = "英字・数字の前後にスペース";
 "Available" = "利用可能";
+"Avg / P95 latency" = "平均 / P95 遅延";
 "Background mic" = "バックグラウンドマイク";
 "Background mic ready — switch back to speak" = "バックグラウンドマイク準備完了 — 元のアプリに戻って話せます";
 "Base URL, https://…/v1" = "ベース URL、https://…/v1";
+"Battery" = "バッテリー";
+"Battery drain counts unplugged runs only. Underlying runs are exported inside diagnostics ZIP as telemetry_metrics.json." = "バッテリー消費は非充電時の実行のみ集計します。詳細データは診断 ZIP 内の telemetry_metrics.json に出力されます。";
 "Bearer token" = "Bearer トークン";
 "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "両方を読み込んだままにする：整形を早く開始できますが、メモリ使用量が増え、iOS が Voxt を終了する場合があります。";
 "Brand owners" = "ブランド権利者";
@@ -143,7 +150,9 @@
 "Built-in" = "組み込み";
 "Built-in providers" = "組み込みプロバイダー";
 "Built-in system prompts" = "組み込みシステムプロンプト";
+"By provider and API" = "プロバイダ / API 別";
 "By scenario" = "用途別";
+"By stage" = "ステージ別";
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — UTF-8 エンコードの表形式データです。";
 "Cancel" = "キャンセル";
 "Cancelled" = "キャンセル済み";
@@ -176,6 +185,8 @@
 "Clear all history…" = "履歴をすべて消去…";
 "Clear logs" = "ログを消去";
 "Clear pickup in noisy places %d times" = "騒がしい環境でクリアに集音：%d 回";
+"Clear telemetry history" = "テレメトリ履歴を消去";
+"Clear telemetry history?" = "テレメトリ履歴を消去しますか？";
 "Cloud sync" = "クラウド同期";
 "Combine" = "統合要約";
 "Combine Voxt Summaries" = "Voxtの要約を結合";
@@ -184,9 +195,12 @@
 "Combined summary created" = "統合要約を作成しました";
 "Combines every recording captured today into one summary with Action Items." = "今日録音した内容をすべてまとめてアクションアイテム付きの要約を作成します。";
 "Combining %d items…" = "%d 件を統合中…";
+"Compile %@ before using" = "使用前に %@ をコンパイルしてください";
 "Compile & load" = "コンパイルして読込";
+"Compile now" = "今すぐコンパイル";
 "Compiled, in RAM, %@" = "コンパイル済み、メモリ内、%@";
 "Compiled, not in RAM, %@" = "コンパイル済み、メモリ外、%@";
+"Compiled, ready to load" = "コンパイル済み、読込待ち";
 "Compiling %@ for ANE (first time takes ~1 min)…" = "%@ を初回コンパイル中（約 1 分）…";
 "Compiling %@ for ANE… (%d s)" = "%@ をコンパイル中…（%d 秒）";
 "Compiling for ANE (first time takes ~1 min)…" = "ANE へ初回コンパイル中（約 1 分）…";
@@ -320,6 +334,8 @@
 "Enter a valid speech service address in Settings → Speech models." = "「設定 → 音声認識モデル」で有効なアドレスを指定してください。";
 "Enter the API address in Settings → Language models." = "「設定 → 言語モデル」で API アドレスを入力してください。";
 "Enter your %@ API key in Settings to start using it." = "使い始めるには、設定で %@ の API キーを入力してください。";
+"Error rate" = "エラー率";
+"Errors" = "エラー";
 "Estimated typing time saved: %@" = "推定入力時間の節約：%@";
 "Everyday dictation" = "日常の音声入力";
 "Exact spellings and common mishearings, used by both speech recognition and cleanup." = "正確な表記とよくある誤認識を登録します。音声認識と整形の両方で参照されます。";
@@ -327,10 +343,13 @@
 "Executive" = "エグゼクティブ";
 "Existing documents stay untouched. Voxt will stop sending new items until you reconnect." = "既存のドキュメントはそのまま残ります。再接続するまで新しい内容は送信されません。";
 "Experimental" = "試験機能";
+"Experimental feature" = "実験的機能";
+"Experimental: On-Device ANE uses higher memory and battery and may warm up your iPhone. Qwen3.5-0.8B performs single-line cleanup only and ignores custom rules; Qwen3-4B follows custom instructions. Installed models appear automatically in your Speech and Language pickers." = "実験的機能：オンデバイス ANE はメモリとバッテリー消費が増え、iPhone が熱くなる場合があります。Qwen3.5-0.8B は単一行の簡易整理のみでカスタムルールを無視します。Qwen3-4B はカスタム指示に従います。インストール済みモデルは音声・言語ピッカーに自動表示されます。";
 "Explore what's new in Voxt" = "Voxtの新機能を試す";
 "Export" = "エクスポート";
 "Export %d files" = "%d 件のファイルをエクスポート";
 "Export (%d)" = "エクスポート (%d)";
+"Export diagnostics (.zip)" = "診断ログをエクスポート (.zip)";
 "Export settings…" = "設定を書き出す…";
 "Failed to load" = "読み込みに失敗しました";
 "Fair" = "やや高温";
@@ -343,12 +362,13 @@
 "File format" = "ファイル形式";
 "Find Voxt Summaries" = "Voxtの要約を検索";
 "Finish the current recording before preparing %@." = "%@ を準備する前に、現在の録音を終了してください。";
+"First-time ANE compilation takes about 1 minute in the foreground. Without compiling first, using the keyboard may stall or fail." = "初回の ANE コンパイルはフォアグラウンドで約 1 分かかります。未コンパイルのままキーボードで使うと、停止や失敗の原因になります。";
 "Fix context-specific words, numbers, or formatting after transcription." = "文字起こし後に、文脈に応じた語句・数字・表記を補正します。";
 "Focus" = "焦点";
 "Follow your primary language model" = "メインの言語モデルを使用";
 "Follow your primary speech model" = "メインの音声認識モデルを使用";
 "Follow-up" = "質問する";
-"Follows mid-sentence corrections" = "言い直しにも対応";
+"Follows custom rules and corrections" = "カスタムルール・段落・言い直しに対応";
 "For important text" = "重要な文章向け";
 "For translate, rewrite & summaries" = "翻訳、書き直し、まとめ用";
 "Formatted transcript, translation, or rewrite" = "整形・翻訳・書き換え済みの結果";
@@ -380,6 +400,7 @@
 "Import settings…" = "設定をインポート…";
 "Import these settings?" = "これらの設定をインポートしますか？";
 "Imported settings: %d dictionary terms and %d snippets updated." = "設定をインポートしました：辞書の用語 %d 件とスニペット %d 件を更新しました。";
+"In RAM" = "メモリに読込済み";
 "In Settings → General → Keyboard → Keyboards, add Voxt and allow Full Access (the keyboard reaches this app through it; it sends nothing elsewhere)." = "「設定 → 一般 → キーボード → キーボード」で Voxt を追加し、「フルアクセスを許可」をオンにします（キーボードと本アプリ間の連携にのみ使用し、外部へ送信しません）。";
 "In Shortcuts Automations, run Start Voxt Recording with Run Immediately enabled." = "ショートカットの「オートメーション」で「Voxt 録音を開始」を選び、「すぐに実行」をオンにします。";
 "In turns: uses less memory, but cleanup starts later." = "交互に読み込み：メモリ使用量を抑えられますが、整形の開始が遅れます。";
@@ -395,7 +416,6 @@
 "Include text content in logs?" = "ログにテキスト内容を含めますか？";
 "Includes plain-text keys when on; resets automatically after sharing" = "オンにするとキーを平文で含め、共有後に自動でオフに戻ります";
 "Installed" = "インストール済み";
-"Installed models appear automatically in your Speech and Language pickers." = "インストール済みモデルは音声と言語モデルの選択画面に自動で表示されます。";
 "Installing %@ (%d%%)…" = "%@ をインストール中（%d%%）…";
 "Installing %@…" = "%@ をインストール中…";
 "Installing model files…" = "モデルファイルをインストール中…";
@@ -442,12 +462,13 @@
 "Last 30 min" = "直近 30 分";
 "Last 5 min" = "直近 5 分";
 "Last ANE run" = "前回の ANE 実行";
+"Latency" = "遅延";
+"Latency, error rates, memory, and battery impact" = "遅延・エラー率・メモリ・バッテリー消費";
 "Later" = "あとで";
 "Latest" = "最新";
 "Let go: low memory" = "解放済み：メモリ不足";
 "License text" = "ライセンス本文";
 "Light and quick, for everyday dictation." = "軽くて速く、毎日の音声入力に。";
-"Light cleanup" = "軽量な整理";
 "Linear teams" = "Linear チーム";
 "Linked summaries" = "関連する要約";
 "Listening… tap to stop" = "聞き取り中… タップして停止";
@@ -481,6 +502,7 @@
 "Memory mode, download source, and run history" = "メモリ設定、ダウンロード元、実行履歴";
 "Merged with existing items; nothing on this iPhone is erased." = "既存の項目と統合されます。この iPhone 上のデータは消去されません。";
 "Merges today's notes into one digest" = "今日の録音を 1 つの要約に統合";
+"Metric" = "指標";
 "Microphone" = "マイク";
 "Model" = "モデル";
 "Model ID (e.g. gpt-4.1-mini)" = "モデル ID（例：gpt-4.1-mini）";
@@ -498,6 +520,7 @@
 "Name" = "名前";
 "Name (e.g. Company Gateway)" = "名前（例：社内ゲートウェイ）";
 "Need the full walkthrough again?" = "もう一度ガイドを表示しますか？";
+"Needs setup" = "設定が必要";
 "New conversation" = "新しい会話";
 "New keys save end-to-end encrypted in iCloud Keychain. Existing keys stay untouched." = "新しいキーはエンドツーエンド暗号化で iCloud キーチェーンに保存されます。既存のキーは変更されません。";
 "New keys save in this iPhone's Keychain. Existing keys stay untouched." = "新しいキーはこの iPhone のキーチェーンに保存されます。既存のキーは変更されません。";
@@ -521,6 +544,7 @@
 "No summaries selected." = "まとめが選択されていません。";
 "No summaries yet." = "まだまとめがありません。";
 "No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed." = "Voxt への切り替えも常時のマイク表示も不要です。キーボードを閉じるか画面をロックすると一時停止します。閉じたまま録音を続けたい場合はオフにしてください。";
+"No telemetry runs recorded in this window." = "この期間の記録はありません。";
 "No terms yet" = "用語はまだありません";
 "No transcripts selected." = "文字起こしが選択されていません。";
 "No writable action found on %@." = "%@ に書き込み可能なアクションが見つかりません。";
@@ -528,6 +552,7 @@
 "Noise reduction ready — switch back to speak" = "ノイズ軽減の準備完了 — 元のアプリに戻って話せます";
 "Nominal" = "通常";
 "None" = "なし";
+"Not compiled, compile in app first" = "未コンパイル（先にアプリ内でコンパイル）";
 "Not compiled, not in RAM, %@" = "未コンパイル、メモリ外、%@";
 "Not connected: %@" = "接続できませんでした：%@";
 "Not enough free storage to download %@." = "%@ をダウンロードするための空き容量が不足しています。";
@@ -544,6 +569,7 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "OAuth サインイン";
 "OK" = "OK";
+"Observability" = "可観測性";
 "Off" = "オフ";
 "Off (raw transcript)" = "オフ（原文のまま）";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "オフの場合、キーボードのマイクを初めてタップしたときにのみバックグラウンドマイクを起動します。";
@@ -551,6 +577,7 @@
 "Omit trailing period" = "末尾の句点を省く";
 "On" = "オン";
 "On-Device ANE" = "デバイス内 ANE";
+"On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone." = "オンデバイス ANE モデルは実験的機能です。メモリとバッテリーを大きく消費し、iPhone が熱くなる場合があります。";
 "On-device" = "オンデバイス";
 "On-device models run offline. Remote services receive only the audio or text you route to them; API keys live in Apple Keychain." = "オンデバイスモデルはオフラインで動作します。リモートサービスには指定した音声・テキストのみ送信され、API キーは Apple キーチェーンに保存されます。";
 "One tap shares a single .zip with logs, settings, structured eval data, and recent audio (if opted in)—no manual copy or file picking needed." = "ワンタップでログ、設定、構造化評価データ、および直近の音声（許可時）を 1 つの .zip にまとめて共有できます。手動のコピーやファイル選択は不要です。";
@@ -599,6 +626,7 @@
 "Paused" = "一時停止中";
 "Paused by interruption" = "割り込みにより一時停止中";
 "Paused to save energy" = "節電のため一時停止しました";
+"Peak RAM" = "ピークメモリ";
 "Performance" = "パフォーマンス";
 "Permanently reset everything?" = "本当にすべてを完全にリセットしますか？";
 "Personal Automation trigger" = "パーソナルオートメーションのトリガー";
@@ -612,7 +640,7 @@
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "起動時にバックグラウンドマイクを準備";
 "Prepare now" = "今すぐ準備";
-"Preparing export…" = "書き出しを準備中…";
+"Preparing export…" = "エクスポートを準備中…";
 "Preparing recognition" = "音声認識を準備中";
 "Preparing the cleanup" = "整形を準備中";
 "Preparing the model again" = "モデルを再準備中";
@@ -776,6 +804,7 @@
 "Signed in as %@" = "%@ としてサインイン中";
 "Signed in to OpenRouter." = "OpenRouter にサインインしました。";
 "Simplified Chinese" = "簡体字中国語";
+"Single-line cleanup (ignores custom rules)" = "単一行の簡易整理（カスタムルール非対応）";
 "Siri & Shortcuts" = "Siri とショートカット";
 "Siri, Shortcuts, and system recording" = "Siri、ショートカット、システム録音";
 "Skip" = "スキップ";
@@ -824,7 +853,7 @@
 "Summarize Today's Voxt Recordings" = "今日の Voxt 録音を要約";
 "Summarize highlights, risks, and next week's priorities." = "今週のハイライト、リスク、来週の優先事項をまとめてください。";
 "Summarize today's recordings in Voxt" = "Voxt の今日の録音を要約";
-"Summary" = "要約";
+"Summary" = "サマリー";
 "Summary + Transcript" = "要約 + 文字起こし";
 "Summary created" = "要約を作成しました";
 "Summary model" = "要約モデル";
@@ -845,6 +874,7 @@
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt キーボードのマイクをタップして、何か話してみてください。";
 "Tap to allow so iOS registers microphone access" = "タップして許可すると、iOS にマイク権限が登録されます";
 "Tap to see why or switch your speech model." = "タップして理由を確認、または音声モデルを切り替え。";
+"Telemetry & Performance" = "テレメトリとパフォーマンス";
 "Template" = "テンプレート";
 "Template language" = "テンプレートの言語";
 "Term, as it must be written" = "正しい表記";
@@ -880,6 +910,7 @@
 "The models could not be loaded. Try again; if it keeps failing, copy the models again." = "モデルを読み込めませんでした。もう一度お試しください。繰り返し失敗する場合は、モデルをもう一度コピーしてください。";
 "The models do not match this version of Voxt. Delete the old model folders, then copy this version's models." = "モデルがこのバージョンの Voxt に対応していません。古いモデルフォルダを削除してから、このバージョンのモデルをコピーしてください。";
 "The models were not copied completely. Copy them again and wait until the copy finishes." = "モデルのコピーが完了していません。もう一度コピーし、完了するまで待ってください。";
+"Thermal states" = "発熱状態";
 "Thinking…" = "思考中…";
 "Third-party open models tested with Voxt, downloaded directly from Hugging Face." = "Voxt でテスト済みのサードパーティ公開モデル。Hugging Face から直接ダウンロードされます。";
 "Third-party trademarks" = "サードパーティの商標";
@@ -894,12 +925,15 @@
 "This will remove all %d transcripts, summaries, and saved recordings. Lifetime voice milestones are kept." = "%d 件の文字起こし、要約、保存済み録音をすべて削除します。累計の音声統計は保持されます。";
 "Time range" = "期間";
 "Time saved" = "節約した時間";
+"Time window" = "期間";
 "Timed out waiting for the recording transcript to finish." = "録音の文字起こし完了の待機がタイムアウトしました。";
 "Today" = "今日";
 "Toggle recording from Action Button, Back Tap, or Meeting Focus" = "アクションボタン・背面タップで録音切替、会議集中モード連携にも対応";
 "Token auth" = "トークン認証";
 "Too noisy — open Voxt for noise cancel" = "周囲が騒がしいため、Voxt を開いてノイズ軽減を有効にしてください";
 "Total" = "合計";
+"Total runs" = "総実行数";
+"Total utterance" = "発話全体";
 "Trademarks" = "商標について";
 "Transcribe" = "文字起こし";
 "Transcribe system prompt" = "文字起こし用システムプロンプト";
@@ -930,6 +964,7 @@
 "Underlying recordings will be kept." = "元の録音はそのまま保持されます。";
 "Unload" = "メモリ解放";
 "Unload RAM now" = "今すぐメモリを解放";
+"Unplugged battery drain" = "非充電時バッテリー消費";
 "Unsupported" = "非対応";
 "Unsupported language model API: %@" = "未対応の言語モデル API：%@";
 "Up to date" = "最新です";

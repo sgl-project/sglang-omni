@@ -30,6 +30,11 @@ If any link is missing, **do not build it** and **do not leave legacy UI behind*
 4. **Single text formatting pipeline**: All spacing, punctuation, dictionary, and snippet transformations belong in `TranscribeTextFormatter` / Go `textfmt` state machines with explicit user controls. Never hardcode silent text mutation (like unconditional space injection) inside the keyboard insertion layer or UI views.
 5. **Monochrome restraint & localization parity**: Strictly monochrome `VoxtDesign` chrome, zero decorative status dots (`•` / `VoxtStatusDot` outside live recording), zero gratuitous middots (`·`), zero leaked engineering telemetry on primary screens, and full 10-locale parity (zero missing or unused keys).
 6. **Public-repo privacy**: Never commit personal paths, emails, usernames, Apple Team/App IDs, signing keys, API tokens, private branch names, or internal-only notes into docs, code, tests, hooks, or CI.
+7. **Local runtime truth & extension invariants**:
+   - Local model RAM/compile residency must come strictly from `LocalReadiness` loaded model identity (`loadedASR` / `loadedCleanup`), never guessed from user `settings`.
+   - Keyboard extension views must never pause animations on `@Environment(\.scenePhase) == .background` (extensions report `.background` while actively visible).
+   - Every `StreamingSpeechSession` must implement `setPartialHandler` for preview-only live transcripts without replacing `finish()`.
+   - Uncompiled local models must guide users directly to foreground compilation (picker prompt and keyboard deep link) instead of stalling in background compilation.
 
 ## Mandatory 4-Step Feature Workflow
 
