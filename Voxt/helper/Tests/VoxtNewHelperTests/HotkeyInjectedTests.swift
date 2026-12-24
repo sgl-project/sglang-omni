@@ -40,7 +40,7 @@ final class HotkeyInjectedTests: XCTestCase {
     func testVoxtsOwnKeysAreNoShortcut() throws {
         let posted: [(String, () -> [CGEvent])] = [
             ("a key", { keyEvents(self.deleteKey, flags: []) }), ("⌘V", { keyEvents(9, flags: .maskCommand) }),
-            ("a task's paste", { TaskPaste.events() }),
+            ("a task's paste", { TaskPaste.events(key: 9) }),
         ]
         for (what, events) in posted {
             XCTAssertEqual(events().count, 2, what)

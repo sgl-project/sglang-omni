@@ -105,7 +105,8 @@ final class CaretSettleTests: XCTestCase {
             snapshot: { ([], 1) },
             changeCount: { 2 },
             heldFlags: { [] },
-            postCopy: {},
+            copyKey: { 8 },
+            postCopy: { _ in },
             readAndRestore: { _ in ("copied page", ["public.utf8-plain-text"], [:], nil) },
             now: { 0 },
             sleep: { _ in }

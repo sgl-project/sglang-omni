@@ -271,6 +271,7 @@ final class TextIO: @unchecked Sendable {
             guard !SelectionRead.blocksCopy(f) else { return (nil, nil, "copy: skipped" + flags(f)) }
         }
         let held = flags(f)
+        let key = await world.copyKey()
         // The snapshot comes after the wait: a clipboard change during it
         // is someone's newer clipboard, not the ⌘C's result, and it is
         // what the restore puts back.
@@ -278,7 +279,7 @@ final class TextIO: @unchecked Sendable {
         // A modifier may have gone down while the earlier paste finished.
         f = world.heldFlags()
         guard !SelectionRead.blocksCopy(f) else { return (nil, nil, "copy: skipped" + flags(f)) }
-        world.postCopy()
+        world.postCopy(key)
         let deadline = world.now() + timeoutMs
         var changed = false
         while world.now() < deadline {
@@ -349,10 +350,10 @@ final class TextIO: @unchecked Sendable {
             }
         }
         let restore = !(p.keepClipboard ?? false)
-        let (board, ours, wrote) = await onMain {
+        let (board, ours, wrote, pasteKey) = await onMain {
             let board = self.clipboard
             let write = board.writeChecked(p.text, restore: restore || targetOnly)
-            return (board, write.count, write.wrote)
+            return (board, write.count, write.wrote, shortcutKey("v", us: UInt16(kVK_ANSI_V)))
         }
         let secure = secureInputOwner()
         if targetOnly {
@@ -362,7 +363,7 @@ final class TextIO: @unchecked Sendable {
                 return TaskPaste.send(target: p.targetPid, front: now, original: self.originalField(p.taskField),
                                       focused: self.taskField(in: now.pid, skipOwn: false),
                                       ready: wrote && board.board.changeCount == ours,
-                                      start: t0, post: TaskPaste.post, putBack: {
+                                      start: t0, post: { TaskPaste.post(to: $0, key: pasteKey) }, putBack: {
                                           let restored = board.restore(ours)
                                           return (restored, !restored)
                                       })
@@ -370,7 +371,7 @@ final class TextIO: @unchecked Sendable {
             if let refused { return refused }
             if !restore { _ = await board.keep(ours) }
         } else {
-            postKey(UInt16(kVK_ANSI_V), flags: .maskCommand)
+            postKey(pasteKey, flags: .maskCommand)
         }
         let posted = monotonicMs()
 
@@ -627,7 +628,9 @@ struct CopyWorld: Sendable {
     var snapshot: @Sendable () async -> ([[NSPasteboard.PasteboardType: Data]], Int)
     var changeCount: @Sendable () async -> Int
     var heldFlags: @Sendable () -> CGEventFlags
-    var postCopy: @Sendable () -> Void
+    /// The key of C in the keyboard layout in use.
+    var copyKey: @Sendable () async -> UInt16
+    var postCopy: @Sendable (UInt16) -> Void
     var readAndRestore: @Sendable ([[NSPasteboard.PasteboardType: Data]]) async -> (String?, [String], [String: Data], URL?)
     /// Puts the snapshot back again (a late write by the app).
     var restore: @Sendable ([[NSPasteboard.PasteboardType: Data]]) async -> Void = { _ in }
@@ -639,7 +642,8 @@ struct CopyWorld: Sendable {
             snapshot: { await clipboard().snapshotForSelection() },
             changeCount: { await onMain { clipboard().board.changeCount } },
             heldFlags: { CGEventSource.flagsState(.hidSystemState) },
-            postCopy: { postKey(UInt16(kVK_ANSI_C), flags: .maskCommand) },
+            copyKey: { await onMain { shortcutKey("c", us: UInt16(kVK_ANSI_C)) } },
+            postCopy: { postKey($0, flags: .maskCommand) },
             readAndRestore: { snap in
                 await onMain { () -> (String?, [String], [String: Data], URL?) in
                     let pb = clipboard().board
