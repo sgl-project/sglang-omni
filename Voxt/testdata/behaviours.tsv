@@ -270,8 +270,8 @@ Model preference imported into a local MLX session	M	TestSettingsTransferLocalSp
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
 Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
 Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveFirstTurnOn	none
-Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway
-Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	No gateway sends clicks yet; a real screen is not checked
+Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway, and the page does not know whether the gateway leaves the screen to Voxt
+Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked
 Context for one meeting, written before or after it	L	TestMeetingSendsOwnContext	none
 Context for one meeting, written before or after it	L	TestNextMeetingContextMovesIntoTheMeeting	none
 Context for one meeting, written before or after it	L	TestMeetingContextFields	none

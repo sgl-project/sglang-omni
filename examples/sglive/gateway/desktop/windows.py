@@ -16,6 +16,8 @@ from pynput import keyboard, mouse
 
 # Windows animates menus and window switches; a screenshot taken sooner shows the old state and the model repeats itself.
 SETTLE_S = 0.4
+# How long a cancelled paste keeps its text on the clipboard for a Control+V still in flight.
+PASTE_GRACE_S = 0.5
 VK_OEM_PLUS = 0xBB
 MODIFIERS = {
     "control": keyboard.Key.ctrl,
@@ -279,6 +281,10 @@ class DesktopKeyboard:
         owned_sequence = user32.GetClipboardSequenceNumber()
         try:
             await self.press("control+v")
+        except asyncio.CancelledError:
+            # The posted Control+V can still be queued in a busy app; restoring at once can paste the user's own clipboard.
+            await asyncio.sleep(PASTE_GRACE_S)
+            raise
         finally:
             swap_clipboard(previous, expected_sequence=owned_sequence or None)
 

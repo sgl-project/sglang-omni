@@ -20,6 +20,9 @@
 
 namespace omni_common {
 
+// The group size of the draft's linear layers that --draft-bits quantizes.
+inline constexpr int kDraftQuantizationGroupSize = 64;
+
 enum class DraftPolicy { kAdaptive, kFixed };
 
 DraftPolicy ParseDraftPolicy(const std::string &value);

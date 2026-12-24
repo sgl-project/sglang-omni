@@ -102,8 +102,18 @@ class MeteredStream(*(library.AsyncByteStream for library in HTTP_LIBRARIES)):
         async for chunk in self.inner:
             *lines, self.rest = (self.rest + chunk).split(b"\n")
             for line in lines:
-                if line.startswith(b"data: {"):
-                    self.read(json.loads(line[6:]))
+                if line.startswith(b"data:") and (
+                    payload := line[5:].lstrip()
+                ).startswith(b"{"):
+                    try:
+                        event = json.loads(payload)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        # note (CruxZhou): The gateway must see the original bytes even when the meter cannot read a chunk.
+                        continue
+                    else:
+                        self.read(event)
+                else:
+                    pass
             yield chunk
 
     def read(self, data: dict) -> None:
@@ -137,14 +147,25 @@ def since(call: dict) -> float:
 
 def note_usage(call: dict, usage: dict | None) -> None:
     usage = usage or {}
-    found = {
-        "prompt_tokens": usage.get("prompt_tokens") or usage.get("input_tokens"),
-        "completion_tokens": usage.get("completion_tokens")
-        or usage.get("output_tokens"),
-        "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-        or usage.get("cache_read_input_tokens"),
-    }
-    call.update({name: count for name, count in found.items() if count is not None})
+    prompt_details = usage.get("prompt_tokens_details") or {}
+    for name, count, fallback in (
+        ("prompt_tokens", usage.get("prompt_tokens"), usage.get("input_tokens")),
+        (
+            "completion_tokens",
+            usage.get("completion_tokens"),
+            usage.get("output_tokens"),
+        ),
+        (
+            "cached_tokens",
+            prompt_details.get("cached_tokens"),
+            usage.get("cache_read_input_tokens"),
+        ),
+    ):
+        tokens = count if count is not None else fallback
+        if tokens is not None:
+            call[name] = tokens
+        else:
+            pass
 
 
 def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
