@@ -258,6 +258,31 @@ final class VoxtUITests: XCTestCase {
         snap("keyboard-undo-withdrawn")
     }
 
+    /// On an iPhone of normal width the first tap on Cancel must arm "Discard?", and the first tap on Speak
+    /// after a cancel must record again instead of hitting the kept take's Delete button.
+    func test7bCancelIsConfirmedAndSpeakRecordsAgain() {
+        startRecording(transcribeButton())
+        // The navigation bar has a Cancel button too, without the confirmation.
+        let cancels = app.buttons.matching(identifier: t("Cancel", "取消")).allElementsBoundByIndex
+        cancels.max { $0.frame.minY < $1.frame.minY }?.tap()
+        let discard = app.buttons[t("Discard?", "放弃？")]
+        XCTAssertTrue(discard.waitForExistence(timeout: 3), "Voice page: Cancel should ask first")
+        discard.tap()
+
+        enableVoxtKeyboard()
+        turnOnReadyKeyboard()
+        _ = focusTranslateSource()
+        showVoxtKeyboard()
+        for cycle in 1...2 {
+            for (en, zh) in [("Speak", "说话"), ("Cancel", "取消"), ("Discard?", "放弃？")] {
+                let button = keyboardElement(en: en, zh: zh)
+                XCTAssertTrue(button.exists, "Cycle \(cycle): \(en) should show")
+                button.tap()
+            }
+            XCTAssertTrue(keyboardElement(en: "Retry", zh: "重试").exists, "Cycle \(cycle): the cancelled take is kept")
+        }
+    }
+
     func test8CancelledRecordingIsKeptAndRetried() {
         turnOnReadyKeyboard()
         // Keyboard active state no longer clutters the top of every tab; Turn off lives in Settings -> Voxt keyboard.

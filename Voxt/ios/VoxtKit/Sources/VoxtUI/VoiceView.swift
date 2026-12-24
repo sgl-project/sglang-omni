@@ -555,16 +555,18 @@ struct VoiceView: View {
                     VoxtGlassContainer(spacing: 12) {
                         switch session.state {
                         case .recording:
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: VoxtSpacing.sp3) {
-                                    recordingCancelButton
-                                    recordingCapsule(width: 204)
-                                    recordingPauseButton
-                                }
-                                HStack(spacing: VoxtSpacing.sp2) {
-                                    recordingCancelButton
-                                    recordingCapsule(width: 176)
-                                    recordingPauseButton
+                            // One cancel button outside ViewThatFits, as in KeyboardView.listeningStage.
+                            HStack(spacing: VoxtSpacing.sp3) {
+                                recordingCancelButton
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: VoxtSpacing.sp3) {
+                                        recordingCapsule(width: 204)
+                                        recordingPauseButton
+                                    }
+                                    HStack(spacing: VoxtSpacing.sp2) {
+                                        recordingCapsule(width: 176)
+                                        recordingPauseButton
+                                    }
                                 }
                             }
 

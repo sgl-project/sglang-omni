@@ -268,47 +268,52 @@ public struct KeyboardView: View {
 
     private var readyStage: some View {
         VStack(spacing: 8) {
-            VoxtGlassContainer(spacing: 16) {
-                HStack(spacing: 18) {
-                    if model.saved != nil {
-                        if case .failed = model.status {
-                            VoxtIconButton(
-                                symbol: "clock",
-                                style: .glass,
-                                diameter: 46,
-                                accessibilityLabel: K("History")
-                            ) {
-                                VoxtHaptics.lightImpact()
-                                model.openHistory()
-                            }
-                        } else {
-                            VoxtIconButton(
-                                symbol: "trash",
-                                style: .glass,
-                                diameter: 46,
-                                accessibilityLabel: K("Delete")
-                            ) {
-                                VoxtHaptics.lightImpact()
-                                model.discardSaved()
+            // The orb sits outside the glass container: inside it, "Speak" took the trash button's accessibility frame,
+            // so Voice Control's "tap Speak" deleted the kept take.
+            ZStack {
+                VoxtGlassContainer(spacing: 16) {
+                    HStack(spacing: 18) {
+                        if model.saved != nil {
+                            if case .failed = model.status {
+                                VoxtIconButton(
+                                    symbol: "clock",
+                                    style: .glass,
+                                    diameter: 46,
+                                    accessibilityLabel: K("History")
+                                ) {
+                                    VoxtHaptics.lightImpact()
+                                    model.openHistory()
+                                }
+                            } else {
+                                VoxtIconButton(
+                                    symbol: "trash",
+                                    style: .glass,
+                                    diameter: 46,
+                                    accessibilityLabel: K("Delete")
+                                ) {
+                                    VoxtHaptics.lightImpact()
+                                    model.discardSaved()
+                                }
                             }
                         }
-                    }
 
-                    heroOrb
+                        Color.clear.frame(width: 108, height: 104)
 
-                    if model.saved != nil {
-                        // Offer 1-tap retry for both failed AND cancelled saved takes (symmetric stage).
-                        VoxtIconButton(
-                            symbol: "arrow.clockwise",
-                            style: .elevated,
-                            diameter: 46,
-                            accessibilityLabel: K("Retry")
-                        ) {
-                            VoxtHaptics.lightImpact()
-                            model.retry()
+                        if model.saved != nil {
+                            // Offer 1-tap retry for both failed AND cancelled saved takes (symmetric stage).
+                            VoxtIconButton(
+                                symbol: "arrow.clockwise",
+                                style: .elevated,
+                                diameter: 46,
+                                accessibilityLabel: K("Retry")
+                            ) {
+                                VoxtHaptics.lightImpact()
+                                model.retry()
+                            }
                         }
                     }
                 }
+                heroOrb
             }
             captionArea
                 .animation(VoxtMotion.resolved(.spring(response: 0.28, dampingFraction: 0.86), reduceMotion: reduceMotion), value: captionTransitionKey)
@@ -572,16 +577,17 @@ public struct KeyboardView: View {
     private var listeningStage: some View {
         VStack(spacing: 8) {
             VoxtGlassContainer(spacing: 16) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 14) {
-                        listeningCancelButton
-                        listeningCapsule(width: 212)
-                        Color.clear
-                            .frame(width: 48, height: 48)
-                            .accessibilityHidden(true)
-                    }
-                    HStack(spacing: 12) {
-                        listeningCancelButton
+                // One cancel button outside ViewThatFits: a copy per layout would lose the armed "Discard?" state
+                // when the wider pill makes the layout switch.
+                HStack(spacing: 14) {
+                    listeningCancelButton
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) {
+                            listeningCapsule(width: 212)
+                            Color.clear
+                                .frame(width: 48, height: 48)
+                                .accessibilityHidden(true)
+                        }
                         listeningCapsule(width: 196)
                     }
                 }
