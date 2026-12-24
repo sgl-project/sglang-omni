@@ -149,3 +149,4 @@ report	fix	symptom	level	check
 #5339	#5340	A meeting summary cut short at the model's output limit shows as raw JSON titled "Transcript Summary"	L	TestParseSummaryCutShort
 #5274	#5653	Adding Return when recording starts drops the held shortcut's release	M	testLongPressReleaseAfterBindingsChange
 #4893	#5979	The overlay shows the microphone as started while a Bluetooth headset delivers only digital silence at the start	L	TestWaitingThroughDigitalSilence
+#5336	#5933	Meetings capture silence on the system track when the default output exposes input streams (such as BoomAudio)	M	testTapPCMBufferReadsTrailingTapBufferPastSilentSubdeviceInput
