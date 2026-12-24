@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 08c54776ca2d. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit 57fd95ea6f8c. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -702,6 +702,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#soulx-liveact-avatar-rendering-stage-two-xpus">SoulX-LiveAct (avatar rendering stage, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#sophon-realtime-speech-to-speech-single-xpu">Sophon-Realtime (speech-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-voicechat-speech-to-speech-two-xpus">Nemotron VoiceChat (speech-to-speech, two XPUs)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#amphionlive-1-0-native-full-duplex-speech-to-speech-two-xpus">AmphionLive-1.0 (native full-duplex speech-to-speech, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu">Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fireredtts3-continuous-latent-tts-with-voice-cloning-single-xpu">FireRedTTS3 (continuous-latent TTS with voice cloning, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gpt-sovits-voice-cloning-tts-single-xpu">GPT-SoVITS (voice-cloning TTS, single XPU)</a></li>
@@ -1376,12 +1377,19 @@ All three checkpoints were validated on one 24 GB Intel Arc Pro B60 with bf16,
 <span class="w">  </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<p>For base, use the same command with <code class="docutils literal notranslate"><span class="pre">--model-path</span> <span class="pre">dots-studio/dots.tts-base</span></code>. At the default 8 slots and 500 generation patches, the SOAR acoustic pools require 35.38 GiB on the fallback backend, plus 15% admission headroom; use a larger device or lower the slot count or generation length.</p>
+<p>For base, use the same command with <code class="docutils literal notranslate"><span class="pre">--model-path</span> <span class="pre">dots-studio/dots.tts-base</span></code>. At the default 8 slots and 500 generation patches, the SOAR acoustic pools require 28.34 GiB, plus 15% admission headroom; use a larger device or lower the slot count or generation length.</p>
 <p>The <code class="docutils literal notranslate"><span class="pre">disable_cuda_graph</span></code> and <code class="docutils literal notranslate"><span class="pre">cuda_graph_max_bs</span></code> config names also control
 SGLang backbone decode graphs on XPU. The configs enable them; use
 <code class="docutils literal notranslate"><span class="pre">--latent_engine.engine.disable_cuda_graph</span> <span class="pre">true</span></code> for eager backbone decode.
-The batched acoustic tail runs eager on XPU. Its memory admission precheck
-queries free XPU memory and rejects oversized pools before allocation.
+On XPU the batched acoustic tail uses the Triton cached attention and captures
+graphs for one request; batches of two or more run eager, because XPU tail
+graphs at batch 2 and 4 hung the card under four concurrent MF requests. The
+vocoder’s incremental AudioVAE likewise captures graphs for one stream. Against
+the eager path, MF served 200 Seed-TTS EN requests at 4 concurrent at 0.273
+requests/s and 2.75% WER (eager: 0.255 and 2.56%), and SOAR 100 at 1 concurrent
+at 0.107 requests/s and 1.09% WER (eager: 0.105 and 1.09%). The tail’s memory
+admission precheck queries free XPU memory and rejects oversized pools before
+allocation.
 Lower <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> and/or
 <code class="docutils literal notranslate"><span class="pre">max_generate_length</span></code> explicitly; <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> only budgets
 the backbone KV cache.</p>
@@ -1799,6 +1807,58 @@ needs two free XPUs:</p>
 </pre></div>
 </div>
 <p><strong>Expected result:</strong> Play <code class="docutils literal notranslate"><span class="pre">reply.wav</span></code> to hear the model’s spoken reply.</p>
+<p><strong>Full-duplex sessions over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code></strong></p>
+<p>The <code class="docutils literal notranslate"><span class="pre">session</span></code> variant of the <a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-nemotron-voicechat"><span class="std std-ref">Full-Duplex Guide</span></a> uses the same two cards. Run perception and the codec in the talker’s process, so the three stages sharing the first card do not time-slice it between processes:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>/path/to/NVIDIA-NemotronLabs-VoiceChat-11B<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.gpu<span class="w"> </span><span class="m">1</span><span class="w"> </span>--thinker.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.90<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--perception.process<span class="w"> </span>talker<span class="w"> </span>--code2wav.process<span class="w"> </span>talker
+</pre></div>
+</div>
+<p><strong>Expected result:</strong> <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">--fail</span> <span class="pre">http://localhost:8000/v1/realtime/capabilities</span></code> returns <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code>. The thinker and talker decode steps, the talker’s code sampler, the codec and perception’s encoder replay XPU graphs; perception’s STFT runs eagerly before its graph, because XPU graphs cannot hold that FFT. On two Arc Pro B60 cards each 80 ms unit took about 125 ms against about 200 ms with the graphs off, so a conversation runs at about 0.64x real time: replies are complete, but they fall further behind the caller, about 4 s early in a 45 s call and 21 s by its end. A unit passes all four stages before the next one starts, and the thinker’s step alone takes about 43 ms of it. With <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">2</span></code>, two conversations each took about 112 ms per unit. That needs the two co-location flags above: with default processes the two conversations took about 290 ms per unit, slower than the 248 ms with the graphs off.</p>
+</section>
+<section id="amphionlive-1-0-native-full-duplex-speech-to-speech-two-xpus">
+<span id="amphionlive-10-native-full-duplex-speech-to-speech-two-xpus"></span><h3>AmphionLive-1.0 (native full-duplex speech-to-speech, two XPUs)<a class="headerlink" href="#amphionlive-1-0-native-full-duplex-speech-to-speech-two-xpus" title="Link to this heading">#</a></h3>
+<p>Export a serving bundle as in the <a class="reference internal" href="../cookbook/amphionlive.html#installation-and-model-bundle-export"><span class="std std-ref">AmphionLive cookbook</span></a>, with <code class="docutils literal notranslate"><span class="pre">--voices-dir</span></code> for the packaged voices. The XPU installation includes the <code class="docutils literal notranslate"><span class="pre">dots.tts</span></code> and Silero VAD packages it needs. Only the 1.7B checkpoint is validated, on two 24 GB Intel Arc Pro B60 cards. Perception and the Thinker share the first card and one process, and the Talker and vocoder use the second:</p>
+<p><strong>Launch</strong></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/amphionlive_1_7b.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>/path/to/exported-amphionlive-1.7b<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--perception.process<span class="w"> </span>thinker<span class="w"> </span>--perception.gpu<span class="w"> </span><span class="m">0</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--talker.gpu<span class="w"> </span><span class="m">1</span><span class="w"> </span>--vocoder.gpu<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--dit_patch_capacity<span class="w"> </span><span class="m">500</span>
+</pre></div>
+</div>
+<p><strong>Request</strong></p>
+<p>Check readiness and stream audio over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> as in the <a class="reference internal" href="../cookbook/amphionlive.html#connect-over-v1-realtime"><span class="std std-ref">cookbook</span></a>.</p>
+<p><strong>Expected result:</strong> <code class="docutils literal notranslate"><span class="pre">/v1/realtime/capabilities</span></code> reports <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code> and 48 kHz output. Asked “What is the capital of Australia?”, the model answers “The capital of Australia is Canberra.” in streamed speech.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">benchmark_duplex_serving</span> <span class="pre">sweep</span></code> with Full-Duplex-Bench v1.5, profile <code class="docutils literal notranslate"><span class="pre">amphionlive-v1</span></code>, four pairs per subset (32 sessions, 5,176 units) and one session gave the following means over two fresh servers:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head text-right"><p>Unit miss</p></th>
+<th class="head text-right"><p>Unit lag p50 / p90 / p99 (ms)</p></th>
+<th class="head text-right"><p>First audio p50 / p90 (ms)</p></th>
+<th class="head text-right"><p>Buffer needed p50 / p90 (ms)</p></th>
+<th class="head text-right"><p>Startup (s)</p></th>
+<th class="head text-right"><p>Peak memory, card 0 / card 1 (GiB)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td class="text-right"><p>0.53%</p></td>
+<td class="text-right"><p>55 / 64 / 76</p></td>
+<td class="text-right"><p>410 / 496</p></td>
+<td class="text-right"><p>155 / 178</p></td>
+<td class="text-right"><p>54</p></td>
+<td class="text-right"><p>9.5 / 14.2</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The unit miss rate was 0.66% and 0.41% on the two servers, under the 1% target. A player that buffers 200 ms of each reply played all 88 replies without a gap. Replies take longer to start than on an A100, where first audio is about 50 ms.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--dit_patch_capacity</span> <span class="pre">500</span></code> caches the Talker’s DiT history for the longest reply. At the default of 128 patches, a reply longer than about 13 seconds recomputes the history at every step, which takes 520 to 590 ms per patch on Arc Pro B60, and its speech falls behind playback. The larger cache adds 4.7 GiB to the peak memory of the second card.</p>
+<p>On one card, the server answers correctly, but units lag 2.2 to 2.7 s at the median. Perception, the Thinker and the Talker run in separate processes, and processes that share an XPU run their kernels in turn.</p>
 </section>
 <section id="audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu">
 <h3>Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)<a class="headerlink" href="#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu" title="Link to this heading">#</a></h3>
@@ -2194,8 +2254,8 @@ in a graph.</p>
 </div></blockquote>
 <blockquote>
 <div><p>Support status: <strong>Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
-Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU</strong>
-(Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
+Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU</strong>
+(Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 Cosmos3 Nano one card per stage, per its <a class="reference internal" href="../cookbook/cosmos3_nano.html#intel-xpu"><span class="std std-ref">cookbook</span></a>;
 LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
@@ -2381,6 +2441,7 @@ Hy-SimulMT and Nemotron Transcribe across 4 cards and the Qwen3-Omni thinker acr
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#soulx-liveact-avatar-rendering-stage-two-xpus">SoulX-LiveAct (avatar rendering stage, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#sophon-realtime-speech-to-speech-single-xpu">Sophon-Realtime (speech-to-speech, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#nemotron-voicechat-speech-to-speech-two-xpus">Nemotron VoiceChat (speech-to-speech, two XPUs)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#amphionlive-1-0-native-full-duplex-speech-to-speech-two-xpus">AmphionLive-1.0 (native full-duplex speech-to-speech, two XPUs)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu">Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fireredtts3-continuous-latent-tts-with-voice-cloning-single-xpu">FireRedTTS3 (continuous-latent TTS with voice cloning, single XPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#gpt-sovits-voice-cloning-tts-single-xpu">GPT-SoVITS (voice-cloning TTS, single XPU)</a></li>
