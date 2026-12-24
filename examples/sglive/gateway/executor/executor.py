@@ -1001,6 +1001,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     fence,
                                     action,
                                     entry,
+                                    listed_controls=self.table,
                                     may_act=self.may_act,
                                     stopped=self.stopped,
                                     expected_hits=self.approved_desktop_hits,

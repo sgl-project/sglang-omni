@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -61,6 +61,88 @@ CHROMIUM_PREFIXES = (
 PAGE_WAIT_S = 3
 # Long enough for the gateway to read a stop that is already in its socket.
 READ_STOP_S = 0.001
+
+
+TARGET_ROLE_MAP = {
+    "button": {"button", "link", "menu", "tab", "item"},
+    "link": {"link"},
+    "checkbox": {"checkbox"},
+    "radio": {"radio"},
+    "dropdown": {"dropdown"},
+    "field": {"field", "text"},
+    "input": {"field", "text"},
+    "textbox": {"field", "text"},
+    "textarea": {"text", "field"},
+    "menu": {"menu"},
+    "tab": {"tab", "tabs"},
+    "按钮": {"button", "link", "menu", "tab", "item"},
+    "链接": {"link"},
+    "复选框": {"checkbox"},
+    "单选框": {"radio"},
+    "下拉框": {"dropdown"},
+    "输入框": {"field", "text"},
+    "文本框": {"text", "field"},
+    "菜单": {"menu"},
+    "标签页": {"tab", "tabs"},
+}
+CHINESE_ROLE_SUFFIX = re.compile(
+    r"(按钮|链接|复选框|单选框|下拉框|输入框|文本框|菜单|标签页)(?=\W*$)"
+)
+CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
+
+
+def parse_target_name(name: str) -> tuple[list[str], list[str] | None, set[str] | None]:
+    """Return literal tokens plus optional (name tokens, compatible roles) for a trailing role word."""
+    literal = CONTROL_WORD.findall(name.lower())
+    if literal and literal[0] == "the":
+        literal = literal[1:]
+    else:
+        pass
+    normalized = (
+        name.strip()
+        .lower()
+        .replace("radio button", "radio")
+        .replace("text box", "textbox")
+        .replace("text area", "textarea")
+    )
+    normalized = CHINESE_ROLE_SUFFIX.sub(r" \1", normalized)
+    tokens = CONTROL_WORD.findall(normalized)
+    if tokens and tokens[0] == "the":
+        tokens = tokens[1:]
+    else:
+        pass
+    if len(tokens) >= 2 and tokens[-1] in TARGET_ROLE_MAP:
+        return literal, tokens[:-1], TARGET_ROLE_MAP[tokens[-1]]
+    else:
+        return literal, None, None
+
+
+def matching_controls(name: str, controls: Sequence[dict]) -> list[dict]:
+    """Prefer a literal control name before interpreting a trailing role word."""
+    name = " ".join(name.split()).casefold()
+    if not name:
+        return []
+    exact = [
+        entry
+        for entry in controls
+        if " ".join(entry["name"].split()).casefold() == name
+    ]
+    if exact:
+        return exact
+    literal, described, roles = parse_target_name(name)
+    if not literal:
+        return []
+    literal_matches = []
+    role_matches = []
+    for entry in controls:
+        words = CONTROL_WORD.findall(entry["name"].lower())
+        if words == literal:
+            literal_matches.append(entry)
+        elif roles and entry["role"] in roles and words == described:
+            role_matches.append(entry)
+        else:
+            pass
+    return literal_matches or role_matches
 
 
 @dataclass(frozen=True)
@@ -672,6 +754,7 @@ class DesktopPage:
         action: dict,
         control: ax.Control | None = None,
         *,
+        listed_controls: Sequence[ax.Control] = (),
         may_act: asyncio.Event | None = None,
         stopped: asyncio.Event | None = None,
         expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
@@ -729,6 +812,97 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"
+                if control is None and listed_controls:
+                    matches = matching_controls(
+                        action.get("element", ""), listed_controls
+                    )
+                    screen_x, screen_y = target.point(action["x"], action["y"])
+                    local_x = screen_x - target.display[0]
+                    local_y = screen_y - target.display[1]
+                    if matches and not any(
+                        left <= local_x < right and top <= local_y < bottom
+                        for entry in matches
+                        for left, top, right, bottom in [entry["rect"]]
+                    ):
+                        hit = self.hit(target, action)
+                        element = hit[0] if hit is not None else None
+                        background = element is not None and ax.attribute(
+                            element, "AXRole"
+                        ) in (*ax.PAGE_ROLES, "AXGroup")
+                        if background and ax.attribute(element, "AXRole") == "AXGroup":
+                            children = ax.attribute(element, "AXChildren")
+                            if (
+                                children
+                                and len(children) == 1
+                                and ax.attribute(children[0], "AXRole")
+                                in ("AXStaticText", "AXImage")
+                            ):
+                                background = False
+                            else:
+                                pass
+                        else:
+                            pass
+                        wrong_control = ""
+                        for _ in range(ax.MAX_DEPTH):
+                            if element is None:
+                                background = False
+                                break
+                            else:
+                                role = ax.attribute(element, "AXRole")
+                            if role in (
+                                *ax.PRESSED_ROLES,
+                                "AXCheckBox",
+                                "AXRadioButton",
+                                "AXTextField",
+                                "AXTextArea",
+                                "AXComboBox",
+                            ):
+                                hit_name = (
+                                    ax.explicit_label(element)
+                                    if role in ax.UNNAMED
+                                    else ax.label(element)
+                                )
+                                label = " ".join(hit_name.split()).casefold()
+                                if label and not any(
+                                    " ".join(entry["name"].split()).casefold() == label
+                                    for entry in matches
+                                ):
+                                    wrong_control = hit_name
+                                else:
+                                    pass
+                                background = False
+                                break
+                            elif role in ax.PAGE_ROLES:
+                                break
+                            elif background:
+                                error, actions = AX.AXUIElementCopyActionNames(
+                                    element, None
+                                )
+                                if error or "AXPress" in (actions or ()):
+                                    background = False
+                                    break
+                                else:
+                                    pass
+                            else:
+                                pass
+                            element = ax.attribute(element, "AXParent")
+                        else:
+                            background = False
+                        if background or wrong_control:
+                            hit_description = (
+                                f"hits {wrong_control!r}"
+                                if wrong_control
+                                else "hits background"
+                            )
+                            raise PlaywrightError(
+                                f"Click missed {action['element']!r}: the point is outside its listed bounds and {hit_description}; look again"
+                            )
+                        else:
+                            pass
+                    else:
+                        pass
+                else:
+                    pass
                 if control is None or not await self.press_listed(
                     target, action, control, double, still_ours
                 ):
