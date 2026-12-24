@@ -37,8 +37,8 @@ type Result struct {
 	Result  string `json:"result"`
 	Reason  string `json:"reason,omitempty"` // Refused for the user: stopped, user_spoke, user_input or declined
 	Message string `json:"message,omitempty"`
-	Change  string `json:"change,omitempty"`  // Done: seen; absent: not checked
-	Checked string `json:"checked,omitempty"` // Done: value or control, what showed the change
+	Change  string `json:"change,omitempty"`  // Done: seen or none; absent: not checked
+	Checked string `json:"checked,omitempty"` // seen: value, control, near or window, what showed the change
 	// Confirmed: the user allowed this act before it began, and it cannot be undone.
 	Confirmed bool `json:"confirmed,omitempty"`
 }

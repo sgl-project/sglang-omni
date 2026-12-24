@@ -170,6 +170,16 @@ func TestScreenPress(t *testing.T) {
 		t.Errorf("the user's input: %+v", got)
 	}
 
+	for _, change := range []string{proto.ScreenSeen, proto.ScreenNone} {
+		call = start(map[string]string{"screen-act": change})
+		call("1", proto.MethodScreenLook, proto.ScreenLookParams{})
+		call("w", proto.MethodScreenWatch, proto.ScreenWatchParams{On: true})
+		r := outcome(call("a", proto.MethodScreenAct, proto.ScreenActParams{Target: aim(call, "view-1").Target})[0])
+		if r.Result != proto.ScreenDone || r.Change != change || (r.Checked != "") != (change == proto.ScreenSeen) {
+			t.Errorf("the change %s: %+v", change, r)
+		}
+	}
+
 	call = start(map[string]string{"screen-act": "hang"})
 	call("1", proto.MethodScreenLook, proto.ScreenLookParams{})
 	call("w", proto.MethodScreenWatch, proto.ScreenWatchParams{On: true})

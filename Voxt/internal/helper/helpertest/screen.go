@@ -120,6 +120,10 @@ func (f *fake) screenAct(m proto.Message) {
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenViewChanged, Message: "Another window is in front, or the window moved"})
 	case f.opts["screen-act"] == "hang":
 		s.job = m.ID
+	case f.opts["screen-act"] == proto.ScreenSeen:
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: proto.ScreenSeen, Checked: "control"})
+	case f.opts["screen-act"] == proto.ScreenNone:
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: proto.ScreenNone})
 	default:
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax"})
 	}

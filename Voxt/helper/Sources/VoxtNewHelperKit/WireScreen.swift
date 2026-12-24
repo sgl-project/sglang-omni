@@ -143,15 +143,30 @@ public struct ScreenActResult: Codable, Equatable, Sendable {
     public var message: String?
     /// Of done and unsure: ScreenVia.
     public var via: String?
+    /// Of done: ScreenChanged; nil when nobody checked.
+    public var change: String?
+    /// Of seen: ScreenChecked.
+    public var checked: String?
 
-    public init(result: String, reason: String? = nil, message: String? = nil, via: String? = nil) {
+    public init(result: String, reason: String? = nil, message: String? = nil, via: String? = nil, change: String? = nil, checked: String? = nil) {
         self.result = result
         self.reason = reason
         self.message = message
         self.via = via
+        self.change = change
+        self.checked = checked
     }
 
     public init(_ miss: ScreenMiss) { self.init(result: miss.result, message: miss.message) }
+
+    /// With what look finds after a done act. nil: not known, and the act stays done.
+    public func compared(_ look: () -> ScreenChange?) -> ScreenActResult {
+        guard result == ScreenOutcome.done, let found = look() else { return self }
+        var told = self
+        told.change = found.change
+        told.checked = found.checked
+        return told
+    }
 }
 
 public enum ScreenOutcome {
@@ -168,6 +183,21 @@ public enum ScreenReason {
     /// The user spoke in another app than the one in front. In the data of
     /// screen.look's error.
     public static let anotherApp = "another_app"
+}
+
+public enum ScreenChanged {
+    public static let seen = "seen"
+    public static let none = "none"
+}
+
+/// What showed the change.
+public enum ScreenChecked {
+    /// The control, the focus, the window's title or the window in front.
+    public static let control = "control"
+    /// Only pictures, within 96 points of the act.
+    public static let near = "near"
+    /// Only pictures, elsewhere in the window.
+    public static let window = "window"
 }
 
 public enum ScreenVia {

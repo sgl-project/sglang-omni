@@ -21,7 +21,9 @@
 {"to":"helper","msg":{"id":"s11","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":1}}}
 {"to":"app","msg":{"id":"s11","result":{"target":"6F1C2B0E-3C55-4C6B-9B0B-7C2E4D1A9F10","labels":["Send"]}}}
 {"to":"helper","msg":{"id":"01JB0C4000000000000000000S","method":"screen.act","params":{"target":"6F1C2B0E-3C55-4C6B-9B0B-7C2E4D1A9F10"}}}
-{"to":"app","msg":{"id":"01JB0C4000000000000000000S","result":{"result":"done","via":"ax"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000000S","result":{"result":"done","via":"ax","change":"seen","checked":"control"}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000000V","method":"screen.act","params":{"target":"3D2E9A41-6B0F-4E57-8A1C-5F7B2C9D0E64"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000000V","result":{"result":"done","via":"mouse","change":"none"}}}
 {"to":"helper","msg":{"id":"s12","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":2}}}
 {"to":"app","msg":{"id":"s12","result":{"result":"view_changed","message":"Something covers the control"}}}
 {"to":"helper","msg":{"id":"s26","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":2}}}

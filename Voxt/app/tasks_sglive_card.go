@@ -37,6 +37,11 @@ func (r *sgliveRun) take(e sglive.Event) {
 	switch {
 	case e.Type == "action":
 		step.Failed = e.Status == "failed"
+		if e.Status == "uncertain" && e.Code == "unchanged" {
+			step.Detail = noChangeSeen(step.Detail)
+		} else if e.Status == "uncertain" && e.Code == "" {
+			step.Detail = i18n.T("%s (not sure that it worked)", step.Detail)
+		}
 		r.snap.Steps = append(slices.Clip(r.snap.Steps), step)
 	case e.Type == "declined":
 		step.Denied = true
@@ -44,7 +49,7 @@ func (r *sgliveRun) take(e sglive.Event) {
 	case e.Type == "action_feedback" && e.Status == "no_effect":
 		if i := slices.IndexFunc(r.snap.Steps, func(s harness.Step) bool { return s.ID == step.ID }); i >= 0 {
 			r.snap.Steps = slices.Clone(r.snap.Steps) // a Snapshot has the old ones
-			r.snap.Steps[i].Detail = i18n.T("%s (no change seen)", r.snap.Steps[i].Detail)
+			r.snap.Steps[i].Detail = noChangeSeen(r.snap.Steps[i].Detail)
 		}
 	case refused:
 		r.snap.Said = append(slices.Clip(r.snap.Said), harness.Said{Text: refusal(e), At: now, Reply: true})
@@ -70,6 +75,14 @@ func (r *sgliveRun) take(e sglive.Event) {
 		r.snap.Result = end.Answer
 		r.finish(harness.Waiting)
 	}
+}
+
+// noChangeSeen marks a step once: Voxt and the gateway can both see no change.
+func noChangeSeen(detail string) string {
+	if strings.HasSuffix(detail, i18n.T("%s (no change seen)", "")) {
+		return detail
+	}
+	return i18n.T("%s (no change seen)", detail)
 }
 
 // elsewhere notes whether the last look found the user in another app, which

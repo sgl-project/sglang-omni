@@ -33,6 +33,7 @@ helper/
     ScreenRules.swift             screen.look's list: roles, names, order, limits; which window and display
     ScreenPress.swift             screen.act: what a press reaches, whose input counts, who wins when a stop and a press meet
     PageRules.swift               screen.target: the button of a web page that a press reaches, and the page's addresses
+    ScreenChange.swift            screen.act: what counts as a change after an act, where it is, when to stop looking
     OutputMute.swift              the output's claims and their journal (MuteClaims), the watch's changes
   Sources/VoxtNewHelper/    the executable:
     main.swift, Server.swift      stdin/stdout, hello, routing, the capture job, slow-request lines
@@ -45,6 +46,7 @@ helper/
     ScreenWindow.swift            screen.window: a JPEG of an app's front window (ScreenCaptureKit)
     ScreenLook.swift              screen.look: the controls (AX) and the display's picture
     ScreenAct.swift               screen.target and screen.act: the checks, the press action and the mouse click
+    ScreenCheck.swift             screen.act: the control (AX) and the display's picture before and after an act
     InputWatch.swift              screen.watch: the user's own input
     ClipboardImage.swift          clipboard.image: the copied image as a JPEG
     Permissions.swift             Microphone, Accessibility, Speech Recognition, Screen Recording, System Audio Recording

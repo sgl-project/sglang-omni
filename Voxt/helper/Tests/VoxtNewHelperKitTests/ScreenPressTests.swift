@@ -17,6 +17,7 @@ final class ScreenPressTests: XCTestCase {
         var enabled = 1
         var subrole = ""
         var titled: String?
+        var value: String?
         var url: String?
     }
 
@@ -28,12 +29,19 @@ final class ScreenPressTests: XCTestCase {
             case "AXRole": return nodes[e]?.role
             case "AXSubrole": return nodes[e]?.subrole
             case "AXTitle": return nodes[e]?.name
+            case "AXValue": return nodes[e]?.value
             default: return nil
             }
         }
         func number(_ e: String, _ attribute: String) -> Int? { attribute == "AXEnabled" ? nodes[e]?.enabled : nil }
         func elements(_ e: String, _ attribute: String) -> [String]? { attribute == "AXChildren" ? nodes[e]?.children : nil }
-        func element(_ e: String, _ attribute: String) -> String? { attribute == "AXTitleUIElement" ? nodes[e]?.titled : nil }
+        func element(_ e: String, _ attribute: String) -> String? {
+            switch attribute {
+            case "AXTitleUIElement": return nodes[e]?.titled
+            case "AXParent": return nodes[e]?.parent
+            default: return nil
+            }
+        }
         func rect(_ e: String) -> CGRect? { nodes[e]?.rect }
         func parent(_ e: String) -> String? { nodes[e]?.parent }
         func same(_ a: String, _ b: String) -> Bool { a == b }
@@ -56,9 +64,9 @@ final class ScreenPressTests: XCTestCase {
     }
 
     private func find(_ element: String, role: String = "button", name: String = "Send", hit: String?,
-                      in nodes: [String: Node], display: CGRect? = nil) -> Result<PressFound, ScreenMiss> {
-        let listed = ListedControl(control: ScreenControl(role: role, name: name, rect: [0, 0, 1, 1]), element: element)
-        return PressRules.find(listed, in: Tree(nodes: nodes), display: display ?? self.display, hit: { _ in hit })
+                      in nodes: [String: Node], inPage: Bool = false, chromium: Bool = false) -> Result<PressFound, ScreenMiss> {
+        let listed = ListedControl(control: ScreenControl(role: role, name: name, rect: [0, 0, 1, 1]), element: element, inPage: inPage)
+        return PressRules.find(listed, in: Tree(nodes: nodes), display: display, chromium: chromium, hit: { _ in hit })
     }
 
     private func edit(_ element: String, _ change: (inout Node) -> Void) -> [String: Node] {
@@ -70,10 +78,39 @@ final class ScreenPressTests: XCTestCase {
     // MARK: What a press reaches
 
     func testAControlThatIsFree() {
+        XCTAssertEqual(find("send", hit: "send", in: page, inPage: true, chromium: true),
+                       .success(PressFound(labels: ["Send"], point: CGPoint(x: 120, y: 110), via: ScreenVia.mouse)))
         XCTAssertEqual(find("send", hit: "send", in: page),
                        .success(PressFound(labels: ["Send"], point: CGPoint(x: 120, y: 110), via: ScreenVia.ax)))
         XCTAssertEqual(try? find("send", hit: "text", in: page).get().labels, ["Send", "Send now"], "the text in it is judged too")
         XCTAssertEqual(try? find("send", hit: "row", in: page).get().via, ScreenVia.ax, "an app may answer with the group around it")
+    }
+
+    /// Chromium answers a press of a page's button with success and may do nothing, so the mouse presses it.
+    func testAButtonOfAChromiumPageTakesTheMouse() {
+        var nodes = page
+        nodes["icon"] = Node(role: "AXImage", parent: "send")
+        nodes["label"] = Node(role: "AXGroup", parent: "send", actions: .names(["AXShowMenu"]))
+        nodes["inner"] = Node(role: "AXStaticText", name: "Send", parent: "label")
+        nodes["picture"] = Node(role: "AXImage", parent: "label")
+        nodes["link"] = Node(role: "AXLink", name: "Send", parent: "row", actions: .names(["AXPress"]))
+        func via(_ hit: String, of element: String = "send", role: String = "button", label: PressActions? = nil,
+                 inPage: Bool = true, chromium: Bool = true) -> String? {
+            var nodes = nodes
+            if let label { nodes["label"]!.actions = label }
+            return try? find(element, role: role, hit: hit, in: nodes, inPage: inPage, chromium: chromium).get().via
+        }
+        for hit in ["send", "text", "icon", "inner"] {
+            XCTAssertEqual(via(hit), ScreenVia.mouse, hit)
+            XCTAssertEqual(via(hit, inPage: false), ScreenVia.ax, "the toolbar: \(hit)")
+            XCTAssertEqual(via(hit, chromium: false), ScreenVia.ax, "Safari or a native app: \(hit)")
+        }
+        XCTAssertEqual(via("inner", label: .names(["AXPress"])), ScreenVia.ax, "a control inside the button")
+        XCTAssertEqual(via("inner", label: .unreadable), ScreenVia.ax)
+        XCTAssertEqual(via("label"), ScreenVia.ax)
+        XCTAssertEqual(via("picture"), ScreenVia.ax)
+        XCTAssertEqual(via("row"), ScreenVia.ax, "the group around it")
+        XCTAssertEqual(via("link", of: "link", role: "link"), ScreenVia.ax, "only buttons")
     }
 
     /// The switch is found again, and its name is judged, although only the text beside it has the name.
@@ -83,6 +120,28 @@ final class ScreenPressTests: XCTestCase {
         XCTAssertEqual(try? find("send", role: "checkbox", name: "Hide the Dock", hit: "send", in: nodes).get().labels, ["Hide the Dock"])
         nodes["beside"]?.name = "Erase the disk"
         XCTAssertEqual(find("send", role: "checkbox", name: "Hide the Dock", hit: "send", in: nodes), .failure(.moved))
+    }
+
+    /// A look names a row and the switch in it by the row's text, so a press finds both by it again.
+    func testARowAndItsSwitchNamedByTheTextInTheRow() {
+        let long = "Open at Login " + String(repeating: "a", count: ScreenRules.maxName) + " Delete"
+        let name = ScreenRules.oneLine(long, limit: ScreenRules.maxName)
+        var nodes = [
+            "window": Node(role: "AXWindow"),
+            "row": Node(role: "AXRow", parent: "window", actions: .names(["AXShowMenu"]), children: ["cell"]),
+            "cell": Node(role: "AXCell", parent: "row", children: ["text", "switch"]),
+            "text": Node(role: "AXStaticText", parent: "cell", value: long),
+            "switch": Node(role: "AXCheckBox", parent: "cell", actions: .names(["AXPress"])),
+        ]
+        let row = try? find("row", role: "row", name: name, hit: "text", in: nodes).get()
+        XCTAssertEqual(row?.labels, [long])
+        XCTAssertEqual(row?.via, ScreenVia.mouse, "a row has no press action")
+        let toggle = try? find("switch", role: "checkbox", name: name, hit: "switch", in: nodes).get()
+        XCTAssertEqual(toggle?.labels, [long])
+        XCTAssertEqual(toggle?.via, ScreenVia.ax)
+        nodes["text"]?.value = "Erase All Content"
+        XCTAssertEqual(find("row", role: "row", name: name, hit: "text", in: nodes), .failure(.moved))
+        XCTAssertEqual(find("switch", role: "checkbox", name: name, hit: "switch", in: nodes), .failure(.moved))
     }
 
     /// Chromium answers with what was there at an earlier hit test.
@@ -236,6 +295,27 @@ final class ScreenPressTests: XCTestCase {
         act.gate.finish("a", done)
         XCTAssertEqual(act.answers.map(\.result), [ScreenOutcome.unsure])
         XCTAssertEqual(act.released, 1)
+    }
+
+    /// The button comes up before the helper looks for a change, and a stop
+    /// or an exit meanwhile neither waits nor lets it up again.
+    func testTheButtonIsUpWhileAChangeIsLookedFor() throws {
+        for exits in [false, true] {
+            let act = Act()
+            try act.begin()
+            XCTAssertNil(act.press())
+            act.gate.letGo("b")
+            XCTAssertEqual(act.released, 0, "another job's")
+            act.gate.letGo("a")
+            XCTAssertEqual(act.released, 1)
+            XCTAssertNil(act.gate.stopped("a"), "it still looks")
+            if exits { act.gate.close() } else { XCTAssertTrue(act.gate.cancel("a")) }
+            XCTAssertNotNil(act.gate.stopped("a"))
+            XCTAssertEqual(act.answers.map(\.result), exits ? [] : [ScreenOutcome.unsure])
+            act.gate.letGo("a")
+            act.gate.finish("a", done)
+            XCTAssertEqual(act.released, 1)
+        }
     }
 
     func testTheUsersInput() throws {

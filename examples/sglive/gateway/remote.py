@@ -13,6 +13,8 @@ from playwright.async_api import Error as PlaywrightError
 ACTIONS = {"type_text": "type", "press_key": "key"}
 MAX_APP_CHARACTERS = 100
 LOOK_TIMEOUT_S = 10
+# What client_result says of an act that was done, but changed nothing that the client saw.
+NO_CHANGE_SEEN = ("unchanged", "unchecked")
 # Why the client did not act, when the reason is the user and not the screen.
 USER_REFUSALS = ("declined", "stopped", "user_input", "user_spoke")
 
@@ -20,17 +22,18 @@ USER_REFUSALS = ("declined", "stopped", "user_input", "user_spoke")
 def client_result(output: dict) -> tuple[str, str]:
     """What an act of the client came to, and a sentence about it.
 
-    done, unchanged, view_changed, failed and unsure are about the action. The other values say that the client refused it
-    for the user: declined, stopped, user_input and user_spoke.
+    done, unchanged, unchecked, view_changed, failed and unsure are about the action. The other values say that the client
+    refused it for the user: declined, stopped, user_input and user_spoke.
     """
     result, reason = output.get("result"), output.get("reason")
     message = str(output.get("message") or "")[:200]
     if result == "done":
-        return (
-            ("done", "")
-            if output.get("change") == "seen"
-            else ("unchanged", "no change seen")
-        )
+        if output.get("change") == "seen":
+            return "done", ""
+        elif output.get("change") == "none":
+            return "unchanged", "no change seen"
+        else:
+            return "unchecked", "nobody checked whether the screen changed"
     elif result == "refused" and reason in USER_REFUSALS:
         return reason, message
     elif result in ("refused", "failed"):
@@ -47,6 +50,11 @@ class ClientWindow:
 
     id: str
     size: tuple[float, float]
+
+    @property
+    def anywhere(self) -> str:
+        """The process and the window without its place, so also equal after it moved or got another size."""
+        return "/".join(self.id.split("/")[:2])
 
 
 @dataclass(frozen=True)

@@ -67,12 +67,15 @@ func TestSGLiveClicksHere(t *testing.T) {
 		control int
 		ask     string // what the card asks for
 		yes     bool
+		change  string // what the helper sees after the press
 		output  string
 		page    string // of the button Start that the click presses too
 		icon    string // the button has no name
 	}{
-		"a checkbox":        {control: 2, output: `{"result":"done"}`},
-		"Send, allowed":     {control: 3, ask: "click Send in Slack", yes: true, output: `{"result":"done","confirmed":true}`},
+		"a checkbox":        {control: 2, change: proto.ScreenSeen, output: `{"result":"done","change":"seen","checked":"control"}`},
+		"a dead checkbox":   {control: 2, change: proto.ScreenNone, output: `{"result":"done","change":"none"}`},
+		"nobody checked":    {control: 2, output: `{"result":"done"}`},
+		"Send, allowed":     {control: 3, ask: "click Send in Slack", yes: true, change: proto.ScreenSeen, output: `{"result":"done","change":"seen","checked":"control","confirmed":true}`},
 		"Send, not allowed": {control: 3, ask: "click Send in Slack", output: declined},
 		"a checkout page": {control: 2, ask: "click Start in Slack (on a checkout page)", yes: true, output: `{"result":"done"}`,
 			page: "https://checkout.shop.test/start"}, // neither the card nor the gateway gets the address
@@ -81,7 +84,15 @@ func TestSGLiveClicksHere(t *testing.T) {
 		"another page": {control: 2, output: `{"result":"done"}`, page: "https://www.shop.test/tickets"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(lookAndCall(t, tc.control), cameTo(tc.output))), sendThe, helpertest.Opt("screen-page", tc.page), helpertest.Opt("screen-icon", tc.icon))
+			came := cameTo(tc.output)
+			details := []string(nil)
+			if tc.change == proto.ScreenNone { // the gateway's next look shows none either
+				came = slices.Insert(came, 1,
+					`< {"request": "r1", "type": "action", "action_id": 1, "status": "uncertain", "code": "unchanged", "message": "no change seen", "action": {"action": "click", "element": "Remember"}}`,
+					`< {"request": "r1", "type": "action_feedback", "action_id": 1, "status": "no_effect", "message": "The screen did not visibly change."}`)
+				details = []string{"click Remember (no change seen)"}
+			}
+			a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(lookAndCall(t, tc.control), came)), sendThe, helpertest.Opt("screen-act", tc.change), helpertest.Opt("screen-page", tc.page), helpertest.Opt("screen-icon", tc.icon))
 			if tc.ask != "" {
 				a.pump("the question", func() bool { return item.snap.State == harness.Asking })
 				card := sgliveCard(a, item)
@@ -96,6 +107,9 @@ func TestSGLiveClicksHere(t *testing.T) {
 			a.pump("the end", func() bool { return !item.snap.State.Busy() })
 			if item.snap.State != harness.Waiting || item.snap.Result != "Over." {
 				t.Fatalf("state %s, result %q, %v", item.snap.State, item.snap.Result, item.snap.Err)
+			}
+			if card := sgliveCard(a, item); !slices.Equal(card.Details, details) {
+				t.Fatalf("details %q", card.Details)
 			}
 			watch := &item.run.(*sgliveRun).link.watch
 			a.pump("the end of the watch", func() bool {

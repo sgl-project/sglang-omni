@@ -252,7 +252,7 @@ func pressed(got proto.ScreenActResult, err error) sglive.Result {
 	case got.Result == proto.ScreenRefused: // after a stop, the Hand says so instead
 		return sglive.Result{Result: sglive.Failed, Message: "The click took too long and was not done."}
 	}
-	return sglive.Result{Result: got.Result, Message: got.Message}
+	return sglive.Result{Result: got.Result, Message: got.Message, Change: got.Change, Checked: got.Checked}
 }
 
 // anotherApp reports whether err says that the app the user spoke in is not in front.

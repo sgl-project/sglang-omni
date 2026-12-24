@@ -138,6 +138,12 @@ final class FrontApps: @unchecked Sendable {
         }
     }
 
+    /// Whether pid draws web pages itself, as Chromium does.
+    func chromium(_ pid: Int) -> Bool {
+        let app = NSRunningApplication(processIdentifier: pid_t(pid))
+        return manual.wants(bundleId: app?.bundleIdentifier, electron: app?.bundleURL.map(isElectron) ?? false)
+    }
+
     func isElectron(_ bundle: URL) -> Bool {
         let key = bundle.path
         if let known = lock.withLock({ electron[key] }) { return known }

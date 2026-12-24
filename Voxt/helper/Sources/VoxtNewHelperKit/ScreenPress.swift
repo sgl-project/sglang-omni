@@ -62,8 +62,8 @@ public enum PressRules {
     static let pressedRoles: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton"]
 
     /// Where and how to press a listed control now, or why not. hit answers
-    /// what is at a point.
-    public static func find<T: PressTree>(_ listed: ListedControl<T.Element>, in tree: T, display: CGRect,
+    /// what is at a point. chromium: the app draws its pages with Chromium.
+    public static func find<T: PressTree>(_ listed: ListedControl<T.Element>, in tree: T, display: CGRect, chromium: Bool = false,
                                           hit: (CGPoint) -> T.Element?) -> Result<PressFound, ScreenMiss> {
         let element = listed.element
         guard let place = tree.rect(element), place.size.width > 0, place.size.height > 0,
@@ -75,7 +75,9 @@ public enum PressRules {
         guard let found = hit(point), let way = judge(found, listed, in: tree) else { return .failure(.covered) }
         let actions = tree.actions(element)
         let via: String
-        if case .names(let names) = actions, names.contains("AXPress") {
+        if chromium, isPageButton(listed, hit: found, in: tree) {
+            via = ScreenVia.mouse
+        } else if case .names(let names) = actions, names.contains("AXPress") {
             via = ScreenVia.ax
         } else if actions == .unreadable || way == .labelled {
             // A click would land on the label's element, not on the control.
@@ -88,6 +90,22 @@ public enum PressRules {
             labels.append(text)
         }
         return .success(PressFound(labels: labels, point: point, via: via, presses: PageRules.pressed([element, found], in: tree)))
+    }
+
+    /// Whether hit is a button of a page, or the text or image that it shows.
+    ///
+    /// Note (Jiaxin Deng): in a fresh Chromium page AXPress can answer success without a click. The mouse is chosen
+    /// before the press, because a second try could submit twice.
+    private static func isPageButton<T: PressTree>(_ listed: ListedControl<T.Element>, hit: T.Element, in tree: T) -> Bool {
+        guard listed.inPage, listed.control.role == "button" else { return false }
+        if tree.same(hit, listed.element) { return true }
+        guard let around = tree.parent(hit) else { return false }
+        let kind = role(hit, in: tree)
+        if tree.same(around, listed.element) { return ["AXStaticText", "AXImage"].contains(kind) }
+        // The text can have a group of its own; one that takes presses, or may, is another control.
+        guard kind == "AXStaticText", role(around, in: tree) == "AXGroup", let button = tree.parent(around), tree.same(button, listed.element),
+              case .names(let names) = tree.actions(around) else { return false }
+        return !names.contains("AXPress")
     }
 
     /// Whether every label, or press in a page, found now was among those the app judged.
@@ -275,8 +293,8 @@ public final class PressGate: @unchecked Sendable {
     }
 
     /// Runs event unless job is stopped, else says why. With via, event may
-    /// press the control. release runs exactly once: as the act ends, or
-    /// as the helper exits.
+    /// press the control. release runs exactly once: at letGo, as the act
+    /// ends, or as the helper exits.
     ///
     /// Note (Jiaxin Deng): event runs under the lock, so a stop that was handled first always wins; keep it to posting.
     public func post(_ job: String, via: String? = nil, release: (() -> Void)? = nil, event: () -> Void) -> ScreenActResult? {
@@ -286,6 +304,15 @@ public final class PressGate: @unchecked Sendable {
             act?.release = release
             event()
             return nil
+        }
+    }
+
+    /// Puts back what job's press holds, before the job ends.
+    public func letGo(_ job: String) {
+        lock.withLock {
+            guard let act, act.job == job else { return }
+            act.release?()
+            self.act?.release = nil
         }
     }
 

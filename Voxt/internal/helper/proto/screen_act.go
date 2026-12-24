@@ -83,7 +83,9 @@ type ScreenActResult struct {
 	Result  string `json:"result"`
 	Reason  string `json:"reason,omitempty"` // of ScreenRefused: ScreenCancelled or ScreenUserInput
 	Message string `json:"message,omitempty"`
-	Via     string `json:"via,omitempty"` // of ScreenDone and ScreenUnsure: "ax" (the control's press action) or "mouse"
+	Via     string `json:"via,omitempty"`     // of ScreenDone and ScreenUnsure: "ax" (the control's press action) or "mouse"
+	Change  string `json:"change,omitempty"`  // of ScreenDone: ScreenSeen or ScreenNone; absent: nobody could check
+	Checked string `json:"checked,omitempty"` // of ScreenSeen, what showed it: "control", "near" or "window"
 }
 
 // ScreenClick is the only action so far.
@@ -91,11 +93,17 @@ const ScreenClick = "click"
 
 // What an act came to.
 const (
-	ScreenDone        = "done"         // delivered; whether the screen changed is not checked yet
+	ScreenDone        = "done"         // delivered; Change says whether the screen changed
 	ScreenRefused     = "refused"      // not done, for the user: see Reason
 	ScreenViewChanged = "view_changed" // not done: another window, or the control moved away or is covered
 	ScreenFailed      = "failed"       // not done, for another reason
 	ScreenUnsure      = "unsure"       // it may have been done
+)
+
+// Whether the screen changed after an act.
+const (
+	ScreenSeen = "seen"
+	ScreenNone = "none"
 )
 
 // Why an act was refused. ScreenAnotherApp is in the data of the error of

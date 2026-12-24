@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -532,6 +533,20 @@ func TestSGLiveProblems(t *testing.T) {
 		a, item := speakToSGLive(t, sgliveEndpoint(t, "no_change"), "press the grey area")
 		a.pump("the end", func() bool { return item.snap.State == harness.Waiting })
 		if card := sgliveCard(a, item); !slices.Equal(card.Details, []string{"click the empty corner", "click the empty corner (no change seen)"}) {
+			t.Fatalf("details %q", card.Details)
+		}
+	})
+	t.Run("a result that nobody knows", func(t *testing.T) {
+		action := func(id int, text, code string) string {
+			return fmt.Sprintf(`< {"request": "a", "type": "action", "action_id": %d, "status": "uncertain", "code": %q, "action": {"action": "type", "text": %q}}`, id, code, text)
+		}
+		a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"fill it in","id":"a"}`,
+			action(1, "one", ""), action(2, "two", "unchanged"), action(3, "three", "unchecked"), action(4, "four", "unchanged"),
+			`< {"request": "a", "type": "action_feedback", "action_id": 2, "status": "no_effect"}`,
+			`< {"request": "a", "type": "done", "answer": "Over."}`, `< {"request": "a", "type": "ended"}`}), "fill it in")
+		a.pump("the end", func() bool { return item.snap.State == harness.Waiting })
+		want := []string{"type one (not sure that it worked)", "type two (no change seen)", "type three", "type four (no change seen)"}
+		if card := sgliveCard(a, item); !slices.Equal(card.Details, want) {
 			t.Fatalf("details %q", card.Details)
 		}
 	})
