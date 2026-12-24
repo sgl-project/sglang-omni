@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -41,7 +42,9 @@ def auto_partition(files, partition_id, partition_size):
 
 
 def run_pytest(
-    workspace: Path, arguments: Sequence[str]
+    workspace: Path,
+    arguments: Sequence[str],
+    extra_environment: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-m", "pytest", *arguments, "-p", "no:cacheprovider"],
@@ -49,6 +52,7 @@ def run_pytest(
         env={
             **os.environ,
             "PYTHONPATH": os.pathsep.join([str(workspace / "stubs"), str(REPO_ROOT)]),
+            **(extra_environment or {}),
         },
         capture_output=True,
         text=True,
@@ -130,6 +134,10 @@ TRYLAST_COLLECTION_FINISH_HOOK = "import pytest\n@pytest.hookimpl(trylast=True)\
         ),
         ("tests/sub/conftest.py", TRYLAST_MODIFYITEMS_HOOK),
         ("tests/sub/conftest.py", TRYLAST_COLLECTION_FINISH_HOOK),
+        (
+            "conftest.py",
+            "import pytest\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_runtestloop(session):\n    session.items[:] = session.items[::2]\n    yield\n",
+        ),
     ],
     ids=[
         "trylast-hook",
@@ -137,6 +145,7 @@ TRYLAST_COLLECTION_FINISH_HOOK = "import pytest\n@pytest.hookimpl(trylast=True)\
         "collection-finish",
         "trylast-hook-in-a-conftest-found-during-collection",
         "collection-finish-in-a-conftest-found-during-collection",
+        "test-loop-wrapper-registered-before-the-recorder",
     ],
 )
 def test_partition_coverage_fails_when_a_hook_selects_after_the_partition(
@@ -277,6 +286,14 @@ REFERENCE_MANIFEST = build_manifest("reference", ["t.py::a", "t.py::b", "u.py::c
             ],
             "Reports come from different commits: ['abc', 'def'].",
         ),
+        (
+            [
+                build_manifest("shard", ["t.py::a", "t.py::b"], 0),
+                build_manifest("shard", ["u.py::c"], 1),
+                build_manifest("shard", [], 2),
+            ],
+            "A shard report names partition 2, outside 0 to 1.",
+        ),
     ],
     ids=[
         "duplicated",
@@ -287,6 +304,7 @@ REFERENCE_MANIFEST = build_manifest("reference", ["t.py::a", "t.py::b", "u.py::c
         "failed-tests-with-exit-0",
         "attempts-disagree",
         "commit-mismatch",
+        "partition-out-of-range",
     ],
 )
 def test_partition_coverage_reports_each_way_the_shards_can_diverge(
@@ -460,42 +478,72 @@ def test_partition_coverage_fails_a_shard_that_exits_0_before_pytest_finishes(
     )
 
 
-def test_partition_coverage_numbers_each_pytest_attempt_in_one_directory(
+def test_partition_coverage_reports_identify_their_commit_partition_and_attempts(
     tmp_path: Path,
 ) -> None:
-    """run_flaky_pytest.sh retries a shard into the same directory, so each attempt keeps its own report."""
+    """run_flaky_pytest.sh retries a shard into the same directory, so each attempt keeps its own numbered report."""
     shard_returncodes, manifest_root = run_shards_and_reference(
         tmp_path,
         {"tests/test_a.py": "def test_a():\n    pass\n"},
         {"tests/test_a.py": 1.0},
         partition_count=1,
     )
-    run_pytest(
-        tmp_path / "workspace",
-        [
-            "tests/",
-            "-p",
-            "scripts.ci.utils.pytest_partition_coverage",
-            "--partition-coverage-dir",
-            str(manifest_root / "shard-0"),
-            "-p",
-            "scripts.ci.utils.pytest_partition",
-            "--auto-partition-id",
-            "0",
-            "--auto-partition-size",
-            "1",
-            "--partition-model-file",
-            str(tmp_path / "workspace" / "durations.json"),
-        ],
-    )
+    workspace = tmp_path / "workspace"
+    for git_arguments in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "t"],
+    ):
+        subprocess.run(["git", *git_arguments], cwd=workspace, check=True)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    shard_directory = tmp_path / "workflow-rerun"
+    for _ in range(2):
+        run_pytest(
+            workspace,
+            [
+                "tests/",
+                "-p",
+                "scripts.ci.utils.pytest_partition_coverage",
+                "--partition-coverage-dir",
+                str(shard_directory),
+                "-p",
+                "scripts.ci.utils.pytest_partition",
+                "--auto-partition-id",
+                "0",
+                "--auto-partition-size",
+                "1",
+                "--partition-model-file",
+                str(workspace / "durations.json"),
+            ],
+            extra_environment={"GITHUB_RUN_ATTEMPT": "2"},
+        )
 
-    attempts = sorted((manifest_root / "shard-0").glob("attempt-*.json"))
+    attempts = sorted(shard_directory.glob("attempt-*.json"))
+    reports = [json.loads(path.read_text(encoding="utf-8")) for path in attempts]
     assert shard_returncodes == [0]
     assert [path.name for path in attempts] == ["attempt-1.json", "attempt-2.json"]
     assert [
-        json.loads(path.read_text(encoding="utf-8"))["pytest_attempt"]
-        for path in attempts
-    ] == [1, 2]
+        (
+            report["role"],
+            report["partition_id"],
+            report["commit"],
+            report["run_attempt"],
+            report["pytest_attempt"],
+            report["finished"],
+            report["exit_status"],
+        )
+        for report in reports
+    ] == [("shard", 0, head, 2, 1, True, 0), ("shard", 0, head, 2, 2, True, 0)]
+    reference = json.loads(
+        (manifest_root / "collect" / "attempt-1.json").read_text(encoding="utf-8")
+    )
+    assert (reference["role"], reference["partition_id"]) == ("reference", None)
 
 
 def test_the_workflow_runs_as_many_shards_as_the_check_expects() -> None:
@@ -524,3 +572,112 @@ def test_the_workflow_runs_as_many_shards_as_the_check_expects() -> None:
     assert shard_ids == list(range(len(shard_ids)))
     assert run_step["env"]["PARTITIONS"] == str(len(shard_ids))
     assert f"--partitions {len(shard_ids)} " in check_scripts
+
+
+def test_partition_coverage_counts_a_test_collected_twice_twice() -> None:
+    """The reference is a multiset too: a node ID collected twice must be selected twice."""
+    reference = build_manifest("reference", ["t.py::a", "t.py::a", "u.py::c"])
+    shards = [
+        build_manifest("shard", ["t.py::a"], 0),
+        build_manifest("shard", ["u.py::c"], 1),
+    ]
+
+    assert partition_coverage.verify_coverage([reference, *shards], 2).errors == [
+        "Unpartitioned pytest selects tests that no shard selected: 1 missing test(s): t.py::a."
+    ]
+
+
+def test_partition_coverage_does_not_fall_back_when_a_retry_dies_during_collection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A retry that exits 0 while importing a test module leaves its own unfinished report, so the failed attempt is not the latest."""
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {"tests/test_a.py": "def test_a():\n    assert False\n"},
+        {"tests/test_a.py": 1.0},
+        partition_count=1,
+    )
+    workspace = tmp_path / "workspace"
+    (workspace / "tests" / "test_a.py").write_text(
+        "import os\nos._exit(0)\n", encoding="utf-8"
+    )
+    retry = run_pytest(
+        workspace,
+        [
+            "tests/",
+            "-p",
+            "scripts.ci.utils.pytest_partition",
+            "--auto-partition-id",
+            "0",
+            "--auto-partition-size",
+            "1",
+            "--partition-model-file",
+            str(workspace / "durations.json"),
+            "-p",
+            "scripts.ci.utils.pytest_partition_coverage",
+            "--partition-coverage-dir",
+            str(manifest_root / "shard-0"),
+        ],
+    )
+
+    assert shard_returncodes == [1]
+    assert retry.returncode == 0
+    assert partition_coverage.main(["--partitions", "1", str(manifest_root)]) == 1
+    assert (
+        "Shard 0 stopped before pytest finished, so its report is incomplete."
+        in capsys.readouterr().out
+    )
+
+
+def check_case_conservation(seed: int) -> None:
+    """Split a random multiset of node IDs across random shards, then apply one random change."""
+    generator = random.Random(seed)
+    names = [f"t{index}.py::case" for index in range(generator.randint(1, 8))]
+    collected = [generator.choice(names) for _ in range(generator.randint(1, 12))]
+    partition_count = generator.randint(1, 4)
+    selections: list[list[str]] = [[] for _ in range(partition_count)]
+    for node_id in collected:
+        selections[generator.randrange(partition_count)].append(node_id)
+    change = generator.choice(["none", "move", "drop", "repeat", "invent"])
+    changed = ""
+    if change in ("move", "drop"):
+        source = generator.choice(
+            [index for index, picked in enumerate(selections) if picked]
+        )
+        changed = selections[source].pop()
+    elif change == "repeat":
+        changed = generator.choice(collected)
+    elif change == "invent":
+        changed = "invented.py::case"
+    else:
+        pass
+    if change in ("move", "repeat", "invent"):
+        selections[generator.randrange(partition_count)].append(changed)
+    else:
+        pass
+    manifests = [
+        build_manifest("reference", collected),
+        *(
+            build_manifest("shard", picked, partition_id)
+            for partition_id, picked in enumerate(selections)
+        ),
+    ]
+
+    errors = partition_coverage.verify_coverage(manifests, partition_count).errors
+
+    if change in ("none", "move"):
+        assert errors == [], (seed, change, errors)
+    else:
+        label = {"drop": "missing", "repeat": "duplicated", "invent": "unexpected"}[
+            change
+        ]
+        assert len(errors) == 1, (seed, change, errors)
+        assert f"1 {label} test(s): {changed}." in errors[0], (seed, change, errors)
+
+
+def test_partition_coverage_passes_exactly_when_the_shards_conserve_every_case() -> (
+    None
+):
+    """Any split of the collected multiset passes; dropping, repeating or inventing one case fails and names it."""
+    for seed in range(500):
+        check_case_conservation(seed)

@@ -87,10 +87,14 @@ def verify_coverage(
     shards_by_partition_id: dict[int, list[CoverageManifest]] = {}
     for candidate in loaded:
         partition_id = candidate["partition_id"]
-        if candidate["role"] == "shard" and partition_id is not None:
-            shards_by_partition_id.setdefault(partition_id, []).append(candidate)
-        else:
+        if candidate["role"] != "shard":
             pass
+        elif partition_id is None or not 0 <= partition_id < partition_count:
+            report.errors.append(
+                f"A shard report names partition {partition_id!r}, outside 0 to {partition_count - 1}."
+            )
+        else:
+            shards_by_partition_id.setdefault(partition_id, []).append(candidate)
     if not references:
         report.errors.append("The unpartitioned reference collection left no report.")
         return report
@@ -264,7 +268,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = verify_coverage(loaded, arguments.partitions)
     errors = [*load_errors, *report.errors]
     title = "CPU partition coverage: " + (
-        "FAILED" if errors else "every selected test ran exactly once"
+        "FAILED"
+        if errors
+        else "each collected test was selected by exactly one shard, and every shard that exited 0 ran all of its tests"
     )
     summary = "\n".join(
         [

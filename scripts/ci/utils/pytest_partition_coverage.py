@@ -104,24 +104,23 @@ def pytest_configure(config: pytest.Config) -> None:
         text=True,
         check=False,
     )
-    config.pluginmanager.register(
-        CoverageRecorder(
-            manifest_path=manifest_directory / f"attempt-{pytest_attempt}.json",
-            manifest=CoverageManifest(
-                format_version=MANIFEST_FORMAT_VERSION,
-                role="reference" if partition_id is None else "shard",
-                partition_id=partition_id,
-                commit=(
-                    completed_git.stdout.strip()
-                    if completed_git.returncode == 0
-                    else ""
-                ),
-                run_attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")),
-                pytest_attempt=pytest_attempt,
-                finished=False,
-                exit_status=None,
-                selected_node_ids=[],
-                outcome_by_node_id={},
+    recorder = CoverageRecorder(
+        manifest_path=manifest_directory / f"attempt-{pytest_attempt}.json",
+        manifest=CoverageManifest(
+            format_version=MANIFEST_FORMAT_VERSION,
+            role="reference" if partition_id is None else "shard",
+            partition_id=partition_id,
+            commit=(
+                completed_git.stdout.strip() if completed_git.returncode == 0 else ""
             ),
-        )
+            run_attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")),
+            pytest_attempt=pytest_attempt,
+            finished=False,
+            exit_status=None,
+            selected_node_ids=[],
+            outcome_by_node_id={},
+        ),
     )
+    # note (onedaydayy): an unfinished report exists from here on, so an attempt that dies before the test loop starts cannot leave an earlier attempt's report as the latest one.
+    recorder.write_manifest()
+    config.pluginmanager.register(recorder)
