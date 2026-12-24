@@ -5,7 +5,7 @@ Speak to Voxt, and SGLive looks at your screen, clicks and types. This is an exp
 ## What you need
 
 - A Mac with Apple silicon and macOS 15 or newer.
-- The newest Voxt beta for Mac from the [releases](https://github.com/sgl-project/sglang-omni/releases), with a name like `voxt-v2.2.1-beta…`. Voxt 2.2.0 and older cannot use SGLive. Your Voxt keeps its settings.
+- The newest Voxt beta for Mac from the [releases](https://github.com/sgl-project/sglang-omni/releases). It must be `voxt-v2.2.1-beta.20261224.294` or newer, better `voxt-v2.2.1-beta.20261224.298` or newer. The betas of 22 December and before cannot use SGLive. Your Voxt keeps its settings.
 - [uv](https://docs.astral.sh/uv/), or Python 3.11 or newer.
 - The address, the name and the key of a model that can see pictures. A small model on the Mac itself is not good enough for screen tasks.
 
@@ -15,7 +15,7 @@ Speak to Voxt, and SGLive looks at your screen, clicks and types. This is an exp
 | DeepSeek, or a server that thinks before it answers | its address up to `/v1` | the name the service gives it | `--router-reasoning none --vision-reasoning low` |
 | Your own SGLang or vLLM server, or a service that ignores fields it does not know | its address up to `/v1` | the name the service gives it | nothing |
 
-SGLive sends the fields `chat_template_kwargs`, `priority`, `temperature` and `max_tokens`. A strict service, probably also OpenAI with its newer models, answers with HTTP 400, and the script then says so. The request that the script sends to check a model worked with two Qwen models on our own SGLang server. It has not been tried with Claude, DeepSeek or another hosted service. Your own server may accept any model name, so the script does not notice a wrong one there.
+SGLive sends the fields `chat_template_kwargs`, `priority`, `temperature` and `max_tokens`. A strict service, probably also OpenAI with its newer models, answers with HTTP 400, and the script then says so. The request that the script sends to check a model worked with two Qwen models on our own SGLang server. It also worked with the hosted Kimi 3 and Kimi 3.1. It has not been tried with Claude or DeepSeek. Your own server may accept any model name, so the script does not notice a wrong one there.
 
 ## Start
 
@@ -64,8 +64,9 @@ Then say: "Open the message from Harbor Print about the invoice and tell me when
 
 - **The model can take text on the screen for your wish.** In our tests, a message said that invoices go to another address, and one model sent the invoice there in 5 of 10 runs. Use a test mailbox first. SGLive asks before it presses a button named Send or Delete: read who gets the message before you choose **Allow**, and choose **Don't allow** for a question that you do not expect.
 - **The question before a deletion does not say what is deleted**, only the name of the button. Look at the message that is open or selected before you allow it.
+- **A summary can leave something out or add something**, so open the message before you rely on it. In one test on a real Mac, Kimi 3 summed up a pretend mailbox 6 times, and 3 of the answers were complete and correct.
 - In a chat, Enter sends the message, and SGLive asks first only if the model says that it should. Read what it types.
-- SGLive asks before it presses a button whose name says send, submit, delete or pay. It does not ask before Move to Trash, Archive, Mark as spam or Unsubscribe, or before a button that shows only a picture and has no name. It also does not ask before a key that does something in a mail app: with the shortcuts of Gmail on, `#` deletes a message and `e` archives it, and Command+Shift+D sends a message in Mail. Backspace in a list of messages deletes one without a question too, until the fix for it is in.
+- SGLive asks before it presses a button whose name says send, submit, delete or pay. It does not ask before Move to Trash, Archive, Mark as spam or Unsubscribe, or before a button that shows only a picture and has no name. It also does not ask before a key that does something in a mail app: with the shortcuts of Gmail on, `#` deletes a message and `e` archives it, and Command+Shift+D sends a message in Mail.
 - SGLive works in one app at a time, the one in front. While it works, leave the mouse and the keyboard alone: a click of yours in another app stops the task.
 - If macOS shows a permission, password or keychain dialog, the task ends. Only you can answer it.
 - If port 8900 is taken, for example by another SGLive, the script uses another port and says so. Use only one of them at a time, because both would work on the same screen.

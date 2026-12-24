@@ -73,7 +73,8 @@ def find_app(chosen: str | None) -> Path:
             return path
     raise Refused(
         f"{found[0]} is too old to use SGLive. Install the newest beta for Mac from "
-        f"{DOWNLOADS} (a name like voxt-v2.2.1-beta…, not the one for Windows). "
+        f"{DOWNLOADS}: voxt-v2.2.1-beta.20261224.294 or newer, better .298 or newer, "
+        "and not the one for Windows. "
         "This script never updates Voxt by itself."
     )
 
