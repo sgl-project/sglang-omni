@@ -22,8 +22,6 @@ macOS then reads each answer aloud with `say`, in the system voice, or in the vo
 
 The tests in `app/tasks_sglive_test.go` go from a spoken sentence to the finished card. They play the recordings below. To run them against a real gateway, set `VOXTNEW_SGLIVE` for `go test`. The gateway then needs the scripted model replies that the recordings were made with.
 
-Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and Cancel leaves Tasks off (`TestSGLiveFirstTurnOn`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, so Voxt cannot show their state. Settings → Experimental opens both in System Settings.
-
 ### Build it beside your own Voxt
 
 macOS keeps the Accessibility and Microphone permissions for each app identifier. Build the experiment with its own identifier, so that it does not change the permissions of the Voxt you use:
@@ -33,6 +31,8 @@ scripts/release-config.sh --overlay release/mygo.sglive.json
 go tool mygo build -skip-dmg      # build/darwin-arm64/Voxt SGLive.app
 git checkout mygo.json
 ```
+
+Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and Cancel leaves Tasks off (`TestSGLiveFirstTurnOn`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, so Voxt cannot show their state. Settings → Experimental opens both in System Settings.
 
 Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
 
