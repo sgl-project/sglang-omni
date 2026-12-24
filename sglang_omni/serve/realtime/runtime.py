@@ -78,6 +78,8 @@ logger = logging.getLogger(__name__)
 
 MAX_FRAME_LOOKAHEAD_UNITS = 2
 MAX_FAILURE_MESSAGE_CHARS = 512
+MAX_INJECTED_TEXT_CHARS = 3000
+MAX_PENDING_TEXT_INJECTIONS = 64
 MEDIA_TIME_TOLERANCE_MS = 1e-7
 
 
@@ -635,6 +637,27 @@ class SessionRuntime:
                 raise ProtocolError("not_supported", "text injection is not supported")
             elif self.is_input_ended:
                 raise ProtocolError("invalid_state", "audio input has ended")
+            elif not text.strip():
+                raise ProtocolError(
+                    "invalid_request", "injected message text is blank", "item.content"
+                )
+            elif len(text) > MAX_INJECTED_TEXT_CHARS:
+                raise ProtocolError(
+                    "invalid_request",
+                    f"injected message exceeds {MAX_INJECTED_TEXT_CHARS} characters",
+                    "item.content",
+                )
+            elif (
+                sum(
+                    1
+                    for item in self.pending_ordered_inputs
+                    if isinstance(item, PendingTextInjection)
+                )
+                >= MAX_PENDING_TEXT_INJECTIONS
+            ):
+                raise ProtocolError(
+                    "buffer_overflow", "too many pending injected text messages"
+                )
             else:
                 completion = (
                     asyncio.get_running_loop().create_future() if wait else None

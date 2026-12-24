@@ -1166,19 +1166,23 @@ class RealtimeAdapter(CoordinatorAdapter):
             )
         else:
             pass
-        await self.client.control_session(
-            self.session_identity,
-            TimedChunk(
-                CONTROL,
-                0,
-                0,
-                0,
-                {"type": INJECT_TEXT, "role": role, "text": text},
-                format=SESSION_CONTROL,
-            ),
-            stages=[THINKER_STAGE],
-        )
         self.has_pending_injection = True
+        try:
+            await self.client.control_session(
+                self.session_identity,
+                TimedChunk(
+                    CONTROL,
+                    0,
+                    0,
+                    0,
+                    {"type": INJECT_TEXT, "role": role, "text": text},
+                    format=SESSION_CONTROL,
+                ),
+                stages=[THINKER_STAGE],
+            )
+        except Exception:
+            self.has_pending_injection = False
+            raise
 
 
 def build_realtime_deployment(

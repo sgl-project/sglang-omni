@@ -158,18 +158,28 @@ async def test_stale_stop_skips_response_cancel_after_newer_task_begins() -> Non
             stop_loading_started.set()
             await release_stop_loading.wait()
 
+    gw.front_response_id = "resp-old"
     gw.executor = SlowStoppingExecutor()
     stop_task = asyncio.create_task(gw.stop("voice"))
     await asyncio.wait_for(stop_loading_started.wait(), timeout=2)
 
+    # The old reply is muted and cancelled before stop_loading() yields.
+    assert "resp-old" in gw.cancelled_response_ids
+    assert [msg["type"] for msg in front.sent] == ["response.cancel"]
+
     # A newer task begins and injects its context while the older stop() is still waiting on stop_loading().
     gw.pending = asyncio.current_task()
     await gw.begin_task("open settings", since=None, vision=False)
-    assert len(front.sent) == 1
-    assert front.sent[0]["type"] == "conversation.item.create"
+    assert [msg["type"] for msg in front.sent] == [
+        "response.cancel",
+        "conversation.item.create",
+    ]
 
     release_stop_loading.set()
     await stop_task
 
-    # The stale stop() must not send response.cancel and wipe out the newer task's injection.
-    assert [msg["type"] for msg in front.sent] == ["conversation.item.create"]
+    # Finishing stop_loading() does not emit a second response.cancel that would wipe out the newer task's injection.
+    assert [msg["type"] for msg in front.sent] == [
+        "response.cancel",
+        "conversation.item.create",
+    ]

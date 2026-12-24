@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -217,6 +218,46 @@ async def test_realtime_adapter_cancel_clears_injections_when_no_reply_open() ->
     assert state.injected_token_ids == []
     assert state.backend_token_ids == saved_backend
     assert state.is_listen_held is False
+
+
+@pytest.mark.asyncio
+async def test_realtime_adapter_cancel_during_inflight_create_item_still_sends_clear() -> (
+    None
+):
+    inject_entered = asyncio.Event()
+    release_inject = asyncio.Event()
+    payloads: list[dict] = []
+
+    async def fake_control_session(
+        identity: SessionIdentity, chunk: TimedChunk, **kwargs: object
+    ) -> None:
+        payloads.append(dict(chunk.payload))
+        if chunk.payload.get("type") == INJECT_TEXT and not chunk.payload.get("clear"):
+            inject_entered.set()
+            await release_inject.wait()
+        else:
+            pass
+
+    client = MagicMock()
+    client.control_session = AsyncMock(side_effect=fake_control_session)
+    adapter = object.__new__(RealtimeAdapter)
+    adapter.client = client
+    adapter.session_identity = IDENTITY
+    adapter.output_converter = MagicMock()
+    adapter.output_converter.cancel.return_value = None
+
+    inject_task = asyncio.create_task(adapter.create_item("system", "Confirm Submit?"))
+    await asyncio.wait_for(inject_entered.wait(), timeout=2)
+
+    # Cancel arrives while create_item is still suspended in control_session().
+    await adapter.cancel()
+    release_inject.set()
+    await inject_task
+
+    assert payloads == [
+        {"type": INJECT_TEXT, "role": "system", "text": "Confirm Submit?"},
+        {"type": INJECT_TEXT, "clear": True},
+    ]
 
 
 def test_injected_text_after_interrupt_releases_listen_hold_on_next_idle_unit() -> None:

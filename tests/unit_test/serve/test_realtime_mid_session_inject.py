@@ -12,7 +12,11 @@ from fastapi.testclient import TestClient
 from sglang_omni.client.client import Client
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.realtime.manager import RealtimeDeployment
-from sglang_omni.serve.realtime.runtime import SessionRuntime
+from sglang_omni.serve.realtime.runtime import (
+    MAX_INJECTED_TEXT_CHARS,
+    MAX_PENDING_TEXT_INJECTIONS,
+    SessionRuntime,
+)
 from sglang_omni.serve.realtime.schema import (
     CLIENT_EVENT,
     ConversationItemCreateEvent,
@@ -409,3 +413,59 @@ def test_websocket_cancel_is_not_blocked_by_queued_create_item() -> None:
 
     assert "cancel" in events
     assert "text:system:Confirm Submit?" not in events
+
+
+@pytest.mark.asyncio
+async def test_runtime_validates_text_length_and_bounds_pending_injections() -> None:
+    unit_0_started = asyncio.Event()
+    release_unit_0 = asyncio.Event()
+
+    class SlowAdapter(InteractionAdapter):
+        async def open(
+            self, session_id: str, config: SessionConfiguration, emit: OutputSink
+        ) -> None:
+            pass
+
+        async def process(self, unit: Unit) -> int:
+            unit_0_started.set()
+            await release_unit_0.wait()
+            return unit.real_samples
+
+        async def create_item(self, role: str, text: str) -> None:
+            pass
+
+        async def close(self) -> None:
+            release_unit_0.set()
+
+    capabilities = Capabilities(supports_text_injection=True)
+    runtime = SessionRuntime(
+        model="test-model",
+        capabilities=capabilities,
+        adapter_factory=SlowAdapter,
+        limits=RuntimeLimits(),
+    )
+    await runtime.update({}, "evt-open")
+
+    with pytest.raises(ProtocolError) as blank_exc:
+        await runtime.create_item("system", "   ", wait=False)
+    assert blank_exc.value.code == "invalid_request"
+
+    with pytest.raises(ProtocolError) as oversize_exc:
+        await runtime.create_item(
+            "system", "x" * (MAX_INJECTED_TEXT_CHARS + 1), wait=False
+        )
+    assert oversize_exc.value.code == "invalid_request"
+
+    unit_pcm = b"\x00\x01" * (capabilities.native_unit_bytes // 2)
+    await runtime.append(unit_pcm, 0, None, "evt-a0")
+    await asyncio.wait_for(unit_0_started.wait(), timeout=2)
+
+    for index in range(MAX_PENDING_TEXT_INJECTIONS):
+        await runtime.create_item("system", f"msg-{index}", wait=False)
+
+    with pytest.raises(ProtocolError) as overflow_exc:
+        await runtime.create_item("system", "one-too-many", wait=False)
+    assert overflow_exc.value.code == "buffer_overflow"
+
+    release_unit_0.set()
+    await runtime.close("client_closed", "evt-close")

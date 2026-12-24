@@ -142,7 +142,6 @@ class Routing:
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
-        self.task_generation += 1
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.pending_text = None
