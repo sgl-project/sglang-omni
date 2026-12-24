@@ -349,7 +349,6 @@
 "Export" = "내보내기";
 "Export %d files" = "파일 %d개 내보내기";
 "Export (%d)" = "내보내기(%d)";
-"Export diagnostics (.zip)" = "진단 로그 내보내기 (.zip)";
 "Export settings…" = "설정 내보내기…";
 "Failed to load" = "로드 실패";
 "Fair" = "약간 따뜻함";
@@ -569,7 +568,6 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "OAuth 로그인";
 "OK" = "확인";
-"Observability" = "관측 가능성";
 "Off" = "끔";
 "Off (raw transcript)" = "끄기 (원문 유지)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "끄면 키보드 마이크를 처음 탭할 때만 Voxt가 백그라운드 마이크를 시작합니다.";

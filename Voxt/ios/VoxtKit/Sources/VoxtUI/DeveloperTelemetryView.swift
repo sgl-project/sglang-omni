@@ -10,9 +10,6 @@ struct DeveloperTelemetryView: View {
     @State private var selectedWindow: TelemetryTimeWindow = .hour24
     @State private var selectedMetric: ChartMetric = .latency
     @State private var summary: TelemetrySummary?
-    @State private var exporting = false
-    @State private var exportedURL: URL?
-    @State private var showShareSheet = false
     @State private var confirmClear = false
     @Environment(\.voxtTheme) private var theme
 
@@ -133,28 +130,6 @@ struct DeveloperTelemetryView: View {
             }
 
             Section {
-                Button {
-                    guard !exporting else { return }
-                    exporting = true
-                    Task {
-                        let url = await model.exportDiagnosticBundle(timeRange: .all, anonymize: true)
-                        exporting = false
-                        if let url {
-                            exportedURL = url
-                            showShareSheet = true
-                        }
-                    }
-                } label: {
-                    HStack {
-                        Text(exporting ? L("Preparing export…") : L("Export diagnostics (.zip)"))
-                        Spacer()
-                        if exporting {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(exporting)
-
                 Button(L("Clear telemetry history"), role: .destructive) {
                     confirmClear = true
                 }
@@ -172,17 +147,6 @@ struct DeveloperTelemetryView: View {
                 reload()
             }
             Button(L("Cancel"), role: .cancel) {}
-        }
-        .sheet(isPresented: $showShareSheet) {
-            if let exportedURL {
-                #if os(iOS)
-                LibraryShareSheet(url: exportedURL) {
-                    showShareSheet = false
-                }
-                #else
-                EmptyView()
-                #endif
-            }
         }
     }
 

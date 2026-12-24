@@ -349,7 +349,6 @@
 "Export" = "エクスポート";
 "Export %d files" = "%d 件のファイルをエクスポート";
 "Export (%d)" = "エクスポート (%d)";
-"Export diagnostics (.zip)" = "診断ログをエクスポート (.zip)";
 "Export settings…" = "設定を書き出す…";
 "Failed to load" = "読み込みに失敗しました";
 "Fair" = "やや高温";
@@ -569,7 +568,6 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "OAuth サインイン";
 "OK" = "OK";
-"Observability" = "可観測性";
 "Off" = "オフ";
 "Off (raw transcript)" = "オフ（原文のまま）";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "オフの場合、キーボードのマイクを初めてタップしたときにのみバックグラウンドマイクを起動します。";

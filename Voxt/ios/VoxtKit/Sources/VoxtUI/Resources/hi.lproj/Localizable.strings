@@ -349,7 +349,6 @@
 "Export" = "एक्सपोर्ट करें";
 "Export %d files" = "%d फ़ाइलें एक्सपोर्ट करें";
 "Export (%d)" = "एक्सपोर्ट करें (%d)";
-"Export diagnostics (.zip)" = "डायग्नोस्टिक्स एक्सपोर्ट करें (.zip)";
 "Export settings…" = "सेटिंग्स निर्यात करें…";
 "Failed to load" = "लोड नहीं हो सका";
 "Fair" = "हल्का गर्म";
@@ -569,7 +568,6 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "OAuth साइन-इन";
 "OK" = "ठीक है";
-"Observability" = "ऑब्ज़र्वेबिलिटी";
 "Off" = "बंद";
 "Off (raw transcript)" = "बंद (कच्चा ट्रांसक्रिप्ट)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "बंद: पहली बार कीबोर्ड माइक टैप करने पर ही Voxt बैकग्राउंड माइक शुरू करता है।";

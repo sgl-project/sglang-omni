@@ -31,7 +31,7 @@ struct SettingsView: View {
     }
 
     internal static func showsDiagnosticsRow(query: String) -> Bool {
-        matches(query: query, [L("Diagnostics"), "diagnostics", "debug", "log", "export", "zip", "诊断", "日志", "导出"])
+        matches(query: query, [L("Diagnostics"), "diagnostics", "debug", "log", "export", "zip", "telemetry", "performance", "latency", "battery", "诊断", "日志", "导出", "遥测", "性能", "时延", "电量"])
     }
 
     private func matches(_ terms: String...) -> Bool {
@@ -469,21 +469,6 @@ struct DeveloperSettings: View {
     var body: some View {
         Form {
             Section {
-                NavigationLink {
-                    DeveloperTelemetryView(model: model)
-                } label: {
-                    VoxtSettingRow(
-                        title: L("Telemetry & Performance"),
-                        subtitle: L("Latency, error rates, memory, and battery impact")
-                    )
-                }
-                .accessibilityIdentifier("developer.telemetry")
-            } header: {
-                VoxtSectionHeader(L("Observability"))
-                    .textCase(nil)
-            }
-
-            Section {
                 Toggle(isOn: $model.settings.developer.liveStreamingEnabled) {
                     VoxtSettingRow(
                         title: L("Live streaming recognition"),
@@ -719,6 +704,18 @@ struct DiagnosticsSettings: View {
 
     var body: some View {
         Form {
+            Section {
+                NavigationLink {
+                    DeveloperTelemetryView(model: model)
+                } label: {
+                    VoxtSettingRow(
+                        title: L("Telemetry & Performance"),
+                        subtitle: L("Latency, error rates, memory, and battery impact")
+                    )
+                }
+                .accessibilityIdentifier("diagnostics.telemetry")
+            }
+
             Section {
                 Toggle(L("Enable debug logging"), isOn: $model.settings.diagnostics.enabled)
                     .accessibilityIdentifier("diagnostics.enabled")

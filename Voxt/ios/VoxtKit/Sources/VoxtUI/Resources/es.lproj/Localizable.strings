@@ -349,7 +349,6 @@
 "Export" = "Exportar";
 "Export %d files" = "Exportar %d archivos";
 "Export (%d)" = "Exportar (%d)";
-"Export diagnostics (.zip)" = "Exportar diagnóstico (.zip)";
 "Export settings…" = "Exportar ajustes…";
 "Failed to load" = "Error al cargar";
 "Fair" = "Templado";
@@ -569,7 +568,6 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "Inicio de sesión OAuth";
 "OK" = "Aceptar";
-"Observability" = "Observabilidad";
 "Off" = "Desactivado";
 "Off (raw transcript)" = "Desactivado (texto sin procesar)";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "Desactivado: Voxt solo inicia el micrófono en segundo plano la primera vez que tocas el micrófono del teclado.";

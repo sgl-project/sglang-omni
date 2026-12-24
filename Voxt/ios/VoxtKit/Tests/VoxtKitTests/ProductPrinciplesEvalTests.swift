@@ -179,4 +179,22 @@ import Testing
         #expect(pickerText.contains("localCleanupPickerSubtitle"), "Language picker must display live compile/RAM state for local models")
         #expect(pickerText.contains("openLocalModelsAndCompile"), "Pickers must guide users to foreground compilation when selecting an uncompiled model")
     }
+
+    @Test func evalSingleEntryPointForTelemetryAndDiagnosticsExport() throws {
+        let telemetryText = try Self.read(Self.uiSourcesURL().appendingPathComponent("DeveloperTelemetryView.swift"))
+        #expect(!telemetryText.contains("exportDiagnosticBundle"), "DeveloperTelemetryView must not duplicate the diagnostics ZIP export button")
+        #expect(!telemetryText.contains("Export diagnostics"), "DeveloperTelemetryView must not expose a second Export diagnostics label")
+
+        let settingsText = try Self.read(Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"))
+        let devStart = try #require(settingsText.range(of: "struct DeveloperSettings: View"))
+        let diagStart = try #require(settingsText.range(of: "struct DiagnosticsSettings: View"))
+        let advDiagStart = try #require(settingsText.range(of: "struct OnDeviceAdvancedDiagnosticsView: View"))
+
+        let developerSlice = settingsText[devStart.lowerBound..<diagStart.lowerBound]
+        let diagnosticsSlice = settingsText[diagStart.lowerBound..<advDiagStart.lowerBound]
+
+        #expect(!developerSlice.contains("DeveloperTelemetryView"), "DeveloperSettings must not duplicate the Telemetry entry point")
+        #expect(diagnosticsSlice.contains("DeveloperTelemetryView"), "DiagnosticsSettings must own the single Telemetry entry point")
+        #expect(diagnosticsSlice.contains("exportDiagnosticBundle"), "DiagnosticsSettings must own the single diagnostics ZIP export button")
+    }
 }

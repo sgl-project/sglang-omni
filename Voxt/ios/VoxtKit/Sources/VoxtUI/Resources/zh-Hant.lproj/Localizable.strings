@@ -349,7 +349,6 @@
 "Export" = "匯出";
 "Export %d files" = "匯出 %d 個檔案";
 "Export (%d)" = "匯出（%d）";
-"Export diagnostics (.zip)" = "匯出診斷日誌 (.zip)";
 "Export settings…" = "匯出設定…";
 "Failed to load" = "載入失敗";
 "Fair" = "偏溫";
@@ -569,7 +568,6 @@
 "Notion" = "Notion";
 "OAuth sign-in" = "一鍵 OAuth 登入";
 "OK" = "好";
-"Observability" = "可觀測性";
 "Off" = "關閉";
 "Off (raw transcript)" = "關閉（保留轉錄原文）";
 "Off: Voxt only starts background mic the first time you tap the keyboard mic." = "關閉時，僅在首次點按鍵盤麥克風時才啟動背景收音。";
