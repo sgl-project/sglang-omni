@@ -93,12 +93,18 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             self.page.screenshot.assert_awaited_once()
             self.page.screenshot.reset_mock()
             self.gateway.front = AsyncMock()
-            with patched("session", "time", Mock(monotonic=Mock(return_value=100))):
+            with patched(
+                "session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)
+            ):
                 await self.tick(2)
             self.page.screenshot.assert_awaited_once()
             self.page.title.assert_not_awaited()
             self.gateway.front.send.assert_awaited_once()
-            self.socket.send_text.assert_not_awaited()
+            events = [json.loads(c.args[0]) for c in self.socket.send_text.mock_calls]
+            upload = {"type": "screen_upload", "id": events[0]["id"]}
+            self.assertEqual(
+                events, [{**upload, "state": "start"}, {**upload, "state": "end"}]
+            )
 
         await self.connect(messages())
 
@@ -134,7 +140,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             return b"stale"
 
         self.page.screenshot.side_effect = navigate
-        with patched("session", "time", Mock(monotonic=Mock(return_value=100))):
+        with patched("session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)):
             await self.tick(2)
         self.gateway.front.send.assert_awaited_once()
         frame = json.loads(self.gateway.front.send.await_args.args[0])

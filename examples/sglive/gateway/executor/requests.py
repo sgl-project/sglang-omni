@@ -5,8 +5,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import itertools
 import json
 import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from gateway.executor.prompts import SYSTEM_PROMPT
@@ -14,6 +17,18 @@ from gateway.executor.prompts import SYSTEM_PROMPT
 # Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
+UPLOAD_IDS = itertools.count(1)
+
+
+@asynccontextmanager
+async def screen_upload(emit: Callable[[dict], Awaitable[None]]) -> AsyncIterator[None]:
+    """Tells the clients that a request with the user's screen in it is out, until it ends."""
+    event = {"type": "screen_upload", "id": next(UPLOAD_IDS)}
+    try:
+        await emit({**event, "state": "start"})
+        yield
+    finally:
+        await emit({**event, "state": "end"})
 
 
 def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:

@@ -143,6 +143,13 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
     def prefilled(self) -> list[bool | None]:
         return [metric.prefilled for metric in self.gateway.executor.metrics]
 
+    def uploads(self) -> list[str]:
+        return [
+            call.args[0]["state"]
+            for call in self.gateway.broadcast.await_args_list
+            if call.args[0]["type"] == "screen_upload"
+        ]
+
     async def assert_no_leak(self) -> None:
         await asyncio.sleep(0.02)
         left = asyncio.all_tasks() - self.tasks_before - {asyncio.current_task()}
@@ -162,6 +169,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         )
         await asyncio.sleep(0.03)
         self.assertEqual(self.log, ["start 0", "end 0", "start 1", "end 1"])
+        self.assertEqual(self.uploads(), ["start", "end"] * 2)
         await self.finish()
         step = self.steps[0]
         self.assertTrue(text_of(step).startswith(text_of(self.warm[0]) + self.heard))
@@ -244,6 +252,8 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
             finish = asyncio.create_task(self.finish())
             await self.until(lambda: self.steps)
             self.assertIsNone(self.gateway.task)
+            # Two prefills and the step, announced before the router has answered.
+            self.assertEqual(self.uploads().count("start"), 3)
             self.route_gate.set()
             await finish
         self.assertEqual(len(self.steps), 2)

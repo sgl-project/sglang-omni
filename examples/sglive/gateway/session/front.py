@@ -9,6 +9,7 @@ import time
 from contextvars import ContextVar
 
 import websockets
+from gateway.executor.requests import screen_upload
 from gateway.session.options import FRONT_WS
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
@@ -181,10 +182,11 @@ class Front:
                 )
             if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
                 last_front = time.monotonic()
-                await self.front_send(
-                    {
-                        "type": "sglang.input_image.append",
-                        "image": encoded,
-                        "sglang": {"t_ms": self.mic_ms},
-                    }
-                )
+                async with screen_upload(self.broadcast):
+                    await self.front_send(
+                        {
+                            "type": "sglang.input_image.append",
+                            "image": encoded,
+                            "sglang": {"t_ms": self.mic_ms},
+                        }
+                    )
