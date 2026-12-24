@@ -65,4 +65,6 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
   `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
   in an `utterances/` folder beside it, never deleted.
 
+* `--browser-profile` (browser mode): a folder that keeps the browser's cookies and sign-ins between runs. Start once with `--headed` and sign in to the sites you want to use by voice. Use a folder of its own, never the profile of your everyday browser, and protect it like a password: a copy or a synced backup gives the sign-ins away. It needs a loopback `--host`. The agent then acts with your accounts: actions recognized as send, submit, delete or pay still ask first, everything else does not.
+
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.
