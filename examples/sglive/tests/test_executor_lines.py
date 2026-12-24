@@ -2125,6 +2125,29 @@ def test_a_dead_click_followed_by_a_wait_is_stuck(
     run_script(monkeypatch, [turn] * 6 + ["done"], check, html, events=events)
 
 
+def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = """<p style="position:absolute;left:40%;top:36%">Add</p><b id=clock style="position:absolute;top:3000px">0</b>
+    <script>window.clicks = 0; onclick = () => clicks++
+    let n = 0; setInterval(() => clock.textContent = ++n, 50)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("clicks") == 3
+        assert "NEW ON THE PAGE" in texts[-1]
+        assert events[-1]["status"] == "stuck"
+
+    events: list[dict] = []
+    run_script(
+        monkeypatch,
+        ["click 420 420 Add"] * 9 + ["done"],
+        check,
+        html,
+        events=events,
+        reply_s=0.1,
+    )
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
@@ -2792,8 +2815,26 @@ def test_select_drops_the_text_of_a_label_around_the_dropdown(
         ("<table><tr><td>Size</td><td>", "Size 32 inch", "32 inch"),
         ("Size ", "Size 32", "All"),
         ("Size ", "Not 32 inch", "All"),
+        ("尺寸", "尺寸32 inch", "32 inch"),
+        ("1 ", "132 inch", "All"),
+        ("1 ", "1 32 inch", "32 inch"),
+        ("1. ", "1.32 inch", "All"),
+        ("- ", "-32 inch", "All"),
+        ("1. ", "1. 32 inch", "32 inch"),
     ],
-    ids=["text", "element", "table cell", "part of an option", "other words"],
+    ids=[
+        "text",
+        "element",
+        "table cell",
+        "part of an option",
+        "other words",
+        "no space in Chinese",
+        "row number is part of the number",
+        "row number",
+        "row number with a period is part of the number",
+        "dash is a minus sign",
+        "row number with a period",
+    ],
 )
 def test_select_drops_the_plain_text_before_the_dropdown(
     monkeypatch: pytest.MonkeyPatch, before: str, option: str, chosen: str

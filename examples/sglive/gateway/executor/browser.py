@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -99,6 +100,20 @@ def page_change(before: list[str] | None, now: list[str] | None) -> str:
 
 
 PAGE_CHANGE_CHARS = 300
+
+
+def without_page_change(line: str) -> str:
+    """A line of the history without the note of page_change."""
+    return re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
+
+
+def changed_line(history: list[str]) -> int:
+    """Which line of the history the page change belongs to: the last action, not a done that waits for confirmation or a progress message."""
+    # Note (Wilson Zheng): with the change on the line of the done, the model clicked again for a request that one click had finished.
+    index = -1
+    while -index < len(history) and history[index].startswith(("done   ", "progress ")):
+        index -= 1
+    return index
 
 
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
@@ -434,8 +449,14 @@ class BrowserActions:
                 bare = wanted.rstrip(".。")
                 # Note (Jiaxin Deng): Qwen also wrote the dropdown's label before the option ("Track Training") and repeated that failed select nine times.
                 names = await select.evaluate(OWN_NAMES_JS)
+                # Note (Wilson Zheng): the name must end where a word or number ends: after a row number 1, "12" chose option 2, and after "1.", "1.5" chose 5.
                 named = [
-                    bare.removeprefix(name.lower()).lstrip(" :：") for name in names
+                    re.sub(
+                        rf"^{re.escape(name.lower())}(?:(?<![a-z0-9])|(?![a-z0-9]))(?!(?<=[-+.,/])[0-9])[ :：]*",
+                        "",
+                        bare,
+                    )
+                    for name in names
                 ]
                 match = next(
                     (
@@ -608,11 +629,14 @@ class BrowserActions:
                 sample, previous_shot, history, clicked_at, last_batch, repetitions
             )
             change = page_change(self.page_lines, await self.read_page_lines())
-            notes = "   ".join(filter(None, (note, change)))
-            seen = (
-                history[:-1] + [f"{history[-1]}   {notes}"]
-                if history and notes
-                else history
-            )
+            seen = history.copy()
+            if seen and note:
+                seen[-1] += f"   {note}"
+            else:
+                pass
+            if seen and change:
+                seen[changed_line(seen)] += f"   {change}"
+            else:
+                pass
             self.prefill.warm(await self.step_request(task, seen, shot))
         await asyncio.sleep(max(0, deadline - time.perf_counter()))

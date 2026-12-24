@@ -34,6 +34,24 @@ def test_the_history_says_what_a_click_changed(
     run_script(monkeypatch, [reply, "done"], check, content)
 
 
+@pytest.mark.parametrize("between", ["", "progress Deleting it\n"])
+def test_a_change_goes_on_the_line_of_the_click_not_of_the_done_after_it(
+    monkeypatch: pytest.MonkeyPatch, between: str
+) -> None:
+    """With the change on the line of the done, the model clicked again."""
+
+    async def check(page, runner, answer, texts) -> None:
+        *_, click, done = (
+            line for line in texts[1].splitlines() if not line.startswith("progress")
+        )
+        assert click.startswith("click") and "GONE FROM THE PAGE: Delete Book" in click
+        assert done.startswith("done   NOT CONFIRMED")
+        assert texts[1].count("THE PAGE:") == 1
+
+    reply = f"click 50 50 Delete\n{between}done\n"
+    run_script(monkeypatch, [reply, "done"], check, ROWS)
+
+
 def test_a_page_that_stays_the_same_gets_no_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
