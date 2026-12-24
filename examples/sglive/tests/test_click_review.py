@@ -11,6 +11,7 @@ import pytest
 from gateway.executor import browser, executor
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image
 
 
@@ -192,12 +193,8 @@ def test_review_replaces_the_old_stream_once(
                     AsyncMock(return_value=("", False, decision == "disabled")),
                 ),
             ):
-                if decision in ("error", "cancel"):
-                    with pytest.raises(
-                        httpx.HTTPStatusError
-                        if decision == "error"
-                        else asyncio.CancelledError
-                    ):
+                if decision == "cancel":
+                    with pytest.raises(asyncio.CancelledError):
                         await agent.run("click the pad")
                 else:
                     await agent.run("click the pad")
@@ -217,6 +214,7 @@ def test_review_replaces_the_old_stream_once(
 
     monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "LOST_REPLY_WAITS_S", (0,))
     asyncio.run(run())
 
 
