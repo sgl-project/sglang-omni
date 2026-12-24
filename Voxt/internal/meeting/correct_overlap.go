@@ -1,16 +1,9 @@
 package meeting
 
-// The correction hides under the recording and the final pass
-// (behavior.md: the transcript's correction). While the meeting records,
-// each piece's lines are corrected as it comes, as the next turn of one
-// conversation, the way a dictation's pieces are cleaned up; once the first
-// track's final segments exist, their correction batches start while the
-// next track still transcribes; as many requests are in flight as the
-// correction itself asks at once (corrector.at), and the
-// correction that follows reuses the results by line text. Echo dropping
-// only removes whole mic lines, never rewrites them, so a surviving
-// line's speculative correction stays valid and a dropped line's one is
-// discarded with it.
+// Correct microphone lines while transcribing the system track, then
+// correct remote lines while matching their voices. The final pass only
+// drops whole mic echoes or changes speaker labels. CorrectTranscript
+// can reuse the results by text for the lines that survived.
 
 import (
 	"context"
@@ -21,11 +14,9 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// A correctionOverlap is the meeting's correction asked ahead of the one
-// after the final pass: while it records, of the lines each live piece
-// brings (feed), and during the final pass, of the first track's final
-// segments (speculate). Start arms it when the meeting works while it
-// records, runFinalize otherwise.
+// correctionOverlap queues correction during recording (feed) and
+// finalization (speculate). Start arms it when the meeting works while
+// recording, runFinalize otherwise.
 type correctionOverlap struct {
 	meeting string
 	ctx     context.Context
@@ -74,7 +65,7 @@ func (o *correctionOverlap) takeSummary() *liveSummary {
 	return s
 }
 
-// speculate corrects the first track's final segments in the background,
+// speculate corrects a track's final segments in the background,
 // but for the lines already asked while the meeting recorded; a failed
 // batch is left out and asked again by the correction after the final
 // pass.

@@ -143,6 +143,11 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 			head, after = live.take(src, speech)
 		}
 		heads[src] = len(head)
+		// A retry may carry another meeting's overlap in the manager config.
+		// Never enqueue corrections for a pass already known to have failed.
+		if first != nil || prefs.NoAutoSummary || (cfg.correctOverlap != nil && cfg.correctOverlap.meeting != mt.ID) {
+			cfg.correctOverlap = nil
+		}
 		segs, err := finalizeTrack(ctx, cfg, audioDir, src, ts, diarize, head, after, &voices, func(p float64) {
 			if onProgress != nil {
 				onProgress(from + p*share)
@@ -255,6 +260,11 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 					if independent {
 						voices.independent = true
 						match = voices.model.matchIndependent
+					}
+					// Speaker matching changes labels only. Queue the remote text
+					// now, behind any mic work, and reuse it after the atomic save.
+					if o := cfg.correctOverlap; o != nil && len(segs) > 1 && segs[0].mtdChunk != segs[len(segs)-1].mtdChunk {
+						o.speculate(cfg, segs)
 					}
 					voices.labels, err = match(ctx, segs, pcm)
 					voices.matchFailed = err != nil && voices.model.consent.Err() == nil
