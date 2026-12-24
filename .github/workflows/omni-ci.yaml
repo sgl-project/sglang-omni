@@ -1,55 +1,22 @@
 name: Omni CI
-run-name: >-
-  ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
-      && format('Omni CI (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
-      || format('Omni CI ({0})', github.ref_name) }}
-
-# DAG:
-#   preflight -> unit-test-cpu (8 GitHub-hosted Ubuntu VMs, parallel with H100 work)
-#   preflight -> prefetch-weights -> setup -> pr-test -> {asr-ci, tts-ci, qwen3-omni-ci, duplex-ci, mps-ci}
-#   setup + H100 unit/model suites -> cleanup (dispatch only)
-#
-# preflight resolves the CI labels with .github/scripts/resolve_ci_labels.py:
-# any stage label except run-mac-ci, including run-unit-test-ci-only, runs
-# unit-test-cpu on GitHub-hosted VMs and pr-test on H100, and each model suite
-# runs only when its stage is selected.
-# run-lint-only and run-mac-ci alone pass the gate and skip setup and unit tests.
-# Model suites, including MPS, start after pr-test and use always() so a failed
-# or skipped suite never skips another one. Only setup blocks all downstream
-# model CI.
-#
-# MPS has no result dependency on other model suites and uses the same
-# workflow SHA, so it does not wait for those suites to finish.
-#
-# PR-scoped homes (/data/omni-ci/pr-<N>) persist on the runner for reuse across
-# pushes and are reclaimed by the runner TTL (e.g. 3 days). reconcile_omni_ci_env.sh
-# validates fingerprint, pins, and imports before reuse; otherwise rebuilds OMNI_CI_HOME.
-#
-# OMNI_CI_HOME must live under /data/omni-ci (a persistent host bind mount), NOT
-# under /github/home: the runner's TempDirectoryManager wipes /github/home
-# (= _work/_temp/_github_home, its RUNNER_TEMP) at every job boundary, which would
-# delete the prepared venv between jobs and force every stage to rebuild.
-
-
+run-name: H100 audit 5948 ${{ inputs.order }} @ ${{ github.sha }}
 on:
-  pull_request_target:
-    types: [opened, labeled, synchronize, reopened, ready_for_review]
-    # A pull request that changes only the MLX path is tested by Mac CI and Voxt CI, and Mac CI checks its labels.
-    paths-ignore:
-      - "sglang_omni_mlx/**"
-      - "Voxt/**"
-      - ".github/workflows/mac-ci.yaml"
-      - ".github/workflows/voxt*.yaml"
   workflow_dispatch:
     inputs:
       ci_labels:
-        description: "Space-separated CI labels, resolved like PR labels (e.g. 'run-tts-ci run-moss-tts-local-transformer-v1.5')."
+        description: Only the standard unit approval path is permitted
+        type: choice
         required: true
-        type: string
+        options: [run-unit-test-ci-only]
+      order:
+        description: Execution order
+        type: choice
+        required: true
+        options: [AB, BA]
 
 concurrency:
-  group: omni-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: h100-audit-5948
+  cancel-in-progress: false
 
 permissions:
   actions: read
@@ -93,7 +60,11 @@ jobs:
   preflight:
     name: omni-ci-gate
     needs: [secbot-gate]
-    if: always() && !cancelled() && needs.secbot-gate.result != 'cancelled'
+    if: >-
+      always() && !cancelled() && needs.secbot-gate.result != 'cancelled' &&
+      github.event_name == 'workflow_dispatch' && github.repository == 'sgl-project/sglang-omni' &&
+      github.ref == 'refs/heads/ci/h100-audit-5948-6f501bf' && github.actor == 'fengxiaohu' &&
+      github.run_attempt == 1 && inputs.ci_labels == 'run-unit-test-ci-only'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -200,107 +171,62 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' }}
         run: echo "Manual workflow_dispatch bypasses PR lint/mergeability gate."
 
-  # note (wenyao): Dispatch skips secbot-gate, so the implicit success() would skip even jobs whose direct prerequisites passed.
-  prefetch-weights:
-    name: prefetch - HF weights
+  yield-to-prs:
     needs: preflight
     if: >-
-      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
-      needs.preflight.result == 'success' &&
-      needs.preflight.outputs.approved == 'true' &&
-      needs.preflight.outputs.run_self_hosted == 'true'
-    runs-on: [self-hosted, h100]
-    timeout-minutes: 30
-    container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
-      # note (0xtoward): omit /data/omni-ci so the HF_TOKEN job never touches PR venvs or caches.
-      options: >-
-        --rm
-        -e NVIDIA_VISIBLE_DEVICES
-        -e OMNI_CI_CPUSET
-        -v /dev/shm:/dev/shm
-        -v /data/cache/huggingface:/github/home/.cache/huggingface
-        -v /data/cache/huggingface:/root/.cache/huggingface
+      always() && !cancelled() && needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_self_hosted == 'true' &&
+      needs.preflight.outputs.head_sha == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    permissions:
+      actions: write
     steps:
-      - name: Clean prefetch script directory
-        shell: bash
-        run: rm -rf .prefetch-scripts
-
-      - name: Checkout trusted prefetch scripts
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Cancel only this experiment if regular work appears
+        uses: actions/github-script@v7
         with:
-          # note (0xtoward): under pull_request_target github.sha is the trusted commit for this run, avoiding moving-branch drift on queued or rerun jobs.
-          ref: ${{ github.sha }}
-          path: .prefetch-scripts
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            .github/scripts/ensure_hf_models.sh
-            .github/scripts/pin_to_ci_cpuset.sh
-
-      - name: Ensure CI model weights
-        shell: bash
-        env:
-          HF_ENDPOINT: https://huggingface.co
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          OMNI_CI_MODEL: ${{ needs.preflight.outputs.omni_ci_model }}
-          ASR_CI_MODEL: ${{ needs.preflight.outputs.asr_seedtts_ci_model }}
-          RUN_OMNI: ${{ needs.preflight.outputs.run_omni }}
-          RUN_FULL_DUPLEX: ${{ needs.preflight.outputs.run_full_duplex }}
-          RUN_TURN_BASED: ${{ needs.preflight.outputs.run_turn_based }}
-          RUN_CASCADED: ${{ needs.preflight.outputs.run_cascaded }}
-        run: |
-          # Qwen3-ASR-1.7B, MOSS-TD, Fun-ASR-Nano and Fun-CosyVoice3 serve their drafts by default, at the revisions sglang_omni/speculative/draft_registry.py pins.
-          bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 \
-            Qwen/Qwen3-Omni-30B-A3B-Instruct \
-            marksverdhei/Qwen3-Omni-30B-A3B-FP8 \
-            "${QWEN3_ASR_MODEL_PATH}" \
-            wilsonzheng0327/Qwen3-ASR-1.7B-dflash@d62bd4051e68282e02f93de774036a35f22f1373 \
-            "${MOSS_TRANSCRIBE_DIARIZE_MODEL_PATH}" \
-            wilsonzheng0327/MOSS-Transcribe-Diarize-dflash@2e3f00b0932112e4f92a4ef67a4cd60ee855056c \
-            "${TTS_MODEL_PATH}" \
-            "${MOSS_TTS_MODEL_PATH}" \
-            "${QWEN3_TTS_MODEL_PATH}" \
-            "${COSYVOICE3_MODEL_PATH}" \
-            wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark@695fbc9d88a99389cbe70a26b81c5fc404dcc83a \
-            "${QWEN3_TTS_CUSTOM_VOICE_MODEL_PATH}" \
-            "${FUN_ASR_MODEL_PATH}" \
-            wilsonzheng0327/Fun-ASR-Nano-dflash@b3cb091f554c88274378d549d7e7d3c5a13052e6 \
-            "${WHISPER_ASR_MODEL_PATH}"
-
-          if [[ "${ASR_CI_MODEL}" == "ark" ]]; then
-            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 \
-              AutoArk-AI/ARK-ASR-3B@1e28271b79edc97635783bea65abc89195a09ed3 \
-              wilsonzheng0327/ARK-ASR-3B-dflash@b0789bb314fab990e0f2377054c4b1947d204273
-          fi
-
-          if [[ "${OMNI_CI_MODEL}" == "minicpmo" || "${RUN_FULL_DUPLEX}" == "true" ]]; then
-            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 openbmb/MiniCPM-o-4_5
-          fi
-          if [[ "${RUN_OMNI}" == "true" && "${OMNI_CI_MODEL}" == "minicpmo" ]]; then
-            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm@88fb37bbc8f1e8e150119e87b7d4e1016a03d03a
-          fi
-          # Every duplex strategy is judged by Qwen3.8-27B and uses the gated CANDOR dataset.
-          if [[ "${RUN_FULL_DUPLEX}" == "true" || "${RUN_TURN_BASED}" == "true" || "${RUN_CASCADED}" == "true" ]]; then
-            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 \
-              Qwen/Qwen3.8-27B \
-              "dataset:betterup/candor-full-duplex-bench@e6ad443be50c779edf1900af22bc39687733719a:candor_pause_handling/*,candor_turn_taking/*"
-          fi
-          if [[ "${RUN_CASCADED}" == "true" ]]; then
-            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qwen/Qwen3-ForcedAligner-0.6B
-          fi
-
-  setup:
-    name: setup - omni venv
-    needs: [preflight, prefetch-weights]
+          script: |
+            // Runs only on a hosted controller. No checkout or credentials in the GPU test.
+            const {owner, repo} = context.repo
+            const id = context.runId
+            const args = {owner, repo, run_id: id}
+            const stop = async reason => {
+              core.warning(reason)
+              await github.rest.actions.cancelWorkflowRun(args)
+              core.setFailed(reason)
+            }
+            try {
+              for (let i=0; i<300; i++) {
+                const {data} = await github.rest.actions.listJobsForWorkflowRun(args)
+                const job = data.jobs.find(j => j.name === "isolated-h100-pair")
+                if (job?.status === "completed") return
+                for (const status of ["queued", "in_progress"]) {
+                  const {data: active} = await github.rest.actions.listWorkflowRuns({
+                    owner, repo, workflow_id: "omni-ci.yaml", status, per_page: 100
+                  })
+                  if (active.workflow_runs.some(run => run.id !== id) || active.total_count > 100) {
+                    return await stop("Yield to other Omni CI work")
+                  }
+                }
+                if (i > 5 && (!job || job.status !== "in_progress")) return await stop("No idle slot")
+                await new Promise(resolve => setTimeout(resolve,15000))
+              }
+              await stop("Controller deadline")
+            } catch (error) {
+              await stop("Cannot verify idle state: " + error.message)
+            }
+  isolated-h100-pair:
+    name: isolated-h100-pair
+    needs: preflight
     if: >-
-      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
-      needs.preflight.result == 'success' &&
-      needs.prefetch-weights.result == 'success' &&
-      needs.preflight.outputs.approved == 'true' &&
-      needs.preflight.outputs.run_self_hosted == 'true'
+      always() && !cancelled() && needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_self_hosted == 'true' &&
+      needs.preflight.outputs.head_sha == github.sha
+    permissions:
+      contents: read
+      actions: read
     runs-on: [self-hosted, h100]
-    timeout-minutes: 30
+    timeout-minutes: 65
     container:
       image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
       options: >-
@@ -313,300 +239,61 @@ jobs:
         -v /data/cache/huggingface:/root/.cache/huggingface
     steps:
       - name: Checkout code
+        id: checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
 
-      - name: Verify checked-out commit SHA
-        if: ${{ github.event_name == 'pull_request_target' }}
+      - name: Require the hosted queue watcher before using either device
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner, repo} = context.repo
+            for (let n = 0; n < 12; n++) {
+              const {data} = await github.rest.actions.listJobsForWorkflowRun({owner, repo, run_id: context.runId})
+              const watcher = data.jobs.find(job => job.name === "yield-to-prs")
+              if (watcher?.status === "in_progress") return
+              if (watcher?.status === "completed") break
+              await new Promise(resolve => setTimeout(resolve, 3000))
+            }
+            core.setFailed("No queue watcher, refusing to run")
+
+      - name: Check allocated devices
         shell: bash
-        env:
-          EXPECTED_SHA: ${{ needs.preflight.outputs.head_sha }}
-        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
+        run: bash h100_audit/idle.sh
 
-      - name: Assess CI environment completeness
-        id: env_state
-        shell: bash
-        run: |
-          echo "OMNI_CI_HOME=${OMNI_CI_HOME}"
-          if bash .github/scripts/validate_omni_env_reusable.sh omni; then
-            echo "action=reuse" >> "${GITHUB_OUTPUT}"
-            echo "Existing environment passes reuse gate; will refresh editable install."
-          else
-            echo "action=rebuild" >> "${GITHUB_OUTPUT}"
-            echo "Environment missing or drifted; will reconcile or rebuild."
-          fi
-
-      - uses: ./.github/actions/omni-setup
+      - uses: ./.github/actions/audit-setup
         with:
           venv-name: omni
           install-deps: "true"
 
       - name: Build Rust router
         shell: bash
-        run: |
-          binary="$(bash .github/scripts/prepare_rust_router.sh build)"
-          echo "SGLANG_OMNI_ROUTER_BIN=${binary}" >> "${GITHUB_ENV}"
+        run: bash .github/scripts/prepare_rust_router.sh build
 
-      - uses: ./.github/actions/omni-save-cache
-        with:
-          venv-name: omni
-
-      - name: Mark PR environment complete
+      - name: Verify hardware
         shell: bash
-        run: bash .github/scripts/mark_omni_env_complete.sh omni
+        run: '"${OMNI_CI_PYTHON}" h100_audit/hardware.py'
 
-      - name: Verify setup completion marker
-        shell: bash
-        run: bash .github/scripts/validate_omni_env_complete.sh omni
-
-  asr-ci:
-    name: ASR CI
-    needs: [preflight, setup, pr-test]
-    if: >-
-      always() && !cancelled() &&
-      needs.setup.result == 'success' &&
-      (needs.preflight.outputs.run_asr_multi_speaker == 'true' ||
-       needs.preflight.outputs.run_asr_seedtts == 'true' ||
-       needs.preflight.outputs.run_asr_realtime == 'true')
-    uses: ./.github/workflows/test-asr-ci.yaml
-    with:
-      run_multi_speaker: ${{ needs.preflight.outputs.run_asr_multi_speaker == 'true' }}
-      run_seedtts: ${{ needs.preflight.outputs.run_asr_seedtts == 'true' }}
-      asr_ci_model: ${{ needs.preflight.outputs.asr_seedtts_ci_model }}
-      run_realtime: ${{ needs.preflight.outputs.run_asr_realtime == 'true' }}
-      asr_realtime_ci_model: ${{ needs.preflight.outputs.asr_realtime_ci_model }}
-      exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
-      omni_ci_home: >-
-        ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
-            && format('/data/omni-ci/pr-{0}', github.event.pull_request.number)
-            || format('/data/omni-ci/run-{0}', github.run_id) }}
-
-  tts-ci:
-    name: TTS CI
-    needs: [preflight, setup, pr-test]
-    if: >-
-      always() && !cancelled() &&
-      needs.setup.result == 'success' &&
-      needs.preflight.outputs.run_tts == 'true'
-    uses: ./.github/workflows/test-tts-ci.yaml
-    with:
-      run_serving: ${{ needs.preflight.outputs.run_tts_serving == 'true' }}
-      tts_ci_model: ${{ needs.preflight.outputs.tts_ci_model }}
-      exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
-      omni_ci_home: >-
-        ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
-            && format('/data/omni-ci/pr-{0}', github.event.pull_request.number)
-            || format('/data/omni-ci/run-{0}', github.run_id) }}
-
-  mps-ci:
-    name: MPS CI
-    needs: [preflight, setup, pr-test]
-    if: >-
-      always() && !cancelled() &&
-      needs.setup.result == 'success' &&
-      needs.preflight.outputs.run_mps == 'true'
-    uses: ./.github/workflows/test-mps-ci.yaml
-    with:
-      mps_ci_model: ${{ needs.preflight.outputs.mps_ci_model }}
-      mps_ci_config: ${{ needs.preflight.outputs.mps_ci_config }}
-      exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
-      omni_ci_home: >-
-        ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
-            && format('/data/omni-ci/pr-{0}', github.event.pull_request.number)
-            || format('/data/omni-ci/run-{0}', github.run_id) }}
-
-  qwen3-omni-ci:
-    name: Omni model CI (${{ needs.preflight.outputs.omni_ci_model }})
-    needs: [preflight, setup, pr-test]
-    if: >-
-      always() && !cancelled() &&
-      needs.setup.result == 'success' &&
-      needs.preflight.outputs.run_omni == 'true'
-    uses: ./.github/workflows/test-qwen3-omni-ci.yaml
-    with:
-      omni_ci_model: ${{ needs.preflight.outputs.omni_ci_model }}
-      exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
-      omni_ci_home: >-
-        ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
-            && format('/data/omni-ci/pr-{0}', github.event.pull_request.number)
-            || format('/data/omni-ci/run-{0}', github.run_id) }}
-
-  duplex-ci:
-    name: Duplex CI
-    needs: [preflight, setup, pr-test]
-    if: >-
-      always() && !cancelled() &&
-      needs.setup.result == 'success' &&
-      (needs.preflight.outputs.run_full_duplex == 'true' ||
-       needs.preflight.outputs.run_turn_based == 'true' ||
-       needs.preflight.outputs.run_cascaded == 'true')
-    uses: ./.github/workflows/test-duplex-ci.yaml
-    with:
-      run_full_duplex: ${{ needs.preflight.outputs.run_full_duplex == 'true' }}
-      run_turn_based: ${{ needs.preflight.outputs.run_turn_based == 'true' }}
-      run_cascaded: ${{ needs.preflight.outputs.run_cascaded == 'true' }}
-      exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
-      omni_ci_home: >-
-        ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
-            && format('/data/omni-ci/pr-{0}', github.event.pull_request.number)
-            || format('/data/omni-ci/run-{0}', github.run_id) }}
-
-  unit-test-cpu:
-    name: unit-test-cpu-${{ matrix.partition }}
-    needs: preflight
-    if: >-
-      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
-      needs.preflight.result == 'success' &&
-      needs.preflight.outputs.approved == 'true' &&
-      needs.preflight.outputs.run_self_hosted == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [0, 1, 2, 3, 4, 5, 6, 7]
-    env:
-      CUDA_VISIBLE_DEVICES: ""
-      UV_TORCH_BACKEND: cpu
-      OMP_NUM_THREADS: "1"
-      OPENBLAS_NUM_THREADS: "1"
-      SGLANG_OMNI_TORCH_COMPILE_DEFAULT: "0"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
-          persist-credentials: false
-          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
-
-      - name: Verify checked-out commit SHA
-        if: ${{ github.event_name == 'pull_request_target' }}
+      - name: Compare both arms
         shell: bash
         env:
-          EXPECTED_SHA: ${{ needs.preflight.outputs.head_sha }}
-        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
+          GPU_TIMING_ORDER: ${{ inputs.order }}
+          TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/inductor
+        run: bash h100_audit/pair.sh
 
-      - uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: false
-
-      - name: Install CPU test dependencies
-        timeout-minutes: 10
-        run: |
-          # note (0xtoward): regional Ubuntu mirrors can serve indexes fast while throttling package archives to 40-130 KB/s without tripping apt idle timeouts (actions/runner-images#14823, #15142), so prefer us.archive and bound download-only fetches per mirror before installing offline.
-          apt_sources_dir=$(mktemp -d)
-          trap 'rm -rf "$apt_sources_dir"' EXIT
-          apt_options=(
-            -o Acquire::ForceIPv4=true
-            -o Acquire::Retries=1
-            -o Acquire::http::Timeout=15
-            -o Acquire::https::Timeout=15
-            -o APT::Update::Error-Mode=any
-            -o DPkg::Lock::Timeout=30
-          )
-          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-            sed 's|^URIs:.*|URIs: mirror+file:/etc/apt/apt-mirrors.txt|' /etc/apt/sources.list.d/ubuntu.sources > "$apt_sources_dir/ubuntu.sources"
-            apt_options+=(-o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$apt_sources_dir")
-          else
-            :
-          fi
-          downloaded=0
-          for mirror_spec in \
-            "55 http://us.archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/" \
-            "70 http://archive.ubuntu.com/ubuntu/" \
-            "70 https://mirrors.edge.kernel.org/ubuntu/ http://archive.ubuntu.com/ubuntu/"; do
-            read -r -a mirror_fields <<< "$mirror_spec"
-            timeout_seconds="${mirror_fields[0]}"
-            mirror_urls=("${mirror_fields[@]:1}")
-            printf '%s\n' "${mirror_urls[@]}" \
-              | awk '{printf "%s\tpriority:%d\n", $0, NR}' \
-              | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-            echo "Fetching Ubuntu apt packages with ${timeout_seconds}s timeout: ${mirror_urls[*]}"
-            if sudo timeout -k 10 "$timeout_seconds" apt-get -q "${apt_options[@]}" update \
-              && sudo timeout -k 10 "$timeout_seconds" apt-get -y -q -d --no-install-recommends "${apt_options[@]}" install ffmpeg sox; then
-              downloaded=1
-              break
-            else
-              echo "Ubuntu apt fetch failed or timed out after ${timeout_seconds}s on: ${mirror_urls[*]}"
-            fi
-          done
-          [ "$downloaded" -eq 1 ]
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get \
-            -y -q --no-install-recommends --no-download "${apt_options[@]}" \
-            install ffmpeg sox
-          uv venv --python 3.12
-          python3 -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["override-dependencies"]))' > "$RUNNER_TEMP/omni-overrides.txt"
-          uv pip install --overrides "$RUNNER_TEMP/omni-overrides.txt" --find-links https://abetlen.github.io/llama-cpp-python/whl/cpu/llama-cpp-python/ \
-            -e '.[audar-tts,fishaudio,fun-cosyvoice3,minicpm-o,haru,gpt-sovits,gpt-sovits-convert]'
-          uv pip install --no-deps qwen-tts==0.1.1
-          bash .github/scripts/install_ci_cosyvoice.sh .venv
-
-      - name: Run CPU partition
-        timeout-minutes: 30
-        env:
-          OMNI_CI_PYTHON: ${{ github.workspace }}/.venv/bin/python
-          OMNI_CI_STAGE_LABEL: unit-test-cpu-${{ matrix.partition }}
-          PARTITION: ${{ matrix.partition }}
-          PARTITIONS: ${{ strategy.job-total }}
-        run: |
-          source .venv/bin/activate
-          export PYTHONPATH="$PWD"
-          bash .github/scripts/run_flaky_pytest.sh \
-            pytest tests/ -v -m "not benchmark and not accelerator" -x \
-            -p scripts.ci.utils.pytest_partition --auto-partition-id "$PARTITION" \
-            --auto-partition-size "$PARTITIONS" --partition-model-file .github/unit_test_durations.json \
-            --junitxml="$RUNNER_TEMP/unit-test.xml"
-
-      - name: Upload partition results
-        if: ${{ !cancelled() }}
+      - name: Save verification evidence
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: cpu-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/unit-test.xml
-            ${{ runner.temp }}/omni-ci-retry/
+          name: h100-audit-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/audit
+          if-no-files-found: error
+          retention-days: 14
 
-  pr-test:
-    name: PR Test
-    needs: [preflight, setup]
-    if: >-
-      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
-      needs.setup.result == 'success'
-    uses: ./.github/workflows/test.yaml
-    with:
-      exact_sha: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
-      omni_ci_home: >-
-        ${{ (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
-            && format('/data/omni-ci/pr-{0}', github.event.pull_request.number)
-            || format('/data/omni-ci/run-{0}', github.run_id) }}
-
-  cleanup:
-    name: cleanup - reclaim ephemeral run home
-    needs: [setup, pr-test, asr-ci, tts-ci, mps-ci, qwen3-omni-ci, duplex-ci]
-    if: >-
-      always() && !cancelled() &&
-      needs.setup.result == 'success' &&
-      github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, h100]
-    timeout-minutes: 5
-    container:
-      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
-      options: >-
-        --rm
-        -e NVIDIA_VISIBLE_DEVICES
-        -e OMNI_CI_CPUSET
-        -v /dev/shm:/dev/shm
-        -v /data/omni-ci:/data/omni-ci
-        -v /data/cache/huggingface:/github/home/.cache/huggingface
-        -v /data/cache/huggingface:/root/.cache/huggingface
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/omni-cleanup-host
+      - name: Cleanup CI home
+        if: always() && steps.checkout.outcome == 'success'
+        uses: ./.github/actions/omni-cleanup-host
         with:
           ci-home: ${{ env.OMNI_CI_HOME }}
