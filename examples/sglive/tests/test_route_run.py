@@ -777,6 +777,7 @@ def test_dictation_that_ends_in_a_command_goes_to_the_agent(
         ("写，明天见，然后保存", True),
         ("记一句明天放假，然后保存", True),
         ("在这个文档里写上 milk，然后按 Command+S 保存", True),
+        ("在 TextEdit 的文档里写上 milk，然后按 Command+S 保存", True),
         ("写上明天见，再按 command 加 s 键", True),
         ("输入 hello，然后按 Ctrl+Shift+S", True),
         ("Type milk and press Command S.", True),
