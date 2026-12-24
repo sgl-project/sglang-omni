@@ -82,6 +82,12 @@ func StageImport(ctx context.Context, dataDir, src string, importKeys bool) erro
 	} else if err := removeLibraryKeys(ctx, candidate, nil); err != nil {
 		return err
 	}
+	// A settings file's API keys go to no database: they belong in the Keychain.
+	if err := sqlitestore.EditLibraryDocuments(ctx, candidate, func(docs store.Documents) error {
+		return docs.Delete(ctx, KeysKey)
+	}); err != nil {
+		return err
+	}
 	if err := standalone(ctx, candidate, nil); err != nil {
 		return err
 	}

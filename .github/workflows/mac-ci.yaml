@@ -354,7 +354,25 @@ jobs:
         run: swift test --package-path Voxt/helper
 
       - name: iOS VoxtKit tests
-        run: Voxt/ios/scripts/test-kit.sh
+        run: Voxt/ios/scripts/test-kit.sh --no-parallel
+
+      - name: iOS app and keyboard simulator build and bundle audit
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          (cd Voxt/ios/App && xcodegen generate)
+          DD="$RUNNER_TEMP/voxt-ios-sim-dd"
+          xcodebuild build \
+            -project Voxt/ios/App/Voxt.xcodeproj \
+            -scheme Voxt \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$DD" \
+            CODE_SIGNING_ALLOWED=NO
+          python3 Voxt/ios/scripts/audit-ios-bundle.py "$DD/Build/Products/Debug-iphonesimulator/Voxt.app"
+          python3 -m unittest Voxt/ios/scripts/test_compare_diag_zips.py
 
       # The MyGo SQLite plugin loads a prebuilt library. The session test
       # would download it on first use, and its temporary HOME links to the

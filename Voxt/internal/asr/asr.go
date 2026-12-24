@@ -65,6 +65,10 @@ type FileRequest struct {
 	SampleRate int // of "pcm"; 0: SampleRate
 	// Lang is a language hint (a lang code, "zh", "en"); "" detects.
 	Lang string
+	// LanguageHints is an ordered list of expected language codes (e.g. ["zh", "en", "ja"])
+	// for multilingual-capable providers such as Soniox. When set, Lang (if non-empty) is
+	// kept first and duplicates are removed.
+	LanguageHints []string
 	// Hints are words to favour; Prompt is free text about the speech.
 	// Speech models without Caps.Hints fold the hints into the prompt.
 	Hints  []string
@@ -83,6 +87,7 @@ type SpeakerSegment struct {
 	Start, End time.Duration
 	Speaker    string
 	Text       string
+	Final      bool
 }
 
 // Result is a finished transcription.
@@ -109,10 +114,11 @@ type FileTranscriber interface {
 
 // StreamRequest opens a stream.
 type StreamRequest struct {
-	SampleRate int    // of the PCM Send gets; 0: SampleRate
-	Lang       string // a language hint, "" detects
-	Hints      []string
-	Prompt     string
+	SampleRate    int      // of the PCM Send gets; 0: SampleRate
+	Lang          string   // a language hint, "" detects
+	LanguageHints []string // ordered expected languages for multilingual providers (e.g. Soniox)
+	Hints         []string
+	Prompt        string
 	// note (chenye): LatePartials requests advisory whole-text candidates while an authoritative Final runs.
 	LatePartials bool
 	// LiveResult asks for the live text as the result, without a second
@@ -134,6 +140,9 @@ type StreamRequest struct {
 	// while the recording goes on (settings.ASRTuning); zero keeps the
 	// model's. A model that finalises none ignores it.
 	PieceTuning PieceTuning
+	// EnableSpeakerDiarization requests live speaker labels from streaming
+	// providers that support it (e.g. Soniox enable_speaker_diarization).
+	EnableSpeakerDiarization bool
 }
 
 // PieceTuning: from what length a recording is recognised in pieces

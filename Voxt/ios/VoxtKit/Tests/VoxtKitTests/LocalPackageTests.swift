@@ -389,7 +389,7 @@ extension LocalEnginesTests {
         #expect(try launch(killed: 1) == .released(.idle))
         let left = try launch(killed: 2)
         #expect(left.logKey == "failed" && left.reason?.contains("ended during") == true)
-        #expect(SpeechSettings.action(LocalEngines.readiness) == L("Try again"))
+        #expect(LocalModelStatus.action(LocalEngines.readiness) == L("Try again"))
         LocalEngines.forgetFailures?()  // Try again
         #expect(LocalInstall.killedLoads(dir) == nil && LocalInstall.unfinishedLoads(dir) == 0)
     }

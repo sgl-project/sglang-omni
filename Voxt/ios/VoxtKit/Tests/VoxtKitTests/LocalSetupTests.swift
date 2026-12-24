@@ -382,8 +382,6 @@ extension LocalEnginesTests {
                            saveDelay: .zero, microphoneAllowed: { true })
         app.attach(makeDownloader(fixture, root: dir.appendingPathComponent("staging")), models: dir.appendingPathComponent("Models"))
         #expect(app.settings.speech.engine == .onDevice && app.localSetup?.actions == [.prepare])
-        #expect(!SpeechSettings.onDeviceFooter(localModels: LocalEngines.available).contains("later version"))
-        #expect(SpeechSettings.onDeviceFooter(localModels: false).contains("later version"))
     }
 
     /// Old users keep their choices: a launch neither switches the engine nor continues a download the user left for

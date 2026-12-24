@@ -152,7 +152,7 @@ struct LocalSetup: Equatable {
     /// The models once they are on the iPhone: preparing recognition, then the 4B; a failure says which and offers a retry.
     /// `downloaded`: every part is downloaded, so a 4B still not installed waits for the strain to pass or is stalled.
     private static func models(_ r: LocalReadiness, cleanup: Bool, downloaded: Bool, into out: inout LocalSetup) {
-        if let stage = SpeechSettings.stage(r), stage.step < 4 {
+        if let stage = LocalModelStatus.stage(r), stage.step < 4 {
             // the download's share is already shown: it still runs beside the step, so the step says so
             out.lines.append(out.fraction == nil ? L("Step %d of 4: %@", stage.step, stage.text)
                                                  : L("Step %d of 4: %@, while the download continues", stage.step, stage.text))

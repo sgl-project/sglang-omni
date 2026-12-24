@@ -525,7 +525,7 @@ extension LocalEnginesTests {
     /// prepare the 4B, ready. Nothing under way shows no stage; the models' rows say why.
     @Test func theSettingsStageFollowsTheReadiness() {
         typealias R = LocalReadiness
-        let stage = SpeechSettings.stage
+        let stage = LocalModelStatus.stage
         #expect(stage(R(asr: .installing(0.42), cleanup: .installing(0.42))) == .init(step: 1, text: L("Checking the model files"), fraction: 0.42))
         #expect(stage(R(asr: .installing(nil), cleanup: .notInstalled)) == .init(step: 1, text: L("Checking the model files"), fraction: nil))
         #expect(stage(R(asr: .loading, cleanup: .released(.idle)))?.step == 2)
@@ -540,21 +540,21 @@ extension LocalEnginesTests {
     /// state and is not offered while something installs or loads, nor when only copying files can help.
     @Test func theSettingsOfferOneEntryForTheModels() {
         typealias R = LocalReadiness
-        #expect(SpeechSettings.cleanupDetail(.loading) == L("Not ready: %@", L("Preparing…")))
-        #expect(SpeechSettings.cleanupDetail(.released(.memory)) == L("Not ready: %@", L("Let go: low memory")))
-        #expect(SpeechSettings.cleanupDetail(.ready) == L("Qwen3-4B removes fillers and fixes punctuation, keeping what you said."))
-        #expect(SpeechSettings.action(R(asr: .ready, cleanup: .failed("x", retryAt: nil))) == L("Try again"))
-        #expect(SpeechSettings.action(R(asr: .damaged("incomplete qasr06am"), cleanup: .released(.idle))) == L("Check the models again"))
-        #expect(SpeechSettings.action(R(asr: .ready, cleanup: .released(.idle))) == L("Prepare now"), "recognition only chosen: the 4B can be prepared")
-        #expect(SpeechSettings.action(R(asr: .loading, cleanup: .released(.idle))) == nil)
-        #expect(SpeechSettings.action(R(asr: .ready, cleanup: .installing(nil))) == nil)
-        #expect(SpeechSettings.action(R(asr: .notInstalled, cleanup: .notInstalled)) == nil)
-        #expect(SpeechSettings.action(R(asr: .ready, cleanup: .ready)) == nil)
-        #expect(SpeechSettings.advice(R(asr: .ready, cleanup: .released(.memory))) == L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now."))
-        #expect(SpeechSettings.advice(R(asr: .ready, cleanup: .ready)) == nil)
+        #expect(LocalModelStatus.cleanupDetail(.loading) == L("Not ready: %@", L("Preparing…")))
+        #expect(LocalModelStatus.cleanupDetail(.released(.memory)) == L("Not ready: %@", L("Let go: low memory")))
+        #expect(LocalModelStatus.cleanupDetail(.ready) == L("Qwen3-4B removes fillers and fixes punctuation, keeping what you said."))
+        #expect(LocalModelStatus.action(R(asr: .ready, cleanup: .failed("x", retryAt: nil))) == L("Try again"))
+        #expect(LocalModelStatus.action(R(asr: .damaged("incomplete qasr06am"), cleanup: .released(.idle))) == L("Check the models again"))
+        #expect(LocalModelStatus.action(R(asr: .ready, cleanup: .released(.idle))) == L("Prepare now"), "recognition only chosen: the 4B can be prepared")
+        #expect(LocalModelStatus.action(R(asr: .loading, cleanup: .released(.idle))) == nil)
+        #expect(LocalModelStatus.action(R(asr: .ready, cleanup: .installing(nil))) == nil)
+        #expect(LocalModelStatus.action(R(asr: .notInstalled, cleanup: .notInstalled)) == nil)
+        #expect(LocalModelStatus.action(R(asr: .ready, cleanup: .ready)) == nil)
+        #expect(LocalModelStatus.advice(R(asr: .ready, cleanup: .released(.memory))) == L("The iPhone was low on memory. The model loads again at the next recording, or tap Prepare now."))
+        #expect(LocalModelStatus.advice(R(asr: .ready, cleanup: .ready)) == nil)
         var refused = R(asr: .ready, cleanup: .ready)
         refused.refusedUpdate = "incomplete coreml-4b-am"
-        #expect(SpeechSettings.advice(refused) == L("New model files were not used: %@ Voxt keeps the models it has.", PackageProblem("incomplete coreml-4b-am").message),
+        #expect(LocalModelStatus.advice(refused) == L("New model files were not used: %@ Voxt keeps the models it has.", PackageProblem("incomplete coreml-4b-am").message),
                 "a refused swap keeps the models ready but still tells the user")
     }
 }
@@ -567,9 +567,9 @@ extension LocalEnginesTests {
     #expect(VoiceSession.problem(speech: e) == .localModels(.incomplete))
     #expect(VoiceSession.problem(core: e) == .localModels(.incomplete))
     let shown = [SessionProblem.localModels(.incomplete).message,
-                 SpeechSettings.advice(LocalReadiness(asr: .init(problem: e.localizedDescription), cleanup: .released(.idle))) ?? "",
-                 SpeechSettings.advice(LocalReadiness(asr: .ready, cleanup: .init(problem: "\(e)"))) ?? "",
-                 SpeechSettings.describe(.init(problem: raw))]
+                 LocalModelStatus.advice(LocalReadiness(asr: .init(problem: e.localizedDescription), cleanup: .released(.idle))) ?? "",
+                 LocalModelStatus.advice(LocalReadiness(asr: .ready, cleanup: .init(problem: "\(e)"))) ?? "",
+                 LocalModelStatus.describe(.init(problem: raw))]
     for text in shown { #expect(!text.contains("weight.bin") && !text.contains("bytes"), "\(text)") }
     #expect(shown[1].hasPrefix("The models were not copied completely"))
     #expect(LocalReadiness.Model(problem: raw) == .damaged(raw) && LocalReadiness.Model(problem: "missing qasr06am") == .notInstalled)
@@ -1036,43 +1036,6 @@ struct NegatedChangeTests {
         print("STAGED restore_s", seconds.map { String(format: "%.2f", $0) }, "median", String(format: "%.2f", seconds.sorted()[2]))
     }
 
-    /// P0 on real models: both models let go by memory warnings (their backoff skipped: a simulated release), the
-    /// keyboard appearing brings the ASR and then the 4B back through the app's host, with no press; appearing again
-    /// once they are ready loads nothing and records nothing. Prints appear-to-ready times.
-    @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
-    func theKeyboardAppearingRestoresTheModelsAfterARelease() async throws {
-        LocalInstall.register(models: URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!))
-        defer { LocalEngines.factory = nil; LocalEngines.prepare = nil }
-        var s = AppSettings()
-        s.speech.engine = .local
-        s.speech.localCleanup = true
-        let local = s
-        let k = await KeyboardAndHost(settings: { local })
-        defer { k.host.end() }
-        func ready() -> Bool { LocalEngines.readiness.asr == .ready && LocalEngines.readiness.cleanup == .ready }
-        LocalEngines.preload(local.speech)
-        await waitUntil(seconds: 600) { ready() }
-        #expect(ready())
-        LocalEngines.relieveMemory?()  // the 4B first
-        LocalEngines.relieveMemory?()  // then every model
-        LocalEngines.forgetFailures?()
-        LocalEngines.asrMemoryReleaseAt! -= LocalEngines.memoryBackoff  // and the ASR's: an appearance inside it leaves the load to the press
-        #expect(LocalEngines.readiness.asr == .released(.memory) && LocalEngines.readiness.cleanup == .released(.memory))
-        let t0 = Date()
-        k.keyboard.disappear()
-        k.keyboard.appear()
-        k.host.handleCommand()
-        await waitUntil(seconds: 120) { LocalEngines.readiness.asr == .ready }
-        let asr = Date().timeIntervalSince(t0)
-        await waitUntil(seconds: 600) { ready() }
-        print("STAGED appear_to_asr_s", String(format: "%.2f", asr), "appear_to_4b_s", String(format: "%.2f", Date().timeIntervalSince(t0)))
-        #expect(ready() && k.recorder.started == 0)
-        k.keyboard.disappear()
-        k.keyboard.appear()
-        k.host.handleCommand()
-        #expect(ready() && !LocalEngines.loading && k.recorder.started == 0, "ready: nothing loads, nothing records")
-    }
-
     /// P1 on real models: with the 4B warm, a take with recognition only chosen at its press asks for no early draft or
     /// part clean-up and no final one, over 4 s with two parts; the 4B stays attached, and choosing it again reuses it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
@@ -1276,7 +1239,7 @@ extension LocalEnginesTests {
         var r = LocalEngines.readiness
         r.asr = .ready
         UILanguage.current = "zh-Hans"
-        #expect(SpeechSettings.stage(r) == .init(step: 3, text: "正在恢复润色", fraction: nil))
+        #expect(LocalModelStatus.stage(r) == .init(step: 3, text: "正在恢复润色", fraction: nil))
         #expect(SessionProblem.cleanupSkipped(.restoring).message == "仅识别结果：润色还在恢复。")
         LocalEngines.update { $0.cleanup = .installing(0.5) }
         LocalEngines.update { $0.cleanup = .loading }

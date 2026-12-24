@@ -1,7 +1,5 @@
 import Foundation
-import Testing
 import VoxtBridge
-@testable import VoxtKeyboard
 @testable import VoxtKit
 
 final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
@@ -74,41 +72,30 @@ final class FakeRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
 
     // MicrophoneHolder: the keyboard's session.
     var holdError: Error?
-    private var completedHolds = 0
-    var heldCount: Int { lock.withLock { completedHolds } }
+    /// If > 0, `hold()` throws `holdError` (or `RecorderError.noInput`) this many times before succeeding.
+    var holdFailuresRemaining = 0
+    private(set) var heldCount = 0
     private(set) var releases = 0
-    private var lost: (@Sendable (Error?) -> Void)?
+    private var lost: (@Sendable () -> Void)?
     var isHeld: Bool { heldCount > releases }
 
-    /// When set, each hold waits until openHold(), first come first served.
-    var gatesHold = false
-    private var holdWaiters: [CheckedContinuation<Void, Never>] = []
-    var waitingHolds: Int { lock.withLock { holdWaiters.count } }
-
-    func openHold() {
-        lock.withLock { holdWaiters.removeFirst() }.resume()
-    }
-
-    func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws {
+    func hold(onLost: @escaping @Sendable () -> Void) async throws {
+        if holdFailuresRemaining > 0 {
+            holdFailuresRemaining -= 1
+            throw holdError ?? RecorderError.noInput
+        }
         if let holdError {
             throw holdError
         }
-        if gatesHold {
-            await withCheckedContinuation { continuation in
-                lock.withLock { holdWaiters.append(continuation) }
-            }
-        }
-        lock.withLock {
-            completedHolds += 1
-            lost = onLost
-        }
+        heldCount += 1
+        lock.withLock { lost = onLost }
     }
 
     func release() { releases += 1 }
 
-    func loseMicrophone(_ error: Error? = nil) {
+    func loseMicrophone() {
         let cb = lock.withLock { lost }
-        cb?(error)
+        cb?()
     }
 }
 
@@ -133,7 +120,9 @@ final class FakeSpeech: SpeechEngine, @unchecked Sendable {
 
 final class FakeCore: CoreService, @unchecked Sendable {
     var answer = ProcessResult(text: "done", latencyMillis: 1)
+    var speechText = "remote"
     var error: Error?
+    var delay: Duration?
     /// When set, process waits until the task is cancelled.
     var hang = false
     private let lock = NSLock()
@@ -146,6 +135,9 @@ final class FakeCore: CoreService, @unchecked Sendable {
 
     func process(_ request: ProcessRequest) async throws -> ProcessResult {
         lock.withLock { received.append(request) }
+        if let delay {
+            try await Task.sleep(for: delay)
+        }
         if hang {
             while !Task.isCancelled {
                 await Task.yield()
@@ -160,7 +152,10 @@ final class FakeCore: CoreService, @unchecked Sendable {
 
     func transcribe(_ request: SpeechRequest) async throws -> SpeechResult {
         lock.withLock { receivedSpeech.append(request) }
-        return SpeechResult(text: "remote", latencyMillis: 1)
+        if let delay {
+            try await Task.sleep(for: delay)
+        }
+        return SpeechResult(text: speechText, latencyMillis: 1)
     }
 
     func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 1) }
@@ -178,6 +173,15 @@ func scratchDirectory() -> URL {
 
 /// Moves a take's metadata date back in time, as a launch weeks later would see it.
 func ageTake(_ id: UUID, in directory: URL, by seconds: TimeInterval) throws {
+    let dbURL = directory.appendingPathComponent("takes.sqlite3")
+    if FileManager.default.fileExists(atPath: dbURL.path) {
+        let db = try SQLiteDatabase(url: dbURL)
+        let stmt = try db.prepare("UPDATE takes SET date = date - ? WHERE id = ?;")
+        stmt.bind(1, double: seconds)
+        stmt.bind(2, text: id.uuidString)
+        try stmt.stepDone()
+        return
+    }
     let url = directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
     var take = try JSONDecoder().decode(Take.self, from: Data(contentsOf: url))
     take.date -= seconds
@@ -228,15 +232,6 @@ func waitUntil(_ done: () -> Bool) async {
     }
 }
 
-/// Waits for done() however long a busy machine takes: there is no deadline to miss, and the suite's
-/// time limit bounds a run where it never holds. The 1 ms pause only keeps the loop from spinning.
-@MainActor
-func eventually(_ done: () -> Bool) async {
-    while !done() && !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(1))
-    }
-}
-
 /// Waits in real time, for the timers (heartbeat, polling).
 @MainActor
 func waitUntil(seconds: Double, _ done: () -> Bool) async {
@@ -244,22 +239,6 @@ func waitUntil(seconds: Double, _ done: () -> Bool) async {
     while !done() && Date() < deadline {
         try? await Task.sleep(for: .milliseconds(5))
     }
-}
-
-/// A keyboard for tests. Every press waits for the app's listening until its deadline; 30 s here, so parallel tests that
-/// hold the main actor for seconds do not run out the app's copy of it. Tests about the deadline set their own.
-@MainActor
-func testKeyboard(channel: DictationChannel?, input: TextInput, openApp: @escaping (URL) -> Void) -> KeyboardModel {
-    let keyboard = KeyboardModel(channel: channel, input: input, openApp: openApp)
-    keyboard.handshakeTimeout = 30
-    return keyboard
-}
-
-/// Waits up to seconds for done(), then requires it: a step that never comes fails the test instead of hanging it.
-@MainActor
-func require(within seconds: Double = 10, _ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    await waitUntil(seconds: seconds, done)
-    try #require(done(), sourceLocation: sourceLocation)
 }
 
 /// The keyboard's channel in a scratch directory, with its own notifications.
@@ -286,44 +265,5 @@ final class MemoryKeyStore: KeyStore, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         keys[account] = key?.isEmpty == false ? key : nil
-    }
-}
-
-extension DictationCommand {
-    /// The command without its request, a UUID the keyboard makes at random.
-    var unnamed: DictationCommand { DictationCommand(id: id, action: action, feature: feature, take: take) }
-}
-
-extension KeyboardModel {
-    /// For stubs that play the app: the press and the Finish tap a user makes, so the answer published next can name
-    /// this keyboard's own request (a real UUID). An answer that names none is of unknown owner and only offered.
-    func ask(_ channel: DictationChannel) -> DictationCommand? {
-        press()
-        listened(channel)
-        release()
-        release()
-        return channel.command()
-    }
-}
-
-extension KeyboardModel {
-    /// For stubs that play the app: it took the keyboard's last start and records for it (the listening a press waits for).
-    func listened(_ channel: DictationChannel) {
-        guard let start = channel.command(), start.action == .start, var state = channel.state() else { return }
-        state.phase = .recording
-        state.command = start.id
-        state.listening = start.request
-        try? channel.publish(state)
-        refresh()
-    }
-}
-
-extension DictationState {
-    /// This answer, named for the request of asked (the keyboard's last command) and past it.
-    func named(_ asked: DictationCommand?) -> DictationState {
-        var state = self
-        state.resultFor = asked?.request
-        state.command = max(command, asked?.id ?? 0)
-        return state
     }
 }

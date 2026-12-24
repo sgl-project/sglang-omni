@@ -19,9 +19,12 @@ asr/gemini asr
 asr/mimo asr
 asr/openai asr
 asr/openai core
+asr/soniox asr
 compose lang
 compose snippet
+datadir core
 datadir settings
+datadir snippet
 datadir store
 datadir store/sqlitestore
 deliver helper/proto
@@ -29,6 +32,7 @@ dict store
 dictation asr
 dictation helper/proto
 dictation local
+dsp dsp/gtcrn
 dsp vad
 fileasr asr
 fileasr historyapi
@@ -115,6 +119,7 @@ providers asr/doubao
 providers asr/gemini
 providers asr/mimo
 providers asr/openai
+providers asr/soniox
 providers codexauth
 providers core
 providers llm
