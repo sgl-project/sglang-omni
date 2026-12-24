@@ -48,6 +48,7 @@ if sys.platform == "darwin":
     from gateway.desktop import accessibility as ax
     from gateway.desktop import macos, macos_input
 elif sys.platform == "win32":
+    from gateway.desktop import uia
     from gateway.desktop import windows as windows_desktop
     from gateway.desktop.windows import on_physical_input
 
@@ -1741,6 +1742,71 @@ def test_windows_wheel_preserves_small_and_horizontal_scrolls(
         controller.scroll.assert_not_called()
     else:
         controller.scroll.assert_called_once_with(*expected)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_controls_report_cached_toggle_and_selection_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing a Windows selection used to leave the control list unchanged."""
+    toggle = uia.UIA.UIA_ToggleToggleStatePropertyId
+    selected = uia.UIA.UIA_SelectionItemIsSelectedPropertyId
+    automation = Mock()
+    cached_properties: set[int] = set()
+    automation.CreateCacheRequest.return_value.AddProperty.side_effect = (
+        cached_properties.add
+    )
+    monkeypatch.setattr(
+        uia.comtypes.client, "CreateObject", Mock(return_value=automation)
+    )
+    monkeypatch.setattr(uia, "STATE", {})
+
+    def control(control_type: int, name: str, values: dict[int, int | bool]) -> Mock:
+        element = Mock(
+            CachedControlType=control_type,
+            CachedName=name,
+            CachedBoundingRectangle=Mock(left=2, top=2, right=20, bottom=20),
+        )
+
+        def cached(property_id: int, ignore_default: bool) -> int | bool | Mock:
+            assert property_id in cached_properties
+            return values.get(property_id, Mock() if ignore_default else 0)
+
+        element.GetCachedPropertyValueEx.side_effect = cached
+        return element
+
+    checkbox = uia.UIA.UIA_CheckBoxControlTypeId
+    radio = uia.UIA.UIA_RadioButtonControlTypeId
+    list_item = uia.UIA.UIA_ListItemControlTypeId
+    controls = [
+        control(checkbox, "Sync", {toggle: uia.UIA.ToggleState_On}),
+        control(checkbox, "Alerts", {toggle: uia.UIA.ToggleState_Off}),
+        control(checkbox, "All", {toggle: uia.UIA.ToggleState_Indeterminate}),
+        control(radio, "Day", {selected: False}),
+        control(radio, "Night", {selected: True}),
+        control(list_item, "Work", {selected: True}),
+        control(list_item, "Home", {selected: False}),
+        control(
+            list_item, "Archive", {toggle: uia.UIA.ToggleState_Off, selected: True}
+        ),
+        control(uia.UIA.UIA_ButtonControlTypeId, "Apply", {}),
+    ]
+    root = automation.ElementFromHandle.return_value
+    found = root.FindAllBuildCache.return_value
+    found.Length = len(controls)
+    found.GetElement.side_effect = controls.__getitem__
+    assert [entry["name"] + entry.get("state", "") for entry in uia.read(99)] == [
+        "Sync [checked]",
+        "Alerts [unchecked]",
+        "All [mixed]",
+        "Day [unchecked]",
+        "Night [checked]",
+        "Work [selected]",
+        "Home",
+        "Archive [unchecked] [selected]",
+        "Apply",
+    ]
+    root.FindAllBuildCache.assert_called_once()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
