@@ -406,6 +406,13 @@ CASE_SETS: dict[str, list[RouteCase]] = {
         ),
         RouteCase(
             (),
+            "Tabs: [1] 搜索结果 (active)  [2] Mail",
+            "小助手，帮我翻页",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
             "Tabs: [1] Docs (active)  [2] Mail",
             "Maya, please click Save.",
             "ignore",
@@ -417,6 +424,13 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "Click Save and send the document to Maya.",
             "look",
             {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "SGLive, open that tab",
+            "switch_tab",
+            {"index": 2},
         ),
         RouteCase(
             (),
