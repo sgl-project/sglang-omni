@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
-import os
 from dataclasses import dataclass, field
 
 import httpx
+from gateway.config import settings
 from gateway.executor.requests import executor_headers, request_key, sse_payload
 
-# Prefill a screenshot taken while a step settles, so the next step only decodes when its screenshot is the same.
-PREFILL = os.environ.get("EXECUTOR_PREFILL", "0") == "1"
+# Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
+DRAFT_STEPS = settings.draft_steps
 # Note (Jiaxin Deng): one early frame a settle. A second one is still prefilling when the step starts and slows it
 # down whenever the screen has changed again.
 PREFILL_AT_S = 0.125
@@ -24,9 +24,6 @@ LOAD_COUNTS = (
     "num_unreceived_reqs",
     "num_total_tokens",
 )
-# Note (Jiaxin Deng): with EXECUTOR_PREFILL, the prefill writes its whole reply and a step sending the same request
-# uses it. Only a reply that ended with "stop" counts: the server also sends [DONE] after an error or an abort.
-DRAFT = os.environ.get("EXECUTOR_DRAFT", "0") == "1"
 
 
 def finished(lines: list[str]) -> bool:
@@ -61,7 +58,7 @@ class FramePrefill:
     )
     sent: int = 0
     replies: dict[bytes, list[str]] = field(default_factory=dict)
-    # Whether EXECUTOR_DRAFT lets a prefill write its whole reply.
+    # Whether the request may write its whole reply, for a step that turns out to send the same one.
     drafts = True
 
     def warm(self, body: dict) -> None:
@@ -94,14 +91,15 @@ class FramePrefill:
             async with self.client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=body if DRAFT and self.drafts else {**body, "max_tokens": 1},
+                json=body if self.drafts else {**body, "max_tokens": 1},
                 headers=executor_headers(self.key_variable),
             ) as reply:
                 reply.raise_for_status()
                 async for raw in reply.aiter_lines():
                     lines.append(raw)
             self.warmed.append(key)
-            if DRAFT and self.drafts and finished(lines):
+            # Note (Jiaxin Deng): the server also sends [DONE] after an error or an abort.
+            if self.drafts and finished(lines):
                 self.replies[key] = lines
         except httpx.HTTPError:
             pass

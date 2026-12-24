@@ -17,8 +17,9 @@ from gateway.executor.page_scripts import (
     OWN_NAMES_JS,
     STROKES_JS,
 )
-from gateway.executor.prefill import PREFILL, PREFILL_AT_S, FramePrefill
+from gateway.executor.prefill import DRAFT_STEPS, PREFILL_AT_S, FramePrefill
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
+from gateway.executor.requests import is_own_server
 from gateway.executor.screen import (
     FIELD_NOTE,
     OPEN_NOTE,
@@ -457,7 +458,15 @@ class BrowserActions:
 
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
-        if PREFILL and STYLE == "line" and not DESKTOP and not self.claude:
+        if (
+            DRAFT_STEPS
+            and STYLE == "line"
+            and not DESKTOP
+            and not self.claude
+            and is_own_server(self.base_url)
+            # Note (Wilson Zheng): a draft assumes the fixed settle time, and waking early is chosen by hand, so it wins.
+            and not self.adaptive_wait_enabled()
+        ):
             self.prefill = FramePrefill(self.base_url, client, self.key_variable)
         try:
             yield
