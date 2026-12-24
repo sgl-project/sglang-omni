@@ -302,7 +302,11 @@ async def client_socket(socket: WebSocket) -> None:
                 ):
                     gateway.pending_confirm.set_result(event.get("ok") is True)
                 elif event["type"] == "question_response":
-                    await gateway.answer_question(event.get("id"), event.get("text"))
+                    await gateway.answer_question(
+                        event.get("id"),
+                        event.get("text"),
+                        request_id=event.get("request"),
+                    )
                 elif event["type"] == "text":
                     gateway.start_text(event["text"], received, event.get("id"))
                 elif event["type"] == "composing":

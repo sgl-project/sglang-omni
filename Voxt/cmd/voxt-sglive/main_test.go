@@ -52,15 +52,23 @@ func (y *typist) Write(p []byte) (int, error) {
 	return y.Buffer.Write(p)
 }
 
-// The line after a question answers it, and is not a request.
+// The line after a question answers it. It is a request only if it replaces the
+// task, and the program then stays until that one ends.
 func TestRunAnswersAQuestion(t *testing.T) {
-	url := sglivetest.Serve(t, sglivetest.Lines(t, recordings+"question.txt"))
-	in, input := io.Pipe()
-	out := typist{cue: "Which day?", line: "Friday\n", input: input}
-	if err := run(t.Context(), url, io.MultiReader(strings.NewReader("book the workshop\n"), in), &out, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasSuffix(out.String(), "question_answered Friday\ndone Booked for Friday.\n-- ended\n") {
-		t.Errorf("printed\n%s", out.String())
+	for recording, tc := range map[string]struct{ line, end string }{
+		"question":          {"Friday\n", "question_answered Friday\ndone Booked for Friday.\n-- ended\n"},
+		"question_replaced": {"new task: open the form\n", "task look: open the form\ndone The form is open.\n-- ended\n"},
+	} {
+		t.Run(recording, func(t *testing.T) {
+			url := sglivetest.Serve(t, sglivetest.Lines(t, recordings+recording+".txt"))
+			in, input := io.Pipe()
+			out := typist{cue: "Which day?", line: tc.line, input: input}
+			if err := run(t.Context(), url, io.MultiReader(strings.NewReader("book the workshop\n"), in), &out, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(out.String(), tc.end) {
+				t.Errorf("printed\n%s", out.String())
+			}
+		})
 	}
 }

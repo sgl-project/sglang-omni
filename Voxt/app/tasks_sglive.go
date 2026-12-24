@@ -348,7 +348,11 @@ func (r *sgliveRun) Answer(ask string, answers map[string]string) error {
 			return harness.ErrNoAsk
 		}
 	}
-	go l.reply(l.client, func(client *sglive.Client) error { return client.Answer(context.Background(), id, text) })
+	request := rand.Text()
+	r.turn.Answered(request)
+	go l.reply(l.client, func(client *sglive.Client) error {
+		return client.Answer(context.Background(), id, request, text)
+	})
 	return nil
 }
 

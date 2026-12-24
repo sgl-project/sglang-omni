@@ -19,6 +19,15 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
+MAX_REQUEST_ID_CHARACTERS = 64
+
+
+def valid_request_id(value: object) -> str | None:
+    """The request id that a client sent, or None for a value that counts as no id."""
+    if isinstance(value, str) and 0 < len(value) <= MAX_REQUEST_ID_CHARACTERS:
+        return value
+    else:
+        return None
 
 
 class Front:

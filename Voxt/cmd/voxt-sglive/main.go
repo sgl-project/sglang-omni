@@ -113,7 +113,9 @@ func command(ctx context.Context, client *sglive.Client, turn *sglive.Turn, line
 		return client.Confirm(ctx, ask.ID, line == "y")
 	case ask.Question:
 		turn.Ask = sglive.Ask{}
-		return client.Answer(ctx, ask.ID, line)
+		id := rand.Text()
+		turn.Answered(id)
+		return client.Answer(ctx, ask.ID, id, line)
 	default:
 		if turn.Over() {
 			*turn = sglive.Turn{}

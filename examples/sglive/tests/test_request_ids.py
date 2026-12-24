@@ -162,6 +162,12 @@ def seen(kind: str) -> Callable[[Socket], object]:
 
 ROUTING = {"type": "phase", "phase": "routing", "request": "a"}
 ANSWER = {"type": "question_response", "id": 1, "text": "Friday"}
+
+
+def replacement(request: object) -> dict:
+    return ANSWER | {"text": "new task: open", "request": request}
+
+
 # Each case lists what the client sends at once, what it waits for, what it then sends, and how the requests end.
 CASES = {
     "done": ([text("open", "a")], None, [], {"a": "done"}),
@@ -198,6 +204,30 @@ CASES = {
         seen("assistant_message"),
         [text("Monday", "b"), ANSWER],
         {"b": None, "a": "done"},
+    ),
+    "answer that names a request": (
+        [text("ask", "a")],
+        seen("assistant_message"),
+        [ANSWER | {"request": "b"}],
+        {"a": "done"},
+    ),
+    "answer that replaces the task": (
+        [text("ask", "a")],
+        seen("assistant_message"),
+        [replacement("b")],
+        {"a": None, "b": "done"},
+    ),
+    "two answers that replace the task": (
+        [text("ask", "a")],
+        seen("assistant_message"),
+        [replacement("b"), replacement("c")],
+        {"a": None, "b": None, "c": "done"},
+    ),
+    "stop behind an answer that replaces the task": (
+        [text("ask", "a")],
+        seen("assistant_message"),
+        [replacement("b"), STOP],
+        {"a": None, "b": None},
     ),
     "replaced while running": (
         [text("work", "a")],
@@ -343,21 +373,23 @@ def test_on_a_mac_the_client_window_may_answer_a_question(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("request_id", [None, "x" * 65])
 @pytest.mark.parametrize("owner", ["a", None])
 def test_a_reply_starts_no_task_that_its_client_cannot_follow(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, owner: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    owner: str | None,
+    request_id: str | None,
 ) -> None:
-    """A reply has no request id, so a task that it started would have none either."""
+    """Without a valid request id in the reply, a task that it started would have none either."""
 
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
-            session.answer = "new task: open"
+            reply = replacement(request_id)
+            session.answer = reply["text"]
             socket.send(text("ask", owner))
             await until(lambda: socket.of("assistant_message"))
-            question = socket.of("assistant_message")[0]["id"]
-            socket.send(
-                {"type": "question_response", "id": question, "text": session.answer}
-            )
+            socket.send(reply)
             await until(lambda: socket.of("done"))
             assert session.acted == (["ask"] if owner else ["open"])
             assert all(event.get("request") == owner for event in socket.of("task"))

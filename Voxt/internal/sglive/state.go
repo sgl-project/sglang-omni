@@ -62,10 +62,20 @@ type request struct {
 type Turn struct {
 	Ask      Ask
 	requests []request // the oldest first
+	answers  []string  // the ids of answers that began no request so far
 }
 
 // Sent adds a request, before it goes to the gateway.
 func (t *Turn) Sent(id string) { t.requests = append(t.requests, request{id: id}) }
+
+// Answered keeps the id of an answer, before it goes to the gateway. Only an
+// answer that replaces the task becomes a request, with its first event.
+func (t *Turn) Answered(id string) { t.answers = append(t.answers, id) }
+
+// Begins reports whether e is the first event of an answer that became a request.
+func (t *Turn) Begins(e Event) bool {
+	return slices.Contains(t.answers, e.Request) && t.index(e.Request) < 0
+}
 
 // Live reports whether the turn has request id, and more of it can follow.
 func (t *Turn) Live(id string) bool {
@@ -109,6 +119,9 @@ func (t *Turn) Apply(e Event) bool {
 	answered := e.Type == "question_answered" && t.Ask.Question && t.Ask.ID == e.ID
 	if answered {
 		t.Ask = Ask{}
+	}
+	if t.Begins(e) {
+		t.Sent(e.Request)
 	}
 	i := t.index(e.Request)
 	if i < 0 {
