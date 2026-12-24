@@ -1986,10 +1986,14 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             self.copy_done_events: list[torch.cuda.Event] = [
                 torch.cuda.Event() for _ in range(2)
             ]
+            self.flow_done_events: list[torch.cuda.Event] = [
+                torch.cuda.Event() for _ in range(2)
+            ]
         else:
             self.stream_context = contextlib.nullcontext()
             self.has_hift_kernels = False
             self.copy_done_events = []
+            self.flow_done_events = []
         self.copy_done_slot: int = 0
 
     def prepare_item(
@@ -2268,6 +2272,17 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         held = max(int(speech_offset), 0)
         delta = tts_speech[:, held:].detach().cpu()
         return delta, tts_mel.detach(), int(tts_speech.shape[1])
+
+    def record_flow_done(self) -> torch.cuda.Event | None:
+        """The event of a streaming step's Flow, recorded before its HiFT is queued; None
+        off CUDA."""
+        if self.flow_done_events:
+            # note (XXXXRT): hift_step moves the slot on, so a step's two events share one.
+            flow_done = self.flow_done_events[self.copy_done_slot]
+            flow_done.record()
+            return flow_done
+        else:
+            return None
 
     @torch.inference_mode()
     def hift_step(self, rows: Sequence[HiftStepRow]) -> HiftStepSamples:
