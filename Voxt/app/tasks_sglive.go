@@ -43,6 +43,7 @@ const (
 	reasonSGLiveScreen harness.Reason = "sglive-screen" // it could not read or use the screen
 	reasonSGLiveError  harness.Reason = "sglive-error"  // any other error of the gateway
 	reasonSGLiveMoved  harness.Reason = "sglive-moved"  // another app is in front than the one the user spoke in
+	reasonSGLivePrompt harness.Reason = "sglive-prompt" // macOS asks the user something in a system dialog
 )
 
 // errSGLiveConfirming refuses words while an action waits for a yes or no: they
@@ -146,7 +147,7 @@ type sgliveRun struct {
 	turn    sglive.Turn
 	sent    map[string]*sgliveScreen // the requests of turn
 	screen  sgliveScreen             // where the next words were said
-	left    bool                     // the user is in another app than the one they spoke in
+	blocked harness.Reason           // why Voxt did not look or type: reasonSGLiveMoved, reasonSGLivePrompt or none
 	press   *sglivePress             // the click that waits for the user's yes
 	replied sgliveScreen             // the last answer, and where the user was; needs link.mu
 }
@@ -189,7 +190,7 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
 		r.snap = harness.Snapshot{ID: r.snap.ID, State: harness.Working, Words: []string{words}, Started: time.Now()}
 		r.turn, r.sent = sglive.Turn{}, map[string]*sgliveScreen{}
 	}
-	r.left = false
+	r.blocked = ""
 	id := rand.Text()
 	r.turn.Sent(id)
 	screen := r.screen

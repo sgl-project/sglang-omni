@@ -28,6 +28,7 @@ public struct ScreenMiss: Error, Equatable, Sendable {
     public var message: String
 
     public static let anotherView = ScreenMiss(result: ScreenOutcome.viewChanged, message: "Another window is in front, or the window moved")
+    public static let systemPrompt = ScreenMiss(result: ScreenOutcome.viewChanged, message: SystemPrompts.message)
     public static let moved = ScreenMiss(result: ScreenOutcome.viewChanged, message: "The control moved away or changed")
     public static let covered = ScreenMiss(result: ScreenOutcome.viewChanged, message: "Something covers the control")
     public static let relabelled = ScreenMiss(result: ScreenOutcome.viewChanged, message: "What is at the control changed since screen.target")
@@ -256,8 +257,10 @@ public final class PressGate: @unchecked Sendable {
     private var input = false
     private var closed = false
     private var act: Act?
+    /// Whether macOS asks the user something (SystemPrompts).
+    private let prompt: () -> Bool
 
-    public init() {}
+    public init(prompt: @escaping () -> Bool = { false }) { self.prompt = prompt }
 
     /// Starts a new watch, which forgets the input so far, or ends it.
     public func watch(_ on: Bool) {
@@ -294,14 +297,17 @@ public final class PressGate: @unchecked Sendable {
         lock.withLock { stop(job) }
     }
 
-    /// Runs event unless job is stopped, else says why. With via, event may
-    /// press the control. release runs exactly once: at letGo, as the act
-    /// ends, or as the helper exits.
+    /// Runs event unless job is stopped or macOS asks the user something, else
+    /// says why. With via, event may press the control. release runs exactly
+    /// once: at letGo, as the act ends, or as the helper exits.
     ///
     /// Note (Jiaxin Deng): event runs under the lock, so a stop that was handled first always wins; keep it to posting.
     public func post(_ job: String, via: String? = nil, release: (() -> Void)? = nil, event: () -> Void) -> ScreenActResult? {
-        lock.withLock {
+        // Note (Jiaxin Deng): asked here, so that no act can go out without it, but outside the lock, which the user's input waits for.
+        let asks = prompt()
+        return lock.withLock {
             if let why = stop(job) { return why }
+            if asks { return ScreenActResult(.systemPrompt) }
             act?.via = via
             act?.release = release
             event()

@@ -143,10 +143,10 @@ func (s *sgliveScreen) Watch(ctx context.Context) error {
 func (s *sgliveScreen) Look(ctx context.Context) (sglive.Look, error) {
 	var got proto.ScreenLookResult
 	if err := s.a.askHelper(ctx, proto.MethodScreenLook, proto.ScreenLookParams{Hide: os.Getpid(), Front: s.home()}, &got); err != nil {
-		s.run.elsewhere(anotherApp(err))
+		s.run.blocks(lookRefused(err))
 		return sglive.Look{}, screenError(err)
 	}
-	s.run.elsewhere(false)
+	s.run.blocks("")
 	s.looked, s.app = true, got.App
 	return sglive.Look(got), nil
 }
@@ -255,16 +255,23 @@ func pressed(got proto.ScreenActResult, err error) sglive.Result {
 	return sglive.Result{Result: got.Result, Message: got.Message, Change: got.Change, Checked: got.Checked}
 }
 
-// anotherApp reports whether err says that the app the user spoke in is not in front.
-func anotherApp(err error) bool {
+// lookRefused says whether err is about what is in front, which the user can change.
+func lookRefused(err error) harness.Reason {
 	var refused *proto.Error
 	if !errors.As(err, &refused) {
-		return false
+		return ""
 	}
 	var data struct {
 		Reason string `json:"reason"`
 	}
-	return json.Unmarshal(refused.Data, &data) == nil && data.Reason == proto.ScreenAnotherApp
+	_ = json.Unmarshal(refused.Data, &data) // without it, the card has the general words
+	switch data.Reason {
+	case proto.ScreenAnotherApp:
+		return reasonSGLiveMoved
+	case proto.ScreenSystemPrompt:
+		return reasonSGLivePrompt
+	}
+	return ""
 }
 
 // screenError is err as a sentence for the gateway's model.

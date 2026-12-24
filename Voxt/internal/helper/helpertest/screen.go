@@ -2,6 +2,7 @@ package helpertest
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 )
@@ -12,7 +13,7 @@ func (f *fake) screenLook(m proto.Message) {
 	f.mu.Lock()
 	trusted, allowed := f.trusted, f.screen
 	f.looks++
-	look := f.looks
+	look, asks := f.looks, f.asks(f.looks-1)
 	f.press.target = "" // a new look drops it
 	f.mu.Unlock()
 	if !trusted {
@@ -26,6 +27,10 @@ func (f *fake) screenLook(m proto.Message) {
 	var p proto.ScreenLookParams
 	m.DecodeParams(&p)
 	app := f.front()
+	if asks {
+		f.failData(m.ID, proto.CodeInternal, map[string]string{"reason": proto.ScreenSystemPrompt}, systemAsks)
+		return
+	}
 	if p.Front != 0 && p.Front != app.PID {
 		f.failData(m.ID, proto.CodeInternal, map[string]string{"reason": proto.ScreenAnotherApp}, "Another app is in front than the one the user spoke in")
 		return
@@ -36,6 +41,19 @@ func (f *fake) screenLook(m proto.Message) {
 		Controls: screenControls,
 		JPEG:     Shot(app.PID),
 	})
+}
+
+const systemAsks = "macOS is asking the user something in a system dialog, which only the user may answer"
+
+// asks reports whether macOS shows a dialog of its own after so many looks:
+// from the start with system-prompt=0, and with system-prompt=act once an act
+// was done. It needs mu.
+func (f *fake) asks(looks int) bool {
+	if f.opts["system-prompt"] == "act" {
+		return f.press.done
+	}
+	after, err := strconv.Atoi(f.opts["system-prompt"])
+	return err == nil && looks >= after
 }
 
 var screenControls = []proto.ScreenControl{
@@ -50,6 +68,7 @@ type fakePress struct {
 	targets         int
 	target          string // the one that screen.act may press
 	job             string // the act that hangs (screen-act=hang)
+	done            bool   // an act was done
 }
 
 // screenPress answers screen.watch, screen.target and screen.act. As in the
@@ -114,6 +133,8 @@ func (f *fake) screenAct(m proto.Message) {
 		f.notify(proto.MethodScreenUserInput, proto.Empty{})
 	}
 	switch {
+	case f.asks(f.looks):
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenViewChanged, Message: systemAsks})
 	case s.input:
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenRefused, Reason: proto.ScreenUserInput})
 	case !known:
@@ -121,10 +142,13 @@ func (f *fake) screenAct(m proto.Message) {
 	case f.opts["screen-act"] == "hang":
 		s.job = m.ID
 	case f.opts["screen-act"] == proto.ScreenSeen:
+		s.done = true
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: proto.ScreenSeen, Checked: "control"})
 	case f.opts["screen-act"] == proto.ScreenNone:
+		s.done = true
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: proto.ScreenNone})
 	default:
+		s.done = true
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax"})
 	}
 }

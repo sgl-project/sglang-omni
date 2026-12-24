@@ -32,7 +32,7 @@ final class ScreenAct: @unchecked Sendable {
         let before: ScreenBefore?
     }
 
-    let gate = PressGate()
+    let gate: PressGate
     let watch: InputWatch
     private let front: FrontApps
     private let changes: ScreenCheck
@@ -57,6 +57,7 @@ final class ScreenAct: @unchecked Sendable {
     init(front: FrontApps) {
         self.front = front
         changes = ScreenCheck(front: front)
+        gate = PressGate(prompt: { ScreenWindow.systemAsks(front: front.cached) })
         watch = InputWatch(out: front.out, gate: gate)
     }
 
@@ -226,7 +227,9 @@ final class ScreenAct: @unchecked Sendable {
     /// Whether and how the control can be pressed now. goOn is asked before
     /// each read, so that a stopped act ends soon.
     private func check(_ seen: SeenView, _ index: Int, goOn: @escaping () -> Bool) -> Result<PressFound, ScreenMiss> {
-        guard front.comes({ $0 == seen.target.pid }, goOn: goOn), changes.inFront(seen.target) else { return .failure(.anotherView) }
+        let there = front.comes({ $0 == seen.target.pid }, goOn: goOn)
+        if ScreenWindow.systemAsks(front: front.cached) { return .failure(.systemPrompt) }
+        guard there, changes.inFront(seen.target) else { return .failure(.anotherView) }
         let reader = PressReader(goOn: goOn)
         let tree = AXTree(read: { reader.attribute($0, $1) })
         let chromium = front.chromium(seen.target.pid)

@@ -22,7 +22,7 @@ func (r *sgliveRun) take(e sglive.Event) {
 		screen.run, screen.request = r, e.Request
 		screen.did, screen.own = &sgliveDid{}, false
 		r.snap.Words = append(slices.Clip(r.snap.Words), screen.said...)
-		r.sent[e.Request], r.left = &screen, false
+		r.sent[e.Request], r.blocked = &screen, ""
 		// A stop can end the request before the gateway says anything else of it.
 		if e.Type == "user_text" && r.snap.State != harness.Stopping { // it can begin after the user pressed Stop
 			r.link.hand.Begin(e.Request, &screen)
@@ -63,8 +63,8 @@ func (r *sgliveRun) take(e sglive.Event) {
 		r.finish(harness.Stopped)
 	case end.Type == "error":
 		reason := sgliveReason(*end)
-		if r.left && reason != reasonSGLiveModel {
-			reason = reasonSGLiveMoved
+		if r.blocked != "" && reason != reasonSGLiveModel {
+			reason = r.blocked
 		}
 		r.fail(reason, errors.New(end.Message))
 	case end.Type == "ignored":
@@ -76,14 +76,14 @@ func (r *sgliveRun) take(e sglive.Event) {
 	}
 }
 
-// elsewhere notes whether the last look found the user in another app, which
-// the card says in words of its own.
-func (r *sgliveRun) elsewhere(left bool) {
+// blocks notes what kept Voxt from looking or typing the last time, which the
+// card says in words of its own.
+func (r *sgliveRun) blocks(reason harness.Reason) {
 	if r == nil {
 		return // a test without a request
 	}
 	r.link.mu.Lock()
-	r.left = left
+	r.blocked = reason
 	r.link.mu.Unlock()
 }
 
@@ -177,6 +177,8 @@ func sgliveProblem(translator *i18n.Translator, reason harness.Reason) string {
 		return translator.T("SGLive could not read or use the screen.")
 	case reasonSGLiveMoved:
 		return translator.T("Another app or a system dialog is in front, so SGLive did nothing. Go back to the app where you spoke, then try again.")
+	case reasonSGLivePrompt:
+		return translator.T("macOS is asking you something in a system dialog, which only you may answer, so SGLive stopped. Answer it, then try again.")
 	}
 	return translator.T("SGLive could not do this request.")
 }
