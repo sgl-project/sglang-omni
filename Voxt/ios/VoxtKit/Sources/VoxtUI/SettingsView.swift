@@ -1217,38 +1217,47 @@ struct LocalANEModelsView: View {
         switch item {
         case .qwen06B:
             localPackageRow(
+                parts: [ModelCatalog.firstPart],
                 title: LocalRecognitionChoice.qwen3_06B.name,
                 badge: L("Fast"),
                 benefit: L("Everyday dictation"),
                 bytes: LocalRecognitionChoice.qwen3_06B.facts.downloadBytes,
                 installed: model.isLocal06BInstalled,
-                readyInRAM: model.settings.speech.localRecognition == .qwen3_06B && model.localReadiness.asr == .ready,
+                runtimeState: model.localSpeechRuntimeState(.qwen3_06B),
                 disabled: speechLocked,
-                onDownload: { model.downloadLocalSpeechModel(.qwen3_06B) }
+                onDownload: { model.downloadLocalSpeechModel(.qwen3_06B) },
+                onLoad: { model.loadLocalSpeechModelIntoRAM(.qwen3_06B) },
+                onUnload: { model.unloadLocalSpeechModelFromRAM(.qwen3_06B) }
             )
         case .qwen17B:
             qwen17BRow
         case .qwen35_08B:
             localPackageRow(
+                parts: LocalCleanupChoice.qwen35_08B.parts,
                 title: LocalCleanupChoice.qwen35_08B.name,
                 badge: L("Fast"),
                 benefit: L("Light cleanup"),
                 bytes: LocalCleanupChoice.qwen35_08B.facts.downloadBytes,
                 installed: model.isLocalCleanupModelInstalled(.qwen35_08B),
-                readyInRAM: model.settings.speech.localCleanupModel == .qwen35_08B && model.localReadiness.cleanup == .ready,
+                runtimeState: model.localCleanupRuntimeState(.qwen35_08B),
                 disabled: languageLocked || !LocalCleanupChoice.qwen35_08B.runs(),
-                onDownload: { model.downloadLocalCleanupModel(.qwen35_08B) }
+                onDownload: { model.downloadLocalCleanupModel(.qwen35_08B) },
+                onLoad: { model.loadLocalCleanupModelIntoRAM(.qwen35_08B) },
+                onUnload: { model.unloadLocalCleanupModelFromRAM(.qwen35_08B) }
             )
         case .qwen3_4B:
             localPackageRow(
+                parts: LocalCleanupChoice.qwen3_4B.parts,
                 title: LocalCleanupChoice.qwen3_4B.name,
                 badge: L("Most thorough"),
                 benefit: L("Follows mid-sentence corrections"),
                 bytes: LocalCleanupChoice.qwen3_4B.facts.downloadBytes,
                 installed: model.isLocalCleanupModelInstalled(.qwen3_4B),
-                readyInRAM: model.settings.speech.localCleanupModel == .qwen3_4B && model.localReadiness.cleanup == .ready,
+                runtimeState: model.localCleanupRuntimeState(.qwen3_4B),
                 disabled: languageLocked || !LocalCleanupChoice.qwen3_4B.runs(),
-                onDownload: { model.downloadLocalCleanupModel(.qwen3_4B) }
+                onDownload: { model.downloadLocalCleanupModel(.qwen3_4B) },
+                onLoad: { model.loadLocalCleanupModelIntoRAM(.qwen3_4B) },
+                onUnload: { model.unloadLocalCleanupModelFromRAM(.qwen3_4B) }
             )
         }
     }
@@ -1289,33 +1298,63 @@ struct LocalANEModelsView: View {
             LocalModelRow(
                 title: LocalRecognitionChoice.qwen3_17B.name,
                 badge: L("Most accurate"),
-                subtitle: "\(L("Downloaded, ready to prepare")), \(sizeText)",
-                actionTitle: L("Prepare model"),
+                subtitle: L("Not compiled, not in RAM, %@", sizeText),
+                actionTitle: L("Compile & load"),
                 actionProminent: true,
                 actionDisabled: speechLocked || !capability.isAllowed,
-                onAction: { model.prepareANEModelSafely() }
+                onAction: { model.loadLocalSpeechModelIntoRAM(.qwen3_17B) }
             )
+            .swipeActions(edge: .trailing) {
+                if !speechLocked {
+                    Button(L("Delete"), role: .destructive) {
+                        model.deleteLocal17BModel()
+                    }
+                }
+            }
             .accessibilityIdentifier("speech.ane.compile")
 
         case .compiling(let elapsed):
             LocalModelRow(
                 title: LocalRecognitionChoice.qwen3_17B.name,
                 badge: L("Most accurate"),
-                subtitle: L("Preparing model… (%d s)", elapsed),
-                statusText: L("Working")
+                subtitle: L("Compiling for ANE… (%d s)", elapsed),
+                onCancel: { aneManager.cancelActiveOperation() },
+                isWorking: true
             )
 
         case .ready:
-            LocalModelRow(
-                title: LocalRecognitionChoice.qwen3_17B.name,
-                badge: L("Most accurate"),
-                subtitle: "\(L("Ready offline")), \(sizeText)",
-                statusText: L("Installed")
-            )
-            .swipeActions(edge: .trailing) {
-                if !speechLocked {
-                    Button(L("Delete"), role: .destructive) {
-                        aneManager.deleteDownloadedModel()
+            if aneManager.isLoadedInMemory {
+                LocalModelRow(
+                    title: LocalRecognitionChoice.qwen3_17B.name,
+                    badge: L("Most accurate"),
+                    subtitle: L("Compiled, in RAM, %@", sizeText),
+                    actionTitle: L("Unload"),
+                    actionProminent: false,
+                    actionDisabled: speechLocked,
+                    onAction: { model.unloadLocalSpeechModelFromRAM(.qwen3_17B) }
+                )
+                .swipeActions(edge: .trailing) {
+                    if !speechLocked {
+                        Button(L("Delete"), role: .destructive) {
+                            model.deleteLocal17BModel()
+                        }
+                    }
+                }
+            } else {
+                LocalModelRow(
+                    title: LocalRecognitionChoice.qwen3_17B.name,
+                    badge: L("Most accurate"),
+                    subtitle: L("Compiled, not in RAM, %@", sizeText),
+                    actionTitle: L("Load"),
+                    actionProminent: false,
+                    actionDisabled: speechLocked || !capability.isAllowed,
+                    onAction: { model.loadLocalSpeechModelIntoRAM(.qwen3_17B) }
+                )
+                .swipeActions(edge: .trailing) {
+                    if !speechLocked {
+                        Button(L("Delete"), role: .destructive) {
+                            model.deleteLocal17BModel()
+                        }
                     }
                 }
             }
@@ -1341,31 +1380,138 @@ struct LocalANEModelsView: View {
 
     @ViewBuilder
     private func localPackageRow(
+        parts: [String],
         title: String,
         badge: String,
         benefit: String,
         bytes: Int64,
         installed: Bool,
-        readyInRAM: Bool,
+        runtimeState: AppModel.LocalModelRuntimeState,
         disabled: Bool,
-        onDownload: @escaping () -> Void
+        onDownload: @escaping () -> Void,
+        onLoad: @escaping () -> Void,
+        onUnload: @escaping () -> Void
     ) -> some View {
         let sizeText = AppModel.decimalSize(bytes)
         if installed {
+            Group {
+                switch runtimeState {
+                case .installing(let frac):
+                    LocalModelRow(
+                        title: title,
+                        badge: badge,
+                        subtitle: L("Installing model files…"),
+                        progress: frac,
+                        isWorking: frac == nil
+                    )
+                case .compiling(let secs, let frac):
+                    LocalModelRow(
+                        title: title,
+                        badge: badge,
+                        subtitle: secs.map { L("Compiling for ANE… (%d s)", $0) }
+                            ?? L("Compiling for ANE (first time takes ~1 min)…"),
+                        progress: frac,
+                        isWorking: frac == nil
+                    )
+                case .loading:
+                    LocalModelRow(
+                        title: title,
+                        badge: badge,
+                        subtitle: L("Loading into RAM…"),
+                        isWorking: true
+                    )
+                case .inRAM:
+                    LocalModelRow(
+                        title: title,
+                        badge: badge,
+                        subtitle: L("Compiled, in RAM, %@", sizeText),
+                        actionTitle: L("Unload"),
+                        actionProminent: false,
+                        actionDisabled: disabled,
+                        onAction: onUnload
+                    )
+                case .onDisk(let compiled):
+                    if compiled {
+                        LocalModelRow(
+                            title: title,
+                            badge: badge,
+                            subtitle: L("Compiled, not in RAM, %@", sizeText),
+                            actionTitle: L("Load"),
+                            actionProminent: false,
+                            actionDisabled: disabled,
+                            onAction: onLoad
+                        )
+                    } else {
+                        LocalModelRow(
+                            title: title,
+                            badge: badge,
+                            subtitle: L("Not compiled, not in RAM, %@", sizeText),
+                            actionTitle: L("Compile & load"),
+                            actionProminent: true,
+                            actionDisabled: disabled,
+                            onAction: onLoad
+                        )
+                    }
+                case .failed:
+                    LocalModelRow(
+                        title: title,
+                        badge: badge,
+                        subtitle: L("Setup failed. Tap to retry."),
+                        actionTitle: L("Retry"),
+                        actionProminent: true,
+                        actionDisabled: disabled,
+                        onAction: onLoad
+                    )
+                case .notDownloaded:
+                    LocalModelRow(
+                        title: title,
+                        badge: badge,
+                        subtitle: "\(benefit), \(sizeText)",
+                        statusText: L("Installed")
+                    )
+                }
+            }
+            .swipeActions(edge: .trailing) {
+                if !disabled {
+                    Button(L("Delete"), role: .destructive) {
+                        model.deleteLocalModelParts(parts)
+                    }
+                }
+            }
+        } else if model.isDownloadingLocalParts(parts), let dl = model.download {
+            let frac = Double(dl.bytesDone) / Double(max(dl.bytesTotal, 1))
+            let subtitle: String = switch dl.phase {
+            case .waitingForWiFi: L("Waiting for Wi-Fi")
+            case .waitingForNetwork: L("Waiting for the network")
+            case .verifying: L("Verifying the download")
+            default: L("%@ of %@", AppModel.decimalSize(dl.bytesDone), AppModel.decimalSize(dl.bytesTotal))
+            }
             LocalModelRow(
                 title: title,
                 badge: badge,
-                subtitle: "\(benefit), \(sizeText)",
-                statusText: readyInRAM ? L("Ready") : L("Installed")
+                subtitle: subtitle,
+                progress: frac,
+                onCancel: { model.downloader?.pause() }
             )
-        } else if let dl = model.download, dl.phase == .downloading || dl.phase == .verifying {
-            let frac = Double(dl.bytesDone) / Double(max(dl.bytesTotal, 1))
+        } else if model.isLocalPartsPaused(parts), let dl = model.download {
             LocalModelRow(
                 title: title,
                 badge: badge,
                 subtitle: L("%@ of %@", AppModel.decimalSize(dl.bytesDone), AppModel.decimalSize(dl.bytesTotal)),
-                progress: frac,
-                onCancel: { model.downloader?.pause() }
+                actionTitle: L("Resume"),
+                actionProminent: true,
+                actionDisabled: disabled,
+                onAction: { model.downloader?.resume() }
+            )
+        } else if model.isLocalPartsFailed(parts) {
+            LocalModelRow(
+                title: title,
+                badge: badge,
+                subtitle: L("Setup failed. Tap to retry."),
+                actionTitle: L("Retry"),
+                actionProminent: true,
+                actionDisabled: disabled,
+                onAction: onDownload
             )
         } else {
             LocalModelRow(
@@ -1374,7 +1520,7 @@ struct LocalANEModelsView: View {
                 subtitle: "\(benefit), \(sizeText)",
                 actionTitle: model.downloader != nil ? L("Download") : L("Unavailable"),
                 actionProminent: false,
-                actionDisabled: disabled || model.downloader == nil,
+                actionDisabled: disabled || model.downloader == nil || model.isAnyLocalPackageDownloading,
                 onAction: onDownload
             )
         }
@@ -1461,7 +1607,7 @@ struct OnDeviceAdvancedDiagnosticsView: View {
                 )
                 if manager.store.isDownloaded && !isBusy {
                     Button(role: .destructive) {
-                        manager.deleteDownloadedModel()
+                        model.deleteLocal17BModel()
                     } label: {
                         Text(L("Delete downloaded model"))
                     }

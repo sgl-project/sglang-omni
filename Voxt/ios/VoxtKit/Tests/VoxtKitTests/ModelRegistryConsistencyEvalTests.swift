@@ -197,4 +197,161 @@ import Testing
         )
         #expect(aneSrc.contains("autoFailoverMirrors: false"), "Qwen3ASRANEModelStore.downloader must never silently auto-failover to a mirror")
     }
+
+    // MARK: - Build 139 behavioral evals: per-model isolation, installed-only pickers, actionable keyboard toggle
+
+    @Test @MainActor func evalPerModelDownloadIsolatesRequestedModelAndUIProgress() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-per-model-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var files = sampleModels
+        files["coreai-08b/model.bin"] = Data("08bweight".utf8)
+        let fixture = try makeModelsFixture(dir, files: files)
+        fixture.site.lock.withLock { fixture.site.held = Set(fixture.catalog.files.flatMap(\.chunks)) }
+
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+        let suite = "voxt.permodel.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            channel: nil,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+        model.settings.speech.engine = .onDevice
+        model.attach(downloader, models: dir.appendingPathComponent("Models"))
+
+        model.downloadLocalSpeechModel(.qwen3_06B)
+        #expect(model.isDownloadingLocalParts([ModelCatalog.firstPart]) == true)
+        #expect(model.isDownloadingLocalParts(LocalCleanupChoice.qwen35_08B.parts) == false)
+        #expect(model.isDownloadingLocalParts(LocalCleanupChoice.qwen3_4B.parts) == false)
+        #expect(Set(downloader.catalog.files.map(\.part)) == [ModelCatalog.firstPart])
+        #expect(model.settings.speech.engine == .onDevice, "Downloading 0.6B must never hijack the active engine")
+
+        model.downloadLocalCleanupModel(.qwen35_08B)
+        #expect(model.isDownloadingLocalParts(LocalCleanupChoice.qwen35_08B.parts) == true)
+        #expect(model.isDownloadingLocalParts([ModelCatalog.firstPart]) == false)
+        #expect(model.isDownloadingLocalParts(LocalCleanupChoice.qwen3_4B.parts) == false)
+        #expect(Set(downloader.catalog.files.map(\.part)) == Set(LocalCleanupChoice.qwen35_08B.parts))
+
+        let settingsText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        #expect(settingsText.contains("model.isDownloadingLocalParts(parts)"), "localPackageRow must scope progress strictly per model")
+        #expect(!settingsText.contains("if let dl = model.download, dl.phase == .downloading || dl.phase == .verifying"))
+    }
+
+    @Test @MainActor func evalLanguagePickerOnlyShowsInstalledLocalCleanupModels() throws {
+        let pickerText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
+        #expect(pickerText.contains("model.installedLocalANECleanupModels.filter"), "ActiveLanguagePickerSheet must only list installed local cleanup models")
+        #expect(!pickerText.contains("let choices = LocalCleanupChoice.allCases.filter"), "ActiveLanguagePickerSheet must never expose un-downloaded LocalCleanupChoice.allCases")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-uninstalled-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "voxt.uninstalled.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+        model.settings.speech.engine = .localANE
+        #expect(model.installedLocalANESpeechModels.isEmpty, "Settings flag alone must never report 1.7B as installed without files on disk")
+        model.settings.speech.engine = .local
+        model.settings.speech.localRecognition = .qwen3_06B
+        #expect(model.installedLocalANESpeechModels.isEmpty, "Settings flag alone must never report 0.6B as installed without files on disk")
+        #expect(model.installedLocalANECleanupModels.isEmpty)
+    }
+
+    @Test @MainActor func evalInKeyboardMicToggleShowsActionableModalInsteadOfSilentDisabled() throws {
+        let keyboardText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("KeyboardViews.swift"), encoding: .utf8)
+        #expect(!keyboardText.contains(".disabled(!model.canSupportInKeyboardMic)"), "Unavailable in-keyboard mic row must stay tappable to explain why")
+        #expect(keyboardText.contains("model.inKeyboardMicUnavailableMessage"))
+        #expect(keyboardText.contains("ActiveSpeechPickerSheet(model: model)"))
+        #expect(keyboardText.contains(".alert(L(\"Cannot record right in the keyboard\")"))
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-kb-modal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "voxt.kb.modal.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+
+        model.settings.speech.engine = .localANE
+        let aneMsg = model.inKeyboardMicUnavailableMessage
+        #expect(aneMsg.contains("60 MB"))
+
+        model.settings.speech.engine = .onDevice
+        let appleMsg = model.inKeyboardMicUnavailableMessage
+        #expect(appleMsg != aneMsg)
+
+        model.settings.speech.engine = .remote
+        model.settings.speech.preset = "custom"
+        model.settings.speech.endpoint = "https://example.com/custom-asr"
+        let remoteMsg = model.inKeyboardMicUnavailableMessage
+        #expect(remoteMsg != aneMsg && remoteMsg != appleMsg)
+    }
+
+    @Test @MainActor func evalLocalModelsExposeCompileRAMStatusAndLoadUnloadControls() throws {
+        let settingsText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        for token in [
+            "Compile & load",
+            "Load",
+            "Unload",
+            "Compiled, in RAM, %@",
+            "Compiled, not in RAM, %@",
+            "Not compiled, not in RAM, %@",
+        ] {
+            #expect(settingsText.contains(token), "LocalANEModelsView missing required runtime token: \(token)")
+        }
+
+        let historyText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("HistoryView.swift"), encoding: .utf8)
+        #expect(historyText.contains("model.retryStatusMessage"), "HistoryView must display live stage-aware retry status")
+        #expect(!historyText.contains("Processing with current models…"), "HistoryView must not hardcode generic Processing with current models…")
+
+        let savedReadiness = LocalEngines.readiness
+        defer { LocalEngines.update { $0 = savedReadiness } }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-retry-msg-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suite = "voxt.retry.msg.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            defaults: defaults,
+            microphoneAllowed: { true }
+        )
+
+        model.settings.speech.engine = .local
+        model.settings.speech.localRecognition = .qwen3_06B
+        let transcribingMsg = model.retryStatusMessage(retryingState: .recognizing, asrReadiness: .ready)
+        #expect(!transcribingMsg.isEmpty)
+
+        let loadingMsg = model.retryStatusMessage(retryingState: .recognizing, asrReadiness: .loading)
+        #expect(loadingMsg != transcribingMsg)
+
+        let cleanupMsg = model.retryStatusMessage(retryingState: .composing, asrReadiness: .ready)
+        #expect(cleanupMsg != loadingMsg && cleanupMsg != transcribingMsg)
+    }
 }

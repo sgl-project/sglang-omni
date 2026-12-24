@@ -80,6 +80,8 @@ struct KeyboardSettings: View {
     @ObservedObject var model: AppModel
     var focusMicToggle: Bool = false
     @State private var highlightMicToggle = false
+    @State private var showingInKeyboardMicUnavailableAlert = false
+    @State private var showingSpeechPicker = false
     @Environment(\.voxtTheme) private var theme
 
     private var inKeyboardMicActive: Bool {
@@ -115,16 +117,45 @@ struct KeyboardSettings: View {
                 }
 
                 Section {
-                    Toggle(
-                        L("Record right in the keyboard"),
-                        isOn: Binding(
-                            get: { model.canSupportInKeyboardMic && model.settings.developer.experimentalInKeyboardMic },
-                            set: { model.settings.developer.experimentalInKeyboardMic = $0 }
-                        )
-                    )
-                    .voxtText(.body)
-                    .disabled(!model.canSupportInKeyboardMic)
-                    .accessibilityIdentifier("keyboard.experimentalInKeyboardMic")
+                    Group {
+                        if model.canSupportInKeyboardMic {
+                            Toggle(
+                                L("Record right in the keyboard"),
+                                isOn: $model.settings.developer.experimentalInKeyboardMic
+                            )
+                            .voxtText(.body)
+                            .accessibilityIdentifier("keyboard.experimentalInKeyboardMic")
+                        } else {
+                            Button {
+                                VoxtHaptics.lightImpact()
+                                showingInKeyboardMicUnavailableAlert = true
+                            } label: {
+                                HStack(spacing: VoxtSpacing.sp3) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(L("Record right in the keyboard"))
+                                            .voxtText(.body)
+                                            .foregroundStyle(theme.colors.textPrimary.color)
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "exclamationmark.triangle")
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                            Text(L("Unavailable with %@", model.speechDisplayName))
+                                                .voxtText(.footnote)
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    Toggle("", isOn: .constant(false))
+                                        .labelsHidden()
+                                        .allowsHitTesting(false)
+                                        .opacity(0.45)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("keyboard.experimentalInKeyboardMic")
+                        }
+                    }
                     .padding(.vertical, 2)
                     .listRowBackground(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -141,7 +172,7 @@ struct KeyboardSettings: View {
                     Text(
                         model.canSupportInKeyboardMic
                             ? L("No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed.")
-                            : L("Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording.")
+                            : L("Tap to see why or switch your speech model.")
                     )
                     .voxtText(.footnote)
                     .foregroundStyle(theme.colors.textSecondary.color)
@@ -214,6 +245,18 @@ struct KeyboardSettings: View {
             }
             .onChange(of: model.keyboardMicFocusNonce) { _, _ in
                 triggerMicToggleFocus(proxy: proxy)
+            }
+            .alert(L("Cannot record right in the keyboard"), isPresented: $showingInKeyboardMicUnavailableAlert) {
+                Button(L("Switch speech model")) {
+                    showingSpeechPicker = true
+                }
+                Button(L("OK"), role: .cancel) {}
+            } message: {
+                Text(model.inKeyboardMicUnavailableMessage)
+            }
+            .sheet(isPresented: $showingSpeechPicker) {
+                ActiveSpeechPickerSheet(model: model)
+                    .voxtThemed()
             }
         }
     }

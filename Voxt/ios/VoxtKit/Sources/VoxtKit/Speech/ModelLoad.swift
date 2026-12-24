@@ -96,6 +96,12 @@ public final class ModelLoad: @unchecked Sendable {
         try? FileManager.default.removeItem(at: records.appendingPathComponent(choice.rawValue))
     }
 
+    /// True when this app install has already compiled `choice` under the current OS build.
+    public static func isCompiled(_ choice: some LocalModelChoice) -> Bool {
+        let install = try? String(contentsOf: Self.records.appendingPathComponent(choice.rawValue), encoding: .utf8)
+        return install == Qwen3ASRANEModelStore.currentInstall
+    }
+
     private init(_ choice: any LocalModelChoice) throws {
         self.choice = choice
         let install = try? String(contentsOf: Self.records.appendingPathComponent(choice.rawValue), encoding: .utf8)

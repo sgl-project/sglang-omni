@@ -602,7 +602,7 @@ struct HistoryView: View {
                     ProgressView()
                         .tint(theme.colors.ink.color)
                         .controlSize(.small)
-                    Text(L("Processing with current models…"))
+                    Text(model.retryStatusMessage)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(theme.colors.textPrimary.color)
                 }
@@ -1511,7 +1511,7 @@ struct HistoryDetail: View {
                             ProgressView()
                                 .tint(theme.colors.ink.color)
                                 .controlSize(.small)
-                            Text(L("Processing with current models…"))
+                            Text(model.retryStatusMessage)
                                 .voxtText(.callout)
                                 .foregroundStyle(theme.colors.textSecondary.color)
                         }
@@ -2046,7 +2046,7 @@ struct UnsentTakeDetail: View {
                         ProgressView()
                             .tint(theme.colors.ink.color)
                             .controlSize(.small)
-                        Text(L("Processing with current models…"))
+                        Text(model.retryStatusMessage)
                             .voxtText(.callout)
                             .foregroundStyle(theme.colors.textSecondary.color)
                     }

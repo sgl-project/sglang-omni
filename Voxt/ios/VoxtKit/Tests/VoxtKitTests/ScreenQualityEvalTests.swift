@@ -356,4 +356,10 @@ import AppKit
         }
     }
     #endif
+
+    @Test func evalVoiceHomeNeverRendersLocalDownloadCard() throws {
+        let voiceText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("VoiceView.swift"), encoding: .utf8)
+        #expect(!voiceText.contains("LocalSetupCard("), "VoiceView must never render LocalSetupCard")
+        #expect(!voiceText.contains("model.voiceSetup"), "VoiceView must never branch on model.voiceSetup")
+    }
 }

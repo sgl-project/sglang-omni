@@ -43,6 +43,7 @@ struct LocalModelRow: View {
     var onAction: (() -> Void)?
     var onCancel: (() -> Void)?
     var statusText: String?
+    var isWorking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -68,6 +69,16 @@ struct LocalModelRow: View {
                     Text(statusText)
                         .voxtText(.caption)
                         .foregroundStyle(theme.colors.textSecondary.color)
+                } else if isWorking && progress == nil {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        if let onCancel {
+                            Button(L("Cancel"), action: onCancel)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
                 }
             }
             if let progress {

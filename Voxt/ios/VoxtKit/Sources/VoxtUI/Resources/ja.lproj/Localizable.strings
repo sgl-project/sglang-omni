@@ -143,6 +143,7 @@
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — UTF-8 エンコードの表形式データです。";
 "Cancel" = "キャンセル";
 "Cancelled" = "キャンセル済み";
+"Cannot record right in the keyboard" = "キーボード内で直接録音できません";
 "Capture messy voice fragments silently all day on your Lock Screen. Every evening, iOS merges them into one structured digest and files every action item into Apple Reminders." = "日中にロック画面から断片的な音声メモを録音し、毎晩ひとつの要約にまとめて項目をリマインダーへ自動追加します。";
 "Catches more of your words, for text that matters." = "より正確に聞き取り、大切な文章に。";
 "Change" = "変更";
@@ -165,6 +166,7 @@
 "Claude, GPT, Gemini, and more" = "Claude、GPT、Gemini などに対応";
 "Clean up speech" = "音声を整える";
 "Cleaned text" = "整形済みテキスト";
+"Cleaning up with %@…" = "%@ で整理中…";
 "Cleanup" = "整形";
 "Cleanup rules" = "整形ルール";
 "Clear" = "消去";
@@ -179,6 +181,13 @@
 "Combined summary created" = "統合要約を作成しました";
 "Combines every recording captured today into one summary with Action Items." = "今日録音した内容をすべてまとめてアクションアイテム付きの要約を作成します。";
 "Combining %d items…" = "%d 件を統合中…";
+"Compile & load" = "コンパイルして読込";
+"Compiled, in RAM, %@" = "コンパイル済み、メモリ内、%@";
+"Compiled, not in RAM, %@" = "コンパイル済み、メモリ外、%@";
+"Compiling %@ for ANE (first time takes ~1 min)…" = "%@ を初回コンパイル中（約 1 分）…";
+"Compiling %@ for ANE… (%d s)" = "%@ をコンパイル中…（%d 秒）";
+"Compiling for ANE (first time takes ~1 min)…" = "ANE へ初回コンパイル中（約 1 分）…";
+"Compiling for ANE… (%d s)" = "ANE へコンパイル中…（%d 秒）";
 "Complete sign-in" = "サインインを完了";
 "Configured by your organization" = "組織によって設定済み";
 "Confirm delete all?" = "すべて削除してもよろしいですか？";
@@ -288,7 +297,6 @@
 "Download source" = "ダウンロード元";
 "Download: %@" = "ダウンロード：%@";
 "Downloaded weights will be removed from this iPhone. You can add On-Device ANE again anytime." = "ダウンロード済みのモデルはこの iPhone から削除されます。デバイス内 ANE はいつでも再追加できます。";
-"Downloaded, ready to prepare" = "ダウンロード済み、準備可能";
 "Downloading" = "ダウンロード中";
 "Downloads" = "ダウンロード";
 "Downloads are not available in this build." = "このビルドではダウンロードを利用できません。";
@@ -390,6 +398,9 @@
 "Includes plain-text keys when on; resets automatically after sharing" = "オンにするとキーを平文で含め、共有後に自動でオフに戻ります";
 "Installed" = "インストール済み";
 "Installed models appear automatically in your Speech and Language pickers." = "インストール済みモデルは音声と言語モデルの選択画面に自動で表示されます。";
+"Installing %@ (%d%%)…" = "%@ をインストール中（%d%%）…";
+"Installing %@…" = "%@ をインストール中…";
+"Installing model files…" = "モデルファイルをインストール中…";
 "Installing…" = "インストール中…";
 "Installing… %@" = "インストール中… %@";
 "Installs a one-tap Toggle Voxt Recording shortcut you can bind to the Action Button, Back Tap, or an NFC tag. You can also create two Meeting Focus Automations to start and stop recording automatically." = "アクションボタン、背面タップ、NFC タグに割り当てられる「Voxt 録音を切り替え」ショートカットを追加します。会議集中モードのオン／オフで自動開始・停止するオートメーションも作成できます。";
@@ -445,7 +456,10 @@
 "Lists and paragraphs" = "箇条書きと段落";
 "Live preview" = "ライブプレビュー";
 "Live streaming recognition" = "リアルタイムストリーミング認識";
+"Load" = "メモリに読込";
 "Load in turns" = "交互に読み込む";
+"Loading %@ into RAM…" = "%@ をメモリに読み込み中…";
+"Loading into RAM…" = "メモリに読み込み中…";
 "Loading teams…" = "チームを読み込み中…";
 "Local" = "ローカル";
 "Log call summaries and follow-ups to CRM" = "通話要約とフォローアップを CRM に記録";
@@ -514,6 +528,7 @@
 "Noise reduction ready — switch back to speak" = "ノイズ軽減の準備完了 — 元のアプリに戻って話せます";
 "Nominal" = "通常";
 "None" = "なし";
+"Not compiled, not in RAM, %@" = "未コンパイル、メモリ外、%@";
 "Not connected: %@" = "接続できませんでした：%@";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "%@を準備するための空き容量が不足しています。あと%@空けてから、もう一度お試しください。";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "音声認識モデルを準備するための空き容量が不足しています。空き容量を確保してから、もう一度お試しください。";
@@ -597,10 +612,8 @@
 "Polishing…" = "整形中…";
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "起動時にバックグラウンドマイクを準備";
-"Prepare model" = "モデルを準備";
 "Prepare now" = "今すぐ準備";
 "Preparing export…" = "書き出しを準備中…";
-"Preparing model… (%d s)" = "モデルを準備中…（%d 秒）";
 "Preparing recognition" = "音声認識を準備中";
 "Preparing the cleanup" = "整形を準備中";
 "Preparing the model again" = "モデルを再準備中";
@@ -608,7 +621,6 @@
 "Private document" = "非公開ドキュメント";
 "Private draft" = "非公開下書き";
 "Process Text with Voxt" = "Voxtでテキストを処理";
-"Processing with current models…" = "現在のモデルで処理中…";
 "Progress" = "進行状況";
 "Provider" = "プロバイダー";
 "Provider sign-in expired or missing. Sign in again in Settings → Providers." = "プロバイダーのサインインが期限切れか未ログインです。「設定 → プロバイダー」で再度サインインしてください。";
@@ -636,7 +648,6 @@
 "Reads the grounded answer directly through your AirPods." = "録音に基づく回答を AirPods でそのまま読み上げます。";
 "Reads your last 24 hours of commitments and open tasks aloud over AirPods" = "直近 24 時間の約束や未完了タスクを AirPods でそのまま読み上げます";
 "Ready" = "準備完了";
-"Ready offline" = "オフライン利用可";
 "Ready to use" = "使用可能";
 "Ready whenever you are" = "いつでも話し始められます";
 "Ready: use the Voxt keyboard in any app." = "準備完了：どのアプリでも Voxt キーボードを使用できます。";
@@ -671,7 +682,6 @@
 "Rename speaker" = "話者名を変更";
 "Repeat with each item in Action Items and save to your Reminders inbox." = "アクションアイテムの各項目を繰り返し、リマインダーの受信箱に保存します。";
 "Replay setup guide" = "セットアップガイドを再表示";
-"Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "リモート音声認識サービスが必要です。オンデバイスモデル使用時はバックグラウンドマイクが使われます。キーボードを閉じるか画面をロックすると録音は停止します。";
 "Requires iOS 27+" = "iOS 27 以降が必要";
 "Reset all data…" = "すべてのデータをリセット…";
 "Reset all voice data and milestones?" = "すべての音声データと記録をリセットしますか？";
@@ -828,6 +838,7 @@
 "Summary response was empty." = "まとめの結果が空でした。";
 "Supports .voxtlibrary files from Mac (Settings → Storage) or another iPhone" = "Mac 版（設定 → ストレージ）や別の iPhone の .voxtlibrary に対応";
 "Supports remote Streamable-HTTP MCP servers with OAuth or token auth." = "OAuth またはトークン認証対応のリモート Streamable-HTTP MCP サーバーに対応します。";
+"Switch speech model" = "音声モデルを切り替え";
 "Sync" = "同期";
 "Sync now" = "今すぐ同期";
 "Syncing…" = "同期中…";
@@ -839,6 +850,7 @@
 "Tap below to start recording" = "下のボタンをタップして録音を開始";
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt キーボードのマイクをタップして、何か話してみてください。";
 "Tap to allow so iOS registers microphone access" = "タップして許可すると、iOS にマイク権限が登録されます";
+"Tap to see why or switch your speech model." = "タップして理由を確認、または音声モデルを切り替え。";
 "Template" = "テンプレート";
 "Template language" = "テンプレートの言語";
 "Term, as it must be written" = "正しい表記";
@@ -898,6 +910,7 @@
 "Transcribe" = "文字起こし";
 "Transcribe system prompt" = "文字起こし用システムプロンプト";
 "Transcribes when you stop" = "停止後に自動で文字起こし";
+"Transcribing with %@…" = "%@ で文字起こし中…";
 "Transcript" = "文字起こし";
 "Transcript only" = "文字起こしのみ";
 "Transcription failed." = "文字起こしに失敗しました。";
@@ -919,7 +932,9 @@
 "Turn your latest Voxt transcript into structured output with a custom prompt and copy it to your clipboard." = "最新の Voxt 文字起こしをカスタムプロンプトで構造化し、クリップボードにコピーします。";
 "Type or paste the text first." = "先にテキストを入力またはペーストしてください。";
 "Unavailable" = "利用不可";
+"Unavailable with %@" = "%@ では利用不可";
 "Underlying recordings will be kept." = "元の録音はそのまま保持されます。";
+"Unload" = "メモリ解放";
 "Unload RAM now" = "今すぐメモリを解放";
 "Unsupported" = "非対応";
 "Unsupported language model API: %@" = "未対応の言語モデル API：%@";
@@ -979,14 +994,16 @@
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "文字起こし中にトリガー語句を話すと、保存したテキストがそのまま入力されます。";
 "Words spoken" = "話した語数";
 "Words spoken with Voxt" = "Voxt で話した語数";
-"Working" = "処理中";
 "Write rules in plain language (Markdown from Mac's Personal dictionary works too). Used only for cleanup, never sent to speech engines." = "自然な文章でルールを記入できます（Mac 版の個人辞書の Markdown にも対応）。整形のみに使用され、音声エンジンには送信されません。";
 "Writing" = "文章";
 "Yesterday %@" = "昨日 %@";
+"You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard." = "現在、この iPhone 上の %@ を使用しています。iOS はキーボード拡張のメモリを約 60 MB に制限しているため、オンデバイスモデルはメイン App のバックグラウンドマイクでのみ動作します。キーボード内で直接録音するには、リモート音声認識サービスに切り替えてください。";
+"You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on." = "現在、Apple の音声認識を使用しています。キーボード内での直接録音は現在リモート音声認識サービスのみ対応しているため、メイン App のバックグラウンドマイクを使用します。有効にするには、リモート音声認識サービスに切り替えてください。";
 "You can add cleanup with %@. Download: %@." = "%@ を使って整形機能を追加できます。ダウンロード：%@。";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "音声入力できます。整形の準備が完了するまでは、認識結果がそのまま文字起こしされます。";
 "You do not have any Voxt recordings from today yet." = "今日の Voxt 録音はまだありません。";
 "You say" = "あなたの発話";
+"Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "現在の音声認識サービス（%@）はキーボード内での直接録音に対応していません。有効にするには、対応するリモート音声認識サービスに切り替えてください。";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "保存済み API キーの既存のカスタムエンドポイントは保護され、上書きされません。";
 "Your language model stayed as-is because the Mac used a sign-in model." = "Mac がサインイン型モデルを使用していたため、言語モデル設定はそのまま維持されました。";
 "Your rules" = "カスタムルール";

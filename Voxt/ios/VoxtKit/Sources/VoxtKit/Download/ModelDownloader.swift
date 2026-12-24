@@ -21,6 +21,8 @@ public struct DownloadState: Equatable, Sendable {
     public var bytesTotal: Int64 = 0
     /// Parts whose files are all assembled, verified and listed in the ready folder's manifest.json.
     public var readyParts: Set<String> = []
+    /// The exact set of model parts currently targeted by this download (used by per-model UI rows to scope progress).
+    public var activeParts: Set<String> = []
     /// The user's choice to download over cellular data, saved across launches.
     public var cellularAllowed = false
     /// The clean-up model the download is for, and its size while the download leaves it out until the user accepts it
@@ -100,6 +102,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         var cleanups: [String]?
         /// Which of baseURLs served last: a launch in the background goes on with the host that works.
         var base: Int?
+        /// Explicit per-model target parts requested via `downloadParts(_:)`. When set, `scope()` fetches ONLY these parts.
+        var explicitParts: [String]? = nil
     }
     private var current = DownloadState()
     private var settings = Settings()
@@ -238,6 +242,9 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// The user's pause, saved across launches (read before the first start too).
     public var isPaused: Bool { queue.sync { settings.paused } }
 
+    /// True when the active download was started explicitly for individual model parts via `downloadParts(_:)`.
+    public var hasExplicitParts: Bool { queue.sync { settings.explicitParts != nil } }
+
     /// The user asked for the local models with another engine in use: the app switches to them once their ASR is ready
     /// (AppModel.wantsLocal). Saved across launches, apart from the download itself, which may be long finished.
     public var switchesWhenReady: Bool { queue.sync { settings.switchWhenReady == true } }
@@ -267,6 +274,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         queue.sync {
             guard choice != current.cleanupModel else { return }
             current.cleanupModel = choice
+            if settings.explicitParts != nil {
+                publish()
+                return
+            }
             cancelTransfers()
             forget()
             started = false
@@ -282,12 +293,104 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         return wasStarted ? choice == .qwen3_4B && settings.recognitionOnly != true : !asksForCleanup
     }
 
-    /// `catalog` and the state's sizes, from the clean-up model in use and what the user accepted.
+    /// `catalog` and the state's sizes, from explicit per-model parts when set, otherwise the clean-up bundle.
     private func scope() {
+        if let explicit = settings.explicitParts, !explicit.isEmpty {
+            let target = Set(explicit)
+            catalog = full.filtering(parts: target)
+            current.activeParts = target
+            refreshProgress()
+            current.cleanupBytes = 0
+            return
+        }
         let whole = full.cleaning(with: current.cleanupModel)
         catalog = accepted(current.cleanupModel) ? whole : whole.recognitionOnly
+        current.activeParts = Set(catalog.files.map(\.part))
         refreshProgress()
         current.cleanupBytes = whole.files.reduce(0) { $0 + $1.bytes } - current.bytesTotal
+    }
+
+    /// Downloads ONLY the requested model parts (e.g. `["qasr06am"]`, `["coreai-08b"]`, or `["coreml-4b-am", "q4b.gguf"]`)
+    /// without bundling unrelated models and while preserving previously installed parts in `readyFolder/manifest.json`.
+    @discardableResult
+    public func downloadParts(_ parts: [String]) -> DownloadState? {
+        guard !parts.isEmpty else { return nil }
+        let nextState = queue.sync { () -> DownloadState? in
+            guard !invalidated else { return nil }
+            settings.explicitParts = parts
+            settings.paused = false
+            saveSettings()
+            cancelTransfers()
+            forget()
+            started = false
+            current.phase = .idle
+            networkFailures = 0
+            retryPending = false
+            scope()
+            current.activeParts = Set(parts)
+            current.phase = .downloading
+            publish()
+            return current
+        }
+        if nextState != nil {
+            queue.async { self.begin() }
+        }
+        return nextState
+    }
+
+    /// True when every file belonging to `part` exists with matching byte size in `readyFolder` or any `reuseFolders`.
+    public func isPartReadyOnDisk(_ part: String) -> Bool {
+        let partFiles = full.files.filter { $0.part == part }
+        guard !partFiles.isEmpty else { return false }
+        let roots = [readyFolder] + reuseFolders
+        return partFiles.allSatisfy { file in
+            roots.contains { root in
+                guard let url = try? safeURL(root, file.path) else { return false }
+                return Self.size(url) == file.bytes
+            }
+        }
+    }
+
+    /// Deletes ONLY the specified model parts from staging and installed folders while preserving all other parts.
+    public func deleteParts(_ parts: [String]) {
+        let target = Set(parts)
+        guard !target.isEmpty else { return }
+        queue.sync {
+            if !target.isDisjoint(with: current.activeParts) {
+                cancelTransfers()
+                if let explicit = settings.explicitParts, !Set(explicit).isDisjoint(with: target) {
+                    settings.explicitParts = nil
+                    saveSettings()
+                }
+                if [.downloading, .verifying, .waitingForWiFi, .waitingForNetwork, .paused].contains(current.phase) {
+                    current.phase = .idle
+                }
+            }
+            let fm = FileManager.default
+            let folders = [readyFolder, partialFolder] + reuseFolders
+            for folder in folders {
+                for part in target {
+                    let url = folder.appendingPathComponent(part)
+                    try? fm.removeItem(at: url)
+                    try? fm.removeItem(at: folder.appendingPathComponent(".\(part).release"))
+                    try? fm.removeItem(at: folder.appendingPathComponent(".\(part).verified"))
+                }
+                let manifestURL = folder.appendingPathComponent("manifest.json")
+                if let existing = ModelCatalog.listed(folder) {
+                    let filtered = existing.filter { key, _ in
+                        let part = String(key.split(separator: "/")[0])
+                        return !target.contains(part)
+                    }
+                    if let data = try? JSONSerialization.data(withJSONObject: filtered, options: [.sortedKeys, .prettyPrinted]) {
+                        try? data.write(to: manifestURL, options: .atomic)
+                    }
+                }
+            }
+            forget()
+            started = false
+            scope()
+            publish()
+        }
     }
 
     /// Drops what this run knows of the staged files: openStaging reads them again.
@@ -571,8 +674,19 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
             try assemble()
             refreshProgress()
             if current.readyParts != manifestParts {
-                // only whole parts: LocalInstall installs what manifest.json lists
-                try ModelCatalog.manifest(catalog.files.filter { current.readyParts.contains($0.part) })
+                // Only whole parts: LocalInstall installs what manifest.json lists.
+                // Merge previously installed parts outside `catalog` so downloading one model never drops another.
+                let existingManifest = ModelCatalog.listed(readyFolder) ?? [:]
+                let catalogParts = Set(catalog.files.map(\.part))
+                var mergedFiles: [ModelCatalog.File] = catalog.files.filter { current.readyParts.contains($0.part) }
+                for file in full.files where !catalogParts.contains(file.part) {
+                    if ModelCatalog.lists(existingManifest, file),
+                       let url = try? safeURL(readyFolder, file.path),
+                       Self.size(url) == file.bytes {
+                        mergedFiles.append(file)
+                    }
+                }
+                try ModelCatalog.manifest(mergedFiles)
                     .write(to: readyFolder.appendingPathComponent("manifest.json"), options: .atomic)
                 manifestParts = current.readyParts
             }

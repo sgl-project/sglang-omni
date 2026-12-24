@@ -1292,8 +1292,9 @@ extension LocalEnginesTests {
         app.settings.speech.engine = .onDevice
         fixture.site.lock.withLock { fixture.site.held = Set(fixture.catalog.files.flatMap(\.chunks)) }
         app.perform(.prepare)
-        await waitUntil(seconds: 5) { app.voiceSetup?.actions == [.pause] }
-        #expect(app.voiceSetup?.actions == [.pause], "the download the user began")
+        await waitUntil(seconds: 5) { app.localSetup?.actions == [.pause] }
+        #expect(app.localSetup?.actions == [.pause], "Settings tracks the download the user began")
+        #expect(app.voiceSetup == nil, "VoiceView must never show a local model download or pause card")
     }
 }
 

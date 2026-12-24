@@ -143,6 +143,7 @@
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — UTF-8 एन्कोडिंग वाली स्प्रेडशीट तालिका।";
 "Cancel" = "रद्द करें";
 "Cancelled" = "रद्द किया गया";
+"Cannot record right in the keyboard" = "सीधे कीबोर्ड में रिकॉर्ड नहीं किया जा सकता";
 "Capture messy voice fragments silently all day on your Lock Screen. Every evening, iOS merges them into one structured digest and files every action item into Apple Reminders." = "दिन भर लॉक स्क्रीन पर वॉइस नोट्स रिकॉर्ड करें। हर शाम iOS उन्हें एक सारांश में जोड़कर हर कार्य को रिमाइंडर में सहेजता है।";
 "Catches more of your words, for text that matters." = "आपके ज़्यादा शब्द पहचानता है, ज़रूरी लेखन के लिए।";
 "Change" = "बदलें";
@@ -165,6 +166,7 @@
 "Claude, GPT, Gemini, and more" = "Claude, GPT, Gemini और अन्य मॉडल";
 "Clean up speech" = "बोलचाल सुधारें";
 "Cleaned text" = "सुधारा गया टेक्स्ट";
+"Cleaning up with %@…" = "%@ से साफ़ किया जा रहा है…";
 "Cleanup" = "सुधार";
 "Cleanup rules" = "सुधार नियम";
 "Clear" = "साफ़ करें";
@@ -179,6 +181,13 @@
 "Combined summary created" = "संयुक्त सारांश बन गया";
 "Combines every recording captured today into one summary with Action Items." = "आज की सभी रिकॉर्डिंग को कार्य आइटम के साथ एक सारांश में जोड़ता है।";
 "Combining %d items…" = "%d आइटम संयुक्त हो रहे हैं…";
+"Compile & load" = "कंपाइल और लोड करें";
+"Compiled, in RAM, %@" = "कंपाइल, RAM में, %@";
+"Compiled, not in RAM, %@" = "कंपाइल, RAM में नहीं, %@";
+"Compiling %@ for ANE (first time takes ~1 min)…" = "%@ पहली बार कंपाइल हो रहा है (~1 मिनट)…";
+"Compiling %@ for ANE… (%d s)" = "%@ ANE के लिए कंपाइल हो रहा है… (%d से.)";
+"Compiling for ANE (first time takes ~1 min)…" = "ANE के लिए पहली बार कंपाइल हो रहा है (~1 मिनट)…";
+"Compiling for ANE… (%d s)" = "ANE के लिए कंपाइल हो रहा है… (%d से.)";
 "Complete sign-in" = "साइन-इन पूरा करें";
 "Configured by your organization" = "आपके संगठन द्वारा कॉन्फ़िगर किया गया";
 "Confirm delete all?" = "सभी हटाने की पुष्टि करें?";
@@ -288,7 +297,6 @@
 "Download source" = "डाउनलोड स्रोत";
 "Download: %@" = "डाउनलोड: %@";
 "Downloaded weights will be removed from this iPhone. You can add On-Device ANE again anytime." = "डाउनलोड किए गए वेट इस iPhone से हटा दिए जाएँगे। आप डिवाइस पर ANE कभी भी दोबारा जोड़ सकते हैं।";
-"Downloaded, ready to prepare" = "डाउनलोड पूर्ण, तैयारी हेतु तैयार";
 "Downloading" = "डाउनलोड हो रहा है";
 "Downloads" = "डाउनलोड";
 "Downloads are not available in this build." = "इस बिल्ड में डाउनलोड उपलब्ध नहीं हैं।";
@@ -390,6 +398,9 @@
 "Includes plain-text keys when on; resets automatically after sharing" = "चालू होने पर फ़ाइल में सादे टेक्स्ट में कुंजियाँ शामिल होती हैं; शेयर करने के बाद अपने आप बंद हो जाता है";
 "Installed" = "इंस्टॉल है";
 "Installed models appear automatically in your Speech and Language pickers." = "इंस्टॉल मॉडल स्वचालित रूप से चयनकर्ताओं में दिखाई देते हैं।";
+"Installing %@ (%d%%)…" = "%@ इंस्टॉल हो रहा है (%d%%)…";
+"Installing %@…" = "%@ इंस्टॉल हो रहा है…";
+"Installing model files…" = "मॉडल फ़ाइलें इंस्टॉल हो रही हैं…";
 "Installing…" = "इंस्टॉल हो रहा है…";
 "Installing… %@" = "इंस्टॉल हो रहा है… %@";
 "Installs a one-tap Toggle Voxt Recording shortcut you can bind to the Action Button, Back Tap, or an NFC tag. You can also create two Meeting Focus Automations to start and stop recording automatically." = "एक-टैप 'Voxt रिकॉर्डिंग टॉगल करें' शॉर्टकट जोड़ता है जिसे एक्शन बटन, बैक टैप या NFC टैग से जोड़ा जा सकता है। आप मीटिंग फ़ोकस ऑटोमेशन से अपने आप शुरू और बंद भी कर सकते हैं।";
@@ -445,7 +456,10 @@
 "Lists and paragraphs" = "सूचियाँ और पैराग्राफ़";
 "Live preview" = "लाइव प्रीव्यू";
 "Live streaming recognition" = "लाइव स्ट्रीमिंग पहचान";
+"Load" = "लोड करें";
 "Load in turns" = "बारी-बारी से लोड करें";
+"Loading %@ into RAM…" = "%@ को RAM में लोड किया जा रहा है…";
+"Loading into RAM…" = "RAM में लोड हो रहा है…";
 "Loading teams…" = "टीमें लोड हो रही हैं…";
 "Local" = "लोकल";
 "Log call summaries and follow-ups to CRM" = "कॉल सारांश और फ़ॉलो-अप CRM में सहेजें";
@@ -514,6 +528,7 @@
 "Noise reduction ready — switch back to speak" = "नॉइज़ रिडक्शन तैयार — बोलने के लिए वापस जाएँ";
 "Nominal" = "सामान्य";
 "None" = "कोई नहीं";
+"Not compiled, not in RAM, %@" = "कंपाइल नहीं, RAM में नहीं, %@";
 "Not connected: %@" = "कनेक्ट नहीं हुआ: %@";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "%@ तैयार करने के लिए पर्याप्त खाली स्टोरेज नहीं है। %@ और खाली करें, फिर पुनः प्रयास करें।";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "स्पीच मॉडल तैयार करने के लिए पर्याप्त खाली स्टोरेज नहीं है। जगह खाली करें, फिर पुनः प्रयास करें।";
@@ -597,10 +612,8 @@
 "Polishing…" = "सँवार रहे हैं…";
 "Predicted outputs (OpenAI)" = "Predicted Outputs (OpenAI)";
 "Prepare background mic on launch" = "लॉन्च पर बैकग्राउंड माइक तैयार करें";
-"Prepare model" = "मॉडल तैयार करें";
 "Prepare now" = "अभी तैयार करें";
 "Preparing export…" = "निर्यात तैयार हो रहा है…";
-"Preparing model… (%d s)" = "मॉडल तैयार हो रहा है… (%d से.)";
 "Preparing recognition" = "वाक् पहचान तैयार की जा रही है";
 "Preparing the cleanup" = "सुधार तैयार किया जा रहा है";
 "Preparing the model again" = "मॉडल फिर से तैयार किया जा रहा है";
@@ -608,7 +621,6 @@
 "Private document" = "निजी दस्तावेज़";
 "Private draft" = "निजी ड्राफ़्ट";
 "Process Text with Voxt" = "Voxt से टेक्स्ट प्रोसेस करें";
-"Processing with current models…" = "मौजूदा मॉडल से प्रोसेस हो रहा है…";
 "Progress" = "प्रगति";
 "Provider" = "प्रदाता";
 "Provider sign-in expired or missing. Sign in again in Settings → Providers." = "प्रदाता साइन-इन समाप्त हो गया है या उपलब्ध नहीं है। सेटिंग → प्रदाता में फिर से साइन इन करें।";
@@ -636,7 +648,6 @@
 "Reads the grounded answer directly through your AirPods." = "आपके AirPods के माध्यम से सीधे उत्तर पढ़ता है।";
 "Reads your last 24 hours of commitments and open tasks aloud over AirPods" = "पिछले 24 घंटों के वादे और बाकी काम AirPods पर बोलकर सुनाता है";
 "Ready" = "तैयार";
-"Ready offline" = "ऑफ़लाइन तैयार";
 "Ready to use" = "उपयोग के लिए तैयार";
 "Ready whenever you are" = "जब चाहें बोलना शुरू करें";
 "Ready: use the Voxt keyboard in any app." = "तैयार: किसी भी ऐप में Voxt कीबोर्ड उपयोग करें।";
@@ -671,7 +682,6 @@
 "Rename speaker" = "वक्ता का नाम बदलें";
 "Repeat with each item in Action Items and save to your Reminders inbox." = "कार्य आइटम की हर पंक्ति को रिमाइंडर इनबॉक्स में सहेजें।";
 "Replay setup guide" = "सेटअप गाइड फिर चलाएं";
-"Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "इसके लिए रिमोट स्पीच सेवा ज़रूरी है। ऑन-डिवाइस मॉडल के साथ Voxt बैकग्राउंड माइक का उपयोग करता है। कीबोर्ड बंद करने या स्क्रीन लॉक करने पर रिकॉर्डिंग रुक जाएगी।";
 "Requires iOS 27+" = "iOS 27+ आवश्यक";
 "Reset all data…" = "सभी डेटा रीसेट करें…";
 "Reset all voice data and milestones?" = "क्या सभी वॉइस डेटा और उपलब्धियाँ रीसेट करें?";
@@ -828,6 +838,7 @@
 "Summary response was empty." = "सारांश प्रतिक्रिया खाली थी।";
 "Supports .voxtlibrary files from Mac (Settings → Storage) or another iPhone" = "Mac (Settings → Storage) या दूसरे iPhone की .voxtlibrary फ़ाइलों का समर्थन करता है";
 "Supports remote Streamable-HTTP MCP servers with OAuth or token auth." = "OAuth या टोकन प्रमाणीकरण वाले रिमोट Streamable-HTTP MCP सर्वर का समर्थन करता है।";
+"Switch speech model" = "स्पीच मॉडल बदलें";
 "Sync" = "सिंक";
 "Sync now" = "अभी सिंक करें";
 "Syncing…" = "सिंक हो रहा है…";
@@ -839,6 +850,7 @@
 "Tap below to start recording" = "रिकॉर्डिंग शुरू करने के लिए नीचे टैप करें";
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt कीबोर्ड पर माइक्रोफ़ोन टैप करें और कुछ भी बोलें।";
 "Tap to allow so iOS registers microphone access" = "अनुमति देने के लिए टैप करें ताकि iOS माइक्रोफ़ोन ऐक्सेस दर्ज करे";
+"Tap to see why or switch your speech model." = "कारण देखने या स्पीच मॉडल बदलने के लिए टैप करें।";
 "Template" = "टेम्पलेट";
 "Template language" = "टेम्पलेट भाषा";
 "Term, as it must be written" = "शब्द, जैसा लिखा जाना चाहिए";
@@ -898,6 +910,7 @@
 "Transcribe" = "ट्रांसक्राइब";
 "Transcribe system prompt" = "ट्रांसक्राइब सिस्टम प्रॉम्प्ट";
 "Transcribes when you stop" = "रुकने पर स्वतः प्रतिलेखन होगा";
+"Transcribing with %@…" = "%@ से ट्रांसक्राइब हो रहा है…";
 "Transcript" = "प्रतिलेख";
 "Transcript only" = "केवल ट्रांसक्रिप्ट";
 "Transcription failed." = "ट्रांसक्रिप्शन विफल हुआ।";
@@ -919,7 +932,9 @@
 "Turn your latest Voxt transcript into structured output with a custom prompt and copy it to your clipboard." = "अपने नवीनतम Voxt ट्रांसक्रिप्ट को कस्टम प्रॉम्प्ट से संरचित टेक्स्ट में बदलें और क्लिपबोर्ड पर कॉपी करें।";
 "Type or paste the text first." = "पहले टेक्स्ट टाइप या पेस्ट करें।";
 "Unavailable" = "उपलब्ध नहीं";
+"Unavailable with %@" = "%@ के साथ उपलब्ध नहीं";
 "Underlying recordings will be kept." = "मूल रिकॉर्डिंग सुरक्षित रहेंगी।";
+"Unload" = "हटाएँ";
 "Unload RAM now" = "अभी RAM खाली करें";
 "Unsupported" = "असमर्थित";
 "Unsupported language model API: %@" = "असमर्थित भाषा मॉडल API: %@";
@@ -979,14 +994,16 @@
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "जब आप ट्रांसक्राइब में कोई ट्रिगर बोलते हैं, तो Voxt आपका सहेजा हुआ टेक्स्ट हूबहू डाल देता है।";
 "Words spoken" = "बोले गए शब्द";
 "Words spoken with Voxt" = "Voxt से बोले गए शब्द";
-"Working" = "प्रगति पर";
 "Write rules in plain language (Markdown from Mac's Personal dictionary works too). Used only for cleanup, never sent to speech engines." = "सरल भाषा में नियम लिखें (Mac के Personal dictionary का Markdown भी काम करता है)। केवल सुधार के लिए उपयोग होता है, वाक् इंजन को कभी नहीं भेजा जाता।";
 "Writing" = "लेखन";
 "Yesterday %@" = "कल %@";
+"You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard." = "आप इस iPhone पर %@ उपयोग कर रहे हैं। iOS कीबोर्ड एक्सटेंशन की मेमोरी लगभग 60 MB तक सीमित रखता है, इसलिए ऑन-डिवाइस मॉडल केवल मुख्य ऐप के बैकग्राउंड माइक में चल सकते हैं। सीधे कीबोर्ड में रिकॉर्ड करने के लिए रिमोट स्पीच सेवा पर स्विच करें।";
+"You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on." = "आप Apple की वाक् पहचान उपयोग कर रहे हैं। सीधे कीबोर्ड में रिकॉर्डिंग अभी केवल रिमोट स्पीच सेवाओं का समर्थन करती है, इसलिए Voxt मुख्य ऐप के बैकग्राउंड माइक का उपयोग करता है। इसे चालू करने के लिए रिमोट स्पीच सेवा पर स्विच करें।";
 "You can add cleanup with %@. Download: %@." = "%@ से सुधार जोड़ा जा सकता है। डाउनलोड: %@।";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "आप डिक्टेट कर सकते हैं; सुधार तैयार होने तक रिकॉर्डिंग का पहचाना गया टेक्स्ट ही टाइप होगा।";
 "You do not have any Voxt recordings from today yet." = "आज अभी तक कोई Voxt रिकॉर्डिंग नहीं है।";
 "You say" = "आप बोलते हैं";
+"Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "आपकी वर्तमान स्पीच सेवा (%@) सीधे कीबोर्ड में रिकॉर्डिंग का समर्थन नहीं करती। इसे चालू करने के लिए समर्थित रिमोट स्पीच सेवा पर स्विच करें।";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "सहेजी गई API कुंजी के लिए आपका मौजूदा कस्टम एंडपॉइंट सुरक्षित रहेगा और ओवरराइट नहीं होगा।";
 "Your language model stayed as-is because the Mac used a sign-in model." = "आपका भाषा मॉडल वैसा ही रहा क्योंकि Mac साइन-इन मॉडल उपयोग कर रहा था।";
 "Your rules" = "आपके नियम";

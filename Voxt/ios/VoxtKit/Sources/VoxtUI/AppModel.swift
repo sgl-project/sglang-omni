@@ -92,7 +92,7 @@ public final class AppModel: ObservableObject {
             snapshot.current = settings
             if settings.speech.engine != oldValue.speech.engine {
                 wantsLocal = false  // an engine chosen, or the switch made: nothing waits to switch any more
-                if settings.speech.engine != .local, downloader?.wasStarted == true, !modelsInstalled {
+                if settings.speech.engine != .local, downloader?.wasStarted == true, downloader?.hasExplicitParts != true, !modelsInstalled {
                     // another engine chosen while the local models download: their choice; the pause keeps it across a relaunch
                     downloader?.pause()
                 }
@@ -571,6 +571,18 @@ public final class AppModel: ObservableObject {
                 }
                 awakeCoordinator?.setANEBusy(busy)
             }
+            .store(in: &liveActivityCancellables)
+        self.aneModelManager.$phase
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &liveActivityCancellables)
+        self.aneModelManager.$isLoadedInMemory
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &liveActivityCancellables)
+        self.retrying.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &liveActivityCancellables)
         self.session.$state
             .sink { [weak self] state in
@@ -1668,6 +1680,15 @@ public final class AppModel: ObservableObject {
         guard retryingID == nil else { return }
         dictation?.forget(take.id)
         retryingID = take.id
+        if settings.speech.engine == .local, LocalEngines.prepare?(preparedSpeech) == true {
+            for _ in 0..<1200 {
+                if case .installing = localReadiness.asr {
+                    try? await Task.sleep(for: .milliseconds(100))
+                } else {
+                    break
+                }
+            }
+        }
         await retrying.retry(take.id)
         retryingID = nil
         reloadHistory()
@@ -3623,6 +3644,19 @@ public final class AppModel: ObservableObject {
             speechEndpoint: resolvedEndpoint
         )
         return probe.supportsStandaloneCapture
+    }
+
+    /// Actionable explanation shown in an alert when a user taps "Record right in the keyboard"
+    /// while using a speech engine that cannot run directly inside the iOS keyboard extension.
+    public var inKeyboardMicUnavailableMessage: String {
+        switch settings.speech.engine {
+        case .local, .localANE:
+            return L("You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard.", speechDisplayName)
+        case .onDevice:
+            return L("You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on.")
+        case .remote:
+            return L("Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on.", speechDisplayName)
+        }
     }
 
     /// True when the user should see the one-time lightweight prompt offering experimental

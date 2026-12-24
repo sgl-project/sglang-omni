@@ -448,6 +448,46 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(mirror.requests.isEmpty, "Default downloader must never silently switch to mirror")
     }
 
+    /// Per-model downloads must fetch ONLY the requested model, preserve previously installed parts in manifest.json,
+    /// and delete ONLY the specified parts.
+    @Test func downloadPartsFetchesOnlyRequestedModelAndPreservesPreviousParts() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var files = sampleModels
+        files["coreai-08b/model.bin"] = Data("08bweight".utf8)
+        let fixture = try makeModelsFixture(dir, files: files)
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+
+        let state06 = downloader.downloadParts(["qasr06am"])
+        #expect(state06?.activeParts == ["qasr06am"])
+        #expect(state06?.phase == .downloading)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(downloader.isPartReadyOnDisk("qasr06am"))
+        #expect(!downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(!downloader.isPartReadyOnDisk("coreml-4b-am"))
+        #expect(downloader.snapshot.activeParts == ["qasr06am"])
+
+        let state08 = downloader.downloadParts(["coreai-08b"])
+        #expect(state08?.activeParts == ["coreai-08b"])
+        #expect(state08?.phase == .downloading)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(downloader.isPartReadyOnDisk("qasr06am"), "Previously installed 0.6B must be preserved")
+        #expect(downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(!downloader.isPartReadyOnDisk("coreml-4b-am"))
+        let manifestBoth = try #require(ModelCatalog.listed(downloader.readyFolder))
+        #expect(manifestBoth.keys.contains { $0.hasPrefix("qasr06am/") })
+        #expect(manifestBoth.keys.contains { $0.hasPrefix("coreai-08b/") })
+        #expect(!manifestBoth.keys.contains { $0.hasPrefix("coreml-4b-am/") })
+
+        downloader.deleteParts(["coreai-08b"])
+        #expect(!downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(downloader.isPartReadyOnDisk("qasr06am"), "Deleting 0.8B must leave 0.6B intact")
+        let manifestAfterDelete = try #require(ModelCatalog.listed(downloader.readyFolder))
+        #expect(manifestAfterDelete.keys.contains { $0.hasPrefix("qasr06am/") })
+        #expect(!manifestAfterDelete.keys.contains { $0.hasPrefix("coreai-08b/") })
+    }
+
     /// Explicit manual selection switches cleanly to the chosen mirror and completes.
     @Test func manualSelectSourceSwitchesToMirror() async throws {
         let dir = scratchDirectory()

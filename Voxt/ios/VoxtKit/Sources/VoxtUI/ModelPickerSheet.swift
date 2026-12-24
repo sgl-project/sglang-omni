@@ -1015,7 +1015,9 @@ struct ActiveLanguagePickerSheet: View {
 
                 // Dictation recognized by On-Device ANE uses on-device cleanup; cloud providers handle everything else.
                 if onSelect == nil && !allowInheritDefault && LocalEngines.available && model.settings.speech.engine == .local {
-                    let choices = LocalCleanupChoice.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) || L("On-Device ANE").lowercased().contains(query) }
+                    let choices = model.installedLocalANECleanupModels.filter {
+                        $0.runs() && (query.isEmpty || $0.name.lowercased().contains(query) || L("On-Device ANE").lowercased().contains(query))
+                    }
                     if !choices.isEmpty {
                         let localANEID = "__local_ane__"
                         let isANECollapsed = query.isEmpty && collapsedAccountIDs.contains(localANEID)

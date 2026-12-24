@@ -143,6 +143,7 @@
 "CSV (.csv) — spreadsheet table with UTF-8 encoding." = "CSV (.csv) — UTF-8 編碼試算表格式。";
 "Cancel" = "取消";
 "Cancelled" = "已取消";
+"Cannot record right in the keyboard" = "無法在鍵盤內直接錄音";
 "Capture messy voice fragments silently all day on your Lock Screen. Every evening, iOS merges them into one structured digest and files every action item into Apple Reminders." = "白天鎖定螢幕隨手錄下零碎想法，每晚自動合併為結構化總結，並將待辦寫入 Apple 提醒事項。";
 "Catches more of your words, for text that matters." = "聽得更準，適合重要的內容。";
 "Change" = "更改";
@@ -165,6 +166,7 @@
 "Claude, GPT, Gemini, and more" = "支援 Claude、GPT、Gemini 等模型";
 "Clean up speech" = "整理語音";
 "Cleaned text" = "整理後文字";
+"Cleaning up with %@…" = "正在使用 %@ 整理…";
 "Cleanup" = "整理";
 "Cleanup rules" = "校對規則";
 "Clear" = "清除";
@@ -179,6 +181,13 @@
 "Combined summary created" = "合併總結已產生";
 "Combines every recording captured today into one summary with Action Items." = "將今天錄下的所有內容合併成一份含待辦事項的總結。";
 "Combining %d items…" = "正在合併 %d 筆紀錄…";
+"Compile & load" = "編譯並載入";
+"Compiled, in RAM, %@" = "已編譯，已在記憶體，%@";
+"Compiled, not in RAM, %@" = "已編譯，未在記憶體，%@";
+"Compiling %@ for ANE (first time takes ~1 min)…" = "正在首次編譯 %@（約需 1 分鐘）…";
+"Compiling %@ for ANE… (%d s)" = "正在編譯 %@（%d 秒）…";
+"Compiling for ANE (first time takes ~1 min)…" = "正在首次編譯到 ANE（約需 1 分鐘）…";
+"Compiling for ANE… (%d s)" = "正在編譯到 ANE…（%d 秒）";
 "Complete sign-in" = "完成登入";
 "Configured by your organization" = "已由你的組織設定";
 "Confirm delete all?" = "確定要全部刪除嗎？";
@@ -288,7 +297,6 @@
 "Download source" = "下載來源";
 "Download: %@" = "下載大小：%@";
 "Downloaded weights will be removed from this iPhone. You can add On-Device ANE again anytime." = "已下載的模型權重將從此 iPhone 移除。之後可隨時重新加入本機 ANE。";
-"Downloaded, ready to prepare" = "已下載待準備";
 "Downloading" = "正在下載";
 "Downloads" = "下載";
 "Downloads are not available in this build." = "此版本不提供模型下載。";
@@ -390,6 +398,9 @@
 "Includes plain-text keys when on; resets automatically after sharing" = "開啟後檔案含明文金鑰，分享完成後自動關閉";
 "Installed" = "已安裝";
 "Installed models appear automatically in your Speech and Language pickers." = "模型下載後會自動出現在對應的語音和語言模型選擇器中。";
+"Installing %@ (%d%%)…" = "正在安裝 %@（%d%%）…";
+"Installing %@…" = "正在安裝 %@…";
+"Installing model files…" = "正在安裝模型檔案…";
 "Installing…" = "正在安裝…";
 "Installing… %@" = "正在安裝…%@";
 "Installs a one-tap Toggle Voxt Recording shortcut you can bind to the Action Button, Back Tap, or an NFC tag. You can also create two Meeting Focus Automations to start and stop recording automatically." = "加入一個「切換 Voxt 錄音」捷徑，可綁定至動作按鈕、輕點背面或 NFC 標籤。也可以在捷徑自動化中設定「會議專注」開啟時開始錄音、關閉時停止錄音。";
@@ -445,7 +456,10 @@
 "Lists and paragraphs" = "條列與分段";
 "Live preview" = "即時預覽";
 "Live streaming recognition" = "即時串流辨識";
+"Load" = "載入到記憶體";
 "Load in turns" = "輪流載入";
+"Loading %@ into RAM…" = "正在載入 %@ 到記憶體…";
+"Loading into RAM…" = "正在載入到記憶體…";
 "Loading teams…" = "正在載入團隊…";
 "Local" = "本機";
 "Log call summaries and follow-ups to CRM" = "將溝通總結和跟進記錄儲存至 CRM";
@@ -514,6 +528,7 @@
 "Noise reduction ready — switch back to speak" = "系統降噪已就緒，切回原 App 即可說話";
 "Nominal" = "正常";
 "None" = "無";
+"Not compiled, not in RAM, %@" = "未編譯，未在記憶體，%@";
 "Not connected: %@" = "未連線：%@";
 "Not enough free storage to prepare %@. Free up %@ more, then try again." = "儲存空間不足，無法準備 %@。請再釋出 %@，然後重試。";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "可用儲存空間不足，無法準備語音辨識模型。請釋出空間後重試。";
@@ -597,10 +612,8 @@
 "Polishing…" = "正在整理…";
 "Predicted outputs (OpenAI)" = "預測加速（OpenAI）";
 "Prepare background mic on launch" = "啟動時自動準備背景收音";
-"Prepare model" = "準備模型";
 "Prepare now" = "立即準備";
 "Preparing export…" = "正在準備匯出…";
-"Preparing model… (%d s)" = "正在準備模型…（%d 秒）";
 "Preparing recognition" = "正在準備辨識";
 "Preparing the cleanup" = "正在準備整理模型";
 "Preparing the model again" = "正在重新準備模型";
@@ -608,7 +621,6 @@
 "Private document" = "私人文件";
 "Private draft" = "私人草稿";
 "Process Text with Voxt" = "用 Voxt 處理文字";
-"Processing with current models…" = "正在使用目前模型處理…";
 "Progress" = "進度";
 "Provider" = "模型提供方";
 "Provider sign-in expired or missing. Sign in again in Settings → Providers." = "模型提供方登入已過期或尚未登入，請前往「設定 → 模型提供方」重新登入。";
@@ -636,7 +648,6 @@
 "Reads the grounded answer directly through your AirPods." = "透過 AirPods 直接播報依據錄音的回答。";
 "Reads your last 24 hours of commitments and open tasks aloud over AirPods" = "朗讀你近 24 小時答應過的事和待辦，戴著 AirPods 不用看手機就能聽。";
 "Ready" = "已就緒";
-"Ready offline" = "離線就緒";
 "Ready to use" = "已可使用";
 "Ready whenever you are" = "準備好隨時開說";
 "Ready: use the Voxt keyboard in any app." = "已就緒：可在任何 App 中使用 Voxt 鍵盤。";
@@ -671,7 +682,6 @@
 "Rename speaker" = "重新命名發言人";
 "Repeat with each item in Action Items and save to your Reminders inbox." = "逐一處理上一步的「待辦事項」，儲存至提醒事項收件匣。";
 "Replay setup guide" = "重新開啟引導";
-"Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "僅支援遠端語音辨識服務。使用本機辨識模型時，會自動改由主 App 在背景收音。收起鍵盤或鎖定螢幕會停止鍵盤內錄音。";
 "Requires iOS 27+" = "需要 iOS 27+";
 "Reset all data…" = "重設全部資料…";
 "Reset all voice data and milestones?" = "要重設全部語音資料與里程碑嗎？";
@@ -828,6 +838,7 @@
 "Summary response was empty." = "總結結果為空。";
 "Supports .voxtlibrary files from Mac (Settings → Storage) or another iPhone" = "支援 Mac 版（設定 → 儲存空間）或其他 iPhone 匯出的 .voxtlibrary";
 "Supports remote Streamable-HTTP MCP servers with OAuth or token auth." = "支援遠端 Streamable-HTTP MCP 服務，可使用 OAuth 或權杖驗證。";
+"Switch speech model" = "切換語音模型";
 "Sync" = "同步";
 "Sync now" = "立即同步";
 "Syncing…" = "正在同步…";
@@ -839,6 +850,7 @@
 "Tap below to start recording" = "點擊下方按鈕開始錄音";
 "Tap the microphone on the Voxt keyboard and say anything." = "點一下 Voxt 鍵盤上的麥克風，隨便說句話試試。";
 "Tap to allow so iOS registers microphone access" = "點一下授權，讓 iOS 註冊麥克風權限";
+"Tap to see why or switch your speech model." = "輕點查看原因或切換語音模型。";
 "Template" = "範本";
 "Template language" = "範本語言";
 "Term, as it must be written" = "詞條（正確寫法）";
@@ -898,6 +910,7 @@
 "Transcribe" = "轉錄";
 "Transcribe system prompt" = "轉錄系統提示詞";
 "Transcribes when you stop" = "停止後自動轉寫";
+"Transcribing with %@…" = "正在使用 %@ 辨識語音…";
 "Transcript" = "逐字稿";
 "Transcript only" = "僅逐字稿";
 "Transcription failed." = "轉錄失敗。";
@@ -919,7 +932,9 @@
 "Turn your latest Voxt transcript into structured output with a custom prompt and copy it to your clipboard." = "依你設定的提示詞，把最近一條 Voxt 轉錄整理成結構化內容並自動複製到剪貼簿。";
 "Type or paste the text first." = "請先寫下或貼上文字。";
 "Unavailable" = "不可用";
+"Unavailable with %@" = "目前模型不可用：%@";
 "Underlying recordings will be kept." = "底層錄音將完整保留。";
+"Unload" = "釋放記憶體";
 "Unload RAM now" = "立即釋放記憶體";
 "Unsupported" = "不支援";
 "Unsupported language model API: %@" = "暫不支援的語言模型介面：%@";
@@ -979,14 +994,16 @@
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "在轉錄時說出觸發詞，Voxt 會原樣填入您儲存的文字。";
 "Words spoken" = "累計字數";
 "Words spoken with Voxt" = "透過 Voxt 說出的字數";
-"Working" = "處理中";
 "Write rules in plain language (Markdown from Mac's Personal dictionary works too). Used only for cleanup, never sent to speech engines." = "直接以自然語言撰寫即可，也相容 Mac 版「個人詞典」的 Markdown。僅用於轉錄後校對，絕不傳送至語音引擎。";
 "Writing" = "寫作";
 "Yesterday %@" = "昨天 %@";
+"You are using %@ on this iPhone. iOS limits keyboard extensions to about 60 MB of memory, so on-device models can only run in the main app's background mic. Switch to a remote speech service to record directly in the keyboard." = "目前使用的是本機模型（%@）。iOS 將鍵盤擴充功能記憶體限制在約 60 MB，無法在鍵盤內執行本機模型，只能由主 App 在背景收音。如需在鍵盤內直接錄音，請先切換至遠端語音辨識服務。";
+"You are using Apple Speech. Direct in-keyboard recording currently only supports remote speech services, so Voxt uses the main app's background mic instead. Switch to a remote speech service to turn this on." = "目前使用的是 Apple 語音辨識。鍵盤內直接錄音目前僅支援遠端語音辨識服務，使用 Apple 語音辨識時會自動改由主 App 在背景收音。如需開啟，請先切換至遠端語音辨識服務。";
 "You can add cleanup with %@. Download: %@." = "可加裝 %@ 使用整理功能。下載量：%@。";
 "You can dictate; recordings are typed as recognised until the cleanup is ready." = "現在可以聽寫；整理就緒前，輸入的文字會是辨識原文。";
 "You do not have any Voxt recordings from today yet." = "今天還沒有 Voxt 錄音。";
 "You say" = "您說";
+"Your current speech service (%@) does not support direct in-keyboard recording. Switch to a supported remote speech service to turn this on." = "目前的語音辨識服務（%@）暫不支援鍵盤內直接錄音。如需開啟，請切換至支援的遠端語音辨識服務。";
 "Your existing custom endpoint for a saved API key stays protected and will not be overwritten." = "本機已儲存金鑰對應的自訂端點位址已受保護，不會被檔案覆蓋。";
 "Your language model stayed as-is because the Mac used a sign-in model." = "因 Mac 使用登入式語言模型，您的語言模型設定維持不變。";
 "Your rules" = "您的規則";
