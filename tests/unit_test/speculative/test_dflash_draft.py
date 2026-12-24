@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 from torch import nn
 
+import sglang_omni.speculative.min_p_dflash as min_p_dflash_module
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.speculative.dflash_draft import (
@@ -304,3 +306,54 @@ def test_draft_sampler_graph_replay_updates_mapped_tokens_in_shared_storage() ->
         device_module.synchronize(device)
         for graph in graphs.values():
             graph.reset()
+
+
+def test_reduced_vocabulary_worker_verifies_sampled_requests_without_triton_sampling_kernel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When SGLang lacks a target-only sampling verify kernel (such as on ROCm RDNA), sampled batches verify against target probabilities instead of falling back to greedy argmax."""
+    monkeypatch.setattr(
+        min_p_dflash_module, "is_dflash_sampling_verify_available", lambda: False
+    )
+    monkeypatch.setattr(
+        min_p_dflash_module,
+        "build_speculative_verify_target_probs",
+        lambda **kwargs: torch.tensor([[[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]]),
+    )
+    worker = ReducedVocabularyDFlashWorker.__new__(ReducedVocabularyDFlashWorker)
+    worker.block_size = 2
+    worker.selector = None
+    worker._selector_sample = None  # noqa: leading-underscore  # upstream spelling
+    worker._tp_sync = SimpleNamespace(
+        sync=lambda site, tensor: None
+    )  # noqa: leading-underscore  # upstream spelling
+    sampling_info = SimpleNamespace(
+        is_all_greedy=False,
+        need_min_p_sampling=False,
+        min_ps=torch.zeros(1),
+    )
+    next_token_logits = torch.tensor([[0.0, 10.0, 1.0], [0.0, 10.0, 1.0]])
+    candidates = torch.tensor([[0, 1]])
+    draft_input = SimpleNamespace(max_top_k=None, uniform_top_k_value=None)
+
+    assert (
+        worker._can_skip_verify_logits(  # noqa: leading-underscore  # upstream spelling
+            SimpleNamespace(), sampling_info
+        )
+        is False
+    )
+    accepted_count, commit_lengths, bonus, committed_tokens, _, _ = (
+        worker._accept_block(  # noqa: leading-underscore  # upstream spelling
+            candidates=candidates,
+            next_token_logits=next_token_logits,
+            sampling_info=sampling_info,
+            draft_input=draft_input,
+            prefix_lens=torch.tensor([1]),
+            bs=1,
+        )
+    )
+
+    assert accepted_count.tolist() == [0]
+    assert commit_lengths.tolist() == [1]
+    assert bonus.tolist() == [2]
+    assert committed_tokens[0, :1].tolist() == [2]
