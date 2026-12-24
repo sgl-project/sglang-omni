@@ -22,14 +22,15 @@ USER_REFUSALS = ("declined", "stopped", "user_input", "user_spoke")
 def client_result(output: dict) -> tuple[str, str]:
     """What an act of the client came to, and a sentence about it.
 
-    done, unchanged, unchecked, view_changed, failed and unsure are about the action. The other values say that the client
-    refused it for the user: declined, stopped, user_input and user_spoke.
+    done, moving, unchanged, unchecked, view_changed, failed and unsure are about the action. moving is done, but only
+    another part of the window changed, as a clock or a video does. The other values say that the client refused it for
+    the user: declined, stopped, user_input and user_spoke.
     """
     result, reason = output.get("result"), output.get("reason")
     message = str(output.get("message") or "")[:200]
     if result == "done":
         if output.get("change") == "seen":
-            return "done", ""
+            return ("moving" if output.get("checked") == "window" else "done"), ""
         elif output.get("change") == "none":
             return "unchanged", "no change seen"
         else:

@@ -529,19 +529,44 @@ class StillVoxt(Voxt):
 
 
 @pytest.mark.parametrize("spot,note", [(False, "NO EFFECT:"), (True, "SMALL CHANGE:")])
-@pytest.mark.parametrize("change", ["seen", "none", None])
-def test_the_gateway_judges_the_change_only_when_the_client_saw_none(
-    monkeypatch: pytest.MonkeyPatch, change: str | None, spot: bool, note: str
+@pytest.mark.parametrize(
+    "change,checked",
+    [
+        ("seen", "near"),
+        ("seen", "control"),
+        ("seen", "window"),
+        ("none", None),
+        (None, None),
+    ],
+)
+def test_the_gateway_judges_the_change_unless_the_client_saw_it_where_it_acted(
+    monkeypatch: pytest.MonkeyPatch,
+    change: str | None,
+    checked: str | None,
+    spot: bool,
+    note: str,
 ) -> None:
-    voxt = StillVoxt({"result": "done", "change": change}, spot=spot)
+    result = {"result": "done", "change": change, "checked": checked}
+    voxt = StillVoxt(result, spot=spot)
     _, events, asked = asyncio.run(work(monkeypatch, voxt, "click #2", "done ok"))
-    assert (note in asked[1]) == (change != "seen")
+    judged = checked not in ("near", "control")
+    assert (note in asked[1]) == judged
     actions = [event for event in events if event["type"] == "action"]
     codes = {"seen": None, "none": "unchanged", None: "unchecked"}
     assert [event.get("code") for event in actions] == [codes[change]]
     # Voxt's card says "no change seen" for this event.
     told = [event for event in events if event.get("status") == "no_effect"]
-    assert len(told) == (change != "seen" and not spot)
+    assert len(told) == (judged and not spot)
+
+
+@pytest.mark.parametrize("checked,clicks", [("window", 3), ("near", 10)])
+def test_a_click_that_only_seems_to_work_is_not_repeated_forever(
+    monkeypatch: pytest.MonkeyPatch, checked: str, clicks: int
+) -> None:
+    results = [{"result": "done", "change": "seen", "checked": checked}] * clicks
+    voxt = StillVoxt(*results, spot=False)
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, *["click #2"] * clicks))
+    assert (len(voxt.acts), events[-1]["status"]) == (clicks, "stuck")
 
 
 @pytest.mark.parametrize("window,left", [("5/7/moved/1", False), ("5/8/at/1", True)])

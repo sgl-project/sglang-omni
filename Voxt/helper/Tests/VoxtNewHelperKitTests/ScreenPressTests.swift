@@ -297,6 +297,35 @@ final class ScreenPressTests: XCTestCase {
         XCTAssertEqual(act.released, 1)
     }
 
+    /// The press is known to be done, and only its change is not.
+    func testACancelWhileAChangeIsLookedFor() throws {
+        let act = Act()
+        try act.begin()
+        XCTAssertNil(act.press())
+        act.gate.deliver("b", done)
+        act.gate.deliver("a", done)
+        XCTAssertTrue(act.gate.cancel("a"))
+        XCTAssertEqual(act.answers, [done])
+        try act.begin("b")
+        XCTAssertNil(act.press())
+        XCTAssertTrue(act.gate.cancel("b"))
+        XCTAssertEqual(act.answers.last?.result, ScreenOutcome.unsure, "nothing is left of the act before")
+    }
+
+    /// A button that only takes the focus did nothing, but a text field did.
+    func testTheFocusThatAClickMovesByItself() {
+        var tree = Tree(nodes: page)
+        for (id, role) in [("page", "AXWebArea"), ("around", "AXGroup"), ("button", "AXButton"), ("text", "AXTextField"), ("dialog", "AXTextField")] {
+            tree.nodes[id] = Node(role: role, parent: ["button": "around", "text": "around", "around": "page"][id])
+        }
+        func takes(_ focus: String, _ pressed: String) -> Bool { ChangeRules.takesFocus(focus, pressed: pressed, in: tree) }
+        XCTAssertTrue(takes("button", "button"))
+        XCTAssertTrue(takes("page", "button"), "a button that takes no focus")
+        XCTAssertFalse(takes("text", "text"))
+        XCTAssertFalse(takes("dialog", "button"))
+        XCTAssertFalse(takes("text", "around"), "it leads into the field")
+    }
+
     /// The button comes up before the helper looks for a change, and a stop
     /// or an exit meanwhile neither waits nor lets it up again.
     func testTheButtonIsUpWhileAChangeIsLookedFor() throws {

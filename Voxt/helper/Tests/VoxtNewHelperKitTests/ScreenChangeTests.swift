@@ -102,6 +102,17 @@ final class ScreenChangeTests: XCTestCase {
         }
     }
 
+    func testAFocusThatTheClickMovesByItself() {
+        func checked(_ then: String?, _ now: String?, value: String = "0") -> String? {
+            ChangeRules.checked(ScreenSample(state: state(focus: then), picture: picture()),
+                                ScreenSample(state: state(value: value, focus: now), picture: picture()), in: area, same: ==, byItself: { $0 == "box" })
+        }
+        XCTAssertNil(checked("field", "box"))
+        XCTAssertNil(checked(nil, "box"))
+        XCTAssertEqual(checked("field", "dialog"), ScreenChecked.control)
+        XCTAssertEqual(checked("field", "box", value: "1"), ScreenChecked.control)
+    }
+
     // MARK: How long it looks
 
     /// Takes a sample each 50 ms; the last one stays. Returns the change and when it was known.
@@ -164,10 +175,19 @@ final class ScreenChangeTests: XCTestCase {
         XCTAssertEqual(found, seen(ScreenChecked.near))
         XCTAssertEqual(at, ChangeRules.clickMs, "nobody saw that the picture rests")
         XCTAssertEqual(watch([sample(value: "1"), blind]).0, seen(ScreenChecked.control))
-        (found, at) = watch([sample(), blind])
+        (found, at) = watch([sample(), sample(), sample(), sample(), blind])
         XCTAssertEqual(found, ScreenChange(change: ScreenChanged.none))
         XCTAssertEqual(at, ChangeRules.clickMs)
-        XCTAssertEqual(watch([changed, sample(), blind]).0, ScreenChange(change: ScreenChanged.none), "a flash")
+        XCTAssertEqual(watch([changed, sample(), sample(), sample(), blind]).0, ScreenChange(change: ScreenChanged.none), "a flash")
+    }
+
+    /// An app that falls silent after the click can still be at work on it.
+    func testNoneNeedsALateAnswer() {
+        let mute = ScreenSample<String>(state: nil, picture: picture()), blind = ScreenSample(state: state(), picture: nil)
+        for silent in [mute, blind] {
+            XCTAssertNil(watch([sample(), sample(), sample(), silent]).0)
+            XCTAssertNotNil(watch([sample(), sample(), sample(), sample(), silent]).0)
+        }
     }
 
     // MARK: The sample before an act

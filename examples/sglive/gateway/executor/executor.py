@@ -47,6 +47,7 @@ from gateway.executor.screen import (
     STOPPED_NOTE,
     ScreenSample,
     history_parts,
+    no_effect,
     screen_change,
     small_change,
 )
@@ -283,8 +284,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         screen_action_history_indices: list[int] = []
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
-        # The last action after which the client itself saw a change.
+        # The last action after which the client itself saw a change where it acted, and those of which the looks show little.
         seen_change_index: int | None = None
+        hidden_little: set[int | None] = set()
         idle_waits = 0
         communication_history_count = 0
         previous_shot = None
@@ -492,15 +494,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if fence != last_fence:
                     repetitions = 0
                 last_fence = fence
+                # Note (Jiaxin Deng): the client compared right after the action, which this later look can miss.
+                client_saw = (
+                    last_screen_history_index is not None
+                    and last_screen_history_index == seen_change_index
+                )
+                if client_saw and no_effect(sample, previous_shot, screen_history):
+                    hidden_little.add(last_screen_history_index)
+                else:
+                    pass
                 note = await self.screen_note(
                     sample,
-                    # Note (Jiaxin Deng): the client compared right after the action, which this later look can miss.
-                    (
-                        None
-                        if last_screen_history_index is not None
-                        and last_screen_history_index == seen_change_index
-                        else previous_shot
-                    ),
+                    None if client_saw else previous_shot,
                     screen_history,
                     clicked_at,
                     last_batch,
@@ -615,10 +620,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     len(repeats) == SMALL_CHANGE_REPEATS
                     and len({history_parts(line)[0] for line in repeats}) == 1
                     and all(
-                        history_parts(line)[1].startswith(
+                        index in hidden_little
+                        or history_parts(history[index])[1].startswith(
                             ("SMALL CHANGE:", "NO EFFECT:")
                         )
-                        for line in repeats
+                        for index in screen_action_history_indices[
+                            -SMALL_CHANGE_REPEATS:
+                        ]
                     )
                     # A count can show in another control's name, so such a click may still be working.
                     and relisted.isdisjoint(
@@ -1185,7 +1193,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     raise Unanswered(client_message)
                                 elif client_outcome in NO_CHANGE_SEEN:
                                     status, message = "uncertain", client_message
-                                elif client_outcome != "done":
+                                elif client_outcome not in ("done", "moving"):
                                     raise PlaywrightError(client_message)
                             elif MACOS and action["action"] != "wait":
                                 if self.stopped.is_set() or not self.may_act.is_set():

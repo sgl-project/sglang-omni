@@ -17,7 +17,7 @@ type Event struct {
 	ActionID int            `json:"action_id"` // action, action_feedback: counts the actions of a request
 	ID       int            `json:"id"`        // confirm_request, assistant_message, question_answered and screen_upload
 	Answer   string         `json:"answer"`    // done
-	Message  string         `json:"message"`   // error
+	Message  string         `json:"message"`   // error, action
 	Code     string         `json:"code"`      // error: model, screen or internal; action: unchanged or unchecked, or empty
 	Reason   string         `json:"reason"`    // stopped
 	On       bool           `json:"on"`        // dictation

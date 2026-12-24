@@ -246,6 +246,8 @@ public final class PressGate: @unchecked Sendable {
         var via: String?
         /// Puts back what the press holds: the mouse button.
         var release: (() -> Void)?
+        /// Set once it is certain that the press was done.
+        var delivered: ScreenActResult?
     }
 
     private let lock = NSLock()
@@ -316,6 +318,13 @@ public final class PressGate: @unchecked Sendable {
         }
     }
 
+    /// Keeps the result of a press that was done, while job still looks for what it changed.
+    public func deliver(_ job: String, _ result: ScreenActResult) {
+        lock.withLock {
+            if act?.job == job { act?.delivered = result }
+        }
+    }
+
     /// Ends job with result; a stop wins as long as nothing was pressed.
     public func finish(_ job: String, _ result: ScreenActResult) {
         end(job) { $0.via == nil ? stop(job) ?? result : result }
@@ -325,6 +334,7 @@ public final class PressGate: @unchecked Sendable {
     public func cancel(_ job: String) -> Bool {
         end(job) { act in
             guard let via = act.via else { return Self.cancelled }
+            if let done = act.delivered { return done }
             return ScreenActResult(result: ScreenOutcome.unsure, message: "Stopped while the control was pressed", via: via)
         }
     }

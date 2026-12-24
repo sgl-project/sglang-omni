@@ -40,12 +40,19 @@ struct ScreenCheck: Sendable {
         front.cached?.pid == target.pid && ScreenLook.target(pid: target.pid) == target
     }
 
-    /// What changed since before, looked for during about limitMs. nil: not known, or goOn ended it.
-    func change(since before: ScreenBefore, near point: CGPoint?, within limitMs: Double = ChangeRules.clickMs,
+    /// What changed since before, looked for during about limitMs. nil: not known, or goOn ended it. mouse: a mouse click made it.
+    func change(since before: ScreenBefore, near point: CGPoint?, mouse: Bool, within limitMs: Double = ChangeRules.clickMs,
                 goOn: () -> Bool) -> ScreenChange? {
         let area = ChangeArea(display: before.target.display, window: before.target.bounds, point: point)
         let end = monotonicMs() + limitMs
-        return ChangeRules.watch(from: before.sample, in: area, limitMs: limitMs, same: { CFEqual($0, $1) }, now: monotonicMs, goOn: goOn) {
+        func byItself(_ focus: AXUIElement) -> Bool {
+            guard mouse, let element = before.element else { return false }
+            let deadline = monotonicMs() + Self.stateMs
+            let reader = PressReader(goOn: { monotonicMs() < deadline })
+            return ChangeRules.takesFocus(focus, pressed: element, in: AXTree(read: { reader.attribute($0, $1) }))
+        }
+        return ChangeRules.watch(from: before.sample, in: area, limitMs: limitMs, same: { CFEqual($0, $1) }, byItself: byItself,
+                                 now: monotonicMs, goOn: goOn) {
             usleep(10_000)
             func left() -> Double { max(Self.graceMs, end - monotonicMs()) }
             let picture = before.camera?.shoot(within: left())

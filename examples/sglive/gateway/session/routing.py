@@ -957,7 +957,7 @@ class Routing:
                     }
                 elif outcome == "unsure":
                     raise Unanswered(message)
-                elif outcome != "done":
+                elif outcome not in ("done", "moving"):
                     raise PlaywrightError(message)
             elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():

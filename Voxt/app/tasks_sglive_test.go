@@ -537,15 +537,17 @@ func TestSGLiveProblems(t *testing.T) {
 		}
 	})
 	t.Run("a result that nobody knows", func(t *testing.T) {
-		action := func(id int, text, code string) string {
-			return fmt.Sprintf(`< {"request": "a", "type": "action", "action_id": %d, "status": "uncertain", "code": %q, "action": {"action": "type", "text": %q}}`, id, code, text)
+		action := func(id int, text, code, message string) string {
+			return fmt.Sprintf(`< {"request": "a", "type": "action", "action_id": %d, "status": "uncertain", "code": %q, "message": %q, "action": {"action": "type", "text": %q}}`, id, code, message, text)
 		}
 		a, item := speakToSGLive(t, sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"fill it in","id":"a"}`,
-			action(1, "one", ""), action(2, "two", "unchanged"), action(3, "three", "unchecked"), action(4, "four", "unchanged"),
+			action(1, "one", "", ""), action(2, "two", "unchanged", "no change seen"), action(3, "three", "unchecked", ""),
+			action(4, "four", "unchanged", "no change seen"), action(5, "five", "", "no change seen"),
 			`< {"request": "a", "type": "action_feedback", "action_id": 2, "status": "no_effect"}`,
+			`< {"request": "a", "type": "action_feedback", "action_id": 5, "status": "no_effect"}`,
 			`< {"request": "a", "type": "done", "answer": "Over."}`, `< {"request": "a", "type": "ended"}`}), "fill it in")
 		a.pump("the end", func() bool { return item.snap.State == harness.Waiting })
-		want := []string{"type one (not sure that it worked)", "type two (no change seen)", "type three", "type four (no change seen)"}
+		want := []string{"type one (not sure that it worked)", "type two (no change seen)", "type three", "type four", "type five (no change seen)"}
 		if card := sgliveCard(a, item); !slices.Equal(card.Details, want) {
 			t.Fatalf("details %q", card.Details)
 		}
