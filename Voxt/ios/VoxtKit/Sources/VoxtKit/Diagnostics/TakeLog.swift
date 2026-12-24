@@ -27,7 +27,9 @@ public final class TakeLog: @unchecked Sendable {
             }
             if ok == KERN_SUCCESS {
                 u.gpuMs = Int(p.gpu_energy.task_gpu_utilisation / 1_000_000)
+                #if arch(arm64) // the Intel simulator's struct has no energy field
                 u.energyMJ = Int(p.task_energy / 1_000_000)
+                #endif
             }
             u.footprintMB = Int(Qwen3ASRANEMemory.residentFootprintMB())
             return u
