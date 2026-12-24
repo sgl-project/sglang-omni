@@ -23,8 +23,8 @@ type taskPanelCapsule struct {
 	Text     string  `json:"text"`
 	Hint     string  `json:"hint"` // the key that acts on it: the task shortcut, r
 	Tone     string  `json:"tone"`
-	Fraction float32 `json:"fraction"` // of the plan done, for the ring
-
+	Fraction float32 `json:"fraction"`        // of the plan done, for the ring
+	Sends    bool    `json:"sends,omitempty"` // a screenshot is on its way to a model
 }
 
 type taskPanelViewState struct {
@@ -62,6 +62,7 @@ func buildTaskPanelViewState(translator *i18n.Translator, in taskPanelInput) tas
 	for i := range in.Tasks {
 		task := &in.Tasks[i]
 		state.Ticking = state.Ticking || task.Running
+		state.Capsule.Sends = state.Capsule.Sends || task.Sends
 		if task.ID == in.Current {
 			state.Card = task
 			if len(in.Tasks) == 1 {

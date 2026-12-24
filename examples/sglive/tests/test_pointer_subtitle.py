@@ -8,8 +8,8 @@ import pytest
 
 if sys.platform == "darwin":
     import AppKit
-    from gateway import bar_subtitle
-    from gateway.bar_subtitle import AgentSubtitleOverlay, overlap_area, subtitle_frame
+    from gateway.bar import subtitle as bar_subtitle
+    from gateway.bar.subtitle import AgentSubtitleOverlay, overlap_area, subtitle_frame
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS overlay")
 

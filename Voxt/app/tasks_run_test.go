@@ -29,7 +29,7 @@ func TestTaskRunFile(t *testing.T) {
 	}
 	result := filepath.Join(dir, "result.txt")
 	click(t, tt, "Run file")
-	if !strings.Contains(target.preview, "printf done") || !has(tt, "printf done") {
+	if !strings.Contains(target.script, "printf done") || !has(tt, "printf done") {
 		t.Fatal("no script preview")
 	}
 	click(t, tt, "Cancel")
@@ -120,5 +120,75 @@ func TestTaskRejectUnreviewableScript(t *testing.T) {
 		if readTaskScript(full) != "" {
 			t.Fatal("unreviewable program was runnable")
 		}
+	}
+}
+
+func TestTaskRunRequiresFullScript(t *testing.T) {
+	const header = "#!/bin/sh\n"
+	six := header + strings.Repeat("# comment\n", 5)
+	exact := header + strings.Repeat("x", 400-len(header))
+	for _, tc := range []struct {
+		script  string
+		allowed bool
+	}{
+		{six, true}, {exact, true}, {six + "echo hidden", false}, {exact + "y", false},
+		{header + "echo \u202eabc", false}, {header + "echo a\u200bb", false}, {header + "echo a\rb", false},
+		{header + "echo before\x1b[2Jafter", false},
+	} {
+		full := filepath.Join(t.TempDir(), "script")
+		if err := os.WriteFile(full, []byte(tc.script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		got := readTaskScript(full)
+		if tc.allowed && got != tc.script || !tc.allowed && got != "" {
+			t.Fatalf("unexpected run eligibility for %q", tc.script)
+		}
+	}
+}
+
+func TestTaskProgramLifecycle(t *testing.T) {
+	for _, action := range []string{"stop", "follow-up", "quit", "delete", "timeout"} {
+		t.Run(action, func(t *testing.T) {
+			a, tt, _ := newTasksApp(t)
+			item := send(t, a, tt, "create a script")
+			const name = "test.sh"
+			dir := folderOf(t, a, map[string]string{name: "#!/bin/sh\nsleep 30\n"})
+			if err := os.Chmod(filepath.Join(dir, name), 0700); err != nil {
+				t.Fatal(err)
+			}
+			answer(a, item, "Created.")
+			target := item.executables[name]
+			if target == nil || target.script == "" {
+				t.Fatal("missing script")
+			}
+			if action == "timeout" {
+				old := taskProgramTimeout
+				defer func() { taskProgramTimeout = old }()
+				taskProgramTimeout = 20 * time.Millisecond
+				a.runTaskFile(item.id, name, target)
+				if item.launching != nil || len(a.toasts) == 0 || !strings.Contains(a.toasts[len(a.toasts)-1], "stopped after") {
+					t.Fatal(a.toasts)
+				}
+				return
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			item.launching, item.cancelLaunch, item.launchDone = target, cancel, make(chan struct{})
+			close(item.launchDone)
+			switch action {
+			case "stop":
+				panel := openListedTask(t, a, tt, item)
+				click(t, panel, "Stop program")
+			case "follow-up":
+				a.sayToTask(item, "continue", "")
+			case "quit":
+				a.closeTasks()
+			case "delete":
+				a.forgetTask(item)
+			}
+			if ctx.Err() != context.Canceled {
+				t.Fatal("did not stop script")
+			}
+		})
 	}
 }

@@ -277,3 +277,14 @@ func TestTaskMissingSourceAfterUnconfirmedFollowUp(t *testing.T) {
 		t.Fatalf("missing source hid an uncertain delivery: %q %+v", view.Note, view.Problem)
 	}
 }
+
+func TestTaskReviewLocalDictation(t *testing.T) {
+	s := harness.Snapshot{Steps: []harness.Step{{Tool: screenTool, Done: true, Failed: true, Dictation: true}}}
+	if taskNeedsReview(s, true) || !taskNeedsReview(s, false) {
+		t.Fatal("only an unused local dictation field permits a retry")
+	}
+	s.Steps = append(s.Steps, harness.Step{Tool: screenTool, Done: true, Failed: true, Detail: "type_text"})
+	if !taskNeedsReview(s, true) {
+		t.Fatal("another screen action still requires review")
+	}
+}

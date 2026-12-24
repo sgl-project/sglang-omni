@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Board</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  #columns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding: 18px 24px; min-height: 744px; user-select: none; }
+  .column { padding: 12px; border-radius: 12px; background: #e9ecf1; }
+  .column h2 { display: flex; justify-content: space-between; margin: 0 4px 10px; font-size: 16px; }
+  .column h2 span { color: #667085; font-weight: 400; }
+  .card { margin-bottom: 10px; padding: 11px 14px; border-radius: 9px; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 15%); cursor: grab; touch-action: none; }
+  .card strong { display: block; font-weight: 600; }
+  .card div { display: flex; gap: 12px; margin-top: 6px; font-size: 14px; color: #566074; }
+  .card .high { padding: 0 8px; border-radius: 6px; background: #fde4e1; color: #b3261e; }
+  .card .low { padding: 0 8px; border-radius: 6px; background: #e3f1e7; color: #26734d; }
+  .card .owner { margin-left: auto; }
+  .card.lifted { opacity: .35; }
+  .ghost { position: fixed; margin: 0; pointer-events: none; transform: rotate(2deg); box-shadow: 0 10px 24px rgb(0 0 0 / 25%); z-index: 10; }
+  .slot { height: 4px; margin: -7px 0 3px; border-radius: 2px; background: #2f6fed; }
+  .column > button { width: 100%; border: 0; background: none; color: #475067; text-align: left; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .dialog textarea { height: 76px; resize: none; }
+  .dialog .warn { margin-right: auto; }
+  #toast { position: fixed; left: 24px; bottom: 24px; display: flex; align-items: center; gap: 18px; padding: 10px 18px; border-radius: 10px; background: #1f2430; color: #fff; z-index: 15; }
+  #toast button { padding: 2px 10px; border-color: #667085; background: none; color: #a9c5ff; }
+</style>
+</head>
+<body>
+<header><b id="name"></b><span class="quiet" id="about"></span></header>
+<div id="columns"></div>
+<div id="toast" hidden><span></span><button></button></div>
+<script>
+const LANGUAGE = new URLSearchParams(location.search).get("lang") || "en";
+const TEXT = {
+  en: {
+    name: "Kitchen remodel", about: "Shared with Maya, Dev and Omar", add: "+ Add a card", create: "New card", edit: "Card details",
+    title: "Title", owner: "Owner", helper: "Helper", priority: "Priority", due: "Due", notes: "Notes", save: "Save", cancel: "Cancel",
+    erase: "Delete card", erased: title => `Deleted "${title}"`, undo: "Undo", nobody: "Nobody", people: ["Maya", "Dev", "Omar"],
+    levels: ["Low", "Normal", "High"],
+    columns: [["todo", "To do"], ["doing", "In progress"], ["waiting", "Waiting"], ["done", "Done"]],
+    cards: [
+      ["todo", "Hang the cabinets", "Jun 12", "Maya", 1], ["todo", "Order the sink", "May 30", "Dev", 1],
+      ["todo", "Paint the walls", "Jun 20", "Maya", 0], ["todo", "Pick floor tiles", "Jun 5", "Maya", 1],
+      ["todo", "Install the sink", "Jun 16", "Dev", 1],
+      ["doing", "Rewire the lights", "Jun 3", "Omar", 2], ["doing", "Compare oven prices", "Jun 8", "Dev", 1],
+      ["waiting", "Building permit", "Jun 10", "Maya", 2],
+      ["done", "Measure the room", "May 12", "Omar", 1], ["done", "Empty the old cupboards", "May 18", "Dev", 0],
+    ],
+  },
+  zh: {
+    name: "暑假旅行", about: "和小雨、阿哲、妈妈共用", add: "+ 添加卡片", create: "新卡片", edit: "卡片详情",
+    title: "标题", owner: "负责人", helper: "协助人", priority: "优先级", due: "截止日期", notes: "备注", save: "保存", cancel: "取消",
+    erase: "删除卡片", erased: title => `已删除“${title}”`, undo: "撤销", nobody: "未指定", people: ["阿哲", "小雨", "妈妈"],
+    levels: ["低", "普通", "高"],
+    columns: [["todo", "待办"], ["doing", "进行中"], ["waiting", "等回复"], ["done", "已完成"]],
+    cards: [
+      ["todo", "办理护照", "6月8日", "妈妈", 2], ["todo", "租露营帐篷", "6月15日", "阿哲", 1],
+      ["todo", "租车", "6月18日", "阿哲", 1], ["todo", "买防晒霜", "6月25日", "小雨", 0],
+      ["doing", "比较机票价格", "6月5日", "阿哲", 2], ["doing", "列行李清单", "6月20日", "妈妈", 1],
+      ["waiting", "请邻居喂猫", "6月12日", "小雨", 1],
+      ["done", "定好出发日期", "5月20日", "妈妈", 1],
+    ],
+  },
+}[LANGUAGE];
+const FIELDS = ["title", "owner", "helper", "priority", "due", "notes"];
+const state = {columns: Object.fromEntries(TEXT.columns.map(([id]) => [id, []]))};
+for (const [column, title, due, owner, level] of TEXT.cards) {
+  state.columns[column].push({title, owner, helper: TEXT.nobody, priority: TEXT.levels[level], due, notes: ""});
+}
+const before = new Map(Object.values(state.columns).flat().map(card => [card, JSON.stringify(card)]));
+let dialog = null, held = null, erased = null;
+
+function appState() {
+  const columns = {}, edited = {};
+  for (const [id, cards] of Object.entries(state.columns)) {
+    columns[id] = cards.map(card => card.title);
+    for (const card of cards) if (JSON.stringify(card) !== before.get(card)) edited[card.title] = card;
+  }
+  return {columns, edited, dialog: dialog && {card: dialog.card?.title ?? null, ...dialog.values()}};
+}
+
+function make(tag, className = "", text = "") {
+  return Object.assign(document.createElement(tag), {className, textContent: text});
+}
+
+function cardFace(card) {
+  const face = make("div", "card"), row = make("div");
+  const level = TEXT.levels.indexOf(card.priority);
+  if (card.due) row.append(make("span", "", card.due));
+  if (level !== 1) row.append(make("span", level ? "high" : "low", card.priority));
+  if (card.owner !== TEXT.nobody) row.append(make("span", "owner", card.owner));
+  face.append(make("strong", "", card.title), row);
+  return face;
+}
+
+function draw() {
+  document.getElementById("columns").replaceChildren(...TEXT.columns.map(([id, name]) => {
+    const column = make("section", "column"), heading = make("h2", "", name);
+    column.dataset.id = id;
+    heading.append(make("span", "", state.columns[id].length));
+    column.append(heading, ...state.columns[id].map(card => {
+      const face = cardFace(card);
+      face.onpointerdown = event => lift(event, card, id, face);
+      return face;
+    }));
+    const add = make("button", "", TEXT.add);
+    add.onclick = () => openDialog(null, id);
+    column.append(add);
+    return column;
+  }));
+  const toast = document.getElementById("toast");
+  toast.hidden = !erased;
+  if (erased) toast.firstChild.textContent = TEXT.erased(erased.card.title);
+}
+
+function lift(event, card, column, face) {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  const place = face.getBoundingClientRect();
+  held = {card, column, face, x: event.clientX, y: event.clientY, left: place.left, top: place.top, width: place.width, ghost: null, slot: null};
+}
+
+function findSlot(x, y) {
+  const column = [...document.querySelectorAll(".column")].find(one => {
+    const place = one.getBoundingClientRect();
+    return x >= place.left && x <= place.right && y >= place.top && y <= place.bottom;
+  });
+  if (!column) return null;
+  const others = [...column.querySelectorAll(".card")].filter(face => face !== held.face);
+  const next = others.findIndex(face => {
+    const place = face.getBoundingClientRect();
+    return y < place.top + place.height / 2;
+  });
+  const index = next < 0 ? others.length : next;
+  return {column, index, before: others[index] || column.lastChild};
+}
+
+document.onpointermove = event => {
+  if (!held) return;
+  const dx = event.clientX - held.x, dy = event.clientY - held.y;
+  if (!held.ghost) {
+    if (Math.hypot(dx, dy) < 5) return;
+    held.ghost = cardFace(held.card);
+    held.ghost.classList.add("ghost");
+    held.ghost.style.width = `${held.width}px`;
+    held.face.classList.add("lifted");
+    held.line = make("div", "slot");
+    document.body.append(held.ghost);
+  }
+  held.ghost.style.left = `${held.left + dx}px`;
+  held.ghost.style.top = `${held.top + dy}px`;
+  held.line.remove();
+  held.slot = findSlot(event.clientX, event.clientY);
+  held.slot?.before.before(held.line);
+};
+
+document.onpointerup = () => {
+  if (!held) return;
+  const {card, column, ghost, slot} = held;
+  held = null;
+  if (!ghost) return openDialog(card, column);
+  ghost.remove();
+  if (slot) {
+    state.columns[column] = state.columns[column].filter(one => one !== card);
+    state.columns[slot.column.dataset.id].splice(slot.index, 0, card);
+  }
+  draw();
+};
+
+function openDialog(card, column) {
+  const veil = make("div", "veil"), form = make("form", "dialog");
+  const start = card || {title: "", owner: TEXT.nobody, helper: TEXT.nobody, priority: TEXT.levels[1], due: "", notes: ""};
+  const inputs = {};
+  const field = name => {
+    const wrap = make("label", "field");
+    const options = {owner: [TEXT.nobody, ...TEXT.people], helper: [TEXT.nobody, ...TEXT.people], priority: TEXT.levels}[name];
+    const input = make(options ? "select" : name === "notes" ? "textarea" : "input");
+    if (options) input.append(...options.map(option => new Option(option, option)));
+    Object.assign(input, {id: name, value: start[name], autocomplete: "off"});
+    inputs[name] = input;
+    wrap.append(make("span", "", TEXT[name]), input);
+    return wrap;
+  };
+  const people = make("div", "pair"), plan = make("div", "pair"), actions = make("div", "actions");
+  people.append(field("owner"), field("helper"));
+  plan.append(field("priority"), field("due"));
+  const cancel = Object.assign(make("button", "", TEXT.cancel), {type: "button", onclick: closeDialog});
+  if (card) {
+    const erase = Object.assign(make("button", "warn", TEXT.erase), {type: "button", id: "erase"});
+    erase.onclick = () => {
+      erased = {card, column, index: state.columns[column].indexOf(card)};
+      state.columns[column].splice(erased.index, 1);
+      closeDialog();
+    };
+    actions.append(erase);
+  }
+  actions.append(cancel, Object.assign(make("button", "main", TEXT.save), {id: "save"}));
+  form.append(make("h2", "", card ? TEXT.edit : TEXT.create), field("title"), people, plan, field("notes"), actions);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const values = dialog.values();
+    values.title = values.title.trim();
+    if (!values.title) return inputs.title.focus();
+    if (card) Object.assign(card, values);
+    else state.columns[column].push(values);
+    closeDialog();
+  };
+  veil.append(form);
+  document.body.append(veil);
+  dialog = {card, veil, values: () => Object.fromEntries(FIELDS.map(name => [name, inputs[name].value]))};
+}
+
+function closeDialog() {
+  dialog.veil.remove();
+  dialog = null;
+  draw();
+}
+
+document.documentElement.lang = LANGUAGE === "zh" ? "zh-CN" : "en";
+document.title = TEXT.name;
+document.getElementById("name").textContent = TEXT.name;
+document.getElementById("about").textContent = TEXT.about;
+const undo = document.querySelector("#toast button");
+undo.textContent = TEXT.undo;
+undo.onclick = () => {
+  state.columns[erased.column].splice(erased.index, 0, erased.card);
+  erased = null;
+  draw();
+};
+draw();
+</script>
+</body>
+</html>

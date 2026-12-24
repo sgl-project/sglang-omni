@@ -36,6 +36,10 @@ func taskSummarySource(text string) *taskResult {
 			return nil
 		}
 		raw = strings.TrimSuffix(raw, ")")
+		if taskAddressLabel.MatchString(strings.TrimSpace(title)) {
+			// Let the inline renderer substitute the actual destination once.
+			return nil
+		}
 		body = strings.TrimSpace(before[:i] + title + after)
 	} else {
 		if r, _ := utf8.DecodeLastRuneInString(before); before != "" && !unicode.IsSpace(r) && !strings.ContainsRune("：:", r) {

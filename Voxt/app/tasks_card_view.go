@@ -63,8 +63,14 @@ func taskCardStatus(c *ui.Context, task *taskViewState) {
 		if task.Running {
 			status += " · " + task.Time
 		}
+		if task.Sends {
+			status += " · " + i18n.T("Sending the screen")
+		}
 		ui.Text(c, status).FontSize(12).TextColor(k.Text2).SingleLine()
 	})
+	if task.Hint != "" {
+		ui.Text(c.Key("hint"), task.Hint).FontSize(12.5).TextColor(k.Text2).Shrink(0)
+	}
 }
 
 // taskTurns are the earlier turns, above what taskCardBody shows, which
@@ -575,25 +581,6 @@ func taskQuestionsBlock(c *ui.Context, task string, ask *taskAskViewState, actio
 					return false
 				})
 			})
-		}
-	})
-}
-
-// taskQuestionsButtons are Don't answer and Send.
-func taskQuestionsButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
-	k := tok(c.Theme())
-	ui.Row(c.Key("answer-buttons-" + ask.ID)).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		if len(ask.Questions) > 1 {
-			ui.Text(c, i18n.T("%d of %d answered", ask.Answered, len(ask.Questions))).FontSize(12).TextColor(k.Text3).SingleLine()
-		}
-		ui.Spacer(c)
-		if ui.Button(c.Key("dont-answer"), i18n.T("Don't answer")).Clicked() {
-			actions.declineTask(task, ask.ID)
-		}
-		send := primaryButton(c.Key("send-answers"), "").Label(i18n.T("Send the answers")).Disabled(ask.Answered == 0)
-		send.Children(func() { keyedLabel(c, i18n.T("Send"), "⏎", keys) })
-		if send.Clicked() {
-			actions.sendTaskAnswers(task, ask.ID)
 		}
 	})
 }

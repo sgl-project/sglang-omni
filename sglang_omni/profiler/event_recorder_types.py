@@ -307,7 +307,7 @@ def snapshot_metadata_value(
             ):
                 try:
                     scalar_value = metadata_value.item()
-                except Exception:
+                except Exception:  # noqa: S110  # non-scalar metadata fallback
                     pass
                 else:
                     scalar_available = True

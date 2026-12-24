@@ -245,6 +245,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.taskMailProfile` | bool | absent (`false`) | Tasks → Task settings → Keep mailbox sign-ins. After you approve a Gmail or Outlook sign-in window, Chrome or Edge stores site data in a local Voxt profile per browser and provider, outside the task library. Subsequent tasks still ask to open the mailbox. The provider may ask you to sign in again. Switch off to use temporary windows, then choose Remove mailbox data to clear all saved Voxt mailbox profiles on this Mac. Personal profiles are unaffected. |
 | `features.taskAsk` | bool | `true` | Settings → Tasks → Ask before changing other files: dsh requests approval to write or edit a file outside the task folder (except temporary folders). For an outside move, rename or deletion, review the exact command before approving it. A shell approval covers the entire command. This setting does not block reading or network access. Off, it asks for nothing: it can change or delete anything the account can |
 | `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and which model receives what it reads. Changing the task model resets this acknowledgement. No task is sent before acknowledgement. |
+| `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
 | `features.strictShortcuts` | bool | `false` | Settings → Shortcuts → Strict shortcuts: only the starting feature's shortcut stops a recording |
 | `features.returnFinishes` | bool | `true` | Settings → Shortcuts → Return finishes a recording: Return stops a Transcribe, Translate, Rewrite or Tasks recording (not a note's). A task waits for you to check the transcript and press Return again to send; off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
 
@@ -365,6 +366,7 @@ to Pat. The saved name stays in the meeting.
 | `dictionary.notes` | string | `""` | The personal dictionary: Markdown sent to the language model of the three features |
 | `dictionary.notesOff` | bool | `false` | Keep the personal dictionary out of the prompt |
 | `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my corrections (suggest terms) |
+| `dictionary.autoAdd` | bool | `false` | Auto-add close spelling corrections to mixed-case names such as WeChat when learning is on. Save the original spelling as an alias. Delete the learned term to undo and keep future matches for review in this profile. |
 
 ### App enhancement (App enhancement page)
 

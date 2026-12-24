@@ -152,6 +152,7 @@ type Todo struct {
 
 // Step is one use of a tool.
 type Step struct {
+	Dictation bool   `json:"-"` // Live SGLive type_text event. Never infer it from a saved label.
 	sessionID string // the originating session, including a helper
 	ID        string
 	Tool      string // dsh's name for it, such as "bash"

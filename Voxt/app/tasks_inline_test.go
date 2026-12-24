@@ -11,8 +11,9 @@ const songsReply = "目前已生成的是第一主题的两版：\n\n- 《隅田
 func TestTaskInlineLinks(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	answer := taskAnswer(songsReply)
-	if answer.inline == nil || answer.copyText() != songsReply || answer.pasteText() != songsReply {
-		t.Fatal("changed original reply")
+	const plain = "目前已生成的是第一主题的两版：\n\n- 《隅田川 · 風鈴通り》 — 2:58 — Suno 试听 (https://suno.com/song/one?x=1&y=2#start)\n- 《隅田川 · 風鈴通り》 — 3:03 — Suno 试听 (https://suno.com/song/two)"
+	if answer.inline == nil || answer.Give != songsReply || answer.copyText() != plain || answer.pasteText() != plain {
+		t.Fatal(answer.copyText())
 	}
 	for _, width := range []int{440, 268} {
 		tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, a, &answer, tok(c.Theme()).Text, func() {}) }, width, 390)
@@ -59,5 +60,29 @@ func TestTaskInlineSentence(t *testing.T) {
 	click(t, tt, url)
 	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != url {
 		t.Fatal(got)
+	}
+}
+
+func TestTaskInlineAddressLabel(t *testing.T) {
+	const target = "https://other.example/pay"
+	for _, label := range []string{"https://paypal.com", "paypal.com", "www.paypal.com/login", "例子。中国", "paypal.com:8080", "//paypal.com", "https://other.example/help", "localhost:8000", "127.0.0.1", "🌐 paypal.com"} {
+		a := taskAnswer("See [" + label + "](" + target + ")")
+		if a.inline == nil || len(a.inline.parts) != 2 || a.inline.parts[1] != (taskInlinePart{text: target, url: target}) || a.pasteText() != "See "+target || a.copyText() != a.pasteText() {
+			t.Errorf("%q: %#v %q", label, a.inline, a.pasteText())
+		}
+	}
+}
+
+func TestTaskInlinePlainText(t *testing.T) {
+	const url = "https://example.org/docs"
+	for input, want := range map[string]string{
+		"[paypal.com](" + url + ")":                         url,
+		"[Python 3.12](" + url + ")":                        "Python 3.12 (" + url + ")",
+		"- [Docs](" + url + ")\n- [More](" + url + "/more)": "- Docs (" + url + ")\n- More (" + url + "/more)",
+	} {
+		answer := taskAnswer(input)
+		if got := answer.copyText(); got != want || answer.pasteText() != want {
+			t.Errorf("%q: got %q, want %q", input, got, want)
+		}
 	}
 }

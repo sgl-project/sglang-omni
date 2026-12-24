@@ -20,7 +20,8 @@ import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway import router
-from gateway.executor import normalize_shortcut
+from gateway.executor.actions import TOOL_CALL
+from gateway.executor.browser import normalize_shortcut
 from gateway.tool_calls import tool_parameters
 
 DEFAULT_EXECUTOR_URL = "http://127.0.0.1:28903/v1"
@@ -129,13 +130,11 @@ def matches_expected(
 def build_router_config(mode: str) -> dict[str, object]:
     desktop = mode in ("macos", "windows")
     macos = mode == "macos"
-    computer = "Mac" if macos else "Windows computer"
     tools = router.router_tools(desktop, macos)
     return {
         "DESKTOP": desktop,
         "MACOS": macos,
-        "COMPUTER": computer,
-        "ROUTER_PROMPT": router.router_prompt(desktop),
+        "ROUTER_PROMPT": router.router_prompt(desktop, macos),
         "ROUTER_TOOLS": tools,
         "ROUTER_PARAMETERS": tool_parameters(tools),
     }
@@ -261,6 +260,20 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "press_key",
             {"key": "Enter"},
         ),
+        RouteCase(
+            (),
+            "Active window: Safari",
+            "启动文本编辑",
+            "open_app",
+            {"name": ("TextEdit",)},
+        ),
+        RouteCase(
+            (),
+            "Active window: Finder — Documents",
+            "Launch Calculator.",
+            "open_app",
+            {"name": ("Calculator",)},
+        ),
     ],
     "windows": [
         RouteCase(
@@ -354,8 +367,71 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "look",
             {},
         ),
+        RouteCase(
+            (),
+            "Active window: Claude",
+            "启动记事本",
+            "open_app",
+            {"name": ("notepad",)},
+        ),
+        RouteCase(
+            (),
+            "Active window: Claude",
+            "把计算器打开",
+            "open_app",
+            {"name": ("calc",)},
+        ),
     ],
     "browser": [
+        RouteCase(
+            ('User: "把姓名填好，再选场次"', "  you: click 姓名", "  you: type 陈平"),
+            "",
+            "小王，点一下右边的按钮。",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            ('User: "把姓名填好，再选场次"', "  you: click 姓名", "  you: type 陈平"),
+            "",
+            "点一下右边的按钮。",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Chats (active)  [2] Mail",
+            "给小王发个消息。",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] 搜索结果 (active)  [2] Mail",
+            "小助手，帮我翻页",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "Maya, please click Save.",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "Click Save and send the document to Maya.",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "SGLive, open that tab",
+            "switch_tab",
+            {"index": 2},
+        ),
         RouteCase(
             (),
             "Tabs: [1] Mail (active)  [2] 2048",
@@ -433,6 +509,27 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "switch_tab",
             {"index": 2},
         ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail (active)  [2] 2048",
+            "Press Escape.",
+            "press_key",
+            {"key": "Escape"},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Mail (active)  [2] 2048  [3] Calendar",
+            "Play 2048 for a while.",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] 2048 (active)  [2] Mail",
+            "Switch to the Mail tab and reply to Alice.",
+            "look",
+            {},
+        ),
     ],
 }
 
@@ -455,14 +552,16 @@ def p50_ms(latencies_ms: list[float]) -> float:
 
 
 class _RecordingClient:
-    """Thin AsyncClient wrapper that records the latest Chat Completions JSON reply."""
+    """Thin AsyncClient wrapper that records whether the server answered and its latest Chat Completions JSON reply."""
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
         self.last_reply: dict | None = None
+        self.received_response = False
 
     async def post(self, *args, **kwargs) -> httpx.Response:
         response = await self._client.post(*args, **kwargs)
+        self.received_response = True
         try:
             self.last_reply = response.json()
         except ValueError:
@@ -473,36 +572,47 @@ class _RecordingClient:
         return getattr(self._client, name)
 
 
-def is_fallback_look(reply: dict | None) -> bool:
-    """Return True when route_request() fell back to look instead of an explicit model look call."""
+def fallback_reason(reply: dict | None) -> str | None:
+    """Describe why a look route was classified as a fallback."""
     if not isinstance(reply, dict):
-        return False
+        return None
     choices = reply.get("choices")
     if not isinstance(choices, list) or not choices:
-        return False
+        return None
     choice = choices[0]
     if not isinstance(choice, dict):
-        return False
+        return None
     if choice.get("finish_reason") == "length":
-        return True
+        return "length"
     message = choice.get("message")
     if not isinstance(message, dict):
-        return False
+        return None
     calls = message.get("tool_calls")
     if calls is None or calls == []:
-        try:
-            parsed = router.parse_tool_call(message.get("content") or "")
-        except AttributeError:
-            return True
-        return parsed.get("action") != "look"
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            return "missing_tool_call"
+        else:
+            xml_calls = TOOL_CALL.findall(content.split("</think>")[-1])
+        if len(xml_calls) > 1:
+            return "multiple_tool_calls"
+        elif len(xml_calls) != 1:
+            return "missing_tool_call"
+        else:
+            return None if xml_calls[0][0] == "look" else "missing_tool_call"
     if isinstance(calls, list):
         if len(calls) != 1:
-            return True
+            return "multiple_tool_calls"
         first = calls[0]
         fn = first.get("function") if isinstance(first, dict) else None
         name = fn.get("name") if isinstance(fn, dict) else None
-        return name != "look"
-    return False
+        return None if name == "look" else "missing_tool_call"
+    return None
+
+
+def is_fallback_look(reply: dict | None) -> bool:
+    """Return whether the reply was classified as a fallback look."""
+    return fallback_reason(reply) is not None
 
 
 async def run_set(
@@ -520,6 +630,7 @@ async def run_set(
     latencies_ms: list[float] = []
     passed = 0
     fallbacks = 0
+    fallback_reasons: dict[str, int] = {}
     lines: list[str] = [f"=== {mode} ({len(cases)} cases) ==="]
     owns_client = http is None
     client = http or httpx.AsyncClient(timeout=60)
@@ -533,6 +644,7 @@ async def run_set(
                         f"Case in {mode!r} hits router.instant(): {case.text!r}"
                     )
                 recording_client.last_reply = None
+                recording_client.received_response = False
                 started = time.perf_counter()
                 try:
                     route = await route_callable(
@@ -553,17 +665,24 @@ async def run_set(
                     )
                     lines.append(f"  [ERROR] {case.text}  ->  {reason}")
                     break
-                except ValueError as error:
-                    if recording_client.last_reply is None or route_fn is not None:
-                        raise
+                except (ValueError, KeyError) as error:
+                    if recording_client.received_response:
+                        # A reply the router cannot read (no JSON, a null body, a tool call without its argument)
+                        # fails this case and the line says why; the other cases still run.
+                        route = {"error": f"{type(error).__name__}: {error}"}
                     else:
-                        route = {"error": str(error)}
+                        raise
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 latencies_ms.append(elapsed_ms)
-                fallback_look = route.get("action") == "look" and is_fallback_look(
-                    recording_client.last_reply
+                reason = (
+                    fallback_reason(recording_client.last_reply)
+                    if route.get("action") == "look" and "click_count" not in route
+                    else None
                 )
+                fallback_look = reason is not None
                 fallbacks += int(fallback_look)
+                if reason is not None:
+                    fallback_reasons[reason] = fallback_reasons.get(reason, 0) + 1
                 ok = matches_expected(route, case, mode) and not fallback_look
                 passed += int(ok)
                 status = "PASS" if ok else "FAIL"
@@ -575,9 +694,9 @@ async def run_set(
                 if ok:
                     suffix = ""
                 elif fallback_look and case.action == "look":
-                    suffix = "  (fallback look; expected explicit look)"
+                    suffix = f"  (fallback look: {reason}; expected explicit look)"
                 elif fallback_look:
-                    suffix = f"  (fallback look; expected {expected_summary})"
+                    suffix = f"  (fallback look: {reason}; expected {expected_summary})"
                 else:
                     suffix = f"  (expected {expected_summary})"
                 lines.append(
@@ -594,6 +713,11 @@ async def run_set(
     else:
         lines.append(
             f"Summary [{mode}]: {passed}/{completed} passed, total {total_ms:.0f} ms, p50 {median_ms:.0f} ms, fallbacks {fallbacks}"
+            + (
+                f", reasons {dict(sorted(fallback_reasons.items()))}"
+                if fallback_reasons
+                else ""
+            )
         )
     return passed, completed, total_ms, median_ms, lines
 
@@ -608,15 +732,16 @@ async def run_all(
     vocabulary: str | None = None,
     http: httpx.AsyncClient | None = None,
 ) -> tuple[bool, list[str]]:
+    # A trailing slash is dropped, as the gateway's settings do; an empty variable means the default.
     resolved_url = (
         base_url
         if base_url is not None
-        else os.environ.get("EXECUTOR_BASE_URL", DEFAULT_EXECUTOR_URL)
-    )
+        else os.environ.get("EXECUTOR_BASE_URL") or DEFAULT_EXECUTOR_URL
+    ).rstrip("/")
     resolved_model = (
         model
         if model is not None
-        else os.environ.get("EXECUTOR_MODEL", DEFAULT_EXECUTOR_MODEL)
+        else os.environ.get("EXECUTOR_MODEL") or DEFAULT_EXECUTOR_MODEL
     )
     resolved_reasoning = (
         reasoning
@@ -673,6 +798,9 @@ async def run_all(
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    # The lines quote Chinese cases; written to a file or a pipe on Windows, stdout would otherwise use the locale
+    # encoding and the first such line would end the report with an error.
+    sys.stdout.reconfigure(encoding="utf-8")
     try:
         ok, lines = asyncio.run(run_all(args or None))
     except UnknownPlatformError as error:

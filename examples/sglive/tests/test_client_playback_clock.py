@@ -1,4 +1,4 @@
-"""Regression tests for SGLive client playback, task status and microphone cleanup."""
+"""Regression tests for SGLive client playback, task status, microphone cleanup and the choice of devices."""
 
 import json
 import re
@@ -46,6 +46,7 @@ const makeElement = (id) => ({
   },
   prepend(child) { this.children.unshift(child); },
   appendChild(child) { this.children.push(child); },
+  replaceChildren(...children) { this.children = children; },
   get firstChild() {
     const arr = this.children;
     return arr.length ? { remove() { arr.shift(); } } : null;
@@ -110,6 +111,7 @@ class FakeAudioContext {
     this.currentTime = 0;
     this.closed = 0;
     this.starts = [];
+    this.buffers = [];
     this.disconnected = 0;
     this.destination = {};
     this.audioWorklet = { async addModule() {} };
@@ -122,11 +124,12 @@ class FakeAudioContext {
     return { connect() {}, disconnect: () => this.disconnected++ };
   }
   createBuffer(channels, length, sampleRate) {
-    const data = new Float32Array(length);
-    firstBuffer ??= data;
+    const samples = Array.from({ length: channels }, () => new Float32Array(length));
+    this.buffers.push(samples);
+    firstBuffer ??= samples[0];
     return {
       duration: length / sampleRate,
-      getChannelData: () => data,
+      getChannelData: index => samples[index],
     };
   }
   createBufferSource() {
@@ -157,6 +160,7 @@ const sandbox = {
     createElement: (tag) => makeElement(tag),
   },
   location: { host: "localhost:8000" },
+  localStorage: {},
   WebSocket: FakeWebSocket,
   AudioContext: FakeAudioContext,
   AudioWorkletNode: FakeAudioWorkletNode,
@@ -206,6 +210,104 @@ const dispatchKey = (key) => {
   }
 };
 """
+
+TTS_SETUP_JS = (
+    PLAYBACK_SCENARIO_JS
+    + r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const speak = speechId => emit({ type: "tts_audio", speech_id: speechId, pcm: makePcmBase64(0.25) });
+"""
+)
+
+TTS_STEREO_JS = (
+    TTS_SETUP_JS
+    + r"""
+const samples = Buffer.alloc(8);
+[-32768, 16384, -8192, 32767].forEach((value, index) => samples.writeInt16LE(value, 2 * index));
+const stereo = { type: "tts_audio", speech_id: 1, pcm: samples.toString("base64"), sample_rate: 16000, channels: 2 };
+emit(stereo);
+emit(stereo);
+emit({ type: "tts_done", speech_id: 1 });
+assert.equal(contexts.length, 1);
+assert.equal(contexts[0].closed, 0);
+assert.equal(contexts[0].sampleRate, 16000);
+assert.deepEqual(contexts[0].starts, [0, 2 / 16000]);
+const [left, right] = contexts[0].buffers[0];
+assert.deepEqual([...left], [-1, -0.25]);
+assert.deepEqual([...right], [0.5, 32767 / 32768]);
+assert.equal(getElement("log").children.length, 0);
+
+sendAudio(0.5);
+sendAudio(0.25);
+assert.equal(contexts[0].closed, 1);
+assert.equal(contexts[1].sampleRate, 24000);
+assert.equal(contexts[1].buffers[0].length, 1);
+assert.deepEqual(contexts[1].starts, [0, 0.5]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_STOP_JS = (
+    TTS_SETUP_JS
+    + r"""
+speak(1);
+speak(1);
+emit({ type: "tts_stop", speech_id: 1, reason: "superseded" });
+assert.equal(contexts[0].closed, 1);
+speak(1);
+assert.equal(contexts.length, 1);
+speak(2);
+speak(1);
+assert.deepEqual(contexts[1].starts, [0]);
+getElement("stop").onclick();
+speak(2);
+assert.equal(contexts[1].closed, 1);
+assert.equal(contexts.length, 2);
+assert.deepEqual(sent, [{ type: "stop" }]);
+emit({ type: "tts_stop", speech_id: 3 });
+speak(3);
+assert.equal(contexts.length, 2);
+speak(4);
+assert.deepEqual(contexts[2].starts, [0]);
+emit({ type: "stopped", reason: "voice" });
+speak(4);
+assert.equal(contexts[2].closed, 1);
+assert.equal(contexts.length, 3);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_BARGE_IN_JS = (
+    TTS_SETUP_JS
+    + r"""
+// Full-duplex front audio keeps playing on speech_started when TTS is off.
+sendAudio(0.5);
+emit({ type: "speech_started" });
+assert.equal(contexts.length, 1);
+assert.equal(contexts[0].closed, 0);
+sendAudio(0.25);
+assert.deepEqual(contexts[0].starts, [0, 0.5]);
+
+// TTS audio stops immediately on speech_started and drops late chunks.
+speak(1);
+speak(1);
+emit({ type: "speech_started" });
+assert.equal(contexts[0].closed, 1);
+speak(1);
+assert.equal(contexts.length, 1);
+assert.deepEqual(sent, []);
+speak(2);
+assert.deepEqual(contexts[1].starts, [0]);
+
+// Switching back to front_audio keeps front audio playing on speech_started.
+sendAudio(0.5);
+emit({ type: "speech_started" });
+assert.equal(contexts[1].closed, 0);
+assert.deepEqual(contexts[1].starts, [0, 0.25]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
 
 LOCAL_STOP_JS = r"""
 // Cycle 1: initial playback semantics (immediate start, back-to-back queueing, jump forward after gap)
@@ -289,7 +391,7 @@ const status = index => row(index).children[1].dataset.status;
 const taskState = () => getElement("taskState").dataset.state;
 const tracks = [];
 function makeTrack() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return track;
 }
@@ -359,7 +461,7 @@ async function run() {
   emit({ type: "stopped", reason: "button" });
   assert.equal(taskState(), "completed");
 
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   await getElement("mic").onclick();
   assert.equal(tracks[0].stopped, 0);
   assert.equal(getElement("mic").dataset.listening, "true");
@@ -391,7 +493,7 @@ const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const lastState = () => sent.filter(event => event.type === "mic_state").at(-1);
 const tracks = [];
 function makeStream() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return { getTracks: () => [track] };
 }
@@ -411,7 +513,7 @@ async function run() {
   emit({ type: "mic_state", active: true, pending: false });
   assert.equal(getElement("desktopMicPrompt").hidden, true);
   assert.equal(getElement("desktopSummary").textContent, "桌面模式 · 正在监听");
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   const start = emit({ type: "mic_control", active: true });
   assert.deepEqual(lastState(), { type: "mic_state", active: false, pending: true });
   await start;
@@ -479,14 +581,14 @@ const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const tracks = [];
 function makeStream() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return { getTracks: () => [track] };
 }
 async function run() {
   activeWs.onopen();
   emit({ type: "session_state", connected: true, native_controls: true });
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   await emit({ type: "mic_control", active: true });
   const eventCount = sent.length;
   emit({ type: "session_state", connected: true, native_controls: false });
@@ -514,8 +616,8 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 LATE_WORKLET_SCENARIO_JS = r"""
 const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
-const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
-sandbox.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } };
+const track = Object.assign(new EventTarget(), { stopped: 0, stop() { this.stopped++; }, getSettings: () => ({}) });
+sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [track] }) } };
 let finishModule, reachedModule;
 const modulePending = new Promise(resolve => { reachedModule = resolve; });
 sandbox.AudioContext = class extends FakeAudioContext {
@@ -533,6 +635,7 @@ async function run() {
   const opening = emit({ type: "mic_control", active: true });
   await modulePending;
   if ("__ENDING__" === "mute") await emit({ type: "mic_control", active: false });
+  else if ("__ENDING__" === "unplug") track.dispatchEvent(new Event("ended"));
   else activeWs.close();
   finishModule();
   await opening;
@@ -588,15 +691,15 @@ console.log(JSON.stringify({ passed: true }));
 
 DUPLICATE_PAGE_SCENARIO_JS = r"""
 const assert = require("assert").strict;
-const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
-sandbox.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } };
+const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
+sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [track] }) } };
 async function run() {
   activeWs.onopen();
   await getElement("mic").onclick();
   assert.equal(workletNodes.length, 1);
   const worklet = workletNodes[0];
   const deliverAudio = worklet.port.onmessage;
-  deliverAudio({ data: new Int16Array(2048).buffer });
+  deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   activeWs.close(4001);
   assert.equal(track.stopped, 1);
@@ -605,7 +708,7 @@ async function run() {
   assert.equal(worklet.port.onmessage, null);
   assert.equal(getElement("mic").disabled, true);
   assert.match(getElement("status").textContent, /另一个 SGLive 页面正在使用/);
-  deliverAudio({ data: new Int16Array(2048).buffer });
+  deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   console.log(JSON.stringify({ passed: true }));
 }
@@ -826,6 +929,233 @@ console.log(JSON.stringify({passed: true}));
 """
 
 
+NONTERMINAL_ERROR_CONFIRM_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+const lastAction = () => {
+  const rows = getElement("activity").children;
+  assert.ok(rows.length > 0, "expected at least one action row");
+  const item = rows[rows.length - 1];
+  return {
+    status: item.children[1].dataset.status,
+    message: item.children[2].textContent,
+  };
+};
+
+// 1. Non-terminal error (terminal: false) preserves an open confirmation and waiting row.
+emit({type: "task", text: "发送邮件", route: "look"});
+emit({type: "action_started", action_id: 1, action: {action: "click", target: "发送"}});
+emit({type: "confirm_request", id: 7, desktop: false, action: {action: "click", target: "发送"}});
+assert.equal(getElement("confirm").style.display, "block");
+assert.equal(getElement("yes").hidden, false);
+assert.equal(lastAction().status, "waiting");
+
+emit({type: "error", terminal: false, message: "ConnectTimeout: ASR timeout"});
+assert.equal(getElement("confirm").style.display, "block");
+assert.equal(getElement("yes").hidden, false);
+assert.equal(getElement("taskState").dataset.state, "working");
+assert.equal(getElement("taskState").textContent, "等待你的确认");
+assert.match(getElement("taskResult").textContent, /ConnectTimeout: ASR timeout/);
+assert.equal(getElement("voiceState").textContent, "出现错误");
+assert.equal(lastAction().status, "waiting");
+assert.equal(lastAction().message, "");
+
+getElement("yes").onclick();
+assert.deepEqual(sent.pop(), {type: "confirm", id: 7, ok: true});
+assert.equal(getElement("confirm").style.display, "none");
+emit({type: "action", action_id: 1, status: "succeeded", action: {action: "click", target: "发送"}});
+assert.equal(lastAction().status, "succeeded");
+emit({type: "done", status: "completed", answer: "已发送"});
+
+// 2. Omitted-terminal front error preserves desktop confirmation and waiting row.
+emit({type: "task", text: "删除草稿", route: "look"});
+emit({type: "action_started", action_id: 2, action: {action: "click", target: "删除"}});
+emit({type: "confirm_request", id: 8, desktop: true, action: {action: "click", target: "删除"}});
+emit({type: "error", message: "front closed: ws closed"});
+assert.equal(getElement("confirm").style.display, "block");
+assert.equal(getElement("yes").hidden, true);
+assert.equal(getElement("taskState").textContent, "等待你的确认");
+assert.equal(lastAction().status, "waiting");
+emit({type: "declined"});
+assert.equal(getElement("confirm").style.display, "none");
+assert.equal(lastAction().status, "cancelled");
+assert.equal(getElement("taskState").dataset.state, "cancelled");
+
+// 3. Ordinary in-flight action survives both terminal: false and omitted-terminal errors.
+emit({type: "task", text: "打开页面", route: "look"});
+emit({type: "action_started", action_id: 3, action: {action: "click", target: "链接"}});
+emit({type: "error", terminal: false, message: "ConnectTimeout: ASR timeout"});
+assert.equal(lastAction().status, "pending");
+assert.equal(getElement("taskState").dataset.state, "working");
+emit({type: "error", message: "front: RuntimeError: stream closed"});
+assert.equal(lastAction().status, "pending");
+assert.equal(getElement("taskState").dataset.state, "working");
+emit({type: "action", action_id: 3, status: "succeeded", action: {action: "click", target: "链接"}});
+assert.equal(lastAction().status, "succeeded");
+emit({type: "done", status: "completed", answer: "已打开"});
+
+// 4. Terminal error still dismisses confirmation, fails the pending row, and ends the task.
+emit({type: "task", text: "提交表单", route: "look"});
+emit({type: "action_started", action_id: 4, action: {action: "click", target: "提交"}});
+emit({type: "confirm_request", id: 9, desktop: false, action: {action: "click", target: "提交"}});
+emit({type: "error", terminal: true, message: "RuntimeError: browser crashed"});
+assert.equal(getElement("confirm").style.display, "none");
+assert.equal(lastAction().status, "failed");
+assert.equal(lastAction().message, "RuntimeError: browser crashed");
+assert.equal(getElement("taskState").dataset.state, "failed");
+
+// 5. Standalone error while idle still reports failure.
+emit({type: "error", terminal: false, message: "ConnectTimeout: idle ASR"});
+assert.equal(getElement("taskState").dataset.state, "failed");
+assert.equal(getElement("taskState").textContent, "发生错误");
+emit({type: "error", message: "front: ConnectionError: offline"});
+assert.equal(getElement("taskState").dataset.state, "failed");
+assert.equal(getElement("taskState").textContent, "发生错误");
+
+console.log(JSON.stringify({passed: true}));
+"""
+
+
+LATE_JOIN_ERROR_CONFIRM_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({data: JSON.stringify(event)});
+const row = () => {
+  const item = getElement("activity").children[0];
+  return {
+    status: item.children[1].dataset.status,
+    message: item.children[2].textContent,
+  };
+};
+
+// Fresh client joining mid-task (no task event) preserves confirmation across non-terminal errors.
+emit({type: "action_started", action_id: 1, action: {action: "click", target: "付款"}});
+emit({type: "confirm_request", id: 10, desktop: false, action: {action: "click", target: "付款"}});
+emit({type: "error", terminal: false, message: "ConnectTimeout: ASR timeout"});
+emit({type: "error", message: "front closed: ws closed"});
+assert.equal(getElement("confirm").style.display, "block");
+assert.equal(row().status, "waiting");
+assert.equal(getElement("taskState").textContent, "等待你的确认");
+
+// A terminal error still dismisses confirmation and fails the waiting row.
+emit({type: "error", terminal: true, message: "RuntimeError: session crashed"});
+assert.equal(getElement("confirm").style.display, "none");
+assert.equal(row().status, "failed");
+assert.equal(row().message, "RuntimeError: session crashed");
+assert.equal(getElement("taskState").dataset.state, "failed");
+
+console.log(JSON.stringify({passed: true}));
+"""
+
+
+DEVICES_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const plugged = ["default", "usb", "busy"];
+const requested = [];
+const tracks = [];
+const states = () => sent.splice(0).filter((event) => event.type === "mic_state").map((event) => event.active ? "listening" : event.pending ? "opening" : "paused");
+let allowed = false;
+sandbox.Blob = class { constructor(parts) { this.source = parts.join(""); } };
+sandbox.URL = { createObjectURL: (blob) => blob.source, revokeObjectURL() {} };
+sandbox.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
+sandbox.AudioContext = class extends FakeAudioContext {
+  constructor(options) {
+    super(options);
+    this.sinks = [];
+    this.audioWorklet.addModule = async (source) => vm.runInNewContext(source, {
+      sampleRate: this.sampleRate,
+      AudioWorkletProcessor: class {},
+      registerProcessor: (name, Processor) => { this.processor = new Processor(); },
+    });
+  }
+  async setSinkId(id) { this.sinks.push(id); }
+};
+sandbox.navigator = { mediaDevices: {
+  enumerateDevices: async () => plugged.flatMap((deviceId) => ["audioinput", "audiooutput"].map((kind) => ({ kind, deviceId, label: deviceId }))),
+  async getUserMedia({ audio }) {
+    const wanted = audio.deviceId.exact;
+    if (!allowed) throw Object.assign(new Error(""), { name: "NotAllowedError" });
+    requested.push(wanted ?? null);
+    if (wanted === "busy") throw Object.assign(new Error(""), { name: "NotReadableError" });
+    if (wanted && !plugged.includes(wanted)) throw Object.assign(new Error(""), { name: "OverconstrainedError" });
+    const track = { label: wanted ?? "default", stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({ deviceId: track.label }) };
+    tracks.push(track);
+    return { getTracks: () => [track] };
+  },
+} };
+const hear = (sample, seconds) => {
+  const node = workletNodes.at(-1);
+  node.context.processor.port = { postMessage: (data) => node.port.onmessage({ data }) };
+  for (let heard = 0; heard < seconds; heard += 0.128) node.context.processor.process([[new Float32Array(2048).fill(sample)]]);
+  return getElement("silentMicrophone").hidden ? null : getElement("silentMicrophone").textContent;
+};
+const choose = (id, deviceId) => { getElement(id).value = deviceId; return getElement(id).onchange(); };
+const start = () => getElement("mic").onclick();
+
+async function run() {
+  activeWs.onopen();
+  const { navigator } = sandbox;
+  sandbox.navigator = {};
+  await start();
+  assert.match(getElement("micStatus").textContent, /无法打开麦克风/);
+  assert.equal(getElement("mic").disabled, false);
+  sandbox.navigator = navigator;
+
+  allowed = true;
+  await start();
+  assert.match(getElement("micStatus").textContent, /麦克风已开启/);
+  assert.equal(hear(1 / 32768, 10), null);
+  assert.equal(hear(0, 2), null);
+  assert.equal(hear(0.1, 0.1), null);
+  assert.equal(hear(0, 2), null);
+  assert.match(hear(0, 4), /「default」没有声音/);
+  assert.deepEqual(sandbox.localStorage, {});
+
+  states();
+  await choose("microphone", "usb");
+  assert.deepEqual(states(), ["opening", "listening"]);
+  assert.equal(getElement("silentMicrophone").hidden, true);
+  assert.equal(hear(0.1, 1), null);
+  assert.deepEqual(tracks.map((track) => track.stopped), [1, 0]);
+
+  await choose("microphone", "busy");
+  assert.deepEqual(states(), []);
+  assert.match(getElement("micStatus").textContent, /新选的麦克风打不开/);
+  assert.deepEqual([getElement("microphone").value, getElement("microphone").disabled, sandbox.localStorage.microphone, tracks[1].stopped], ["usb", false, "usb", 0]);
+
+  await start();
+  await start();
+  assert.equal(requested.at(-1), "usb");
+  states();
+
+  const switching = choose("microphone", "default");
+  await start();
+  await switching;
+  assert.deepEqual(states(), ["paused"]);
+  assert.deepEqual(tracks.map((track) => track.stopped), [1, 1, 1, 1]);
+  assert.equal(sandbox.localStorage.microphone, "usb");
+  await choose("microphone", "usb");
+  assert.deepEqual([states(), tracks.length], [[], 4]);
+
+  sendAudio(0.1);
+  await choose("speaker", "usb");
+  getElement("stop").onclick();
+  sendAudio(0.1);
+  assert.deepEqual(contexts.filter((context) => context.sampleRate === 24000).map((context) => context.sinks), [["usb"], ["usb"]]);
+
+  plugged.splice(1);
+  requested.length = 0;
+  await start();
+  assert.deepEqual(requested, ["usb", null]);
+  assert.deepEqual([getElement("microphone").value, sandbox.localStorage.microphone], ["default", "usb"]);
+  hear(0, 4);
+  activeWs.close();
+  assert.deepEqual([tracks.at(-1).stopped, getElement("microphone").disabled, getElement("silentMicrophone").hidden], [1, true, true]);
+  console.log(JSON.stringify({ passed: true }));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
     def run_client_harness(self, scenario: str = PLAYBACK_SCENARIO_JS) -> dict:
@@ -835,7 +1165,7 @@ class ClientPlaybackClockTest(unittest.TestCase):
             ["node", "-e", HARNESS_SETUP_JS + scenario, str(CLIENT_HTML)],
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
         return json.loads(proc.stdout)
 
@@ -851,10 +1181,31 @@ class ClientPlaybackClockTest(unittest.TestCase):
             self.run_client_harness(ERROR_SUBTITLE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_nonterminal_errors_preserve_pending_confirmations_and_actions(
+        self,
+    ) -> None:
+        self.assertEqual(
+            self.run_client_harness(NONTERMINAL_ERROR_CONFIRM_SCENARIO_JS),
+            {"passed": True},
+        )
+        self.assertEqual(
+            self.run_client_harness(LATE_JOIN_ERROR_CONFIRM_SCENARIO_JS),
+            {"passed": True},
+        )
+
     def test_model_subtitles_and_question_bound_replies(self) -> None:
         self.assertEqual(
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
+
+    def test_tts_stereo_frames_and_front_audio_use_their_own_rates(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_STEREO_JS), {"passed": True})
+
+    def test_tts_discards_late_chunks_after_gateway_or_local_stop(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_STOP_JS), {"passed": True})
+
+    def test_speech_started_interrupts_playback_without_waiting_for_stop(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_BARGE_IN_JS), {"passed": True})
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(PLAYBACK_SCENARIO_JS + LOCAL_STOP_JS)
@@ -943,14 +1294,49 @@ console.log(JSON.stringify({passed: true}));
             self.run_client_harness(MIC_CONTROL_SCENARIO_JS), {"passed": True}
         )
 
+    def test_microphone_pause_clears_pending_speech_and_preserves_task(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+activeWs.onopen();
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+assert.equal(getElement("voiceState").textContent, "正在识别语音…");
+emit({ type: "mic_state", active: false, pending: true });
+assert.equal(getElement("voiceState").textContent, "正在识别语音…");
+emit({ type: "mic_state", active: false, pending: false });
+assert.equal(getElement("voiceState").textContent, "已暂停监听");
+assert.equal(getElement("heard").textContent, "—");
+assert.equal(vm.runInNewContext("pendingSpeech", sandbox), false);
+
+emit({ type: "task", text: "Existing task", route: "look" });
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+emit({ type: "mic_state", active: false, pending: false });
+assert.equal(getElement("voiceState").textContent, "已暂停监听");
+assert.equal(getElement("task").textContent, "Existing task");
+assert.equal(vm.runInNewContext("taskActive", sandbox), true);
+emit({ type: "user_text", text: "Committed request", partial: false });
+emit({ type: "task", text: "Committed request", route: "look" });
+assert.equal(getElement("voiceState").textContent, "指令已接收");
+assert.equal(getElement("task").textContent, "Committed request");
+assert.equal(vm.runInNewContext("taskActive", sandbox), true);
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
     def test_native_fallback_keeps_browser_controls_and_microphone(self) -> None:
         self.assertEqual(
             self.run_client_harness(NATIVE_FALLBACK_SCENARIO_JS), {"passed": True}
         )
 
-    def test_late_worklet_setup_cannot_restart_muted_or_closed_capture(self) -> None:
+    def test_late_worklet_setup_cannot_restart_cancelled_capture(self) -> None:
         """Finishing asynchronous worklet loading must not resurrect a cancelled mic."""
-        for ending in ("mute", "close"):
+        for ending in ("mute", "close", "unplug"):
             with self.subTest(ending=ending):
                 self.assertEqual(
                     self.run_client_harness(
@@ -958,6 +1344,13 @@ console.log(JSON.stringify({passed: true}));
                     ),
                     {"passed": True},
                 )
+
+    def test_a_dead_microphone_is_named_and_can_be_replaced(self) -> None:
+        """A virtual default microphone delivered only zeros while the page kept saying it was listening."""
+        self.assertEqual(
+            self.run_client_harness(PLAYBACK_SCENARIO_JS + DEVICES_SCENARIO_JS),
+            {"passed": True},
+        )
 
     def test_duplicate_page_close_releases_capture_and_explains_the_close(self) -> None:
         """A duplicate page must stop audio and retain the specific close reason."""

@@ -20,6 +20,9 @@ func (a taskAnswerViewState) pasteText() string {
 	if a.Result != nil && a.Result.Kind == "summary" && a.Result.Summary != a.Give {
 		return a.Result.Summary + "\n\n" + a.Result.Previews[0].URL
 	}
+	if a.inline != nil {
+		return a.inline.plain
+	}
 	return a.Give
 }
 

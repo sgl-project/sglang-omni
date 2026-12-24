@@ -334,25 +334,12 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 			actions.stopTask(draft.To)
 		}
 	})
-}
-
-func taskStopButton(c *ui.Context) bool {
-	button := ui.ButtonBase(c).Size(layout.CardBtn, layout.CardBtn).Radius(layout.CardBtn / 2).Center().Shrink(0).
-		Label(i18n.T("Stop")).Tooltip(i18n.T("Stop task") + " (⌘.)")
-	fill := c.Theme().Accent
-	if button.Hovered() {
-		fill = c.Theme().AccentHover
+	// The buttons work on the draft too: a press on Send must not release the task.
+	focused, was := field.Focused() || foot.FocusWithin(), ui.Local(field, "focused", func() bool { return false })
+	if *was && !focused && !draft.Sending {
+		actions.leaveTaskDraft()
 	}
-	return button.Background(fill).Children(func() {
-		ui.Box(c).Size(10, 10).Radius(2).Background(c.Theme().AccentText)
-	}).Clicked()
-}
-
-func taskSendButton(c *ui.Context, draft *taskDraftViewState, ready bool) bool {
-	if draft.Voice != nil {
-		return cardPrimary(c.Key("send"), i18n.T("Send"), i18n.T("Send (Enter)"), ready)
-	}
-	return primaryButton(c.Key("send"), i18n.T("Send")).Disabled(!ready).Clicked()
+	*was = focused
 }
 
 // Stop only ends recording. The user reviews the draft before sending.

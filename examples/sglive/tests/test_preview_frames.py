@@ -1,6 +1,7 @@
 """Preview subscriptions on the gateway WebSocket."""
 
 import asyncio
+import base64
 import json
 import os
 import unittest
@@ -8,12 +9,15 @@ from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, Mock, patch
 
 from gateway import server
-from gateway.executor import Tabs
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway
+from gateway.session.gateway import Gateway
+from patching import patched
 
 
 class PreviewTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         self.addAsyncCleanup(self.gateway.http.aclose)
         self.page = AsyncMock(url="about:blank")
         self.page.title.return_value = "Mail"
@@ -21,15 +25,16 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.tabs = Tabs([self.page])
         self.socket = AsyncMock(headers={})
         self.enterContext(patch.object(server, "gateway", self.gateway))
-        self.enterContext(patch.object(server, "FRONT_WS", ""))
-        self.enterContext(patch.object(server, "DESKTOP", False))
-        self.enterContext(patch.object(server, "SESSION_LOG", os.devnull))
+        self.enterContext(patched("session", "FRONT_WS", ""))
+        self.enterContext(patched("session", "DESKTOP", False))
+        self.enterContext(patch.object(gateway, "SESSION_LOG", os.devnull))
 
     async def tick(self, count: int = 1) -> None:
-        with patch.object(server, "asyncio", wraps=asyncio) as clock:
+        with patched("session", "asyncio", wraps=asyncio) as clock:
             clock.sleep = AsyncMock(side_effect=[None] * count)
             with self.assertRaises(StopAsyncIteration):
                 await self.gateway.frame_loop()
+        await asyncio.sleep(0)
 
     async def connect(self, events: AsyncIterator[dict]) -> None:
         async def receive():
@@ -48,7 +53,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
         async def send(text: str) -> None:
             kind = json.loads(text)["type"]
-            if kind == "frame" and not received:
+            if kind == "frame" and received == ["ready"]:
                 await asyncio.Event().wait()
             received.append(kind)
 
@@ -56,7 +61,8 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             yield {"type": "hello", "pid": 12, "frames": False}
             await self.tick()
             await self.gateway.broadcast({"type": "stopped"})
-            self.assertEqual(received, ["stopped"])
+            await asyncio.sleep(0)
+            self.assertEqual(received, ["ready", "stopped"])
             self.assertEqual(
                 [
                     json.loads(c.args[0])["type"]
@@ -67,7 +73,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             yield {"type": "hello", "frames": True}
             self.assertEqual(self.gateway.client_process_id, 12)
             await self.tick()
-            self.assertEqual(received, ["stopped", "frame"])
+            self.assertEqual(received, ["ready", "stopped", "frame"])
             yield {"type": "hello", "frames": False}
 
         self.socket.send_text.side_effect = send
@@ -76,6 +82,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_only_the_executor_and_front_need_a_screenshot(self) -> None:
         async def messages():
+            self.socket.send_text.reset_mock()
             yield {"type": "hello", "frames": False}
             with patch.object(self.gateway.tabs, "follow") as follow:
                 await self.tick()
@@ -86,17 +93,62 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             self.page.screenshot.assert_awaited_once()
             self.page.screenshot.reset_mock()
             self.gateway.front = AsyncMock()
-            with patch.object(server, "time", Mock(monotonic=Mock(return_value=100))):
+            with patched(
+                "session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)
+            ):
                 await self.tick(2)
             self.page.screenshot.assert_awaited_once()
             self.page.title.assert_not_awaited()
             self.gateway.front.send.assert_awaited_once()
-            self.socket.send_text.assert_not_awaited()
+            events = [json.loads(c.args[0]) for c in self.socket.send_text.mock_calls]
+            upload = {"type": "screen_upload", "id": events[0]["id"]}
+            self.assertEqual(
+                events, [{**upload, "state": "start"}, {**upload, "state": "end"}]
+            )
 
         await self.connect(messages())
 
+    async def test_tab_switch_while_reading_titles_drops_the_old_frame(self) -> None:
+        """Two tabs can share a URL while showing different content."""
+        other = AsyncMock(url=self.page.url)
+        other.title.return_value = "Draft"
+        other.screenshot.return_value = b"draft"
+        self.gateway.tabs.pages.append(other)
+        self.gateway.clients.add(self.socket)
+
+        async def switch_tab() -> str:
+            self.gateway.tabs.index = 1
+            return "Mail"
+
+        self.page.title.side_effect = switch_tab
+        await self.tick(2)
+        self.socket.send_text.assert_awaited_once()
+        frame = json.loads(self.socket.send_text.await_args.args[0])
+        self.assertEqual(frame["active"], 1)
+        self.assertEqual(frame["tabs"], ["Mail", "Draft"])
+        self.assertEqual(base64.b64decode(frame["jpeg"]), b"draft")
+
+    async def test_navigation_during_capture_skips_the_stale_front_frame(self) -> None:
+        """A stale screenshot must not delay the next image sent to the front."""
+        self.gateway.clients.add(self.socket)
+        self.gateway.without_frames.add(self.socket)
+        self.gateway.front = AsyncMock()
+
+        async def navigate(*, type: str, quality: int, timeout: int) -> bytes:
+            self.page.url = "https://example.org/inbox"
+            self.page.screenshot.side_effect = None
+            return b"stale"
+
+        self.page.screenshot.side_effect = navigate
+        with patched("session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)):
+            await self.tick(2)
+        self.gateway.front.send.assert_awaited_once()
+        frame = json.loads(self.gateway.front.send.await_args.args[0])
+        self.assertEqual(base64.b64decode(frame["image"]), b"image")
+
     async def test_only_boolean_preferences_change_the_subscription(self) -> None:
         async def messages():
+            self.socket.send_text.reset_mock()
             yield {"type": "hello", "frames": 0}
             await self.tick()
             self.socket.send_text.assert_awaited_once()

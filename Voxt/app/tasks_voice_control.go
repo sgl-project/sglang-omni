@@ -56,7 +56,7 @@ func (a *app) controlTaskByVoice(text, to string) bool {
 		if s.State != harness.Stopped && s.State != harness.Failed && !(s.State == taskInterrupted && s.ID != "") {
 			return false
 		}
-		if !a.prefs.Features.TaskTold || taskNeedsReview(s) || taskNeedsReview(item.snap) || a.taskModelProblem(item) != nil {
+		if !a.prefs.Features.TaskTold || taskNeedsReview(s, false) || taskNeedsReview(item.snap, false) || a.taskModelProblem(item) != nil {
 			return false
 		}
 		resume = true

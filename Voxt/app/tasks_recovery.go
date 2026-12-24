@@ -16,11 +16,14 @@ func (item *taskItem) needsTaskSource() bool {
 // A tool can complete externally before its response arrives. In particular,
 // a failed click or a tool call missing its saved input is not proof that a
 // submission failed. Require new instructions rather than replaying a turn.
-func taskNeedsReview(s harness.Snapshot) bool {
+func taskNeedsReview(s harness.Snapshot, retryDictation bool) bool {
 	if s.Reason == harness.ReasonFollowUp || s.Reason == harness.ReasonStop {
 		return true
 	}
 	for _, step := range s.Steps {
+		if retryDictation && step.Tool == screenTool && step.Dictation && step.Done && step.Failed && !step.Denied {
+			continue
+		}
 		if step.NeedsReview() {
 			return true
 		}
@@ -38,7 +41,7 @@ func taskReviewRecovery(translator *i18n.Translator, task *taskViewState, in tas
 		task.Result = &taskResult{Kind: "mail", Mail: &local.draft, edit: &local}
 		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Your edited draft is still here. The edits were not sent to the task model."))
 	}
-	if in.MissingSource && !taskNeedsReview(s) {
+	if in.MissingSource && !taskNeedsReview(s, in.RetryDictation) {
 		task.CanContinue = false
 		task.Note = strings.TrimSpace(task.Note + " " + translator.T("Add the files or selected text again and repeat your request."))
 		if task.Problem != nil && task.Problem.Action == taskFixContinue {
@@ -46,7 +49,7 @@ func taskReviewRecovery(translator *i18n.Translator, task *taskViewState, in tas
 		}
 		return
 	}
-	if !taskNeedsReview(s) && in.mailEdit == nil {
+	if !taskNeedsReview(s, in.RetryDictation) && in.mailEdit == nil {
 		return
 	}
 	task.CanContinue = false

@@ -1279,8 +1279,8 @@ class MultiProcessPipelineRunner:
         ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             try:
                 await self._coordinator.stop()  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"Coordinator stop failed during runner shutdown: {exc}")
             self._coordinator = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         else:
             pass

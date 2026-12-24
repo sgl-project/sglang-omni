@@ -28,6 +28,7 @@ type tasksActions interface {
 	newPanelTask()
 	reviewNewTask()
 	editTaskDraft(to string)
+	leaveTaskDraft()
 	sendTask()
 	talkToTask(id string)
 	taskMicrophone()

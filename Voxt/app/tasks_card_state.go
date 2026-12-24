@@ -46,6 +46,8 @@ type taskViewState struct {
 	// Status ("Working", "Result ready") is in Tone; Time is how long
 	// the turn took, or takes.
 	Status  string `json:"status"`
+	Hint    string `json:"hint,omitempty"`  // when a paused task goes on
+	Sends   bool   `json:"sends,omitempty"` // a screenshot is on its way to a model
 	Tone    string `json:"tone"`
 	Time    string `json:"time"`
 	Running bool   `json:"running"`
@@ -117,6 +119,10 @@ type taskStateInput struct {
 	FollowedSteps        int
 	NoDiff               bool
 	CanInsert            bool // there is an app to put the answer in
+	Sends                bool // a screenshot is on its way to a model (tasks_sglive.go)
+	Paused               bool // it waits while the user speaks or writes (tasks_sglive.go)
+	RetryDictation       bool
+	NoRepeat             bool // its words must not go out again by themselves (tasks_sglive_screen.go)
 	Reports              bool // the answer only says what it did to files
 	Executables          map[string]*taskExecutable
 	Launching            *taskExecutable
@@ -134,7 +140,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	if s.State.Busy() {
 		end = in.Now
 	}
-	task := taskViewState{ID: in.ID, HasDraft: in.HasDraft, Title: in.Title, Name: in.Name, Words: s.Words, Running: s.State.Busy(), Time: clock(max(end.Sub(s.Started), 0)),
+	task := taskViewState{ID: in.ID, HasDraft: in.HasDraft, Title: in.Title, Name: in.Name, Words: s.Words, Running: s.State.Busy(), Sends: in.Sends, Time: clock(max(end.Sub(s.Started), 0)),
 		CanInsert: in.CanInsert && taskGives(s), Reports: in.Reports}
 	task.Status, task.Tone = taskStatus(translator, s)
 	for i, turn := range in.Turns {
@@ -184,10 +190,19 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	task.CanContinue = s.State == harness.Stopped || s.State == taskInterrupted && s.ID != "" ||
 		task.Problem != nil && task.Problem.Action != taskFixContinue
 	taskReviewRecovery(translator, &task, in)
+	if in.NoRepeat {
+		task.CanContinue = false
+		if task.Problem != nil && task.Problem.Action == taskFixContinue {
+			task.Problem.Button, task.Problem.Action = "", ""
+		}
+	}
 	for _, ask := range s.Asks {
 		task.Asks = append(task.Asks, buildTaskAsk(translator, ask, in))
 	}
 	addTaskProgress(translator, &task, in)
+	if in.Paused {
+		task.Status, task.Hint = translator.T("Paused"), translator.T("It goes on after you send your words, or stop editing them.")
+	}
 	if !task.Running {
 		task.report = developerReport(translator, in)
 		task.Files = in.Files
@@ -388,11 +403,8 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	switch s.Reason {
 	case harness.ReasonPath:
 		return fix(translator.T("Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components."), "", "")
-	case reasonSGLiveAway, reasonSGLiveError:
-		problem := again(translator.T("Could not reach SGLive. Check that its gateway is running."))
-		if s.Reason == reasonSGLiveError {
-			problem.Text = translator.T("SGLive could not do this request.")
-		}
+	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveError:
+		problem := again(sgliveProblem(translator, s.Reason))
 		if s.Err != nil {
 			problem.Detail = s.Err.Error()
 		}

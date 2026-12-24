@@ -35,10 +35,10 @@ repos:
       - id: isort
         exclude: ^\.claude/skills/
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.11.10
+    rev: v0.15.1
     hooks:
       - id: ruff
-        args: [--select=F401, --fixable=F401]
+        args: [--isolated, --select=F401, --fixable=F401]
         files: ^(benchmarks/|docs/|examples/)
         exclude: \.ipynb$
       - id: ruff-check
