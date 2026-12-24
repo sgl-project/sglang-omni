@@ -375,7 +375,8 @@ def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> N
 def test_failures_are_rows(tmp_path: Path) -> None:
     server = ModelServer(
         {
-            words("sample.count_open"): ["HTTP 500"],
+            # A retried 500 would hit the same deadline as the endless wait.
+            words("sample.count_open"): ["HTTP 400"],
             words("sample.add_errand"): ["wait"],
         }
     )
@@ -386,7 +387,7 @@ def test_failures_are_rows(tmp_path: Path) -> None:
     )
     assert finished.returncode == 0, finished.stderr
     broken, endless = sorted(rows, key=lambda row: row["task"], reverse=True)
-    assert not broken["ok"] and "500" in broken["error"]
+    assert not broken["ok"] and "400" in broken["error"]
     assert not endless["ok"] and endless["error"] == "timeout"
     assert endless["action_count"] == 0 and endless["first_action_ms"] is None
     assert set(endless["actions"]) == {"wait"} and endless["total_ms"] >= 3000
