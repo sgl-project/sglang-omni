@@ -80,17 +80,37 @@ public enum ScreenAction {
     public static let click = "click"
 }
 
+/// What a press does in a web page.
+public struct ScreenPressed: Codable, Hashable, Sendable {
+    public static let button = "button"
+
+    /// Only button so far.
+    public var control: String
+    /// Its full name, which may be empty.
+    public var name: String
+    /// The addresses of the page and of those around it, as PageRules.address cuts them.
+    public var pages: [String]
+
+    public init(control: String, name: String, pages: [String]) {
+        self.control = control
+        self.name = name
+        self.pages = pages
+    }
+}
+
 /// Without target, result says why not.
 public struct ScreenTargetResult: Codable, Sendable {
     public var target: String?
     public var labels: [String]?
+    public var presses: [ScreenPressed]?
     /// ScreenOutcome.viewChanged or failed.
     public var result: String?
     public var message: String?
 
-    public init(target: String, labels: [String]) {
+    public init(target: String, _ found: PressFound) {
         self.target = target
-        self.labels = labels
+        labels = found.labels
+        presses = found.presses.isEmpty ? nil : found.presses
     }
 
     public init(_ miss: ScreenMiss) {

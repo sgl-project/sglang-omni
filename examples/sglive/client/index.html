@@ -594,8 +594,6 @@ ws.onmessage = (message) => {
     return;
   }
   if (e.type === "speech_started") {
-    stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
-    if (playKind === "tts") stopPlayback();
     pendingSpeech = true;
     $("heard").textContent = "…";
     $("voiceState").textContent = taskActive ? "正在听你说话 · 操作暂缓" : "正在听你说话…";

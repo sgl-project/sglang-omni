@@ -132,11 +132,14 @@ func (a *app) setMeetingPresentation(seconds int) {
 // setMeetingTranslateTarget sets the language live translation writes in
 // ("" = Automatic); a meeting translating now switches to it.
 func (a *app) setMeetingTranslateTarget(languageCode string) {
-	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = languageCode })
+	a.saveMeetingTarget(languageCode)
 	if a.meetMgr != nil && a.meetSnap.Translate != "" {
-		target, main := a.meetingTranslateTarget()
-		_ = a.meetMgr.SetTranslate(a.meetSnap.ID, target, main)
+		a.applyMeetingTarget(a.meetingTranslateTarget())
 	}
+}
+
+func (a *app) saveMeetingTarget(code string) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = code })
 }
 
 func (a *app) autosaveMeetingCorrectionStyle(changed, focused bool) {

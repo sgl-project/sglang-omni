@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 import anthropic
@@ -18,7 +19,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import DESKTOP, NOTES, STYLE, dump
+from gateway.executor.options import CLIENT, DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
@@ -30,6 +31,7 @@ from gateway.executor.prompts import (
     MOUSE_HOLD_HELP,
     NO_ACTION_NOTE,
     SYSTEM_PROMPT,
+    app_note,
     pixel_coords_sentence,
     tools_definitions,
     tools_prompt,
@@ -54,6 +56,9 @@ from playwright.async_api import Error as PlaywrightError
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 REQUEST = "Request: "
+# Waits before a step looks again after a lost reply; one more in a row ends the task.
+LOST_REPLY_WAITS_S = (1, 5, 20)
+LONGEST_WAIT_S = 60
 
 
 def pixel_to_grid(value: int, span: int) -> int:
@@ -69,8 +74,43 @@ def pixel_to_grid(value: int, span: int) -> int:
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
+def wait_after(error: Exception, lost_replies: int) -> float | None:
+    """How long to wait before asking again; None when asking again would not help."""
+    response = getattr(error, "response", None)
+    if lost_replies >= len(LOST_REPLY_WAITS_S) or isinstance(
+        error, (httpx.TimeoutException, anthropic.APITimeoutError)
+    ):
+        return None
+    elif response is None:
+        return LOST_REPLY_WAITS_S[lost_replies]
+    elif response.status_code == 504 or (
+        response.status_code != 429 and response.status_code < 500
+    ):
+        return None
+    else:
+        asked = response.headers.get("retry-after", "")
+        wait_s = max(
+            LOST_REPLY_WAITS_S[lost_replies], int(asked) if asked.isdecimal() else 0
+        )
+        return wait_s if wait_s <= LONGEST_WAIT_S else None
+
+
 class ModelCalls:
     """The part of the executor that talks to the model."""
+
+    lost_reply: Exception | None = None
+
+    async def until_lost(
+        self, response: AsyncIterator[tuple[dict, str | dict]]
+    ) -> AsyncIterator[tuple[dict, str | dict]]:
+        """The actions of a reply; a break ends them early and is kept in lost_reply."""
+        self.lost_reply = None
+        try:
+            async with aclosing(response) as actions:
+                async for action in actions:
+                    yield action
+        except (httpx.HTTPError, anthropic.APIError) as error:
+            self.lost_reply = error
 
     def clarified_task(self, task: str) -> str:
         if not self.clarifications:
@@ -455,9 +495,13 @@ class ModelCalls:
                 return
 
     async def offers(self, task: str) -> tuple[str, str]:
-        """The help on draw and on holding the mouse button, each only where the page or the request calls for it."""
-        if DESKTOP:
+        """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
+        if CLIENT:
             return "", ""
+        elif DESKTOP:
+            return "", app_note(await self.tabs.describe())
+        else:
+            pass
         try:
             offered = str(
                 await asyncio.wait_for(

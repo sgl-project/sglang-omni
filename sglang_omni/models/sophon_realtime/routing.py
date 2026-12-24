@@ -84,6 +84,13 @@ def wants_speech(payload: StagePayload) -> bool:
         return "audio" in output_modalities(payload)
 
 
+def says_text(payload: StagePayload) -> bool:
+    """A text the talker says as given (talker option text): the thinker is not asked."""
+    stage_params = payload.request.params.get("stage_params")
+    talker = stage_params.get("talker") if isinstance(stage_params, dict) else None
+    return isinstance(talker, dict) and isinstance(talker.get("text"), str)
+
+
 def stream_targets(payload: StagePayload | None) -> list[str]:
     """Stages that get the thinker's reply token by token in the speech pipeline."""
     if payload is None:
@@ -98,7 +105,12 @@ def stream_targets(payload: StagePayload | None) -> list[str]:
 
 
 def preprocessing_next_stages(request_id: str, output: StagePayload) -> list[str]:
-    return [THINKER, TALKER] if wants_speech(output) else [THINKER]
+    if says_text(output):
+        return [TALKER]
+    elif wants_speech(output):
+        return [THINKER, TALKER]
+    else:
+        return [THINKER]
 
 
 def thinker_stream_done_targets(request_id: str, output: StagePayload) -> list[str]:
@@ -107,7 +119,12 @@ def thinker_stream_done_targets(request_id: str, output: StagePayload) -> list[s
 
 def terminal_stages(request: OmniRequest) -> list[str]:
     payload = StagePayload(request_id="", request=request, data={})
-    return [DECODE, VOCODER] if wants_speech(payload) else [DECODE]
+    if says_text(payload):
+        return [VOCODER]
+    elif wants_speech(payload):
+        return [DECODE, VOCODER]
+    else:
+        return [DECODE]
 
 
 def project_preprocessing_to_talker(payload: StagePayload) -> StagePayload:

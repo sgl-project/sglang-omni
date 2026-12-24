@@ -89,21 +89,156 @@
         "selected": true
       },
       {
-        "id": "translate",
-        "title": "实时翻译",
-        "hint": "每句附上译文",
-        "selected": false
-      },
-      {
         "id": "captions",
         "title": "字幕",
-        "hint": "字幕条，原文和译文，像屏幕上的字幕",
+        "hint": "在字幕条中显示最新一句",
         "selected": false
       },
       {
         "id": "recording",
         "title": "录音",
         "hint": "仅麦克风",
+        "selected": false
+      }
+    ],
+    "target_title": "翻译",
+    "targets": [
+      {
+        "id": "auto",
+        "title": "自动",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "简体中文",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "英语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "zh-Hant",
+        "title": "繁体中文",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "日语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "韩语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "西班牙语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "法语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "德语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "意大利语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "葡萄牙语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "俄语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "荷兰语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "土耳其语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "波兰语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "乌克兰语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "阿拉伯语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "希伯来语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "印地语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "泰语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "越南语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "印度尼西亚语",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "马来语",
+        "hint": "",
         "selected": false
       }
     ],

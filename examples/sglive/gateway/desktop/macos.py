@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequen
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from types import EllipsisType
 
 import AppKit
 import ApplicationServices as AX
@@ -42,6 +43,7 @@ from gateway.executor.actions import (
     split_shortcut,
 )
 from gateway.executor.browser import check_hold_time
+from gateway.executor.checks import Unanswered
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -56,6 +58,8 @@ APP_IDS = {
 }
 IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3
+APP_OPEN_TIMEOUT_S = 8
+APP_FRONT_TIMEOUT_S = 4
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
 SETTLE_S = 0.4
 KEY_SETTLE_S = 0.12
@@ -413,15 +417,24 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
     workspace.openApplicationAtURL_configuration_completionHandler_(
         url, config, lambda app, error: result.set_result((app, error))
     )
-    app, error = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(result)), 8)
+    try:
+        app, error = await asyncio.wait_for(
+            asyncio.shield(asyncio.wrap_future(result)), APP_OPEN_TIMEOUT_S
+        )
+    except asyncio.TimeoutError as exc:
+        # Note (Jiaxin Deng): a big app is often still loading here; the bare timeout ended the whole task.
+        raise Unanswered(f"{name} is still opening") from exc
     if error:
         raise PlaywrightError(str(error))
-    deadline = time.monotonic() + 4
+    deadline = time.monotonic() + APP_FRONT_TIMEOUT_S
     while time.monotonic() < deadline:
         if front_app().processIdentifier() == app.processIdentifier():
             return
+        if app.isTerminated():
+            raise PlaywrightError(f"{name} quit right after it was opened")
         await asyncio.sleep(0.05)
-    raise PlaywrightError(f"{name} did not become the foreground application")
+    # Note (Jiaxin Deng): an app can register with macOS at once and then load for long before it comes to the front.
+    raise Unanswered(f"{name} is open but has not come to the front yet")
 
 
 class DesktopPage:
@@ -653,12 +666,20 @@ class DesktopPage:
                 "Foreground window or display changed; action cancelled"
             )
 
-    async def type_text(self, target: Target, text: str) -> None:
+    async def type_text(
+        self,
+        target: Target,
+        text: str,
+        expected_text_focus: AX.AXUIElementRef | None = None,
+    ) -> None:
         element = ax.focus(target.pid)
         ax.check_input(element, for_typing=True)
-        if element is None or not target.window:
+        if expected_text_focus is not None and element != expected_text_focus:
+            raise PlaywrightError("Keyboard focus changed; action cancelled")
+        elif element is None or not target.window:
             raise PlaywrightError("No focused text target")
-        chromium = is_chromium(target.pid)
+        else:
+            chromium = is_chromium(target.pid)
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
             *ax.PRESSED_ROLES,
@@ -690,12 +711,15 @@ class DesktopPage:
             self.check(target)
             type_characters(text)
             return
-        with ax.Paste(text):
+        with ax.Paste(text) as paste:
             self.check(target)
             ax.check_input(element, for_typing=True)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError("Text focus changed before paste")
-            keypress("Command+v")
+            elif not paste.owns_clipboard():
+                raise PlaywrightError("Clipboard changed before paste")
+            else:
+                keypress("Command+v")
             try:
                 await ax.wait_for_paste(element, before)
             except asyncio.CancelledError:
@@ -882,9 +906,16 @@ class DesktopPage:
         may_act: asyncio.Event | None = None,
         stopped: asyncio.Event | None = None,
         expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
-        expected_text_focus: AX.AXUIElementRef | None = None,
+        expected_text_focus: AX.AXUIElementRef | None | EllipsisType = ...,
     ) -> dict[str, str | tuple[float, float] | None] | None:
         kind = action["action"]
+        is_typing = kind in ("type", "type_text")
+        if expected_text_focus is ...:
+            expected_text_focus = None
+        elif is_typing and expected_text_focus is None:
+            raise PlaywrightError("No focused text target")
+        else:
+            pass
 
         def check_target() -> None:
             if target.generation != self.monitor.generation:
@@ -901,12 +932,16 @@ class DesktopPage:
                 hits = await self.settled_action_hits(target, action)
                 if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
-            if expected_text_focus is not None:
+            if expected_text_focus is not None and not is_typing:
                 current_focus = ax.focus(target.pid)
                 if current_focus != expected_text_focus or not ax.is_text_field(
                     current_focus
                 ):
                     raise PlaywrightError("Keyboard focus changed; action cancelled")
+                else:
+                    pass
+            else:
+                pass
             # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.
             await asyncio.sleep(READ_STOP_S)
             if (
@@ -921,8 +956,8 @@ class DesktopPage:
             if kind == "open_app":
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
-            elif kind in ("type", "type_text"):
-                await self.type_text(target, action["text"])
+            elif is_typing:
+                await self.type_text(target, action["text"], expected_text_focus)
                 await asyncio.sleep(KEY_SETTLE_S)
             elif kind in ("key", "press_key", "enter"):
                 current_focus = ax.focus(target.pid)

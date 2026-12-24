@@ -50,11 +50,25 @@ type ScreenTargetParams struct {
 // ScreenTargetResult is what the action would press, for the app to judge
 // before it asks for screen.act. Without Target, Result says why not.
 type ScreenTargetResult struct {
-	Target  string   `json:"target,omitempty"`  // for one screen.act; the next screen.look or screen.target drops it
-	Labels  []string `json:"labels,omitempty"`  // the full names of the control and of what is around it
-	Result  string   `json:"result,omitempty"`  // ScreenViewChanged or ScreenFailed
-	Message string   `json:"message,omitempty"` // an English sentence, without a control's name
+	Target string   `json:"target,omitempty"` // for one screen.act; the next screen.look or screen.target drops it
+	Labels []string `json:"labels,omitempty"` // the full names of the control and of what is around it
+	// What a click presses in a web page. Absent outside a page, or if the page has no web address.
+	Presses []ScreenPressed `json:"presses,omitempty"`
+	Result  string          `json:"result,omitempty"`  // ScreenViewChanged or ScreenFailed
+	Message string          `json:"message,omitempty"` // an English sentence, without a control's name
 }
+
+// ScreenPressed is a button in a web page that a press lands on.
+type ScreenPressed struct {
+	Control string `json:"control"` // ScreenButton
+	Name    string `json:"name"`    // its full name, which may be empty
+	// The page's address and those around it: scheme, host, path and the route after the #, never the query.
+	// Note (Jiaxin Deng): they can still be private, so they stay in the app and out of its logs.
+	Pages []string `json:"pages"`
+}
+
+// ScreenButton is the only control of ScreenPressed so far.
+const ScreenButton = "button"
 
 // ScreenActParams does what screen.target found, once. A job: job.cancel stops
 // it, and it still answers with a ScreenActResult.

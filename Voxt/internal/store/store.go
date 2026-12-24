@@ -370,6 +370,7 @@ type Meetings interface {
 	// SetMeetingContext saves the user's context for one meeting, during it or after.
 	SetMeetingContext(ctx context.Context, id, text string) error
 	AppendSegments(ctx context.Context, seq int64, segs []MeetingSegment) error
+	ClearSegmentTranslations(ctx context.Context, seq int64) error
 	UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error

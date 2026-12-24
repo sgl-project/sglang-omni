@@ -70,7 +70,8 @@ class ModelClient(httpx.AsyncClient):
             except (httpx.NetworkError, httpx.RemoteProtocolError):
                 pass
             else:
-                if response.status_code < 500:
+                # Note (Jiaxin Deng): a proxy sends a 504 after a long wait of its own, which the user would sit through again.
+                if response.status_code < 500 or response.status_code == 504:
                     return response
                 await response.aclose()
             await asyncio.sleep(pause_s)
@@ -154,6 +155,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.tts: SpeechSynthesizer | None = self.build_tts()
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
+        # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
+        self.tts_barge_in_speech_seconds = 0.0
+        self.is_tts_interrupted_by_voice = False
         self.ready_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
@@ -198,7 +202,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
         # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
-        if request_id is not None and event["type"] not in ("stopped", "screen_upload"):
+        # Note (Zihao Wang): TTS playback can outlive its request or be stopped by a later one, so TTS events carry no request id.
+        if request_id is not None and event["type"] not in (
+            "stopped",
+            "screen_upload",
+            "tts_audio",
+            "tts_done",
+            "tts_stop",
+        ):
             event = {"request": request_id, **event}
         else:
             pass

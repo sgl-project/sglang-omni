@@ -73,7 +73,15 @@ func (f *fake) screenPress(m proto.Message) {
 		default:
 			s.targets++
 			s.target = fmt.Sprintf("target-%d", s.targets)
-			f.result(m.ID, proto.ScreenTargetResult{Target: s.target, Labels: []string{screenControls[p.Control-1].Name}})
+			found := proto.ScreenTargetResult{Target: s.target, Labels: []string{screenControls[p.Control-1].Name}}
+			if page := f.opts["screen-page"]; page != "" {
+				start := proto.ScreenPressed{Control: proto.ScreenButton, Name: "Start", Pages: []string{page}}
+				if f.opts["screen-icon"] != "" {
+					start.Name = ""
+				}
+				found.Presses = []proto.ScreenPressed{start}
+			}
+			f.result(m.ID, found)
 		}
 	case proto.MethodScreenAct:
 		f.screenAct(m)
