@@ -62,11 +62,11 @@ class CommRouter:
         self.injected_relay = injected_relay
         self.relays: dict[TransportKind, Relay] = {}
         self.traced_transports: dict[tuple[str, str], str] = {}
-        self.cuda_ipc_peer_cache: dict[str, bool] = {}
+        self.cuda_ipc_peer_cache: dict[tuple[str, int], bool] = {}
 
-    def cuda_ipc_peer_available(self, target: str) -> bool:
+    def cuda_ipc_peer_available(self, target: str, target_rank: int = 0) -> bool:
         """Return whether a GPU edge can use CUDA IPC peer copies."""
-        cached = self.cuda_ipc_peer_cache.get(target)
+        cached = self.cuda_ipc_peer_cache.get((target, target_rank))
         if cached is not None:
             return cached
         else:
@@ -82,9 +82,12 @@ class CommRouter:
             pass
 
         source_gpu = int(self.placement_gpu_id)
-        target_gpu = int(target_gpu_ids[0])
+        if target_rank >= len(target_gpu_ids):
+            return False
+        else:
+            target_gpu = int(target_gpu_ids[target_rank])
         if source_gpu == target_gpu:
-            self.cuda_ipc_peer_cache[target] = True
+            self.cuda_ipc_peer_cache[target, target_rank] = True
             return True
         else:
             pass
@@ -93,7 +96,7 @@ class CommRouter:
             self.warn_cuda_ipc_fallback(
                 target, source_gpu, target_gpu, "source process uses a remapped GPU"
             )
-            self.cuda_ipc_peer_cache[target] = False
+            self.cuda_ipc_peer_cache[target, target_rank] = False
             return False
         else:
             pass
@@ -114,7 +117,7 @@ class CommRouter:
             self.warn_cuda_ipc_fallback(
                 target, source_gpu, target_gpu, f"peer query failed: {exc}"
             )
-            self.cuda_ipc_peer_cache[target] = False
+            self.cuda_ipc_peer_cache[target, target_rank] = False
             return False
         if not available:
             self.warn_cuda_ipc_fallback(
@@ -122,7 +125,7 @@ class CommRouter:
             )
         else:
             pass
-        self.cuda_ipc_peer_cache[target] = available
+        self.cuda_ipc_peer_cache[target, target_rank] = available
         return available
 
     def warn_cuda_ipc_fallback(
@@ -211,6 +214,23 @@ class CommRouter:
     ) -> TransportKind:
         self.note_transport_choice(direction, target, kind.value)
         return kind
+
+    def outbound_kv(self, target: str, rank: int) -> TransportKind:
+        if (
+            rank == 0
+            or target in self.same_process_targets
+            or target in self.remote_stage_names
+            or not self.self_is_gpu
+            or target not in self.gpu_stage_names
+        ):
+            return self.outbound(target)
+        elif (
+            current_platform.get_intra_node_transport() is TransportKind.CUDA_IPC
+            and self.cuda_ipc_peer_available(target, rank)
+        ):
+            return TransportKind.CUDA_IPC
+        else:
+            return TransportKind.SHM
 
     def outbound(self, target: str) -> TransportKind:
         if target in self.same_process_targets:

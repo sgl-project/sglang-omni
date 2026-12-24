@@ -30,6 +30,7 @@ from typing import (
     Protocol,
     runtime_checkable,
 )
+from uuid import uuid4
 
 import torch
 
@@ -278,6 +279,24 @@ class Stage:
             rank_endpoints=rank_endpoints,
             task_done_callback=self.on_background_task_done,
         )
+        self.tp_pd = isinstance(getattr(scheduler, "pd_tp_partner", None), str)
+        if (
+            tp_size != 1
+            and getattr(scheduler, "kv_registrations", ())
+            and not self.tp_pd
+        ):
+            raise ValueError("TP KV stages require a configured TP2 PD pair")
+        elif self.tp_pd:
+            if role != (
+                "leader" if tp_rank == 0 else "follower"
+            ) or self.replica_topology.is_replicated(scheduler.pd_tp_partner):
+                raise ValueError(
+                    "TP2 PD requires a single leader/follower pair per stage"
+                )
+            else:
+                scheduler.bind_pd_comm(self.comm)
+        else:
+            pass
         for pool, receiver in getattr(scheduler, "kv_registrations", ()):
             self.comm.register_kv_pool(pool)
             if receiver is not None:
@@ -1656,6 +1675,11 @@ class Stage:
             data=payload,
             generation=self.request_generation(request_id),
         )
+        if self.tp_pd:
+            msg.pd_handoff = uuid4().hex
+            msg.replica_bindings = dict(self.replica_bindings.get(request_id, {}))
+        else:
+            pass
         enqueue = getattr(self.scheduler, "enqueue", None)
         if enqueue is not None:
             enqueue(msg)
@@ -2284,6 +2308,8 @@ class Stage:
                                 self.active_requests.add(out.request_id)
                         else:
                             pass
+                    elif out.type == "pd_failure":
+                        await self.handle_pd_failure(out)
                     elif out.type == "kv_transfer":
                         if out.request_id in self.active_requests:
                             self.launch_kv_transfer(out.data)
@@ -2411,8 +2437,29 @@ class Stage:
             elif out.type == "stream":
                 continue
             elif out.type == "admitted":
+                if self.tp_pd:
+                    if (
+                        out.request_id in self.aborted
+                        or self.is_stale_request_generation(
+                            out.request_id, out.metadata["generation"]
+                        )
+                    ):
+                        continue
+                    else:
+                        self.record_request_generation(
+                            out.request_id, out.metadata["generation"]
+                        )
+                        self.record_replica_bindings(
+                            out.request_id, out.metadata["replica_bindings"]
+                        )
+                else:
+                    pass
                 self.completed_requests.pop(out.request_id, None)
                 self.active_requests.add(out.request_id)
+            elif out.type == "pd_failure":
+                await self.handle_pd_failure(out)
+            elif out.type == "kv_transfer" and self.tp_pd:
+                self.launch_kv_transfer(out.data)
             elif out.type == "kv_transfer":
                 raise RuntimeError(
                     f"TP follower stage {self.name} cannot publish a KV transfer"
@@ -2423,6 +2470,21 @@ class Stage:
                 )
             else:
                 pass
+
+    async def handle_pd_failure(self, out: OutgoingMessage) -> None:
+        generation = out.metadata["generation"]
+        if out.request_id in self.aborted or self.is_stale_request_generation(
+            out.request_id, generation
+        ):
+            return
+        else:
+            self.comm.cleanup(out.request_id)
+        if self.owns_external_io:
+            await self.send_failure(
+                out.request_id, str(out.data), expected_generation=generation
+            )
+        else:
+            self.clear_request_state(out.request_id, expected_generation=generation)
 
     def launch_kv_transfer(self, transfer: KVPageTransfer) -> None:
         started = False
@@ -2455,6 +2517,11 @@ class Stage:
         generation = self.request_generation(transfer.request_id)
         lease = transfer.lease
         try:
+            if self.tp_pd:
+                generation = transfer.metadata["generation"]
+                bindings = transfer.metadata["replica_bindings"]
+            else:
+                bindings = self.replica_bindings.get(transfer.request_id)
             if transfer.request_id in self.aborted:
                 return
             else:
@@ -2469,7 +2536,7 @@ class Stage:
             )
             metadata = {
                 **transfer.metadata,
-                "replica_bindings": self.replica_bindings.get(transfer.request_id),
+                "replica_bindings": bindings,
                 "generation": generation,
             }
             # From here CommEngine owns the lease, including cancellation and
@@ -2495,11 +2562,16 @@ class Stage:
                 self.name,
                 transfer.request_id,
             )
-            await self.send_failure(
-                transfer.request_id,
-                error_text(exc),
-                expected_generation=generation,
-            )
+            if self.tp_pd:
+                self.scheduler.pd_source_errors.put(
+                    (transfer.request_id, generation, error_text(exc))
+                )
+            else:
+                await self.send_failure(
+                    transfer.request_id,
+                    error_text(exc),
+                    expected_generation=generation,
+                )
             return
         finally:
             if lease is not None:
