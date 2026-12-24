@@ -6,6 +6,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Added
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
+- **Speaker labels for a recording from the command line** (#5822): `Voxt transcribe panel.m4a --speakers -o panel.srt` starts each cue with its speaker (`Speaker 1: …`), in SRT and in plain text. It needs MOSS-Transcribe-Diarize as Transcribe's speech model and labels the recording in two-minute parts, as a meeting's final transcript. With another model the command stops and names the model it needs. See docs/transcribe.md.
 - **Tasks with DeepSeek Harness**: Turn on Tasks in Settings → Experimental to start a task by voice, check progress in the floating panel and insert the result in the original text field. Tasks are off by default.
 - **Clear all sessions** from the session row, menu bar or Dock. Voxt asks for confirmation before discarding drafts and keeps your saved history.
 - **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
@@ -50,6 +51,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **命令行转录录音时标出说话人**（#5822）：`Voxt transcribe panel.m4a --speakers -o panel.srt` 在每条字幕前写上说话人（`Speaker 1: …`），SRT 和纯文本都一样。转录功能的语音识别模型要选 MOSS-Transcribe-Diarize；录音按每段最多两分钟识别，和会议结束后的转录一样。选的是别的模型时，命令会停下并说明需要哪个模型。用法见 docs/transcribe.md。
 - **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
 - **使用 DeepSeek Harness 执行任务**。在「设置 → 实验功能」中开启后，你可以用语音交代任务，在浮窗里查看进度，再把结果插回原来的输入框。此功能默认关闭。
 - **清空所有会话**。在会话栏、菜单栏或程序坞菜单中清空会话。确认后会丢弃未发送的草稿，保留已保存的历史记录。
