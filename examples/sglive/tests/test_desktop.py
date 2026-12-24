@@ -1554,6 +1554,97 @@ def test_windows_swap_clipboard_frees_marker_handle_on_failure(
     user32.CloseClipboard.assert_called_once_with()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+def test_windows_type_restores_only_its_own_clipboard(
+    monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    """Restoring after a Windows paste must not overwrite new clipboard contents."""
+    previous_bytes = "copied by the user".encode("utf-16-le") + b"\x00\x00"
+    external_bytes = "copied during paste".encode("utf-16-le") + b"\x00\x00"
+    allocations: dict[int, bytearray] = {1: bytearray(previous_bytes)}
+    clipboard: dict[int, int] = {windows_desktop.UNICODE_TEXT: 1}
+    next_handle = 2
+    sequence = 10
+    dirty = False
+
+    def global_alloc(flags: int, size: int) -> int:
+        nonlocal next_handle
+        handle = next_handle
+        next_handle += 1
+        allocations[handle] = bytearray(size)
+        return handle
+
+    def fake_memmove(destination: int, source: bytes, size: int) -> None:
+        allocations[destination][:size] = source[:size]
+
+    def fake_wstring_at(handle: int) -> str:
+        return bytes(allocations[handle]).decode("utf-16-le").rstrip("\x00")
+
+    def empty_clipboard() -> int:
+        nonlocal sequence, dirty
+        clipboard.clear()
+        sequence += 1
+        dirty = True
+        return 1
+
+    def set_clipboard_data(format_id: int, handle: int) -> int:
+        nonlocal sequence, dirty
+        clipboard[format_id] = handle
+        sequence += 1
+        dirty = True
+        return handle
+
+    def close_clipboard() -> int:
+        nonlocal sequence, dirty
+        # Mirror Windows synthesizing legacy text formats on CloseClipboard.
+        if dirty:
+            sequence += 3
+            dirty = False
+        return 1
+
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.side_effect = lambda format_id: clipboard.get(format_id, 0)
+    user32.EmptyClipboard.side_effect = empty_clipboard
+    user32.SetClipboardData.side_effect = set_clipboard_data
+    user32.CloseClipboard.side_effect = close_clipboard
+    user32.RegisterClipboardFormatW.return_value = 0
+    user32.GetClipboardSequenceNumber.side_effect = lambda: sequence
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.side_effect = global_alloc
+    kernel32.GlobalLock.side_effect = lambda handle: handle
+    kernel32.GlobalUnlock.return_value = 0
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", fake_memmove)
+    monkeypatch.setattr(windows_desktop.ctypes, "wstring_at", fake_wstring_at)
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    async def fake_press(combo: str) -> None:
+        nonlocal next_handle, sequence
+        assert combo == "control+v"
+        if changed:
+            handle = next_handle
+            next_handle += 1
+            allocations[handle] = bytearray(external_bytes)
+            clipboard.clear()
+            clipboard[windows_desktop.UNICODE_TEXT] = handle
+            sequence += 1
+
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(desktop_keyboard, "press", fake_press)
+
+    asyncio.run(desktop_keyboard.type("dictated"))
+
+    expected_bytes = external_bytes if changed else previous_bytes
+    assert bytes(allocations[clipboard[windows_desktop.UNICODE_TEXT]]) == expected_bytes
+    assert user32.EmptyClipboard.call_count == (1 if changed else 2)
+    assert user32.CloseClipboard.call_count == 2
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
 @pytest.mark.parametrize(
     "dx, dy, expected",
