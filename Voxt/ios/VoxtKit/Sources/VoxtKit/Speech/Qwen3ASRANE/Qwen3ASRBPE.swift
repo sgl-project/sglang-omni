@@ -87,7 +87,7 @@ public final class Qwen3ASRBPE: Sendable {
         if let mergesText = try? String(contentsOf: mergesURL, encoding: .utf8) {
             var rank = 0
             mergesText.enumerateLines { line, _ in
-                if line.isEmpty || line.hasPrefix("#") { return }
+                if line.isEmpty || line.hasPrefix("#version") { return }
                 ranks[line] = rank
                 rank += 1
             }
@@ -115,30 +115,20 @@ public final class Qwen3ASRBPE: Sendable {
         Qwen3ASRBPE(syntheticByteLevel: true)
     }
 
+    /// Qwen's normalization (NFC) and word split, from tokenizer.json. A space belongs to the word after it.
+    static func words(_ text: String) -> [String] {
+        let ns = text.precomposedStringWithCanonicalMapping as NSString
+        return wordPattern.matches(in: ns as String, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+    }
+    private static let wordPattern = try! NSRegularExpression(
+        pattern: #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#)
+
     /// Encodes plain UTF-8 text into Qwen3 BPE token IDs (does not emit special tokens).
     public func encode(_ text: String) -> [Int] {
         guard !text.isEmpty else { return [] }
-        // Split into coarse whitespace/word runs to keep BPE O(n) on short prompts.
-        var chunks: [String] = []
-        var current = ""
-        for ch in text {
-            if ch.isWhitespace && !current.isEmpty {
-                chunks.append(current)
-                current = String(ch)
-            } else if !ch.isWhitespace && current.first?.isWhitespace == true {
-                chunks.append(current)
-                current = String(ch)
-            } else {
-                current.append(ch)
-            }
-        }
-        if !current.isEmpty {
-            chunks.append(current)
-        }
-
         var ids: [Int] = []
         ids.reserveCapacity(text.utf8.count)
-        for chunk in chunks {
+        for chunk in Self.words(text) {
             let mapped = chunk.utf8.map { String(byteToUnicode[Int($0)]) }
             let merged = applyBPE(mapped)
             for piece in merged {

@@ -220,6 +220,13 @@ struct Qwen3ASRANETests {
         #expect(decoded == "Hi 你好")
     }
 
+    @Test("the dictionary is split into words the way Qwen's own tokenizer does")
+    func wordSplit() {
+        #expect(Qwen3ASRBPE.words("Terms: Zellij, DINOv2, 张三丰") == ["Terms", ":", " Zellij", ",", " DINOv", "2", ",", " 张三丰"])
+        #expect(Qwen3ASRBPE.words("don't  stop\n\n42") == ["don", "'t", " ", " stop", "\n\n", "4", "2"])
+        #expect(Qwen3ASRBPE.words("e\u{301}")[0].unicodeScalars.count == 1)
+    }
+
     @Test("ANE speech engine splits long audio <= 14s and blocks silence hallucinations")
     func chunkingAndSilenceGuard() async {
         // 30s recording should split into >= 3 chunks each <= 14s
