@@ -20,9 +20,22 @@ struct SettingsView: View {
         search.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    internal static func matches(query: String, _ terms: [String]) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        return terms.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+    }
+
+    internal static func showsDeveloperRow(query: String) -> Bool {
+        matches(query: query, [L("Developer options"), "developer", "debug", "prompt", "开发者"])
+    }
+
+    internal static func showsDiagnosticsRow(query: String) -> Bool {
+        matches(query: query, [L("Diagnostics"), "diagnostics", "debug", "log", "export", "zip", "诊断", "日志", "导出"])
+    }
+
     private func matches(_ terms: String...) -> Bool {
-        guard !query.isEmpty else { return true }
-        return terms.contains { $0.localizedCaseInsensitiveContains(query) }
+        Self.matches(query: query, terms)
     }
 
     private var showCaptureSection: Bool {
@@ -44,9 +57,16 @@ struct SettingsView: View {
             || matches(L("Sync"), L("iCloud sync"), L("Import settings…"), L("Export settings…"), L("Reset all data…"), "icloud", "sync", "backup", "mac", "library", "reset", "同步", "备份", "重置")
     }
 
+    private var showDeveloperRow: Bool {
+        Self.showsDeveloperRow(query: query)
+    }
+
+    private var showDiagnosticsRow: Bool {
+        Self.showsDiagnosticsRow(query: query)
+    }
+
     private var showDeveloperSection: Bool {
-        (model.settings.developer.enabled || model.settings.diagnostics.enabled)
-            && matches(L("Developer options"), L("Diagnostics"), "developer", "debug", "log", "开发者", "诊断")
+        showDeveloperRow || showDiagnosticsRow
     }
 
     private var showAboutSection: Bool {
@@ -231,7 +251,7 @@ struct SettingsView: View {
                 }
             }
 
-            // Group 4: About (3 rows + hidden Developer unlocked by 5 taps on Version)
+            // Group 4: About (updates, licenses, version, Developer options, Diagnostics)
             if showAboutSection || showDeveloperSection {
                 Section {
                     if showAboutSection {
@@ -312,14 +332,16 @@ struct SettingsView: View {
                         }
                     }
 
-                    if showDeveloperSection {
+                    if showDeveloperRow {
                         NavigationLink {
                             DeveloperSettings(model: model)
                         } label: {
                             VoxtSettingRow(title: L("Developer options"))
                         }
                         .accessibilityIdentifier("settings.developer")
+                    }
 
+                    if showDiagnosticsRow {
                         NavigationLink {
                             DiagnosticsSettings(model: model)
                         } label: {
@@ -401,6 +423,7 @@ struct SettingsView: View {
         lastVersionTap = now
         versionTapCount += 1
 
+        #if DEBUG
         if !model.settings.developer.enabled && versionTapCount >= 5 {
             versionTapCount = 0
             model.settings.developer.enabled = true
@@ -412,6 +435,7 @@ struct SettingsView: View {
             }
             return
         }
+        #endif
 
         Clipboard.copy("Voxt \(AppBuildInfo.currentDisplay)")
         VoxtHaptics.lightImpact()

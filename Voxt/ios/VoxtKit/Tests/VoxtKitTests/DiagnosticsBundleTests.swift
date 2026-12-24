@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import VoxtBridge
 @testable import VoxtKit
+@testable import VoxtUI
 
 @Suite("Diagnostics Bundle & ZIP Export")
 struct DiagnosticsBundleTests {
@@ -933,5 +934,20 @@ struct DiagnosticsBundleTests {
 
         let configText = String(decoding: try #require(entries.first(where: { $0.name == "config.json" })?.data), as: UTF8.self)
         #expect(configText.contains("notion-create-pages"))
+    }
+
+    @Test func developerAndDiagnosticsRowsAreVisibleByDefaultAndSearchable() {
+        #expect(SettingsView.showsDeveloperRow(query: "") == true)
+        #expect(SettingsView.showsDiagnosticsRow(query: "") == true)
+
+        for q in ["log", "日志", "诊断", "export"] {
+            #expect(SettingsView.showsDiagnosticsRow(query: q) == true, "Diagnostics should match \(q)")
+        }
+        #expect(SettingsView.showsDiagnosticsRow(query: "zzzz") == false)
+
+        for q in ["developer", "开发者"] {
+            #expect(SettingsView.showsDeveloperRow(query: q) == true, "Developer should match \(q)")
+        }
+        #expect(SettingsView.showsDeveloperRow(query: "zzzz") == false)
     }
 }
