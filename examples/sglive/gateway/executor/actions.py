@@ -1,0 +1,296 @@
+"""Reads the model's replies into actions."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+
+from gateway.executor.browser import BROWSER_KEYS
+from gateway.executor.options import DESKTOP, MACOS, NOTES
+from gateway.executor.prompts import TOOLS
+from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
+
+# After these the screenshot the remaining calls were planned on no longer shows the screen.
+ENDS_STEP = (
+    "goto",
+    "tab",
+    "enter",
+    "scroll",
+    "drag",
+    "hold",
+    "open_app",
+    "wait",
+    "done",
+    "ignore",
+)
+TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
+TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
+EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
+
+
+def parse_tool_call(content: str) -> dict:
+    name, body = TOOL_CALL.search(content.split("</think>")[-1]).groups()
+    arguments = {key: value for key, value in TOOL_PARAMETER.findall(body)}
+    numbers = re.findall(r"-?\d+", arguments.get("x", ""))
+    if len(numbers) == 2:
+        # Qwen sometimes writes the point as one list in x.
+        arguments["x"], arguments["y"] = numbers
+    for key in ("x", "y", "to_x", "to_y", "dy", "index", "ms"):
+        if key in arguments:
+            arguments[key] = parse_tool_integer(name, key, arguments[key])
+    return tool_action(name, arguments)
+
+
+LINE_COMMANDS = (
+    "goto",
+    "click",
+    "double",
+    "drag",
+    "open",
+    "type",
+    "append",
+    "type_json",
+    "append_json",
+    "enter",
+    "select",
+    "scroll",
+    "tab",
+    "key",
+    "hold",
+    "wait",
+    "done",
+    "ignore",
+    "progress",
+    "question",
+)
+# The model sometimes copies the word NAME out of the action forms, alone or in front of the real label.
+COPIED_NAME = re.compile(r"^((?:click|double|drag)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)")
+# "1,000" may be one number with a thousands comma, so a drag never reads it as two.
+DRAG_NUMBER = r"(?!-?\d,\d{3}(?!\d))(-?\d+)"
+DRAG_POINT = rf"{DRAG_NUMBER}(?:\s*,\s*|\s+){DRAG_NUMBER}"
+DRAG_CONTROL_LINE = re.compile(
+    rf"^#(\d+)\s+(?:to\s+)?{DRAG_POINT}(?:\s+.*)?$", re.IGNORECASE
+)
+DRAG_COORDINATES_LINE = re.compile(
+    rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
+    re.IGNORECASE,
+)
+HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
+HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
+
+
+def is_command(line: str, in_text: bool = False) -> bool:
+    # A prose line ("I'll play a few moves") is skipped instead of failing the step.
+    cleaned = line.strip().strip("`").strip()
+    kind, _, rest = cleaned.partition(" ")
+    if kind == "note":
+        # "note that ..." is ordinary prose, so inside a typed text or a question it stays text.
+        return NOTES and not in_text
+    elif kind == "drag":
+        arguments = rest.strip()
+        return bool(
+            DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
+        )
+    elif kind == "hold":
+        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(rest.strip()))
+    else:
+        return kind in LINE_COMMANDS
+
+
+# Two coordinates with spaces or one comma between them, then the name. Models write "300, 324" and "309,180".
+POINT_LINE = re.compile(r"(\d+)(\s*,\s*|\s+)(\d+)(?:\s+(.*))?$", re.DOTALL)
+# "1,000" and "1,280" may be one number with a thousands comma.
+THOUSANDS = re.compile(r"\d,\d{3}")
+
+
+def split_point(rest: str) -> tuple[str, str, str]:
+    """The x, y and name of a click or a select. A line that can be read two ways is refused, so the model rewrites it."""
+    found = POINT_LINE.match(rest)
+    if not found or THOUSANDS.fullmatch(found[1] + found[2] + found[3]):
+        raise ValueError(f"no two coordinates: {rest!r}")
+    else:
+        return found[1], found[3], (found[4] or "").strip()
+
+
+def parse_action(line: str) -> dict:
+    cleaned = line.strip().strip("`").strip()
+    kind, _, payload = cleaned.partition(" ")
+    if kind in ("type_json", "append_json"):
+        # Note (Jinyan): splitlines also splits valid JSON string characters U+2028 and U+2029.
+        text = json.loads(payload)
+        if not isinstance(text, str):
+            raise ValueError("encoded text must be a JSON string")
+        else:
+            return {"action": kind.removesuffix("_json"), "text": text}
+    else:
+        pass
+    lines = cleaned.splitlines()
+    line = next(part for part in lines if part.strip()).strip()
+    line = COPIED_NAME.sub(r"\1", line)
+    kind, _, rest = line.partition(" ")
+    rest = rest.strip()
+    if kind in ("click", "double") and rest.startswith("#"):
+        return {
+            "action": {"click": "click", "double": "double_click"}[kind],
+            "id": int(re.match(r"#(\d+)", rest).group(1)),
+        }
+    elif kind in ("click", "double"):
+        x, y, name = split_point(rest)
+        return {
+            "action": {"click": "click", "double": "double_click"}[kind],
+            "x": int(x),
+            "y": int(y),
+            "element": name,
+        }
+    elif kind == "drag" and (control_match := DRAG_CONTROL_LINE.match(rest)):
+        return {
+            "action": "drag",
+            "id": int(control_match.group(1)),
+            "to_x": int(control_match.group(2)),
+            "to_y": int(control_match.group(3)),
+        }
+    elif kind == "drag" and (coordinates_match := DRAG_COORDINATES_LINE.match(rest)):
+        return {
+            "action": "drag",
+            "x": int(coordinates_match.group(1)),
+            "y": int(coordinates_match.group(2)),
+            "to_x": int(coordinates_match.group(3)),
+            "to_y": int(coordinates_match.group(4)),
+            "element": (coordinates_match.group(5) or "").strip(),
+        }
+    elif kind == "open":
+        return {"action": "open_app", "name": rest}
+    elif kind == "select":
+        x, y, option = split_point(rest)
+        if not option:
+            raise ValueError(f"no option: {line!r}")
+        else:
+            return {"action": "select", "x": int(x), "y": int(y), "option": option}
+    elif kind == "scroll":
+        return {"action": "scroll", "dy": int(rest)}
+    elif kind == "tab":
+        return {"action": "tab", "index": int(rest)}
+    elif kind == "key":
+        # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
+        return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
+    elif kind == "hold" and (hold_match := HOLD_LINE.match(rest)):
+        return {
+            "action": "hold",
+            "key": hold_match.group(1),
+            "ms": int(hold_match.group(2)),
+        }
+    elif kind in ("progress", "question"):
+        if kind == "question":
+            rest = "\n".join([rest, *lines[1:]]).strip()
+        else:
+            pass
+        if not rest:
+            raise ValueError(f"Missing text for {kind}")
+        else:
+            return {"action": kind, "text": rest}
+    elif kind in ("goto", "type", "append", "note", "done"):
+        return {
+            "action": kind,
+            {
+                "goto": "url",
+                "type": "text",
+                "append": "text",
+                "note": "text",
+                "done": "answer",
+            }[kind]: rest,
+        }
+    elif kind in ("enter", "ignore", "wait"):
+        return {"action": kind}
+    else:
+        raise ValueError(f"unparseable action line: {line!r}")
+
+
+# Clicks on a control whose label reads like one of these pause for user confirmation.
+RISKY = re.compile(
+    r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
+    # Note (Jiaxin Deng): these only as the whole label, or links such as "Blog posts" and "发布时间" would ask too.
+    r"|^\W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?\W*$|^\W*(?:立即|确认)?\s*发\s*(?:布|帖|表)\s*(?:文章|评论|动态)?\s*(?:按钮)?\W*$",
+    re.IGNORECASE,
+)
+
+
+def split_shortcut(combo: str) -> tuple[list[str], str]:
+    """Split a shortcut into lowercase modifiers and its final key, keeping a trailing literal +."""
+    stripped = combo.strip()
+    if stripped == "+":
+        return [], "+"
+    elif stripped.endswith("+") and stripped[:-1].rstrip().endswith("+"):
+        prefix = stripped[:-1].rstrip()[:-1]
+        return [part.strip().lower() for part in prefix.split("+")], "+"
+    else:
+        *modifiers, key = [part.strip().lower() for part in combo.split("+")]
+        return modifiers, "+" if key == "plus" else key
+
+
+def is_line_delete_key(combo: str) -> bool:
+    """Whether combo is plain Command+Backspace, which deletes a line inside a macOS text field."""
+    modifiers, key = split_shortcut(combo)
+    return (
+        bool(modifiers)
+        and key == "backspace"
+        and set(modifiers) <= {"cmd", "command", "meta"}
+    )
+
+
+def is_risky_key(combo: str) -> bool:
+    """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
+    modifiers, key = split_shortcut(combo)
+    tokens = [*modifiers, key]
+    token_set = set(tokens)
+    modifier_set = set(modifiers)
+    has_command = bool(modifier_set & {"cmd", "command", "meta"})
+    has_platform_command = has_command or (
+        sys.platform == "darwin" and "controlormeta" in modifier_set
+    )
+    has_close_modifier = has_command or "controlormeta" in modifier_set
+    has_option = bool(modifier_set & {"option", "alt"})
+    if any("delete" in token for token in tokens):
+        return True
+    elif modifiers and bool(token_set & {"enter", "return", "numpadenter"}):
+        return True
+    elif "alt" in modifier_set and "f4" in token_set:
+        return True
+    elif has_close_modifier and bool(token_set & {"w", "q"}):
+        return True
+    elif has_platform_command and "backspace" in token_set:
+        return True
+    elif has_platform_command and has_option and bool(token_set & {"esc", "escape"}):
+        return True
+    else:
+        return False
+
+
+# Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.
+ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
+
+
+def presses_focused(action: dict) -> bool:
+    if action["action"] == "hold":
+        return any(
+            ACTIVATE_KEY.fullmatch(part.strip() or " ")
+            for part in action["key"].split("+")
+        )
+    return action["action"] == "enter" or bool(
+        action["action"] in ("key", "press_key")
+        and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")
+    )
+
+
+# Actions that land on a point of the screenshot they were planned on.
+AIMED = ("click", "double_click", "drag", "select")
+
+
+def same_action(a: dict, b: dict) -> bool:
+    """Whether two planned actions are the same input: equal text, option, key or distance, at the same point."""
+    names = ("x", "y", "element")
+    if {k: v for k, v in a.items() if k not in names} != {
+        k: v for k, v in b.items() if k not in names
+    }:
+        return False
+    return all(abs(a.get(axis, 0) - b.get(axis, 0)) <= 5 for axis in ("x", "y"))

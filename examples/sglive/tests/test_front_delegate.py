@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import unittest
 from array import array
 from unittest.mock import AsyncMock, patch
 
 import websockets
-from gateway import server
-from gateway.executor import Tabs
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import front as session_front
+from gateway.session import routing
+from gateway.session.gateway import Gateway
+from patching import patched
 
 
 class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         await self.gateway.http.aclose()
         self.page = AsyncMock()
         self.gateway.tabs = Tabs([self.page])
@@ -62,9 +67,9 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
                 return "Opened SGLang docs."
 
             with (
-                patch.object(server, "FRONT_WS", ws_url),
-                patch.object(server, "FRONT_DELEGATE", True),
-                patch.object(server.Executor, "run", fake_run),
+                patched("session", "FRONT_WS", ws_url),
+                patched("session", "FRONT_DELEGATE", True),
+                patch.object(Executor, "run", fake_run),
                 patch.object(
                     self.gateway,
                     "transcribe",
@@ -76,7 +81,10 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
                 await self.gateway.close_front()
 
         self.assertEqual(received_events[0]["type"], "session.update")
-        self.assertEqual(received_events[0]["session"]["tools"], [server.DELEGATE_TOOL])
+        self.assertEqual(
+            received_events[0]["session"]["tools"], [session_front.DELEGATE_TOOL]
+        )
+        self.assertNotIn("instructions", received_events[0]["session"])
         item_events = [
             event
             for event in received_events
@@ -95,14 +103,16 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
     async def test_delegate_output_is_clipped_to_limit(self) -> None:
         self.gateway.front = AsyncMock()
         self.gateway.delegate_call_id = "call-long"
-        long_answer = "x" * (server.DELEGATE_OUTPUT_MAX_CHARS + 250)
+        long_answer = "x" * (session_front.DELEGATE_OUTPUT_MAX_CHARS + 250)
         await self.gateway.report_delegate_output("call-long", long_answer)
 
         self.gateway.front.send.assert_awaited_once()
         sent = json.loads(self.gateway.front.send.call_args.args[0])
         self.assertEqual(sent["type"], "conversation.item.create")
         self.assertEqual(sent["item"]["call_id"], "call-long")
-        self.assertEqual(len(sent["item"]["output"]), server.DELEGATE_OUTPUT_MAX_CHARS)
+        self.assertEqual(
+            len(sent["item"]["output"]), session_front.DELEGATE_OUTPUT_MAX_CHARS
+        )
         self.assertIsNone(self.gateway.delegate_call_id)
 
     async def test_malformed_or_unknown_function_call_is_ignored(self) -> None:
@@ -162,7 +172,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             await executor_self.emit({"type": "done", "answer": "Too late."})
             return "Too late."
 
-        with patch.object(server.Executor, "run", blocked_run):
+        with patch.object(Executor, "run", blocked_run):
             self.gateway.start_delegated_task("call-cancel", "Click submit", 0.0)
             await asyncio.wait_for(started.wait(), timeout=5)
             await self.gateway.stop("button")
@@ -191,7 +201,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         async def step_cap_run(executor_self: object, prompt: str) -> None:
             return None
 
-        with patch.object(server.Executor, "run", step_cap_run):
+        with patch.object(Executor, "run", step_cap_run):
             self.gateway.start_delegated_task("call-cap", "Scroll page", 0.0)
             await self.gateway.pending
 
@@ -205,7 +215,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             await confirm_task
             return None
 
-        with patch.object(server.Executor, "run", declined_run):
+        with patch.object(Executor, "run", declined_run):
             self.gateway.start_delegated_task("call-decline", "Delete file", 0.0)
             await self.gateway.pending
 
@@ -221,7 +231,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
                 await executor_self.emit({"type": "done", "answer": "Second done."})
             return None
 
-        with patch.object(server.Executor, "run", slow_then_fast):
+        with patch.object(Executor, "run", slow_then_fast):
             self.gateway.start_delegated_task("call-first", "First task", 0.0)
             await asyncio.wait_for(first_started.wait(), timeout=5)
             self.gateway.start_delegated_task("call-second", "Second task", 0.0)
@@ -254,7 +264,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(side_effect=AssertionError("idle ASR should not run")),
             ),
             patch.object(
-                server,
+                routing,
                 "route_request",
                 AsyncMock(side_effect=AssertionError("router should not run")),
             ),
@@ -275,10 +285,10 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             return None
 
         with (
-            patch.object(server.Executor, "run", blocked_run),
+            patch.object(Executor, "run", blocked_run),
             patch.object(self.gateway, "transcribe", AsyncMock(return_value="停")),
             patch.object(
-                server,
+                routing,
                 "route_request",
                 AsyncMock(side_effect=AssertionError("router should not run")),
             ),
@@ -325,11 +335,11 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(
-                server,
+                routing,
                 "route_request",
                 AsyncMock(return_value={"action": "look"}),
             ) as mock_route,
-            patch.object(server.Executor, "run", fake_run),
+            patch.object(Executor, "run", fake_run),
         ):
             self.gateway.start_text("Open settings page", 0.0)
             await self.gateway.pending
@@ -382,9 +392,9 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             return None
 
         # Without prior mic speech, only delegate_to_first_action_ms is recorded.
-        with patch.object(server.Executor, "run", emit_one_action):
+        with patch.object(Executor, "run", emit_one_action):
             self.gateway.start_delegated_task(
-                "call-no-mic", "Click button", server.time.perf_counter()
+                "call-no-mic", "Click button", time.perf_counter()
             )
             await self.gateway.pending
 
@@ -397,9 +407,9 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.on_mic(loud_pcm)
         for _ in range(6):
             await self.gateway.on_mic(silent_pcm)
-        with patch.object(server.Executor, "run", emit_one_action):
+        with patch.object(Executor, "run", emit_one_action):
             self.gateway.start_delegated_task(
-                "call-with-mic", "Click again", server.time.perf_counter()
+                "call-with-mic", "Click again", time.perf_counter()
             )
             await self.gateway.pending
 
@@ -437,7 +447,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         silent_pcm = array("h", [0] * 2048).tobytes()
 
         with (
-            patch.object(server.Executor, "run", fake_run),
+            patch.object(Executor, "run", fake_run),
             patch.object(self.gateway, "transcribe", slow_stop_asr),
         ):
             self.gateway.start_delegated_task("call-a", "Task A", 0.0)
@@ -475,7 +485,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         async def noop_run(executor_self: object, prompt: str) -> None:
             return None
 
-        with patch.object(server.Executor, "run", noop_run):
+        with patch.object(Executor, "run", noop_run):
             self.gateway.start_delegated_task("call-clear", "Submit form", 0.0)
             self.assertEqual(self.gateway.carried, b"")
             self.assertEqual(self.gateway.pending_audio, b"")
@@ -512,14 +522,14 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             started_tasks.append(prompt)
             return None
 
-        with patch.object(server.Executor, "run", fake_run):
+        with patch.object(Executor, "run", fake_run):
             await self.gateway.stop("button")
             self.gateway.handle_front_function_call(
                 {
                     "type": "response.function_call_arguments.done",
                     "response_id": "resp-cancelled",
                     "call_id": "call-stale",
-                    "name": server.DELEGATE_FUNCTION_NAME,
+                    "name": session_front.DELEGATE_FUNCTION_NAME,
                     "arguments": json.dumps({"task": "Click Submit"}),
                 }
             )
@@ -556,7 +566,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         silent_pcm = array("h", [0] * 2048).tobytes()
 
         with (
-            patch.object(server.Executor, "run", fake_run),
+            patch.object(Executor, "run", fake_run),
             patch.object(self.gateway, "transcribe", slow_stop_asr),
         ):
             self.gateway.start_delegated_task("call-a", "Task A", 0.0)
@@ -607,9 +617,9 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         loud_pcm = array("h", [2000] * 2048).tobytes()
 
         with (
-            patch.object(server.Executor, "run", fake_run),
+            patch.object(Executor, "run", fake_run),
             patch.object(self.gateway, "transcribe", fast_stop_asr),
-            patch.object(server, "VAD_EARLY_S", 0.02),
+            patched("session", "VAD_EARLY_S", 0.02),
         ):
             self.gateway.start_delegated_task("call-a", "Task A", 0.0)
             await asyncio.wait_for(started_a.wait(), timeout=5)
@@ -657,7 +667,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         silent_pcm = array("h", [0] * 2048).tobytes()
 
         with (
-            patch.object(server.Executor, "run", fake_run),
+            patch.object(Executor, "run", fake_run),
             patch.object(self.gateway, "transcribe", slow_stop_asr),
         ):
             self.gateway.start_delegated_task("call-a", "Task A", 0.0)
@@ -693,3 +703,165 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cancelled", by_id["call-b"].lower())
         self.assertIn("call-c", by_id)
         self.assertIn("stopped", by_id["call-c"].lower())
+
+    async def test_session_update_keeps_instructions_when_front_delegate_is_off(
+        self,
+    ) -> None:
+        received_events: list[dict] = []
+        ready = asyncio.Event()
+
+        async def mock_front(websocket: websockets.ServerConnection) -> None:
+            received_events.append(json.loads(await websocket.recv()))
+            await websocket.send(json.dumps({"type": "session.updated"}))
+            ready.set()
+            await asyncio.sleep(5)
+
+        async with websockets.serve(mock_front, "127.0.0.1", 0) as ws_server:
+            port = ws_server.sockets[0].getsockname()[1]
+            ws_url = f"ws://127.0.0.1:{port}/v1/realtime"
+            with (
+                patched("session", "FRONT_WS", ws_url),
+                patched("session", "FRONT_DELEGATE", False),
+            ):
+                self.gateway.front_task = asyncio.create_task(self.gateway.front_loop())
+                await asyncio.wait_for(ready.wait(), timeout=5)
+                await self.gateway.close_front()
+
+        self.assertEqual(received_events[0]["type"], "session.update")
+        self.assertEqual(
+            received_events[0]["session"]["instructions"],
+            session_front.FRONT_INSTRUCTIONS,
+        )
+        self.assertNotIn("tools", received_events[0]["session"])
+
+    async def test_delegate_after_voice_confirmation_is_dropped_without_cancelling_task(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        confirm_waiting = asyncio.Event()
+        confirm_approved = asyncio.Event()
+        release_submit = asyncio.Event()
+        submitted = False
+        started_tasks: list[str] = []
+
+        async def confirm_then_submit(executor_self: object, prompt: str) -> None:
+            nonlocal submitted
+            started_tasks.append(prompt)
+            if 'asks: "Submit form"' in prompt:
+                confirm_waiting.set()
+                ok = await self.gateway.ask_confirm(
+                    {"action": "click", "target": "Submit"}
+                )
+                self.assertTrue(ok)
+                confirm_approved.set()
+                await release_submit.wait()
+                submitted = True
+                await executor_self.emit({"type": "done", "answer": "Form submitted."})
+            return None
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", confirm_then_submit),
+            patch.object(self.gateway, "transcribe", AsyncMock(return_value="确认")),
+        ):
+            self.gateway.start_delegated_task("call-submit", "Submit form", 0.0)
+            await asyncio.wait_for(confirm_waiting.wait(), timeout=5)
+
+            # User says "确认"; local ASR approves the confirmation.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.wait_for(confirm_approved.wait(), timeout=5)
+
+            # Front emits a delegate for that same "确认" utterance; it must not cancel the submit.
+            self.gateway.start_delegated_task("call-dup-confirm", "确认", 0.0)
+            await asyncio.sleep(0.02)
+            self.assertIsNotNone(self.gateway.task)
+            self.assertFalse(self.gateway.task.cancelled())
+
+            release_submit.set()
+            await asyncio.sleep(0.05)
+
+            self.assertTrue(submitted)
+            self.assertEqual(len(started_tasks), 1)
+
+            # A newer voice utterance re-enables delegates normally.
+            await self.gateway.on_mic(loud_pcm)
+            self.gateway.start_delegated_task("call-next", "Open next page", 0.0)
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(len(started_tasks), 2)
+        self.assertIn("Open next page", started_tasks[1])
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertEqual(by_id["call-submit"], "Form submitted.")
+        self.assertIn("confirmation", by_id["call-dup-confirm"].lower())
+
+    async def test_delegate_during_voice_confirmation_waits_and_is_dropped(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        confirm_waiting = asyncio.Event()
+        asr_started = asyncio.Event()
+        release_asr = asyncio.Event()
+        submitted = False
+        started_tasks: list[str] = []
+
+        async def confirm_then_submit(executor_self: object, prompt: str) -> None:
+            nonlocal submitted
+            started_tasks.append(prompt)
+            if 'asks: "Submit form"' in prompt:
+                confirm_waiting.set()
+                ok = await self.gateway.ask_confirm(
+                    {"action": "click", "target": "Submit"}
+                )
+                self.assertTrue(ok)
+                submitted = True
+                await executor_self.emit({"type": "done", "answer": "Submitted."})
+            return None
+
+        async def slow_confirm_asr(pcm: bytes) -> str:
+            asr_started.set()
+            await release_asr.wait()
+            return "确认"
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", confirm_then_submit),
+            patch.object(self.gateway, "transcribe", slow_confirm_asr),
+        ):
+            self.gateway.start_delegated_task("call-submit", "Submit form", 0.0)
+            await asyncio.wait_for(confirm_waiting.wait(), timeout=5)
+
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(3):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.wait_for(asr_started.wait(), timeout=5)
+
+            # Delegate for "确认" arrives while local ASR is still transcribing the confirmation.
+            self.gateway.start_delegated_task("call-dup-confirm", "确认", 0.0)
+            for _ in range(3):
+                await self.gateway.on_mic(silent_pcm)
+            release_asr.set()
+            await asyncio.sleep(0.05)
+
+        self.assertTrue(submitted)
+        self.assertEqual(len(started_tasks), 1)
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertEqual(by_id["call-submit"], "Submitted.")
+        self.assertIn("confirmation", by_id["call-dup-confirm"].lower())

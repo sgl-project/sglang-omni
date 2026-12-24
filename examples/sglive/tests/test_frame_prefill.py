@@ -9,8 +9,13 @@ from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from gateway import executor
-from gateway.executor import Executor, FramePrefill, Tabs, line_body
+from gateway.executor import browser, executor
+from gateway.executor import prefill as executor_prefill
+from gateway.executor import requests as executor_requests
+from gateway.executor.executor import Executor
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import line_body
+from gateway.executor.tabs import Tabs
 from PIL import Image
 
 
@@ -21,7 +26,7 @@ def jpeg(shade: int) -> bytes:
 
 
 def body(shade: int) -> dict:
-    return line_body("test", executor.data_url(jpeg(shade)), "text")
+    return line_body("test", executor_requests.data_url(jpeg(shade)), "text")
 
 
 def reply(text: str) -> httpx.Response:
@@ -76,7 +81,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         )
         agent.may_act.set()
         with (
-            patch.object(executor, "PREFILL", prefill),
+            patch.object(browser, "PREFILL", prefill),
             patch.dict("os.environ", {"EXECUTOR_API_KEY": "key"}),
             patch.object(
                 executor.httpx,
@@ -115,29 +120,41 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(warm), 2)
         for before, after in zip(warm, steps[1:]):
             self.assertEqual(after["reasoning_effort"], "low")
-            self.assertEqual(after["max_tokens"], 300 + executor.REASONING_TOKENS)
+            self.assertEqual(
+                after["max_tokens"],
+                executor_requests.LINE_MAX_TOKENS + executor_requests.REASONING_TOKENS,
+            )
             self.assertEqual({**before, "max_tokens": after["max_tokens"]}, after)
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
     async def test_prefill_is_off_by_default(self) -> None:
         bodies, metrics = await self.run_task(prefill=False)
-        self.assertEqual([body["max_tokens"] for body in bodies], [300] * 3)
+        self.assertEqual(
+            [body["max_tokens"] for body in bodies],
+            [executor_requests.LINE_MAX_TOKENS] * 3,
+        )
         self.assertEqual([metric.prefilled for metric in metrics], [None, None])
 
     async def test_moving_screen_costs_one_prefill_a_settle(self) -> None:
         # Each screen is seen by the step and again right before its click; the early frame between two is of neither.
         shots = iter([jpeg(shade) for shade in (0, 0, 25, 50, 50, 75, 100)])
         bodies, metrics = await self.run_task(prefill=True, shots=shots)
-        self.assertEqual([body["max_tokens"] for body in bodies], [300, 1, 300, 1, 300])
+        limit = executor_requests.LINE_MAX_TOKENS
+        self.assertEqual(
+            [body["max_tokens"] for body in bodies], [limit, 1, limit, 1, limit]
+        )
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
 
     async def test_busy_server_gets_no_prefill(self) -> None:
-        for count in executor.LOAD_COUNTS:
+        for count in executor_prefill.LOAD_COUNTS:
             with self.subTest(count):
                 # The second rank is the busy one.
                 loads = httpx.Response(200, json={"loads": [{count: 0}, {count: 1}]})
                 bodies, metrics = await self.run_task(prefill=True, loads=loads)
-                self.assertEqual([body["max_tokens"] for body in bodies], [300] * 3)
+                self.assertEqual(
+                    [body["max_tokens"] for body in bodies],
+                    [executor_requests.LINE_MAX_TOKENS] * 3,
+                )
                 self.assertEqual(
                     [metric.prefilled for metric in metrics], [False, False]
                 )

@@ -51,6 +51,9 @@ def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
         "- desktop",
         "off: 1",
         "executor_api_key: hunter2",
+        "executor_api_key: hunter2: invalid",
+        "executor_api_key: !hunter2 value",
+        "executor_api_key: hunter2\x00",
     ],
 )
 def test_a_bad_file_stops_the_start_without_showing_values(
@@ -98,7 +101,7 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
     code = (
         "import runpy, sys, uvicorn\n"
         "def run(app, **options):\n"
-        "    from gateway import executor\n"
+        "    from gateway.executor import executor\n"
         "    print(app, options['port'], executor.MAX_STEPS)\n"
         "uvicorn.run = run\n"
         "sys.argv = ['gateway', '--port', '9000', '--max-steps', '7']\n"
@@ -313,3 +316,17 @@ def test_non_native_modes_keep_accepting_remote_host_and_front_ws() -> None:
         "192.168.1.5",
         front,
     )
+
+
+def test_malformed_yaml_reports_location_without_source_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Malformed YAML should report its location without echoing source values."""
+    file = tmp_path / "sglive.yaml"
+    file.write_text("max_steps: 3\nexecutor_api_key: hunter2: invalid\n")
+    with pytest.raises(SystemExit) as stopped:
+        config.from_command_line(["--config", str(file)])
+    assert stopped.value.code == 2
+    error = capsys.readouterr().err
+    assert "--config: invalid YAML at line 2, column " in error
+    assert "hunter2" not in error
