@@ -181,11 +181,16 @@ async def test_realtime_adapter_cancel_clears_injections_when_no_reply_open() ->
     adapter.output_converter = MagicMock()
     adapter.output_converter.cancel.return_value = None
 
+    await adapter.create_item("system", "Confirm Submit?")
     await adapter.cancel()
-    client.control_session.assert_awaited_once()
+    assert client.control_session.await_count == 2
     _, chunk = client.control_session.call_args.args
     assert client.control_session.call_args.kwargs == {"stages": [THINKER_STAGE]}
     assert chunk.payload == {"type": INJECT_TEXT, "clear": True}
+
+    # A repeated cancel with no queued injection sends nothing more.
+    await adapter.cancel()
+    assert client.control_session.await_count == 2
 
     thinker, state = make_thinker_adapter(with_delegate=True)
     state.is_listen_held = False

@@ -986,6 +986,7 @@ class RealtimeAdapter(CoordinatorAdapter):
     """The coordinator adapter with the client stop, the client truncate, mid-session text injection, and the client's answers to the calls of a native duplex reply."""
 
     output_converter: OutputConverter
+    has_pending_injection: bool = False
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Feed bounded silence so the reply can end without more client audio."""
@@ -1057,20 +1058,25 @@ class RealtimeAdapter(CoordinatorAdapter):
         assert self.session_identity is not None
         kept_reply = self.output_converter.cancel()
         if kept_reply is None:
-            # No open reply to cut, but still clear any queued mid-session text injections so a cancelled prompt is not spoken on the next idle unit.
-            await self.client.control_session(
-                self.session_identity,
-                TimedChunk(
-                    CONTROL,
-                    0,
-                    0,
-                    0,
-                    {"type": INJECT_TEXT, "clear": True},
-                    format=SESSION_CONTROL,
-                ),
-                stages=[THINKER_STAGE],
-            )
+            if self.has_pending_injection:
+                self.has_pending_injection = False
+                # No open reply to cut, but still clear any queued mid-session text injections so a cancelled prompt is not spoken on the next idle unit.
+                await self.client.control_session(
+                    self.session_identity,
+                    TimedChunk(
+                        CONTROL,
+                        0,
+                        0,
+                        0,
+                        {"type": INJECT_TEXT, "clear": True},
+                        format=SESSION_CONTROL,
+                    ),
+                    stages=[THINKER_STAGE],
+                )
+            else:
+                pass
         else:
+            self.has_pending_injection = False
             await self.client.control_session(
                 self.session_identity,
                 TimedChunk(
@@ -1172,6 +1178,7 @@ class RealtimeAdapter(CoordinatorAdapter):
             ),
             stages=[THINKER_STAGE],
         )
+        self.has_pending_injection = True
 
 
 def build_realtime_deployment(

@@ -1,0 +1,294 @@
+"""Finds utterances in the microphone audio and transcribes them."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import os
+import time
+import wave
+from array import array
+from pathlib import Path
+
+from gateway.config import settings
+from gateway.executor.executor import ScreenPrefill
+from gateway.executor.options import DESKTOP, MACOS, STYLE
+from gateway.session.listen_ahead import LISTEN_AHEAD
+from gateway.session.options import (
+    ASR_MODEL,
+    ASR_URL,
+    VISION_MODEL,
+    VISION_URL,
+    VOCABULARY,
+)
+from gateway.session.phrases import is_stop, only_vocabulary
+from gateway.warmup import is_own_server
+from playwright.async_api import Error as PlaywrightError
+
+MIC_RATE = 16000
+VAD_RMS = settings.vad_rms
+# note (Haoling Pu): people talking nearby stay above VAD_RMS, so an utterance among them never ended. The window is 12 s of the page's 128 ms chunks, and its 6th quietest chunk falls between the user's own words. Both ratios were measured on recordings with 8 to 20 background talkers.
+NOISE_WINDOW_CHUNKS = 94
+NOISE_QUIETEST_CHUNKS = 6
+SPEECH_START_TO_NOISE_RATIO = 8
+SPEECH_CONTINUE_TO_NOISE_RATIO = 3
+VAD_SILENCE_S = 0.6
+VAD_TRACE = settings.vad_trace
+# After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
+# committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
+VAD_EARLY_S = 0.25
+# An utterance carried into the next is kept to this much audio, so steady noise cannot grow it without end.
+MAX_CARRIED_BYTES = 12 * 16000 * 2
+# Prefill the screen while the user speaks.
+LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
+if LISTEN_PREFILL and LISTEN_AHEAD:
+    raise RuntimeError("LISTEN_PREFILL=1 and LISTEN_AHEAD=1 cannot be used together")
+# Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
+LISTEN_PREFILL_SENDS = 12
+LISTEN_PREFILL_PERIOD_S = 0.125
+
+
+def trace(line: str) -> None:
+    """VAD_TRACE is a debugging aid: a write that fails must not stop speech handling."""
+    try:
+        with open(VAD_TRACE, "a", encoding="utf-8") as file:
+            file.write(f"{time.time():.3f} {line}\n")
+    except OSError:
+        pass
+
+
+class Speech:
+    """The part of the gateway that listens."""
+
+    def drop_speech(self) -> None:
+        """Forget an utterance that is cut off."""
+        if len(self.speech) > NOISE_WINDOW_CHUNKS - NOISE_QUIETEST_CHUNKS:
+            self.chunk_rms_levels.clear()
+        else:
+            pass
+        self.speech.clear()
+
+    def hold(self) -> None:
+        if self.pending:
+            # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
+            # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
+            # Speech meant for one window must not be typed into another.
+            moved = DESKTOP and self.tabs.page.foreground() != self.input_target
+            keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
+            self.carried = self.pending_audio if keep else b""
+            self.pending.cancel()
+            self.pending = None
+            self.pending_text = None
+        if DESKTOP:
+            self.input_target = self.tabs.page.foreground()
+            self.input_focus = (
+                self.tabs.page.focus(self.input_target) if MACOS else None
+            )
+        if self.executor:
+            self.executor.may_act.clear()
+
+    def release(self) -> None:
+        if (
+            self.executor
+            and not self.composing
+            and not self.speech
+            and not self.pending
+        ):
+            self.executor.may_act.set()
+
+    def open_screen(self) -> None:
+        if (
+            LISTEN_PREFILL
+            and STYLE == "line"
+            and not DESKTOP
+            and not VISION_MODEL.startswith("claude-")
+            and is_own_server(VISION_URL)
+            and not self.dictating
+            and not self.pending_confirm
+            and not self.pending_question
+        ):
+            # Note (Jiaxin Deng): the same capture as step 0's, since only a frame equal to the byte is reused.
+            camera = self.make_executor(True, self.on_executor_event)
+            self.screen = ScreenPrefill(
+                camera.base_url, self.http, camera.key_variable, camera=camera
+            )
+
+    def pause_screen(self) -> None:
+        if self.screen_task:
+            self.screen_task.cancel()
+            self.screen_task = None
+
+    def close_screen(self) -> None:
+        self.pause_screen()
+        if self.screen:
+            self.screen.close()
+            self.screen = None
+
+    async def prefill_screen(self, screen: ScreenPrefill) -> None:
+        """Keeps the current screen prefilled until the utterance ends, one request at a time."""
+        while self.speech and self.clients and screen.sent < LISTEN_PREFILL_SENDS:
+            if not screen.inflight:
+                try:
+                    # Note (Jiaxin Deng): one try. Executor.screenshot() ends by stopping a page that does not load.
+                    shot = await screen.camera.capture()
+                except PlaywrightError:
+                    shot = None
+                if shot and self.speech:
+                    screen.head = self.look_head()
+                    for body in screen.bodies(shot):
+                        if not screen.inflight:
+                            screen.warm(body)
+            await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+
+    async def transcribe_carried(self, pcm: bytes, carried_bytes: int) -> str:
+        # Note (Jiaxin Deng): joined to the sentence before it, "停" comes back as "打开下一关，停", which is no stop phrase, so
+        # the new speech is also heard on its own, and a stop does not wait for the longer transcript.
+        joined = asyncio.create_task(self.transcribe(pcm))
+        try:
+            text = await self.transcribe(pcm[carried_bytes:])
+            return text if is_stop(text) else await joined
+        finally:
+            joined.cancel()
+            await asyncio.gather(joined, return_exceptions=True)
+
+    async def transcribe(self, pcm: bytes, sample: str = "asr_ms") -> str:
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(MIC_RATE)
+            wav.writeframes(pcm)
+        if VAD_TRACE:
+            # Each utterance as sent, so a transcript that lost words can be replayed.
+            try:
+                folder = Path(VAD_TRACE).with_name("utterances")
+                folder.mkdir(exist_ok=True)
+                folder.joinpath(f"{time.time():.3f}.wav").write_bytes(buffer.getvalue())
+            except OSError:
+                pass
+        started = time.perf_counter()
+        reply = await self.http.post(
+            f"{ASR_URL}/audio/transcriptions",
+            files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
+            # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
+            # Other ASR models reject a prompt or take it as the instruction.
+            data={"model": ASR_MODEL}
+            | ({"prompt": VOCABULARY} if "qwen3-asr" in ASR_MODEL.lower() else {}),
+        )
+        text = reply.raise_for_status().json().get("text", "").strip()
+        self.record(sample, (time.perf_counter() - started) * 1000)
+        if VAD_TRACE:
+            trace(f"asr {text!r}")
+        return "" if only_vocabulary(text) else text
+
+    async def on_mic(self, pcm: bytes) -> None:
+        seconds = len(pcm) / 2 / MIC_RATE
+        samples = array("h", pcm)
+        rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
+        self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
+        if self.quiet_s >= VAD_SILENCE_S:
+            self.chunk_rms_levels.clear()
+        else:
+            self.chunk_rms_levels.append(rms)
+        if len(self.chunk_rms_levels) == NOISE_WINDOW_CHUNKS:
+            noise_rms = sorted(self.chunk_rms_levels)[NOISE_QUIETEST_CHUNKS - 1]
+            speech_to_noise_ratio = (
+                SPEECH_CONTINUE_TO_NOISE_RATIO
+                if self.speech
+                else SPEECH_START_TO_NOISE_RATIO
+            )
+            is_speech = rms >= max(VAD_RMS, speech_to_noise_ratio * noise_rms)
+        else:
+            is_speech = rms >= VAD_RMS
+        self.cancel_pending = self.cancel_pending and not is_speech
+        if VAD_TRACE:
+            trace(f"rms {rms:.0f}")
+        if is_speech:
+            starting = not self.speech
+            if starting:
+                interrupted_text = self.pending_text
+                self.hold()
+                question_id = self.current_question_id()
+                if self.carried and self.speech_question_id != question_id:
+                    self.carried = b""
+                self.speech_question_id = question_id
+                self.close_screen()
+                self.open_screen()
+                # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
+                # "停" lost its t and was heard as "赢".
+                self.speech = (
+                    [self.carried, *self.preroll]
+                    if self.carried
+                    else list(self.preroll)
+                )
+                self.carried_bytes = len(self.carried)
+                self.carried = b""
+            elif self.pending:
+                # The user kept talking: what was computed from the partial utterance is discarded.
+                self.pending.cancel()
+                self.pending = None
+            self.speech.append(pcm)
+            if self.screen and not self.screen_task:
+                self.screen_task = asyncio.create_task(self.prefill_screen(self.screen))
+            self.silence_s = 0.0
+            if self.partials:
+                if starting:
+                    self.listen_ahead.reset()
+                self.partials.feed(self.speech, len(self.speech) * seconds)
+            if starting:
+                # Note (Sh-Gao): close only the unstarted text request, before the client starts tracking the new speech.
+                if interrupted_text is not None:
+                    event = {
+                        "type": "ignored",
+                        "text": interrupted_text,
+                        "reason": "interrupted_by_speech",
+                    }
+                    if self.pending_request is not None:
+                        event["request"] = self.pending_request
+                    await self.broadcast(event)
+                    if not self.speech:
+                        return
+                await self.broadcast({"type": "speech_started"})
+        elif not self.speech:
+            self.preroll.append(pcm)
+        else:
+            self.speech.append(pcm)
+            self.silence_s += seconds
+            spoken_s = len(self.speech) * seconds - self.silence_s
+            # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
+            if self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
+                # Note (Jiaxin Deng): from here a capture or a new prefill would delay the router and step 0.
+                self.pause_screen()
+                self.utterance_final = asyncio.Event()
+                self.pending_audio = b"".join(self.speech)
+                # Latencies are measured from the true end of speech, not from the end of the silence.
+                self.pending = asyncio.create_task(
+                    self.handle_utterance(
+                        self.pending_audio,
+                        time.perf_counter() - self.silence_s,
+                        self.utterance_final,
+                        self.carried_bytes,
+                        question_id=self.speech_question_id,
+                    )
+                )
+            if self.silence_s >= VAD_SILENCE_S:
+                self.speech = []
+                self.preroll.clear()
+                if self.pending:
+                    self.utterance_final.set()
+                    if self.pending.done():
+                        self.pending = None
+                self.release()
+                await self.broadcast({"type": "speech_stopped"})
+
+        if self.front:
+            await self.front_send(
+                {
+                    "type": "input_audio_buffer.append",
+                    "audio": base64.b64encode(pcm).decode(),
+                    "sglang": {"seq": self.front_seq},
+                }
+            )
+            self.front_seq += 1
+        self.mic_ms += seconds * 1000

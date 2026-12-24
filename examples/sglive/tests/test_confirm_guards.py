@@ -5,8 +5,11 @@ import html
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser as executor_browser
+from gateway.executor import options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
@@ -29,7 +32,7 @@ def run_on_page(content: str, check) -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            page = await browser.new_page(viewport=executor.VIEWPORT)
+            page = await browser.new_page(viewport=options.VIEWPORT)
             await page.set_content(content)
             try:
                 await check(page)
@@ -73,10 +76,10 @@ def test_enter_after_clicking_send_is_flagged() -> None:
             "action": "click",
             "element": "Send message",
             "x": round(
-                (box["x"] + box["width"] / 2) / executor.VIEWPORT["width"] * 1000
+                (box["x"] + box["width"] / 2) / options.VIEWPORT["width"] * 1000
             ),
             "y": round(
-                (box["y"] + box["height"] / 2) / executor.VIEWPORT["height"] * 1000
+                (box["y"] + box["height"] / 2) / options.VIEWPORT["height"] * 1000
             ),
         }
         assert await runner.allowed(dict(click), None)
@@ -97,8 +100,8 @@ def test_windows_enter_on_focused_send_asks_first(
         async def focused_label(self) -> str:
             return "Send"
 
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "MACOS", False)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
 
     async def run() -> None:
         runner = Executor("", "", Tabs([Desktop()]), no_events, decline)
@@ -155,7 +158,7 @@ def test_send_then_bare_done_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -
         yield replies.pop(0)
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
 
     async def check(page) -> None:
         async def approve(action: dict) -> bool:
@@ -179,7 +182,7 @@ def test_send_that_changed_nothing_is_not_marked_sent(
         yield replies.pop(0)
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
 
     async def check(page) -> None:
         async def approve(action: dict) -> bool:
@@ -209,8 +212,8 @@ def test_a_clicked_field_value_is_never_its_label() -> None:
         box = await page.locator("input").bounding_box()
         click = {
             "action": "click",
-            "x": round((box["x"] + 5) / executor.VIEWPORT["width"] * 1000),
-            "y": round((box["y"] + 5) / executor.VIEWPORT["height"] * 1000),
+            "x": round((box["x"] + 5) / options.VIEWPORT["width"] * 1000),
+            "y": round((box["y"] + 5) / options.VIEWPORT["height"] * 1000),
         }
         runner = Executor("", "", Tabs([page]), no_events, decline)
         runner.may_act.set()
@@ -231,7 +234,7 @@ def test_a_send_that_only_adds_a_line_still_counts(
         yield replies.pop(0)
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
 
     async def check(page) -> None:
         async def confirm(action: dict) -> bool:

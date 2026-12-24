@@ -1,14 +1,18 @@
-"""Dry run: does the router tell dictation, requests and remarks apart? Executes nothing."""
+"""Check Windows dictation, requests and remarks against the router without executing actions.
+
+Set EXECUTOR_BASE_URL and EXECUTOR_MODEL as for route_run.py to use another router.
+"""
 
 import asyncio
 import os
 import sys
+from unittest.mock import patch
 
 import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from gateway.router import route_request
-from route_run import _RecordingClient, is_fallback_look
+import route_run
+from gateway import router
 
 OPENED = ['User: "打开记事本。"', "  you: open_app notepad"]
 TYPING = OPENED + ['User: "今天去买菜。"', "  you: type_text 今天去买菜。"]
@@ -31,10 +35,10 @@ CASES = [
     (TYPING, "晚上打开电脑看电影。", "type_text"),
     (TYPING, "记得保存文件。", "type_text"),
     (TYPING, "拿出牛奶。", "type_text"),
-    (TYPING, "换行", "press_key"),
+    (TYPING, "帮我换一行", "press_key"),
     (TYPING, "把刚才那句删掉", "look"),
     (TYPING, "点一下加粗按钮", "look"),
-    (TYPING, "打开浏览器", "open_app"),
+    (TYPING, "启动浏览器", "open_app"),
     (TYPING, "保存一下", "press_key"),
     (TYPING, "帮我玩 2048", "look"),
     (TYPING, "把第一行改成明天去买菜", "look"),
@@ -49,27 +53,39 @@ CASES = [
 ]
 
 
+@patch.multiple(router, **route_run.build_router_config("windows"))
 async def main() -> int:
+    """Report each Notepad case and return 1 if any route is wrong or falls back."""
+    base_url = (
+        os.environ.get("EXECUTOR_BASE_URL") or route_run.DEFAULT_EXECUTOR_URL
+    ).rstrip("/")
+    model = os.environ.get("EXECUTOR_MODEL") or route_run.DEFAULT_EXECUTOR_MODEL
+    reasoning = os.environ.get("EXECUTOR_REASONING") or None
+    vocabulary = os.environ.get("VOCABULARY", route_run.DEFAULT_VOCABULARY)
     wrong = 0
     async with httpx.AsyncClient(timeout=60) as http:
-        recording_client = _RecordingClient(http)
+        recording_client = route_run._RecordingClient(http)
         for log, text, expected in CASES:
-            recording_client.last_reply = None
+            if router.instant(text) is not None:
+                raise AssertionError(f"Dictation case hits router.instant(): {text!r}")
+            else:
+                recording_client.last_reply = None
             try:
-                route = await route_request(
+                route = await router.route_request(
                     recording_client,
-                    "http://127.0.0.1:28900/v1",
-                    "Qwen/Qwen3.8-27B",
+                    base_url,
+                    model,
                     text,
                     log,
                     WINDOW,
-                    "SGLang, vLLM",
+                    vocabulary,
+                    reasoning,
                 )
             except ValueError as error:
                 wrong += 1
                 print("BAD ", text, "->", str(error))
                 continue
-            fallback = route["action"] == "look" and is_fallback_look(
+            fallback = route["action"] == "look" and route_run.is_fallback_look(
                 recording_client.last_reply
             )
             ok = route["action"] == expected and not fallback

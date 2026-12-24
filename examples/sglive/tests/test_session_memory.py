@@ -9,9 +9,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from bench.memory_replay import ClippedTail
 from gateway import server
-from gateway.executor import Executor, Tabs
-from gateway.memory import FOLD_EVENTS, EventKind, SessionMemory
-from gateway.server import Gateway
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway as session_gateway
+from gateway.session import routing
+from gateway.session.gateway import Gateway
+from gateway.session.memory import FOLD_EVENTS, EventKind, SessionMemory
+from patching import patch_all
 
 RAW_LINE = {
     EventKind.INSTRUCTION: 'User: "{}"',
@@ -371,8 +375,8 @@ def test_the_memory_is_cleared_when_the_last_client_disconnects(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The browser session outlives its clients: what one visitor said must not reach the prompts of the next."""
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
-    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+    patch_all(monkeypatch, "session", "FRONT_WS", "")
 
     async def run() -> tuple[list[str], list[str]]:
         gateway = Gateway()
@@ -401,9 +405,9 @@ def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
     """A request older than the recent events reaches the executor; the routing call, which every request waits for, stays as small as before."""
     route = AsyncMock(return_value={"action": "look"})
     execute = AsyncMock(return_value=None)
-    monkeypatch.setattr(server, "route_request", route)
+    monkeypatch.setattr(routing, "route_request", route)
     monkeypatch.setattr(Executor, "run", execute)
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
     async def run() -> Gateway:
         gateway = Gateway()

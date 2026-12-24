@@ -111,10 +111,10 @@ func TestTaskInsertAfterSwitch(t *testing.T) {
 	}
 }
 
-func newVoiceTaskCard(t *testing.T) (*sessionApp, *ui.Tester, *[]*fakeTask) {
+func newVoiceTaskCard(t *testing.T, helperOptions string) (*sessionApp, *ui.Tester, *[]*fakeTask) {
 	t.Helper()
 	_, keys, _ := fileSetup(t, "more detail", &fakeChat{text: "More detail."})
-	a := newSessionApp(t, helpertest.Opt("selection", "unrelated text"), func(s *settings.Settings) {
+	a := newSessionApp(t, helperOptions, func(s *settings.Settings) {
 		s.Audio.Sounds = false
 		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}
 		s.Features.TasksOn, s.Features.TaskTold = true, true
@@ -133,7 +133,7 @@ func newVoiceTaskCard(t *testing.T) (*sessionApp, *ui.Tester, *[]*fakeTask) {
 
 // Drive the actual card controls and session manager, with fake audio and ASR.
 func TestTaskCardVoice(t *testing.T) {
-	a, tt, runs := newVoiceTaskCard(t)
+	a, tt, runs := newVoiceTaskCard(t, helpertest.Opt("selection", "unrelated text"))
 	item := a.tasks.items[0]
 	checkCard := func() {
 		t.Helper()
@@ -141,7 +141,9 @@ func TestTaskCardVoice(t *testing.T) {
 			t.Fatalf("lost the task card in %s (%+v): %v, %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow(), a.pillModeNow(ovHidden))
 		}
 	}
+	a.setTaskCapsule(true)
 	click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+	a.pump("opening task card", func() bool { return a.panel.open })
 	click(t, tt, "Record")
 	a.pump("one-click recording", func() bool { return a.sess.State == session.Recording })
 	checkCard()
@@ -194,11 +196,12 @@ func TestTaskCardVoice(t *testing.T) {
 // An approval can open a card without selecting it. Speaking on that card
 // should keep it open just like typing a follow-up.
 func TestTaskCardVoiceAfterRefusal(t *testing.T) {
-	a, tt, runs := newVoiceTaskCard(t)
+	a, tt, runs := newVoiceTaskCard(t, helpertest.Opt("selection", "unrelated text"))
 	item, run := a.tasks.items[0], (*runs)[0]
 	for i, id := range []string{"first", "second", "third"} {
 		if i > 0 {
 			click(t, tt, "Close")
+			a.pump("folding task card", func() bool { return !a.panel.open })
 		}
 		step := harness.Step{ID: id, Tool: "write", Detail: "report.txt", Input: `{"file_path":"/tmp/report.txt"}`}
 		change(a.app, item, func(s *harness.Snapshot) {
@@ -237,4 +240,66 @@ func TestTaskCardVoiceAfterRefusal(t *testing.T) {
 			t.Fatal("wrong conversation, words or insertion target")
 		}
 	}
+}
+
+func TestTranscribeBesideTaskPanel(t *testing.T) {
+	for _, mode := range []string{"hidden", "folded", "open"} {
+		t.Run(mode, func(t *testing.T) {
+			a, tt, runs := newVoiceTaskCard(t, helpertest.Opt("front", textEditApp.BundleID))
+			if mode != "hidden" {
+				a.setTaskCapsule(true)
+			}
+			if a.panelVisible() != (mode != "hidden") {
+				t.Fatal("unexpected folded task visibility")
+			}
+			if mode == "open" {
+				click(t, tt, a.taskPanelModel(time.Now()).Capsule.Text)
+				a.pump("opening task card", func() bool { return a.panel.open })
+			}
+			a.updateSettings(func(s *settings.Settings) { s.Dictionary.Enabled = true; s.Features.Task = settings.Hotkey{} })
+			tap(a, "transcribe/0", textEditApp)
+			a.pump("dictation", func() bool { return a.sess.State == session.Recording })
+			if a.sess.Task || a.panelVisible() {
+				t.Fatal("task panel took over ordinary dictation")
+			}
+			a.speak()
+			tap(a, "transcribe/0", textEditApp)
+			a.pump("insertion", func() bool { return a.sess.State.Ended() })
+			if p := a.pasted(); len(p) != 1 || p[0].TargetPID != textEditApp.PID || p[0].Text == "" {
+				t.Fatalf("ordinary dictation did not reach the editor: %+v", p)
+			}
+			if len((*runs)[0].said) != 1 || a.tasksUI.draft != "" {
+				t.Fatal("dictation went to the task")
+			}
+		})
+	}
+}
+
+func TestSessionTaskHoldRelease(t *testing.T) {
+	_, keys, _ := fileSetup(t, "tidy the folder", &fakeChat{text: "Tidy the folder."})
+	a := newSessionApp(t, "", func(s *settings.Settings) {
+		s.Audio.Sounds = false
+		s.Features.TasksOn, s.Features.TaskTold = true, true
+		s.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerLong}
+	}, keys)
+	for _, b := range a.hotkeyPlan().Bindings {
+		if b.ID != hotkey.Task {
+			continue
+		}
+		if b.Behavior != proto.BehaviorLongPress {
+			t.Fatalf("task binding %+v", b)
+		}
+		ev := proto.HotkeyEventParams{Binding: b.ID, Behavior: b.Behavior, Phase: proto.PhaseDown, Front: &panelNotes}
+		a.hotkeyFired(ev)
+		a.pump("recording", func() bool { return a.sess.Task && a.sess.State == session.Recording })
+		a.speak()
+		ev.Phase = proto.PhaseUp
+		a.hotkeyFired(ev)
+		a.pump("draft after release", func() bool { return a.tasksUI.draft != "" })
+		if a.tasksUI.draft != "Tidy the folder." || len(a.tasks.items) != 0 {
+			t.Fatalf("draft %q, tasks %d", a.tasksUI.draft, len(a.tasks.items))
+		}
+		return
+	}
+	t.Fatal("missing task binding")
 }

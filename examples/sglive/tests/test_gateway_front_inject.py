@@ -47,6 +47,7 @@ async def test_gateway_injects_done_and_confirm_when_front_supports_it() -> None
     from gateway.server import Gateway
 
     gw = Gateway()
+    gw.clients.add(object())
     front = FakeFront()
     gw.front = front
     gw.front_supports_inject = True
@@ -64,7 +65,7 @@ async def test_gateway_injects_done_and_confirm_when_front_supports_it() -> None
     assert front.sent[0]["item"]["type"] == "message"
     assert front.sent[0]["item"]["role"] == "system"
     assert "First paragraph." in front.sent[0]["item"]["content"][0]["text"]
-    assert broadcasts[-1]["spoken_by_front"] is True
+    assert "spoken_by_front" not in broadcasts[-1]
 
     confirm_task = asyncio.create_task(
         gw.ask_confirm({"action": "click", "target": "Submit"})
@@ -74,7 +75,7 @@ async def test_gateway_injects_done_and_confirm_when_front_supports_it() -> None
     assert front.sent[1]["type"] == "conversation.item.create"
     assert "Submit" in front.sent[1]["item"]["content"][0]["text"]
     assert broadcasts[-1]["type"] == "confirm_request"
-    assert broadcasts[-1]["spoken_by_front"] is True
+    assert "spoken_by_front" not in broadcasts[-1]
     gw.pending_confirm.set_result(True)
     assert await confirm_task is True
     assert front.sent[2]["type"] == "response.cancel"
@@ -110,6 +111,7 @@ async def test_ask_confirm_cancellation_during_front_inject_clears_pending_confi
     from gateway.server import Gateway
 
     gw = Gateway()
+    gw.clients.add(object())
     inject_started = asyncio.Event()
     release_inject = asyncio.Event()
 
