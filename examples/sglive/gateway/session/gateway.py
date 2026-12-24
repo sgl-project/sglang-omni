@@ -19,10 +19,24 @@ from gateway.session.bar_control import BarControl
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.session.memory import EventKind, SessionMemory
-from gateway.session.options import ROOT
+from gateway.session.options import (
+    ROOT,
+    TTS_BASE_URL,
+    TTS_MODEL,
+    TTS_REF_AUDIO,
+    TTS_REF_TEXT,
+    TTS_VOICE,
+)
 from gateway.session.questions import Questions
 from gateway.session.routing import Routing
 from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech
+from gateway.session.tts import (
+    InterruptedSpeech,
+    SpeechConfig,
+    SpeechSynthesizer,
+    format_interrupted_memory_entry,
+    speech_text_for_event,
+)
 
 # note (Wilson Zheng): people pause longer than httpx's 5 s between two spoken requests, and a new connection to a hosted endpoint took 0.6 s.
 HTTP_LIMITS = httpx.Limits(keepalive_expiry=60)
@@ -82,6 +96,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.screen: ScreenPrefill | None = None
         self.screen_task: asyncio.Task | None = None
         self.input_target = self.input_focus = None
+        # Where the request being routed and the last dictated sentence are typed.
+        self.request_target = self.typed_target = None
         self.confirmation_id = 0
         self.client_process_id: int | None = None
         self.fast_action_id = 0
@@ -91,6 +107,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.question_replying: asyncio.Future[str] | None = None
         self.question_id = 0
         self.question_owner: tuple[Executor, asyncio.Task] | None = None
+        self.question_request: str | None = None
         self.speech_question_id: int | None = None
         self.front = None
         self.front_task = None
@@ -100,6 +117,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.front_seq = 0
         self.mic_ms = 0.0
         self.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
+        self.connecting: asyncio.Task[None] | None = None
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)
         self.silence_s = 0.0
@@ -114,6 +132,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             recent_events=MEMORY_RECENT_EVENTS,
             budget_characters=MEMORY_BUDGET_CHARACTERS,
         )
+        self.tts: SpeechSynthesizer | None = self.build_tts()
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
         self.ready_models: tuple[str, ...] = ()
@@ -133,11 +152,36 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.listen_ahead = ListenAhead(self) if LISTEN_AHEAD else None
         self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
 
-    async def broadcast(self, event: dict) -> None:
+    def build_tts(self) -> SpeechSynthesizer | None:
+        if not TTS_BASE_URL:
+            return None
+        else:
+            return SpeechSynthesizer(
+                config=SpeechConfig(
+                    base_url=TTS_BASE_URL,
+                    model=TTS_MODEL,
+                    voice=TTS_VOICE,
+                    reference_audio=TTS_REF_AUDIO,
+                    reference_text=TTS_REF_TEXT,
+                ),
+                http_client=self.http,
+                broadcast=self.broadcast,
+                on_interrupted=self.record_tts_interruption,
+            )
+
+    def record_tts_interruption(self, interrupted: InterruptedSpeech) -> None:
+        self.memory.record(
+            EventKind.DIALOGUE, format_interrupted_memory_entry(interrupted)
+        )
+
+    async def broadcast(self, event: dict[str, object]) -> None:
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
-        if request_id is not None and event["type"] != "stopped":
+        # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
+        if request_id is not None and event["type"] not in ("stopped", "screen_upload"):
             event = {"request": request_id, **event}
+        else:
+            pass
         if MACOS and self.bar and not self.bar_is_available():
             if self.bar_cleanup is None:
                 self.bar_cleanup = asyncio.create_task(self.close_bar())
@@ -151,12 +195,22 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                     }
                 )
         text = json.dumps(event, ensure_ascii=False, default=str)
-        if event["type"] != "frame" and (DUMP_DIR or not DESKTOP):
+        if event["type"] not in ("frame", "tts_audio") and (DUMP_DIR or not DESKTOP):
             # Every session leaves a record, so a bad run can be diagnosed afterwards.
             with open(SESSION_LOG, "a", encoding="utf-8") as log:
                 log.write(f"{time.time():.3f} {text}\n")
-        if self.bar and event["type"] not in ("frame", "front_audio"):
+        else:
+            pass
+        if self.bar and event["type"] not in (
+            "frame",
+            "front_audio",
+            "tts_audio",
+            "tts_stop",
+            "tts_done",
+        ):
             self.bar.send(event)
+        else:
+            pass
         blocked: list[asyncio.Event] = []
         for client in list(self.clients):
             if event["type"] == "frame" and client in self.without_frames:
@@ -177,6 +231,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
         for writable in blocked:
             await writable.wait()
+        if self.tts is not None and self.clients and not self.speech:
+            spoken = speech_text_for_event(event)
+            if spoken is not None:
+                kind, speech_text = spoken
+                await self.tts.speak(speech_text, kind)
+            else:
+                pass
+        else:
+            pass
 
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)
@@ -221,7 +284,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             description = " ".join(
                 str(value)
                 for name, value in event["action"].items()
-                if name not in ("x", "y", "to_x", "to_y")
+                if name not in ("x", "y", "to_x", "to_y", "path")
             )
             if event.get("status") == "failed":
                 description = f"FAILED: {event.get('message', '')}: {description}"
@@ -247,7 +310,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if reason == "superseded":
             pending = None
         else:
-            self.dictating = False
+            self.dictating, self.typed_target = False, None
             pending, self.pending = self.pending, None
             self.pending_text = None
             self.utterance_final = None
@@ -273,6 +336,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         ]
         for task in interrupted:
             task.cancel()
+        if self.tts is not None:
+            await self.tts.cancel(
+                reason,
+                emit_stop=reason not in ("shutdown", "disconnect"),
+                record_interruption=reason
+                not in ("shutdown", "disconnect", "superseded"),
+            )
+        else:
+            pass
         await asyncio.gather(*interrupted, return_exceptions=True)
         # A follow-up request may be about the page that is still opening.
         if reason != "superseded" and self.executor and not DESKTOP:

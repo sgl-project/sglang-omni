@@ -577,7 +577,14 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(pending, timeout=5)
         self.assertEqual(
             self.errors(),
-            [{"type": "error", "message": "ReadTimeout: routing", "terminal": True}],
+            [
+                {
+                    "type": "error",
+                    "message": "ReadTimeout: routing",
+                    "code": "model",
+                    "terminal": True,
+                }
+            ],
         )
         self.assertIsNone(self.gateway.pending)
 
@@ -894,6 +901,58 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.gateway.carried + self.gateway.pending_audio, b"")
 
 
+@pytest.mark.parametrize("ending", ["empty", "error", "disconnect"])
+def test_late_partial_stop_cannot_pause_a_resumed_task(
+    ending: Literal["empty", "error", "disconnect"],
+) -> None:
+    """A late partial 'stop' held the executor again after speech ended without a route."""
+
+    async def run() -> None:
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def transcribe(pcm: bytes, sample: str = "asr_ms") -> str:
+            if sample == "partial_asr_ms":
+                started.set()
+                try:
+                    await resume.wait()
+                except asyncio.CancelledError:
+                    pass
+                return "stop"
+            elif ending == "error":
+                raise httpx.ReadTimeout("final transcription")
+            else:
+                return ""
+
+        with patched("session", "LISTEN_AHEAD", True):
+            gateway = Gateway()
+        await gateway.http.aclose()
+        gateway.broadcast = AsyncMock()
+        gateway.transcribe = transcribe
+        gateway.executor = gateway.make_executor(True, gateway.on_executor_event)
+        gateway.executor.may_act.set()
+        loud = array("h", [2000] * 2048).tobytes()
+        for _ in range(8):
+            await gateway.on_mic(loud)
+        await asyncio.wait_for(started.wait(), timeout=5)
+        partial = gateway.partials.job
+        assert not gateway.executor.may_act.is_set()
+        if ending == "disconnect":
+            socket = AsyncMock(headers={})
+            socket.receive.return_value = {"type": "websocket.disconnect"}
+            with patch.object(server, "gateway", gateway):
+                await server.client_socket(socket)
+        else:
+            for _ in range(5):
+                await gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(gateway.pending, timeout=5)
+        assert gateway.executor.may_act.is_set()
+        resume.set()
+        await asyncio.wait_for(partial, timeout=5)
+        assert gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
 def test_a_trace_that_cannot_be_written_is_ignored(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(speech, "VAD_TRACE", str(tmp_path / "missing" / "vad.log"))
     speech.trace("asr '停'")
@@ -901,7 +960,7 @@ def test_a_trace_that_cannot_be_written_is_ignored(monkeypatch, tmp_path) -> Non
 
 def speech_events(
     rms_levels: list[int],
-    interrupt: Literal["stop", "typed", "leave"] | None = None,
+    interrupt: Literal["stop", "typed", "leave", "mute"] | None = None,
     later_rms_levels: tuple[int, ...] = (),
 ) -> list[str]:
     """What the page is told about speech; with an interrupt, only what follows it."""
@@ -919,6 +978,10 @@ def speech_events(
         elif interrupt == "typed":
             gateway.broadcast.reset_mock()
             gateway.start_text("open the form", 0.0)
+        elif interrupt == "mute":
+            await gateway.receive_mic_state({"active": False})
+            await gateway.receive_mic_state({"active": True})
+            gateway.broadcast.reset_mock()
         elif interrupt == "leave":
             gateway.broadcast.reset_mock()
             socket = AsyncMock(headers={})
@@ -962,9 +1025,9 @@ def test_quiet_speech_over_a_fan_is_heard_to_its_end() -> None:
     assert speech_events(fan + ten_seconds) == ["speech_started"]
 
 
-@pytest.mark.parametrize("interrupt", ["stop", "typed", "leave"])
+@pytest.mark.parametrize("interrupt", ["stop", "typed", "leave", "mute"])
 def test_an_interrupt_keeps_talkers_out_and_the_user_in(
-    interrupt: Literal["stop", "typed", "leave"],
+    interrupt: Literal["stop", "typed", "leave", "mute"],
 ) -> None:
     """Speech that is cut off must not count as noise for the next words, and people talking must not become speech."""
     own_speech = [2500, 1800, 900, 2600, 1200, 700, 550] * 20

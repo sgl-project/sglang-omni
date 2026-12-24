@@ -71,6 +71,17 @@ class Settings(BaseModel):
         "http://127.0.0.1:28902/v1", "models", "speech recognition endpoint"
     )
     asr_model: str = option("Qwen/Qwen3-ASR-1.7B", "models", "speech recognition model")
+    tts_base_url: str = option("", "models", "speech synthesis endpoint (default: off)")
+    tts_model: str = option(
+        "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "models", "speech synthesis model"
+    )
+    tts_voice: str = option("default", "models", "speech synthesis voice")
+    tts_ref_audio: str | None = option(
+        None, "models", "reference audio path or URL for voice cloning"
+    )
+    tts_ref_text: str | None = option(
+        None, "models", "transcript of the reference audio"
+    )
     front_ws: str = option(
         "", "models", "full-duplex front WebSocket URL (default: off)"
     )
@@ -93,12 +104,25 @@ class Settings(BaseModel):
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
+    draft_steps: bool = option(
+        True,
+        "executor",
+        "write the next reply while a click settles, on a server of your own",
+    )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    client_screen: bool = option(
+        False,
+        "screen",
+        "let the connected Voxt app read and operate its screen, in place of this process (experiment)",
+    )
     headed: bool = option(False, "screen", "show the browser window")
+    browser_profile: str | None = option(
+        None, "screen", "folder that keeps the browser's sign-ins between runs"
+    )
     start_url: str | None = option(
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
@@ -106,6 +130,9 @@ class Settings(BaseModel):
     native_client: bool = option(False, "screen", "macOS desktop without a web page")
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
+    )
+    native_mic_voice_processing: bool = option(
+        True, "voice", "echo cancellation for the included macOS microphone component"
     )
 
     dump_dir: str | None = option(
@@ -127,14 +154,16 @@ class Settings(BaseModel):
         le=65535,
     )
 
-    @field_validator("executor_base_url", "vision_base_url", "asr_base_url")
+    @field_validator(
+        "executor_base_url", "vision_base_url", "asr_base_url", "tts_base_url"
+    )
     @classmethod
     def strip_trailing_slashes(cls, value: str) -> str:
         return value.rstrip("/")
 
-    @field_validator("front_ws", mode="before")
+    @field_validator("front_ws", "tts_base_url", mode="before")
     @classmethod
-    def front_off(cls, value: object) -> object:
+    def endpoint_off(cls, value: object) -> object:
         # YAML reads a bare off as false.
         if value is False or (
             isinstance(value, str) and value.strip().casefold() == "off"
@@ -164,9 +193,20 @@ class Settings(BaseModel):
             return value
 
     @model_validator(mode="after")
+    def validate_tts(self) -> Settings:
+        if self.tts_ref_text and not self.tts_ref_audio:
+            raise ValueError("--tts-ref-text requires --tts-ref-audio")
+        else:
+            return self
+
+    @model_validator(mode="after")
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
+        elif self.tts_base_url:
+            raise ValueError(
+                "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
+            )
         elif not self.desktop:
             raise ValueError("--native-client requires --desktop")
         elif not self.status_bar:
@@ -183,6 +223,16 @@ class Settings(BaseModel):
             raise ValueError(
                 "--native-client requires a loopback or wildcard --host "
                 "(127.0.0.1, localhost, ::1, 0.0.0.0, or ::)"
+            )
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_browser_profile(self) -> Settings:
+        # A script sends no Origin, so any machine that reaches the port could act with the saved sign-ins.
+        if self.browser_profile and self.host.lower() not in LOOPBACK_HOSTS:
+            raise ValueError(
+                "--browser-profile requires a loopback --host (127.0.0.1, localhost or ::1)"
             )
         else:
             return self

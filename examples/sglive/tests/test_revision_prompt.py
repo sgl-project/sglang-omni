@@ -66,3 +66,26 @@ def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
     session, actions = text.split("Actions already done for what the user now says:\n")
     assert "you: click Green" in session
     assert actions == "click 190 108 Green"
+
+
+def test_a_skipped_action_is_told_only_until_the_next_one() -> None:
+    # A save that was skipped once and then done was pressed again until the text was typed twice.
+    skipped = "SKIPPED: the active window changed before key, so it was not done"
+
+    async def told(history: list[str]) -> list[str]:
+        executor = Executor("", "local", Tabs([AsyncMock()]), None, None)
+        text = await executor.step_text("save it", history)
+        return text.split("Actions already done for what the user now says:\n")[
+            1
+        ].split("\n")
+
+    assert asyncio.run(told(["type milk", skipped])) == ["type milk", skipped]
+    assert asyncio.run(told(["type milk", skipped, "key Command+s"])) == [
+        "type milk",
+        "key Command+s",
+    ]
+    # The lines it leaves out make room for older actions.
+    assert asyncio.run(told(["type milk"] + [skipped] * 12 + ["wait"])) == [
+        "type milk",
+        "wait",
+    ]

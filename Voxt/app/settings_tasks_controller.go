@@ -26,6 +26,10 @@ func (a *app) setTasksOn(on bool) {
 	if on == a.prefs.Features.TasksOn || (!on && a.tasksBusy()) {
 		return
 	}
+	if on && a.tasks.sglive && !a.prefs.Features.TaskTold {
+		a.tasks.askSGLive = true // the settings dialog asks, then answerSGLive
+		return
+	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = on })
 	if on {
 		a.openTasks()
@@ -39,6 +43,25 @@ func (a *app) setTasksOn(on bool) {
 		a.syncTaskPanel()
 	}
 	a.overlaySync()
+}
+
+// answerSGLive is the answer to the settings dialog's question before tasks
+// first go to an SGLive gateway.
+func (a *app) answerSGLive(on bool) {
+	a.tasks.askSGLive = false
+	if on {
+		a.fixTask("", taskFixTold)
+		a.setTasksOn(true)
+	}
+}
+
+// recheckTaskTold forgets what the user agreed to when it was said about the
+// other one of DeepSeek Harness and SGLive.
+// shortcut: one agreement is kept, so going back asks again; keep two if people switch often.
+func (a *app) recheckTaskTold() {
+	if f := a.prefs.Features; f.TaskTold && f.TaskToldSGLive != a.tasks.sglive {
+		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
+	}
 }
 
 func (a *app) closeIdleTaskRuns() {

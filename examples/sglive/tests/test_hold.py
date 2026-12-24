@@ -267,5 +267,5 @@ def test_the_tool_call_is_the_same_action() -> None:
     text = "<function=hold><parameter=key>ArrowRight+d</parameter><parameter=ms>800</parameter></function>"
     action = parse_action("hold ArrowRight+d 800")
     assert call.action(actions.EXECUTOR_PARAMETERS) == action
-    assert actions.parse_tool_call(text) == action
+    assert actions.parse_tool_call(text, actions.EXECUTOR_PARAMETERS) == action
     assert describe(action) == "hold ArrowRight+d 800 ms"

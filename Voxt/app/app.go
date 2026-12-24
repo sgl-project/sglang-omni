@@ -95,6 +95,7 @@ type app struct {
 	notesState
 	tasksState
 	answerVoice // tasks_sglive_speak.go
+	sgliveState // tasks_sglive.go
 	announcementsState
 	learnState
 	historyAccessState

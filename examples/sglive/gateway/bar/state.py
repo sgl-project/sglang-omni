@@ -120,9 +120,15 @@ def one_line(text: str) -> str:
 def describe(action: dict[str, object], chinese: bool = False) -> str:
     kind = action["action"]
     target = action.get("target") or action.get("element") or ""
-    if kind in ("click", "double_click", "drag"):
+    if kind in ("click", "double_click", "drag", "draw", "long_press"):
         verb = (
-            {"click": "点击", "double_click": "双击", "drag": "拖动"}[kind]
+            {
+                "click": "点击",
+                "double_click": "双击",
+                "drag": "拖动",
+                "draw": "绘制",
+                "long_press": "长按",
+            }[kind]
             if chinese
             else kind.replace("_", " ")
         )
@@ -155,9 +161,12 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     else:
         verb = "等待" if chinese and kind == "wait" else kind.replace("_", " ")
         description = f"{verb} {target}".strip()
+    description = description.strip()
+    if action.get("checkout"):
+        description += "（结账页面）" if chinese else " on a checkout page"
     return (
         ("再次：" if chinese else "Again: ") if action.get("again") else ""
-    ) + description.strip()
+    ) + description
 
 
 def panel_anchor(

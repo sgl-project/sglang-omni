@@ -23,6 +23,7 @@ from gateway.executor.checks import PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls
 from gateway.executor.options import (
+    CLIENT,
     DESKTOP,
     DUMP_DIR,
     MACOS,
@@ -31,7 +32,7 @@ from gateway.executor.options import (
     VIEWPORT,
     dump,
 )
-from gateway.executor.prefill import PREFILL, FramePrefill
+from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
 from gateway.executor.requests import data_url, line_body
 from gateway.executor.screen import (
@@ -53,7 +54,6 @@ MAX_STEPS = settings.max_steps
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
 DUMP_COUNTER = itertools.count(1)
-IGNORED = "ignored"
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
 
@@ -65,6 +65,13 @@ WAIT_INSTRUCTION = (
     "wait for a new observation and decide again. Do not use ignore or done just because no action is available."
 )
 logger = logging.getLogger(__name__)
+
+
+class Ignored:
+    """A first-step ignore is distinct from a completed answer containing the word "ignored"."""
+
+
+IGNORED = Ignored()
 
 
 @dataclass
@@ -79,7 +86,11 @@ class ScreenPrefill(FramePrefill):
     # in between, and the step then still shares what comes before that line.
     head: str = ""
 
-    def bodies(self, shot: bytes) -> list[dict]:
+    async def bodies(self, shot: bytes, task: str = "") -> list[dict]:
+        # Note (Jiaxin Deng): with the help step 0 gets on this page; words that ask to hold come too late for a prefill.
+        self.camera.draw_help, self.camera.hold_help = await self.camera.offers(
+            task or self.head
+        )
         # Note (Jiaxin Deng): sglang may keep its state just past the shared text, where no other text can reuse it;
         # a second request with a different ending makes it keep one before that.
         return [
@@ -182,6 +193,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     thinking: str = ""
     # Whether the current step used the reply its prefill drafted; None when drafting is off.
     used_draft: bool | None = None
+    draw_help = hold_help = ""
+    # Whether the last reply ended at its token limit.
+    cut_off = False
     # The number of the last screenshot in --dump-dir; 0 outside a run, as in the warm-up.
     dump_index: int = field(default=0, init=False)
     # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
@@ -202,7 +216,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             EVENT_DRIVEN
             and not DESKTOP
             and STYLE == "line"
-            and not PREFILL
             and not LISTEN_AHEAD
             and not LISTEN_PREFILL
             and self.drafted is None
@@ -216,12 +229,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             )
         return prompt
 
-    async def run(self, task: str) -> str | None:
+    async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
+        if CLIENT:
+            raise PlaywrightError("Reading the client's screen is not supported yet")
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
         if EVENT_DRIVEN and wait_pace is None:
             logger.warning(
-                "Adaptive WAIT is unavailable outside browser line mode or with prefill, listen-ahead or an active draft"
+                "Adaptive WAIT is unavailable outside browser line mode or with listen-ahead or an active draft"
             )
         pending_frame: tuple[WaitCapture, ScreenSample] | None = None
         observed_wait_index = None
@@ -234,6 +249,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         screen_action_history_indices: list[int] = []
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
+        idle_waits = 0
         communication_history_count = 0
         previous_shot = None
         review = None
@@ -448,6 +464,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 ):
                     assert last_screen_history_index is not None
                     screen_action = history[last_screen_history_index]
+                    idle_waits = (
+                        idle_waits + 1 if note.startswith("NOTHING HAPPENED") else 0
+                    )
                     history[last_screen_history_index] += "   " + note
                     result_message = next(
                         (
@@ -477,6 +496,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     else:
                         pass
+                else:
+                    idle_waits = 0
                 if pending_done and not note.startswith("SMALL CHANGE"):
                     history.append(NOT_CONFIRMED)
                     unconfirmed_done = True
@@ -547,18 +568,37 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
                     )
                 )
-                if only_small or (
-                    len(recent_screen_actions) == 3
-                    and len(set(recent_screen_actions)) == 1
-                    and (
-                        STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
-                        or (
-                            history_parts(recent_screen_actions[-1])[1].startswith(
-                                "NO EFFECT:"
-                            )
-                            and not (
-                                len(self.expected_clicks) == 1
-                                and self.metrics[-1].action["action"] == "click"
+                # Note (Wilson Zheng): after a click and a wait the note goes to the wait, so the click never reads NO EFFECT; one click was repeated 22 times.
+                rounds = [
+                    history_parts(history[index])[0]
+                    for index in screen_action_history_indices[-6:]
+                ]
+                waited_out = (
+                    idle_waits >= 3
+                    and rounds == rounds[-2:] * 3
+                    and self.metrics[-2].action["action"] == "click"
+                    and len(self.expected_clicks) != 1
+                )
+                if waited_out:
+                    recent_screen_actions = [rounds[-2]]
+                else:
+                    pass
+                if (
+                    waited_out
+                    or only_small
+                    or (
+                        len(recent_screen_actions) == 3
+                        and len(set(recent_screen_actions)) == 1
+                        and (
+                            STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
+                            or (
+                                history_parts(recent_screen_actions[-1])[1].startswith(
+                                    "NO EFFECT:"
+                                )
+                                and not (
+                                    len(self.expected_clicks) == 1
+                                    and self.metrics[-1].action["action"] == "click"
+                                )
                             )
                         )
                     )
@@ -617,7 +657,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.unnoted[left_page] = left_label
                 started = time.perf_counter()
                 prefilled = (
-                    await self.screen.claim(self.screen.bodies(shot)[1])
+                    await self.screen.claim((await self.screen.bodies(shot, task))[1])
                     if step == 0 and self.screen
                     else (
                         await self.prefill.claim(
@@ -879,12 +919,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         aim = self.pixel(action) if "x" in action else None
                         if (
                             not DESKTOP
-                            and action["action"] in ("click", "double_click")
+                            and action["action"]
+                            in ("click", "double_click", "long_press")
                             and "x" in action
                         ):
                             # Note (Jiaxin Deng): DeepSeek often lands just beside what it names (the li around a link, the
                             # message box above Send).
                             await self.snap(action)
+                        if action["action"] == "draw":
+                            action["path"] = await self.drawing_path(
+                                client, task, action["element"]
+                            )
                         action_id += 1
                         pixel = self.pixel(action) if "x" in action else None
                         desktop_point = (
@@ -912,7 +957,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         if MACOS:
-                            if action["action"] == "scroll":
+                            if action["action"] == "scroll" and "x" not in action:
                                 desktop_point = self.page.pointer_position(fence)
                             else:
                                 pass
@@ -961,7 +1006,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
                         try:
-                            if not await self.allowed(action, fence, focus):
+                            if not await self.allowed(action, fence, focus, entry):
                                 return None
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
@@ -1033,6 +1078,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "click",
                                 "double_click",
                                 "drag",
+                                "draw",
+                                "long_press",
                             )
                             needs_settle = clicked
                             if MACOS and action["action"] != "wait":
