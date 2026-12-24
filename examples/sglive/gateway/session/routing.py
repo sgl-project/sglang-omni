@@ -958,14 +958,20 @@ class Routing:
             elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
                     return
-                await page.act(
-                    target,
-                    action,
-                    may_act=self.executor.may_act,
-                    stopped=self.executor.stopped,
-                    expected_hits=self.executor.approved_desktop_hits,
-                    expected_text_focus=self.executor.approved_desktop_text_focus,
-                )
+                try:
+                    await page.act(
+                        target,
+                        action,
+                        may_act=self.executor.may_act,
+                        stopped=self.executor.stopped,
+                        expected_hits=self.executor.approved_desktop_hits,
+                        expected_text_focus=self.executor.approved_desktop_text_focus,
+                    )
+                except Unanswered as exc:
+                    # Note (Jiaxin Deng): a slow app still comes to the front by itself; unanswered typing stays an error.
+                    if kind != "open_app":
+                        raise
+                    result = {"status": "uncertain", "message": str(exc)}
             elif kind == "type_text":
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
