@@ -241,6 +241,14 @@ private:
   std::optional<SpecNextFrame> spec_next_;
 };
 
+// Render the Qwen3 / Qwen3.5 system prompt blocks (tool contract +
+// mode/language base prompt + optional session instructions) before
+// tokenization.
+std::string RenderSystemPromptText(const AmphionLiveConfig &config,
+                                   const std::string &mode,
+                                   const std::string &language,
+                                   const std::string &instructions);
+
 // Parse AmphionLive XML-style tool call:
 // <tool_call><function=name><parameter=k>v</parameter></function></tool_call>
 std::optional<ParsedToolCall>

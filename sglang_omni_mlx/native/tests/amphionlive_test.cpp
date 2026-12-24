@@ -94,6 +94,52 @@ void TestToolCallXmlParser() {
   std::cout << "[PASS] TestToolCallXmlParser\n";
 }
 
+void TestSystemPromptLanguageWithInstructions() {
+  amphionlive::AmphionLiveConfig cfg;
+  cfg.prompt_profile = "9b_reproduction";
+  cfg.frontend_contract = nlohmann::ordered_json{
+      {"system_prompt", "English contract prompt."},
+      {"qa_system_prompt", "English QA prompt."},
+      {"tool_schemas",
+       nlohmann::ordered_json::array({nlohmann::ordered_json{
+           {"name", "delegate"},
+           {"description", "Delegate a task."},
+           {"parameters",
+            {{"type", "object"},
+             {"properties", {{"text", {{"type", "string"}}}}},
+             {"required", nlohmann::ordered_json::array({"text"})}}}}})}};
+
+  const std::string zh_prompt = amphionlive::RenderSystemPromptText(
+      cfg, "delegation", "zh", "Vocabulary: SGLang, vLLM.");
+  Expect(zh_prompt.find("你是一个语音智能体") != std::string::npos,
+         "zh delegation prompt must keep Chinese base when instructions set");
+  Expect(zh_prompt.find("English contract prompt.") == std::string::npos,
+         "zh delegation prompt must not fall back to English base");
+  Expect(zh_prompt.find("Vocabulary: SGLang, vLLM.") != std::string::npos,
+         "zh delegation prompt must append custom instructions");
+  Expect(zh_prompt.find("<tools>") != std::string::npos &&
+             zh_prompt.find("\"delegate\"") != std::string::npos,
+         "zh delegation prompt must keep tool schema block");
+
+  const std::string en_prompt = amphionlive::RenderSystemPromptText(
+      cfg, "delegation", "en", "Vocabulary: SGLang.");
+  Expect(en_prompt.find("English contract prompt.") != std::string::npos,
+         "en delegation prompt must use contract prompt with instructions");
+  Expect(en_prompt.find("Vocabulary: SGLang.") != std::string::npos,
+         "en delegation prompt must append custom instructions");
+
+  const std::string zh_qa = amphionlive::RenderSystemPromptText(
+      cfg, "qa", "zh", "Keep replies short.");
+  Expect(zh_qa.find("你是一名乐于助人的语音助手") != std::string::npos,
+         "zh qa prompt must keep Chinese QA base");
+  Expect(zh_qa.find("Keep replies short.") != std::string::npos,
+         "zh qa prompt must append custom instructions");
+  Expect(zh_qa.find("<tools>") == std::string::npos,
+         "qa prompt must omit tool schema block");
+
+  std::cout << "[PASS] TestSystemPromptLanguageWithInstructions\n";
+}
+
 void TestPerceptionStandalone(const std::filesystem::path &encoder_dir,
                               const std::filesystem::path &vad_dir,
                               const std::filesystem::path &wav_path) {
@@ -699,6 +745,7 @@ void TestQwen3TtsStreamingParity(const std::filesystem::path &tts_dir) {
 
 int main(int argc, char **argv) {
   TestToolCallXmlParser();
+  TestSystemPromptLanguageWithInstructions();
   if (mlx::core::metal::is_available()) {
     TestFusedMetalKernelsParity();
   } else {

@@ -408,32 +408,29 @@ void AmphionLiveEngine::WarmupShaders() const {
   mx::clear_cache();
 }
 
-std::vector<int>
-AmphionLiveEngine::BuildSystemTokenIds(const std::string &mode,
-                                       const std::string &language,
-                                       const std::string &instructions) const {
+std::string RenderSystemPromptText(const AmphionLiveConfig &config,
+                                   const std::string &mode,
+                                   const std::string &language,
+                                   const std::string &instructions) {
   const std::string trimmed_inst = Trim(instructions);
-  const bool training = (config_.prompt_profile == "training");
+  const bool training = (config.prompt_profile == "training");
   std::string base_text;
   if (mode == "qa") {
     base_text = (language == "zh")
                     ? std::string(kQaPromptZh)
-                    : config_.frontend_contract.value(
+                    : config.frontend_contract.value(
                           "qa_system_prompt",
                           std::string("You are a helpful voice assistant. You "
                                       "talk with the user by voice and answer "
                                       "their questions directly."));
-  } else if (!trimmed_inst.empty()) {
-    base_text = config_.frontend_contract.value(
+  } else if (language == "zh") {
+    base_text = training ? std::string(kTrainingCodingPromptZh)
+                         : std::string(kDelegationPromptZh);
+  } else if (!trimmed_inst.empty() || training) {
+    base_text = config.frontend_contract.value(
         "system_prompt", std::string(kDelegationPromptEn));
-  } else if (!training) {
-    base_text = (language == "zh") ? std::string(kDelegationPromptZh)
-                                   : std::string(kDelegationPromptEn);
   } else {
-    base_text = (language == "zh")
-                    ? std::string(kTrainingCodingPromptZh)
-                    : config_.frontend_contract.value(
-                          "system_prompt", std::string(kDelegationPromptEn));
+    base_text = std::string(kDelegationPromptEn);
   }
 
   std::string full_sys = base_text;
@@ -446,13 +443,21 @@ AmphionLiveEngine::BuildSystemTokenIds(const std::string &mode,
     const bool include_memory = training && trimmed_inst.empty();
     const bool apply_override = !training;
     const std::string tools_block = RenderToolsBlock(
-        config_.frontend_contract, include_memory, apply_override);
+        config.frontend_contract, include_memory, apply_override);
     if (!tools_block.empty()) {
       rendered += "<|im_start|>system\n" + tools_block + "<|im_end|>";
     }
   }
   rendered += "<|im_start|>system\n" + full_sys + "<|im_end|>";
-  return tokenizer_.Encode(rendered);
+  return rendered;
+}
+
+std::vector<int>
+AmphionLiveEngine::BuildSystemTokenIds(const std::string &mode,
+                                       const std::string &language,
+                                       const std::string &instructions) const {
+  return tokenizer_.Encode(
+      RenderSystemPromptText(config_, mode, language, instructions));
 }
 
 std::vector<int>
