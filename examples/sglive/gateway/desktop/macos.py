@@ -639,6 +639,8 @@ class DesktopPage:
             target.pid
         )
         app_name = str(app.localizedName() or "") if app else ""
+        if app and app.bundleIdentifier() == "com.apple.systempreferences":
+            app_name = "System Settings"
         if not SETTINGS_APP.fullmatch(app_name):
             return None
         root = AX.AXUIElementCreateApplication(target.pid)
@@ -652,10 +654,11 @@ class DesktopPage:
         if window and presses_enter(action):
             default = ax.attribute(window, "AXDefaultButton")
             if default is not None:
+                pressed = [(role, names) for role, names in pressed if role]
                 pressed.append(("button", [ax.label(default)]))
         for role, names in pressed:
             if changes_security(app_name, title, role, names, said):
-                shown = next(filter(None, (*names, said)), "a switch without a name")
+                shown = next(filter(None, (*names, said)), "a control without a name")
                 named = not title or SECURITY.search(shown)
                 return shown if named else f"{shown} ({title})"
         return None
@@ -668,7 +671,7 @@ class DesktopPage:
         controls: Sequence[ax.Control],
         entry: dict | None,
     ) -> list[tuple[str, list[str]]]:
-        """The kind and the names of each control that an action presses. The kind is "" where nobody can tell."""
+        """The kind and the names of each control that an action presses. See changes_security for the kind."""
         # Note (Jiaxin Deng): a listed control that moved is found again and pressed, whatever is at its old place now.
         if entry is not None:
             within = [entry]
@@ -688,14 +691,19 @@ class DesktopPage:
                 found.append(("", []))
                 continue
             role, element = ax.control_around(hit[0])
-            if role == "row" and ax.holds_switch(hit[0]):
-                role = ""
-            if role:
+            if self.is_page(hit):
+                if not within and presses_focused(action):
+                    found.append(("", [hit[1]]))
+            elif role == "row" and ax.holds_switch(hit[0]):
+                if not any(kind in ("checkbox", "radio") for kind, _ in found):
+                    found.append(("", [hit[1]]))
+            elif role:
                 found.append(
                     (role, [ax.switch_name(element), ax.label(element), hit[1]])
                 )
-            elif not within and (presses_focused(action) or not self.is_page(hit)):
-                found.append(("", [hit[1]]))
+            elif not within:
+                kind = "" if ax.holds_switch(hit[0]) else "group"
+                found.append((kind, [hit[1]]))
         return found
 
     @classmethod

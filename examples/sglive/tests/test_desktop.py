@@ -3817,6 +3817,7 @@ SETTINGS_TREE = {
     "new switch": ("AXButton", "", "group", "beside"),
     "unnamed switch": ("AXCheckBox", "", "group", None),
     "beside": ("AXStaticText", "Firewall", "group", None),
+    "label": ("AXStaticText", "About", "group", None),
     "options": ("AXButton", "Options…", "group", None),
     "turn off": ("AXButton", "Turn Off…", "group", None),
     "menu": ("AXPopUpButton", "", "group", "format"),
@@ -3850,6 +3851,7 @@ def settings_page(quartz_page, monkeypatch: pytest.MonkeyPatch):
         app: str = "System Settings",
         title: str = "Network",
         default: str | None = None,
+        bundle: str = "",
     ) -> list[str]:
         def attribute(element: str, name: str):
             if name == "AXFocusedWindow":
@@ -3865,7 +3867,7 @@ def settings_page(quartz_page, monkeypatch: pytest.MonkeyPatch):
             else:
                 return SETTINGS_TREE[element][keys[name]] if name in keys else None
 
-        running = Mock(localizedName=lambda: app, bundleIdentifier=lambda: "")
+        running = Mock(localizedName=lambda: app, bundleIdentifier=lambda: bundle)
         monkeypatch.setattr(
             macos.AppKit,
             "NSRunningApplication",
@@ -3918,6 +3920,9 @@ def settings_page(quartz_page, monkeypatch: pytest.MonkeyPatch):
         ("row of an app", "Firewall", None, "Terminal (Network)"),  # not listed
         ("window", "Firewall", None, None),
         (None, "Wi-Fi", None, None),
+        (None, "the page", None, "the page (Network)"),  # nobody could read it
+        ("group", "the page", None, "the page (Network)"),  # a switch is in it
+        ("label", "the page", None, None),
     ],
 )
 @pytest.mark.parametrize("app", ["System Settings", "Notes"])
@@ -3935,10 +3940,18 @@ def test_a_security_switch_of_system_settings_asks_first(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_system_settings_is_known_in_a_new_language(settings_page) -> None:
+    click = {"action": "click", "element": "", "x": 50, "y": 50}
+    bundle = "com.apple.systempreferences"
+    asked = settings_page(click, "switch", app="X", title="Y", bundle=bundle)
+    assert asked == ["Firewall"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 def test_a_switch_without_any_name_asks(settings_page) -> None:
     space = {"action": "key", "key": "Space"}
     asked = settings_page(space, "unnamed switch", title="")
-    assert asked == ["a switch without a name"]
+    assert asked == ["a control without a name"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

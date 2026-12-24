@@ -53,6 +53,7 @@ func TestHandAsksBeforeASecuritySwitch(t *testing.T) {
 		"a button in place of one":          {"Privacy & Security", "button", "Turn Off…", "", "Turn Off… (Privacy & Security)"},
 		"only the model names it":           {"Network", "checkbox", "Active", "the Firewall switch", "Active (Network)"},
 		"a row that opens the page":         {"Network", "row", "Firewall", "Firewall", ""},
+		"a switch of a new page":            {"Device Control and Data Access", "checkbox", "Terminal", "", "Terminal (Device Control and Data Access)"},
 		"a switch of something else":        {"Displays", "checkbox", "True Tone", "", ""},
 		"a row that the model misses":       {"Network", "row", "Wi-Fi", "the Firewall switch", ""},
 		"a button that the model describes": {"Displays", "button", "Night Shift", "Turn On…", ""},

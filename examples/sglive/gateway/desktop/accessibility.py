@@ -226,15 +226,16 @@ def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:
 
 
 def holds_switch(element: AXUIElementRef) -> bool:
+    """Whether a switch is in an element. True also when the element has too much in it to tell."""
     stack = [element]
     for _ in range(MAX_ROW_VISITS):
         if not stack:
-            break
+            return False
         element = stack.pop()
         if role_of(element) in ("AXCheckBox", "AXRadioButton"):
             return True
         stack.extend(visible_children(element)[:MAX_ROW_VISITS])
-    return False
+    return bool(stack)
 
 
 def page_urls(element: AXUIElementRef) -> Iterator[str]:
