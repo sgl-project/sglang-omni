@@ -38,6 +38,7 @@ from sglang_omni.serve.realtime.schema import (
     ConversationItemTruncateEvent,
     FunctionCallOutputItem,
     ImageAppendEvent,
+    SayEvent,
     SessionUpdateEvent,
 )
 from sglang_omni.serve.realtime.task_cleanup import cancel_local_tasks
@@ -279,6 +280,8 @@ class SharedRealtimeSession:
                 await self.runtime.create_item(
                     event.item.role, text, wait=False, event_id=event.event_id
                 )
+        elif isinstance(event, SayEvent):
+            await self.runtime.say(event.text)
         elif event.type == "sglang.input_audio.end":
             await self.runtime.end(event.event_id)
         elif event.type == "session.close":
