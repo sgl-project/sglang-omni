@@ -6,6 +6,15 @@ import (
 	"strings"
 )
 
+// TaskModel pins the destination the user chose. A changed or reused
+// provider ID must never redirect a conversation. The zero value is the
+// built-in DeepSeek service. Credentials stay in the Keychain.
+type TaskModel struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"baseURL"`
+	Model    string `json:"model"`
+}
+
 // Features: the three features and the shared paste-last and cancel
 // shortcuts.
 type Features struct {
@@ -25,21 +34,27 @@ type Features struct {
 	Note Hotkey `json:"note"`
 	// TasksOn enables the experimental DeepSeek Harness integration.
 	TasksOn bool `json:"tasksOn,omitempty"`
+	// TaskCapsule keeps a floating status visible after folding a task.
+	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
 	// Transcribe session whose text waits there for the user to send it.
-	// Only a tap; empty keys, the default: off.
+	// Tap, double tap or long press. Empty keys (the default) turn it off.
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
 	TaskDir string `json:"taskDir,omitempty"`
 	// TaskAsk: a task asks before it writes outside TaskDir. On by
 	// default. When off, it asks for nothing and can change or delete anything the
 	// user's account can.
-	TaskAsk    bool `json:"taskAsk"`
-	TaskBackup bool `json:"taskBackup,omitempty"`
+	TaskAsk    bool      `json:"taskAsk"`
+	TaskBackup bool      `json:"taskBackup,omitempty"`
+	TaskModel  TaskModel `json:"taskModel,omitzero"`
 	// TaskTold: the user was told what a task may do, and that what it
-	// reads goes to DeepSeek (Got it, once). No task is sent before. Keep the
+	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
 	// existing consent field independent of the approval preference.
 	TaskTold bool `json:"taskToldAll,omitempty"`
+	// TaskToldSGLive: TaskTold was about an SGLive gateway, which sends
+	// pictures of the screen, and not about DeepSeek Harness.
+	TaskToldSGLive bool `json:"taskToldSGLive,omitempty"`
 	// Sessions switch the session (#4005): the first three go to session
 	// 1, 2 and 3 when it exists (empty keys, the default: off), the
 	// fourth to the next session in the list, around. Rewrite, Translate
@@ -97,7 +112,7 @@ const (
 	HideMeetings       = "meetings"
 )
 
-// Tasks are opt-in under Experimental. Other pages are visible by default.
+// Tasks are opt-in under General or Experimental. Other pages are visible by default.
 func (f Features) IsHidden(id string) bool {
 	if id == "tasks" {
 		return !f.TasksOn

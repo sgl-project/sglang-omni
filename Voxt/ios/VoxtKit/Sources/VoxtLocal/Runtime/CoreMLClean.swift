@@ -1,0 +1,144 @@
+import CoreML
+import Foundation
+
+// Cleanup with Qwen3-4B-Instruct-2507 on Core ML (CPU+ANE). The tokenizer comes from the GGUF's vocabulary;
+// all compute runs in the Core ML chunks. Greedy, with optional
+// reuse of the previous request's KV from the first differing token, `cancelled` polled before every model call, and a
+// thrown request leaves no reusable cache. With draftK > 0 (needs a `tokens` head, x4b_argmax.sh), each step verifies
+// up to draftK tokens copied from the user text in one call; the output stays plain greedy.
+// Directory: dec_<a>-<b>.mlmodelc (x4b.sh, compiled) and embed.f16 ([vocab x hidden] float16, export_embed.py).
+final class CoreMLClean {
+    let decoder: CoreMLDecoder
+    let tokenizer: Tokenizer
+    let embed: Data
+    let reusePrefix: Bool
+    let draftK: Int
+    private var cached: [Int32] = []  // tokens whose KV the decoder states hold, in order
+    /// Set by the caller only between two cleanups of the same recording: then the KV of the earlier prompt is kept up
+    /// to the first token that differs, not only the fixed prompt. Off for any other pair of requests.
+    var sameRecording = false
+    /// Tokens tried as drafts before the transcript, for example an earlier cleanup of the same recording so far.
+    /// Every draft is still checked token by token, so the output does not change.
+    var earlyDraft: [Int32] = []
+    /// Fills the empty rows of the last prefill call with drafts, checked in that same call: 1 the answer's opening
+    /// tag, 2 the tag and then the start of the transcript. 0 is off. The output does not change.
+    var tailDraft = 0
+
+    init(models: URL, gguf: String, reusePrefix: Bool = false, mode: CoreMLDecoder.Load = .both, draftK: Int = 0) throws {
+        decoder = try CoreMLDecoder(models: models, theta: 5_000_000, mode: mode)
+        guard draftK == 0 || (draftK < decoder.q && decoder.canVerify) else {
+            throw LlamaClean.fail("draftK \(draftK) needs a tokens head and fewer than \(decoder.q) drafts")
+        }
+        self.draftK = draftK
+        embed = try Data(contentsOf: models.appendingPathComponent("embed.f16"), options: .alwaysMapped)
+        let t0 = Date()
+        tokenizer = try Tokenizer(gguf: gguf)
+        CoreMLDecoder.trace?("vocab \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+        guard embed.count == tokenizer.count * decoder.hidden * 2 else {
+            throw LlamaClean.fail("embed.f16 has \(embed.count) bytes, want vocab x \(decoder.hidden) float16")
+        }
+        self.reusePrefix = reusePrefix
+    }
+
+    func row(_ id: Int32) -> [Float16] {
+        let h = decoder.hidden
+        return embed.withUnsafeBytes { Array(UnsafeBufferPointer(start: $0.bindMemory(to: Float16.self).baseAddress! + Int(id) * h, count: h)) }
+    }
+
+    func clean(system: String, user: String, maxTokens: Int = 512, cancelled: () -> Bool = { false }) throws -> LlamaClean.Result {
+        do {
+            let r = try run(system: system, user: user, maxTokens: maxTokens, cancelled: cancelled)
+            if cancelled() { throw LlamaClean.Cancelled() }  // cancelled during the last model call: no text
+            return r
+        } catch let e as LlamaClean.Cancelled {
+            throw e  // a cancel stops between model calls: the KV still matches `cached`, so the next request can reuse it
+        } catch {
+            cached = []; decoder.reset(); throw error
+        }
+    }
+
+    private func run(system: String, user: String, maxTokens: Int, cancelled: () -> Bool) throws -> LlamaClean.Result {
+        let toks = tokenizer.encode(LlamaClean.chat(system: system, user: user), special: true)
+        let n = toks.count
+        guard n > 0, n + maxTokens <= decoder.maxLen else {
+            throw LlamaClean.TooLong(promptTokens: n, maxTokens: maxTokens, capacity: decoder.maxLen)
+        }
+        let fixed = LlamaClean.fixedPrompt(tokenizer, system)
+        let p = !reusePrefix ? 0 : sameRecording ? LlamaClean.reusable(cached: cached, toks: toks, fixed: toks)
+                                                  : LlamaClean.reusable(cached: cached, toks: toks, fixed: fixed)
+        cached = Array(toks[..<p])
+        if cancelled() { throw LlamaClean.Cancelled() }
+        let t0 = Date()
+        let src = draftK > 0 ? tokenizer.encode(user, special: false) : []
+        let rest = toks[p...], lastRows = (rest.count - 1) % decoder.q + 1  // rows in the last prefill call
+        var cand: [Int32] = []
+        if tailDraft > 0 && draftK > 0 {
+            let tag = tokenizer.encode("<output>\n", special: false)
+            cand = tag
+            if tailDraft > 1, let i = src.firstIndex(of: tag.last!) { cand += src[(i + 1)...] }  // transcript after "<input>\n"
+            cand = Array(cand.prefix(decoder.q - lastRows))
+        }
+        var next: Int32, head: [Int32] = []
+        if cand.isEmpty {
+            next = Int32(try decoder.prefill(rest.map(row)[...], start: p))
+            cached = toks
+        } else {
+            if rest.count > lastRows { _ = try decoder.prefill(rest.dropLast(lastRows).map(row)[...], start: p) }
+            let got = try decoder.verify((rest.suffix(lastRows) + cand).map(row)[...], start: p + rest.count - lastRows).map { Int32($0) }
+            next = got[lastRows - 1]
+            while head.count < cand.count && next == cand[head.count] && !tokenizer.isEnd(next) { head.append(next); next = got[lastRows - 1 + head.count] }
+            cached = toks + head  // the KV of rejected candidates is overwritten later
+        }
+        let t1 = Date()
+        var out: [Int32] = head, steps = 0, drafted = 0, accepted = 0, cursor = -1, fromEarly = false, earlyOK = true
+        while !tokenizer.isEnd(next) && out.count < maxTokens {
+            out.append(next)
+            if cancelled() { throw LlamaClean.Cancelled() }
+            let pos = cached.count
+            steps += 1
+            if draftK == 0 {
+                next = Int32(try decoder.decode(row(next), pos: pos))
+                cached.append(out.last!)
+                continue
+            }
+            let k = min(draftK, maxTokens - out.count)
+            let (at, d, early) = Self.pick(src: src, early: earlyOK ? earlyDraft : [], hist: out, k: k, cursor: cursor)
+            fromEarly = early
+            if d.isEmpty {  // D1: nothing to verify, so one row through decode (q1 when the decode function is loaded)
+                next = Int32(try decoder.decode(row(out.last!), pos: pos))
+                cached.append(out.last!)
+                earlyOK = true  // as the verify path sets it when nothing came from the early draft
+                continue
+            }
+            let toks = [out.last!] + d
+            let got = try decoder.verify(toks.map(row)[...], start: pos).map { Int32($0) }
+            var m = 0  // accepted drafts: got[m] is the greedy token after toks[...m]
+            next = got[0]
+            while m < d.count && next == d[m] && !tokenizer.isEnd(next) { m += 1; next = got[m] }
+            drafted += d.count; accepted += m
+            if m > 0 && !fromEarly { cursor = at + m - 1 }
+            earlyOK = !fromEarly || m > 0  // an early draft rejected outright: draft from the transcript next step
+            out += d[..<m]
+            cached += toks[...m]  // the KV written for rejected drafts is overwritten by the next call
+        }
+        var r = LlamaClean.Result(text: String(decoding: out.flatMap { tokenizer.piece($0) }, as: UTF8.self), promptTokens: n,
+                                  reusedTokens: p, outTokens: out.count, prefillS: t1.timeIntervalSince(t0), decodeS: Date().timeIntervalSince(t1))
+        r.stop = tokenizer.isEnd(next) ? .eos : .maxTokens
+        r.ids = out
+        r.steps = steps; r.drafted = drafted; r.accepted = accepted
+        return r
+    }
+
+    /// The drafts for the next verify: from the early draft when it matches the end of `hist` (suffix matches only, so a
+    /// split falls back to the transcript), else from the transcript. Returns the source index of the first draft, the
+    /// drafts, and their source.
+    static func pick(src: [Int32], early: [Int32], hist: [Int32], k: Int, cursor: Int)
+        -> (at: Int, toks: [Int32], fromEarly: Bool) {
+        guard k > 0 else { return (0, [], false) }
+        let e = LlamaClean.draft(src: early, hist: hist, k: k)
+        if !e.toks.isEmpty { return (e.at, e.toks, true) }
+        let t = LlamaClean.draft(src: src, hist: hist, k: k, cursor: cursor)
+        return (t.at, t.toks, false)
+    }
+
+}

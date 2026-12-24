@@ -22,9 +22,15 @@ type settingsExperimentalLocalUI struct {
 func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, actions settingsExperimentalActions, local *settingsExperimentalLocalUI) {
 	t := c.Theme()
 	title := i18n.T("Tasks with DeepSeek Harness")
-	note := i18n.T("Set up Harness and your DeepSeek API key in Tasks.")
+	note := i18n.T("Set up Harness in Tasks. Choose a model in Settings → Tasks.")
 	if state.TasksBusy {
 		note = i18n.T("Finish setup and stop any running tasks or background services before turning this off.")
+	}
+	if state.SGLive != nil {
+		title = i18n.T("Tasks with SGLive")
+		if !state.TasksBusy {
+			note = i18n.T("Tasks go to the SGLive gateway that Voxt was started with.")
+		}
 	}
 	settingRowNote(c, "ex-tasks", title, note, func() {
 		if state.TasksOn && ui.Button(c.Key("ex-open-tasks"), i18n.T("Open Tasks")).Clicked() {
@@ -34,6 +40,9 @@ func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, ac
 			actions.setTasksOn(state.TasksOn)
 		}
 	})
+	if state.SGLive != nil {
+		sgliveSettings(c, *state.SGLive, actions)
+	}
 	settingRow(c, "ex-sessions", i18n.T("Sessions (experimental)"), i18n.T("Each session keeps its own card and conversation. The session row on the card, the Rewrite card included, switches sessions, adds one with +, deletes the current one with × and renames one on a double-click; the menu bar lists them too. Privacy's history keeps sessions and their titles after a restart."), func() {
 		if ui.Switch(c.Key("ex-sessions-switch"), &local.sessionsOn).Label(i18n.T("Sessions (experimental)")).Changed() {
 			actions.setSessionsOn(local.sessionsOn)
@@ -76,6 +85,24 @@ func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, ac
 	}
 	powerSavingSettings(c, state.PowerSaving, actions, local)
 	tuningSettings(c, state.Tuning, actions) // settings_tuning_view.go
+}
+
+// sgliveSettings lists what macOS must allow the app that runs the SGLive
+// gateway: it captures and controls the screen, not Voxt.
+func sgliveSettings(c *ui.Context, state sgliveSettingsViewState, actions settingsExperimentalActions) {
+	t := c.Theme()
+	ui.Divider(c).Margin(px(t, sp1), 0)
+	sectionTitle(c, "SGLive")
+	caption(c, i18n.T("The SGLive gateway reads and controls the screen, not Voxt. These permissions belong to the app that started the gateway, such as Terminal. A gateway that only uses its own browser does not need them."))
+	settingRow(c, "ex-sglive-screen", i18n.T("Screen Recording"), i18n.T("Lets the gateway take pictures of the screen."), func() {
+		permissionBadge(c, state.ScreenRecording)
+		permissionOpen(c, "ex-sglive-screen-open", state.ScreenRecording, actions)
+	})
+	settingRow(c, "ex-sglive-access", i18n.T("Accessibility"), i18n.T("Lets the gateway read what is on the screen, click and type."), func() {
+		permissionBadge(c, state.Accessibility)
+		permissionOpen(c, "ex-sglive-access-open", state.Accessibility, actions)
+	})
+	ui.Divider(c).Margin(px(t, sp1), 0)
 }
 
 // powerSavingSettings draws Power-saving meeting mode between two lines: the

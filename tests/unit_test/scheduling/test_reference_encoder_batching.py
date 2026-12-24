@@ -247,3 +247,18 @@ def test_invalid_batch_settings_are_rejected() -> None:
         ReferenceEncodeService(BatchHook(), max_batch_size=0)
     with pytest.raises(ValueError, match="max_batch_wait_ms"):
         ReferenceEncodeService(BatchHook(), max_batch_wait_ms=-1)
+
+
+def test_uncacheable_batch_failure_raises_and_counts_failed() -> None:
+    hook = BatchHook()
+    hook.fail_batch = True
+    hook.fail_items = {"uncacheable-bad"}
+    service = make_service(hook)
+    try:
+        with pytest.raises(ValueError, match="bad reference: uncacheable-bad"):
+            service.get_or_encode("uncacheable-bad")
+        stats = service.stats()
+        assert stats["uncacheable"] == 1
+        assert stats["failed"] == 1
+    finally:
+        service.close()

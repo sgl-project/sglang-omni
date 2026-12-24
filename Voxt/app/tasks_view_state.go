@@ -11,6 +11,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -19,6 +20,9 @@ const tasksBatch = 20
 
 type tasksViewState struct {
 	taskDraftViewState
+	ModelHint  string                      `json:"model_hint,omitempty"`
+	ModelLabel string                      `json:"model_label,omitempty"`
+	Models     []settingsLanguageViewState `json:"models,omitempty"`
 	// Examples show on a page without tasks.
 	Examples []string `json:"examples"`
 	// Settings says them in one line; KeyProblems are the shortcut's.
@@ -72,11 +76,16 @@ type taskDayViewState struct {
 }
 
 type tasksViewStateInput struct {
+	ModelLabel     string
+	Model, Address string
+	ModelProblem   *taskFixViewState
+	Models         []settingsLanguageViewState
 	// What keeps a draft from going, and the download of DeepSeek Harness.
 	Missing, NoKey, Told, Sending bool
+	SGLive                        bool // tasks go to an SGLive gateway
 	Setup                         taskSetup
 	Problem                       *taskFixViewState // why the last Send did not go
-	Dir, Home, Keys               string
+	Dir, Home, Keys, Trigger      string
 	Ask                           bool
 	Problems                      []string // of the shortcut
 	// The draft, the task it is for, and the selected text that goes along.
@@ -99,20 +108,32 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 		InPanel:            in.InPanel, KeyProblems: in.Problems, NoKeys: in.Keys == "",
 		Ticking: in.Setup.busy || in.Setup.err == errSetupDisk, Total: len(in.Items), Shown: max(in.Limit, tasksBatch),
 	}
-	speak := translator.T("No shortcut")
-	if in.Keys != "" {
-		speak = uitext.HotkeyTextFor(translator, in.Keys)
-		if len(in.Problems) == 0 {
-			state.Hint = translator.T("Press %s in any app and speak, or type here.", speak)
-		}
-	}
 	folder := homeShort(in.Dir, in.Home)
 	if in.To != "" {
-		folder = translator.T("New tasks: %s", folder)
+		state.Settings = translator.T("New tasks: %s", folder)
+	} else {
+		state.Settings = translator.T("Task folder: %s", folder)
 	}
-	state.Settings = strings.Join([]string{speak, folder}, " · ")
-	if in.Ask {
-		state.Settings += " · " + translator.T("Asks before changing other files")
+	if in.Keys != "" {
+		speak := uitext.HotkeyTextFor(translator, in.Keys)
+		if in.To == "" && !in.InPanel && len(in.Problems) == 0 {
+			switch in.Trigger {
+			case settings.TriggerLong:
+				state.Hint = translator.T("Hold %s while speaking and release to stop, or type here.", speak)
+			case settings.TriggerDouble:
+				state.Hint = translator.T("Press %s twice to speak and once to stop, or type here.", speak)
+			default:
+				state.Hint = translator.T("Press %s in any app and speak, or type here.", speak)
+			}
+		} else {
+			state.Settings = speak + " · " + state.Settings
+		}
+	}
+	if len(in.Models) > 0 && (!in.NoKey || in.Model != "") {
+		state.ModelLabel, state.Models = in.ModelLabel, in.Models
+		state.ModelHint = taskModelHint(translator)
+	} else if in.Model != "" {
+		state.Settings += " · " + in.Model + " (" + in.Address + ")"
 	}
 	if state.Total == 0 {
 		for _, example := range taskExampleList(translator) {
@@ -181,10 +202,9 @@ func buildTaskDraft(translator *i18n.Translator, in tasksViewStateInput) taskDra
 	return state
 }
 
-// taskMatches reports whether a task has query in what the user said to
-// it or in an answer, whatever the case.
+// taskMatches reports whether the name, requests or replies match the query.
 func taskMatches(item taskStateInput, query string) bool {
-	texts := append([]string{item.Snapshot.Result}, item.Snapshot.Words...)
+	texts := append([]string{item.Name, item.Snapshot.Result}, item.Snapshot.Words...)
 	for _, turn := range item.Turns {
 		texts = append(append(texts, turn.Words...), turn.Result)
 	}

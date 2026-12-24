@@ -689,7 +689,10 @@ def test_flush_reencodes_reference_without_discarding_open_session_embeddings() 
             mel_filter_bank=Mock(),
             reference_cache_capacity=1,
         )
-    request = OmniRequest(None, params={"instructions": "", "max_slice_nums": 1})
+    request = OmniRequest(
+        None,
+        params={"instructions": "", "max_slice_nums": 1, "stack_frames": 1},
+    )
     first_session = SessionIdentity("first")
     hooks.open(first_session, request)
     first_embeddings = hooks.states[first_session].prefix_embeds

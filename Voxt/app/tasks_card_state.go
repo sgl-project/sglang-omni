@@ -24,7 +24,15 @@ const (
 	toneFail = "fail"
 )
 
+func (task *taskViewState) displayTitle() string {
+	if task.Name != "" {
+		return task.Name
+	}
+	return task.Title
+}
+
 type taskViewState struct {
+	Name     string `json:"name,omitempty"`
 	HasDraft bool   `json:"has_draft,omitempty"`
 	ID       string `json:"id"`
 	// Title is what the user asked first; Turns are the earlier turns,
@@ -35,6 +43,8 @@ type taskViewState struct {
 	// Status ("Working", "Result ready") is in Tone; Time is how long
 	// the turn took, or takes.
 	Status  string `json:"status"`
+	Hint    string `json:"hint,omitempty"`  // when a paused task goes on
+	Sends   bool   `json:"sends,omitempty"` // a screenshot is on its way to a model
 	Tone    string `json:"tone"`
 	Time    string `json:"time"`
 	Running bool   `json:"running"`
@@ -88,18 +98,22 @@ type taskServiceViewState struct {
 // taskTurnViewState is an earlier turn: what the user said and the answer.
 type taskTurnViewState struct {
 	Words []string `json:"words"`
-	Note  string   `json:"note,omitempty"`
 	taskAnswerViewState
 }
 
 type taskStateInput struct {
+	CustomModel          bool
 	HasDraft             bool
 	ID, Title, Dir, Home string
+	Name                 string
 	Turns                []taskTurn
 	Snapshot             harness.Snapshot
 	FollowedSteps        int
 	NoDiff               bool
 	CanInsert            bool // there is an app to put the answer in
+	Sends                bool // a screenshot is on its way to a model (tasks_sglive.go)
+	Paused               bool // it waits while the user speaks or writes (tasks_sglive.go)
+	NoRepeat             bool // its words must not go out again by themselves (tasks_sglive_screen.go)
 	Reports              bool // the answer only says what it did to files
 	Files                []foldersnap.Change
 	Undo                 taskUndo
@@ -115,7 +129,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 	if s.State.Busy() {
 		end = in.Now
 	}
-	task := taskViewState{ID: in.ID, HasDraft: in.HasDraft, Title: in.Title, Words: s.Words, Running: s.State.Busy(), Time: clock(max(end.Sub(s.Started), 0)),
+	task := taskViewState{ID: in.ID, HasDraft: in.HasDraft, Title: in.Title, Name: in.Name, Words: s.Words, Running: s.State.Busy(), Sends: in.Sends, Time: clock(max(end.Sub(s.Started), 0)),
 		CanInsert: in.CanInsert && taskGives(s), Reports: in.Reports}
 	task.Status, task.Tone = taskStatus(translator, s)
 	for i, turn := range in.Turns {
@@ -123,10 +137,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 			turn.Words = turn.Words[1:] // the title says them
 		}
 		view := taskTurnViewState{Words: turn.Words, taskAnswerViewState: taskAnswer(turn.Result)}
-		if turn.NoDiff {
-			view.Note = translator.T("No changes detected in the task folder")
-		}
-		if len(view.Words) > 0 || view.Note != "" || view.taskAnswerViewState != (taskAnswerViewState{}) {
+		if len(view.Words) > 0 || view.taskAnswerViewState != (taskAnswerViewState{}) {
 			task.Turns = append(task.Turns, view)
 		}
 	}
@@ -138,7 +149,6 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		task.taskAnswerViewState = taskAnswer(s.Result)
 		if in.NoDiff && len(in.Files) == 0 {
 			task.Status = translator.T("Model reply")
-			task.Note = translator.T("No changes detected in the task folder")
 		}
 	case s.State == harness.Stopped || s.State == taskInterrupted:
 		task.Lead = taskText(s.Result) // where it got to
@@ -151,16 +161,25 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		}
 	}
 	if s.State == harness.Failed {
-		task.Problem = taskFailure(translator, s)
+		task.Problem = taskFailure(translator, s, in.CustomModel)
 	}
 	// After a failure that the user solves elsewhere (a key, the balance)
 	// too: its own button only leads there.
 	task.CanContinue = s.State == harness.Stopped || s.State == taskInterrupted && s.ID != "" ||
 		task.Problem != nil && task.Problem.Action != taskFixContinue
+	if in.NoRepeat {
+		task.CanContinue = false
+		if task.Problem != nil && task.Problem.Action == taskFixContinue {
+			task.Problem.Button, task.Problem.Action = "", ""
+		}
+	}
 	for _, ask := range s.Asks {
 		task.Asks = append(task.Asks, buildTaskAsk(translator, ask, in))
 	}
 	addTaskProgress(translator, &task, in)
+	if in.Paused {
+		task.Status, task.Hint = translator.T("Paused"), translator.T("It goes on after you send your words, or stop editing them.")
+	}
 	if !task.Running {
 		task.Files = in.Files
 		task.Undo, task.UndoMessage, task.SavedFile = in.Undo.files, in.Undo.message, in.Undo.saved
@@ -241,6 +260,8 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 		}
 	}
 	switch n := len(s.Said); {
+	case task.Running && s.Retrying && in.CustomModel:
+		task.Progress = translator.T("The model is not responding. Trying again…")
 	case task.Running && s.Retrying:
 		task.Progress = translator.T("DeepSeek does not answer. Trying again…") // said now, not when it gives up
 	case task.Running && n > 0:
@@ -329,7 +350,7 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 
 // taskFailure is why a task failed, in words, with the one button that
 // helps: what solves it, or the same words sent again.
-func taskFailure(translator *i18n.Translator, s harness.Snapshot) *taskFixViewState {
+func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *taskFixViewState {
 	if problem := taskDesktopProblem(translator, s.Err); problem != nil {
 		return problem
 	}
@@ -337,7 +358,21 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot) *taskFixViewSt
 		return &taskFixViewState{Text: text, Button: button, Action: action, Warn: true, Progress: -1}
 	}
 	again := func(text string) *taskFixViewState { return fix(text, translator.T("Try again"), taskFixContinue) }
+	if custom {
+		switch s.Reason {
+		case harness.ReasonKey, harness.ReasonBalance:
+			return fix(translator.T("Check the selected model’s API key and account balance."), translator.T("Language models"), taskFixService)
+		case harness.ReasonNetwork, harness.ReasonBusy:
+			return again(translator.T("Could not reach the selected model. Check the service and try again."))
+		}
+	}
 	switch s.Reason {
+	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveError:
+		problem := again(sgliveProblem(translator, s.Reason))
+		if s.Err != nil {
+			problem.Detail = s.Err.Error()
+		}
+		return problem
 	case harness.ReasonVersion:
 		return again(translator.T("Voxt could not save the original file. This edit was blocked."))
 	case harness.ReasonStop:
@@ -363,6 +398,10 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot) *taskFixViewSt
 	}
 	lower := strings.ToLower(why)
 	switch {
+	case custom && (strings.Contains(lower, "does not support tools") || strings.Contains(lower, "does not support tool call") ||
+		strings.Contains(lower, "tools are not supported") || strings.Contains(lower, "tool calling is not supported") ||
+		strings.Contains(lower, "tool calls are not supported")):
+		return fix(translator.T("This model doesn’t support tool calls. Start a new task with another model."), translator.T("Task model"), taskFixModel)
 	case strings.Contains(lower, "no space left") || strings.Contains(lower, "enospc"):
 		return fix(translator.T("The disk is full."), translator.T("Free up space"), taskFixStorage)
 	case strings.Contains(lower, "fork/exec") || strings.Contains(lower, "exec format error") || strings.Contains(lower, "bad cpu type"):
@@ -383,8 +422,6 @@ func taskRowLine(task taskViewState) string {
 	switch line = strings.TrimLeft(line, "#*>`- "); {
 	case line == "":
 		return task.Status
-	case task.Tone == toneWait && task.Note != "":
-		return task.Note + " · " + line
 	case task.Tone == toneStop:
 		return task.Status + " · " + line
 	}

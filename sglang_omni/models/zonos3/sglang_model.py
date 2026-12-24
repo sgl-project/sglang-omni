@@ -755,14 +755,18 @@ class Zonos3SGLangModel(nn.Module):
             )
         else:
             self.multi_output_text = None
-        if config.context_frames_per_row > 0:
+        self.context_dequantizer: Zonos3ContextDequantizer | None = None
+        if config.context_frames_per_row > 0 and not config.wave_encoder_file:
             dequantizer_file = torch.load(
                 config.context_dequantizer_file, map_location="cpu", weights_only=True
             )
-            self.context_dequantizer: Zonos3ContextDequantizer | None = (
-                Zonos3ContextDequantizer(**dequantizer_file["shape"]).float()
-            )
+            self.context_dequantizer = Zonos3ContextDequantizer(
+                **dequantizer_file["shape"]
+            ).float()
             self.context_dequantizer.load_state_dict(dequantizer_file["state"])
+        else:
+            pass
+        if config.context_frames_per_row > 0:
             self.refcomp_projection: nn.Linear | None = nn.Linear(
                 config.context_frames_per_row * config.context_latent_size, hidden_size
             )
@@ -770,7 +774,6 @@ class Zonos3SGLangModel(nn.Module):
                 Zonos3ContextEncoder(config)
             )
         else:
-            self.context_dequantizer = None
             self.refcomp_projection = None
             self.refcomp_transformer = None
         self.decode_input_embedding = nn.Embedding(
@@ -857,13 +860,16 @@ class Zonos3SGLangModel(nn.Module):
 
     def embed_context(self, segment: ContextSegment) -> torch.Tensor:
         """Model-dtype row embeddings [rows, hidden] of one clip's compressed context."""
-        assert self.context_dequantizer is not None
         assert self.refcomp_projection is not None
         assert self.refcomp_transformer is not None
-        model_dtype = self.refcomp_projection.weight.dtype
-        latents = self.context_dequantizer(
-            segment.codes.to(self.refcomp_projection.weight.device)
-        ).to(model_dtype)
+        projection_weight = self.refcomp_projection.weight
+        if self.context_dequantizer is None:
+            assert segment.frames.is_floating_point()
+            latents = segment.frames.to(projection_weight)
+        else:
+            latents = self.context_dequantizer(
+                segment.frames.to(projection_weight.device)
+            ).to(projection_weight.dtype)
         return self.refcomp_projection(
             group_frames(
                 latents, segment.frames_per_row, self.config.context_frames_per_row
@@ -942,12 +948,13 @@ class Zonos3SGLangModel(nn.Module):
 
     @torch.no_grad()
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
-        """Each tensor-parallel rank keeps its own part of the sharded tensors; an HF export loads through its training names."""
+        """Decode packed experts and restore training names before selecting each tensor-parallel shard."""
         parameters = dict(self.named_parameters())
         rank_count = get_parallel().tp_size
         rank = get_parallel().tp_rank
         loaded_names: set[str] = set()
-        for checkpoint_name, tensor in training_weights(weights):
+        device = self.multi_output.weight.device
+        for checkpoint_name, tensor in training_weights(weights, device):
             if checkpoint_name.startswith(
                 UNUSED_CHECKPOINT_PREFIXES
             ) or checkpoint_name.endswith(UNUSED_CHECKPOINT_SUFFIXES):

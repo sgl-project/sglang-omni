@@ -8,7 +8,7 @@ import traceback
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from itertools import accumulate
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 import torch
 from torch.nn.utils.rnn import pad_sequence
@@ -17,6 +17,7 @@ from sglang_omni.models.moss_tts.audio_tokenizer import (
     MossAudioTokenizerVocoder,
     MossAudioTokenizerVocoderDecoder,
     MossAudioVocoder,
+    codec_autocast_enabled,
 )
 from sglang_omni.models.moss_tts.delay_pattern import split_moss_audio_segments
 from sglang_omni.models.moss_tts.payload_types import (
@@ -64,13 +65,11 @@ def autocast_if_supported(
     device: torch.device,
     dtype: torch.dtype | None,
 ) -> Iterator[None]:
-    enabled = (
-        device.type in ("cuda", "xpu") and dtype in (torch.float16, torch.bfloat16)
-    ) or (device.type == "cpu" and dtype is torch.bfloat16)
-    if enabled:
+    if codec_autocast_enabled(device, dtype):
+        assert dtype is not None
         with torch.autocast(
             device_type=device.type,
-            dtype=cast(torch.dtype, dtype),
+            dtype=dtype,
         ):
             yield
     else:

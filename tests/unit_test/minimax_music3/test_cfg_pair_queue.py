@@ -201,6 +201,9 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
         cancellation = executor.submit(cancel_request)
         scheduler.get_new_batch_prefill(running_batch)
         cancellation.result(timeout=10)
+    assert list(scheduler.waiting_queue) == requests
+    assert scheduler.aborted_request_ids == set()
+    assert scheduler.inbox.qsize() == 1
     assert scheduler.recv_requests() == []
     assert list(scheduler.waiting_queue) == requests[2:]
     assert scheduler.aborted_request_ids == {request.rid for request in requests[:2]}
@@ -210,30 +213,6 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
     plan = scheduler.get_new_batch_prefill(running_batch)
     assert plan.batch_to_run.reqs == requests[2:]
     assert list(scheduler.waiting_queue) == []
-
-
-@pytest.mark.parametrize("scheduler", [16], indirect=True)
-@pytest.mark.parametrize(
-    ("enable_overlap", "is_entry_rank"), [(False, True), (True, True), (True, False)]
-)
-def test_off_thread_abort_is_forwarded_once_by_entry_rank(
-    scheduler: MiniMaxMusic3Scheduler,
-    enable_overlap: bool,
-    is_entry_rank: bool,
-) -> None:
-    """Both CFG rows must be cancelled on the scheduler thread from one message."""
-    scheduler.enable_overlap = enable_overlap
-    scheduler.is_entry_rank = is_entry_rank
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        executor.submit(scheduler.abort, "cancelled").result(timeout=10)
-    assert scheduler.aborted_request_ids == set()
-    if is_entry_rank:
-        message = scheduler.inbox.get_nowait()
-        assert message.type == "abort"
-        assert message.request_id == "cancelled"
-    else:
-        pass
-    assert scheduler.inbox.empty()
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)

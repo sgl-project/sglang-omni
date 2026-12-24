@@ -13,6 +13,7 @@ struct VoiceView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
+                LocalSetupCard(model: model)
                 Picker(L("Feature"), selection: $session.feature) {
                     ForEach(Feature.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
                 }
@@ -186,7 +187,7 @@ struct ResultCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("voice.result")
                 if let problem = session.warningProblem {
-                    Label(L("Kept as recognised: %@", problem.message), systemImage: "info.circle")
+                    Label(problem.isCleanupSkip ? problem.message : L("Kept as recognised: %@", problem.message), systemImage: "info.circle")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }
