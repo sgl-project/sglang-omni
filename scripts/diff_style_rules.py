@@ -45,7 +45,7 @@ BANNED_TYPING_NAMES = frozenset(
     }
 )
 BANNED_TYPING_CALLS = frozenset({"TypeVar", "ParamSpec", "TypeVarTuple"})
-TEST_SUITE_PACKAGES = frozenset({"test_model", "test_ci"})
+TEST_SUITE_PACKAGES = frozenset({"tests.test_model", "tests.test_ci"})
 SHARED_MODEL_INFRA_PACKAGES = frozenset(
     {"common", "streaming_cascade", "tools", "turn_detection", "vad"}
 )
@@ -84,20 +84,37 @@ def make_violation(
     return StyleViolation(path, start, end, column, code, f"{message} {STYLE_POINTER}")
 
 
-def has_noqa_code(lines: Sequence[str], line_number: int, code: str) -> bool:
-    if line_number < 1 or line_number > len(lines):
-        return False
+def has_noqa_code(
+    lines: Sequence[str],
+    start_line: int,
+    code: str,
+    end_line: int | None = None,
+) -> bool:
+    candidate_lines = [start_line]
+    if end_line is not None and end_line != start_line:
+        candidate_lines.append(end_line)
     else:
         pass
-    match = NOQA_RE.search(lines[line_number - 1])
-    if match is None:
-        return False
-    else:
-        return code.upper() in {
-            token.strip().upper()
-            for token in match.group(1).split(",")
-            if token.strip()
-        }
+    target_code = code.upper()
+    for line_number in candidate_lines:
+        if line_number < 1 or line_number > len(lines):
+            continue
+        else:
+            pass
+        match = NOQA_RE.search(lines[line_number - 1])
+        if match is None:
+            continue
+        else:
+            tokens = {
+                token.strip().upper()
+                for token in re.split(r"[,\s]+", match.group(1))
+                if token.strip()
+            }
+            if target_code in tokens:
+                return True
+            else:
+                pass
+    return False
 
 
 def is_in_production_scope(relative_path: Path) -> bool:
@@ -125,26 +142,40 @@ def discover_model_packages(repo_root: Path) -> frozenset[str]:
         )
 
 
+def owning_model_package(
+    relative_path: Path, model_packages: frozenset[str]
+) -> str | None:
+    parts = relative_path.parts
+    if (
+        is_in_production_scope(relative_path)
+        and len(parts) >= 4
+        and parts[:2] == MODELS_PREFIX
+        and parts[2] in model_packages
+    ):
+        return parts[2]
+    else:
+        return None
+
+
 def file_scope_bucket(
     relative_path: Path, model_packages: frozenset[str]
-) -> tuple[str, str]:
+) -> tuple[str, str, bool, bool]:
     parts = relative_path.parts
     if not parts or relative_path.suffix != ".py":
-        return ("other", "")
+        return ("other", "", False, False)
     elif parts[0] == "tests":
-        return ("tests", "")
+        return ("tests", "", False, False)
     elif parts[0] != "sglang_omni":
-        return ("other", "")
+        return ("other", "", False, False)
     elif VENDOR_SEGMENT in parts:
-        return ("vendor", "")
-    elif "cli" in parts or relative_path.name == "__main__.py":
-        return ("cli", "")
-    elif relative_path.name == "__init__.py":
-        return ("init", "")
-    elif len(parts) >= 3 and parts[:2] == MODELS_PREFIX and parts[2] in model_packages:
-        return ("model", parts[2])
+        return ("vendor", "", False, False)
     else:
-        return ("prod", "")
+        return (
+            "prod",
+            owning_model_package(relative_path, model_packages) or "",
+            "cli" in parts or relative_path.name == "__main__.py",
+            relative_path.name == "__init__.py",
+        )
 
 
 def is_logger_receiver(node: ast.AST) -> bool:
@@ -247,9 +278,37 @@ def collect_annotation_violations(
             collect_annotation_violations(child, path, violations)
 
 
+def resolve_import_from_targets(node: ast.ImportFrom, relative_path: Path) -> list[str]:
+    if node.level > 0:
+        package_parts = relative_path.parent.parts
+        up = node.level - 1
+        if up >= len(package_parts):
+            return []
+        else:
+            base_parts = package_parts[: len(package_parts) - up]
+        if node.module is not None:
+            resolved_module = ".".join((*base_parts, node.module))
+        else:
+            resolved_module = ".".join(base_parts)
+    elif node.module is not None:
+        resolved_module = node.module
+    else:
+        return []
+
+    if resolved_module == "sglang_omni.models":
+        return [
+            f"sglang_omni.models.{alias.name}"
+            for alias in node.names
+            if alias.name != "*"
+        ]
+    else:
+        return [resolved_module]
+
+
 def check_production_node(
     node: ast.AST,
     path: str,
+    relative_path: Path,
     current_model: str | None,
     model_packages: frozenset[str],
     violations: list[StyleViolation],
@@ -293,18 +352,10 @@ def check_production_node(
 
     # OMNI002: sibling model package imports.
     if current_model is not None and isinstance(node, (ast.Import, ast.ImportFrom)):
-        modules: list[str] = []
         if isinstance(node, ast.ImportFrom):
-            if node.module == "sglang_omni.models":
-                modules.extend(
-                    f"sglang_omni.models.{alias.name}" for alias in node.names
-                )
-            elif node.module is not None:
-                modules.append(node.module)
-            else:
-                pass
+            modules = resolve_import_from_targets(node, relative_path)
         else:
-            modules.extend(alias.name for alias in node.names)
+            modules = [alias.name for alias in node.names]
         for module_name in modules:
             if module_name.startswith("sglang_omni.models."):
                 parts = module_name.split(".")
@@ -394,47 +445,107 @@ def check_production_node(
             )
         )
         for stmt in node.body:
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                violations.append(
-                    make_violation(
-                        path,
-                        stmt,
-                        "OMNI006",
-                        "Do not add imports inside if TYPE_CHECKING:; import at module level.",
+            for inner in ast.walk(stmt):
+                if isinstance(inner, (ast.Import, ast.ImportFrom)):
+                    violations.append(
+                        make_violation(
+                            path,
+                            inner,
+                            "OMNI006",
+                            "Do not add imports inside if TYPE_CHECKING:; import at module level.",
+                        )
                     )
-                )
-            else:
-                pass
+                else:
+                    pass
     else:
         pass
 
 
-def check_test_node(node: ast.AST, path: str, violations: list[StyleViolation]) -> None:
+def resolve_test_import_module_path(
+    node: ast.ImportFrom, relative_path: Path
+) -> Path | None:
+    if node.level > 0:
+        package_parts = relative_path.parent.parts
+        up = node.level - 1
+        if up >= len(package_parts):
+            return None
+        else:
+            base_parts = package_parts[: len(package_parts) - up]
+        if node.module is not None:
+            resolved_parts = (*base_parts, *node.module.split("."))
+        else:
+            resolved_parts = base_parts
+    elif node.module is not None:
+        resolved_parts = tuple(node.module.split("."))
+    else:
+        return None
+    if not resolved_parts:
+        return None
+    else:
+        return Path(*resolved_parts)
+
+
+def is_non_test_helper_module(
+    node: ast.ImportFrom, relative_path: Path, repo_root: Path | None
+) -> bool:
+    module_relative = resolve_test_import_module_path(node, relative_path)
+    if module_relative is None:
+        return False
+    else:
+        pass
+    if repo_root is not None:
+        return (repo_root / module_relative).with_suffix(".py").is_file()
+    else:
+        return "fixtures" in module_relative.parts[:-1]
+
+
+def check_test_node(
+    node: ast.AST,
+    path: str,
+    relative_path: Path,
+    repo_root: Path | None,
+    violations: list[StyleViolation],
+) -> None:
     targets: list[str] = []
     if isinstance(node, ast.ImportFrom):
         if node.module is not None:
             parts = node.module.split(".")
             if parts[0] == "tests" or node.level > 0:
+                module_path = resolve_test_import_module_path(node, relative_path)
+                resolved_module = (
+                    ".".join(module_path.parts)
+                    if module_path is not None
+                    else node.module
+                )
                 if (
                     parts[-1].startswith("test_")
-                    and parts[-1] not in TEST_SUITE_PACKAGES
+                    and resolved_module not in TEST_SUITE_PACKAGES
                 ):
                     targets.append(node.module)
-                else:
+                elif not is_non_test_helper_module(node, relative_path, repo_root):
                     targets.extend(
                         f"{node.module}.{alias.name}"
                         for alias in node.names
                         if alias.name.startswith("test_")
-                        and alias.name not in TEST_SUITE_PACKAGES
+                        and f"{resolved_module}.{alias.name}" not in TEST_SUITE_PACKAGES
                     )
+                else:
+                    pass
             else:
                 pass
         elif node.level > 0:
+            module_path = resolve_test_import_module_path(node, relative_path)
+            resolved_prefix = (
+                ".".join(module_path.parts) if module_path is not None else ""
+            )
             targets.extend(
                 alias.name
                 for alias in node.names
                 if alias.name.startswith("test_")
-                and alias.name not in TEST_SUITE_PACKAGES
+                and (
+                    f"{resolved_prefix}.{alias.name}" if resolved_prefix else alias.name
+                )
+                not in TEST_SUITE_PACKAGES
             )
         else:
             pass
@@ -444,7 +555,7 @@ def check_test_node(node: ast.AST, path: str, violations: list[StyleViolation]) 
             if (
                 parts[0] == "tests"
                 and parts[-1].startswith("test_")
-                and parts[-1] not in TEST_SUITE_PACKAGES
+                and alias.name not in TEST_SUITE_PACKAGES
             ):
                 targets.append(alias.name)
             else:
@@ -468,6 +579,8 @@ def check_ast_rules(
     relative_path: Path,
     source: str,
     model_packages: frozenset[str],
+    *,
+    repo_root: Path | None = None,
 ) -> list[StyleViolation]:
     """Run supplemental stateless AST rules that Ruff does not natively provide."""
     tree = ast.parse(source, filename=relative_path.as_posix())
@@ -476,27 +589,23 @@ def check_ast_rules(
     in_prod = is_in_production_scope(relative_path)
     in_tests = is_in_test_scope(relative_path)
 
-    current_model: str | None = None
-    if (
-        in_prod
-        and len(relative_path.parts) >= 4
-        and relative_path.parts[:2] == MODELS_PREFIX
-        and relative_path.parts[2] in model_packages
-    ):
-        current_model = relative_path.parts[2]
-    else:
-        pass
+    current_model = owning_model_package(relative_path, model_packages)
 
     raw_violations: list[StyleViolation] = []
     for node in ast.walk(tree):
         if in_prod:
             check_production_node(
-                node, path_str, current_model, model_packages, raw_violations
+                node,
+                path_str,
+                relative_path,
+                current_model,
+                model_packages,
+                raw_violations,
             )
         else:
             pass
         if in_tests:
-            check_test_node(node, path_str, raw_violations)
+            check_test_node(node, path_str, relative_path, repo_root, raw_violations)
         else:
             pass
 
@@ -511,5 +620,5 @@ def check_ast_rules(
             normalize_snippet(lines, v.start_line, v.end_line),
         )
         for v in raw_violations
-        if not has_noqa_code(lines, v.start_line, v.code)
+        if not has_noqa_code(lines, v.start_line, v.code, v.end_line)
     ]

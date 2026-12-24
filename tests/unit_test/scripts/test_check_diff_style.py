@@ -136,6 +136,11 @@ def test_ast_rules_respect_explicit_noqa_and_reject_bare_noqa() -> None:
     models = frozenset({"alpha", "beta"})
     source = """def f(x: dict, y: list) -> None:
     logger.info("kept %s", x)  # noqa: OMNI001  # explicit reason
+    logger.info(
+        "multiline %s",
+        x,
+    )  # noqa: OMNI001
+    logger.info("space %s", x)  # noqa: PLC0415 OMNI001
     logger.info("bare %s", y)  # noqa
 """
 
@@ -145,7 +150,9 @@ def test_ast_rules_respect_explicit_noqa_and_reject_bare_noqa() -> None:
     codes_and_lines = [(v.code, v.start_line) for v in violations]
 
     assert ("OMNI001", 2) not in codes_and_lines
-    assert ("OMNI001", 3) in codes_and_lines
+    assert ("OMNI001", 3) not in codes_and_lines
+    assert ("OMNI001", 7) not in codes_and_lines
+    assert ("OMNI001", 8) in codes_and_lines
 
 
 def test_test_imports_test_catches_test_modules_and_allows_suite_packages() -> None:
@@ -158,6 +165,9 @@ from tests.unit_test.fixtures.duplex_fakes import FakePeer
 from tests.unit_test.alpha import test_other
 from tests.test_model import test_tts_ci
 from ..beta import test_beta_case
+from tests.unit_test.fun_asr.test_model import helper as fun_asr_helper
+from tests.unit_test.fun_asr import test_model
+import tests.unit_test.fun_asr.test_model
 """
 
     violations = MODULE.check_ast_rules(
@@ -165,7 +175,7 @@ from ..beta import test_beta_case
     )
     lines = [v.start_line for v in violations]
 
-    assert lines == [3, 4, 5, 7, 8, 9]
+    assert lines == [3, 4, 5, 7, 8, 9, 10, 11, 12]
     assert all(v.code == "OMNI005" for v in violations)
 
 
@@ -336,7 +346,10 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     import os
-    import sys
+    try:
+        import sys
+    except ImportError:
+        pass
 else:
     pass
 
@@ -364,8 +377,8 @@ def existing(name: Literal["a", "b"]) -> None:
         changes=changes2,
     )
     assert {(v.code, v.start_line) for v in net_new} == {
-        ("OMNI006", 6),
-        ("OMNI001", 18),
+        ("OMNI006", 7),
+        ("OMNI001", 21),
     }
 
 
@@ -438,3 +451,403 @@ def test_discover_model_packages_excludes_shared_infra_directories(
     discovered = MODULE.discover_model_packages(repo)
 
     assert discovered == frozenset({"alpha", "beta"})
+
+
+@pytest.mark.parametrize(
+    "relative_subpath",
+    ["helper.py", "__init__.py", "cli/run.py", "__main__.py"],
+)
+def test_pure_cross_model_rename_flags_sibling_import_across_exempt_paths(
+    tmp_path: Path,
+    relative_subpath: str,
+) -> None:
+    ruff_bin = find_ruff_binary()
+    repo = make_git_repo(tmp_path)
+    alpha_core = repo / "sglang_omni" / "models" / "alpha" / "core.py"
+    beta_core = repo / "sglang_omni" / "models" / "beta" / "core.py"
+    alpha_core.write_text("ALPHA_TOKEN = 1\n", encoding="utf-8")
+    beta_core.write_text("BETA_TOKEN = 2\n", encoding="utf-8")
+    source_path = repo / "sglang_omni" / "models" / "alpha" / relative_subpath
+    source_path.parent.mkdir(parents=True, exist_ok=True)
+    source_path.write_text(
+        "from sglang_omni.models.alpha.core import ALPHA_TOKEN\n\n\n"
+        "def moved_entry() -> int:\n"
+        "    return ALPHA_TOKEN + 10\n",
+        encoding="utf-8",
+    )
+    same_model_source = repo / "sglang_omni" / "models" / "alpha" / "same_old.py"
+    same_model_source.write_text(
+        "from sglang_omni.models.alpha.core import ALPHA_TOKEN\n\n\n"
+        "def same_model_entry() -> int:\n"
+        "    return ALPHA_TOKEN + 20\n",
+        encoding="utf-8",
+    )
+    base_sha = commit_all(repo, "seed alpha and beta modules")
+
+    destination_rel = f"sglang_omni/models/beta/{relative_subpath}"
+    destination_path = repo / destination_rel
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    source_path.rename(destination_path)
+    same_model_target = repo / "sglang_omni" / "models" / "alpha" / "same_new.py"
+    same_model_source.rename(same_model_target)
+    commit_all(repo, "pure R100 rename across models and within alpha")
+
+    diff = MODULE.collect_diff_text(repo, base_sha, staged=False)
+    changes = MODULE.parse_diff_changes(diff)
+    diff_violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        {path: set(change.added_lines) for path, change in changes.items()},
+        base_ref=base_sha,
+        changes=changes,
+    )
+    full_violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        None,
+    )
+
+    assert "diff --git" in diff and "rename to " in diff, diff
+    assert {(violation.path, violation.code) for violation in diff_violations} == {
+        (destination_rel, "OMNI002")
+    }, f"diff mode missed pure cross-model rename for {relative_subpath}: {diff_violations}"
+    assert {(violation.path, violation.code) for violation in full_violations} == {
+        (destination_rel, "OMNI002")
+    }, f"full scan missed pure cross-model rename for {relative_subpath}: {full_violations}"
+    assert not any(
+        violation.path == "sglang_omni/models/alpha/same_new.py"
+        for violation in diff_violations + full_violations
+    ), f"same-model rename must stay clean: {diff_violations + full_violations}"
+
+
+def test_relative_sibling_imports_in_package_initializers_trigger_omni002(
+    tmp_path: Path,
+) -> None:
+    ruff_bin = find_ruff_binary()
+    repo = make_git_repo(tmp_path)
+    (repo / "sglang_omni" / "models" / "alpha" / "core.py").write_text(
+        "ALPHA_TOKEN = 1\n", encoding="utf-8"
+    )
+    (repo / "sglang_omni" / "models" / "beta" / "core.py").write_text(
+        "BETA_TOKEN = 2\n", encoding="utf-8"
+    )
+    (repo / "sglang_omni" / "models" / "shared_common" / "utils.py").write_text(
+        "SHARED_TOKEN = 3\n", encoding="utf-8"
+    )
+    sub_dir = repo / "sglang_omni" / "models" / "beta" / "sub"
+    sub_dir.mkdir(parents=True)
+    (sub_dir / "leaf.py").write_text("LEAF_TOKEN = 4\n", encoding="utf-8")
+    base_sha = commit_all(repo, "seed models packages")
+
+    beta_init_rel = "sglang_omni/models/beta/__init__.py"
+    (repo / beta_init_rel).write_text(
+        "from .core import BETA_TOKEN\n"
+        "from . import core\n"
+        "from ..shared_common.utils import SHARED_TOKEN\n"
+        "from .. import shared_common\n"
+        "from ..alpha.core import ALPHA_TOKEN\n"
+        "from .. import alpha\n"
+        "from ...models.alpha.core import ALPHA_TOKEN as NESTED_ALPHA\n"
+        "from ...models import alpha as alpha_pkg\n"
+        "from ....beyond import OUT_OF_BOUNDS\n",
+        encoding="utf-8",
+    )
+    beta_sub_init_rel = "sglang_omni/models/beta/sub/__init__.py"
+    (repo / beta_sub_init_rel).write_text(
+        "from ..core import BETA_TOKEN\n"
+        "from .leaf import LEAF_TOKEN\n"
+        "from ...alpha.core import ALPHA_TOKEN\n"
+        "from ... import alpha\n",
+        encoding="utf-8",
+    )
+    commit_all(repo, "add package initializers with valid and sibling relative imports")
+
+    diff = MODULE.collect_diff_text(repo, base_sha, staged=False)
+    changes = MODULE.parse_diff_changes(diff)
+    diff_violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        {path: set(change.added_lines) for path, change in changes.items()},
+        base_ref=base_sha,
+        changes=changes,
+    )
+    full_violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        None,
+    )
+
+    expected = {
+        (beta_init_rel, 5, "OMNI002"),
+        (beta_init_rel, 6, "OMNI002"),
+        (beta_init_rel, 7, "OMNI002"),
+        (beta_init_rel, 8, "OMNI002"),
+        (beta_sub_init_rel, 3, "OMNI002"),
+        (beta_sub_init_rel, 4, "OMNI002"),
+    }
+    assert {
+        (violation.path, violation.start_line, violation.code)
+        for violation in diff_violations
+    } == expected, f"unexpected diff-mode relative OMNI002 hits: {diff_violations}"
+    assert {
+        (violation.path, violation.start_line, violation.code)
+        for violation in full_violations
+    } == expected, f"unexpected full-scan relative OMNI002 hits: {full_violations}"
+
+
+def test_parse_diff_changes_ignores_plus_and_minus_prefixes_inside_hunks(
+    tmp_path: Path,
+) -> None:
+    ruff_bin = find_ruff_binary()
+    repo = make_git_repo(tmp_path)
+    target = repo / "sglang_omni" / "models" / "alpha" / "diff_sample.py"
+    context = "\n".join(f"VALUE_{index} = {index}" for index in range(15))
+    target.write_text(
+        f'PREFIX = "ok"\n-- a/sglang_omni/other.py\n{context}\nTAIL = 1\n',
+        encoding="utf-8",
+    )
+    base_sha = commit_all(repo, "seed file with leading double minus")
+    subprocess.run(["git", "config", "diff.noprefix", "true"], cwd=repo, check=True)
+
+    target.write_text(
+        'PREFIX = """\n'
+        "line_sep\u2028diff --git a/x b/x\n"
+        "++ separator\n"
+        "++ b/sglang_omni/fake.py\n"
+        '"""\n'
+        f"{context}\n"
+        "def bad_after_hunk(mapping: dict) -> None:\n"
+        "    print(mapping)\n"
+        "TAIL = 1\n",
+        encoding="utf-8",
+    )
+    commit_all(repo, "edit two hunks with plusplus in hunk one")
+
+    diff = MODULE.collect_diff_text(repo, base_sha, staged=False)
+    changes = MODULE.parse_diff_changes(diff)
+    violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        {path: set(change.added_lines) for path, change in changes.items()},
+        base_ref=base_sha,
+        changes=changes,
+    )
+
+    assert "sglang_omni/fake.py" not in changes
+    assert {(violation.path, violation.code) for violation in violations} == {
+        ("sglang_omni/models/alpha/diff_sample.py", "OMNI003"),
+        ("sglang_omni/models/alpha/diff_sample.py", "T201"),
+    }
+
+
+def test_cli_print_exemption_holds_through_symlinked_repo_and_base_scan(
+    tmp_path: Path,
+) -> None:
+    ruff_bin = find_ruff_binary()
+    repo = make_git_repo(tmp_path)
+    root_cli = repo / "sglang_omni" / "cli" / "tool.py"
+    model_cli = repo / "sglang_omni" / "models" / "alpha" / "cli" / "run.py"
+    model_cli.parent.mkdir(parents=True)
+    root_cli.write_text('def main() -> None:\n    print("old")\n', encoding="utf-8")
+    model_cli.write_text('def run() -> None:\n    print("old")\n', encoding="utf-8")
+    base_sha = commit_all(repo, "seed cli files")
+
+    root_cli.write_text(
+        'def main() -> None:\n    print("old")\n    print("new")\n',
+        encoding="utf-8",
+    )
+    model_cli.write_text(
+        'def run() -> None:\n    print("old")\n    print("new")\n',
+        encoding="utf-8",
+    )
+    commit_all(repo, "add cli prints")
+
+    symlink_repo = tmp_path / "repo_link"
+    symlink_repo.symlink_to(repo)
+    diff = MODULE.collect_diff_text(symlink_repo, base_sha, staged=False)
+    changes = MODULE.parse_diff_changes(diff)
+    violations = MODULE.check_repository(
+        symlink_repo,
+        ruff_bin,
+        symlink_repo / ".ruff-diff-strict.toml",
+        {path: set(change.added_lines) for path, change in changes.items()},
+        base_ref=base_sha,
+        changes=changes,
+    )
+
+    assert violations == []
+
+
+def test_staged_mode_scans_index_blobs_instead_of_working_tree(
+    tmp_path: Path,
+) -> None:
+    ruff_bin = find_ruff_binary()
+    repo = make_git_repo(tmp_path)
+    staged_file = repo / "sglang_omni" / "models" / "alpha" / "staged.py"
+    staged_file.write_text("BASE = 1\n", encoding="utf-8")
+    commit_all(repo, "base")
+    subprocess.run(
+        ["git", "config", "diff.mnemonicPrefix", "true"], cwd=repo, check=True
+    )
+
+    staged_file.write_text(
+        "BASE = 1\n\ndef staged_bad(mapping: dict) -> None:\n    print(mapping)\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["git", "add", "sglang_omni/models/alpha/staged.py"], cwd=repo, check=True
+    )
+    staged_file.write_text(
+        "BASE = 1\n\ndef clean_worktree() -> int:\n    return 1\n",
+        encoding="utf-8",
+    )
+
+    diff_bad = MODULE.collect_diff_text(repo, None, staged=True)
+    changes_bad = MODULE.parse_diff_changes(diff_bad)
+    staged_bad_violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        {path: set(change.added_lines) for path, change in changes_bad.items()},
+        base_ref="HEAD",
+        changes=changes_bad,
+        staged=True,
+    )
+    assert {
+        (violation.code, violation.start_line) for violation in staged_bad_violations
+    } == {
+        ("OMNI003", 3),
+        ("T201", 4),
+    }
+    assert (
+        MODULE.main(["--staged", "--repo-root", str(repo), "--ruff-bin", ruff_bin]) == 1
+    )
+
+    staged_file.write_text(
+        "BASE = 1\n\ndef clean_staged() -> int:\n    return 1\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["git", "add", "sglang_omni/models/alpha/staged.py"], cwd=repo, check=True
+    )
+    staged_file.write_text(
+        "BASE = 1\n\ndef bad_worktree(mapping: dict) -> None:\n    print(mapping)\n",
+        encoding="utf-8",
+    )
+
+    diff_clean = MODULE.collect_diff_text(repo, None, staged=True)
+    changes_clean = MODULE.parse_diff_changes(diff_clean)
+    staged_clean_violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        {path: set(change.added_lines) for path, change in changes_clean.items()},
+        base_ref="HEAD",
+        changes=changes_clean,
+        staged=True,
+    )
+    assert staged_clean_violations == []
+    assert (
+        MODULE.main(["--staged", "--repo-root", str(repo), "--ruff-bin", ruff_bin]) == 0
+    )
+
+
+def test_directional_rename_skips_full_scan_when_scope_relaxes_or_promotes(
+    tmp_path: Path,
+) -> None:
+    ruff_bin = find_ruff_binary()
+    repo = make_git_repo(tmp_path)
+    (repo / "sglang_omni" / "runtime").mkdir(parents=True)
+    alpha_cli_dir = repo / "sglang_omni" / "models" / "alpha" / "cli"
+    alpha_cli_dir.mkdir(parents=True)
+
+    legacy_body = (
+        "import logging\n\n"
+        "logger = logging.getLogger(__name__)\n\n\n"
+        "def legacy_work(value: int) -> str:\n"
+        "    import json\n\n"
+        '    logger.info("legacy %s", value)\n'
+        "    return json.dumps(value)\n"
+    )
+    to_cli = repo / "sglang_omni" / "models" / "alpha" / "to_cli.py"
+    to_init = repo / "sglang_omni" / "models" / "alpha" / "to_init.py"
+    promoted = repo / "sglang_omni" / "models" / "alpha" / "promoted.py"
+    leaving_cli = alpha_cli_dir / "leaving_cli.py"
+    for target_file in (to_cli, to_init, promoted):
+        target_file.write_text(legacy_body, encoding="utf-8")
+    leaving_cli.write_text(
+        'def leaving() -> None:\n    print("strict now")\n',
+        encoding="utf-8",
+    )
+    base_sha = commit_all(repo, "seed directional rename files")
+
+    to_cli.rename(alpha_cli_dir / "to_cli.py")
+    to_init.rename(repo / "sglang_omni" / "models" / "alpha" / "__init__.py")
+    promoted.rename(repo / "sglang_omni" / "runtime" / "promoted.py")
+    leaving_cli.rename(repo / "sglang_omni" / "models" / "alpha" / "leaving_cli.py")
+    commit_all(repo, "rename files across relaxation and tightening boundaries")
+
+    diff = MODULE.collect_diff_text(repo, base_sha, staged=False)
+    changes = MODULE.parse_diff_changes(diff)
+    violations = MODULE.check_repository(
+        repo,
+        ruff_bin,
+        repo / ".ruff-diff-strict.toml",
+        {path: set(change.added_lines) for path, change in changes.items()},
+        base_ref=base_sha,
+        changes=changes,
+    )
+
+    assert {(violation.path, violation.code) for violation in violations} == {
+        ("sglang_omni/models/alpha/leaving_cli.py", "T201")
+    }
+
+
+def test_omni005_allows_test_prefixed_symbols_from_helper_modules(
+    tmp_path: Path,
+) -> None:
+    stateless_source = (
+        "from tests.unit_test.fixtures.helpers import test_payload\n"
+        "from tests.unit_test.fixtures.test_bad import helper\n"
+    )
+    stateless_violations = MODULE.check_ast_rules(
+        Path("tests/unit_test/alpha/test_stateless.py"),
+        stateless_source,
+        frozenset(),
+    )
+    assert [
+        (violation.start_line, violation.code) for violation in stateless_violations
+    ] == [(2, "OMNI005")]
+
+    repo = make_git_repo(tmp_path)
+    fixtures_dir = repo / "tests" / "unit_test" / "fixtures"
+    fixtures_dir.mkdir(parents=True)
+    (fixtures_dir / "helpers.py").write_text("test_payload = {}\n", encoding="utf-8")
+    (fixtures_dir / "test_bad.py").write_text("helper = 1\n", encoding="utf-8")
+    alpha_dir = repo / "tests" / "unit_test" / "alpha"
+    (alpha_dir / "helpers.py").write_text("test_payload = {}\n", encoding="utf-8")
+    (alpha_dir / "test_other.py").write_text("helper = 2\n", encoding="utf-8")
+
+    disk_source = (
+        "from tests.unit_test.fixtures.helpers import test_payload\n"
+        "from tests.unit_test.alpha.helpers import test_payload as alpha_payload\n"
+        "from tests.unit_test.alpha import test_other\n"
+        "from tests.unit_test.fixtures.test_bad import helper\n"
+    )
+    disk_violations = MODULE.check_ast_rules(
+        Path("tests/unit_test/alpha/test_disk.py"),
+        disk_source,
+        frozenset(),
+        repo_root=repo,
+    )
+    assert [
+        (violation.start_line, violation.code) for violation in disk_violations
+    ] == [
+        (3, "OMNI005"),
+        (4, "OMNI005"),
+    ]

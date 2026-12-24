@@ -16,6 +16,7 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -50,22 +51,25 @@ def parse_diff_changes(diff_text: str) -> dict[str, FileDiffChange]:
     old_path_by_file: dict[str, str | None] = {}
     pending_old: str | None = None
     current_path: str | None = None
-    for line in diff_text.splitlines():
+    in_hunk = False
+    for raw_line in diff_text.split("\n"):
+        line = raw_line.rstrip("\r")
         if line.startswith("diff --git "):
             pending_old = None
             current_path = None
-        elif line.startswith("rename from "):
+            in_hunk = False
+        elif not in_hunk and line.startswith("rename from "):
             pending_old = line[len("rename from ") :]
-        elif line.startswith("rename to "):
+        elif not in_hunk and line.startswith("rename to "):
             current_path = line[len("rename to ") :]
             added_by_file.setdefault(current_path, set())
             old_path_by_file[current_path] = pending_old
-        elif line.startswith("--- "):
+        elif not in_hunk and line.startswith("--- "):
             old_match = DIFF_OLD_FILE_RE.match(line)
             pending_old = (
                 old_match.group(1).rstrip("\t") if old_match is not None else None
             )
-        elif line.startswith("+++ "):
+        elif not in_hunk and line.startswith("+++ "):
             match = DIFF_FILE_RE.match(line)
             if match is not None:
                 current_path = match.group(1).rstrip("\t")
@@ -73,13 +77,17 @@ def parse_diff_changes(diff_text: str) -> dict[str, FileDiffChange]:
                 old_path_by_file[current_path] = pending_old
             else:
                 current_path = None
-        elif line.startswith("@@ ") and current_path is not None:
-            hunk = DIFF_HUNK_RE.match(line)
-            if hunk is not None:
-                start = int(hunk.group(1))
-                count = int(hunk.group(2)) if hunk.group(2) is not None else 1
-                if count > 0:
-                    added_by_file[current_path].update(range(start, start + count))
+        elif line.startswith("@@ "):
+            in_hunk = True
+            if current_path is not None:
+                hunk = DIFF_HUNK_RE.match(line)
+                if hunk is not None:
+                    start = int(hunk.group(1))
+                    count = int(hunk.group(2)) if hunk.group(2) is not None else 1
+                    if count > 0:
+                        added_by_file[current_path].update(range(start, start + count))
+                    else:
+                        pass
                 else:
                     pass
             else:
@@ -111,9 +119,18 @@ def is_cross_scope_rename(
     if change.old_path is None or change.old_path == change.path:
         return False
     else:
-        return file_scope_bucket(
+        old_area, old_model, old_cli, old_init = file_scope_bucket(
             Path(change.old_path), model_packages
-        ) != file_scope_bucket(Path(change.path), model_packages)
+        )
+        new_area, new_model, new_cli, new_init = file_scope_bucket(
+            Path(change.path), model_packages
+        )
+        return (
+            new_area != old_area
+            or (bool(new_model) and new_model != old_model)
+            or (old_cli and not new_cli)
+            or (old_init and not new_init)
+        )
 
 
 def run_ruff_strict(
@@ -127,17 +144,19 @@ def run_ruff_strict(
         return []
     else:
         pass
+    resolved_root = repo_root.resolve()
+    resolved_config = config_path.resolve()
     completed = subprocess.run(
         [
             ruff_bin,
             "check",
             "--no-fix",
             "--config",
-            str(config_path),
+            str(resolved_config),
             "--output-format=json",
-            *(str(repo_root / path) for path in target_paths),
+            *(str(resolved_root / path) for path in target_paths),
         ],
-        cwd=repo_root,
+        cwd=resolved_root,
         capture_output=True,
         text=True,
         check=False,
@@ -153,7 +172,6 @@ def run_ruff_strict(
     else:
         pass
 
-    resolved_root = repo_root.resolve()
     lines_cache: dict[str, list[str]] = {}
     violations: list[StyleViolation] = []
     for item in json.loads(completed.stdout):
@@ -191,6 +209,7 @@ def scan_files(
     model_packages: frozenset[str],
     *,
     ignore_syntax_errors: bool = False,
+    lookup_root: Path | None = None,
 ) -> list[StyleViolation]:
     """Run Ruff strict rules and supplemental AST checks over target files."""
     prod_paths = [path for path in target_paths if is_in_production_scope(path)]
@@ -200,15 +219,26 @@ def scan_files(
         if is_in_production_scope(path) or is_in_test_scope(path)
     ]
     violations = run_ruff_strict(root, ruff_bin, config_path, prod_paths)
+    effective_repo_root = lookup_root if lookup_root is not None else root
     for relative_path in ast_paths:
         source = (root / relative_path).read_text(encoding="utf-8")
         if ignore_syntax_errors:
             try:
-                ast_hits = check_ast_rules(relative_path, source, model_packages)
+                ast_hits = check_ast_rules(
+                    relative_path,
+                    source,
+                    model_packages,
+                    repo_root=effective_repo_root,
+                )
             except SyntaxError:
                 ast_hits = []
         else:
-            ast_hits = check_ast_rules(relative_path, source, model_packages)
+            ast_hits = check_ast_rules(
+                relative_path,
+                source,
+                model_packages,
+                repo_root=effective_repo_root,
+            )
         violations.extend(ast_hits)
     return violations
 
@@ -320,6 +350,8 @@ def collect_diff_text(repo_root: Path, base_ref: str | None, staged: bool) -> st
         "--no-color",
         "--find-renames",
         "--diff-filter=AMCR",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
     ]
     if staged:
         args = [*base_args, "--cached", "--", "*.py"]
@@ -374,8 +406,9 @@ def compute_base_violation_counts(
 
     counts_by_file: dict[str, Counter[tuple[str, str]]] = {}
     fps_by_file: dict[str, Counter[tuple[str, str, str]]] = {}
+    resolved_repo = repo_root.resolve()
     with TemporaryDirectory() as temp_dir:
-        temp_root = Path(temp_dir)
+        temp_root = Path(temp_dir).resolve()
         old_paths: list[Path] = []
         for old_path_str, source in old_sources.items():
             old_relative = Path(old_path_str)
@@ -390,6 +423,7 @@ def compute_base_violation_counts(
             old_paths,
             model_packages,
             ignore_syntax_errors=True,
+            lookup_root=resolved_repo,
         )
         for violation in base_hits:
             for mapped_path in old_to_new.get(violation.path, [violation.path]):
@@ -402,6 +436,31 @@ def compute_base_violation_counts(
     return counts_by_file, fps_by_file
 
 
+def materialize_staged_files(
+    repo_root: Path, staged_root: Path, paths: Sequence[str]
+) -> None:
+    """Export staged git index blobs into a temporary root for scanning."""
+    for path_str in paths:
+        if not path_str.endswith(".py"):
+            continue
+        else:
+            pass
+        shown = subprocess.run(
+            ["git", "show", f":{path_str}"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if shown.returncode != 0:
+            continue
+        else:
+            pass
+        target = staged_root / path_str
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(shown.stdout, encoding="utf-8")
+
+
 def check_repository(
     repo_root: Path,
     ruff_bin: str,
@@ -410,54 +469,86 @@ def check_repository(
     *,
     base_ref: str | None = None,
     changes: Mapping[str, FileDiffChange] | None = None,
+    staged: bool = False,
 ) -> list[StyleViolation]:
-    model_packages = discover_model_packages(repo_root)
-    effective_added: dict[str, set[int]] | None
-    if added_by_file is None:
-        effective_added = None
-        candidate_paths = [
-            path.relative_to(repo_root)
-            for directory in ("sglang_omni", "tests")
-            if (repo_root / directory).is_dir()
-            for path in sorted((repo_root / directory).rglob("*.py"))
-            if not (
-                directory == "sglang_omni"
-                and VENDOR_SEGMENT in path.relative_to(repo_root).parts
+    resolved_repo = repo_root.resolve()
+    resolved_config = config_path.resolve()
+    with ExitStack() as exit_stack:
+        if staged and added_by_file is not None:
+            scan_root = Path(exit_stack.enter_context(TemporaryDirectory())).resolve()
+            paths_to_materialize = set(added_by_file)
+            if changes is not None:
+                paths_to_materialize.update(changes)
+            else:
+                pass
+            materialize_staged_files(
+                resolved_repo, scan_root, sorted(paths_to_materialize)
             )
-        ]
-    else:
-        effective_added = {path: set(lines) for path, lines in added_by_file.items()}
-        if changes is not None:
-            for path_str, change in changes.items():
-                if is_cross_scope_rename(change, model_packages):
-                    file_path = repo_root / path_str
-                    if file_path.is_file():
-                        line_count = len(
-                            file_path.read_text(encoding="utf-8").splitlines()
-                        )
-                        effective_added[path_str] = set(range(1, line_count + 1))
+            model_packages = discover_model_packages(
+                resolved_repo
+            ) | discover_model_packages(scan_root)
+        else:
+            scan_root = resolved_repo
+            model_packages = discover_model_packages(resolved_repo)
+
+        effective_added: dict[str, set[int]] | None
+        if added_by_file is None:
+            effective_added = None
+            candidate_paths = [
+                path.relative_to(scan_root)
+                for directory in ("sglang_omni", "tests")
+                if (scan_root / directory).is_dir()
+                for path in sorted((scan_root / directory).rglob("*.py"))
+                if not (
+                    directory == "sglang_omni"
+                    and VENDOR_SEGMENT in path.relative_to(scan_root).parts
+                )
+            ]
+        else:
+            effective_added = {
+                path: set(lines) for path, lines in added_by_file.items()
+            }
+            if changes is not None:
+                for path_str, change in changes.items():
+                    if is_cross_scope_rename(change, model_packages):
+                        file_path = scan_root / path_str
+                        if file_path.is_file():
+                            line_count = len(
+                                file_path.read_text(encoding="utf-8").splitlines()
+                            )
+                            effective_added[path_str] = set(range(1, line_count + 1))
+                        else:
+                            pass
                     else:
                         pass
-                else:
-                    pass
-        else:
-            pass
-        candidate_paths = [
-            Path(path_str)
-            for path_str in sorted(effective_added)
-            if path_str.endswith(".py")
-            and effective_added[path_str]
-            and (repo_root / path_str).is_file()
-        ]
+            else:
+                pass
+            candidate_paths = [
+                Path(path_str)
+                for path_str in sorted(effective_added)
+                if path_str.endswith(".py")
+                and effective_added[path_str]
+                and (scan_root / path_str).is_file()
+            ]
 
-    violations = scan_files(
-        repo_root, ruff_bin, config_path, candidate_paths, model_packages
-    )
+        violations = scan_files(
+            scan_root,
+            ruff_bin,
+            resolved_config,
+            candidate_paths,
+            model_packages,
+            lookup_root=resolved_repo,
+        )
     base_counts: dict[str, Counter[tuple[str, str]]] | None = None
     base_fps: dict[str, Counter[tuple[str, str, str]]] | None = None
     if base_ref is not None and changes is not None:
         base_counts, base_fps = compute_base_violation_counts(
-            repo_root, ruff_bin, config_path, base_ref, changes, model_packages
+            resolved_repo,
+            ruff_bin,
+            resolved_config,
+            base_ref,
+            changes,
+            model_packages,
         )
     else:
         pass
@@ -516,6 +607,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         added_by_file,
         base_ref=effective_base,
         changes=changes,
+        staged=args.staged,
     )
     for violation in violations:
         print(
