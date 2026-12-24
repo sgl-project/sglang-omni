@@ -986,6 +986,57 @@ def test_browser_router_prompt_guards_against_switch_tab_dropping_actions() -> N
     assert "switch_tab:" not in desktop_prompt
 
 
+@pytest.mark.parametrize(
+    ("rest", "expected"),
+    [
+        ({"rest": "compute 12 times 7"}, {"action": "look"}),
+        ({"rest": "算一下十二乘以七"}, {"action": "look"}),
+        *(
+            (rest, {"action": "open_app", "name": "Calculator"})
+            for rest in ({"rest": ""}, {"rest": " . "}, {})
+        ),
+    ],
+)
+@pytest.mark.parametrize("as_text", [False, True])
+def test_opening_an_app_does_not_drop_the_rest_of_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    rest: dict[str, str],
+    expected: dict[str, str],
+    as_text: bool,
+) -> None:
+    """A small router model answers "open Calculator and compute 12 times 7" with open_app, and nothing was computed."""
+    arguments = {"name": "Calculator", **rest}
+    if as_text:
+        body = "".join(
+            f"<parameter={name}>{value}</parameter>"
+            for name, value in arguments.items()
+        )
+        message = {"content": f"<function=open_app>{body}</function>"}
+    else:
+        function = {"name": "open_app", "arguments": json.dumps(arguments)}
+        message = {"tool_calls": [{"type": "function", "function": function}]}
+    monkeypatch.setattr(router, "DESKTOP", True)
+
+    async def run() -> dict[str, str]:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, json={"choices": [{"message": message}]}
+            )
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await router.route_request(
+                client,
+                "https://router.example/v1",
+                "demo-router-model",
+                "launch the calculator for me",
+                [],
+                "Active window: Test",
+                "",
+            )
+
+    assert asyncio.run(run()) == expected
+
+
 def test_route_request_switches_tools_and_target_from_platform_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
