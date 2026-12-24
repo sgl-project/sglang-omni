@@ -148,6 +148,39 @@ def show_times(runs: Runs, sides: list[str]) -> None:
     table(head + (["median change", f"better in {sides[1]}"] if is_pair else []), lines)
 
 
+def show_voice_times(runs: Runs) -> None:
+    """Each observed event counts once, including events in failed voice runs."""
+    lines = []
+    for variant, tasks in runs.items():
+        rows = [
+            row
+            for name, attempts in tasks.items()
+            if name.startswith("voice.")
+            for row in attempts
+        ]
+        if not rows:
+            continue
+        for event, field in (
+            ("ASR call", "asr_ms"),
+            ("interruption to stop", "interrupt_to_stop_ms"),
+        ):
+            samples = [row[field] for row in rows if row.get(field)]
+            times_ms = [ms for run in samples for ms in run]
+            coverage = f"{len(samples)}/{len(rows)}"
+            line = [variant, event, coverage, str(len(times_ms))]
+            if times_ms:
+                line += [f"{quantile(times_ms, q):.1f}" for q in (0.5, 0.9)]
+            else:
+                line += ["-", "-"]
+            lines.append(line)
+    if lines:
+        print("## Voice events, including failed runs\n")
+        table(
+            ["variant", "event", "runs with samples", "samples", "p50, ms", "p90, ms"],
+            lines,
+        )
+
+
 def show_flips(runs: Runs, base: str, other: str) -> None:
     print(f"## Tasks that flipped, {other} against {base}\n")
     lines = []
@@ -252,6 +285,7 @@ def main() -> int:
             print(f"Warning: {warning}.\n")
         show_times(runs, [base, other])
         show_flips(runs, base, other)
+    show_voice_times(runs)
     return 0
 
 

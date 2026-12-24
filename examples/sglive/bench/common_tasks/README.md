@@ -73,6 +73,7 @@ python bench/common_tasks/run.py --family voice --runs 3 --env ASR_BASE_URL=http
 | `total_ms` | from the first words to the end of the last request |
 | `calls` | every model request: `router`, `step` or `prefill`, when, first token, total, tokens, reply. With `EXECUTOR_DRAFT=1` a draft counts as a `step`, also one that is thrown away |
 | `asr_ms` | the time of each speech recognition, in a spoken task |
+| `interrupt_to_stop_ms` | time from each interruption until the active task stops, in milliseconds |
 | `router_ms`, `model_calls`, `prompt_tokens`, `completion_tokens` | sums and lists over `calls`; the tokens are those of the steps |
 | `confirmations` | what the gateway asked about, whether the task expected it, and the answer |
 | `confirmations_unexpected`, `confirmation_missing` | questions about anything else; none of the expected questions came |
@@ -84,7 +85,9 @@ The simulated user answers a confirmation at once, so no waiting for a person is
 
 `commerce.mugs_to_checkout` counts one unexpected confirmation in every run that gets that far: the gateway asks before its Checkout button, which only opens the address page. A declined task also passes when the agent never tries the last step; `confirmation_missing` tells the two apart, and the report counts them.
 
-`report.py` counts success over all runs, by family and by tag. Its times are the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
+`report.py` counts success over all runs, by family and by tag. The time comparison uses the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
+
+For each variant, the voice table shows how many spoken runs recorded each kind of event and the p50 and p90 in milliseconds across those events. Each ASR call and each interruption counts once, even in failed runs. A dash means no samples. First action already includes recognition time.
 
 ## Write a family
 

@@ -530,6 +530,7 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
         ).stdout
 
     shown = report(rows)
+    assert "## Voice events" not in shown
     assert "| mail | 2/2 (100%) | 2/2 (100%) |" in shown
     assert "| shop | 1/1 (100%) | 0/1 (0%) |" in shown
     assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in shown
@@ -547,6 +548,28 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert "not equally many runs, which shifts the success: shop.order" in shown
     assert "the runs had different time limits" in shown
     assert "the same gateway code with the same settings" in shown
+
+    # Each recognition counts, even when a run fails or has several calls.
+    shown = report(
+        [
+            rows[0],
+            row("old", "voice.fill_name", True, 1000, asr_ms=[0, 10]),
+            row(
+                "old",
+                "voice.fill_name",
+                False,
+                200,
+                asr_ms=[30],
+                interrupt_to_stop_ms=[90],
+            ),
+            row("old", "voice.small_talk", False, 0, asr_ms=[]),
+            row("new", "voice.fill_name", True, 500, asr_ms=[50]),
+        ]
+    )
+    assert "| old | ASR call | 2/3 | 3 | 10.0 | 26.0 |" in shown
+    assert "| old | interruption to stop | 1/3 | 1 | 90.0 | 90.0 |" in shown
+    assert "| new | ASR call | 1/1 | 1 | 50.0 | 50.0 |" in shown
+    assert "| new | interruption to stop | 0/1 | 0 | - | - |" in shown
 
 
 @pytest.mark.parametrize(
