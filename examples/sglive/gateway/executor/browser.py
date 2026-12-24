@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 
 import httpx
-from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     FOCUSED_FIELD_JS,
     MARK_JS,
@@ -476,7 +476,7 @@ class BrowserActions:
 
     async def wait_still(self) -> None:
         """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""
-        if not DESKTOP:
+        if CLIENT or not DESKTOP:
             await asyncio.sleep(1.5)
             return
         await asyncio.sleep(0.5)
@@ -537,6 +537,7 @@ class BrowserActions:
         elif (
             note
             and DESKTOP
+            and not CLIENT
             and NOTES
             and self.metrics
             and self.metrics[-1].action["action"] == "click"
