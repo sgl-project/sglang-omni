@@ -72,14 +72,7 @@ progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
-Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
-Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
-write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
-until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait.
-Card games that show a number key above each card in hand (Slay the Spire) are the exception to looking after each card:
-plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
-are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
-can afford, key e ends the turn; then wait."""
+Prefer keyboard shortcuts to clicking menus."""
 # TODO (Jiaxin Deng): the other actions, each once the client can do it.
 CLIENT_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
