@@ -134,9 +134,8 @@ import Testing
         #expect(store.isDownloaded && store.isOlder, "a dictation runs")
         #expect(site.requests.filter { $0 == "vocab.json" }.isEmpty, "cloned from the older version")
 
-        manager.busy = { false }
+        manager.busy = { store.isCurrent }  // idle until the new one is in: its compile would fail and bring the older one back
         await wait("replaced") { store.isCurrent }
-        manager.cancelActiveOperation()  // no compile: the files are not a model
         #expect(!FileManager.default.fileExists(atPath: store.fileURL(for: "enc.bin").path))
         for (path, data) in files { #expect(try Data(contentsOf: store.fileURL(for: path)) == data) }
         #expect(!FileManager.default.fileExists(atPath: store.stagingDirectory.path))
