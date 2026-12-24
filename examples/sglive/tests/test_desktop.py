@@ -70,6 +70,9 @@ class Desktop:
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
 
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
+
     def foreground(self) -> int:
         return self.window
 
@@ -129,6 +132,23 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+
+
+@pytest.fixture(autouse=True)
+def us_layout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shortcut with Command depends on the keyboard layout in use, which may differ on the Mac that runs the tests."""
+    if sys.platform == "darwin":
+        characters = {
+            key_code: name if len(name) == 1 else ""
+            for name, key_code in macos_input.KEYS.items()
+        }
+        monkeypatch.setattr(
+            macos_input,
+            "characters_with_command",
+            lambda key_codes, keyboard_type: characters,
+        )
+    else:
+        pass
 
 
 @pytest.fixture
@@ -1145,6 +1165,174 @@ def test_windows_touch_and_pen_taps_count_as_the_user(
     event_filter = mouse.call_args.kwargs["win32_event_filter"]
     assert event_filter(message, Mock(flags=0x01, vkCode=None, dwExtraInfo=extra_info))
     assert interruptions == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "pid,kind,target,confirm_acts,question_acts",
+    [
+        (77, "LeftMouseDown", 77, True, True),
+        (77, "LeftMouseDown", 78, False, False),
+        (77, "ScrollWheel", 77, True, True),
+        (77, "ScrollWheel", 78, False, False),
+        (77, "KeyDown", 77, True, True),
+        (77, "KeyDown", 78, False, False),
+        (77, "Escape", 77, False, False),
+        (None, "LeftMouseDown", 77, False, True),
+        ("77", "LeftMouseDown", 77, False, True),
+    ],
+)
+@pytest.mark.parametrize("asks", ["confirm_request", "assistant_message"])
+def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
+    monkeypatch: pytest.MonkeyPatch,
+    asks: str,
+    pid: int | str | None,
+    kind: str,
+    target: int,
+    confirm_acts: bool,
+    question_acts: bool,
+) -> None:
+    """When a Windows client names its process in hello, only input on its windows is exempt during prompts."""
+    acts = confirm_acts if asks == "confirm_request" else question_acts
+    user32 = Mock()
+    user32.GetForegroundWindow.return_value = 500
+    user32.WindowFromPoint.return_value = 500
+    user32.GetAncestor.side_effect = lambda window, flags: window
+
+    def get_window_pid(window: int, out_pid) -> int:
+        out_pid._obj.value = target
+        return 1
+
+    user32.GetWindowThreadProcessId.side_effect = get_window_pid
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+
+    async def run() -> None:
+        gateway = Gateway()
+        with (
+            patch("gateway.desktop.windows.keyboard.Listener") as keyboard_listener,
+            patch("gateway.desktop.windows.mouse.Listener") as mouse_listener,
+        ):
+            listeners = on_physical_input(gateway.on_input)
+
+        key_filter = keyboard_listener.call_args.kwargs["win32_event_filter"]
+        mouse_filter = mouse_listener.call_args.kwargs["win32_event_filter"]
+        page = Desktop(monitor=listeners)
+        page.keyboard = Mock(
+            press=AsyncMock(side_effect=lambda key: page.actions.append("press_key"))
+        )
+        gateway.tabs = Tabs([page])
+        inbox: asyncio.Queue[dict] = asyncio.Queue()
+        asked, finished = asyncio.Event(), asyncio.Event()
+
+        async def record(event: dict) -> None:
+            if event["type"] == asks:
+                asked.set()
+            elif event["type"] in ("action", "done", "stopped"):
+                finished.set()
+
+        async def ask(agent: Executor, task: str) -> None:
+            page.actions.append(await agent.ask("Which day?"))
+            await agent.emit({"type": "done", "answer": ""})
+
+        monkeypatch.setattr(Executor, "run", ask)
+        monkeypatch.setattr(gateway, "broadcast", record)
+        monkeypatch.setattr(server, "gateway", gateway)
+        patch_all(monkeypatch, "session", "DESKTOP", True)
+        patch_all(monkeypatch, "session", "MACOS", False)
+        patch_all(monkeypatch, "session", "FRONT_WS", "")
+        monkeypatch.setattr(server, "own_page", lambda socket: True)
+        monkeypatch.setattr(server, "local_client", lambda socket: True)
+        monkeypatch.setattr(
+            routing,
+            "route_request",
+            AsyncMock(
+                return_value=(
+                    {"action": "press_key", "key": "Alt+F4"}
+                    if asks == "confirm_request"
+                    else {"action": "look"}
+                )
+            ),
+        )
+
+        def send(**event) -> None:
+            inbox.put_nowait({"type": "websocket.receive", "text": json.dumps(event)})
+
+        client = asyncio.create_task(
+            server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
+        )
+        send(type="hello", pid=pid)
+        send(type="text", text="close the window")
+        await asyncio.wait_for(asked.wait(), 1)
+        if kind in ("KeyDown", "Escape"):
+            key_filter(
+                windows_desktop.WM_KEYDOWN,
+                Mock(flags=0, vkCode=0x1B if kind == "Escape" else 0x41),
+            )
+        else:
+            message = (
+                windows_desktop.mouse.Listener.WM_LBUTTONDOWN
+                if kind == "LeftMouseDown"
+                else windows_desktop.mouse.Listener.WM_MOUSEWHEEL
+            )
+            mouse_filter(
+                message,
+                Mock(flags=0, dwExtraInfo=None, pt=Mock(x=100, y=200)),
+            )
+        await asyncio.sleep(0)
+        if asks == "confirm_request":
+            send(type="confirm", id=gateway.confirmation_id, ok=True)
+        else:
+            send(type="question_response", id=gateway.question_id, text="press_key")
+        await asyncio.wait_for(finished.wait(), 1)
+        assert page.actions == (["press_key"] if acts else [])
+        assert getattr(listeners, "client_process_id", None) is None
+        inbox.put_nowait({"type": "websocket.disconnect"})
+        await client
+        assert gateway.client_process_id is None
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+def test_windows_process_at_uses_top_level_owner_for_webview2_child_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clicks on a WebView2 child window belong to the host client process that owns its top-level window."""
+    child_hwnd, host_hwnd = 501, 500
+    window_pids = {child_hwnd: 99, host_hwnd: 77}
+    user32 = Mock()
+    user32.WindowFromPoint.return_value = child_hwnd
+    user32.GetAncestor.side_effect = lambda window, flags: (
+        host_hwnd
+        if window == child_hwnd and flags == windows_desktop.GA_ROOT
+        else window
+    )
+
+    def get_window_pid(window: int, out_pid) -> int:
+        out_pid._obj.value = window_pids.get(window, 0)
+        return 1
+
+    user32.GetWindowThreadProcessId.side_effect = get_window_pid
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+
+    events: list[tuple[bool, bool]] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener"),
+        patch("gateway.desktop.windows.mouse.Listener") as mouse_listener,
+    ):
+        listeners = on_physical_input(
+            lambda is_escape, is_client=False: events.append((is_escape, is_client))
+        )
+
+    listeners.client_process_id = 77
+    mouse_filter = mouse_listener.call_args.kwargs["win32_event_filter"]
+    assert mouse_filter(
+        windows_desktop.mouse.Listener.WM_LBUTTONDOWN,
+        Mock(flags=0, dwExtraInfo=None, pt=Mock(x=100, y=200)),
+    )
+    assert events == [(False, True)]
+    user32.GetAncestor.assert_called_once_with(child_hwnd, windows_desktop.GA_ROOT)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
@@ -4290,6 +4478,214 @@ def test_a_button_of_a_checkout_page_asks_first(
         assert (question["target"], question["checkout"]) == (name, True)
 
 
+# Role, name, parent, and the text beside it that names it.
+SETTINGS_TREE = {
+    "switch": ("AXCheckBox", "", "group", "beside"),
+    "new switch": ("AXButton", "", "group", "beside"),
+    "unnamed switch": ("AXCheckBox", "", "group", None),
+    "beside": ("AXStaticText", "Firewall", "group", None),
+    "label": ("AXStaticText", "About", "group", None),
+    "tabs": ("AXTabGroup", "", "window", None),
+    "group in the tabs": ("AXGroup", "", "tabs", None),
+    "switch in the tabs": ("AXCheckBox", "", "group in the tabs", None),
+    "options": ("AXButton", "Options…", "group", None),
+    "turn off": ("AXButton", "Turn Off…", "group", None),
+    "menu": ("AXPopUpButton", "", "group", "format"),
+    "format": ("AXStaticText", "Format:", "group", None),
+    "group": ("AXGroup", "", "window", None),
+    "text in the row": ("AXStaticText", "Firewall", "row", None),
+    "row": ("AXRow", "Firewall", "group", None),
+    "cell": ("AXCell", "", "row of an app", None),
+    "row of an app": ("AXRow", "Terminal", "group", None),
+    "cancel": ("AXButton", "Cancel", "group", None),
+    "field": ("AXTextField", "Search", "group", None),
+    "switch in the cell": ("AXCheckBox", "Terminal", "cell", None),
+    "window": ("AXWindow", "Network", None, None),
+}
+
+
+@pytest.fixture
+def settings_page(quartz_page, monkeypatch: pytest.MonkeyPatch):
+    """Runs an action on SETTINGS_TREE, and returns the names that the user was asked about."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2, "AXTitleUIElement": 3}
+
+    def ask(
+        action: dict,
+        point: str | None,
+        listed: str | None = None,
+        by_number: bool = False,
+        app: str = "System Settings",
+        title: str = "Network",
+        default: str | None = None,
+        bundle: str = "",
+    ) -> list[str]:
+        def attribute(element: str, name: str):
+            if name == "AXFocusedWindow":
+                return "window"
+            elif name == "AXDefaultButton":
+                return default
+            elif name == "AXSubrole":
+                return "AXSwitch" if element == "new switch" else None
+            elif name == "AXChildren":
+                return [e for e, node in SETTINGS_TREE.items() if node[2] == element]
+            elif (element, name) == ("window", "AXTitle"):
+                return title
+            else:
+                return SETTINGS_TREE[element][keys[name]] if name in keys else None
+
+        running = Mock(localizedName=lambda: app, bundleIdentifier=lambda: bundle)
+        monkeypatch.setattr(
+            macos.AppKit,
+            "NSRunningApplication",
+            Mock(runningApplicationWithProcessIdentifier_=lambda pid: running),
+        )
+        monkeypatch.setattr(ax, "attribute", attribute)
+        monkeypatch.setattr(ax, "hit", lambda x, y: point)
+        monkeypatch.setattr(ax, "focus", lambda pid: point)
+        monkeypatch.setattr(page, "foreground", lambda: target)
+        confirm = AsyncMock(return_value=True)
+
+        async def run() -> None:
+            runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+            runner.may_act.set()
+            entry = None
+            if listed:
+                entry = {
+                    "role": ax.ROLES[ax.role_of(listed)],
+                    "name": ax.label(listed),
+                    "element": listed,
+                    "rect": (0, 0, 9, 9),
+                }
+                runner.table = [entry]
+            entry = entry if by_number else None
+            assert await runner.allowed(dict(action), target, point, entry)
+            # The model is not told that a switch cannot be undone.
+            assert not runner.irreversible
+
+        asyncio.run(run())
+        return [call.args[0]["target"] for call in confirm.await_args_list]
+
+    return ask
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,said,listed,question",
+    [
+        ("switch", "", None, "Firewall"),
+        ("new switch", "", None, "Firewall"),  # macOS 27
+        ("unnamed switch", "the toggle", None, "the toggle (Network)"),
+        ("turn off", "", None, "Turn Off… (Network)"),
+        ("group", "", "switch", "Firewall"),
+        ("group", "Firewall", None, "Firewall"),  # nobody knows what is there
+        (None, "Firewall", None, "Firewall"),
+        ("options", "Firewall options", None, None),
+        ("menu", "", None, None),
+        ("text in the row", "Firewall", None, None),  # it opens the page
+        ("group", "Firewall", "row", None),
+        ("row of an app", "Firewall", None, "Terminal (Network)"),  # not listed
+        ("window", "Firewall", None, None),
+        (None, "Wi-Fi", None, None),
+        (None, "the page", None, "the page (Network)"),  # nobody could read it
+        ("group", "the page", None, "the page (Network)"),  # a switch is in it
+        ("label", "the page", None, None),
+        ("tabs", "the item", None, "the item (Network)"),
+        ("group in the tabs", "the item", None, "the item (Network)"),
+        ("group", "the item", "row of an app", "Terminal (Network)"),  # a cut list
+    ],
+)
+@pytest.mark.parametrize("app", ["System Settings", "Notes"])
+def test_a_security_switch_of_system_settings_asks_first(
+    settings_page,
+    point: str | None,
+    said: str,
+    listed: str | None,
+    question: str | None,
+    app: str,
+) -> None:
+    asked = [question] if question and app == "System Settings" else []
+    click = {"action": "click", "element": said, "x": 50, "y": 50}
+    assert settings_page(click, point, listed, app=app) == asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_system_settings_is_known_in_a_new_language(settings_page) -> None:
+    click = {"action": "click", "element": "", "x": 50, "y": 50}
+    bundle = "com.apple.systempreferences"
+    asked = settings_page(click, "switch", app="X", title="Y", bundle=bundle)
+    assert asked == ["Firewall"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_switch_without_any_name_asks(settings_page) -> None:
+    space = {"action": "key", "key": "Space"}
+    asked = settings_page(space, "unnamed switch", title="")
+    assert asked == ["a control without a name"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("point", ["window", "cancel", "field", None])
+@pytest.mark.parametrize(
+    "key,default,asked",
+    [
+        ("Return", "turn off", ["Turn Off… (Network)"]),
+        ("Return", "options", []),
+        ("Escape", "turn off", []),
+    ],
+)
+def test_return_asks_about_the_default_button(
+    settings_page, point: str | None, key: str, default: str, asked: list[str]
+) -> None:
+    press = {"action": "key", "key": key}
+    assert settings_page(press, point, default=default) == asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_the_text_beside_a_switch_is_not_its_label(settings_page) -> None:
+    """Every app would ask more: a switch of a photo app is named Delete originals after import."""
+    settings_page({"action": "scroll"}, "switch")  # it sets the tree
+    assert ax.switch_name("switch") == "Firewall"
+    assert ax.label("switch") == ""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("point", ["text in the row", "options", None, "switch"])
+@pytest.mark.parametrize("listed,asked", [("switch", ["Firewall"]), ("row", [])])
+def test_a_listed_switch_asks_wherever_it_moved(
+    settings_page, point: str | None, listed: str, asked: list[str]
+) -> None:
+    click = {"action": "click", "element": "Firewall", "x": 50, "y": 50}
+    assert settings_page(click, point, listed, by_number=True) == asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,action,asked",
+    [
+        ("switch in the cell", "click", ["Terminal (Contacts)"]),
+        ("cell", "click", ["the Terminal switch (Contacts)"]),
+        (None, "click", ["the Terminal switch (Contacts)"]),
+        ("window", "click", []),
+        ("window", "drag", []),
+        ("switch in the cell", "key", ["Terminal (Contacts)"]),
+        ("switch in the cell", "scroll", []),
+    ],
+)
+def test_every_switch_of_a_security_page_asks_first(
+    settings_page, point: str | None, action: str, asked: list[str]
+) -> None:
+    move = {"action": action, "element": "the Terminal switch", "x": 50, "y": 50}
+    if action == "drag":
+        move |= {"to_x": 60, "to_y": 50}
+    elif action == "key":
+        move = {"action": "key", "key": "Space"}
+    assert settings_page(move, point, title="Contacts") == asked
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize("name,asks", [("Start", True), ("Back", False)])
 def test_a_listed_checkout_button_asks_when_the_hit_is_the_group_around_it(
@@ -6740,3 +7136,29 @@ def test_unlisted_content_group_can_share_a_listed_control_name(
         observation = asyncio.run(operation)
         assert observation["execution_method"] == "pointer"
         assert posted_events.count("down") == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_only_unselected_native_tabs_are_marked_for_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = {
+        "window": {
+            "AXRole": "AXWindow",
+            "AXChildren": ["selected", "other", "radio", "unknown", "web"],
+        },
+        "web": {"AXRole": "AXWebArea", "AXChildren": ["page tab"]},
+    }
+    for i, name in enumerate(("selected", "other", "radio", "unknown", "page tab")):
+        tree[name] = {
+            "AXRole": "AXRadioButton",
+            "AXSubrole": None if name == "radio" else "AXTabButton",
+            "AXValue": None if name == "unknown" else name == "selected",
+            "AXTitle": name,
+            "AXEnabled": True,
+            "rect": (50 * i, 0, 50 * i + 40, 40),
+        }
+    show_tree(monkeypatch, tree)
+    controls = ax.controls(1, (0, 0, 800, 600))
+    assert len(controls) == 5
+    assert [c["name"] for c in controls if c.get("inactive_tab")] == ["other"]

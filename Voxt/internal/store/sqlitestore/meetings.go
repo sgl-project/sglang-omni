@@ -136,6 +136,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return wrap("meeting segments", err)
 }
 
+func (r *meetingsRepo) ClearSegmentTranslations(ctx context.Context, seq int64) error {
+	if seq <= 0 {
+		return fmt.Errorf("meeting seq: %w", core.ErrInvalid)
+	}
+	_, err := r.db.Execute(ctx, `UPDATE meeting_segments SET translation = '' WHERE meeting_seq = ? AND translation <> ''`, seq)
+	return wrap("clear meeting translations", err)
+}
+
 func (r *meetingsRepo) UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error {
 	return r.updateSegment(ctx, "translation", seq, idx, translation)
 }

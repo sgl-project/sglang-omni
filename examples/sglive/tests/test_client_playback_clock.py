@@ -440,6 +440,11 @@ async function run() {
   emit({ type: "action_feedback", action_id: 2, status: "no_effect", message: "No effect" });
   assert.equal(status(1), "no_effect");
   assert.equal(row(0).children[0].textContent, "点击「Open」");
+  emit({ type: "action_started", action_id: 3, action: { action: "type", text: "Dear" } });
+  emit({ type: "action", action_id: 3, action: { action: "type", text: "Dear" }, status: "succeeded" });
+  emit({ type: "action_text", action_id: 3, action: { action: "type", text: "Dear team" } });
+  assert.equal(row(2).children[0].textContent, "输入 「Dear team」");
+  assert.equal(status(2), "succeeded");
   emit({ type: "ignored", text: "呃" });
   assert.equal(taskState(), "working");
   emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });

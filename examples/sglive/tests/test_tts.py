@@ -295,6 +295,28 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             '  conversation: Assistant speech interrupted after 0.5s (heard: "Hello...")',
         ]
 
+    async def test_mic_interrupts_audio_after_a_gap_in_the_stream(self) -> None:
+        """A gap counted as playback left the last audio playing over the listener."""
+
+        async def delayed_stream() -> AsyncIterator[bytes]:
+            yield bytes(24000)
+            self.elapsed_seconds = 1.2
+            yield bytes(24000)
+
+        self.response = httpx.Response(200, content=delayed_stream())
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        self.elapsed_seconds = 1.3
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        assert self.events[-3:] == [
+            {"type": "tts_done", "speech_id": 1, "duration_s": 1.0},
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"},
+            {"type": "speech_started"},
+        ]
+        assert self.gateway.memory.lines() == [
+            '  conversation: Assistant speech interrupted after 0.6s (heard: "Hello...")'
+        ]
+
     async def test_short_sound_does_not_interrupt_tts_before_the_minimum(self) -> None:
         """A notification sound must not cut off a reply before it lasts long enough."""
         await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
@@ -312,6 +334,20 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             "speech_id": 1,
             "reason": "speech_started",
         }
+
+    async def test_barge_in_stops_a_reply_started_after_the_minimum(self) -> None:
+        """A reply could talk over the user if no TTS was playing at the threshold."""
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.2):
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+            await self.synthesizer.speak("Hello world.", "done")
+            await self.finish_stream()
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+        assert [event for event in self.events if event["type"] == "tts_stop"] == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"}
+        ]
 
     async def test_quiet_chunk_resets_the_barge_in_minimum(self) -> None:
         """A pause inside an utterance must break the continuous-speech minimum."""
@@ -426,6 +462,14 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_barge_in_during_supersession_also_stops_the_new_reply(self) -> None:
         """A final answer could start after the listener interrupted a progress update."""
+        await self.check_barge_in_during_supersession()
+
+    async def test_barge_in_threshold_reached_during_supersession(self) -> None:
+        """The first microphone chunk met the minimum while the old reply was closing."""
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 0.1):
+            await self.check_barge_in_during_supersession()
+
+    async def check_barge_in_during_supersession(self) -> None:
         stream = PcmStream(b"\x00\x01", pause=True)
         self.response = httpx.Response(200, stream=stream)
         await self.synthesizer.speak("Checking", "progress")
@@ -696,6 +740,30 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             "tts_stop",
             "stopped",
         ]
+
+    async def test_mic_restart_during_barge_in_announces_speech_once(self) -> None:
+        """Restarting the microphone during cancellation announced the new utterance twice."""
+        await self.synthesizer.speak("Reading aloud", "done")
+        await self.finish_stream()
+        loud = array("h", [2000] * 2048).tobytes()
+        new_speech: asyncio.Task[None] | None = None
+
+        async def restart_mic(text: str) -> None:
+            nonlocal new_speech
+            self.receive_text(text)
+            if self.events[-1]["type"] == "tts_stop":
+                await self.gateway.receive_mic_state({"active": False})
+                await self.gateway.receive_mic_state({"active": True})
+                new_speech = asyncio.create_task(self.gateway.on_mic(loud))
+                await asyncio.sleep(0)
+            else:
+                pass
+
+        self.socket.send_text.side_effect = restart_mic
+        await self.gateway.on_mic(loud)
+        assert new_speech is not None
+        await asyncio.wait_for(new_speech, timeout=5)
+        assert [event["type"] for event in self.events].count("speech_started") == 1
 
     async def test_speech_does_not_fall_back_to_executor_credentials(self) -> None:
         for tts_key in (None, "  "):

@@ -284,6 +284,11 @@ class PageChecks:
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
+        switch = None
+        if MACOS and not risky:
+            switch = self.page.security_switch(target, action, hits, self.table, entry)
+            if switch is not None:
+                risky, hit = True, (None, switch)
         if MACOS and not risky and action["action"] != "drag":
             # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
             if entry is None:
@@ -351,7 +356,8 @@ class PageChecks:
         self.approved_desktop_text_focus = (
             focus if is_typing or exempted_line_delete else None
         )
-        if sensitive and not checkout and not action.get("disabled"):
+        # A switch can be turned back, and pressing it again does the opposite.
+        if sensitive and not checkout and not switch and not action.get("disabled"):
             self.irreversible.append(action)
         return True
 
@@ -361,6 +367,31 @@ class PageChecks:
             return await asyncio.wait_for(reading, timeout=1)
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
+
+    async def in_text_field(self) -> bool:
+        """Whether the focus is in an input or textarea, which keeps a text the way it is typed."""
+        try:
+            found = await self.answered(
+                self.read_pressed("e=>[!!e?.matches('input,textarea')]")
+            )
+        except PlaywrightError:
+            return False
+        else:
+            return found[0]
+
+    async def holds(self, text: str) -> bool:
+        """Whether the editor with the focus still has every line of text. Puts the caret at the end of its line."""
+        if "\n" not in text or await self.in_text_field():
+            return True
+        else:
+            # note (Haoling Pu): Chromium can leave the caret one character early for each line break it inserted between paragraphs.
+            found = await self.answered(
+                self.read_pressed(
+                    "e=>{e?.ownerDocument.getSelection().modify('move','forward','paragraphboundary');"
+                    "return [e?.innerText??'']}"
+                )
+            )
+            return "".join(text.split()) in "".join(found[0].split())
 
     async def held(self, script: str) -> JSHandle | None:
         """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
@@ -434,8 +465,9 @@ class PageChecks:
                 self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
             )
         except PlaywrightError:
-            # The layout went away with its page.
-            return None
+            # Navigation invalidates the saved layout. A different page can have
+            # an identical button at the same pixels, so take another look.
+            return False
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
