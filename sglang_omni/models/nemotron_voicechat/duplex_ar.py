@@ -18,7 +18,10 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
-from sglang_omni.models.nemotron_voicechat.device_graph import capture_voicechat_graph
+from sglang_omni.models.nemotron_voicechat.cuda_graph import (
+    GRAPH_DEVICE_TYPES,
+    capture_cuda_graph,
+)
 from sglang_omni.models.nemotron_voicechat.model_runner import VoiceChatModelRunner
 from sglang_omni.models.nemotron_voicechat.payload_types import TOOL_CALLS
 from sglang_omni.models.nemotron_voicechat.request_builders import (
@@ -151,7 +154,7 @@ class DuplexTalkerRunner(UnitDecodeRunner, VoiceChatTalkerModelRunner):
         self.sampler_output: torch.Tensor | None = None
 
     def generate_codes(self, index: int) -> torch.Tensor:
-        if self.model.hidden_out.device.type not in ("cuda", "npu"):
+        if self.model.hidden_out.device.type not in GRAPH_DEVICE_TYPES:
             return super().generate_codes(index)
         else:
             pass
@@ -167,7 +170,7 @@ class DuplexTalkerRunner(UnitDecodeRunner, VoiceChatTalkerModelRunner):
                     noise_scale=self.noise_scale,
                 )
 
-            self.sampler_graph, self.sampler_output = capture_voicechat_graph(
+            self.sampler_graph, self.sampler_output = capture_cuda_graph(
                 sample, sampler_hidden.device
             )
             self.sampler_hidden = sampler_hidden

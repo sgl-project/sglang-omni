@@ -1,6 +1,7 @@
 """Exercise reference conditioning and prefix memory admission on CPU."""
 
 import inspect
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -13,9 +14,6 @@ import torch
 from PIL import Image
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
-from tokenizers import Tokenizer
-from tokenizers.models import WordLevel
-from tokenizers.pre_tokenizers import WhitespaceSplit
 from tqdm.auto import tqdm
 from transformers import PreTrainedTokenizerFast
 from transformers.cache_utils import DynamicCache
@@ -24,7 +22,6 @@ from sglang_omni.models.sensenova_u1.native.generation import SenseNovaU1Generat
 from sglang_omni.models.sensenova_u1.native.sampling import SenseNovaU1SamplingParams
 from sglang_omni.native_generation import cancellation
 from sglang_omni.vendor.sensenova_u1 import image_edit
-from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import NEOChatConfig
 from sglang_omni.vendor.sensenova_u1.image_edit import build_it2i_queries, it2i_generate
 from sglang_omni.vendor.sensenova_u1.image_edit_memory import (
     estimate_it2i_prefix_memory_bytes,
@@ -33,51 +30,24 @@ from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import (
     NEOChatModel,
     prepare_flash_kv_cache,
 )
+from tests.unit_test.fixtures.sensenova import (
+    mock_cpu_device_memory,
+    tiny_sensenova_config,
+    tiny_sensenova_model,
+    tiny_sensenova_tokenizer,
+    torch_fused_op_backend,
+)
+
+
+@pytest.fixture(autouse=True)
+def cpu_fused_ops() -> Iterator[None]:
+    with torch_fused_op_backend():
+        yield
 
 
 @pytest.fixture
 def edit_model_and_tokenizer() -> tuple[NEOChatModel, PreTrainedTokenizerFast]:
-    torch.manual_seed(0)
-    config = NEOChatConfig(
-        vision_config={
-            "hidden_size": 32,
-            "llm_hidden_size": 32,
-            "patch_size": 16,
-            "max_position_embeddings_vision": 64,
-        },
-        llm_config={
-            "architectures": ["Qwen3ForCausalLM"],
-            "vocab_size": 16,
-            "hidden_size": 32,
-            "intermediate_size": 64,
-            "num_hidden_layers": 1,
-            "num_attention_heads": 4,
-            "num_key_value_heads": 2,
-            "head_dim": 8,
-            "max_position_embeddings": 2048,
-            "max_position_embeddings_hw": 64,
-        },
-        template="neo1_0",
-        use_pixel_head=False,
-        fm_head_layers=2,
-        concat_time_token_num=0,
-        noise_scale=1.0,
-        noise_scale_mode="constant",
-        noise_scale_base_image_seq_len=1,
-        add_noise_scale_embedding=True,
-        noise_scale_max_value=10.0,
-    )
-    model = NEOChatModel(config).eval()
-    vocabulary = {"[PAD]": 0, "[UNK]": 1, "<img>": 2, "</img>": 3, "<IMG_CONTEXT>": 4}
-    tokenizer_backend = Tokenizer(WordLevel(vocabulary, unk_token="[UNK]"))
-    tokenizer_backend.pre_tokenizer = WhitespaceSplit()
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object=tokenizer_backend,
-        unk_token="[UNK]",
-        pad_token="[PAD]",
-        additional_special_tokens=["<img>", "</img>", "<IMG_CONTEXT>"],
-    )
-    return model, tokenizer
+    return tiny_sensenova_model(), tiny_sensenova_tokenizer()
 
 
 @pytest.mark.parametrize(
@@ -403,6 +373,101 @@ def test_prefix_estimate_covers_allocated_caches(
     )
 
 
+def test_edit_prefix_estimate_ignores_offload_placeholders() -> None:
+    """Unloaded decoder layers still need their full KV caches during editing."""
+    model = tiny_sensenova_model(num_hidden_layers=3)
+    required_bytes = estimate_it2i_prefix_memory_bytes(
+        model, [64, 64], (2048, 2048), [(32, 32)]
+    )
+    for layer in model.language_model.model.layers[1:]:
+        for projection in (layer.self_attn.k_proj, layer.self_attn.v_proj):
+            projection.weight.data = projection.weight.new_empty(1)
+
+    assert (
+        estimate_it2i_prefix_memory_bytes(model, [64, 64], (2048, 2048), [(32, 32)])
+        == required_bytes
+    )
+
+
+@torch.no_grad()
+def test_offloaded_npu_edit_budgets_packed_mlp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 8B decoder packs one gate/up pair while the edit caches are live."""
+    config = tiny_sensenova_config(num_hidden_layers=42, head_dim=128)
+    decoder = config.llm_config
+    decoder.hidden_size = 4096
+    decoder.intermediate_size = 12288
+    decoder.num_attention_heads = 32
+    decoder.num_key_value_heads = 8
+    with torch.device("meta"):
+        model = NEOChatModel(config).eval().bfloat16()
+    mlp = model.language_model.model.layers[0].mlp
+    monkeypatch.setattr(mlp, "can_use_npu_fused_mlp", lambda x: True)
+    # note (Wes): The 512-pixel Google-to-Goose edit has 521 prefix tokens and 256 output tokens without guidance.
+    prefix_tokens = 521
+    output_tokens = 256
+
+    def estimate_edit_bytes(token_count: int, output_side_pixels: int) -> int:
+        return estimate_it2i_prefix_memory_bytes(
+            model, [token_count], (output_side_pixels, output_side_pixels), [(512, 512)]
+        )
+
+    budget_bytes = 256 * 1024**2
+    long_prompt_tokens = 4096
+    resident_bytes = estimate_edit_bytes(prefix_tokens, 512)
+    long_prompt_bytes = estimate_edit_bytes(long_prompt_tokens, 512)
+
+    # note (Wes): Both KV buffers are live when the packed projection produces its first output.
+    packed_weight = torch.cat((mlp.gate_proj.weight, mlp.up_proj.weight))
+    gate_up = packed_weight.new_empty(output_tokens, packed_weight.shape[0])
+    cache_shape = (
+        decoder.num_hidden_layers,
+        2,
+        decoder.num_key_value_heads,
+        decoder.head_dim,
+    )
+    prefix_cache = packed_weight.new_empty(prefix_tokens, *cache_shape)
+    expanded_cache = packed_weight.new_empty(
+        prefix_tokens + output_tokens, *cache_shape
+    )
+    cache_bytes = prefix_cache.nbytes + expanded_cache.nbytes
+
+    for weight in (mlp.gate_proj.weight, mlp.up_proj.weight):
+        monkeypatch.setattr(weight, "_sglang_layerwise_offloaded", True, raising=False)
+        weight.data = weight.new_empty(1)
+    offloaded_bytes = estimate_edit_bytes(prefix_tokens, 512)
+    packed_peak_bytes = cache_bytes + packed_weight.nbytes + gate_up.nbytes
+    assert resident_bytes < budget_bytes
+    assert (
+        packed_peak_bytes <= offloaded_bytes < packed_peak_bytes + packed_weight.nbytes
+    )
+    assert estimate_edit_bytes(long_prompt_tokens, 512) == long_prompt_bytes
+
+    # note (Wes): At 4096 pixels per side the down projection peaks after the packed weights have been released.
+    large_output_tokens = (4096 // 32) ** 2
+    large_cache = packed_weight.new_empty(
+        prefix_tokens + large_output_tokens, *cache_shape
+    )
+    large_gate_up = packed_weight.new_empty(large_output_tokens, packed_weight.shape[0])
+    swiglu_output = packed_weight.new_empty(
+        large_output_tokens, decoder.intermediate_size
+    )
+    down_output = mlp.down_proj(swiglu_output)
+    hidden_states = packed_weight.new_empty(4, large_output_tokens, decoder.hidden_size)
+    live_bytes = (
+        prefix_cache.nbytes
+        + large_cache.nbytes
+        + hidden_states.nbytes
+        + large_gate_up.nbytes
+        + swiglu_output.nbytes
+        + down_output.nbytes
+    )
+    large_edit_bytes = estimate_edit_bytes(prefix_tokens, 4096)
+    assert live_bytes <= large_edit_bytes < live_bytes + packed_weight.nbytes
+
+    monkeypatch.setattr(mlp, "can_use_npu_fused_mlp", lambda x: False)
+    assert estimate_edit_bytes(prefix_tokens, 512) == resident_bytes
+
+
 def test_prefix_attention_is_budgeted_sequentially(
     edit_model_and_tokenizer: tuple[NEOChatModel, PreTrainedTokenizerFast],
 ) -> None:
@@ -430,9 +495,7 @@ def test_edit_loop_checks_cancellation_between_steps(
         "get_global_server_args",
         lambda: SimpleNamespace(comfyui_mode=False),
     )
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (4 * 1024**3, 0))
-    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 0)
-    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 0)
+    mock_cpu_device_memory(monkeypatch)
     monkeypatch.setattr(cancellation.CancellationState, "enabled", True)
     original_progress_bar = stage_base.PipelineStage.progress_bar
 

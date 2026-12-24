@@ -32,11 +32,6 @@
         "english": "Audio microphone input device sounds silence"
       },
       {
-        "id": "overlay",
-        "title": "浮窗样式",
-        "english": "Overlay style position opacity corners recording pill"
-      },
-      {
         "id": "shortcuts",
         "title": "快捷键",
         "english": "Shortcuts hotkeys keys fn"
@@ -44,7 +39,7 @@
       {
         "id": "appearance",
         "title": "外观",
-        "english": "Appearance theme color palette transparency size sidebar"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "privacy",
@@ -55,6 +50,11 @@
         "id": "storage",
         "title": "存储",
         "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "experimental",
+        "title": "实验功能",
+        "english": "Experimental sessions session shortcuts history"
       },
       {
         "id": "about",
@@ -128,6 +128,36 @@
             "name": "轻柔",
             "sounds": "卵石 → 笔尖",
             "play_label": "试听“轻柔”",
+            "chosen": false,
+            "playing": false,
+            "remaining": 0
+          },
+          {
+            "start": "soft-kalimba-start",
+            "stop": "soft-kalimba-stop",
+            "name": "卡林巴",
+            "sounds": "拇指琴，拨动金属簧片",
+            "play_label": "试听“卡林巴”",
+            "chosen": false,
+            "playing": false,
+            "remaining": 0
+          },
+          {
+            "start": "soft-wood-start",
+            "stop": "soft-wood-stop",
+            "name": "木琴",
+            "sounds": "软槌敲木条",
+            "play_label": "试听“木琴”",
+            "chosen": false,
+            "playing": false,
+            "remaining": 0
+          },
+          {
+            "start": "soft-vibes-start",
+            "stop": "soft-vibes-stop",
+            "name": "颤音琴",
+            "sounds": "毛线槌，带轻微颤动",
+            "play_label": "试听“颤音琴”",
             "chosen": false,
             "playing": false,
             "remaining": 0

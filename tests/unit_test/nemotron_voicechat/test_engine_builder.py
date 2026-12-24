@@ -6,8 +6,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.server_args import ServerArgs
 
-import sglang_omni.models.nemotron_voicechat.duplex_stages as duplex_stages
 import sglang_omni.models.nemotron_voicechat.engine_builder as engine_builder
 from sglang_omni.models.nemotron_voicechat.duplex_stages import (
     TalkerBuilder,
@@ -25,9 +26,11 @@ def generation_defaults_on(
     *,
     is_cuda: bool,
     sm_version: int | None,
+    is_xpu: bool = False,
     is_npu: bool = False,
 ) -> dict:
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
+    monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: is_xpu)
     monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: is_npu)
     monkeypatch.setattr(
         engine_builder, "get_visible_gpu_sm_version", lambda gpu_id: sm_version
@@ -64,7 +67,7 @@ def test_talker_default_attention_backend(
     [engine_builder.NemotronVoiceChatTalkerEngineBuilder, TalkerBuilder],
 )
 @pytest.mark.parametrize("is_npu", [False, True])
-def test_talker_uses_sdpa_for_ascend_prefill(
+def test_talker_ascend_prefill(
     monkeypatch: pytest.MonkeyPatch, builder_class: type, is_npu: bool
 ) -> None:
     monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: is_npu)
@@ -104,29 +107,41 @@ def test_duplex_talker_keeps_triton_on_hopper(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.parametrize(
-    "sm_version", [pytest.param(90, id="sm90"), pytest.param(120, id="sm120")]
+    ("is_cuda", "is_xpu", "sm_version"),
+    [
+        pytest.param(True, False, 90, id="sm90"),
+        pytest.param(True, False, 120, id="sm120"),
+        pytest.param(False, True, None, id="xpu"),
+    ],
 )
-def test_only_the_talker_captures_decode_graphs_on_cuda(
-    monkeypatch: pytest.MonkeyPatch, sm_version: int
+def test_only_the_talker_captures_decode_graphs_on_cuda_and_xpu(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cuda: bool,
+    is_xpu: bool,
+    sm_version: int | None,
 ) -> None:
     thinker = generation_defaults_on(
         monkeypatch,
         engine_builder.NemotronVoiceChatEngineBuilder(),
-        is_cuda=True,
+        is_cuda=is_cuda,
         sm_version=sm_version,
+        is_xpu=is_xpu,
     )
     talker = generation_defaults_on(
         monkeypatch,
         engine_builder.NemotronVoiceChatTalkerEngineBuilder(),
-        is_cuda=True,
+        is_cuda=is_cuda,
         sm_version=sm_version,
+        is_xpu=is_xpu,
     )
 
     assert thinker["disable_cuda_graph"] is True
     assert talker["disable_cuda_graph"] is False
 
 
-def test_talker_decodes_eagerly_off_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_talker_decodes_eagerly_off_cuda_and_xpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     talker = generation_defaults_on(
         monkeypatch,
         engine_builder.NemotronVoiceChatTalkerEngineBuilder(),
@@ -138,43 +153,49 @@ def test_talker_decodes_eagerly_off_cuda(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.parametrize("builder_class", [ThinkerBuilder, TalkerBuilder])
-def test_duplex_stages_capture_decode_graphs_only_on_cuda(
+def test_duplex_stages_capture_decode_graphs_only_on_cuda_and_xpu(
     monkeypatch: pytest.MonkeyPatch, builder_class
 ) -> None:
     on_cuda = generation_defaults_on(
         monkeypatch, builder_class(), is_cuda=True, sm_version=90
     )
-    off_cuda = generation_defaults_on(
+    on_xpu = generation_defaults_on(
+        monkeypatch, builder_class(), is_cuda=False, sm_version=None, is_xpu=True
+    )
+    off_cuda_and_xpu = generation_defaults_on(
         monkeypatch, builder_class(), is_cuda=False, sm_version=None
     )
 
     assert on_cuda["disable_cuda_graph"] is False
     assert on_cuda["cuda_graph_backend_prefill"] == CudaGraphBackend.DISABLED
-    assert off_cuda["disable_cuda_graph"] is True
+    assert on_xpu["disable_cuda_graph"] is False
+    assert off_cuda_and_xpu["disable_cuda_graph"] is True
+
+
+@pytest.mark.parametrize(
+    "builder_class",
+    [engine_builder.NemotronVoiceChatTalkerEngineBuilder, TalkerBuilder],
+)
+def test_talker_keeps_one_full_kv_pool(builder_class: type) -> None:
+    server_args = ServerArgs(model_path="dummy")
+    assert resolved_view(server_args).disable_hybrid_swa_memory is False
+
+    builder_class().customize_server_args(server_args)
+
+    assert resolved_view(server_args).disable_hybrid_swa_memory is True
 
 
 @pytest.mark.parametrize("builder_class", [ThinkerBuilder, TalkerBuilder])
-def test_ascend_duplex_defaults_to_paged_attention(
+def test_ascend_duplex_requires_paged_attention(
     monkeypatch: pytest.MonkeyPatch, builder_class: type
 ) -> None:
+    builder = builder_class()
     defaults = generation_defaults_on(
-        monkeypatch, builder_class(), is_cuda=False, sm_version=None, is_npu=True
+        monkeypatch, builder, is_cuda=False, sm_version=None, is_npu=True
     )
-
     assert defaults["attention_backend"] == "ascend"
     assert defaults["page_size"] == 128
-
-
-@pytest.mark.parametrize("builder_class", [ThinkerBuilder, TalkerBuilder])
-def test_ascend_duplex_rejects_single_token_pages(
-    monkeypatch: pytest.MonkeyPatch, builder_class: type
-) -> None:
-    monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: True)
-    monkeypatch.setattr(
-        duplex_stages, "resolved_view", lambda server_args: SimpleNamespace(page_size=1)
-    )
-
-    with pytest.raises(
-        ValueError, match="VoiceChat Ascend attention requires paged KV"
-    ):
-        builder_class().validate_before_infrastructure(SimpleNamespace())
+    with pytest.raises(ValueError, match="requires paged KV"):
+        builder.validate_before_infrastructure(
+            ServerArgs(model_path="dummy", page_size=1)
+        )

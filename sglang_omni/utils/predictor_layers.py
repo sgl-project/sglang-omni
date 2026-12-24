@@ -663,6 +663,7 @@ def is_plain_bf16_linear(linear: torch.nn.Module) -> bool:
         isinstance(linear.quant_method, UnquantizedLinearMethod)
         and linear.bias is None
         and linear.weight.dtype == torch.bfloat16
+        and linear.weight.is_contiguous()
         and get_group_rank_size(linear.tp_group)[1] == 1
     )
 

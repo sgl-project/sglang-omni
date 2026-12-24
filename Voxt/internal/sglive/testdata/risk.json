@@ -1,0 +1,17 @@
+{
+  "asks": [
+    "Send", "send now", "Resend code", "Submit", "Submit form", "Delete", "Undelete", "Remove from cart", "Pay $12.00", "PayPal",
+    "Purchase", "Buy now", "Checkout", "Confirm order", "Place order", "Place your order", "Place the order", "(place order)",
+    "Uninstall", "Format", "Reformat disk", "Format disk", "In format", "nformat", "an format", "information, then format", "Shut down", "Shutdown", "SHUT DOWN",
+    "Close window", "Post", "post", " Post ", "Post!", "Post now", "Post comment", "Post reply", "the Post button", "Publish",
+    "Publish changes", "Tweet all", "✓ Publish", "→ Post",
+    "发送", "发送消息", "提交", "删除", "支付", "立即支付", "付款", "购买", "下单", "转账", "卸载", "关机", "退出应用",
+    "发布", "发 布", "发　布", "立即发布", "确认发布", "发布文章", "发表评论", "发帖", "发布按钮", "【发布】", "发布动态按钮"
+  ],
+  "does_not_ask": [
+    "", " ", "OK", "Cancel", "Save", "Search", "Next", "Inbox", "Drafts", "Reply", "Blog posts", "Posts", "Post office", "Post 文章",
+    "文章 Post", "Postpone", "Published", "Publisher", "Tweets", "The post is here", "Post_", "Information", "information", "INFORMATION", "Informatics",
+    "Place", "Places", "Place an order", "displace order", "再place order", "Displace the order", "Order", "Confirm", "Shut", "Shut  down", "Close", "Close all",
+    "发布时间", "发布会", "已发布", "发布 时间", "重新发布", "开发表单", "发现", "发票", "取消", "确定", "保存", "搜索", "信息", "付", "关闭"
+  ]
+}

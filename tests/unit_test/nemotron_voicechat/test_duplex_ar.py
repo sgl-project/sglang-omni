@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.srt.managers.schedule_batch import ReqKvInfo
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams
 from sglang.srt.mem_cache.radix_cache import RadixKey
 from sglang.srt.mem_cache.unified_cache.component_type import ComponentType
@@ -16,10 +17,7 @@ from transformers import PreTrainedTokenizerBase
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
-from sglang_omni.models.nemotron_voicechat import ascend_session_kv_reuse
-from sglang_omni.models.nemotron_voicechat.ascend_session_kv_reuse import (
-    VoiceChatAscendStreamingSession,
-)
+from sglang_omni.models.nemotron_voicechat import ascend_backend
 from sglang_omni.models.nemotron_voicechat.duplex_ar import (
     DuplexTalkerRunner,
     DuplexThinkerRunner,
@@ -43,7 +41,6 @@ from sglang_omni.models.nemotron_voicechat.talker_model_runner import (
     NemotronVoiceChatTalkerModelRunner,
     VoiceChatTalkerModelRunner,
 )
-from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
@@ -400,21 +397,27 @@ def test_talker_continuation_fuses_previous_codes_with_current_text() -> None:
         pytest.param(
             "cuda",
             marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="requires CUDA"
+                not torch.cuda.is_available(), reason="CUDA graph requires GPU"
+            ),
+        ),
+        pytest.param(
+            "xpu",
+            marks=pytest.mark.skipif(
+                not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
             ),
         ),
         pytest.param(
             "npu:0",
             marks=pytest.mark.skipif(
-                not current_platform.is_npu(), reason="requires NPU"
+                not hasattr(torch, "npu") or not torch.npu.is_available(),
+                reason="requires an Ascend NPU",
             ),
         ),
     ],
 )
 @torch.inference_mode()
 def test_sampler_replay_uses_new_hidden_states_and_randomness(
-    monkeypatch: pytest.MonkeyPatch,
-    device: str,
+    monkeypatch: pytest.MonkeyPatch, device: str
 ) -> None:
     def sample_codes(
         hidden: torch.Tensor,
@@ -448,7 +451,6 @@ def test_sampler_replay_uses_new_hidden_states_and_randomness(
         Mock(spec=ModelWorker), Mock(spec=SGLangOutputProcessor)
     )
     first_codes = runner.generate_codes(0)
-    assert runner.sampler_graph is not None
     saved_codes = first_codes.clone()
     second_codes = runner.generate_codes(0)
     assert not torch.equal(first_codes, second_codes)
@@ -457,6 +459,7 @@ def test_sampler_replay_uses_new_hidden_states_and_randomness(
     assert torch.all(changed_codes >= 10)
     assert torch.all(changed_codes < 11)
     torch.testing.assert_close(first_codes, saved_codes, rtol=0, atol=0)
+    assert runner.sampler_graph is not None
 
 
 def test_thinker_routes_tool_call_out_and_forces_response_in(
@@ -692,19 +695,17 @@ def test_a_rows_code_distribution_does_not_depend_on_its_batch() -> None:
 def test_ascend_session_reuses_only_the_exact_completed_prefix(
     monkeypatch: pytest.MonkeyPatch, prefix_tokens: int, retained_tokens: int
 ) -> None:
+    monkeypatch.setattr(ascend_backend, "get_parallel", lambda: Mock(attn_dcp_size=1))
     monkeypatch.setattr(
-        ascend_session_kv_reuse, "get_parallel", lambda: Mock(attn_dcp_size=1)
+        ascend_backend, "get_disagg", lambda: Mock(disaggregation_mode="null")
     )
     monkeypatch.setattr(
-        ascend_session_kv_reuse, "get_disagg", lambda: Mock(disaggregation_mode="null")
-    )
-    monkeypatch.setattr(
-        ascend_session_kv_reuse,
+        ascend_backend,
         "get_schedule",
         lambda: Mock(disable_overlap_schedule=True),
     )
     monkeypatch.setattr(
-        ascend_session_kv_reuse, "get_spec", lambda: Mock(speculative_algorithm=None)
+        ascend_backend, "get_spec", lambda: Mock(speculative_algorithm=None)
     )
     cache = Mock(
         disable=True,
@@ -712,19 +713,13 @@ def test_ascend_session_reuses_only_the_exact_completed_prefix(
         enable_mamba_extra_buffer=False,
         is_mamba_enabled=True,
     )
-    record = Mock(
+    record = ReqKvInfo(
+        req_pool_idx=0,
+        mamba_pool_idx=torch.tensor([0]),
         kv_committed_len=retained_tokens,
         kv_allocated_len=retained_tokens,
-        cache_protected_len=0,
-        max_evicted_seqlen=0,
-        holds_kv=True,
-        holds_mamba=True,
-        mamba_ping_pong_track_buffer=None,
-        mamba_needs_clear=False,
-        mamba_cow_src_index=None,
-        retraction_backup=None,
     )
-    session = VoiceChatAscendStreamingSession(cache)
+    session = ascend_backend.VoiceChatAscendStreamingSession(cache)
     session.release_session = Mock()
     session.slots["voicechat"] = SessionSlot(kv=record)
     request = Mock(

@@ -1,0 +1,54 @@
+"""Replaces a name in every module of the executor or of the session that uses it."""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from types import ModuleType
+from unittest.mock import patch
+
+import pytest
+
+PACKAGES = {
+    "executor": ("gateway.executor.",),
+    "session": ("gateway.session.", "gateway.server"),
+}
+
+
+def users(package: str, name: str) -> list[ModuleType]:
+    """The modules that define or import the name; each has a copy of its own."""
+    found = [
+        module
+        for path, module in sorted(sys.modules.items())
+        if path.startswith(PACKAGES[package]) and hasattr(module, name)
+    ]
+    assert found, f"no module of {package} uses {name}"
+    return found
+
+
+def patch_all(
+    monkeypatch: pytest.MonkeyPatch, package: str, name: str, value: object
+) -> None:
+    for module in users(package, name):
+        monkeypatch.setattr(module, name, value)
+
+
+@contextmanager
+def patched(
+    package: str, name: str, *args: object, **kwargs: object
+) -> Iterator[object]:
+    first, *others = users(package, name)
+    with ExitStack() as patches:
+        value = patches.enter_context(patch.object(first, name, *args, **kwargs))
+        for module in others:
+            patches.enter_context(patch.object(module, name, value))
+        yield value
+
+
+@contextmanager
+def patched_all(package: str, **values: object) -> Iterator[None]:
+    with ExitStack() as patches:
+        for name, value in values.items():
+            patches.enter_context(patched(package, name, value))
+        yield

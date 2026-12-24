@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -99,8 +100,12 @@ func TestOverlaps(t *testing.T) {
 
 func TestBuildDefaults(t *testing.T) {
 	f := settings.Defaults().Features
+	if off := Build(f, []string{Transcribe}); len(off.Bindings) != 3 || len(off.Carbon) != 1 || HotkeysOf(f, Sessions[0]) != nil {
+		t.Fatalf("sessions are off by default: %+v", off.Bindings)
+	}
+	f.SessionsOn = true
 	p := Build(f, []string{Transcribe})
-	if len(p.Bindings) != 3 {
+	if len(p.Bindings) != 4 {
 		t.Fatalf("bindings %+v", p.Bindings)
 	}
 	ropt, paste, note := p.Bindings[0], p.Bindings[1], p.Bindings[2]
@@ -117,17 +122,28 @@ func TestBuildDefaults(t *testing.T) {
 	if note.ID != Note || note.Key != nil || note.Behavior != proto.BehaviorTap || note.Modifiers[proto.ModCommand] != proto.SideRight || len(note.Modifiers) != 1 {
 		t.Errorf("note %+v", note)
 	}
-	if len(p.Carbon) != 1 || p.Carbon[0] != (Carbon{ID: PasteLast, Accelerator: "Control+Option+V"}) {
+	// Of the session shortcuts only "Next session" is bound by default:
+	// two keys, Option+Tab, tapped (#4005).
+	if b := p.Bindings[3]; b.ID != SessionNext || b.Key == nil || b.Behavior != proto.BehaviorTap || len(b.Modifiers) != 1 ||
+		b.Modifiers[proto.ModOption] != proto.SideAny {
+		t.Errorf("next session %+v", b)
+	}
+	if len(p.Carbon) != 2 || p.Carbon[0] != (Carbon{ID: PasteLast, Accelerator: "Control+Option+V"}) {
 		t.Errorf("carbon %+v", p.Carbon)
 	}
 	// No fn in the defaults: fn and 🌐 are left alone (Auralink's).
 	cfg := p.Configure(true)
-	if cfg.SwallowFn || !cfg.Active || len(cfg.Bindings) != 3 || cfg.DoubleTapMS != 0 {
+	if cfg.SwallowFn || !cfg.Active || len(cfg.Bindings) != 4 || cfg.DoubleTapMS != 0 {
 		t.Errorf("configure %+v", cfg)
 	}
 	all := Build(f, Features)
-	if len(all.Bindings) != 5 || all.Bindings[1].ID != "translate/0" || all.Bindings[2].ID != "rewrite/0" || all.Bindings[3].ID != PasteLast ||
-		all.Bindings[4].ID != Note {
+	if len(all.Bindings) != 6 || all.Bindings[1].ID != "translate/0" || all.Bindings[2].ID != "rewrite/0" || all.Bindings[3].ID != PasteLast ||
+		all.Bindings[4].ID != Note || all.Bindings[5].ID != SessionNext {
+		t.Errorf("all %+v", all.Bindings)
+	}
+	// A session's own shortcut binds once the user gives it keys.
+	f.Sessions[1] = settings.Hotkey{Keys: "F6", Trigger: settings.TriggerTap}
+	if all = Build(f, Features); len(all.Bindings) != 7 || all.Bindings[5].ID != Session2 {
 		t.Errorf("all %+v", all.Bindings)
 	}
 	if got := Build(settings.Features{}, Features).Configure(false); got.Bindings == nil || len(got.Bindings) != 0 || got.SwallowFn {
@@ -351,9 +367,13 @@ func TestCheck(t *testing.T) {
 		Rewrite: settings.Rewrite{Feature: settings.Feature{Hotkeys: []settings.Hotkey{
 			hk("Control+Command+V", ""),
 		}}},
-		PasteLast: hk("Command+Control+V", ""),
-		Note:      hk("Fn", settings.TriggerDouble), // always a tap: Transcribe's fn tap has it
-		Cancel:    hk("Fn", ""),
+		PasteLast:  hk("Command+Control+V", ""),
+		Task:       hk("Fn", settings.TriggerLong),
+		TasksOn:    true,
+		Note:       hk("Fn", settings.TriggerDouble), // always a tap: Transcribe's fn tap has it
+		Cancel:     hk("Fn", ""),
+		Sessions:   [4]settings.Hotkey{hk("Fn", settings.TriggerDouble)}, // a tap, as Cancel's
+		SessionsOn: true,
 	}
 	got := map[string]Problem{}
 	for _, p := range Check(f) {
@@ -367,7 +387,9 @@ func TestCheck(t *testing.T) {
 		"translate/0 conflict":   func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },
 		"translate/1 duplicate":  func(p Problem) bool { return p.Other == Translate && p.OtherIndex == 0 },
 		"paste-last/0 conflict":  func(p Problem) bool { return p.Other == Rewrite },
+		"task/0 conflict":        func(p Problem) bool { return p.Other == Translate && p.OtherIndex == 1 },
 		"note/0 conflict":        func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },
+		"session-1/0 conflict":   func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },
 		"cancel/0 conflict":      func(p Problem) bool { return p.Other == Transcribe && p.OtherIndex == 0 },
 	} {
 		p, ok := got[key]
@@ -439,6 +461,11 @@ func TestRoute(t *testing.T) {
 		{"paste last waits without the finish", ev(PasteLast, proto.PhaseTrigger), Recording, "", Decision{}},
 		{"note starts", ev(Note, proto.PhaseTrigger), Idle, "", Decision{Action: Start, Feature: Note}},
 		{"note stops", ev(Note, proto.PhaseTrigger), Recording, "", Decision{Action: Stop}},
+		{"session slot switches", ev(Session2, proto.PhaseTrigger), Idle, "", Decision{Action: Start, Feature: Session2}},
+		{"session slot waits while recording", ev(Session2, proto.PhaseTrigger), Recording, "", Decision{}},
+		{"session slot waits while busy", ev(Session2, proto.PhaseTrigger), Busy, "", Decision{}},
+		{"session slot switches while composing", ev(Session2, proto.PhaseTrigger), Composing, "", Decision{Action: Start, Feature: Session2}},
+		{"session slot down does nothing", ev(Session2, proto.PhaseDown), Idle, "", Decision{}},
 		{"unknown binding", ev("try/x", proto.PhaseTrigger), Idle, "", Decision{}},
 	} {
 		if got := Route(tc.e, tc.phase, tc.hold, "", false); got != tc.want {
@@ -534,35 +561,64 @@ func TestRouteStrict(t *testing.T) {
 	}
 }
 
-// TestBuildFinishDedup: an existing Return chord covers Finish only when
-// it stops the recording as routed: Paste last (Route stops it there),
-// any feature's with Strict shortcuts off, only Transcribe's own with
-// them on (Route filters the rest, so Finish is bound and leads).
+// TestBuildFinishDedup: a bare Return on Paste last or a feature is never
+// bound (Refused), so Return finishes the recording through Finish, which
+// leads.
 func TestBuildFinishDedup(t *testing.T) {
 	hk := func(keys string) settings.Hotkey { return settings.Hotkey{Keys: keys} }
+	bound := func(p Plan, id string) bool {
+		return slices.ContainsFunc(p.Bindings, func(b proto.HotkeyBinding) bool { return b.ID == id })
+	}
 	f := settings.Defaults().Features
 	f.PasteLast = hk("Return")
-	if p := Build(f, []string{"finish", PasteLast}); p.Finish != nil {
-		t.Errorf("paste-last on Return did not cover: %+v", p.Finish)
+	if p := Build(f, []string{"finish", PasteLast}); p.Finish == nil || bound(p, PasteLast) {
+		t.Errorf("paste-last on Return: finish %+v, bound %v", p.Finish, bound(p, PasteLast))
 	}
-	f = settings.Defaults().Features
-	f.Translate.Hotkeys = []settings.Hotkey{hk("Return")}
-	if p := Build(f, []string{"finish", Translate}); p.Finish != nil {
-		t.Errorf("translate on Return did not cover: %+v", p.Finish)
+	for _, strict := range []bool{false, true} {
+		f = settings.Defaults().Features
+		f.StrictShortcuts = strict
+		f.Translate.Hotkeys = []settings.Hotkey{hk("Return")}
+		p := Build(f, []string{"finish", Translate})
+		if p.Finish == nil || bound(p, ID(Translate, 0)) {
+			t.Fatalf("strict %v, translate on Return: finish %+v", strict, p.Finish)
+		}
+		if cfg := p.Configure(true); len(cfg.Bindings) == 0 || cfg.Bindings[0].ID != "finish" {
+			t.Errorf("strict %v: finish does not lead: %+v", strict, cfg.Bindings)
+		}
 	}
-	f.StrictShortcuts = true
-	p := Build(f, []string{"finish", Translate})
-	if p.Finish == nil {
-		t.Fatal("strict: no finish beside a filtered Return")
+}
+
+// A key alone is no shortcut (11-24: Delete, pressed to clear the field,
+// was saved and then started a dictation in every app): Check says so and
+// Build leaves it out. A modifier alone, an F-key, a mouse button and
+// Cancel's Escape stay.
+func TestBuildRefusesAKeyAlone(t *testing.T) {
+	for keys, want := range map[string]bool{
+		"Delete": true, "Space": true, "A": true, "Return": true, "ForwardDelete": true,
+		"RightOption": false, "Fn": false, "F5": false, "Mouse4": false, "Option+Space": false, "Fn+Delete": false,
+	} {
+		c, err := Parse(keys)
+		if err != nil {
+			t.Fatalf("%s: %v", keys, err)
+		}
+		if Refused(c) != want {
+			t.Errorf("Refused(%s) = %v, want %v", keys, !want, want)
+		}
 	}
-	if cfg := p.Configure(true); len(cfg.Bindings) == 0 || cfg.Bindings[0].ID != "finish" {
-		t.Errorf("strict: finish does not lead: %+v", cfg.Bindings)
+	f := settings.Defaults().Features
+	f.Transcribe.Hotkeys = []settings.Hotkey{{Keys: "Delete"}, {Keys: "RightOption"}}
+	f.Cancel = settings.Hotkey{Keys: "Escape"}
+	p := Build(f, []string{Transcribe})
+	for _, b := range p.Bindings {
+		if b.ID == ID(Transcribe, 0) {
+			t.Errorf("a bare Delete is bound: %+v", b)
+		}
 	}
-	f = settings.Defaults().Features
-	f.StrictShortcuts = true
-	f.Transcribe.Hotkeys = []settings.Hotkey{hk("Return")}
-	if p := Build(f, []string{"finish", Transcribe}); p.Finish != nil {
-		t.Errorf("strict: transcribe's own Return did not cover: %+v", p.Finish)
+	if !slices.ContainsFunc(p.Bindings, func(b proto.HotkeyBinding) bool { return b.ID == ID(Transcribe, 1) }) || p.Cancel == nil {
+		t.Errorf("Right Option or Cancel's Escape went: %+v, cancel %+v", p.Bindings, p.Cancel)
+	}
+	if got := ProblemsOf(Check(f), Transcribe)[0]; len(got) != 1 || got[0].Code != ProblemBareKey {
+		t.Errorf("Check on a bare Delete: %+v", got)
 	}
 }
 

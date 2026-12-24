@@ -91,6 +91,7 @@ def test_failed_dependency_emits_error_without_admission() -> None:
 
 
 class WaitPolicyScheduler:
+    pending_build_count = OmniScheduler.pending_build_count
     request_build_queue_fits_workers = OmniScheduler.request_build_queue_fits_workers
 
     def __init__(
@@ -98,6 +99,7 @@ class WaitPolicyScheduler:
         *,
         workers: int = 8,
         pending: int = 0,
+        early_builds: int = 0,
         backlog: int = 0,
         has_executor: bool = True,
     ) -> None:
@@ -105,6 +107,8 @@ class WaitPolicyScheduler:
         self.request_build_max_workers = workers
         self.request_build_executor = object() if has_executor else None
         self.pending_request_builds = {f"p{i}": None for i in range(pending)}
+        self.early_request_builds = early_builds > 0
+        self.early_request_build_futures = {f"e{i}": None for i in range(early_builds)}
         self.backlogged_request_build_payloads = [object() for _ in range(backlog)]
 
 
@@ -121,6 +125,14 @@ def test_defer_admission_when_build_backlog_exceeds_workers() -> None:
     assert scheduler.request_build_queue_fits_workers() is False
 
     scheduler = WaitPolicyScheduler(workers=8, pending=9, backlog=0)
+    assert scheduler.request_build_queue_fits_workers() is False
+
+
+def test_early_builds_count_toward_worker_capacity() -> None:
+    scheduler = WaitPolicyScheduler(workers=8, pending=7, early_builds=1)
+    assert scheduler.request_build_queue_fits_workers() is True
+
+    scheduler = WaitPolicyScheduler(workers=8, pending=7, early_builds=2)
     assert scheduler.request_build_queue_fits_workers() is False
 
 

@@ -94,7 +94,7 @@ if has_triton_runtime():
     def gumbel_from_hash(h: tl.uint32):
         """Match SGLang multinomial_with_seed float64 endpoint handling.
 
-        SGLang does ``x.log_().clamp_(min=finfo.min, max=-(2**-32)).neg_().log_().neg_()``.
+        SGLang does x.log_().clamp_(min=finfo.min, max=-(2**-32)).neg_().log_().neg_().
         Clamp after log so hash 0 becomes finfo.min, not a tiny positive u.
         """
         u = h.to(tl.float64) / 4294967295.0
@@ -159,11 +159,11 @@ if has_triton_runtime():
         """One compare-exchange round of PyTorch's small descending sort.
 
         Under the repository's torch pin,
-        ``torch.topk(..., sorted=True)`` first gathers the selected entries and
+        torch.topk(..., sorted=True) first gathers the selected entries and
         then uses this unstable 32-entry bitonic network for k <= 32. The
         equality behavior is observable by the seeded sampler, so a regular
         lexicographic sort would not be a compatible replacement. The CUDA
-        parity tests compare this network with ``torch.topk`` so a PyTorch
+        parity tests compare this network with torch.topk so a PyTorch
         upgrade fails before this implementation can silently diverge.
         """
         partner_offsets = offsets ^ stride
@@ -196,7 +196,7 @@ if has_triton_runtime():
 
     @triton.jit
     def bitonic_sort_selected_32_desc(scores, token_ids, max_top_k: tl.constexpr):
-        """Match the CUDA ``SmallBitonicSort`` network used by torch.topk."""
+        """Match the CUDA SmallBitonicSort network used by torch.topk."""
         offsets = tl.arange(0, 32)
         valid = offsets < max_top_k
 
@@ -349,7 +349,11 @@ if has_triton_runtime():
         # its threshold.
         # The packed order is score descending, then index ascending. We unpack
         # the selected FP32 score exactly rather than reloading it from logits.
-        score_bits = scores.to(tl.uint32, bitcast=True)
+        score_bits = tl.where(
+            scores != scores,
+            0x7FC00000,
+            scores.to(tl.uint32, bitcast=True),
+        )
         one_vocab = tl.full(vocab_offsets.shape, 1, tl.uint32)
         high_bit_vocab = one_vocab << 31
         all_ones_vocab = high_bit_vocab | (high_bit_vocab - one_vocab)
@@ -417,7 +421,12 @@ if has_triton_runtime():
         has_top_p: tl.constexpr,
     ):
         ranks = tl.arange(0, block_k)
-        keep_top_k = ranks < tl.load(top_ks + row)
+        top_k = tl.load(top_ks + row)
+        first_token_id = tl.max(
+            tl.where(ranks == 0, sorted_token_ids.to(tl.int64), 0),
+            axis=0,
+        )
+        keep_top_k = ranks < top_k
         masked_scores = tl.where(keep_top_k, sorted_scores, -float("inf"))
         max_score = tl.max(masked_scores, axis=0)
         probs = tl.exp(masked_scores - max_score)
@@ -452,7 +461,7 @@ if has_triton_runtime():
         max_sampled_score = tl.max(sampled_scores, axis=0)
         candidates = tl.where(sampled_scores == max_sampled_score, ranks, block_k)
         sampled_rank = tl.min(candidates, axis=0)
-        return tl.max(
+        sampled_token_id = tl.max(
             tl.where(
                 ranks == sampled_rank,
                 sorted_token_ids.to(tl.int64),
@@ -460,6 +469,7 @@ if has_triton_runtime():
             ),
             axis=0,
         )
+        return tl.where(top_k <= 1, first_token_id, sampled_token_id)
 
     @triton.jit
     def seeded_top_k_top_p_sample_kernel(
@@ -470,10 +480,24 @@ if has_triton_runtime():
         seeds,
         positions,
         out,
+        out_stride,
+        embedding_weight,
+        gathered,
+        accumulated,
+        projected_weight,
+        projected,
+        embedding_stride,
+        gathered_stride,
+        accumulated_stride,
+        projected_stride,
         logits_stride_b: tl.constexpr,
         max_top_k: tl.constexpr,
         block_k: tl.constexpr,
         has_top_p: tl.constexpr,
+        hidden_size: tl.constexpr,
+        hidden_block: tl.constexpr,
+        projected_size: tl.constexpr,
+        use_gdc: tl.constexpr,
     ):
         row = tl.program_id(0)
         vocab_offsets = tl.arange(0, 2048)
@@ -512,7 +536,7 @@ if has_triton_runtime():
                 ).to(tl.uint64)
                 << 32
             ) | vocab_offsets.to(tl.uint64)
-            # Note (Jun Liu): ``tl.topk`` only supports descending selection.
+            # Note (Jun Liu): tl.topk only supports descending selection.
             # Complementing
             # the unsigned key turns its descending order into the ascending
             # gather order used by PyTorch's top-k implementation.
@@ -550,7 +574,30 @@ if has_triton_runtime():
             block_k,
             has_top_p,
         )
-        tl.store(out + row, token)
+        tl.store(out + row * out_stride, token)
+        if hidden_size > 0:
+            gather_codec_embedding_row_and_add(
+                token,
+                row,
+                tl.arange(0, hidden_block),
+                embedding_weight,
+                gathered,
+                accumulated,
+                projected_weight,
+                projected,
+                embedding_stride,
+                gathered_stride,
+                accumulated_stride,
+                projected_stride,
+                hidden_size,
+                projected_size,
+            )
+        else:
+            pass
+        if use_gdc:
+            gdc_launch_dependents()
+        else:
+            pass
 
     @triton.jit
     def seeded_top_k_chunk_kernel(
@@ -960,6 +1007,106 @@ def uses_split_top_k(logits: torch.Tensor, max_top_k: int, block_k: int) -> bool
     )
 
 
+def pack_codec_gather_args(
+    out: torch.Tensor,
+    *,
+    embedding_weight: torch.Tensor | None,
+    gathered: torch.Tensor | None,
+    accumulated: torch.Tensor | None,
+    projected_weight: torch.Tensor | None,
+    projected: torch.Tensor | None,
+) -> tuple[
+    tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        int,
+        int,
+        int,
+        int,
+    ],
+    int,
+    int,
+]:
+    if embedding_weight is None:
+        return (out, out, out, out, out, 0, 0, 0, 0), 0, 0
+    else:
+        assert gathered is not None and accumulated is not None
+        if projected_weight is None:
+            resolved_projected_weight = embedding_weight
+            resolved_projected = gathered
+            projected_size = 0
+        else:
+            assert projected is not None
+            resolved_projected_weight = projected_weight
+            resolved_projected = projected
+            projected_size = projected_weight.shape[1]
+        return (
+            (
+                embedding_weight,
+                gathered,
+                accumulated,
+                resolved_projected_weight,
+                resolved_projected,
+                embedding_weight.stride(0),
+                gathered.stride(0),
+                accumulated.stride(0),
+                resolved_projected.stride(0),
+            ),
+            embedding_weight.shape[1],
+            projected_size,
+        )
+
+
+def launch_single_top_k_sample(
+    logits: torch.Tensor,
+    row_tensors: tuple[torch.Tensor, ...],
+    out: torch.Tensor,
+    *,
+    max_top_k: int,
+    block_k: int,
+    has_top_p: bool,
+    embedding_weight: torch.Tensor | None = None,
+    gathered: torch.Tensor | None = None,
+    accumulated: torch.Tensor | None = None,
+    projected_weight: torch.Tensor | None = None,
+    projected: torch.Tensor | None = None,
+) -> None:
+    """Sample each row's code in a single Triton launch, optionally gathering its codec row."""
+    temperatures, top_ks, top_ps, seeds, positions = row_tensors
+    batch_size = int(logits.shape[0])
+    codec_gather_args, hidden_size, projected_size = pack_codec_gather_args(
+        out,
+        embedding_weight=embedding_weight,
+        gathered=gathered,
+        accumulated=accumulated,
+        projected_weight=projected_weight,
+        projected=projected,
+    )
+    seeded_top_k_top_p_sample_kernel[(batch_size,)](
+        logits,
+        temperatures,
+        top_ks,
+        top_ps,
+        seeds,
+        positions,
+        out,
+        out.stride(0),
+        *codec_gather_args,
+        logits.stride(0),
+        int(max_top_k),
+        int(block_k),
+        bool(has_top_p),
+        hidden_size,
+        next_power_of_2(hidden_size) if hidden_size > 0 else 1,
+        projected_size,
+        hidden_size > 0 and is_arch_support_pdl(),
+        num_warps=8,
+    )
+
+
 def launch_split_top_k_sample(
     logits: torch.Tensor,
     row_tensors: tuple[torch.Tensor, ...],
@@ -993,29 +1140,14 @@ def launch_split_top_k_sample(
         int(block_k),
         num_warps=TOP_K_CHUNK_WARPS,
     )
-    if embedding_weight is None:
-        codec_gather_args = (out,) * 5 + (0,) * 4
-        hidden_size = 0
-        projected_size = 0
-    else:
-        if projected_weight is None:
-            projected_weight = embedding_weight
-            projected = gathered
-            projected_size = 0
-        else:
-            projected_size = projected_weight.shape[1]
-        codec_gather_args = (
-            embedding_weight,
-            gathered,
-            accumulated,
-            projected_weight,
-            projected,
-            embedding_weight.stride(0),
-            gathered.stride(0),
-            accumulated.stride(0),
-            projected.stride(0),
-        )
-        hidden_size = embedding_weight.shape[1]
+    codec_gather_args, hidden_size, projected_size = pack_codec_gather_args(
+        out,
+        embedding_weight=embedding_weight,
+        gathered=gathered,
+        accumulated=accumulated,
+        projected_weight=projected_weight,
+        projected=projected,
+    )
     seeded_top_k_merge_sample_kernel[(batch_size,)](
         chunk_keys,
         top_ks,
@@ -1059,11 +1191,11 @@ def sample_codes_and_gather_codec_embedding(
 ) -> bool:
     """Sample codes as sample_from_logits_with_seed_top_k_top_p does into the int64
     view codes and gather their rows as gather_codec_embedding_and_add does, in the
-    split sampler's last launch. Return False without writes when either does not fit.
+    fused sampler launch. Return False without writes when either does not fit.
     """
     row_tensors = (temperatures, top_ks, top_ps, seeds, positions)
     block_k = fused_sampler_block_k(logits, row_tensors, max_top_k)
-    if block_k is None or not uses_split_top_k(logits, max_top_k, block_k):
+    if block_k is None or max_top_k <= 32:
         return False
     else:
         pass
@@ -1090,18 +1222,33 @@ def sample_codes_and_gather_codec_embedding(
         return False
     else:
         pass
-    launch_split_top_k_sample(
-        logits,
-        row_tensors,
-        codes,
-        block_k=block_k,
-        has_top_p=has_top_p,
-        embedding_weight=embedding_weight,
-        gathered=gathered,
-        accumulated=accumulated,
-        projected_weight=projected_weight,
-        projected=projected,
-    )
+    if uses_split_top_k(logits, max_top_k, block_k):
+        launch_split_top_k_sample(
+            logits,
+            row_tensors,
+            codes,
+            block_k=block_k,
+            has_top_p=has_top_p,
+            embedding_weight=embedding_weight,
+            gathered=gathered,
+            accumulated=accumulated,
+            projected_weight=projected_weight,
+            projected=projected,
+        )
+    else:
+        launch_single_top_k_sample(
+            logits,
+            row_tensors,
+            codes,
+            max_top_k=max_top_k,
+            block_k=block_k,
+            has_top_p=has_top_p,
+            embedding_weight=embedding_weight,
+            gathered=gathered,
+            accumulated=accumulated,
+            projected_weight=projected_weight,
+            projected=projected,
+        )
     return True
 
 
@@ -1119,7 +1266,7 @@ def sample_from_logits_with_seed_top_k_top_p(
     """Fuse Qwen3-TTS's bounded seeded sampling path when its contract fits.
 
     The caller owns the graph signature. This function deliberately returns
-    ``None`` for any unproven shape or layout so the production reference
+    None for any unproven shape or layout so the production reference
     remains the fallback. It does not inspect device values because that would
     introduce a host synchronization during CUDA graph replay.
     """
@@ -1142,18 +1289,12 @@ def sample_from_logits_with_seed_top_k_top_p(
             logits, row_tensors, out, block_k=block_k, has_top_p=has_top_p
         )
     else:
-        seeded_top_k_top_p_sample_kernel[(batch_size,)](
+        launch_single_top_k_sample(
             logits,
-            temperatures,
-            top_ks,
-            top_ps,
-            seeds,
-            positions,
+            row_tensors,
             out,
-            logits.stride(0),
-            int(max_top_k),
-            int(block_k),
-            bool(has_top_p),
-            num_warps=8,
+            max_top_k=max_top_k,
+            block_k=block_k,
+            has_top_p=has_top_p,
         )
     return out

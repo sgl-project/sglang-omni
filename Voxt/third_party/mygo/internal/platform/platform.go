@@ -48,12 +48,13 @@ type TitleBar struct{ Height, Left, Right int }
 type Color struct{ R, G, B, A uint8 }
 
 // VibrancyStyle shapes a window's material: insets from the edges of its
-// content, in DIPs, a corner radius, and the dark appearance whatever the
-// app's.
+// content, in DIPs, a corner radius, and the dark or the light appearance
+// whatever the app's.
 type VibrancyStyle struct {
 	Top, Right, Bottom, Left float64
 	Radius                   float64
 	Dark                     bool
+	Light                    bool
 }
 
 // Backend is implemented by every native backend.
@@ -428,6 +429,9 @@ type Window interface {
 	ShowInactive()
 	Hide()
 	IsVisible() bool
+	// IsOnActiveSpace reports whether the window is, or would be once
+	// shown, on the workspace the user is on (macOS Spaces).
+	IsOnActiveSpace() bool
 	Focus()
 	Blur()
 	IsFocused() bool

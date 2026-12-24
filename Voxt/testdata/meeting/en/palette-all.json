@@ -42,6 +42,11 @@
         "title": "Notes"
       },
       {
+        "id": "go/tasks",
+        "group": "Go to",
+        "title": "Tasks"
+      },
+      {
         "id": "go/meetings",
         "group": "Go to",
         "title": "Meetings"
@@ -99,14 +104,14 @@
         "title": "Audio"
       },
       {
-        "id": "go/settings/overlay",
-        "group": "Settings",
-        "title": "Overlay style"
-      },
-      {
         "id": "go/settings/shortcuts",
         "group": "Settings",
         "title": "Shortcuts"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "Settings",
+        "title": "Tasks"
       },
       {
         "id": "go/settings/appearance",
@@ -122,6 +127,11 @@
         "id": "go/settings/storage",
         "group": "Settings",
         "title": "Storage"
+      },
+      {
+        "id": "go/settings/experimental",
+        "group": "Settings",
+        "title": "Experimental"
       },
       {
         "id": "go/settings/about",

@@ -12,13 +12,18 @@ from sglang_omni.models.nemotron_voicechat.conformer import (
     StreamingPerception,
 )
 from sglang_omni.models.nemotron_voicechat.payload_types import NemotronVoiceChatState
-from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 
 REQUIRES_CUDA = [
     pytest.mark.accelerator,
     pytest.mark.skipif(
         not torch.cuda.is_available(), reason="CUDA graph requires a GPU"
+    ),
+]
+REQUIRES_XPU = [
+    pytest.mark.accelerator,
+    pytest.mark.skipif(
+        not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
     ),
 ]
 STREAM_CASES = [
@@ -29,10 +34,17 @@ STREAM_CASES = [
     pytest.param(
         "cuda", GraphPerception, marks=REQUIRES_CUDA, id="cuda-GraphPerception"
     ),
+    pytest.param("xpu", GraphPerception, marks=REQUIRES_XPU, id="xpu-GraphPerception"),
 ]
 
 
-@pytest.fixture(params=["cpu", pytest.param("cuda", marks=REQUIRES_CUDA)])
+@pytest.fixture(
+    params=[
+        "cpu",
+        pytest.param("cuda", marks=REQUIRES_CUDA),
+        pytest.param("xpu", marks=REQUIRES_XPU),
+    ]
+)
 def execution_device(request: pytest.FixtureRequest) -> torch.device:
     return torch.device(request.param)
 
@@ -103,22 +115,7 @@ def test_stream_owns_history_when_caller_reuses_input(
 
 
 @pytest.mark.parametrize(
-    ("execution_device", "stream_class"),
-    [
-        *STREAM_CASES,
-        pytest.param(
-            "npu:0",
-            GraphPerception,
-            marks=[
-                pytest.mark.accelerator,
-                pytest.mark.skipif(
-                    not current_platform.is_npu(), reason="requires NPU"
-                ),
-            ],
-            id="npu-GraphPerception",
-        ),
-    ],
-    indirect=["execution_device"],
+    ("execution_device", "stream_class"), STREAM_CASES, indirect=["execution_device"]
 )
 @torch.inference_mode()
 def test_stream_matches_fresh_encoding_across_requests(
@@ -132,10 +129,6 @@ def test_stream_matches_fresh_encoding_across_requests(
         assert actual.shape == (frame_count + 1, 8)
         assert torch.isfinite(actual).all()
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-    if isinstance(stream, GraphPerception):
-        assert stream.graph is not None
-    else:
-        pass
 
 
 @pytest.mark.parametrize(
@@ -187,6 +180,41 @@ def test_a_clip_encodes_the_same_whatever_shares_its_batch(
         stream=stream,
     )
     torch.testing.assert_close(first_rows, second_rows, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "execution_device",
+    [
+        pytest.param("cuda", marks=REQUIRES_CUDA),
+        pytest.param("xpu", marks=REQUIRES_XPU),
+        pytest.param(
+            "npu:0",
+            marks=[
+                pytest.mark.accelerator,
+                pytest.mark.skipif(
+                    not hasattr(torch, "npu") or not torch.npu.is_available(),
+                    reason="requires an Ascend NPU",
+                ),
+            ],
+        ),
+    ],
+    indirect=True,
+)
+@torch.inference_mode()
+def test_graph_stream_replays_its_warm_up_capture_after_reset(
+    perception_model: AudioPerception,
+) -> None:
+    stream = GraphPerception(perception_model, batch_size=1)
+    reference_stream = StreamingPerception(perception_model, batch_size=1)
+    stream.push(torch.zeros(1, SAMPLES_PER_FRAME, device=stream.device))
+    warm_up_graph = stream.graph
+    stream.reset()
+    for samples in torch.randn(10, 1, SAMPLES_PER_FRAME) / 100:
+        torch.testing.assert_close(
+            stream.push(samples), reference_stream.push(samples), rtol=0, atol=0
+        )
+    assert warm_up_graph is not None
+    assert stream.graph is warm_up_graph
 
 
 @pytest.mark.parametrize(

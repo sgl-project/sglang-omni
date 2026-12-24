@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Model-independent text helpers: UTF-8 code points, Unicode whitespace,
-// greedy token-loop detection and collapse, and base64.
+// transcript joining, greedy token-loop detection and collapse, and base64.
 #pragma once
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace omni_common {
@@ -14,10 +15,16 @@ bool IsUnicodeSpace(uint32_t code_point);
 std::vector<uint32_t> CodePoints(const std::string &text);
 // Appends code_point to out as UTF-8.
 void AppendUtf8(uint32_t code_point, std::string &out);
+// UTF-8 text as a string of code points, and back.
+std::u32string FromUtf8(std::string_view text);
+std::string ToUtf8(std::u32string_view text);
 // Code points of UTF-8 text, counted without decoding it.
 size_t CodePointCount(const std::string &text);
 // Strips every Unicode space from both ends.
 std::string StripUnicodeWhitespace(const std::string &text);
+// Joins the texts of consecutive audio, with a space only between two spaced
+// scripts.
+std::string JoinTranscriptParts(const std::vector<std::string> &parts);
 // Whether text contains needle.
 bool Contains(const std::string &text, const char *needle);
 // Whether text has a space no combining mark attaches to, as Swift's

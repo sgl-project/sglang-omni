@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -19,7 +20,10 @@ from sglang_omni.models.nemotron_voicechat.conformer import (
     GraphPerception,
     StreamingPerception,
 )
-from sglang_omni.models.nemotron_voicechat.device_graph import capture_voicechat_graph
+from sglang_omni.models.nemotron_voicechat.cuda_graph import (
+    GRAPH_DEVICE_TYPES,
+    capture_cuda_graph,
+)
 from sglang_omni.models.nemotron_voicechat.payload_types import (
     OUTPUT_SAMPLE_RATE,
     TOOL_CALLS,
@@ -36,6 +40,8 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.scheduling.session import SessionContext, SessionHooks
+
+logger = logging.getLogger(__name__)
 
 PCM16_SAMPLE_BYTES = 2
 PCM16_INPUT_SCALE = 32768.0
@@ -170,8 +176,15 @@ class CodecState:
 
 
 class CodecHooks(SessionHooks):
-    def __init__(self, decoder: RVQVAEDecoder, device: str | torch.device) -> None:
+    def __init__(
+        self,
+        decoder: RVQVAEDecoder,
+        device: str | torch.device,
+        *,
+        capture_graph: bool = True,
+    ) -> None:
         self.decoder, self.device = decoder, device
+        self.capture_graph = capture_graph
         self.states: dict[SessionIdentity, CodecState] = {}
         self.decode_graph: ReplayableGraph | None = None
         self.decode_input: torch.Tensor | None = None
@@ -180,7 +193,8 @@ class CodecHooks(SessionHooks):
     @torch.inference_mode()
     def decode(self, codes: torch.Tensor) -> torch.Tensor:
         if (
-            codes.device.type not in ("cuda", "npu")
+            not self.capture_graph
+            or codes.device.type not in GRAPH_DEVICE_TYPES
             or codes.shape[0] != DECODE_WINDOW_FRAMES
         ):
             return self.decoder(codes)
@@ -188,9 +202,16 @@ class CodecHooks(SessionHooks):
             pass
         if self.decode_graph is None:
             self.decode_input = codes.clone()
-            self.decode_graph, self.decode_output = capture_voicechat_graph(
-                lambda: self.decoder(self.decode_input), codes.device
-            )
+            try:
+                self.decode_graph, self.decode_output = capture_cuda_graph(
+                    lambda: self.decoder(self.decode_input), codes.device
+                )
+            except RuntimeError as error:
+                logger.warning(
+                    f"Nemotron codec decode runs eagerly on {codes.device}: {error}"
+                )
+                self.capture_graph = False
+                return self.decoder(codes)
         else:
             pass
         assert self.decode_input is not None and self.decode_output is not None

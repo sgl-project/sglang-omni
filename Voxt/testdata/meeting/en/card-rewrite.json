@@ -103,6 +103,7 @@
       "can_stop": false,
       "can_stop_answer": false,
       "can_retry": false,
+      "can_task": true,
       "can_language": false,
       "show_thinking": false,
       "can_think": false
@@ -115,7 +116,7 @@
       "radius": 24,
       "margin": 96,
       "show_time": false,
-      "live_lines": true
+      "live_lines": false
     }
   }
 }

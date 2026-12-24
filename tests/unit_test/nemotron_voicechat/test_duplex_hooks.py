@@ -16,7 +16,6 @@ from sglang_omni.models.nemotron_voicechat.duplex_hooks import (
 )
 from sglang_omni.models.tools.runner import ToolRunner
 from sglang_omni.models.tools.session import ToolHooks
-from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import TOOL, TOOL_CALL, TOOL_RESPONSE
@@ -368,13 +367,13 @@ def test_codec_sessions_keep_history_and_completion_independent() -> None:
         pytest.param(
             "cuda",
             marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="requires CUDA"
+                not torch.cuda.is_available(), reason="CUDA graph requires GPU"
             ),
         ),
         pytest.param(
-            "npu:0",
+            "xpu",
             marks=pytest.mark.skipif(
-                not current_platform.is_npu(), reason="requires NPU"
+                not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
             ),
         ),
     ],

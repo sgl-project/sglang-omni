@@ -8,17 +8,15 @@ import asyncio
 import hashlib
 import json
 import logging
-import re
-import shlex
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 
 import httpx
 import websockets
 from pydantic import JsonValue
 
+from benchmarks.benchmarker.utils import sanitize_launch_command
 from benchmarks.dataset.duplex_mpe import (
     DUPLEX_MPE_DATASET_ID,
     DUPLEX_MPE_DATASET_REVISION,
@@ -160,789 +158,6 @@ class DuplexMpeEvalConfig:
             sanitize_launch_command(self.launch_command)
         else:
             pass
-
-
-SENSITIVE_ENV_SEGMENTS: frozenset[str] = frozenset(
-    {
-        "KEY",
-        "KEYS",
-        "APIKEY",
-        "TOKEN",
-        "SECRET",
-        "SECRETS",
-        "PASS",
-        "PASSWORD",
-        "PASSWD",
-        "PASSPHRASE",
-        "CREDENTIAL",
-        "CREDENTIALS",
-        "AUTH",
-        "AUTHORIZATION",
-        "BEARER",
-        "COOKIE",
-        "COOKIES",
-        "SESSIONID",
-        "HEADER",
-        "HEADERS",
-        "JWT",
-        "NETRC",
-        "USERINFO",
-        "CERT",
-        "OAUTH",
-        "OAUTH2",
-        "SASL",
-    }
-)
-SENSITIVE_FLAG_SEGMENTS: frozenset[str] = frozenset(
-    {
-        "key",
-        "keys",
-        "apikey",
-        "token",
-        "secret",
-        "secrets",
-        "pass",
-        "password",
-        "passwd",
-        "pwd",
-        "passphrase",
-        "credential",
-        "credentials",
-        "auth",
-        "authorization",
-        "bearer",
-        "cookie",
-        "cookies",
-        "sessionid",
-        "header",
-        "headers",
-        "jwt",
-        "user",
-        "username",
-        "login",
-        "netrc",
-        "cert",
-        "oauth",
-        "oauth2",
-        "sasl",
-    }
-)
-SAFE_KEY_FLAGS: frozenset[str] = frozenset(
-    {"sort-key", "sort-keys", "cache-key", "partition-key", "extra-keys"}
-)
-SAFE_ENV_NAMES: frozenset[str] = frozenset(
-    {
-        "CUDA_VISIBLE_DEVICES",
-        "ASCEND_RT_VISIBLE_DEVICES",
-        "HIP_VISIBLE_DEVICES",
-        "ROCR_VISIBLE_DEVICES",
-        "OMP_NUM_THREADS",
-        "MKL_NUM_THREADS",
-        "NCCL_P2P_DISABLE",
-        "NCCL_IB_DISABLE",
-        "NCCL_DEBUG",
-        "TORCH_CUDA_ARCH_LIST",
-        "SGLANG_ENABLE_TORCH_COMPILE",
-        "PYTHONUNBUFFERED",
-        "VLLM_ATTENTION_BACKEND",
-    }
-)
-SHELL_WRAPPER_NAMES: frozenset[str] = frozenset(
-    {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"}
-)
-SAFE_SERVER_EXECUTABLES: frozenset[str] = frozenset(
-    {
-        "env",
-        "uv",
-        "python",
-        "python3",
-        "sgl-omni",
-        "sglang_omni",
-        "sglang",
-        "vllm",
-        "torchrun",
-    }
-)
-SAFE_SUBCOMMANDS: frozenset[str] = frozenset({"run", "serve", "launch"})
-SAFE_BOOLEAN_FLAGS: frozenset[str] = frozenset(
-    {
-        "--enable-realtime",
-        "--no-enable-realtime",
-        "--text-only",
-        "--trust-remote-code",
-        "--disable-cuda-graph",
-        "--disable-radix-cache",
-        "--enable-metrics",
-        "--enable-torch-compile",
-        "--skip-server-warmup",
-    }
-)
-SAFE_VALUE_FLAGS: frozenset[str] = frozenset(
-    {
-        "--model-path",
-        "--model",
-        "--model-name",
-        "--served-model-name",
-        "--variant",
-        "--port",
-        "--host",
-        "--tp",
-        "--tp-size",
-        "--dp",
-        "--dp-size",
-        "--pp-size",
-        "--ep-size",
-        "--dtype",
-        "--quantization",
-        "--mem-fraction-static",
-        "--max-running-requests",
-        "--max-total-tokens",
-        "--max-seq-len",
-        "--context-length",
-        "--attention-backend",
-        "--sampling-backend",
-        "--reasoning-parser",
-        "--device",
-        "--seed",
-        "--log-level",
-        "--chat-template",
-        "--config",
-        "--config-path",
-        "--profile",
-        "--max-sessions",
-        "--max_sessions",
-        "--voice",
-        "--timeout-s",
-        "--timeout_s",
-        "--realtime-idle-timeout-s",
-        "--realtime_idle_timeout_s",
-        "--realtime-session-update-timeout-s",
-        "--realtime_session_update_timeout_s",
-    }
-)
-SAFE_DOTTED_CONFIG_PREFIXES: frozenset[str] = frozenset(
-    {
-        "sampling",
-        "vision",
-        "speech",
-        "window",
-        "preprocessing",
-        "perception",
-        "thinker",
-        "talker",
-        "talker_ar",
-        "code2wav",
-        "mimi_encode",
-        "lm",
-        "asr",
-        "tts",
-        "vad",
-        "turn_detection",
-        "session_nodes",
-        "services",
-        "stages",
-        "engine",
-    }
-)
-SAFE_URL_OPTION_SUFFIXES: frozenset[str] = frozenset(
-    {
-        ".base_url",
-        ".alignment_url",
-        ".heard_asr_url",
-    }
-)
-SAFE_EMPTY_VALUE_OPTION_SUFFIXES: frozenset[str] = frozenset(
-    {
-        ".alignment_url",
-        ".heard_asr_url",
-    }
-)
-SAFE_DOTTED_CONFIG_FLAG_RE = re.compile(
-    r"^--[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+$"
-)
-SAFE_PLAIN_LONG_FLAG_RE = re.compile(r"^--[A-Za-z_][A-Za-z0-9_-]*$")
-BLOCKED_LONG_CODE_FLAGS: frozenset[str] = frozenset(
-    {"c", "e", "eval", "command", "exec", "code", "script"}
-)
-SAFE_EXECUTABLE_TOKEN_RE = re.compile(r"^(?:/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+)$")
-SAFE_SCALAR_VALUE_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
-SAFE_HOST_VALUE_RE = re.compile(r"^\[?[A-Za-z0-9_.:-]+\]?$")
-SAFE_ENV_VALUE_RE = re.compile(r"^[A-Za-z0-9_.,-]+$")
-SAFE_MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
-EMBEDDED_URL_USERINFO_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"/\\<>]+@")
-
-
-def is_allowed_server_executable(executable_name: str) -> bool:
-    return (
-        executable_name in SAFE_SERVER_EXECUTABLES
-        or executable_name in SHELL_WRAPPER_NAMES
-        or bool(re.fullmatch(r"python3\.\d+", executable_name))
-    )
-
-
-def is_safe_executable_token(raw_token: str) -> bool:
-    if (
-        ".." in raw_token
-        or SAFE_EXECUTABLE_TOKEN_RE.fullmatch(raw_token) is None
-        or has_url_userinfo(raw_token)
-        or contains_embedded_credential_syntax(raw_token)
-    ):
-        return False
-    else:
-        return is_allowed_server_executable(Path(raw_token).name.lower())
-
-
-def is_safe_dotted_config_flag(flag_token: str) -> bool:
-    if SAFE_DOTTED_CONFIG_FLAG_RE.fullmatch(flag_token) is None:
-        return False
-    elif KNOWN_TOKEN_PREFIX_RE.search(flag_token) is not None:
-        return False
-    elif is_sensitive_cli_flag(flag_token):
-        return False
-    else:
-        dotted_parts = flag_token.lstrip("-").split(".")
-        if len(dotted_parts) > 5:
-            return False
-        elif not all(
-            SAFE_DOTTED_PATH_COMPONENT_RE.fullmatch(part) is not None
-            for part in dotted_parts
-        ):
-            return False
-        else:
-            top_namespace = dotted_parts[0].lower()
-            segments = [
-                part.lower()
-                for part in split_identifier_segments(flag_token.lstrip("-"))
-            ]
-            return top_namespace in SAFE_DOTTED_CONFIG_PREFIXES and not any(
-                part in BLOCKED_LONG_CODE_FLAGS for part in segments
-            )
-
-
-def is_safe_value_flag(flag_token: str) -> bool:
-    return flag_token.lower() in SAFE_VALUE_FLAGS or is_safe_dotted_config_flag(
-        flag_token
-    )
-
-
-def is_safe_http_endpoint_value(value_token: str) -> bool:
-    if has_url_userinfo(value_token) or contains_embedded_credential_syntax(
-        value_token
-    ):
-        return False
-    else:
-        try:
-            parsed = urlsplit(value_token)
-            return (
-                parsed.scheme in ("http", "https")
-                and bool(parsed.hostname)
-                and (parsed.port is None or 1 <= parsed.port <= 65535)
-                and parsed.username is None
-                and parsed.password is None
-                and not parsed.query
-                and not parsed.fragment
-                and bool(re.fullmatch(r"^[A-Za-z0-9_./-]*$", parsed.path))
-            )
-        except ValueError:
-            return False
-
-
-SAFE_DOTTED_PATH_COMPONENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
-KNOWN_TOKEN_PREFIX_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{8,}|hf_[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|"
-    r"github_pat_[A-Za-z0-9_]{8,}|xox[bp]-[A-Za-z0-9-]{8,}|"
-    r"AKIA[0-9A-Z]{12,}|ASIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{10,}\.)"
-)
-CANONICAL_SENSITIVE_LEAF_NAMES: frozenset[str] = frozenset(
-    {
-        "api_key",
-        "apikey",
-        "openai_api_key",
-        "anthropic_api_key",
-        "hf_token",
-        "token",
-        "access_token",
-        "auth_token",
-        "bearer_token",
-        "secret",
-        "client_secret",
-        "password",
-        "passwd",
-        "pass",
-        "passphrase",
-        "credential",
-        "credentials",
-        "authorization",
-        "header",
-        "headers",
-        "cookie",
-        "cookies",
-        "user",
-        "username",
-        "proxy_user",
-        "cert",
-    }
-)
-
-
-def is_well_formed_sensitive_flag_name(flag_token: str) -> bool:
-    if (
-        has_url_userinfo(flag_token)
-        or KNOWN_TOKEN_PREFIX_RE.search(flag_token) is not None
-    ):
-        return False
-    elif SAFE_PLAIN_LONG_FLAG_RE.fullmatch(flag_token) is not None:
-        normalized_plain = flag_token.lstrip("-").lower().replace("-", "_")
-        return normalized_plain in CANONICAL_SENSITIVE_LEAF_NAMES
-    elif SAFE_DOTTED_CONFIG_FLAG_RE.fullmatch(flag_token) is not None:
-        dotted_parts = flag_token.lstrip("-").split(".")
-        if len(dotted_parts) > 5:
-            return False
-        else:
-            leaf_normalized = dotted_parts[-1].lower().replace("-", "_")
-            non_leaf_parts = dotted_parts[:-1]
-            return (
-                leaf_normalized in CANONICAL_SENSITIVE_LEAF_NAMES
-                and all(
-                    SAFE_DOTTED_PATH_COMPONENT_RE.fullmatch(part) is not None
-                    for part in non_leaf_parts
-                )
-                and not any(
-                    is_sensitive_cli_flag(f"--{part}") for part in non_leaf_parts
-                )
-            )
-    else:
-        return False
-
-
-def is_safe_flag_scalar_value(flag_token: str, value_token: str) -> bool:
-    lowered_flag = flag_token.lower()
-    if value_token == "" and any(
-        lowered_flag.endswith(suffix) for suffix in SAFE_EMPTY_VALUE_OPTION_SUFFIXES
-    ):
-        return True
-    elif has_url_userinfo(value_token) or contains_embedded_credential_syntax(
-        value_token
-    ):
-        return False
-    elif lowered_flag == "--host":
-        return "://" not in value_token and bool(
-            SAFE_HOST_VALUE_RE.fullmatch(value_token)
-        )
-    elif lowered_flag == "--device":
-        return bool(
-            re.fullmatch(
-                r"^(?:cpu|cuda(?::\d+)?|xpu(?::\d+)?|npu(?::\d+)?)$", value_token
-            )
-        )
-    elif any(lowered_flag.endswith(suffix) for suffix in SAFE_URL_OPTION_SUFFIXES):
-        return is_safe_http_endpoint_value(value_token)
-    else:
-        return bool(SAFE_SCALAR_VALUE_RE.fullmatch(value_token))
-
-
-def split_identifier_segments(identifier: str) -> list[str]:
-    decamelized = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", identifier)
-    return [part for part in re.split(r"[^A-Za-z0-9]+", decamelized) if part]
-
-
-def is_sensitive_env_name(variable_name: str) -> bool:
-    segments = [part.upper() for part in split_identifier_segments(variable_name)]
-    return any(part in SENSITIVE_ENV_SEGMENTS for part in segments)
-
-
-def is_sensitive_cli_flag(flag_token: str) -> bool:
-    if flag_token == "-H":
-        return True
-    elif not flag_token.startswith("--"):
-        return False
-    else:
-        segments = [
-            part.lower() for part in split_identifier_segments(flag_token.lstrip("-"))
-        ]
-        hyphenated = "-".join(segments)
-        if hyphenated in SAFE_KEY_FLAGS:
-            return False
-        else:
-            return any(part in SENSITIVE_FLAG_SEGMENTS for part in segments)
-
-
-def has_url_userinfo(token_value: str) -> bool:
-    if EMBEDDED_URL_USERINFO_RE.search(token_value) is not None:
-        return True
-    elif "://" not in token_value:
-        return False
-    else:
-        try:
-            parsed = urlsplit(token_value)
-            return parsed.username is not None or parsed.password is not None
-        except ValueError:
-            return True
-
-
-def contains_embedded_credential_syntax(argument_value: str) -> bool:
-    if has_url_userinfo(argument_value):
-        return True
-    elif re.search(r"\bBearer\s+\S+", argument_value, flags=re.IGNORECASE):
-        return True
-    elif re.search(
-        r"\b(?:sk-[A-Za-z0-9_-]{8,}|hf_[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|"
-        r"github_pat_[A-Za-z0-9_]{8,}|xox[bp]-[A-Za-z0-9-]{8,}|"
-        r"AKIA[0-9A-Z]{12,}|ASIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{10,}\.)\b",
-        argument_value,
-    ):
-        return True
-    else:
-        for key_match in re.finditer(
-            r'([A-Za-z][A-Za-z0-9_.-]*)["\']*\s*(?:[:=]|->)', argument_value
-        ):
-            key_identifier = key_match.group(1)
-            if is_sensitive_cli_flag(f"--{key_identifier}") or is_sensitive_env_name(
-                key_identifier
-            ):
-                return True
-            else:
-                pass
-        for xml_match in re.finditer(r"<([A-Za-z][A-Za-z0-9_.-]*)>", argument_value):
-            tag_identifier = xml_match.group(1)
-            if is_sensitive_cli_flag(f"--{tag_identifier}") or is_sensitive_env_name(
-                tag_identifier
-            ):
-                return True
-            else:
-                pass
-        if not any(
-            ch.isspace() for ch in argument_value
-        ) and not argument_value.startswith("-"):
-            return False
-        else:
-            try:
-                inner_tokens = shlex.split(argument_value, posix=True)
-            except ValueError:
-                return True
-            for subtoken in inner_tokens:
-                if (
-                    subtoken.startswith("-")
-                    and not subtoken.startswith("--")
-                    and len(subtoken) >= 2
-                    and not subtoken[1:].isdigit()
-                ):
-                    return True
-                elif subtoken.startswith("-") and "=" in subtoken:
-                    subflag, subval = subtoken.split("=", 1)
-                    if is_sensitive_cli_flag(subflag) or has_url_userinfo(subval):
-                        return True
-                    else:
-                        pass
-                elif is_sensitive_cli_flag(subtoken):
-                    return True
-                elif has_url_userinfo(subtoken):
-                    return True
-                else:
-                    pass
-            return False
-
-
-def sanitize_launch_command(
-    launch_command: str | None, *, nesting_depth: int = 0
-) -> str | None:
-    if launch_command is None:
-        return None
-    elif nesting_depth > 3:
-        raise ValueError(
-            "Nested shell wrappers exceed maximum depth in --launch-command"
-        )
-    elif any(char in launch_command for char in ("\n", "\r", "\x00")):
-        raise ValueError("Control characters are not permitted in --launch-command")
-    elif "`" in launch_command or "$(" in launch_command:
-        raise ValueError("Command substitution is not permitted in --launch-command")
-    else:
-        try:
-            lexer = shlex.shlex(launch_command, posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
-            punct_tokens = list(lexer)
-            raw_tokens = shlex.split(launch_command, posix=True)
-        except ValueError:
-            raise ValueError("Invalid shell quoting in --launch-command") from None
-        if any(
-            punct_tok in {";", "|", "||", "&&", "&", "(", ")"}
-            for punct_tok in punct_tokens
-        ):
-            raise ValueError(
-                "Shell compound operators are not permitted in --launch-command"
-            )
-        else:
-            pass
-        sanitized_tokens: list[str] = []
-        executable_seen = False
-        current_executable = ""
-        index = 0
-        while index < len(raw_tokens):
-            token = raw_tokens[index]
-            if not executable_seen:
-                if (
-                    not token.startswith("-")
-                    and "=" in token
-                    and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token.split("=", 1)[0])
-                ):
-                    env_name, env_val = token.split("=", 1)
-                    if has_url_userinfo(env_val) or contains_embedded_credential_syntax(
-                        env_val
-                    ):
-                        if is_sensitive_env_name(env_name):
-                            sanitized_tokens.append(f"{env_name}=<REDACTED>")
-                        else:
-                            raise ValueError(
-                                "Embedded credentials in environment assignment are not permitted in --launch-command"
-                            )
-                    elif is_sensitive_env_name(env_name):
-                        sanitized_tokens.append(f"{env_name}=<REDACTED>")
-                    elif env_name in SAFE_ENV_NAMES and bool(
-                        SAFE_ENV_VALUE_RE.fullmatch(env_val)
-                    ):
-                        sanitized_tokens.append(token)
-                    else:
-                        raise ValueError(
-                            "Unsupported environment assignment in --launch-command; "
-                            "only allowlisted runtime variables or redacted credential variables are permitted"
-                        )
-                    index += 1
-                elif token.startswith("-"):
-                    raise ValueError(
-                        "Unexpected option before executable in --launch-command"
-                    )
-                else:
-                    if not is_safe_executable_token(token):
-                        raise ValueError(
-                            "Unsupported or unsafe executable token in --launch-command"
-                        )
-                    else:
-                        candidate_name = Path(token).name.lower()
-                    if candidate_name == "env":
-                        sanitized_tokens.append(token)
-                        index += 1
-                    elif candidate_name in SHELL_WRAPPER_NAMES:
-                        if index + 3 != len(raw_tokens):
-                            raise ValueError(
-                                f"Shell wrapper {candidate_name} in --launch-command must have exact form "
-                                f"'{candidate_name} -c|-lc <quoted-command>'"
-                            )
-                        else:
-                            wrapper_flag = raw_tokens[index + 1]
-                            script_body = raw_tokens[index + 2]
-                            if wrapper_flag not in (
-                                "-c",
-                                "-lc",
-                            ) or script_body.startswith("-"):
-                                raise ValueError(
-                                    f"Unsupported {candidate_name} wrapper flags in --launch-command"
-                                )
-                            else:
-                                nested_sanitized = sanitize_launch_command(
-                                    script_body, nesting_depth=nesting_depth + 1
-                                )
-                                assert nested_sanitized is not None
-                                sanitized_tokens.extend(
-                                    [token, wrapper_flag, nested_sanitized]
-                                )
-                                index += 3
-                                executable_seen = True
-                                current_executable = candidate_name
-                    else:
-                        executable_seen = True
-                        current_executable = candidate_name
-                        sanitized_tokens.append(token)
-                        index += 1
-            elif token.startswith("-") and not token.startswith("--"):
-                if token == "-H":
-                    if index + 1 >= len(raw_tokens) or raw_tokens[index + 1].startswith(
-                        "-"
-                    ):
-                        raise ValueError(
-                            "Option -H requires a header value in --launch-command"
-                        )
-                    else:
-                        sanitized_tokens.extend(["-H", "<REDACTED>"])
-                        index += 2
-                elif token == "-m" and current_executable.startswith("python"):
-                    if index + 1 >= len(raw_tokens) or raw_tokens[index + 1].startswith(
-                        "-"
-                    ):
-                        raise ValueError(
-                            "Option -m requires a Python module name in --launch-command"
-                        )
-                    else:
-                        module_token = raw_tokens[index + 1]
-                        if not SAFE_MODULE_NAME_RE.fullmatch(
-                            module_token
-                        ) or contains_embedded_credential_syntax(module_token):
-                            raise ValueError(
-                                "Invalid Python module name in --launch-command"
-                            )
-                        else:
-                            sanitized_tokens.extend(["-m", module_token])
-                            index += 2
-                else:
-                    raise ValueError(
-                        "Unsupported or ambiguous short option in --launch-command; "
-                        "use explicit long --flag options"
-                    )
-            elif token.startswith("--") and "=" in token:
-                flag_part, value_part = token.split("=", 1)
-                normalized_flag = flag_part.lstrip("-").lower()
-                if normalized_flag in BLOCKED_LONG_CODE_FLAGS:
-                    raise ValueError(
-                        "Inline code option is not permitted in --launch-command"
-                    )
-                elif "." in normalized_flag and not is_safe_value_flag(flag_part):
-                    if (
-                        is_sensitive_cli_flag(flag_part)
-                        and is_well_formed_sensitive_flag_name(flag_part)
-                        and (
-                            normalized_flag.split(".", 1)[0]
-                            in SAFE_DOTTED_CONFIG_PREFIXES
-                        )
-                    ):
-                        sanitized_tokens.append(f"{flag_part}=<REDACTED>")
-                        index += 1
-                        continue
-                    else:
-                        raise ValueError(
-                            "Unsupported dotted option in --launch-command"
-                        )
-                elif is_sensitive_cli_flag(flag_part):
-                    if not is_well_formed_sensitive_flag_name(flag_part):
-                        raise ValueError(
-                            "Malformed sensitive option name in --launch-command"
-                        )
-                    else:
-                        sanitized_tokens.append(f"{flag_part}=<REDACTED>")
-                elif is_safe_value_flag(flag_part) and is_safe_flag_scalar_value(
-                    flag_part, value_part
-                ):
-                    sanitized_tokens.append(token)
-                else:
-                    raise ValueError(
-                        "Unsupported option or non-scalar value in --launch-command"
-                    )
-                index += 1
-            elif token.startswith("--"):
-                normalized_flag = token.lstrip("-").lower()
-                if normalized_flag in BLOCKED_LONG_CODE_FLAGS:
-                    raise ValueError(
-                        "Inline code option is not permitted in --launch-command"
-                    )
-                elif "." in normalized_flag and not is_safe_value_flag(token):
-                    if (
-                        is_sensitive_cli_flag(token)
-                        and is_well_formed_sensitive_flag_name(token)
-                        and (
-                            normalized_flag.split(".", 1)[0]
-                            in SAFE_DOTTED_CONFIG_PREFIXES
-                        )
-                    ):
-                        if index + 1 >= len(raw_tokens) or raw_tokens[
-                            index + 1
-                        ].startswith("-"):
-                            raise ValueError(
-                                "Sensitive option requires a non-flag value in --launch-command"
-                            )
-                        else:
-                            sanitized_tokens.extend([token, "<REDACTED>"])
-                            index += 2
-                            continue
-                    else:
-                        raise ValueError(
-                            "Unsupported dotted option in --launch-command"
-                        )
-                elif is_sensitive_cli_flag(token):
-                    if not is_well_formed_sensitive_flag_name(token):
-                        raise ValueError(
-                            "Malformed sensitive option name in --launch-command"
-                        )
-                    elif index + 1 >= len(raw_tokens) or raw_tokens[
-                        index + 1
-                    ].startswith("-"):
-                        raise ValueError(
-                            "Sensitive option requires a non-flag value in --launch-command"
-                        )
-                    else:
-                        sanitized_tokens.extend([token, "<REDACTED>"])
-                        index += 2
-                elif normalized_flag in {
-                    flag.lstrip("-") for flag in SAFE_BOOLEAN_FLAGS
-                }:
-                    sanitized_tokens.append(token)
-                    index += 1
-                elif is_safe_value_flag(token):
-                    if index + 1 >= len(raw_tokens) or raw_tokens[index + 1].startswith(
-                        "-"
-                    ):
-                        raise ValueError(
-                            "Allowlisted option requires a scalar value in --launch-command"
-                        )
-                    else:
-                        val_tok = raw_tokens[index + 1]
-                        if not is_safe_flag_scalar_value(token, val_tok):
-                            raise ValueError(
-                                "Unsafe or non-scalar option value in --launch-command"
-                            )
-                        else:
-                            sanitized_tokens.extend([token, val_tok])
-                            index += 2
-                else:
-                    raise ValueError("Unsupported CLI option in --launch-command")
-            elif has_url_userinfo(token) or contains_embedded_credential_syntax(token):
-                raise ValueError(
-                    "Embedded credentials are not permitted in --launch-command"
-                )
-            else:
-                if token in SAFE_SUBCOMMANDS:
-                    sanitized_tokens.append(token)
-                    index += 1
-                elif is_safe_executable_token(token):
-                    candidate_name = Path(token).name.lower()
-                    if candidate_name in SHELL_WRAPPER_NAMES:
-                        if index + 3 != len(raw_tokens):
-                            raise ValueError(
-                                f"Shell wrapper {candidate_name} in --launch-command must have exact form "
-                                f"'{candidate_name} -c|-lc <quoted-command>'"
-                            )
-                        else:
-                            wrapper_flag = raw_tokens[index + 1]
-                            script_body = raw_tokens[index + 2]
-                            if wrapper_flag not in (
-                                "-c",
-                                "-lc",
-                            ) or script_body.startswith("-"):
-                                raise ValueError(
-                                    f"Unsupported {candidate_name} wrapper flags in --launch-command"
-                                )
-                            else:
-                                nested_sanitized = sanitize_launch_command(
-                                    script_body, nesting_depth=nesting_depth + 1
-                                )
-                                assert nested_sanitized is not None
-                                sanitized_tokens.extend(
-                                    [token, wrapper_flag, nested_sanitized]
-                                )
-                                index += 3
-                                current_executable = candidate_name
-                    else:
-                        if candidate_name.startswith("python"):
-                            current_executable = candidate_name
-                        else:
-                            pass
-                        sanitized_tokens.append(token)
-                        index += 1
-                else:
-                    raise ValueError(
-                        "Unsupported positional argument in --launch-command"
-                    )
-        if not executable_seen:
-            raise ValueError("Missing command executable in --launch-command")
-        else:
-            return shlex.join(sanitized_tokens)
 
 
 def compute_selected_scenarios_sha256(
@@ -1164,15 +379,39 @@ def load_validated_failure_ledger(ledger_path: Path) -> dict[str, str]:
             return validated_ledger
 
 
+def parse_json_object_rows(
+    raw_rows: list[JsonValue], source_path: Path
+) -> list[dict[str, JsonValue]]:
+    typed_rows: list[dict[str, JsonValue]] = []
+    for row_index, entry in enumerate(raw_rows):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"{source_path} element at index {row_index} must be a JSON object"
+            )
+        else:
+            typed_rows.append(entry)
+    return typed_rows
+
+
 def is_compatible_saved_run_manifest(
     saved_manifest: dict[str, JsonValue],
     current_manifest: dict[str, JsonValue],
 ) -> bool:
-    if set(saved_manifest) != set(current_manifest):
+    comparable_saved = {
+        key: value
+        for key, value in saved_manifest.items()
+        if key != "concurrency_history"
+    }
+    comparable_current = {
+        key: value
+        for key, value in current_manifest.items()
+        if key != "concurrency_history"
+    }
+    if set(comparable_saved) != set(comparable_current):
         return False
     else:
-        for field_name, current_value in current_manifest.items():
-            saved_value = saved_manifest.get(field_name)
+        for field_name, current_value in comparable_current.items():
+            saved_value = comparable_saved.get(field_name)
             if field_name == "session_timeout_seconds":
                 if (
                     not isinstance(saved_value, (int, float))
@@ -1180,6 +419,17 @@ def is_compatible_saved_run_manifest(
                     or not isinstance(current_value, (int, float))
                     or type(current_value) is bool
                     or float(current_value) < float(saved_value)
+                ):
+                    return False
+                else:
+                    pass
+            elif field_name in ("max_concurrency", "warmup_sessions"):
+                expected_min = 1 if field_name == "max_concurrency" else 0
+                if (
+                    type(saved_value) is not int
+                    or saved_value < expected_min
+                    or type(current_value) is not int
+                    or current_value < expected_min
                 ):
                     return False
                 else:
@@ -1315,20 +565,19 @@ async def run_generate_phase(
             json.dumps(seeds, sort_keys=True).encode("utf-8")
         ).hexdigest(),
     }
+    existing_manifest: dict[str, JsonValue] | None = None
     if run_manifest_path.is_file():
-        existing_manifest = read_json_file(run_manifest_path)
+        loaded_manifest = read_json_file(run_manifest_path)
         if not isinstance(
-            existing_manifest, dict
-        ) or not is_compatible_saved_run_manifest(existing_manifest, run_manifest):
+            loaded_manifest, dict
+        ) or not is_compatible_saved_run_manifest(loaded_manifest, run_manifest):
             raise ValueError(
                 f"Run configuration in {run_manifest_path} changed; choose a new --output-dir"
             )
-        elif existing_manifest != run_manifest:
-            write_json_atomic(run_manifest_path, run_manifest)
         else:
-            pass
+            existing_manifest = loaded_manifest
     else:
-        write_json_atomic(run_manifest_path, run_manifest)
+        pass
 
     saved_reports = load_saved_reports(report_path)
     pending_scenarios: list[DuplexMpeScenarioRecord] = []
@@ -1355,6 +604,11 @@ async def run_generate_phase(
             pending_scenarios.append(scenario)
 
     if not pending_scenarios:
+        if existing_manifest is None:
+            run_manifest["concurrency_history"] = [config.max_concurrency]
+            write_json_atomic(run_manifest_path, run_manifest)
+        else:
+            pass
         if failures_path.is_file():
             failures_path.unlink()
         else:
@@ -1364,11 +618,41 @@ async def run_generate_phase(
         )
         return GeneratePhaseResult(reports_by_id=saved_reports, failed_scenarios={})
     else:
-        pass
+        prior_history: list[int] = []
+        if existing_manifest is not None:
+            raw_history = existing_manifest.get("concurrency_history")
+            if isinstance(raw_history, list):
+                for item in raw_history:
+                    if type(item) is int and item >= 1 and item not in prior_history:
+                        prior_history.append(item)
+                    else:
+                        pass
+            else:
+                pass
+            saved_concurrency = existing_manifest.get("max_concurrency")
+            if (
+                type(saved_concurrency) is int
+                and saved_concurrency >= 1
+                and saved_concurrency not in prior_history
+            ):
+                prior_history.append(saved_concurrency)
+            else:
+                pass
+        else:
+            pass
+        if config.max_concurrency not in prior_history:
+            prior_history.append(config.max_concurrency)
+        else:
+            pass
+        run_manifest["concurrency_history"] = [int(level) for level in prior_history]
+        if existing_manifest != run_manifest:
+            write_json_atomic(run_manifest_path, run_manifest)
+        else:
+            pass
 
     if config.warmup_sessions > 0:
         warmup_directory = output_dir / "warmup"
-        warmup_scenario = pending_scenarios[0]
+        warmup_scenario = scenarios[0]
         logger.info(
             f"Running {config.warmup_sessions} unscored warmup session(s) on "
             f"{warmup_scenario.scenario_id} ..."
@@ -1377,14 +661,43 @@ async def run_generate_phase(
 
         async def run_warmup_one(warmup_index: int) -> None:
             async with warmup_semaphore:
-                await run_realtime_scenario(
-                    warmup_scenario,
-                    dataset_root=dataset_root,
-                    endpoint_spec=endpoint_spec,
-                    output_audio_path=warmup_directory / f"warmup_{warmup_index}.wav",
-                    session_timeout_seconds=config.session_timeout_seconds,
-                    seed_mapping=seeds,
-                )
+                try:
+                    await run_realtime_scenario(
+                        warmup_scenario,
+                        dataset_root=dataset_root,
+                        endpoint_spec=endpoint_spec,
+                        output_audio_path=warmup_directory
+                        / f"warmup_{warmup_index}.wav",
+                        session_timeout_seconds=config.session_timeout_seconds,
+                        seed_mapping=seeds,
+                    )
+                except (
+                    OSError,
+                    ProtocolSessionError,
+                    RuntimeError,
+                    TimeoutError,
+                    ValueError,
+                    httpx.HTTPError,
+                    websockets.WebSocketException,
+                ) as exc:
+                    warmup_reason = (
+                        str(exc)
+                        if isinstance(
+                            exc,
+                            (
+                                ProtocolSessionError,
+                                RuntimeError,
+                                TimeoutError,
+                                ValueError,
+                            ),
+                        )
+                        and str(exc)
+                        else summarize_transport_exception(exc)
+                    )
+                    logger.warning(
+                        f"Warmup session {warmup_index} failed ({warmup_reason}); "
+                        "continuing to measured scenarios"
+                    )
 
         await asyncio.gather(
             *(run_warmup_one(index) for index in range(config.warmup_sessions))
@@ -1430,6 +743,7 @@ async def run_generate_phase(
                         exc,
                         (ProtocolSessionError, RuntimeError, TimeoutError, ValueError),
                     )
+                    and str(exc)
                     else summarize_transport_exception(exc)
                 )
                 async with save_lock:
@@ -1444,6 +758,7 @@ async def run_generate_phase(
                 return
 
             async with save_lock:
+                scenario_report["recorded_concurrency"] = config.max_concurrency
                 saved_reports[scenario.scenario_id] = scenario_report
                 failed_scenarios.pop(scenario.scenario_id, None)
                 await asyncio.to_thread(
@@ -1523,16 +838,16 @@ async def run_duplex_mpe_evaluation(
         failed_scenarios = dict(generate_result.failed_scenarios)
     else:
         raw_failures = load_validated_failure_ledger(failures_path)
-        failed_scenarios = {
-            scenario_key: reason
-            for scenario_key, reason in raw_failures.items()
-            if scenario_key in scenarios_by_id
-        }
         all_saved = load_saved_reports(report_path)
         reports_by_id = {
             scenario_id: all_saved[scenario_id]
             for scenario_id in scenarios_by_id
             if scenario_id in all_saved
+        }
+        failed_scenarios = {
+            scenario_key: reason
+            for scenario_key, reason in raw_failures.items()
+            if scenario_key in scenarios_by_id and scenario_key not in reports_by_id
         }
         if not reports_by_id:
             raise FileNotFoundError(
@@ -1719,15 +1034,17 @@ async def run_duplex_mpe_evaluation(
             raise ValueError(f"{transcribed_path} must contain a JSON array")
         else:
             has_transcribed_cache = True
-            all_transcribed_rows = [
-                row for row in raw_transcribed if isinstance(row, dict)
-            ]
+            all_transcribed_rows = parse_json_object_rows(
+                raw_transcribed, transcribed_path
+            )
+            allow_partial_asr = config.phase == "score"
             selected_transcribed_map = validate_transcribed_against_tasks(
                 semantic_tasks,
                 all_transcribed_rows,
                 expected_asr_model=expected_offline_asr_model,
                 expected_asr_endpoint_sha256=expected_offline_asr_endpoint_sha256,
                 allowed_unselected_task_keys=allowed_unselected_task_keys,
+                allow_partial=allow_partial_asr,
             )
             transcribed_tasks = list(selected_transcribed_map.values())
     else:
@@ -1801,7 +1118,7 @@ async def run_duplex_mpe_evaluation(
         if not isinstance(raw_labels, list):
             raise ValueError(f"{labels_path} must contain a JSON array")
         else:
-            raw_verdict_rows = [row for row in raw_labels if isinstance(row, dict)]
+            raw_verdict_rows = parse_json_object_rows(raw_labels, labels_path)
             if raw_verdict_rows:
                 if not has_transcribed_cache:
                     raise ValueError(
@@ -1809,7 +1126,9 @@ async def run_duplex_mpe_evaluation(
                     )
                 else:
                     indexed_transcribed = validate_transcribed_against_tasks(
-                        semantic_tasks, transcribed_tasks
+                        semantic_tasks,
+                        transcribed_tasks,
+                        allow_partial=(config.phase == "score"),
                     )
                     expected_judge_endpoint_sha256 = (
                         hashlib.sha256(
@@ -1853,7 +1172,9 @@ async def run_duplex_mpe_evaluation(
 
     if transcribed_tasks:
         validated_transcribed = validate_transcribed_against_tasks(
-            semantic_tasks, transcribed_tasks
+            semantic_tasks,
+            transcribed_tasks,
+            allow_partial=(config.phase == "score"),
         )
         verdict_keys_present: set[tuple[str, int, str]] = {
             (str(row["scenario_id"]), int(row["turn_index"]), str(row["kind"]))
@@ -1878,6 +1199,18 @@ async def run_duplex_mpe_evaluation(
                 pass
     else:
         pass
+
+    final_resolved_selected_keys = {
+        semantic_task_key(row)
+        for row in verdicts
+        if semantic_task_key(row) in expected_selected_task_keys
+    }
+    failed_semantic_task_keys = tuple(
+        key
+        for key in failed_semantic_task_keys
+        if key in expected_selected_task_keys
+        and key not in final_resolved_selected_keys
+    )
 
     if config.verify_retained_audio:
         verify_retained_assistant_audio(reports_by_id, audio_directory)
@@ -1988,9 +1321,7 @@ async def run_duplex_mpe_evaluation(
         else:
             pass
     has_pending_semantics = pending_semantic_count > 0
-    resolved_selected_verdict_count = sum(
-        1 for row in verdicts if semantic_task_key(row) in expected_selected_task_keys
-    )
+    resolved_selected_verdict_count = len(final_resolved_selected_keys)
 
     is_run_complete = (
         (not missing_scenarios)
@@ -2008,6 +1339,16 @@ async def run_duplex_mpe_evaluation(
         saved_run_manifest.get("max_concurrency")
         if type(saved_run_manifest.get("max_concurrency")) is int
         else config.max_concurrency
+    )
+    raw_concurrency_history = saved_run_manifest.get("concurrency_history")
+    effective_concurrency_history: list[JsonValue] | None = (
+        [
+            int(item)
+            for item in raw_concurrency_history
+            if type(item) is int and item >= 1
+        ]
+        if isinstance(raw_concurrency_history, list)
+        else None
     )
     effective_warmup_sessions = (
         saved_run_manifest.get("warmup_sessions")
@@ -2085,6 +1426,7 @@ async def run_duplex_mpe_evaluation(
         "evaluation_mode": evaluation_mode,
         "turn_detection": effective_turn_detection,
         "max_concurrency": effective_concurrency,
+        "concurrency_history": effective_concurrency_history,
         "warmup_sessions": effective_warmup_sessions,
         "session_timeout_seconds": effective_session_timeout_seconds,
         "max_pacing_lag_ms": max_observed_pacing_lag_ms,
@@ -2118,17 +1460,25 @@ async def run_duplex_mpe_evaluation(
         evaluation_input_sha256=evaluation_input_sha256,
     )
 
+    unattempted_scenarios = sorted(
+        set(scenarios_by_id) - set(reports_by_id) - set(failed_scenarios)
+    )
+    unattempted_semantic_keys = (
+        expected_selected_task_keys
+        - final_resolved_selected_keys
+        - set(failed_semantic_task_keys)
+    )
     markdown_table = format_markdown_score_table(
         scored_metrics,
         interaction_protocol=effective_protocol,
         turn_detection=effective_turn_detection,
         selected_scenarios=len(scenarios_by_id),
         completed_scenarios=len(reports_by_id),
-        missing_scenarios=len(missing_scenarios),
+        missing_scenarios=len(unattempted_scenarios),
         failed_scenarios=len(failed_scenarios),
         required_semantic_tasks=len(expected_selected_task_keys),
         resolved_semantic_tasks=resolved_selected_verdict_count,
-        pending_semantic_tasks=pending_semantic_count,
+        pending_semantic_tasks=len(unattempted_semantic_keys),
         failed_semantic_tasks=len(failed_semantic_task_keys),
         is_run_complete=is_run_complete,
     )

@@ -38,6 +38,12 @@ type CaptureParams struct {
 	// MaxSeconds ends the recording on its own (0 = until stopped): a
 	// guard against a capture.stop that never comes.
 	MaxSeconds float64 `json:"maxSeconds,omitempty"`
+	// HoldSeconds keeps a Bluetooth input that runs at 44.1 kHz or more
+	// running after a stop, with no audio read, so that a recording within
+	// that time can reuse the link. Zero leaves no hold on stop. Either way,
+	// a recording on a held input claims the hold and reads that input
+	// directly; one on any other input lets the hold go.
+	HoldSeconds float64 `json:"holdSeconds,omitempty"`
 }
 
 // SystemParams starts capture.system: the sound the Mac plays (every
@@ -88,6 +94,11 @@ type PCMParams struct {
 	Seq    int    `json:"seq"`
 	Offset int    `json:"offset"`
 	Data   []byte `json:"data"`
+	// HostMS is when the frame's first sample was in the air (the device's
+	// time stamp less its latency, or plus it for capture.system), in ms of
+	// the host clock both share; 0 when the input gives no time (the
+	// test-only file inputs).
+	HostMS float64 `json:"hostMs,omitempty"`
 }
 
 // RestartedParams: the job's audio engine was rebuilt (Reason

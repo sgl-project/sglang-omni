@@ -728,7 +728,7 @@ class VoxtralTTSAudioTokenizer(nn.Module):
 
 
 class VoxtralCodecGraphs:
-    """CUDA graphs of the codec decoder for right-padded ``[B, K, max_frames]``
+    """CUDA graphs of the codec decoder for right-padded [B, K, max_frames]
     code windows; the causal decoder leaves each window's valid prefix unchanged."""
 
     def __init__(
@@ -771,8 +771,8 @@ class VoxtralCodecGraphs:
         return all(int(window.shape[0]) <= self.max_frames for window in windows)
 
     def decode(self, windows: list[torch.Tensor]) -> list[torch.Tensor]:
-        """Decode ``[T_i, K]`` code windows (special-token offset included) on the
-        current stream; returns CPU float waveforms of ``T_i`` frames each."""
+        """Decode [T_i, K] code windows (special-token offset included) on the
+        current stream; returns CPU float waveforms of T_i frames each."""
         max_batch = max(self.graphs)
         audios = []
         for start in range(0, len(windows), max_batch):

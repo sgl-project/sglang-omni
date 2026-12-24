@@ -42,6 +42,11 @@
         "title": "笔记"
       },
       {
+        "id": "go/tasks",
+        "group": "前往",
+        "title": "任务"
+      },
+      {
         "id": "go/meetings",
         "group": "前往",
         "title": "会议"
@@ -99,14 +104,14 @@
         "title": "音频"
       },
       {
-        "id": "go/settings/overlay",
-        "group": "设置",
-        "title": "浮窗样式"
-      },
-      {
         "id": "go/settings/shortcuts",
         "group": "设置",
         "title": "快捷键"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "设置",
+        "title": "任务"
       },
       {
         "id": "go/settings/appearance",
@@ -122,6 +127,11 @@
         "id": "go/settings/storage",
         "group": "设置",
         "title": "存储"
+      },
+      {
+        "id": "go/settings/experimental",
+        "group": "设置",
+        "title": "实验功能"
       },
       {
         "id": "go/settings/about",

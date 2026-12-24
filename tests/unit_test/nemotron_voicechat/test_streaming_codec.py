@@ -18,6 +18,7 @@ from sglang_omni.models.nemotron_voicechat.codec import RVQVAEDecoder
 from sglang_omni.models.nemotron_voicechat.codec_cuda_graph import (
     CodecDecodeGraphRunner,
 )
+from sglang_omni.models.nemotron_voicechat.duplex_hooks import CodecHooks
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import CudaDeviceGraphBackend
@@ -148,9 +149,9 @@ def test_retained_codes_stay_within_the_decode_window(rows_per_push):
     assert codec.window_codes_TQ.shape[0] == DECODE_WINDOW_FRAMES
 
 
-def make_small_decoder(device: str) -> RVQVAEDecoder:
+def make_small_decoder(device: str, n_fft: int = 16) -> RVQVAEDecoder:
     torch.manual_seed(0)
-    decoder = RVQVAEDecoder(SMALL_CODEC_CONFIG)
+    decoder = RVQVAEDecoder({**SMALL_CODEC_CONFIG, "n_fft": n_fft})
     for parameter in decoder.parameters():
         nn.init.normal_(parameter, std=0.3)
     decoder.control_codes.copy_(torch.arange(CODEBOOK_SIZE, CODEBOOK_SIZE + 3))
@@ -158,52 +159,28 @@ def make_small_decoder(device: str) -> RVQVAEDecoder:
     return decoder.to(device).eval()
 
 
-def make_graph_runner(
-    device_name: str = "cuda",
-) -> tuple[RVQVAEDecoder, CodecDecodeGraphRunner]:
-    device = torch.device(device_name)
-    decoder = make_small_decoder(device_name)
-    backend = (
-        CudaDeviceGraphBackend()
-        if device.type == "cuda"
-        else current_platform.get_device_graph_backend(device)
+def make_graph_runner() -> tuple[RVQVAEDecoder, CodecDecodeGraphRunner]:
+    device = torch.device("cuda")
+    decoder = make_small_decoder("cuda")
+    runner = CodecDecodeGraphRunner(
+        decoder, CudaDeviceGraphBackend(), device, DECODE_WINDOW_FRAMES
     )
-    assert backend is not None
-    runner = CodecDecodeGraphRunner(decoder, backend, device, DECODE_WINDOW_FRAMES)
     return decoder, runner
 
 
-def make_random_codes(window_frames: int, device_name: str = "cuda") -> torch.Tensor:
+def make_random_codes(window_frames: int) -> torch.Tensor:
     return torch.randint(
-        0, CODEBOOK_SIZE + 3, (window_frames, NUM_QUANTIZERS), device=device_name
+        0, CODEBOOK_SIZE + 3, (window_frames, NUM_QUANTIZERS), device="cuda"
     )
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize(
-    "device_name",
-    [
-        pytest.param(
-            "cuda",
-            marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="requires CUDA"
-            ),
-        ),
-        pytest.param(
-            "npu:0",
-            marks=pytest.mark.skipif(
-                not current_platform.is_npu(), reason="requires NPU"
-            ),
-        ),
-    ],
-)
-def test_graph_replay_matches_eager_decode_for_every_window_size(
-    device_name: str,
-) -> None:
-    decoder, runner = make_graph_runner(device_name)
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph requires a GPU")
+def test_graph_replay_matches_eager_decode_for_every_window_size():
+    decoder, runner = make_graph_runner()
     with torch.inference_mode():
         for window_frames in range(1, DECODE_WINDOW_FRAMES + 1):
-            codes_TQ = make_random_codes(window_frames, device_name)
+            codes_TQ = make_random_codes(window_frames)
             torch.testing.assert_close(
                 runner(codes_TQ), decoder(codes_TQ), rtol=0, atol=0
             )
@@ -228,6 +205,64 @@ def test_graph_runner_decodes_a_window_without_a_graph_eagerly():
     with torch.inference_mode():
         codes_TQ = make_random_codes(DECODE_WINDOW_FRAMES + 1)
         torch.testing.assert_close(runner(codes_TQ), decoder(codes_TQ), rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            "xpu",
+            marks=pytest.mark.skipif(
+                not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+            ),
+        ),
+        pytest.param(
+            "npu:0",
+            marks=pytest.mark.skipif(
+                not hasattr(torch, "npu") or not torch.npu.is_available(),
+                reason="requires an Ascend NPU",
+            ),
+        ),
+    ],
+)
+@torch.inference_mode()
+def test_session_codec_graph_holds_the_checkpoint_stft(device: str) -> None:
+    decoder = make_small_decoder(device)
+    hooks = CodecHooks(
+        decoder,
+        device,
+        capture_graph=current_platform.supports_graph_captured_fft(
+            decoder.decoder.n_fft
+        ),
+    )
+    for window_frames in [*range(1, DECODE_WINDOW_FRAMES + 1), DECODE_WINDOW_FRAMES]:
+        codes_TQ = torch.randint(
+            0, CODEBOOK_SIZE + 3, (window_frames, NUM_QUANTIZERS), device=device
+        )
+        torch.testing.assert_close(
+            hooks.decode(codes_TQ), decoder(codes_TQ), rtol=0, atol=0
+        )
+    assert hooks.decode_graph is not None
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(
+    not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+)
+@torch.inference_mode()
+def test_session_codec_decodes_eagerly_when_xpu_refuses_its_stft_capture() -> None:
+    decoder = make_small_decoder("xpu", n_fft=512)
+    hooks = CodecHooks(decoder, "xpu")
+    codes_TQ = torch.randint(
+        0, CODEBOOK_SIZE + 3, (DECODE_WINDOW_FRAMES, NUM_QUANTIZERS), device="xpu"
+    )
+
+    assert current_platform.supports_graph_captured_fft(decoder.decoder.n_fft) is False
+    torch.testing.assert_close(
+        hooks.decode(codes_TQ), decoder(codes_TQ), rtol=0, atol=0
+    )
+    assert hooks.decode_graph is None
 
 
 @pytest.mark.parametrize("device", DEVICES)

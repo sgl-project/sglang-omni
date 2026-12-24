@@ -59,7 +59,7 @@ def patch_audio_decode_factory_dependencies(
 ) -> tuple[Any, list[dict[str, Any]], list[Any]]:
     import torch
 
-    from sglang_omni.models.ming_tts import audio_decode, stages, streaming_vocoder
+    from sglang_omni.models.ming_tts import audio_decode, stages
 
     decoder_calls: list[dict[str, Any]] = []
     schedulers: list[Any] = []
@@ -124,7 +124,7 @@ def patch_audio_decode_factory_dependencies(
     monkeypatch.setattr(stages, "get_process_gpu_memory_bytes", lambda _: 0)
     monkeypatch.setattr(audio_decode, "MingAudioDecoder", FakeDecoder)
     monkeypatch.setattr(
-        streaming_vocoder,
+        stages,
         "MingTTSStreamingVocoderScheduler",
         FakeScheduler,
     )
@@ -163,7 +163,7 @@ def test_ming_tts_audio_decode_factory_rejects_a_device_it_cannot_serve(
     monkeypatch.setattr(current_platform, "device_type", "mps", raising=False)
 
     with pytest.raises(
-        ValueError, match="requires an available CUDA, MUSA, or XPU device"
+        ValueError, match="requires an available CUDA, MUSA, XPU or NPU device"
     ):
         stages.create_audio_decode_executor("unused", device="mps", gpu_id=0)
 

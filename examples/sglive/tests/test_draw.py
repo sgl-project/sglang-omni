@@ -1,0 +1,413 @@
+"""Drawing with the pen and holding the mouse button down, in a real page."""
+
+import asyncio
+import json
+import math
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from gateway.bar.state import describe
+from gateway.executor import actions
+from gateway.executor import browser as executor_browser
+from gateway.executor import options
+from gateway.executor import prompts as executor_prompts
+from gateway.executor.actions import parse_action
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from patching import patch_all
+from playwright.async_api import async_playwright
+
+PAGE = """<body style="margin:0"><canvas id=c width=1280 height=700 style="display:block;touch-action:none"></canvas>
+<button id=send style="position:absolute;left:0;top:720px;width:200px;height:60px">Send</button><script>
+window.strokes = []; window.presses = []; window.clicks = 0; let down = 0; send.onclick = () => clicks++;
+const pen = c.getContext('2d'), at = event => [event.clientX, event.clientY];
+addEventListener('pointerdown', event => { down = performance.now(); strokes.push([at(event)]); pen.moveTo(...at(event)); });
+addEventListener('pointermove', event => { if (down) { strokes.at(-1).push(at(event)); pen.lineTo(...at(event)); pen.stroke(); } });
+addEventListener('pointerup', () => { presses.push(performance.now() - down); down = 0; });
+</script>"""
+CIRCLE = "M 440 350 A 200 200 0 1 0 840 350 A 200 200 0 1 0 440 350"
+
+
+def on_page(check, allow: bool = True) -> None:
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=options.VIEWPORT)
+            await page.set_content(PAGE)
+            gateway = Gateway()
+            gateway.tabs, gateway.broadcast = Tabs([page]), AsyncMock()
+            gateway.executor = Executor(
+                "", "local", gateway.tabs, AsyncMock(), AsyncMock(return_value=allow)
+            )
+            gateway.executor.may_act.set()
+            try:
+                await check(page, gateway)
+            finally:
+                await gateway.http.aclose()
+                await browser.close()
+
+    asyncio.run(run())
+
+
+def script(monkeypatch: pytest.MonkeyPatch, *replies: str) -> list[tuple[str, str]]:
+    requests: list[tuple[str, str]] = []
+
+    async def deltas(self, client, image, text, system="", max_tokens=300):
+        requests.append((system or self.line_system_prompt(), text))
+        yield replies[len(requests) - 1]
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    return requests
+
+
+def test_a_drawing_is_asked_for_on_its_own_and_drawn_round(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = script(
+        monkeypatch,
+        "draw 500 450 a big circle\n",
+        f"Middle (640, 350), 400 wide\n`{CIRCLE}`",
+        "done",
+    )
+
+    async def check(page, gateway) -> None:
+        await gateway.executor.run("Draw a circle")
+        [stroke] = await page.evaluate("strokes")
+        assert len(stroke) > 60
+        assert all(abs(math.hypot(x - 640, y - 350) - 200) < 1.5 for x, y in stroke)
+        steps = [math.dist(a, b) for a, b in zip(stroke, stroke[1:])]
+        assert max(steps) < 20
+        prompts = [system for system, _ in requests]
+        assert prompts[1] == executor_prompts.DRAW_PROMPT
+        assert all(executor_prompts.DRAW_LINE_HELP in prompts[step] for step in (0, 2))
+        assert requests[1][1] == "Request: Draw a circle\nDraw: a big circle"
+        assert "draw 500 450 a big circle" in requests[2][1]
+
+    on_page(check)
+
+
+def test_each_m_is_a_stroke_and_corners_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    path = "M 100 100 L 303 100 L 303 205 Z m 300 0 l 50 0 M 700 300 M 800 300 q 50 -80 100 0 t 100 0"
+    script(monkeypatch, "draw 500 450 shapes", path, "done")
+
+    async def check(page, gateway) -> None:
+        await gateway.executor.run("Draw shapes")
+        square, line, wave = await page.evaluate("strokes")
+        for corner in ([100, 100], [303, 100], [303, 205]):
+            assert min(math.dist(corner, point) for point in square) < 1
+        assert math.dist(square[0], square[-1]) < 1
+        assert math.dist(line[0], (400, 100)) < 1 and line[-1] == [450, 100]
+        assert min(y for _, y in wave) < 262 and max(y for _, y in wave) > 338
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "path, message",
+    [
+        ("M 440 600 A 200 200 0 1 0 840 600", "leaves the screenshot"),
+        ("I cannot draw this.", "no line to draw"),
+        ("M 100 100", "no line to draw"),
+    ],
+)
+def test_a_path_that_cannot_be_drawn_presses_nothing(
+    monkeypatch: pytest.MonkeyPatch, path: str, message: str
+) -> None:
+    requests = script(monkeypatch, "draw 500 450 a circle", path, "done")
+
+    async def check(page, gateway) -> None:
+        await gateway.executor.run("Draw a circle")
+        assert await page.evaluate("strokes") == []
+        assert "FAILED" in requests[2][1] and message in requests[2][1]
+
+    on_page(check)
+
+
+def test_a_hold_on_a_risky_button_asks_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    script(monkeypatch, "hold 78 938 900 this")
+
+    async def check(page, gateway) -> None:
+        await gateway.executor.run("request")
+        gateway.executor.confirm.assert_awaited_once()
+        assert await page.evaluate("[strokes.length, clicks]") == [0, 0]
+
+    on_page(check, allow=False)
+
+
+@pytest.mark.parametrize("over", ["", "top:200px", "top:200px;opacity:0"])
+def test_no_stroke_starts_on_a_button(
+    monkeypatch: pytest.MonkeyPatch, over: str
+) -> None:
+    middle = 230 if over else 750
+    path = f"{CIRCLE} M 50 {middle} a 5 5 0 1 0 10 0 z"
+    requests = script(monkeypatch, "draw 500 450 a face", path, "done")
+
+    async def check(page, gateway) -> None:
+        await page.evaluate("style => { send.style.cssText += ';' + style }", over)
+        await gateway.executor.run("Draw a face")
+        gateway.executor.confirm.assert_not_awaited()
+        assert await page.evaluate("[strokes.length, clicks]") == [0, 0]
+        assert "starts on a button or outside" in requests[2][1]
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "layer, drawn",
+    [
+        ("<div style='position:absolute;inset:0'></div>", 1),
+        ("<div onclick='clicks++' style='position:absolute;inset:0'>Clear</div>", 0),
+    ],
+)
+def test_a_clear_layer_over_the_area_is_drawn_on(
+    monkeypatch: pytest.MonkeyPatch, layer: str, drawn: int
+) -> None:
+    script(monkeypatch, "draw 500 450 a circle", CIRCLE, "done")
+
+    async def check(page, gateway) -> None:
+        await page.evaluate(
+            "html => document.body.insertAdjacentHTML('beforeend', html)", layer
+        )
+        await gateway.executor.run("Draw a circle")
+        assert await page.evaluate("[strokes.length, clicks]") == [drawn, 0]
+
+    on_page(check)
+
+
+@pytest.mark.parametrize("model", ["local", "claude-opus-5-5"])
+def test_a_reply_cut_off_at_its_limit_is_not_drawn(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    replies = [
+        ("draw 500 450 a line\n", "stop"),
+        ("M 100 100 L 200 2", "length"),
+        ("done", "stop"),
+    ]
+    sent = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        text, reason = replies[len(sent)]
+        sent.append(json.loads(request.content))
+        choice = {"delta": {"content": text}, "finish_reason": reason}
+        return httpx.Response(200, text=f"data: {json.dumps({'choices': [choice]})}\n")
+
+    class Stream:
+        async def __aenter__(self):
+            text, reason = replies[len(sent)]
+            sent.append(self)
+            self.text_stream = self.words(text)
+            self.reason = {"stop": "end_turn", "length": "max_tokens"}[reason]
+            return self
+
+        async def __aexit__(self, *error) -> None:
+            pass
+
+        async def words(self, text: str):
+            yield text
+
+        async def get_final_message(self):
+            return SimpleNamespace(stop_reason=self.reason)
+
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **options: client(transport=httpx.MockTransport(answer)),
+    )
+
+    async def check(page, gateway) -> None:
+        executor = gateway.executor
+        executor.base_url, executor.model = "http://model", model
+        executor.claude = SimpleNamespace(
+            messages=SimpleNamespace(stream=lambda **params: Stream())
+        )
+        await executor.run("Draw a line")
+        assert len(sent) == 3
+        assert await page.evaluate("strokes") == []
+
+    on_page(check)
+
+
+def test_the_button_is_held_for_the_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = script(
+        monkeypatch, "hold 500 450 800 NAME Record\nclick 500 450\n", "done"
+    )
+
+    async def check(page, gateway) -> None:
+        await gateway.executor.run("request")
+        # The screen is looked at again after a hold, so the click planned with it is not done.
+        [ms] = await page.evaluate("presses")
+        assert 750 < ms < 2500
+        assert "hold 500 450 800" in requests[1][1]
+
+    on_page(check)
+
+
+def test_the_note_after_a_hold_says_that_it_ran_its_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = script(monkeypatch, "hold 100 958 800 Start", "done")
+
+    async def check(page, gateway) -> None:
+        await page.set_content(
+            """<button style="position:fixed;left:0;top:740px;width:200px;height:50px"
+            onpointerup="s.textContent='Running'">Start</button><p id=s>Stopped</p>"""
+        )
+        await gateway.executor.run("Start it")
+        assert "the button was held for the full time and released" in requests[1][1]
+        assert "had no effect" not in requests[1][1]
+
+    on_page(check)
+
+
+def test_a_key_and_the_mouse_button_are_told_apart() -> None:
+    mouse, key = parse_action("hold 640 230 800 Record"), parse_action("hold 5 800")
+    assert (mouse["action"], mouse["ms"]) == ("long_press", 800)
+    assert (key["action"], key["key"], key["ms"]) == ("hold", "5", 800)
+    assert actions.is_command("hold ArrowRight 800")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Try M 0 0 L 9 9 first</think>\nM 100 100 L 200 100",
+        "M 100 100 L 200 100</think>",
+    ],
+)
+def test_a_path_inside_the_thinking_is_not_drawn(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    script(monkeypatch, "draw 500 450 a line", reply, "done")
+
+    async def check(page, gateway) -> None:
+        await gateway.executor.run("Draw a line")
+        [stroke] = await page.evaluate("strokes")
+        assert math.dist(stroke[0], (100, 100)) < 1 and stroke[-1] == [200, 100]
+
+    on_page(check)
+
+
+def test_a_hold_that_is_too_long_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = script(monkeypatch, "hold 500 450 10001 Record", "done")
+
+    async def check(page, gateway) -> None:
+        await gateway.executor.run("request")
+        assert await page.evaluate("strokes") == []
+        assert "hold takes 1 to 10000 ms" in requests[1][1]
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [["hold 500 450 9000 Record\n"], ["draw 500 450 a circle\n", CIRCLE * 5]],
+)
+def test_a_stop_releases_the_button(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str]
+) -> None:
+    script(monkeypatch, *replies)
+
+    async def check(page, gateway) -> None:
+        gateway.task = asyncio.create_task(gateway.executor.run("request"))
+        await page.wait_for_function("strokes.length === 1")
+        started = time.perf_counter()
+        await gateway.stop("user")
+        assert time.perf_counter() - started < 0.8
+        await page.wait_for_function("presses.length === 1", timeout=1000)
+
+    on_page(check)
+
+
+def test_a_stop_while_the_path_is_written_draws_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script(monkeypatch, "draw 500 450 a circle\n")
+    asked = asyncio.Event()
+
+    async def never(self, client, task, what):
+        asked.set()
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(Executor, "drawing_path", never)
+
+    async def check(page, gateway) -> None:
+        gateway.task = asyncio.create_task(gateway.executor.run("request"))
+        await asyncio.wait_for(asked.wait(), 10)
+        started = time.perf_counter()
+        await gateway.stop("user")
+        assert time.perf_counter() - started < 0.8
+        assert gateway.task is None or gateway.task.done()
+        assert await page.evaluate("strokes") == []
+
+    on_page(check)
+
+
+def test_a_confirmed_hold_presses_the_risky_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script(monkeypatch, "hold 78 938 600 this", "done")
+
+    async def check(page, gateway) -> None:
+        await gateway.executor.run("request")
+        gateway.executor.confirm.assert_awaited_once()
+        assert await page.evaluate("[presses.length, clicks]") == [1, 1]
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "html, request_text, draw, hold",
+    [
+        (
+            "<p>Name <input></p><svg width=24 height=24></svg>",
+            "Fill it in",
+            False,
+            False,
+        ),
+        ("<p>Household threshold</p>", "Read it", False, False),
+        ("<canvas width=600 height=400></canvas>", "Draw a cat", True, False),
+        ("<svg width=600 height=400></svg>", "Draw a cat", True, False),
+        ("<button>Hold to record</button>", "Record a note", False, True),
+        ("<button aria-label='Hold to record'></button>", "Record", False, True),
+        ("<button>Forest</button>", "长按森林", False, True),
+    ],
+)
+def test_the_commands_are_offered_only_where_they_are_needed(
+    html: str, request_text: str, draw: bool, hold: bool
+) -> None:
+    async def check(page, gateway) -> None:
+        await page.set_content(html)
+        body = await gateway.executor.step_request(request_text, [], b"")
+        prompt = body["messages"][0]["content"]
+        assert (executor_prompts.DRAW_LINE_HELP in prompt) == draw
+        assert (executor_prompts.MOUSE_HOLD_HELP in prompt) == hold
+        assert (prompt == executor_prompts.SYSTEM_PROMPT) == (not draw and not hold)
+
+    on_page(check)
+
+
+def test_only_the_exact_form_is_a_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = ("draw 500 450 a tree", "hold 500 450 800 Record", "hold 500 450 800 ms")
+    for line in lines:
+        assert actions.is_command(line)
+    for line in ("draw a tree", "draw 5 lots", "hold on 5", "hold the 2 doors"):
+        assert not actions.is_command(line)
+    # The desktop prompt offers neither, and its mice cannot do them.
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    assert not any(map(actions.is_command, lines))
+
+
+def test_the_bar_names_the_action() -> None:
+    assert describe(parse_action("draw 500 450 a tree")) == "draw a tree"
+    assert describe(parse_action("hold 5 5 800 Rec"), chinese=True) == "长按 Rec"

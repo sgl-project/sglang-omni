@@ -1,0 +1,527 @@
+"""Speech request, playback, and interruption behavior across the SGLive gateway."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import unittest
+from array import array
+from collections.abc import AsyncIterator
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+import pytest
+from fastapi import WebSocket
+from gateway import server
+from gateway.bar.state import BarProcess
+from gateway.browser_sender import EVENT_HIGH_WATER, BrowserSender
+from gateway.session import gateway as gateway_module
+from gateway.session.memory import EventKind
+from gateway.session.tts import (
+    InterruptedSpeech,
+    SpeechConfig,
+    SpeechSynthesizer,
+    build_speech_request_body,
+    estimate_heard_prefix,
+    parse_pcm_headers,
+    speech_text_for_event,
+)
+
+SPEECH_URL = "http://speech.test/v1"
+
+
+def test_voice_cloning_reference_is_optional_and_can_omit_the_transcript() -> None:
+    voice = SpeechConfig(base_url=SPEECH_URL, model="custom", voice="speaker")
+    assert "references" not in build_speech_request_body(voice, "Hello")
+    clone = SpeechConfig(
+        base_url=SPEECH_URL, model="clone", voice="default", reference_audio="ref.wav"
+    )
+    assert build_speech_request_body(clone, "Hello")["references"] == [
+        {"audio_path": "ref.wav"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-Sample-Rate": "0"},
+        {"X-Channels": "-1"},
+        {"X-Bit-Depth": "24"},
+        {"X-Sample-Rate": "16k"},
+        {"X-Channels": "1.5"},
+        {"X-Bit-Depth": ""},
+    ],
+)
+def test_invalid_pcm_never_reaches_playback(headers: dict[str, str]) -> None:
+    with pytest.raises(ValueError):
+        parse_pcm_headers(httpx.Headers(headers))
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "done", "status": "failed", "answer": "Internal error"},
+        {"type": "done", "status": "stuck", "answer": "Retry limit"},
+        {"type": "done", "answer": "  Stuck: no effect"},
+        {"type": "done", "answer": "The model wrote no command for this request."},
+        {
+            "type": "done",
+            "answer": "The action limit was reached before the task was completed.",
+        },
+        {"type": "done", "answer": "The model stopped without completing the task."},
+        {"type": "done", "answer": 123},
+        {"type": "done", "answer": "  "},
+        {"type": "assistant_message", "kind": "question", "text": " "},
+        {"type": "assistant_message", "kind": "progress", "text": None},
+        {"type": "assistant_message", "kind": "internal", "text": "Thinking"},
+        {"type": "confirm_request", "action": {}},
+        {"type": "front_text", "text": "Already spoken"},
+        {"type": "error", "message": "Service unavailable"},
+    ],
+)
+def test_only_user_facing_text_is_spoken(event: dict[str, object]) -> None:
+    assert speech_text_for_event(event) is None
+
+
+@pytest.mark.parametrize(
+    ("action", "prompt"),
+    [
+        (
+            {"action": "click", "target": "Send"},
+            "Please confirm: click Send. Say yes or cancel.",
+        ),
+        (
+            {"action": "click", "target": "Pay", "again": True},
+            "This action already ran before. Please confirm: click Pay. Say yes or cancel.",
+        ),
+        (
+            {"action": "key", "key": "Enter", "label": "提交"},
+            "请确认：按下 Enter。请说确认或取消。",
+        ),
+        (
+            {"action": "type", "text": "好的", "again": True},
+            "这一步之前已经执行过。请确认：输入 好的。请说确认或取消。",
+        ),
+    ],
+)
+def test_confirmation_uses_the_action_language_and_repeat_warning(
+    action: dict[str, object], prompt: str
+) -> None:
+    event: dict[str, object] = {"type": "confirm_request", "action": action}
+    assert speech_text_for_event(event) == ("confirm", prompt)
+
+
+@pytest.mark.parametrize(
+    ("text", "played_seconds", "total_seconds", "expected"),
+    [
+        ("Hello", 0.0, 1.0, ""),
+        ("你好世界", 1.5, 3.0, "你好"),
+        ("Hello world!", 0.75, 1.0, "Hello"),
+        ("Hello", 0.5, 1.0, "He"),
+        ("All done.", 1.0, 1.0, "All done."),
+        ("请打开这个文件", 1.0, None, "请打开这"),
+        ("请打开这个文件看看。", 2.0, None, "请打开这个文件看看"),
+        ("Ready to start now", 1.0, None, "Ready to start"),
+        ("你好 OK!", 0.55, None, "你好"),
+        ("你好", 20.0, None, "你"),
+        ("好", 1.0, None, ""),
+    ],
+)
+def test_heard_prefix_respects_playback_and_word_boundaries(
+    text: str, played_seconds: float, total_seconds: float | None, expected: str
+) -> None:
+    assert estimate_heard_prefix(text, played_seconds, total_seconds) == expected
+
+
+class PcmStream(httpx.AsyncByteStream):
+    """Deliver arbitrary fragments and optionally hold the response open for barge-in."""
+
+    def __init__(self, *chunks: bytes, pause: bool = False) -> None:
+        self.chunks: tuple[bytes, ...] = chunks
+        self.pause: bool = pause
+        self.paused: asyncio.Event = asyncio.Event()
+        self.closed: bool = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self.chunks:
+            yield chunk
+        if self.pause:
+            self.paused.set()
+            await asyncio.Event().wait()
+        else:
+            pass
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.events: list[dict[str, object]] = []
+        self.response: httpx.Response = httpx.Response(200, content=bytes(48000))
+        self.elapsed_seconds: float = 0.0
+        self.enterContext(patch.dict(os.environ, TTS_API_KEY="speech-only"))
+        self.session_log: Path = (
+            Path(self.enterContext(TemporaryDirectory())) / "session.jsonl"
+        )
+        self.enterContext(
+            patch.multiple(
+                gateway_module,
+                DESKTOP=False,
+                DUMP_DIR=None,
+                MACOS=False,
+                LISTEN_AHEAD=False,
+                SESSION_LOG=self.session_log,
+                TTS_BASE_URL=SPEECH_URL,
+                TTS_MODEL="clone",
+                TTS_VOICE="speaker",
+                TTS_REF_AUDIO="voice.wav",
+                TTS_REF_TEXT="Hello",
+            )
+        )
+        self.enterContext(
+            patch.multiple(
+                server,
+                DESKTOP=False,
+                MACOS=False,
+                FRONT_WS="",
+                TTS_BASE_URL=SPEECH_URL,
+            )
+        )
+        client = httpx.AsyncClient(transport=httpx.MockTransport(self.respond))
+        self.addAsyncCleanup(client.aclose)
+        with patch.object(gateway_module, "ModelClient", return_value=client):
+            self.gateway: gateway_module.Gateway = gateway_module.Gateway()
+        assert self.gateway.tts is not None
+        self.synthesizer: SpeechSynthesizer = self.gateway.tts
+        self.synthesizer.clock = lambda: self.elapsed_seconds
+        self.socket: AsyncMock = AsyncMock(spec=WebSocket, headers={})
+        self.socket.send_text.side_effect = self.receive_text
+        self.gateway.clients.add(self.socket)
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return self.response
+
+    def receive_text(self, text: str) -> None:
+        self.events.append(json.loads(text))
+
+    async def finish_stream(self) -> None:
+        task = self.synthesizer.active_task
+        assert task is not None
+        await asyncio.wait_for(task, timeout=5)
+
+    async def test_stereo_request_reassembles_frames_without_logging_audio(
+        self,
+    ) -> None:
+        pcm = bytes(range(256)) * 25
+        stream = PcmStream(pcm[:1], pcm[1:7], pcm[7:])
+        self.response = httpx.Response(
+            200, headers={"X-Sample-Rate": "16000", "X-Channels": "2"}, stream=stream
+        )
+        bar = Mock(spec=BarProcess)
+        self.gateway.bar = bar
+        question: dict[str, object] = {
+            "type": "assistant_message",
+            "kind": "question",
+            "text": "  Which day? ",
+        }
+        await self.gateway.broadcast(question)
+        await self.finish_stream()
+        (request,) = self.requests
+        assert request.method == "POST"
+        assert request.url == f"{SPEECH_URL}/audio/speech"
+        assert request.headers["Authorization"] == "Bearer speech-only"
+        assert json.loads(request.content) == {
+            "model": "clone",
+            "voice": "speaker",
+            "input": "Which day?",
+            "stream": True,
+            "response_format": "pcm",
+            "references": [{"audio_path": "voice.wav", "text": "Hello"}],
+        }
+        assert self.events[0] == question
+        assert self.events[-1] == {
+            "type": "tts_done",
+            "speech_id": 1,
+            "duration_s": 0.1,
+        }
+        received = bytearray()
+        for event in self.events[1:-1]:
+            assert event["type"] == "tts_audio" and event["speech_id"] == 1
+            assert (event["sample_rate"], event["channels"]) == (16000, 2)
+            encoded_pcm = event["pcm"]
+            assert isinstance(encoded_pcm, str)
+            chunk = base64.b64decode(encoded_pcm, validate=True)
+            assert 0 < len(chunk) <= 4096 and len(chunk) % 4 == 0
+            received.extend(chunk)
+        assert received == pcm
+        await self.gateway.stop("button")
+        assert [call.args[0]["type"] for call in bar.send.call_args_list] == [
+            "assistant_message",
+            "stopped",
+        ]
+        logged = [
+            json.loads(line.split(" ", 1)[1])["type"]
+            for line in self.session_log.read_text().splitlines()
+        ]
+        assert logged == ["assistant_message", "tts_done", "tts_stop", "stopped"]
+
+    async def test_mic_interrupts_queued_audio_after_stream_completion_once(
+        self,
+    ) -> None:
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        assert self.events[1]["sample_rate"] == 24000
+        assert self.events[1]["channels"] == 1
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        await self.gateway.on_mic(loud)
+        await self.gateway.on_mic(loud)
+        assert self.events[-3:] == [
+            {"type": "tts_done", "speech_id": 1, "duration_s": 1.0},
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"},
+            {"type": "speech_started"},
+        ]
+        assert self.gateway.memory.recent_lines() == [
+            "  you: done Hello world.",
+            '  conversation: Assistant speech interrupted after 0.5s (heard: "Hello...")',
+        ]
+
+    async def test_in_flight_interruption_is_limited_to_delivered_pcm(self) -> None:
+        stream = PcmStream(bytes(24000), pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        assert await self.synthesizer.speak("请打开报告", "progress") == 1
+        await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        self.elapsed_seconds = 3.0
+        interrupted = await self.synthesizer.cancel("voice")
+        assert stream.closed
+        assert interrupted == InterruptedSpeech(
+            speech_id=1,
+            text="请打开报告",
+            played_seconds=0.5,
+            heard_prefix="请打",
+            reason="voice",
+        )
+        assert await self.synthesizer.cancel("button") is None
+        assert [event["type"] for event in self.events].count("tts_stop") == 1
+        assert all(event["type"] != "tts_done" for event in self.events)
+        assert len(self.gateway.memory.events) == 1
+        assert self.gateway.memory.events[0].kind is EventKind.DIALOGUE
+
+    async def test_stop_before_first_complete_frame_records_no_heard_words(
+        self,
+    ) -> None:
+        stream = PcmStream(b"\x01", pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        await self.gateway.broadcast(
+            {"type": "confirm_request", "action": {"action": "click", "target": "Send"}}
+        )
+        await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        self.elapsed_seconds = 3.0
+        await self.gateway.stop("button")
+        assert stream.closed
+        assert [event["type"] for event in self.events] == [
+            "confirm_request",
+            "tts_stop",
+            "stopped",
+        ]
+        assert self.gateway.memory.lines() == [
+            "  conversation: Assistant speech interrupted before playback (button)"
+        ]
+
+    async def test_final_reply_supersedes_progress_without_a_false_interruption(
+        self,
+    ) -> None:
+        stream = PcmStream(b"\x00\x01", pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        await self.gateway.broadcast(
+            {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+        )
+        await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        assert await self.synthesizer.speak("  ", "done") is None
+        assert not stream.closed
+        self.response = httpx.Response(200, content=bytes(2400))
+        await self.gateway.broadcast({"type": "done", "answer": "All done."})
+        await self.finish_stream()
+        assert stream.closed
+        assert self.events[1]["type"] == "tts_audio"
+        assert self.events[3] == {
+            "type": "tts_stop",
+            "speech_id": 1,
+            "reason": "superseded",
+        }
+        assert self.events[4]["speech_id"] == 2
+        assert self.events[-1] == {
+            "type": "tts_done",
+            "speech_id": 2,
+            "duration_s": 0.05,
+        }
+        self.elapsed_seconds = 0.05
+        assert await self.synthesizer.cancel("speech_started") is None
+        assert self.events[-1]["type"] == "tts_done"
+        assert self.gateway.memory.lines() == []
+
+    async def test_non_user_stops_never_record_an_interruption(self) -> None:
+        for reason in ("superseded", "shutdown", "disconnect"):
+            with self.subTest(reason=reason):
+                self.events.clear()
+                await self.synthesizer.speak("Hello", "done")
+                await self.gateway.stop(reason)
+                types = [event["type"] for event in self.events]
+                assert types == (
+                    ["tts_stop", "stopped"] if reason == "superseded" else ["stopped"]
+                )
+                assert self.gateway.memory.lines() == []
+
+    async def test_barge_in_during_supersession_also_stops_the_new_reply(self) -> None:
+        """A final answer could start after the listener interrupted a progress update."""
+        stream = PcmStream(b"\x00\x01", pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        await self.synthesizer.speak("Checking", "progress")
+        await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        self.response = httpx.Response(200, content=bytes(2400))
+        await asyncio.gather(
+            self.gateway.broadcast({"type": "done", "answer": "All done."}),
+            self.gateway.on_mic(array("h", [2000] * 2048).tobytes()),
+        )
+        assert stream.closed
+        assert self.events[-1] == {"type": "speech_started"}
+        assert [event["type"] for event in self.events].count("tts_audio") == 1
+        assert self.synthesizer.active_state is None
+
+    async def test_answer_arriving_while_user_is_speaking_is_not_spoken(
+        self,
+    ) -> None:
+        """A task finishing mid-utterance must not talk over the listener."""
+        loud = array("h", [2000] * 2048).tobytes()
+        await self.gateway.on_mic(loud)
+        assert self.gateway.speech
+        await self.gateway.broadcast({"type": "done", "answer": "All done."})
+        assert self.events[-1] == {"type": "done", "answer": "All done."}
+        assert self.requests == []
+        assert self.synthesizer.active_task is None
+        self.gateway.speech.clear()
+        await self.gateway.broadcast({"type": "done", "answer": "Next answer."})
+        await self.finish_stream()
+        assert len(self.requests) == 1
+        assert self.events[-1]["type"] == "tts_done"
+
+    async def test_broadcast_waits_for_blocked_browser_before_starting_speech(
+        self,
+    ) -> None:
+        """Speech waits until blocked browser queues clear and skips if speech starts meanwhile."""
+        release = asyncio.Event()
+        delivered: list[str] = []
+
+        async def slow_send(text: str) -> None:
+            await release.wait()
+            delivered.append(text)
+
+        self.socket.send_text.side_effect = slow_send
+        sender = BrowserSender(self.socket)
+        self.gateway.browser_senders[self.socket] = sender
+        try:
+            for index in range(EVENT_HIGH_WATER):
+                sender.enqueue("action", f'{{"type":"action","id":{index}}}')
+            blocked_broadcast = asyncio.create_task(
+                self.gateway.broadcast({"type": "done", "answer": "After delivery."})
+            )
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert not blocked_broadcast.done()
+            assert self.requests == []
+            release.set()
+            await asyncio.wait_for(blocked_broadcast, timeout=5)
+            await self.finish_stream()
+            assert len(self.requests) == 1
+
+            release.clear()
+            for index in range(EVENT_HIGH_WATER):
+                sender.enqueue("action", f'{{"type":"action","id":{index}}}')
+            interrupted_broadcast = asyncio.create_task(
+                self.gateway.broadcast({"type": "done", "answer": "Too late."})
+            )
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert not interrupted_broadcast.done()
+            mic_task = asyncio.create_task(
+                self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            )
+            await asyncio.sleep(0)
+            release.set()
+            await asyncio.wait_for(
+                asyncio.gather(interrupted_broadcast, mic_task), timeout=5
+            )
+            assert len(self.requests) == 1
+            assert self.synthesizer.active_task is None
+        finally:
+            release.set()
+            await sender.stop()
+            self.gateway.browser_senders.pop(self.socket, None)
+
+    async def test_last_browser_disconnect_closes_the_stream(self) -> None:
+        stream = PcmStream(b"\x00\x01", pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        await self.synthesizer.speak("Hello", "done")
+        await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        other = AsyncMock(spec=WebSocket, headers={})
+        other.receive.return_value = self.socket.receive.return_value = {
+            "type": "websocket.disconnect"
+        }
+        with patch.object(server, "gateway", self.gateway):
+            await server.client_socket(other)
+            assert not stream.closed
+            await server.client_socket(self.socket)
+        assert stream.closed
+        assert self.gateway.memory.lines() == []
+        assert not self.session_log.exists()
+        await self.gateway.broadcast({"type": "done", "answer": "No listener"})
+        assert self.synthesizer.active_task is None
+
+    async def test_http_and_pcm_failures_leave_text_and_allow_another_reply(
+        self,
+    ) -> None:
+        for response in (
+            httpx.Response(503),
+            httpx.Response(200, headers={"X-Bit-Depth": "8"}, content=b"invalid"),
+        ):
+            self.response = response
+            with self.assertLogs("gateway.session.tts", level="WARNING") as warnings:
+                await self.gateway.broadcast(
+                    {"type": "done", "answer": "Still visible"}
+                )
+                await self.finish_stream()
+            assert "TTS request failed for speech_id=" in warnings.output[0]
+            assert await self.synthesizer.cancel("button") is None
+        assert [event["type"] for event in self.events] == ["done", "done"]
+        self.response = httpx.Response(200, content=bytes(2400))
+        await self.gateway.broadcast({"type": "done", "answer": "Recovered"})
+        await self.finish_stream()
+        assert self.events[-1]["type"] == "tts_done"
+
+    async def test_speech_does_not_fall_back_to_executor_credentials(self) -> None:
+        for tts_key in (None, "  "):
+            env = {"EXECUTOR_API_KEY": "executor-only"}
+            if tts_key is not None:
+                env["TTS_API_KEY"] = tts_key
+            else:
+                pass
+            with patch.dict(os.environ, env, clear=True):
+                await self.synthesizer.speak("Hello", "done")
+                await self.finish_stream()
+        assert len(self.requests) == 2
+        assert all("Authorization" not in request.headers for request in self.requests)
+
+    async def test_native_client_is_rejected_before_startup(self) -> None:
+        with (
+            patch.object(server, "NATIVE_CLIENT", True),
+            pytest.raises(RuntimeError, match="leave --tts-base-url unset"),
+        ):
+            async with server.lifespan(server.app):
+                pytest.fail("Native playback was accepted")

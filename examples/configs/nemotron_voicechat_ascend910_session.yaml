@@ -1,5 +1,6 @@
 config_cls: NemotronVoiceChatDuplexPipelineConfig
 model_path: nvidia/NVIDIA-NemotronLabs-VoiceChat-11B
+max_sessions: 1
 
 stages:
   thinker:

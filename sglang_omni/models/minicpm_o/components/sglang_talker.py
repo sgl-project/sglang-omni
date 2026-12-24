@@ -4,16 +4,25 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import nullcontext
+from dataclasses import replace
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_context import (
+    forward_context,
+    get_forward_context,
+)
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.llama import LlamaForCausalLM
 from torch import nn
 from transformers import LlamaConfig, PretrainedConfig
 
+from sglang_omni.models.minicpm_o.components.npu_talker_attention import (
+    TalkerPagedAttention,
+)
 from sglang_omni.models.minicpm_o.components.talker import (
     MiniCPMTTSProjector,
     build_tts_condition,
@@ -22,6 +31,9 @@ from sglang_omni.models.minicpm_o.components.talker import (
 
 class MiniCPMOTalkerForCausalLM(nn.Module):
     """MiniCPM-o TTS llama backbone emitting s3tokenizer codec tokens."""
+
+    capture_aux_hidden_states: bool = False
+    use_device_lengths: bool = False
 
     def __init__(
         self,
@@ -86,6 +98,11 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
         # note (0xtoward): SGLang's prefill graph setup looks for the decoder here.
         return self.llama.model
 
+    def set_dflash_layers_to_capture(self, layer_ids: list[int]) -> None:
+        """Capture the residual stream after each named layer for a DSpark draft."""
+        self.capture_aux_hidden_states = True
+        self.llama.model.layers_to_capture = [layer_id + 1 for layer_id in layer_ids]
+
     def build_condition_embeddings(
         self, tts_token_ids: torch.Tensor, tts_hidden: torch.Tensor
     ) -> torch.Tensor:
@@ -109,21 +126,43 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
         **kwargs: object,
     ) -> LogitsProcessorOutput:
         """Consume projected embeddings; extra keywords follow the runner interface."""
-        if forward_batch.forward_mode.is_decode():
+        forward_mode = forward_batch.forward_mode
+        # Decode and speculative verify feed sampled codec ids; prefill feeds condition embeddings.
+        if forward_mode.is_decode() or forward_mode.is_target_verify():
             input_embeds = self.emb_code(input_ids)
         elif input_embeds is None:
             input_embeds = forward_batch.input_embeds
         else:
             pass
 
-        hidden_states = self.llama.model(
-            input_ids=input_ids,
-            positions=positions,
-            forward_batch=forward_batch,
-            input_embeds=input_embeds,
-        )
+        if (
+            self.use_device_lengths
+            and forward_mode.is_decode()
+            and get_forward_context().attn_backend.graph_mode
+        ):
+            active_context = get_forward_context()
+            paged_attention = TalkerPagedAttention(
+                active_context.attn_backend, input_ids.shape[0]
+            )
+            attention_scope = forward_context(
+                replace(active_context, attn_backend=paged_attention)
+            )
+        else:
+            attention_scope = nullcontext()
+        with attention_scope:
+            hidden_states = self.llama.model(
+                input_ids=input_ids,
+                positions=positions,
+                forward_batch=forward_batch,
+                input_embeds=input_embeds,
+            )
+        if self.capture_aux_hidden_states:
+            hidden_states, aux_hidden_states = hidden_states
+            captured_hidden_states = torch.cat(aux_hidden_states, dim=-1)
+        else:
+            captured_hidden_states = None
 
-        if forward_batch.forward_mode.is_extend():
+        if forward_mode.is_extend() and not forward_mode.is_target_verify():
             extend_seq_lens = forward_batch.extend_seq_lens
             if extend_seq_lens is not None:
                 last_indices = (
@@ -139,8 +178,14 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
             pass
 
         logits = self.head_code(hidden_states)
+        # note (ratish): every draw of the talker samples from fp32 logits, as its sample graphs do.
         return LogitsProcessorOutput(
-            next_token_logits=logits, hidden_states=hidden_states
+            next_token_logits=logits.float(),
+            hidden_states=(
+                hidden_states
+                if captured_hidden_states is None
+                else captured_hidden_states
+            ),
         )
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:

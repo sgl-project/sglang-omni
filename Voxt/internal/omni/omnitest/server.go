@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,6 +138,9 @@ func final(o Opts, w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	record(o, Record{Event: "final", Host: r.Host, Fields: fields, Samples: samples, Audio: audio})
+	if err := waitAtTestGate(r.Context(), o, "final", samples); err != nil || r.Context().Err() != nil {
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	fl, _ := w.(http.Flusher)
@@ -151,6 +155,15 @@ func final(o Opts, w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 		return
 	case ModeCrashFinal:
+		if o.ExitDelay > 0 {
+			// Error the Final to the client so its lease releases (idle)
+			// before the process exits (unloaded): the in-use crash's
+			// otherwise racy idle-first order then happens every run.
+			_, _ = io.WriteString(w, `data: {"type":"error","error":{"type":"server_error","code":"transcription_failed","message":"Transcription failed."}}`+"\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			flush()
+			time.Sleep(o.ExitDelay)
+		}
 		os.Exit(3)
 	}
 	for end := time.Now().Add(o.Delay); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
@@ -161,7 +174,7 @@ func final(o Opts, w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, ":\n\n")
 		flush()
 	}
-	if o.Mode == ModeError || o.FailFrom > 0 && n >= o.FailFrom {
+	if o.Mode == ModeError || o.FailFrom > 0 && n >= o.FailFrom || o.FailAt == n {
 		_, _ = io.WriteString(w, `data: {"type":"error","error":{"type":"server_error","code":"transcription_failed","message":"Transcription failed."}}`+"\n\n")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 		return
@@ -171,6 +184,9 @@ func final(o Opts, w http.ResponseWriter, r *http.Request) {
 		language = "Chinese"
 	}
 	text := strings.ReplaceAll(o.Text, "{n}", strconv.Itoa(n))
+	if fields["prompt"] == "" && o.NoPromptText != "" {
+		text = o.NoPromptText
+	}
 	if o.Echo && fields["prompt"] != "" {
 		text += strings.Join(strings.Split(fields["prompt"], "\n"), "，") + "。"
 	}
@@ -234,11 +250,13 @@ func realtime(o Opts, w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(v)
 		_ = c.Write(ctx, websocket.MessageText, b)
 	}
-	samples, next, language, prompt := 0, 1600, "", ""
+	samples, next, language := 0, 1600, ""
+	fields := map[string]string{}
 	segs := 0
 	stalled := false
 	defer func() {
-		record(o, Record{Event: "live", Host: r.Host, Samples: samples, Fields: map[string]string{"language": language, "prompt": prompt}})
+		fields["language"] = language
+		record(o, Record{Event: "live", Host: r.Host, Samples: samples, Fields: fields})
 		// The runtime forwards stderr to its log: a test can wait for
 		// the session's end instead of polling the record file.
 		fmt.Fprintf(os.Stderr, "live session ended: %d samples\n", samples)
@@ -253,16 +271,21 @@ func realtime(o Opts, w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var ev struct {
-			Type    string         `json:"type"`
-			Audio   string         `json:"audio"`
-			Session map[string]any `json:"session"`
+			Type        string         `json:"type"`
+			Audio       string         `json:"audio"`
+			StartSample int            `json:"start_sample"`
+			Session     map[string]any `json:"session"`
 		}
 		_ = json.Unmarshal(b, &ev)
 		switch ev.Type {
 		case "session.update":
 			language, _ = ev.Session["language"].(string)
-			prompt, _ = ev.Session["prompt"].(string)
-			send(map[string]any{"type": "transcription_session.updated"})
+			for _, k := range []string{"prompt", "final_prompt"} {
+				if v, ok := ev.Session[k].(string); ok {
+					fields[k] = v
+				}
+			}
+			send(map[string]any{"type": "transcription_session.updated", "session_id": "fake-session"})
 			stalled = o.LiveStall
 		case "input_audio_buffer.append":
 			pcm, err := base64.StdEncoding.DecodeString(ev.Audio)
@@ -281,13 +304,27 @@ func realtime(o Opts, w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				segs++
-				send(map[string]any{"type": "transcription.segment", "segment_id": 0, "text": fmt.Sprintf("partial %d", samples/1600), "is_final": false})
+				text := fmt.Sprintf("partial %d", samples/1600)
+				if o.LiveMarkup {
+					text = "[S01] " + text + "[2.62]"
+				}
+				send(map[string]any{"type": "transcription.segment", "segment_id": 0, "text": text, "is_final": false})
 			}
+		case "input_audio_buffer.final_start":
+			start := strconv.Itoa(ev.StartSample)
+			if fields["final_start"] != "" {
+				start = fields["final_start"] + "," + start
+			}
+			fields["final_start"] = start
 		case "input_audio_buffer.commit":
 			send(map[string]any{"type": "transcription.segment", "segment_id": 0, "text": "live final", "is_final": true})
 		case "transcription.done":
 			if !o.LiveDrop {
-				send(map[string]any{"type": "transcription.completed", "text": "live final"})
+				text := "live final"
+				if o.LiveMarkup {
+					text = o.Text
+				}
+				send(map[string]any{"type": "transcription.completed", "text": text})
 			}
 			return
 		}
@@ -309,7 +346,8 @@ func pcmRMS(pcm []byte) float64 {
 }
 
 // timestamps finds the 512-sample chunks over speechRMS, joined into
-// ranges.
+// ranges; one shorter than the request's min_speech_duration_ms is left
+// out, as the server leaves it out.
 func timestamps(o Opts, w http.ResponseWriter, r *http.Request) {
 	if o.Mode == ModeVADError {
 		http.Error(w, `{"detail":"Voice activity detection failed."}`, http.StatusInternalServerError)
@@ -331,6 +369,9 @@ func timestamps(o Opts, w http.ResponseWriter, r *http.Request) {
 		fields[k] = v[0]
 	}
 	record(o, Record{Event: "vad-timestamps", Host: r.Host, Fields: fields, Samples: len(pcm) / 2})
+	if err := waitAtTestGate(r.Context(), o, "vad", len(pcm)/2); err != nil || r.Context().Err() != nil {
+		return
+	}
 	type ts struct {
 		Start int `json:"start"`
 		End   int `json:"end"`
@@ -346,7 +387,30 @@ func timestamps(o Opts, w http.ResponseWriter, r *http.Request) {
 			out = append(out, ts{i * 512, (i + 1) * 512})
 		}
 	}
+	shortest, _ := strconv.Atoi(fields["min_speech_duration_ms"])
+	out = slices.DeleteFunc(out, func(t ts) bool { return (t.End-t.Start)*1000 < shortest*16000 })
 	_ = json.NewEncoder(w).Encode(map[string]any{"sample_rate": 16000, "timestamps": out})
+}
+
+func waitAtTestGate(ctx context.Context, o Opts, event string, samples int) error {
+	if o.GateURL == "" {
+		return nil
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, o.GateURL, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-Omnitest-Event", event)
+	request.Header.Set("X-Omnitest-Samples", strconv.Itoa(samples))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("test gate answered %d", response.StatusCode)
+	}
+	return nil
 }
 
 // vadStream answers each binary message of float32 samples with a
