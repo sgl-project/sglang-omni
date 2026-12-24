@@ -91,6 +91,8 @@ _BAD_REQUEST_MARKERS = (
     "Native generation request ",
     "Native chat request rejected: ",
     "Invalid UMM request: ",
+    # The reason Python gives when request text with an unpaired surrogate cannot be sent as UTF-8.
+    "surrogates not allowed",
 )
 _BAD_REQUEST_PATTERNS = (
     re.compile(
