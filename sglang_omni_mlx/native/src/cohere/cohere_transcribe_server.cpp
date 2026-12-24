@@ -10,7 +10,8 @@
 //
 // Request fields beside the audio: language (an ISO code or an English name),
 // use_punctuation, max_new_tokens, temperature, chunk_duration,
-// min_chunk_duration, stream and include_generation_metadata. With
+// min_chunk_duration, stream and include_generation_metadata. Without
+// chunk_duration, audio past 35 s is cut into chunks of at most 35 s. With
 // vad_model_directory (a Silero VAD checkpoint), long audio is cut at speech
 // by vad_threshold, vad_min_speech_ms, vad_min_silence_ms, vad_speech_pad_ms,
 // vad_merge_gap_seconds and vad_max_chunk_seconds, all required then.
@@ -52,13 +53,13 @@ public:
     } else {
     }
     options.chunk_duration_seconds =
-        asr_service::NumberField(form, "chunk_duration")
-            .value_or(options.chunk_duration_seconds);
+        asr_service::NumberField(form, "chunk_duration");
     options.min_chunk_duration_seconds =
         asr_service::NumberField(form, "min_chunk_duration")
             .value_or(options.min_chunk_duration_seconds);
-    if (!std::isfinite(options.chunk_duration_seconds) ||
-        options.chunk_duration_seconds <= 0 ||
+    if ((options.chunk_duration_seconds.has_value() &&
+         (!std::isfinite(*options.chunk_duration_seconds) ||
+          *options.chunk_duration_seconds <= 0)) ||
         !std::isfinite(options.min_chunk_duration_seconds) ||
         options.min_chunk_duration_seconds < 0) {
       throw std::invalid_argument(

@@ -28,8 +28,11 @@ struct CohereOptions {
   int max_new_tokens = 0;
   // Zero decodes greedily.
   float temperature = 0.0f;
-  // The energy-cut chunk length for long audio and the shortest chunk.
-  float chunk_duration_seconds = 1200.0f;
+  // Longer audio is cut into chunks of about this, each at the quietest point
+  // within 5 s of its end. Without it, chunks are at most the model's 35 s
+  // window, and the last at least 4 s.
+  std::optional<float> chunk_duration_seconds;
+  // Shorter chunks are padded with silence.
   float min_chunk_duration_seconds = 1.0f;
   // Long audio cut at speech with this Silero VAD instead of at the quietest
   // point, as Voxt's voice-activity strategy does; no speech is no text.

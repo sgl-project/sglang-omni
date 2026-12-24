@@ -27,8 +27,12 @@ namespace mx = mlx::core;
 namespace {
 
 // The energy-cut search around a chunk end and its smallest window.
-constexpr float kChunkSearchSeconds = 5.0f;
-constexpr float kChunkEnergyWindowMilliseconds = 100.0f;
+constexpr size_t kChunkSearchSamples = 5 * omni_common::kSampleRate;
+constexpr size_t kChunkEnergyWindowSamples = omni_common::kSampleRate / 10;
+// The checkpoint's max_audio_clip_s: the model skips words of longer audio.
+constexpr size_t kModelWindowSamples = 35 * omni_common::kSampleRate;
+// The model writes words for a sliver of closing silence.
+constexpr size_t kMinTailSamples = 4 * omni_common::kSampleRate;
 
 // [start, end) sample ranges: audio up to chunk_seconds is one chunk; longer
 // audio is cut at the quietest 100 ms within 5 s of each chunk end.
@@ -41,9 +45,6 @@ EnergyCutChunks(const std::vector<float> &samples, float chunk_seconds) {
   } else {
   }
   const size_t max_chunk = static_cast<size_t>(chunk_seconds * sample_rate);
-  const size_t search = static_cast<size_t>(kChunkSearchSeconds * sample_rate);
-  const size_t energy_window = static_cast<size_t>(
-      kChunkEnergyWindowMilliseconds * sample_rate / 1000.0f);
   std::vector<std::pair<size_t, size_t>> chunks;
   size_t start = 0;
   while (start < total) {
@@ -53,13 +54,13 @@ EnergyCutChunks(const std::vector<float> &samples, float chunk_seconds) {
       break;
     } else {
     }
-    const size_t search_start =
-        std::max(start, end > search ? end - search : 0);
-    const size_t search_end = std::min(total, end + search);
+    const size_t search_start = std::max(
+        start, end > kChunkSearchSamples ? end - kChunkSearchSamples : 0);
+    const size_t search_end = std::min(total, end + kChunkSearchSamples);
     size_t cut = end;
-    if (search_end - search_start > energy_window) {
-      cut = omni_common::QuietestAudioPosition(samples, search_start,
-                                               search_end, energy_window);
+    if (search_end - search_start > kChunkEnergyWindowSamples) {
+      cut = omni_common::QuietestAudioPosition(
+          samples, search_start, search_end, kChunkEnergyWindowSamples);
     } else {
     }
     cut = std::max(cut, start + static_cast<size_t>(omni_common::kSampleRate));
@@ -128,7 +129,11 @@ CohereTranscriber::Transcribe(const std::vector<float> &samples,
       cuts_at_speech
           ? silero_vad::SegmentSpeech(*options.voice_activity_detector, samples,
                                       options.speech_segments)
-          : EnergyCutChunks(samples, options.chunk_duration_seconds);
+      : options.chunk_duration_seconds.has_value()
+          ? EnergyCutChunks(samples, *options.chunk_duration_seconds)
+          : omni_common::BoundedEnergyCutChunks(
+                samples, kModelWindowSamples, kChunkSearchSamples,
+                kChunkEnergyWindowSamples, kMinTailSamples);
   // Note (khazic): of several energy-cut chunks, one shorter than the minimum
   // is padded with silence; speech segments and a single chunk are decoded as
   // cut.
