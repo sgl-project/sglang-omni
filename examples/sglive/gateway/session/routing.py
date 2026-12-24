@@ -21,6 +21,7 @@ from gateway.router import (
     ENGLISH_SELECT_ALL,
     ENGLISH_UNDO,
     KEYS,
+    PAGE_KEYS,
     instant,
     route_request,
     shortcut_key,
@@ -390,6 +391,19 @@ class Routing:
                     self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
                     return
+                if (
+                    route.get("key") in PAGE_KEYS.values()
+                    and text.strip().rstrip("。.!！ ") in PAGE_KEYS
+                ):
+                    # note (Ruilin Gao): PageDown in a focused editor can move the caret instead of scrolling the page.
+                    if MACOS and page.is_text_field(self.input_focus):
+                        route = {"action": "look"}
+                    elif not DESKTOP and not await page.evaluate(
+                        "document.activeElement === document.body || document.activeElement === document.documentElement"
+                    ):
+                        route = {"action": "look"}
+                    if self.pending is not asyncio.current_task():
+                        return
                 look = route["action"] == "look"
                 # A step planned on a window that is no longer in front would be cancelled; plan again instead.
                 if run and DESKTOP and self.tabs.page.foreground() != planned_on:
@@ -635,6 +649,15 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
+            elif kind in ("goto", "clear_click_marker"):
+                if self.request_target != (page, page.url):
+                    raise PlaywrightError(
+                        "The page changed before the command was ready"
+                    )
+                if kind == "goto":
+                    await self.executor.execute(action)
+                else:
+                    await self.executor.mark(None)
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
