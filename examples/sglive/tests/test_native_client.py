@@ -223,3 +223,100 @@ def test_native_microphone_timeout_preserves_text_connection_with_error(
         socket.close.assert_not_awaited()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["nonzero", "timeout", "cancelled"])
+def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
+) -> None:
+    """An interrupted or failed swiftc compile must not leave a corrupt cached binary."""
+
+    async def run() -> None:
+        cache_dir = tmp_path / "sglive-native-mic"
+        executable = cache_dir / "sglive-native-mic"
+        monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", "")
+        monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(native_client.shutil, "which", lambda _: "/usr/bin/swiftc")
+        if failure == "timeout":
+            monkeypatch.setattr(native_client, "STARTUP_SECONDS", 0.02)
+
+        started = asyncio.Event()
+        killed = asyncio.Event()
+        reaped = asyncio.Event()
+        attempt = 0
+
+        async def fake_swiftc(*args: object, **kwargs: object) -> Mock:
+            nonlocal attempt
+            attempt += 1
+            out_path = Path(str(args[args.index("-o") + 1]))
+            process = Mock()
+            if attempt == 1:
+                out_path.write_bytes(b"corrupt-partial-binary")
+                if failure == "nonzero":
+                    process.returncode = 1
+                    process.communicate = AsyncMock(return_value=(b"", b"link failed"))
+                    process.kill = Mock()
+                    process.wait = AsyncMock(return_value=1)
+                else:
+                    process.returncode = None
+
+                    def kill() -> None:
+                        killed.set()
+                        process.returncode = -9
+
+                    async def wait() -> int:
+                        await killed.wait()
+                        reaped.set()
+                        return -9
+
+                    async def communicate() -> tuple[bytes, bytes]:
+                        started.set()
+                        await asyncio.Event().wait()
+                        return b"", b""
+
+                    process.kill = Mock(side_effect=kill)
+                    process.wait = AsyncMock(side_effect=wait)
+                    process.communicate = communicate
+                return process
+
+            out_path.write_bytes(b"valid-native-mic-binary")
+            process.returncode = 0
+            process.communicate = AsyncMock(return_value=(b"", b""))
+            process.kill = Mock()
+            process.wait = AsyncMock(return_value=0)
+            return process
+
+        spawn = AsyncMock(side_effect=fake_swiftc)
+        monkeypatch.setattr(native_client.asyncio, "create_subprocess_exec", spawn)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+
+        if failure == "nonzero":
+            with pytest.raises(RuntimeError):
+                await client.microphone_executable()
+        elif failure == "timeout":
+            with pytest.raises(TimeoutError):
+                await client.microphone_executable()
+            assert killed.is_set() and reaped.is_set()
+        else:
+            task = asyncio.create_task(client.microphone_executable())
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert killed.is_set() and reaped.is_set()
+
+        assert not executable.exists()
+        assert [item for item in cache_dir.iterdir() if item.is_file()] == []
+
+        built = await client.microphone_executable()
+        assert built == str(executable)
+        assert executable.read_bytes() == b"valid-native-mic-binary"
+        assert [item.name for item in cache_dir.iterdir() if item.is_file()] == [
+            "sglive-native-mic"
+        ]
+        assert spawn.await_count == 2
+
+        assert await client.microphone_executable() == str(executable)
+        assert spawn.await_count == 2
+
+    asyncio.run(run())

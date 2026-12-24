@@ -12,8 +12,13 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Ask, Executor, Tabs
+from gateway.executor import actions
+from gateway.executor import browser as executor_browser
+from gateway.executor import executor, model
+from gateway.executor import prompts as executor_prompts
+from gateway.executor.executor import Ask, Executor
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image
 
 
@@ -57,13 +62,13 @@ def test_cli_main_enables_execution_and_asks_free_text_separately_from_confirmat
 def line_executor(
     monkeypatch: pytest.MonkeyPatch, replies: list[str], ask: Ask | None = None
 ) -> tuple[Executor, list[str], list[asyncio.Event]]:
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "MACOS", False)
-    monkeypatch.setattr(executor, "STYLE", "line")
-    monkeypatch.setattr(executor, "PREFILL", False)
-    monkeypatch.setattr(executor, "DUMP_DIR", None)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    patch_all(monkeypatch, "executor", "DUMP_DIR", None)
     monkeypatch.setattr(executor, "MAX_STEPS", 30)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page = Mock()
     page.foreground.return_value = "window"
     page.elements = AsyncMock(return_value=[])
@@ -101,10 +106,10 @@ def line_executor(
 def test_browser_dialogue_rules_stay_on_their_command_lines() -> None:
     # Next to the typing rules, they made Qwen submit a form with its dropdown still on the placeholder.
     for word in ("question", "progress", "clarification"):
-        assert word not in executor.LINE_RULES.lower()
+        assert word not in executor_prompts.LINE_RULES.lower()
     commands = dict(
         line.split(" ", 1)
-        for line in executor.BROWSER_LINES.splitlines()
+        for line in executor_prompts.BROWSER_LINES.splitlines()
         if " " in line
     )
     assert "then continue" in commands["progress"]
@@ -113,8 +118,8 @@ def test_browser_dialogue_rules_stay_on_their_command_lines() -> None:
 
 
 def test_desktop_rules_say_to_ask_instead_of_guessing() -> None:
-    assert executor.COMMUNICATION_RULES in executor.DESKTOP_RULES
-    assert "instead of guessing" in executor.COMMUNICATION_RULES
+    assert executor_prompts.COMMUNICATION_RULES in executor_prompts.DESKTOP_RULES
+    assert "instead of guessing" in executor_prompts.COMMUNICATION_RULES
 
 
 def test_progress_is_not_a_screen_action_or_an_unverified_done(
@@ -350,7 +355,7 @@ def test_native_question_reply_is_paired_with_its_call_id_and_kept_in_task_conte
             return "Personal account"
 
         agent, prompts, closed = line_executor(monkeypatch, [], ask)
-        monkeypatch.setattr(executor, "STYLE", "tools")
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
         agent.may_act.set()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent.http = client
@@ -395,7 +400,7 @@ def test_xml_question_resumes_with_its_reply_and_discards_later_calls(
             return "Europe"
 
         agent, prompts, closed = line_executor(monkeypatch, [], ask)
-        monkeypatch.setattr(executor, "STYLE", "tools")
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
         agent.may_act.set()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent.http = client
@@ -465,7 +470,7 @@ def test_progress_after_gui_keeps_screen_feedback_on_its_matching_result(
             )
 
         agent, prompts, closed = line_executor(monkeypatch, [])
-        monkeypatch.setattr(executor, "STYLE", "tools")
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
         agent.may_act.set()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent.http = client
@@ -574,7 +579,7 @@ def test_done_after_copy_does_not_claim_the_click_had_no_effect(
             assert await agent.run("Copy the link") == "Copied"
             assert "NO EFFECT:" not in prompts[1]
         else:
-            monkeypatch.setattr(executor, "STYLE", "tools")
+            patch_all(monkeypatch, "executor", "STYLE", "tools")
             async with httpx.AsyncClient(
                 transport=httpx.MockTransport(respond)
             ) as client:
@@ -732,5 +737,151 @@ def test_progress_keeps_explicit_click_totals_and_ordered_proposal_review(
         assert [call.args[0]["element"] for call in agent.execute.await_args_list] == (
             ["Left"] * 3 if group_width == 1 else ["Left", "Right"] * 2
         )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["type", "append"])
+@pytest.mark.parametrize("newline", ["", "\n"])
+def test_encoded_text_preserves_literal_command_lines_and_unicode(
+    monkeypatch: pytest.MonkeyPatch, kind: str, newline: str
+) -> None:
+    async def run() -> None:
+        literal = '  Quiz   heading\nquestion 1 of 5\nprogress report\n"quotes" `ticks` \\path\t中文 e\u0301 👨‍👩‍👧‍👦\u2028next\u2029last\n  '
+        wire = f"\t\u00a0{kind}_json {json.dumps(literal, ensure_ascii=False)}{newline}"
+        ask = AsyncMock(return_value="Should not be asked")
+        agent, prompts, closed = line_executor(
+            monkeypatch, [wire, "done Finished\n"], ask
+        )
+        agent.may_act.set()
+        assert await agent.run("Enter the supplied document") == "Finished"
+        agent.execute.assert_awaited_once_with({"action": kind, "text": literal})
+        history_line = next(
+            line for line in prompts[1].splitlines() if line.startswith(f"{kind}_json ")
+        )
+        _, _, history_payload = history_line.partition(" ")
+        _, end = json.JSONDecoder().raw_decode(history_payload)
+        assert actions.parse_action(f"{kind}_json {history_payload[:end]}") == {
+            "action": kind,
+            "text": literal,
+        }
+        assert "Quiz   heading" in history_line and "\\u0020" not in history_line
+        ask.assert_not_awaited()
+        assert not [
+            call
+            for call in agent.emit.await_args_list
+            if call.args[0]["type"] == "assistant_message"
+        ]
+
+    asyncio.run(run())
+
+
+def test_encoded_text_waits_for_complete_chunks_then_keeps_real_message_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        first = "Quiz\nquestion 1 of 5\nprogress report"
+        last = "\nappendix\nquestion 2 of 5\n"
+        ask = AsyncMock(return_value="Blue")
+        agent, prompts, closed = line_executor(
+            monkeypatch, ["", "done Finished\n"], ask
+        )
+        encoded = "type_json " + json.dumps(first)
+
+        async def deltas(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            index = len(prompts)
+            prompts.append(text)
+            try:
+                if index == 0:
+                    for fragment in (encoded[:7], encoded[7:19], encoded[19:-1]):
+                        yield fragment
+                        agent.execute.assert_not_awaited()
+                    yield encoded[-1:] + "\nappend_json " + json.dumps(last)
+                    yield "\nprogress Document is ready\nquestion Which color?\nkey Enter\n"
+                else:
+                    yield "done Finished\n"
+            finally:
+                closed[index].set()
+
+        async def answer(question: str) -> str:
+            assert closed[0].is_set()
+            assert question == "Which color?"
+            assert [call.args[0] for call in agent.execute.await_args_list] == [
+                {"action": "type", "text": first},
+                {"action": "append", "text": last},
+            ]
+            return "Blue"
+
+        ask.side_effect = answer
+        monkeypatch.setattr(agent, "deltas", deltas)
+        agent.may_act.set()
+        assert (
+            await agent.run("Enter the document, then choose its color") == "Finished"
+        )
+        ask.assert_awaited_once_with("Which color?")
+        assert agent.execute.await_count == 2
+        assert [
+            call.args[0]
+            for call in agent.emit.await_args_list
+            if call.args[0]["type"] == "assistant_message"
+        ] == [
+            {
+                "type": "assistant_message",
+                "kind": "progress",
+                "text": "Document is ready",
+            }
+        ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '"Quiz\\nquestion 1 of 5',
+        '"Quiz\\qprogress report"',
+        '"Quiz" "question 1 of 5"',
+        '"Quiz" key Enter',
+        "null",
+        "false",
+        "123",
+        "[]",
+        "{}",
+        '"Quiz\nquestion Which color?\nkey Enter\n',
+    ],
+)
+@pytest.mark.parametrize("kind", ["type_json", "append_json"])
+def test_invalid_encoded_text_never_types_or_executes_its_suffix(
+    monkeypatch: pytest.MonkeyPatch, payload: str, kind: str
+) -> None:
+    async def run() -> None:
+        ask = AsyncMock(return_value="Blue")
+        agent, prompts, closed = line_executor(
+            monkeypatch, [f"{kind} {payload}", "done Recovered\n"], ask
+        )
+        agent.may_act.set()
+        assert await agent.run("Enter a document") == "Recovered"
+        agent.execute.assert_not_awaited()
+        ask.assert_not_awaited()
+        assert "FAILED:" in prompts[1]
+
+    asyncio.run(run())
+
+
+def test_encoded_multiline_text_counts_as_one_action_at_the_line_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        literal = "Quiz\nquestion 1 of 5\nprogress report\nclick 500 500 Submit"
+        agent, prompts, closed = line_executor(
+            monkeypatch,
+            ["type_json " + json.dumps(literal) + "\nkey Enter\n", "done Finished\n"],
+        )
+        monkeypatch.setattr(model, "MAX_LINES", 1)
+        agent.may_act.set()
+        assert await agent.run("Enter the document") == "Finished"
+        agent.execute.assert_awaited_once_with({"action": "type", "text": literal})
 
     asyncio.run(run())

@@ -123,7 +123,8 @@ const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${l
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
 let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
-let playCtx = null, playAt = 0, confirmationId;
+let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "", confirmationId;
+let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
@@ -231,6 +232,8 @@ function describe(action = {}) {
     case "enter": return "按 Return 确认";
     case "scroll": return `滚动屏幕${action.direction ? `（${action.direction}）` : ""}`;
     case "drag": return `拖动${target}`;
+    case "draw": return "用画笔绘制";
+    case "long_press": return `长按${target}`;
     case "open_app": return `打开 ${action.name || name || "应用"}`;
     case "switch_tab": return `切换至第 ${action.index || "指定"} 个标签页`;
     case "goto":
@@ -409,23 +412,40 @@ draw();
 function stopPlayback() {
   if (playCtx) { playCtx.close(); playCtx = null; }
   playAt = 0;
+  playKind = "";
 }
 function stopAll() {
   clearSubtitle();
   subtitlesBlocked = true;
   cancelPendingPointerMotion();
   send({ type: "stop" });
+  stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
   stopPlayback();
 }
-function playPcm(b64) {
-  if (!playCtx) { playCtx = new AudioContext({ sampleRate: 24000 }); useSpeaker(); }
+function playPcm(b64, sampleRate = 24000, channels = 1, kind = "front") {
+  if (playCtx && playSampleRate !== sampleRate) stopPlayback();
+  if (!playCtx) {
+    playCtx = new AudioContext({ sampleRate });
+    playSampleRate = sampleRate;
+    useSpeaker();
+  }
   const raw = atob(b64);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
-  const buffer = playCtx.createBuffer(1, pcm.length, 24000);
-  const channel = buffer.getChannelData(0);
-  for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768;
+  const frames = Math.floor(pcm.length / channels);
+  if (!frames) return;
+  playKind = kind;
+  const buffer = playCtx.createBuffer(channels, frames, sampleRate);
+  if (channels === 1) {
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < frames; i++) channel[i] = pcm[i] / 32768;
+  } else {
+    for (let index = 0; index < channels; index++) {
+      const channel = buffer.getChannelData(index);
+      for (let i = 0; i < frames; i++) channel[i] = pcm[i * channels + index] / 32768;
+    }
+  }
   const source = playCtx.createBufferSource(); source.buffer = buffer; source.connect(playCtx.destination);
   playAt = Math.max(playAt, playCtx.currentTime); source.start(playAt); playAt += buffer.duration;
 }
@@ -542,7 +562,19 @@ ws.onmessage = (message) => {
     (e.tabs || []).forEach((title, i) => { const tab = document.createElement("span"); tab.className = "tab" + (i === e.active ? " active" : ""); tab.textContent = title; $("tabs").appendChild(tab); });
     return;
   }
-  if (e.type === "front_audio") { playPcm(e.pcm); return; }
+  if (e.type === "front_audio") { playPcm(e.pcm, 24000, 1, "front"); return; }
+  if (e.type === "tts_audio") {
+    if (typeof e.speech_id === "number" && e.speech_id <= stoppedSpeechId) return;
+    activeSpeechId = Math.max(activeSpeechId, e.speech_id || 0);
+    playPcm(e.pcm, e.sample_rate || 24000, e.channels || 1, "tts");
+    return;
+  }
+  if (e.type === "tts_stop") {
+    stoppedSpeechId = Math.max(stoppedSpeechId, e.speech_id || activeSpeechId);
+    if (playKind === "tts") stopPlayback();
+    return;
+  }
+  if (e.type === "tts_done") { return; }
   log(JSON.stringify(e));
   if (e.type === "front_text") { caption(e.text, "front"); return; }
   if (e.type === "assistant_message") {
@@ -562,6 +594,8 @@ ws.onmessage = (message) => {
     return;
   }
   if (e.type === "speech_started") {
+    stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
+    if (playKind === "tts") stopPlayback();
     pendingSpeech = true;
     $("heard").textContent = "…";
     $("voiceState").textContent = taskActive ? "正在听你说话 · 操作暂缓" : "正在听你说话…";
@@ -622,7 +656,7 @@ ws.onmessage = (message) => {
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
-    $("confirmText").textContent = `${e.action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${describe(e.action)}？${e.desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`;
+    $("confirmText").textContent = `${e.action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${describe(e.action)}${e.action.checkout ? "（结账页面）" : ""}？${e.desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`;
     if (pendingAction) setActionStatus(pendingAction, "waiting");
     setTaskState("working", "等待你的确认");
   }
@@ -644,6 +678,7 @@ ws.onmessage = (message) => {
   if (e.type === "stopped") {
     clearSubtitle();
     subtitlesBlocked = true;
+    stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
     stopPlayback();
     if (taskActive || pendingSpeech) finishTask("stopped", "已停止", stopReasons[e.reason] || "当前操作已停止");
     $("voiceState").textContent = "等待指令";

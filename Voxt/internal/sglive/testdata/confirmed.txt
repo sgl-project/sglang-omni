@@ -1,12 +1,14 @@
+< {"type": "ready", "screen": "browser"}
 > {"pid":1,"type":"hello"}
-> {"text":"send the form","type":"text"}
-< {"type": "user_text", "text": "send the form", "partial": false}
-< {"type": "phase", "phase": "routing"}
-< {"type": "task", "text": "send the form", "route": "look"}
-< {"type": "phase", "phase": "observing"}
-< {"type": "action_started", "action_id": 1, "step": 0, "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "px": [294.40000000000003, 576.0], "px_end": null, "desktop_point": null, "desktop_end_point": null}
-< {"type": "confirm_request", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "id": 2, "desktop": false}
+> {"id":"r1","text":"send the form","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "send the form", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "send the form", "route": "look"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"request": "r1", "type": "action_started", "action_id": 1, "step": 0, "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "px": [294.40000000000003, 576.0], "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r1", "type": "confirm_request", "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "id": 2, "desktop": false}
 > {"id":2,"ok":true,"type":"confirm"}
-< {"type": "action", "t": 1797993184.9209511, "px": [294.40000000000003, 576.0], "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 212.0950829994399, "exec_ms": 0.8142909937305376, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 2, "p50": 286.1, "p90": 299.4}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 3, "p50": 2.3, "p90": 16.8}, "model_ms": {"n": 3, "p50": 211.4, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 3, "p50": 0, "p90": 0}}}
-< {"type": "phase", "phase": "verifying"}
-< {"type": "done", "status": "completed", "answer": "Sent."}
+< {"request": "r1", "type": "action", "t": 1798029856.4781115, "px": [294.40000000000003, 576.0], "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 204.857799995807, "exec_ms": 1.777500001480803, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "click", "x": 230, "y": 720, "element": "Submit"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 2, "p50": 374.0, "p90": 394.8}, "action_interval_ms": {"n": 1, "p50": 15.3, "p90": 15.3}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 3, "p50": 57.9, "p90": 58.1}, "model_ms": {"n": 3, "p50": 204.9, "p90": 211.9}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 3, "p50": 0, "p90": 0}, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "phase", "phase": "verifying"}
+< {"request": "r1", "type": "done", "status": "completed", "answer": "Sent."}
+< {"type": "ended", "request": "r1"}
