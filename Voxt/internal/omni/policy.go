@@ -252,10 +252,27 @@ var mossTail = regexp.MustCompile(`^\s*(?:\d+[.,]\d+|S\d+)\]`)
 // plainText is MOSS's text without those tags when it was asked for
 // plain text; other models', and MOSS's other tasks', as it is.
 func (a *ASR) plainText(text string) string {
-	if a.spec.Kind != kindMoss || a.spec.ASR.Instruction != mossPlain {
+	if !a.wantsPlainText() {
 		return text
 	}
 	return stripTags(text)
+}
+
+// wantsPlainText: a is MOSS asked for plain text, not for its other tasks.
+func (a *ASR) wantsPlainText() bool {
+	return a.spec.Kind == kindMoss && a.spec.ASR.Instruction == mossPlain
+}
+
+// contextFor is the context of a Final request with the audio pcm. Past the
+// 30 s MOSS encodes at once it often translates when asked for plain text (7
+// of 89 English recordings came out in Spanish, Russian, Korean or
+// Vietnamese; asked not to translate, just as many) and never did with the
+// prompt it was trained on, whose tags plainText removes as well.
+func (a *ASR) contextFor(context string, pcm []byte) string {
+	if !a.wantsPlainText() || len(pcm) <= mossWindowBytes {
+		return context
+	}
+	return mossDiarizePrompt + strings.TrimPrefix(context, mossPlain)
 }
 
 // stripTags is text without MOSS's tags.
@@ -263,7 +280,13 @@ func (a *ASR) plainText(text string) string {
 var mossCut = regexp.MustCompile(`\[[S\d.,]*$`)
 
 func stripTags(text string) string {
-	return joinParts(mossTag.Split(mossTail.ReplaceAllString(text, ""), -1))
+	var parts []string
+	// The server puts a line break between the chunks of a long recording,
+	// and each chunk's text can begin with a bare tail of its own.
+	for chunk := range strings.SplitSeq(text, "\n") {
+		parts = append(parts, mossTag.Split(mossTail.ReplaceAllString(chunk, ""), -1)...)
+	}
+	return joinParts(parts)
 }
 
 func itoa(v int) string { return strconv.Itoa(v) }

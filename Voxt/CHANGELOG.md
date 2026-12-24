@@ -20,6 +20,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Changed
 - **Storage** warns about unencrypted history and meetings before a library export. On desktops with settings transfer, a separate panel shows what will change before you import, sync or undo settings.
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
+- **MOSS-Transcribe-Diarize is faster on short recordings**: the speech model used to pad every recording with silence to 30 seconds and process all of it; it now skips most of that silence. On 448 public test recordings of 2 to 78 seconds on an M4 MacBook Air, recognition took about 0.7x the time, and about 0.4x for recordings under 5 seconds, with about the same accuracy.
+- **MOSS-Transcribe-Diarize recognises long recordings sooner**: when you recognise a recording again, or more than a minute is left to recognise after you stop, Voxt sends it whole instead of in 60-second pieces one after another, and the speech model recognises the pieces together. On 10 test recordings of about 2 to 14 minutes on an M4 MacBook Air this took about 0.7x the time with faster transcription off and 0.85x with it on, with about the same accuracy. While it runs, the speech model uses up to 1.6 GB more memory.
+- **Faster transcription for MOSS-Transcribe-Diarize starts from the live preview**: when you stop, the speech model checks the preview's text against the recording instead of writing every word again. Its draft model now loads in 8 bits.
+- **MOSS-Transcribe-Diarize keeps you waiting less after recordings of 30 to 60 seconds**: once you have spoken for 30 seconds, the speech model starts on those 30 seconds while you go on. On 7 test recordings of 36 to 58 seconds on an M4 MacBook Air, the wait after stopping fell from about 1.5 to 1.0 seconds, with the same text.
+- **MOSS-Transcribe-Diarize often has the text ready when you stop**: when you pause for 0.3 seconds, the speech model already recognises everything so far, and if you stop without saying more, Voxt uses that. On 7 test recordings of 22 to 45 seconds on an M4 MacBook Air, stopped 0.6 seconds after the last word, the wait fell from about 0.9 to 0.4 seconds, with the same text; after recordings under 15 seconds there was almost none. The speech model does a little more work while you record.
+- **MOSS-Transcribe-Diarize keeps long English recordings in English**: it sometimes wrote an English recording of more than 30 seconds in Spanish, Russian or another language. On 89 English test recordings of that length this happened in 7 before and in none now. In long Chinese recordings, numbers are now more often written as Chinese characters.
 
 ### Fixed
 - **Dictionary terms with a remote MOSS-Transcribe-Diarize**: a hosted or self-hosted MOSS-Transcribe-Diarize service got none of the dictionary's terms. Voxt now sends the 20 most recently changed terms of at most 30 characters as hotwords, and a self-hosted server whose model is named `…/MOSS-Transcribe-Diarize` no longer has its instruction replaced by the recognition prompt.
@@ -66,6 +72,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 变更
 - **存储**页会在导出资料库前提示文件包含未加密的历史记录和会议内容。支持配置迁移的桌面端可在单独的面板中预览导入、同步或撤销将产生的改动。
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
+- **MOSS-Transcribe-Diarize 识别短录音更快**：以前语音识别模型会把每段录音用静音补到 30 秒，再全部处理一遍；现在会跳过其中大部分静音。在 M4 MacBook Air 上用 448 段 2 到 78 秒的公开录音测试，识别用时约为原来的 0.7 倍，5 秒以内的录音约为 0.4 倍，准确率基本不变。
+- **MOSS-Transcribe-Diarize 识别长录音更快**：重新识别录音，或停止后还有超过 1 分钟要识别时，Voxt 把它整段发给语音识别模型，不再按 60 秒一段逐段发送，模型会把各段一起识别。在 M4 MacBook Air 上用 10 段约 2 到 14 分钟的录音测试，关闭转录加速时用时约为原来的 0.7 倍，开启时约为 0.85 倍，准确率基本不变。识别时语音识别模型最多多占约 1.6 GB 内存。
+- **MOSS-Transcribe-Diarize 的转录加速会利用实时预览**：停止后，语音识别模型先拿预览里的文字和录音核对，不再从头逐字生成。草稿模型改为以 8bit 载入。
+- **用 MOSS-Transcribe-Diarize 录 30 到 60 秒，停止后等得更短**：说满 30 秒后，语音识别模型会趁你继续说话，先处理这 30 秒。在 M4 MacBook Air 上用 7 段 36 到 58 秒的录音测试，停止后的等待从约 1.5 秒降到 1.0 秒，文字不变。
+- **用 MOSS-Transcribe-Diarize 录音，停止时文字往往已经好了**：说话停顿 0.3 秒，语音识别模型就先识别到此为止的录音；如果没再说话就停止，Voxt 直接用这份结果。在 M4 MacBook Air 上用 7 段 22 到 45 秒的录音测试，说完 0.6 秒后停止，等待从约 0.9 秒降到 0.4 秒，文字不变；15 秒以内的录音几乎不用等。录音时语音识别模型会多做一点计算。
+- **MOSS-Transcribe-Diarize 不再把较长的英文录音写成别的语言**：以前超过 30 秒的英文录音，有时会被写成西班牙语、俄语等语言。用 89 段这样的英文录音测试，以前有 7 段出错，现在一段也没有。较长的中文录音里，数字会更多地写成汉字。
 
 #### 修复
 - **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。

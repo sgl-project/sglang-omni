@@ -120,6 +120,10 @@ type ASRTuning struct {
 	// SpeechOnly: the model gets only the speech Silero finds (speech.go),
 	// as Whisper and MOSS invent words for audio without any.
 	SpeechOnly bool
+	// PauseFinal: a live session runs the Final once the user has been silent
+	// this long, and Stop takes it when nothing was said since
+	// (pause_final.go). It needs SpeechOnly and Silero. 0: only after Stop.
+	PauseFinal time.Duration
 	// SkipSpeechFree: a request whose audio has no speech is not made
 	// (speechFree): told the language, Qwen3-ASR writes its context, or
 	// words of its own, for it.
@@ -279,11 +283,15 @@ var specs = []Spec{
 	{
 		ID: ASRMoss, Repo: "OpenMOSS-Team/MOSS-Transcribe-Diarize", Revision: "704aa4a9c304e8520be88901e0d1960158ef5b15",
 		Kind: kindMoss, Binary: "moss_transcribe_diarize_server", Languages: []string{"zh", "en"}, ASR: func() *ASRTuning {
-			t := streamTuning(60)
+			// One request up to the server's limit: it cuts a longer one
+			// at its pauses into chunks of at most 60 s and decodes them
+			// together.
+			t := streamTuning(1200)
 			t.ContextTerms, t.ContextChars = 500, 8000
 			t.Hotwords = true
 			t.Instruction = mossPlain
 			t.SpeechOnly = true
+			t.PauseFinal = 300 * time.Millisecond
 			return t
 		}(),
 	},

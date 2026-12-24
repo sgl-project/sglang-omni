@@ -154,6 +154,11 @@ mlx::core::array ConvolveTransposed(const mlx::core::array &x,
                                     const mlx::core::array &phases, int stride,
                                     int kernel_size, int padding = 0);
 
+// Runs bfloat16 matmuls by a matrix of bits in groups of group_size at the
+// three row counts for which MLX's CUDA backend compiles its own kernel (up to
+// 16, 32 and 64), about 30 s of NVRTC each, so that no request waits for them.
+void WarmQuantizedMatmul(int group_size, int bits);
+
 // Folds every batch norm module.norm_name (running statistics, weight, bias)
 // into the module's depthwise_conv before it, giving that convolution a bias,
 // and drops the norm's tensors.

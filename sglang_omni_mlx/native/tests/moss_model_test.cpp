@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -65,5 +66,26 @@ int main() {
                "the prequantized projection's scales must be preserved");
   RequireEqual(loaded.at(projection + ".biases"), quantized[2],
                "the prequantized projection's biases must be preserved");
+
+  // 5 s of audio: every frame up to a multiple of 40, then one in 8, each in
+  // the middle of the frames it stands for.
+  const moss::KeptFrames kept = moss::ThinSilence(250, 1500);
+  Require(kept.positions.size() == 433 && kept.log_counts.size() == 433,
+          "a 5 s window keeps 280 frames and 153 of the other 1220");
+  Require(kept.positions[279] == 279 && kept.log_counts[279] == 0.0f,
+          "the audio and the start of its silence are kept whole");
+  Require(kept.positions[280] == 284 && kept.positions[281] == 292,
+          "the later silence keeps one frame in 8");
+  double represented_frame_count = 0.0;
+  for (const float log_count : kept.log_counts) {
+    represented_frame_count += std::exp(log_count);
+  }
+  Require(std::abs(represented_frame_count - 1500.0) < 0.01,
+          "the kept frames stand for the whole window");
+  Require(moss::ThinSilence(268, 1500).positions.size() == 433 &&
+              moss::ThinSilence(269, 1500).positions.size() == 468,
+          "audio of nearly the same length keeps as many frames");
+  Require(moss::ThinSilence(1490, 1500).positions.size() == 1500,
+          "a window without later silence keeps every frame");
   return 0;
 }

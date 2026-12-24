@@ -48,6 +48,11 @@ constexpr const char *kDefaultPrompt =
 // stride sets how many samples make one audio token.
 constexpr int kWhisperEncoderStride = 2;
 constexpr int kPrefillStepTokens = 2048;
+constexpr int kEncoderLengthStepSamples =
+    kDenseFrameStep * kWhisperEncoderStride * kHopLength;
+// The silence a shorter window carries after its audio, rounded up to a whole
+// second; EncodeAudio extends it to 30 s.
+constexpr int kWindowSilenceSeconds = 1;
 // Note (Dayuxiaoshui): Voxt's final-pass budget, 28 tokens per second of
 // audio plus headroom, clamped.
 constexpr double kDefaultTokensPerAudioSecond = 28.0;
@@ -60,6 +65,22 @@ constexpr int kDefaultMaxTokens = 8192;
 // Note (Dayuxiaoshui): Voxt's final pass cuts at these lengths.
 constexpr float kChunkDurationSeconds = 1200.0f;
 constexpr float kMinChunkDurationSeconds = 1.0f;
+// Note (XXXXRT666): with independent_chunks, a final pass longer than 65 s is
+// cut into chunks of at most 60 s, at the quietest 400 ms of the last 10 s
+// before each limit (a pause between sentences rather than a breath, where MOSS
+// keeps the sentences on both sides), with a last chunk of at least 5 s, and up
+// to 4 chunks decode as rows of one batch. Audio up to 65 s stays whole, as
+// Voxt's 60 s requests with their 5 s cut search do. Other requests keep the
+// 1200 s chunks, so a speaker keeps one label.
+constexpr float kIndependentChunkSeconds = 60.0f;
+constexpr float kIndependentWholeSeconds = 65.0f;
+constexpr float kIndependentCutSearchSeconds = 10.0f;
+constexpr float kIndependentCutWindowMilliseconds = 400.0f;
+constexpr float kIndependentMinTailSeconds = 5.0f;
+// Note (XXXXRT666): on a 14-minute recording, 8 rows a batch took the server
+// to 4.8 GB and 4 rows to 3.6 GB, as Qwen3-ASR's 60 s chunks do, for 16% more
+// time.
+constexpr size_t kChunkBatchRows = 4;
 // Note (Dayuxiaoshui): a cut lands on the quietest 100 ms within 5 s of the
 // chunk boundary, as MLXAudio's splitter cuts.
 constexpr float kCutSearchSeconds = 5.0f;
@@ -99,6 +120,13 @@ struct AudioChunk {
   std::vector<float> samples;
   double offset_seconds = 0.0;
 };
+
+// The samples of the window features for sample_count samples of audio.
+int WindowSampleCount(int sample_count) {
+  const int whole_seconds = (sample_count + kSampleRate - 1) / kSampleRate;
+  return std::min(kWhisperWindowSampleCount,
+                  (whole_seconds + kWindowSilenceSeconds) * kSampleRate);
+}
 
 std::vector<float> PaddedTo(std::vector<float> samples, size_t min_samples) {
   if (samples.size() < min_samples) {
@@ -239,6 +267,7 @@ MossTranscriber::MossTranscriber(const std::filesystem::path &model_directory,
     : model_(model_directory), tokenizer_(model_directory) {
   if (!draft.directory.empty()) {
     draft_.emplace(draft, model_.decoder().config());
+    draft_bits_ = draft.quantization_bits;
   } else {
   }
   for (char digit = '0'; digit <= '9'; ++digit) {
@@ -302,6 +331,23 @@ std::vector<int> MossTranscriber::AudioSpanIds(int audio_token_count) const {
   return ids;
 }
 
+void MossTranscriber::WarmKernels() const {
+  model_.WarmQuantizedMatmuls();
+  if (draft_bits_ != 0) {
+    omni_common::WarmQuantizedMatmul(omni_common::kDraftQuantizationGroupSize,
+                                     draft_bits_);
+  } else {
+  }
+  // One recording of each length the encoder keeps frames in.
+  for (int sample_count = kEncoderLengthStepSamples;
+       sample_count <= kWhisperWindowSampleCount;
+       sample_count += kEncoderLengthStepSamples) {
+    mx::eval(PromptEmbeddings(
+        std::vector<float>(sample_count),
+        PromptIds(AudioTokenCount(sample_count), std::nullopt)));
+  }
+}
+
 std::vector<int>
 MossTranscriber::PromptIds(int audio_token_count,
                            const std::optional<std::string> &prompt) const {
@@ -328,35 +374,59 @@ MossTranscriber::PromptIds(int audio_token_count,
   return ids;
 }
 
-mx::array MossTranscriber::PromptEmbeddings(
-    const std::vector<float> &samples,
-    const std::optional<std::string> &prompt) const {
-  const int sample_count = static_cast<int>(samples.size());
+int MossTranscriber::AudioTokenCount(int sample_count) const {
   const int samples_per_token =
       kHopLength * kWhisperEncoderStride * model_.audio_merge_size();
-  std::vector<mx::array> windows;
-  std::vector<int> window_token_counts;
+  // Every window's own samples, so a short last window counts fewer.
+  int audio_token_count = 0;
   for (int start = 0; start < sample_count;
        start += kWhisperWindowSampleCount) {
     const int length =
         std::min(kWhisperWindowSampleCount, sample_count - start);
-    window_token_counts.push_back(
-        (std::max(1, length) - 1) / samples_per_token + 1);
-    windows.push_back(WhisperWindowFeatures(samples.data() + start, length,
-                                            model_.mel_bin_count()));
+    audio_token_count += (length - 1) / samples_per_token + 1;
   }
-  int audio_token_count = 0;
-  for (const int count : window_token_counts)
-    audio_token_count += count;
+  return audio_token_count;
+}
 
-  const std::vector<int> prompt_ids = PromptIds(audio_token_count, prompt);
+mx::array
+MossTranscriber::PromptEmbeddings(std::span<const float> samples,
+                                  std::span<const int> prompt_ids) const {
+  const int sample_count = static_cast<int>(samples.size());
   const int prompt_length = static_cast<int>(prompt_ids.size());
-  // Short windows keep their silent padding so the encoder's bidirectional
-  // attention sees the same context as the original runtime.
-  const mx::array audio_features =
-      model_.EncodeAudio(mx::stack(windows), window_token_counts);
   const mx::array token_embeddings = model_.decoder().EmbedTokens(
       mx::array(prompt_ids.data(), {1, prompt_length}, mx::int32));
+  std::vector<mx::array> encoded;
+  std::vector<mx::array> windows;
+  std::vector<int> window_token_counts;
+  const auto encode_windows = [&]() {
+    encoded.push_back(
+        model_.EncodeAudio(mx::stack(windows), window_token_counts));
+    windows.clear();
+    window_token_counts.clear();
+  };
+  for (int start = 0; start < sample_count;
+       start += kWhisperWindowSampleCount) {
+    const int length =
+        std::min(kWhisperWindowSampleCount, sample_count - start);
+    const int window_sample_count = WindowSampleCount(length);
+    // The whole windows of a recording are one batch; a shorter last window is
+    // encoded by itself.
+    if (window_sample_count < kWhisperWindowSampleCount && !windows.empty()) {
+      encode_windows();
+    } else {
+    }
+    windows.push_back(WhisperWindowFeatures(samples.data() + start, length,
+                                            model_.mel_bin_count(),
+                                            window_sample_count));
+    window_token_counts.push_back(AudioTokenCount(length));
+  }
+  if (windows.empty()) {
+    return token_embeddings;
+  } else {
+  }
+  encode_windows();
+  const mx::array audio_features = mx::concatenate(encoded, 0);
+
   const int hidden = token_embeddings.shape(2);
   // Note (Dayuxiaoshui): the digit markers between runs of audio placeholders
   // keep their own token embeddings.
@@ -401,33 +471,131 @@ mx::array MossTranscriber::PromptEmbeddings(
   return embeddings;
 }
 
+MossTranscriber::ChunkPrompt
+MossTranscriber::EncodePrompt(const std::vector<float> &samples,
+                              const MossOptions &options) const {
+  const std::vector<int> prompt_ids = PromptIds(
+      AudioTokenCount(static_cast<int>(samples.size())), options.prompt);
+  const auto begins_with = [](const auto &whole, const auto &beginning) {
+    return beginning.size() <= whole.size() &&
+           std::equal(beginning.begin(), beginning.end(), whole.begin());
+  };
+  if (prefilled_window_.has_value() &&
+      begins_with(samples, prefilled_window_->samples) &&
+      begins_with(prompt_ids, prefilled_window_->prompt_ids)) {
+    PrefilledWindow window = *prefilled_window_;
+    if (!options.keeps_prefilled_window) {
+      prefilled_window_.reset();
+    } else {
+    }
+    return {std::move(window.caches), std::move(window.draft_caches),
+            PromptEmbeddings(
+                std::span(samples).subspan(window.samples.size()),
+                std::span(prompt_ids).subspan(window.prompt_ids.size()))};
+  } else {
+    return {model_.decoder().NewCaches(),
+            draft_.has_value() ? draft_->NewCaches() : std::vector<KVCache>(),
+            PromptEmbeddings(samples, prompt_ids)};
+  }
+}
+
+void MossTranscriber::PrefillWindow(const std::vector<float> &samples,
+                                    const std::optional<std::string> &prompt,
+                                    const std::atomic<bool> &cancel) const {
+  if (samples.size() < kWhisperWindowSampleCount) {
+    return;
+  } else {
+  }
+  PrefilledWindow window;
+  window.samples.assign(samples.begin(),
+                        samples.begin() + kWhisperWindowSampleCount);
+  window.prompt_ids =
+      PromptIds(AudioTokenCount(kWhisperWindowSampleCount), prompt);
+  while (window.prompt_ids.back() != model_.audio_token_id()) {
+    window.prompt_ids.pop_back();
+  }
+  // The last recording's goes before this one's takes its memory.
+  prefilled_window_.reset();
+  ChunkPrompt chunk{model_.decoder().NewCaches(),
+                    draft_.has_value() ? draft_->NewCaches()
+                                       : std::vector<KVCache>(),
+                    PromptEmbeddings(window.samples, window.prompt_ids)};
+  if (draft_.has_value()) {
+    omni_common::DraftSequence sequence =
+        PrefillWithDraft(std::move(chunk), 0, cancel);
+    window.caches = std::move(sequence.target.caches);
+    window.draft_caches = std::move(sequence.draft_caches);
+  } else {
+    window.caches = Prefill(std::move(chunk), cancel).caches;
+  }
+  std::vector<mx::array> evaluated;
+  for (const std::vector<KVCache> *caches :
+       {&window.caches, &window.draft_caches}) {
+    for (const KVCache &cache : *caches) {
+      const std::vector<mx::array> arrays = cache.Arrays();
+      evaluated.insert(evaluated.end(), arrays.begin(), arrays.end());
+    }
+  }
+  mx::eval(evaluated);
+  prefilled_window_ = std::move(window);
+}
+
 PrefilledSequence
-MossTranscriber::Prefill(const mx::array &embeddings,
+MossTranscriber::Prefill(ChunkPrompt prompt,
                          const std::atomic<bool> &cancel) const {
-  // Note (Dayuxiaoshui): the last prompt token stays out of the chunked
-  // prefill, so its forward pass also gives the first logits.
+  const mx::array &embeddings = prompt.embeddings;
   const int prompt_length = embeddings.shape(1);
   const int hidden = embeddings.shape(2);
-  std::vector<KVCache> caches = model_.decoder().NewCaches();
+  std::vector<KVCache> &caches = prompt.caches;
   int processed = 0;
-  while (prompt_length - processed > 1) {
+  while (prompt_length - processed > kPrefillStepTokens) {
     if (cancel.load()) {
       throw GenerationCancelled();
     } else {
     }
-    const int step =
-        std::min(kPrefillStepTokens, prompt_length - processed - 1);
     mx::async_eval(model_.decoder().Forward(
-        mx::slice(embeddings, {0, processed, 0}, {1, processed + step, hidden}),
+        mx::slice(embeddings, {0, processed, 0},
+                  {1, processed + kPrefillStepTokens, hidden}),
         caches));
-    processed += step;
+    processed += kPrefillStepTokens;
   }
   const mx::array first_token =
       mx::argmax(model_.decoder().LastLogits(model_.decoder().Forward(
           mx::slice(embeddings, {0, processed, 0}, {1, prompt_length, hidden}),
           caches)));
   mx::async_eval({first_token});
-  return {std::move(caches), prompt_length, first_token};
+  const int cached_length = caches[0].offset();
+  return {std::move(caches), cached_length, first_token};
+}
+
+omni_common::DraftSequence
+MossTranscriber::PrefillWithDraft(ChunkPrompt prompt, int max_new_tokens,
+                                  const std::atomic<bool> &cancel) const {
+  const mx::array &embeddings = prompt.embeddings;
+  const int prompt_length = embeddings.shape(1);
+  std::vector<KVCache> &caches = prompt.caches;
+  std::vector<KVCache> &draft_caches = prompt.draft_caches;
+  std::optional<mx::array> hidden;
+  for (int processed = 0; processed < prompt_length;
+       processed += kPrefillStepTokens) {
+    if (cancel.load()) {
+      throw GenerationCancelled();
+    } else {
+    }
+    const int end = std::min(prompt_length, processed + kPrefillStepTokens);
+    hidden = draft_->Prefill(
+        model_.decoder(),
+        mx::slice(embeddings, {0, processed, 0}, {1, end, embeddings.shape(2)}),
+        caches, draft_caches);
+    mx::async_eval(*hidden);
+  }
+  const mx::array first_token =
+      mx::argmax(model_.decoder().LastLogits(*hidden));
+  mx::async_eval({first_token});
+  const int cached_length = caches[0].offset();
+  return {{std::move(caches), cached_length, first_token},
+          std::move(draft_caches),
+          max_new_tokens};
 }
 
 // Over a few notification chimes in a silent track the
@@ -477,6 +645,7 @@ MossTranscriber::ChunkResult(const ChunkOutput &output, int sample_count,
   result.generated_token_count = static_cast<int>(output.output_ids.size());
   result.finish_reason = output.finish_reason;
   result.draft_statistics = draft_statistics;
+  result.reused_prompt_token_count = output.reused_prompt_token_count;
   return result;
 }
 
@@ -485,18 +654,22 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
                                  const MossOptions &options, int max_new_tokens,
                                  double offset_seconds,
                                  const std::atomic<bool> &cancel) const {
-  const mx::array embeddings = PromptEmbeddings(samples, options.prompt);
+  ChunkPrompt prompt = EncodePrompt(samples, options);
   ChunkOutput output;
+  output.reused_prompt_token_count = prompt.caches[0].offset();
   const auto commit = [&](int token_id) {
     return Commit(output, token_id, options, max_new_tokens);
   };
   DraftStatistics draft_statistics;
   if (draft_.has_value()) {
-    draft_statistics =
-        draft_->Decode(model_.decoder(), embeddings, max_new_tokens,
-                       kPrefillStepTokens, commit, cancel);
+    std::vector<int> guessed_ids = tokenizer_.Encode(options.guessed_text);
+    guessed_ids.resize(
+        std::min(guessed_ids.size(), static_cast<size_t>(max_new_tokens)));
+    draft_statistics = draft_->Decode(
+        model_.decoder(), prompt.embeddings, guessed_ids, max_new_tokens,
+        kPrefillStepTokens, commit, cancel, prompt.caches, prompt.draft_caches);
   } else {
-    PrefilledSequence sequence = Prefill(embeddings, cancel);
+    PrefilledSequence sequence = Prefill(std::move(prompt), cancel);
     model_.decoder().DecodePlain(sequence.first_token, sequence.caches, 1.0f,
                                  commit, cancel);
   }
@@ -520,12 +693,56 @@ MossTranscriber::Transcribe(const std::vector<float> &samples,
   } else {
   }
   const int max_new_tokens = FinalMaxNewTokens(samples.size(), options);
+  std::vector<TranscriptionResult> results;
+  if (!options.independent_chunks) {
+    const std::vector<AudioChunk> chunks =
+        SplitAudio(samples, kChunkDurationSeconds, kMinChunkDurationSeconds);
+    MossOptions chunk_options = options;
+    if (chunks.size() > 1) {
+      // Note (XXXXRT666): the guess is of the whole audio, not of a chunk.
+      chunk_options.guessed_text.clear();
+    } else {
+    }
+    for (const AudioChunk &chunk : chunks) {
+      results.push_back(TranscribeChunk(chunk.samples, chunk_options,
+                                        max_new_tokens, chunk.offset_seconds,
+                                        cancel));
+      mx::clear_cache();
+    }
+  } else {
+    std::vector<std::vector<float>> chunks;
+    std::vector<double> offsets_seconds;
+    const std::vector<std::pair<size_t, size_t>> ranges =
+        samples.size() <=
+                static_cast<size_t>(kIndependentWholeSeconds * kSampleRate)
+            ? std::vector<std::pair<size_t, size_t>>{{0, samples.size()}}
+            : omni_common::BoundedEnergyCutChunks(
+                  samples,
+                  static_cast<size_t>(kIndependentChunkSeconds * kSampleRate),
+                  static_cast<size_t>(kIndependentCutSearchSeconds *
+                                      kSampleRate),
+                  static_cast<size_t>(kIndependentCutWindowMilliseconds *
+                                      kSampleRate / 1000.0f),
+                  static_cast<size_t>(kIndependentMinTailSeconds *
+                                      kSampleRate));
+    for (const auto &[start, end] : ranges) {
+      chunks.push_back(PaddedTo(
+          {samples.begin() + start, samples.begin() + end},
+          static_cast<size_t>(kMinChunkDurationSeconds * kSampleRate)));
+      offsets_seconds.push_back(static_cast<double>(start) / kSampleRate);
+    }
+    if (chunks.size() == 1) {
+      results.push_back(TranscribeChunk(chunks[0], options, max_new_tokens,
+                                        offsets_seconds[0], cancel));
+    } else {
+      results =
+          TranscribeChunksTogether(chunks, offsets_seconds, options, cancel);
+    }
+    mx::clear_cache();
+  }
   TranscriptionResult combined;
   combined.finish_reason = FinishReason::kStop;
-  for (const AudioChunk &chunk :
-       SplitAudio(samples, kChunkDurationSeconds, kMinChunkDurationSeconds)) {
-    TranscriptionResult result = TranscribeChunk(
-        chunk.samples, options, max_new_tokens, chunk.offset_seconds, cancel);
+  for (const TranscriptionResult &result : results) {
     const std::string text = StripUnicodeWhitespace(result.text);
     if (!text.empty()) {
       combined.text += (combined.text.empty() ? "" : "\n") + text;
@@ -535,25 +752,58 @@ MossTranscriber::Transcribe(const std::vector<float> &samples,
                              result.segments.end());
     combined.generated_token_count += result.generated_token_count;
     combined.draft_statistics += result.draft_statistics;
+    combined.reused_prompt_token_count += result.reused_prompt_token_count;
     // Note (Dayuxiaoshui): one truncated chunk cuts the whole transcript short.
     if (result.finish_reason == FinishReason::kLength) {
       combined.finish_reason = FinishReason::kLength;
     } else {
     }
-    mx::clear_cache();
   }
   return combined;
 }
 
+std::vector<TranscriptionResult> MossTranscriber::TranscribeChunksTogether(
+    const std::vector<std::vector<float>> &chunks,
+    const std::vector<double> &offsets_seconds, const MossOptions &options,
+    const std::atomic<bool> &cancel) const {
+  std::vector<TranscriptionResult> results(chunks.size());
+  for (size_t first = 0; first < chunks.size(); first += kChunkBatchRows) {
+    std::vector<DecodeRow> rows;
+    for (size_t chunk = first;
+         chunk < std::min(chunks.size(), first + kChunkBatchRows); ++chunk) {
+      rows.push_back({chunks[chunk], offsets_seconds[chunk],
+                      FinalMaxNewTokens(chunks[chunk].size(), options),
+                      &options, &cancel});
+    }
+    std::exception_ptr error;
+    DecodeRows(std::move(rows), [&](size_t row, BatchOutcome outcome) {
+      if (outcome.error) {
+        error = error ? error : outcome.error;
+      } else {
+        results[first + row] = std::move(*outcome.result);
+      }
+    });
+    if (error) {
+      std::rethrow_exception(error);
+    } else {
+    }
+    mx::clear_cache();
+  }
+  return results;
+}
+
 bool MossTranscriber::CanBatch(const std::vector<float> &samples,
                                const MossOptions &options) const {
-  if (draft_.has_value() || samples.empty()) {
+  if (samples.empty() ||
+      (draft_.has_value() && !options.guessed_text.empty())) {
     return false;
   } else if (options.window_offset_seconds.has_value()) {
     return options.max_new_tokens.value_or(0) > 0;
   } else {
-    return samples.size() <=
-           static_cast<size_t>(kChunkDurationSeconds * kSampleRate);
+    return samples.size() <= static_cast<size_t>((options.independent_chunks
+                                                      ? kIndependentWholeSeconds
+                                                      : kChunkDurationSeconds) *
+                                                 kSampleRate);
   }
 }
 
@@ -561,72 +811,100 @@ void MossTranscriber::TranscribeBatch(const std::vector<BatchRequest> &requests,
                                       const BatchFinished &on_finished) const {
   // A request decoded as one chunk: a realtime window as it is, else the
   // final pass's single chunk, padded to the minimum length.
-  struct Row {
-    size_t request_index;
-    std::vector<float> samples;
-    double offset_seconds;
-    int max_new_tokens;
-    ChunkOutput output;
-  };
-  std::vector<Row> rows;
+  std::vector<DecodeRow> rows;
+  for (const BatchRequest &request : requests) {
+    const MossOptions &options = *request.options;
+    if (options.window_offset_seconds.has_value()) {
+      rows.push_back({*request.samples, *options.window_offset_seconds,
+                      *options.max_new_tokens, &options, request.cancel});
+    } else {
+      rows.push_back({PaddedTo(*request.samples,
+                               static_cast<size_t>(kMinChunkDurationSeconds *
+                                                   kSampleRate)),
+                      0.0, FinalMaxNewTokens(request.samples->size(), options),
+                      &options, request.cancel});
+    }
+  }
+  DecodeRows(std::move(rows), [&](size_t i, BatchOutcome outcome) {
+    if (outcome.result.has_value() &&
+        !requests[i].options->window_offset_seconds.has_value()) {
+      outcome.result->text = StripUnicodeWhitespace(outcome.result->text);
+    } else {
+    }
+    on_finished(i, std::move(outcome));
+  });
+}
+
+void MossTranscriber::DecodeRows(std::vector<DecodeRow> rows,
+                                 const BatchFinished &on_finished) const {
+  // The row of each prefilled sequence.
+  std::vector<size_t> sequence_rows;
+  std::vector<ChunkOutput> outputs;
+  // One of the two is filled: draft_sequences with a draft.
   std::vector<PrefilledSequence> sequences;
-  // Note (XXXXRT666): each request is encoded and prefilled alone, since the
+  std::vector<omni_common::DraftSequence> draft_sequences;
+  // Note (XXXXRT666): each row is encoded and prefilled alone, since the
   // prompts differ in length; the decode steps then run for all together.
-  for (size_t i = 0; i < requests.size(); ++i) {
+  for (size_t i = 0; i < rows.size(); ++i) {
     try {
-      const BatchRequest &request = requests[i];
-      if (request.cancel->load()) {
+      if (rows[i].cancel->load()) {
         throw GenerationCancelled();
       } else {
       }
-      const MossOptions &options = *request.options;
-      Row row{i, {}, 0.0, 0, {}};
-      if (options.window_offset_seconds.has_value()) {
-        row.samples = *request.samples;
-        row.offset_seconds = *options.window_offset_seconds;
-        row.max_new_tokens = *options.max_new_tokens;
+      ChunkPrompt prompt = EncodePrompt(rows[i].samples, *rows[i].options);
+      ChunkOutput output;
+      output.reused_prompt_token_count = prompt.caches[0].offset();
+      if (draft_.has_value()) {
+        draft_sequences.push_back(PrefillWithDraft(
+            std::move(prompt), rows[i].max_new_tokens, *rows[i].cancel));
       } else {
-        row.samples = PaddedTo(
-            *request.samples,
-            static_cast<size_t>(kMinChunkDurationSeconds * kSampleRate));
-        row.max_new_tokens =
-            FinalMaxNewTokens(request.samples->size(), options);
+        sequences.push_back(Prefill(std::move(prompt), *rows[i].cancel));
       }
-      sequences.push_back(Prefill(PromptEmbeddings(row.samples, options.prompt),
-                                  *request.cancel));
-      rows.push_back(std::move(row));
+      sequence_rows.push_back(i);
+      outputs.push_back(std::move(output));
     } catch (...) {
       on_finished(i, {std::nullopt, std::current_exception()});
     }
   }
-  if (rows.empty()) {
+  if (sequence_rows.empty()) {
     return;
   } else {
   }
-  model_.decoder().DecodeGreedyBatch(
-      sequences, [&](size_t index, int token_id) {
-        Row &row = rows[index];
-        const BatchRequest &request = requests[row.request_index];
-        if (request.cancel->load()) {
-          on_finished(
-              row.request_index,
-              {std::nullopt, std::make_exception_ptr(GenerationCancelled())});
-          return true;
-        } else if (!Commit(row.output, token_id, *request.options,
-                           row.max_new_tokens)) {
-          return false;
-        } else {
-        }
-        TranscriptionResult result =
-            ChunkResult(row.output, static_cast<int>(row.samples.size()),
-                        row.offset_seconds, {});
-        if (!request.options->window_offset_seconds.has_value()) {
-          result.text = StripUnicodeWhitespace(result.text);
-        } else {
-        }
-        on_finished(row.request_index, {std::move(result), nullptr});
-        return true;
-      });
+  // Appends the token to its sequence's output; true once that is complete or
+  // its request cancelled.
+  const auto accept = [&](size_t index, int token_id) {
+    const DecodeRow &row = rows[sequence_rows[index]];
+    return row.cancel->load() ||
+           Commit(outputs[index], token_id, *row.options, row.max_new_tokens);
+  };
+  const auto finish = [&](size_t index, const DraftStatistics &statistics) {
+    const DecodeRow &row = rows[sequence_rows[index]];
+    if (row.cancel->load()) {
+      on_finished(
+          sequence_rows[index],
+          {std::nullopt, std::make_exception_ptr(GenerationCancelled())});
+    } else {
+      on_finished(
+          sequence_rows[index],
+          {ChunkResult(outputs[index], static_cast<int>(row.samples.size()),
+                       row.offset_seconds, statistics),
+           nullptr});
+    }
+  };
+  if (draft_.has_value()) {
+    draft_->DecodeGreedyBatch(model_.decoder(), draft_sequences, accept,
+                              finish);
+  } else {
+    model_.decoder().DecodeGreedyBatch(
+        sequences, [&](size_t index, int token_id) {
+          const bool is_done = accept(index, token_id);
+          if (is_done) {
+            finish(index, {});
+          } else {
+          }
+          return is_done;
+        });
+  }
 }
 
 omni_server::BatchRunner BatchableTranscriptionRunner() {

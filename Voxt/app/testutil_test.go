@@ -69,6 +69,7 @@ func TestMain(m *testing.M) {
 	runListModels = failListModels
 	meetingFixtureAdapt = adaptMeetingFixtureTestdata
 	omniRuns = func(string) bool { return true } // the tests are of every model, as on macOS
+	omniWarmOnInstall = false                    // and a model loads at its first use, as there
 	os.Exit(runIsolated(m))
 }
 

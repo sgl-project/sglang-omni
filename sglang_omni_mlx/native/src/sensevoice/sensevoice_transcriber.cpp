@@ -6,10 +6,15 @@
 #include <map>
 #include <stdexcept>
 
-#ifdef _WIN32
+#if defined(_WIN32)
 #include <icu.h>
-#else
+#elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
+#else
+#include <unicode/ubrk.h>
+#include <unicode/uchar.h>
+#include <unicode/unorm2.h>
+#include <unicode/ustring.h>
 #endif
 
 #include "common/audio.h"
@@ -72,7 +77,7 @@ SentencePieceFile(const std::filesystem::path &model_directory) {
   return files.front();
 }
 
-#ifndef _WIN32
+#ifdef __APPLE__
 std::string CFStringToUtf8(CFStringRef string) {
   const CFIndex length = CFStringGetLength(string);
   const CFIndex capacity =
@@ -99,7 +104,7 @@ struct Character {
 // public CoreFoundation form of the grapheme clusters Array(String) splits
 // it into in Swift; the two agree on combining marks, Hangul and surrogate
 // pairs.
-#ifdef _WIN32
+#ifndef __APPLE__
 std::string Utf8(const UChar *text, int32_t length) {
   UErrorCode status = U_ZERO_ERROR;
   int32_t size = 0;
@@ -110,7 +115,7 @@ std::string Utf8(const UChar *text, int32_t length) {
   return U_SUCCESS(status) ? out : "";
 }
 
-// Note (Jiaxin Deng): ICU's extended grapheme clusters, the Windows form of
+// Note (Jiaxin Deng): ICU's extended grapheme clusters, the form off macOS of
 // CoreFoundation's composed character sequences below.
 std::vector<Character> Characters(const std::string &text) {
   std::vector<Character> characters;
@@ -193,7 +198,7 @@ bool SameCharacters(const std::vector<Character> &left, size_t left_start,
 }
 
 bool IsAlphanumeric(uint32_t code_point) {
-#ifdef _WIN32
+#ifndef __APPLE__
   // Note (Jiaxin Deng): CoreFoundation's AlphaNumeric set is L*, M* and N*.
   return (U_GET_GC_MASK(static_cast<UChar32>(code_point)) &
           (U_GC_L_MASK | U_GC_M_MASK | U_GC_N_MASK)) != 0;

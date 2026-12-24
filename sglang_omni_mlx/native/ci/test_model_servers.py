@@ -22,6 +22,7 @@ import zipfile
 from collections.abc import Iterator
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_server_api import (
@@ -501,6 +502,87 @@ def test_moss_streamed_request_ends_with_segments(moss_server: ModelServer) -> N
     assert end == "[DONE]"
     assert done["type"] == "transcript.text.done"
     assert done["segments"] and done["generation_metadata"]["language"] is None
+
+
+def minutes_wav() -> bytes:
+    """About 105 s of LibriSpeech, longer than independent chunks keep whole."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(16000)
+        writer.writeframes(b"".join(pcm16(f"00{n}_en_mid") for n in range(72, 80)))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("moss_server", MOSS_SERVER_MODES, indirect=True)
+def test_moss_independent_chunks_all_decode(moss_server: ModelServer) -> None:
+    """Past 65 s, independent chunks decode together, in order."""
+    status, body = moss_server.post_form(
+        {"independent_chunks": "true"},
+        minutes_wav(),
+    )
+    assert status == 200
+    result = json.loads(body)
+    text = result["text"].lower()
+    # The first and the last clip's opening words, one line per chunk.
+    assert "here she would stay" in text
+    assert "i hope thee told the elders" in text
+    assert text.index("here she would stay") < text.index("i hope thee told")
+    assert result["text"].count("\n") >= 1
+    starts = [segment["start"] for segment in result["segments"]]
+    assert starts == sorted(starts) and starts[-1] >= 40
+
+
+def test_moss_long_recording_stays_whole_for_its_speakers(
+    moss_server: ModelServer,
+) -> None:
+    """Whatever the prompt, only independent_chunks may number speakers anew."""
+    status, body = moss_server.post_form(
+        {"prompt": "Transcribe the audio into text. Hotwords: Hester"},
+        minutes_wav(),
+    )
+    assert status == 200
+    # The server writes each chunk on a line of its own.
+    text = json.loads(body)["text"].lower()
+    assert "here she would stay" in text and "\n" not in text
+
+
+@pytest.mark.parametrize("moss_server", MOSS_SERVER_MODES, indirect=True)
+def test_moss_final_starts_after_the_prefilled_window(
+    moss_server: ModelServer,
+) -> None:
+    """A prefilled 30 s window saves the next request that begins with it, once.
+
+    A provisional request (preview) leaves it for the next one.
+    """
+    fields = {"stream": "true", "include_generation_metadata": "true"}
+
+    def final(audio: bytes, extra_fields: dict[str, str]) -> dict[str, Any]:
+        status, body = moss_server.post_form(fields | extra_fields, audio)
+        assert status == 200
+        return sse_events(body)[0]
+
+    audio = long_wav(40)
+    prefilled = final(audio, {"prefill_only": "true"})
+    assert prefilled["text"] == ""
+    assert prefilled["generation_metadata"]["generated_token_count"] == 0
+    other = final(clip("0006_en_short"), {})
+    assert "reused_prompt_token_count" not in other["generation_metadata"]
+    provisional = final(audio, {"preview": "true"})
+    reused = final(audio, {})
+    for result in (provisional, reused):
+        # 375 audio tokens, the time markers between them and the prompt's start.
+        assert result["generation_metadata"]["reused_prompt_token_count"] > 375
+    again = final(audio, {})
+    assert "reused_prompt_token_count" not in again["generation_metadata"]
+    # What is said in the window and after it, each once. The rest may differ:
+    # the draft falls back to plain decoding by the clock, which rounds
+    # differently.
+    for result in (provisional, reused, again):
+        text = result["text"].lower()
+        assert text.count("he was the last to turn to christ") == 1
+        assert text.count("the minister of christ should exalt his office") == 1
 
 
 @pytest.mark.parametrize(

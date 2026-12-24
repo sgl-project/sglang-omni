@@ -529,18 +529,18 @@ DraftStatistics DFlashDraft::Decode(
   const int entry_offset = caches[0].offset();
   std::vector<mx::array> aux_hidden_states;
   int processed = 0;
-  while (prefill_step_tokens > 0 && embeddings.shape(1) - processed > 1) {
+  while (prefill_step_tokens > 0 &&
+         embeddings.shape(1) - processed > prefill_step_tokens) {
     if (cancel.load()) {
       throw GenerationCancelled();
     } else {
     }
-    const int token_count =
-        std::min(prefill_step_tokens, embeddings.shape(1) - processed - 1);
     const mx::array hidden = target.Forward(
         mx::slice(embeddings, {0, processed, 0},
-                  {1, processed + token_count, embeddings.shape(2)}),
+                  {1, processed + prefill_step_tokens, embeddings.shape(2)}),
         caches, network_.aux_layers(), &aux_hidden_states, &cancel);
-    network_.AppendContext(aux_hidden_states, token_count, draft_caches);
+    network_.AppendContext(aux_hidden_states, prefill_step_tokens,
+                           draft_caches);
     std::vector<mx::array> evaluated = {hidden};
     for (const KVCache &cache : draft_caches) {
       const auto arrays = cache.Arrays();
@@ -548,7 +548,7 @@ DraftStatistics DFlashDraft::Decode(
     }
     mx::async_eval(evaluated);
     aux_hidden_states.clear();
-    processed += token_count;
+    processed += prefill_step_tokens;
   }
   if (cancel.load()) {
     throw GenerationCancelled();
