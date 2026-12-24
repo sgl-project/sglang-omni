@@ -37,9 +37,6 @@ final class ScreenAct: @unchecked Sendable {
 
     /// All checks of a request together; one Accessibility call may take AXTree.timeout more.
     static let checkMs = 5000.0
-    /// Voxt brings the app back right before a request, and the helper can hear of that later than Voxt.
-    static let frontMs = 200.0
-    static let frontStep: UInt32 = 5_000
     /// Chromium's hit test settles within 35 ms, and two answers this far apart must agree.
     static let settleMs = 200.0
     static let settleStep: UInt32 = 20_000
@@ -188,20 +185,10 @@ final class ScreenAct: @unchecked Sendable {
 
     // MARK: The checks (on the queue)
 
-    /// Whether app pid is in front, or comes there within frontMs. goOn false ends the wait.
-    static func comesToFront(_ pid: Int, now front: () -> Int?, goOn: () -> Bool) -> Bool {
-        let deadline = monotonicMs() + frontMs
-        while front() != pid {
-            guard goOn(), monotonicMs() < deadline else { return false }
-            usleep(frontStep)
-        }
-        return true
-    }
-
     /// Whether and how the control can be pressed now. goOn is asked before
     /// each read, so that a stopped act ends soon.
     private func check(_ seen: SeenView, _ index: Int, goOn: @escaping () -> Bool) -> Result<PressFound, ScreenMiss> {
-        guard Self.comesToFront(seen.target.pid, now: { front.cached?.pid }, goOn: goOn),
+        guard front.comes({ $0 == seen.target.pid }, goOn: goOn),
               ScreenLook.target(pid: seen.target.pid) == seen.target else {
             return .failure(.anotherView)
         }

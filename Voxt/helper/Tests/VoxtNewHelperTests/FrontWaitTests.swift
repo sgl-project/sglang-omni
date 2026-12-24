@@ -3,7 +3,7 @@ import Foundation
 @testable import VoxtNewHelperKit
 import XCTest
 
-/// The wait of screen.act for the app that Voxt just brought back, with a front
+/// The wait of screen.look and screen.act for the app that Voxt just brought back, with a front
 /// that changes late.
 final class FrontWaitTests: XCTestCase {
     /// Runs an act like ScreenAct.press: it waits for app 7, then posts. during
@@ -14,7 +14,7 @@ final class FrontWaitTests: XCTestCase {
         var result: ScreenActResult?, posts = 0, acted = false
         try gate.begin("a") { result = $0 }
         let t0 = monotonicMs()
-        let there = ScreenAct.comesToFront(7, now: {
+        let there = FrontApps.comes({ $0 == 7 }, now: {
             if !acted, monotonicMs() - t0 > 20 {
                 acted = true
                 during(gate)
@@ -46,7 +46,7 @@ final class FrontWaitTests: XCTestCase {
         let got = try act(after: .infinity)
         XCTAssertEqual(got.result?.result, ScreenOutcome.viewChanged)
         XCTAssertEqual(got.posts, 0)
-        XCTAssertGreaterThanOrEqual(got.ms, ScreenAct.frontMs)
+        XCTAssertGreaterThanOrEqual(got.ms, FrontApps.lateMs)
     }
 
     func testAStopOrTheUsersInputEndsTheWait() throws {
