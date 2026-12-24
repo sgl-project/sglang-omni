@@ -20,6 +20,7 @@ from gateway import server
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import EVENT_HIGH_WATER, BrowserSender
 from gateway.session import gateway as gateway_module
+from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
 from gateway.session.tts import (
     InterruptedSpeech,
@@ -484,6 +485,57 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.broadcast({"type": "done", "answer": "No listener"})
         assert self.synthesizer.active_task is None
 
+    async def test_last_browser_disconnect_releases_tts_cancel_blocked_on_stalled_sender(
+        self,
+    ) -> None:
+        """Disconnecting the last stalled browser must wake tts.cancel before disconnect cleanup awaits speech_lock."""
+        release = asyncio.Event()
+        release.set()
+        listening = asyncio.Event()
+        disconnect = asyncio.Event()
+
+        async def slow_send(text: str) -> None:
+            if json.loads(text).get("type") == "tts_audio":
+                release.clear()
+            else:
+                pass
+            await release.wait()
+
+        async def receive() -> dict[str, str]:
+            listening.set()
+            await disconnect.wait()
+            return {"type": "websocket.disconnect"}
+
+        self.response = httpx.Response(200, content=bytes(2400))
+        self.socket.send_text.side_effect = slow_send
+        self.socket.receive.side_effect = receive
+        self.gateway.clients.clear()
+        try:
+            with (
+                patch.object(server, "gateway", self.gateway),
+                patch("gateway.browser_sender.EVENT_HIGH_WATER", 2),
+            ):
+                client_task = asyncio.create_task(server.client_socket(self.socket))
+                await asyncio.wait_for(listening.wait(), timeout=2)
+                sender = self.gateway.browser_senders[self.socket]
+                await self.synthesizer.speak("First reply", "done")
+                await self.finish_stream()
+                barge_in = asyncio.create_task(
+                    self.synthesizer.cancel("speech_started")
+                )
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert self.synthesizer.speech_lock.locked()
+                assert not sender.writable.is_set()
+                assert not barge_in.done()
+                disconnect.set()
+                await asyncio.wait_for(asyncio.gather(client_task, barge_in), timeout=2)
+                assert sender.closed
+                assert sender.writer is None or sender.writer.done()
+        finally:
+            disconnect.set()
+            release.set()
+
     async def test_http_and_pcm_failures_leave_text_and_allow_another_reply(
         self,
     ) -> None:
@@ -527,6 +579,78 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             ("tts_stop", 1),
             ("tts_audio", 2),
             ("tts_done", 2),
+        ]
+
+    async def test_tts_events_never_carry_request_ids_or_trail_after_ended(
+        self,
+    ) -> None:
+        """TTS playback outlives its request and may be stopped by a later one, so it must carry no request id."""
+        token_a = REQUEST_ID.set("req-a")
+        try:
+            await self.gateway.broadcast({"type": "done", "answer": "First answer."})
+            await self.gateway.broadcast({"type": "ended"})
+        finally:
+            REQUEST_ID.reset(token_a)
+        await self.finish_stream()
+        own_a = [
+            event["type"] for event in self.events if event.get("request") == "req-a"
+        ]
+        assert own_a == ["done", "ended"]
+        tts_events = [
+            event
+            for event in self.events
+            if event["type"] in ("tts_audio", "tts_done", "tts_stop")
+        ]
+        assert tts_events
+        assert all("request" not in event for event in tts_events)
+
+        stream = PcmStream(b"\x00\x01", pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        token_b = REQUEST_ID.set("req-b")
+        try:
+            await self.gateway.broadcast({"type": "done", "answer": "Second answer."})
+            await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        finally:
+            REQUEST_ID.reset(token_b)
+        self.response = httpx.Response(200, content=bytes(2400))
+        token_c = REQUEST_ID.set("req-c")
+        try:
+            await self.gateway.broadcast({"type": "done", "answer": "Third answer."})
+        finally:
+            REQUEST_ID.reset(token_c)
+        await self.finish_stream()
+        tts_stops = [event for event in self.events if event["type"] == "tts_stop"]
+        assert len(tts_stops) == 2
+        assert all("request" not in event for event in tts_stops)
+
+    async def test_speech_started_is_skipped_when_stop_clears_speech_during_tts_cancel(
+        self,
+    ) -> None:
+        """A concurrent stop during TTS cancellation must not leave a dangling speech_started."""
+        stream = PcmStream(b"\x00\x01", pause=True)
+        self.response = httpx.Response(200, stream=stream)
+        await self.synthesizer.speak("Reading aloud", "done")
+        await asyncio.wait_for(stream.paused.wait(), timeout=5)
+        original_receive = self.receive_text
+        stop_task: asyncio.Task[None] | None = None
+
+        async def stop_on_tts_stop(text: str) -> None:
+            nonlocal stop_task
+            original_receive(text)
+            if json.loads(text)["type"] == "tts_stop" and stop_task is None:
+                stop_task = asyncio.create_task(self.gateway.stop("button"))
+                await asyncio.sleep(0)
+            else:
+                pass
+
+        self.socket.send_text.side_effect = stop_on_tts_stop
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        assert stop_task is not None
+        await asyncio.wait_for(stop_task, timeout=5)
+        assert [event["type"] for event in self.events] == [
+            "tts_audio",
+            "tts_stop",
+            "stopped",
         ]
 
     async def test_speech_does_not_fall_back_to_executor_credentials(self) -> None:

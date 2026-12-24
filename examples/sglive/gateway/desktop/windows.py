@@ -16,6 +16,8 @@ from pynput import keyboard, mouse
 
 # Windows animates menus and window switches; a screenshot taken sooner shows the old state and the model repeats itself.
 SETTLE_S = 0.4
+# How long a cancelled paste keeps its text on the clipboard for a Control+V still in flight.
+PASTE_GRACE_S = 0.5
 VK_OEM_PLUS = 0xBB
 MODIFIERS = {
     "control": keyboard.Key.ctrl,
@@ -234,10 +236,10 @@ class DesktopKeyboard:
         unknown = [name for name in names if name not in KEYS and len(name) != 1]
         if unknown:
             raise PlaywrightError(f"unknown key {unknown[0]!r}")
+        non_modifiers = [name for name in modifiers if name not in MODIFIERS]
+        if non_modifiers:
+            raise PlaywrightError(f"unknown modifier {non_modifiers[0]!r}")
         if modifiers and key_name == "+":
-            non_modifiers = [name for name in modifiers if name not in MODIFIERS]
-            if non_modifiers:
-                raise PlaywrightError(f"unknown modifier {non_modifiers[0]!r}")
             keys = [MODIFIERS[name] for name in modifiers]
             if keyboard.Key.shift not in keys:
                 keys.append(keyboard.Key.shift)
@@ -279,6 +281,10 @@ class DesktopKeyboard:
         owned_sequence = user32.GetClipboardSequenceNumber()
         try:
             await self.press("control+v")
+        except asyncio.CancelledError:
+            # The posted Control+V can still be queued in a busy app; restoring at once can paste the user's own clipboard.
+            await asyncio.sleep(PASTE_GRACE_S)
+            raise
         finally:
             swap_clipboard(previous, expected_sequence=owned_sequence or None)
 
@@ -293,10 +299,10 @@ class DesktopPage:
     def __init__(self) -> None:
         # Per-monitor DPI awareness, so screenshot pixels and pointer coordinates are the same pixels.
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        width, height = ImageGrab.grab().size
+        self.mouse = DesktopMouse()
+        width, height = self.mouse.size
         # The model sees the screen at its own aspect ratio, 1280 wide.
         VIEWPORT["height"] = round(VIEWPORT["width"] * height / width)
-        self.mouse = DesktopMouse()
         self.keyboard = DesktopKeyboard()
         # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
         self.no_controls: set[int] = set()
@@ -304,7 +310,7 @@ class DesktopPage:
     async def screenshot(
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
     ) -> bytes:
-        def grab() -> bytes:
+        def grab() -> tuple[bytes, tuple[int, int]]:
             try:
                 screen = ImageGrab.grab()
             except OSError as error:
@@ -314,9 +320,11 @@ class DesktopPage:
             )
             buffer = io.BytesIO()
             image.save(buffer, "JPEG", quality=quality)
-            return buffer.getvalue()
+            return buffer.getvalue(), screen.size
 
-        return await asyncio.to_thread(grab)
+        # Note (Damon1934): a cancelled capture can finish in the worker after a newer frame has arrived.
+        jpeg, self.mouse.size = await asyncio.to_thread(grab)
+        return jpeg
 
     async def wait_for_load_state(self, state: str, timeout: float = 0) -> None:
         pass

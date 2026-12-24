@@ -12,6 +12,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
@@ -63,13 +64,20 @@ func TestSGLiveClicksHere(t *testing.T) {
 		ask     string // what the card asks for
 		yes     bool
 		output  string
+		page    string // of the button Start that the click presses too
+		icon    string // the button has no name
 	}{
-		"a checkbox":        {2, "", false, `{"result":"done"}`},
-		"Send, allowed":     {3, "click Send", true, `{"result":"done","confirmed":true}`},
-		"Send, not allowed": {3, "click Send", false, declined},
+		"a checkbox":        {control: 2, output: `{"result":"done"}`},
+		"Send, allowed":     {control: 3, ask: "click Send in Slack", yes: true, output: `{"result":"done","confirmed":true}`},
+		"Send, not allowed": {control: 3, ask: "click Send in Slack", output: declined},
+		"a checkout page": {control: 2, ask: "click Start in Slack (on a checkout page)", yes: true, output: `{"result":"done"}`,
+			page: "https://checkout.shop.test/start"}, // neither the card nor the gateway gets the address
+		"a button without a name": {control: 2, ask: "click it in Slack (SGLive's words for a button without a name, on a checkout page)", yes: true, output: `{"result":"done"}`,
+			page: "https://checkout.shop.test/start", icon: "1"},
+		"another page": {control: 2, output: `{"result":"done"}`, page: "https://www.shop.test/tickets"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(lookAndCall(t, tc.control), cameTo(tc.output))), sendThe)
+			a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(lookAndCall(t, tc.control), cameTo(tc.output))), sendThe, helpertest.Opt("screen-page", tc.page), helpertest.Opt("screen-icon", tc.icon))
 			if tc.ask != "" {
 				a.pump("the question", func() bool { return item.snap.State == harness.Asking })
 				card := sgliveCard(a, item)
@@ -134,6 +142,23 @@ func TestSGLiveWatchesAgain(t *testing.T) {
 	}
 	a.replyTask(item.id, sgliveCard(a, item).Asks[0].ID, true)
 	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+}
+
+// The question names the app that the act is in, not the one the user spoke in.
+func TestSGLiveAsksAboutTheAppOfTheLook(t *testing.T) {
+	for app, want := range map[string]string{"Mail": "click Send in Mail", "": "click Send in Slack"} {
+		r := sgliveRunning("a")
+		screen := &sgliveScreen{run: r, request: "a", app: app, target: proto.App{PID: 6, Name: "Slack"}}
+		yes := make(chan bool)
+		go func() { yes <- screen.Confirm(t.Context(), sglive.Question{What: "Send"}) }()
+		sgliveUntil(t, r, harness.Asking)
+		ask := r.Snapshot().Asks[0]
+		if ask.Step.Detail != want {
+			t.Errorf("the card asks %q, want %q", ask.Step.Detail, want)
+		}
+		r.press.answer <- false
+		<-yes
+	}
 }
 
 // A request that never reached the gateway holds no watch for the next one.
@@ -225,5 +250,29 @@ func TestSGLivePressed(t *testing.T) {
 		if got := pressed(tc.got, tc.err); got.Result != tc.want || strings.Contains(got.Message, "gone") {
 			t.Errorf("%s: %+v, want %s", name, got, tc.want)
 		}
+	}
+}
+
+// The card names the app. A long label keeps the word that makes it risky, and a
+// long name of an app does not hide it.
+func TestSGLiveAskNamesTheApp(t *testing.T) {
+	long := strings.Repeat("a", 39) + " Notes"
+	for _, tc := range []struct {
+		about     sglive.Question
+		app, want string
+	}{
+		{sglive.Question{What: "Send"}, "Mail", "click Send in Mail"},
+		{sglive.Question{What: "Delete"}, "", "click Delete"},
+		{sglive.Question{What: strings.Repeat("b", 100) + "… Delete"}, long, "click " + strings.Repeat("b", 100) + "… Delete in " + long[:40] + "…"},
+		{sglive.Question{Checkout: true, Unnamed: true}, "Safari", "click a button without a name in Safari (on a checkout page)"},
+	} {
+		if got := sgliveAsk(tc.about, tc.app); got != tc.want {
+			t.Errorf("%q, want %q", got, tc.want)
+		}
+	}
+	i18n.SetLocale("zh-Hans")
+	t.Cleanup(func() { i18n.SetLocale("en") })
+	if got := sgliveAsk(sglive.Question{What: "Send"}, "Mail"); got != "在“Mail”中点击“Send”" {
+		t.Errorf("in Chinese: %q", got)
 	}
 }

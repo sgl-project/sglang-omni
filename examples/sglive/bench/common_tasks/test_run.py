@@ -6,7 +6,9 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections import Counter
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
@@ -25,6 +27,7 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
+from common_tasks.run import MeteredStream, note_usage  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
     ROUTE_S,
     STEP_S,
@@ -61,6 +64,81 @@ def run(
     return [json.loads(line) for line in written], finished
 
 
+@pytest.mark.parametrize("separator", [b" ", b""], ids=["spaced", "compact"])
+def test_stream_records_usage_for_either_sse_spelling(separator: bytes) -> None:
+    """A successful compact stream used to leave the model call unmeasured."""
+    prefix = b"data:" + separator
+    chunks = [
+        b": keepalive\r\n\r\n" + prefix[:3],
+        prefix[3:] + b'{"choices":[{"delta":{"content":"done ',
+        b'ready"}}],"usage":{"prompt_tokens":1700,"completion_tokens":1}}\r\n\r\n'
+        + prefix
+        + b'{"choices":[],"usage":{"completion_tokens":7,',
+        b'"prompt_tokens_details":{"cached_tokens":0}}}\r\n\r\n'
+        + prefix
+        + b"[DONE]\r\n\r\n",
+    ]
+
+    async def source() -> AsyncIterator[bytes]:
+        for chunk in chunks:
+            yield chunk
+
+    async def collect() -> None:
+        call = {"started": time.perf_counter()}
+        stream = MeteredStream(source(), call)
+        assert [chunk async for chunk in stream] == chunks
+        assert call["first_token_ms"] >= 0
+        assert call["reply"] == "done ready"
+        assert call["prompt_tokens"] == 1700
+        assert call["completion_tokens"] == 7
+        assert call["cached_tokens"] == 0
+
+    asyncio.run(collect())
+
+
+def test_stream_forwards_a_malformed_chunk_to_the_gateway() -> None:
+    """The benchmark must not raise before the gateway reads a streamed reply."""
+    chunk = (
+        b'data: {"choices":[{"delta":{"content":"done ready"}}]}\n\ndata:{"error":\n\n'
+    )
+
+    async def source() -> AsyncIterator[bytes]:
+        yield chunk
+
+    async def collect() -> None:
+        call = {"started": time.perf_counter()}
+        stream = MeteredStream(source(), call)
+        assert [part async for part in stream] == [chunk]
+        assert call["reply"] == "done ready"
+
+    asyncio.run(collect())
+
+
+def test_usage_keeps_measured_zeros_and_falls_back_only_for_missing_counts() -> None:
+    """The benchmark used to discard zeros or replace them with the fallback counts."""
+    usage: dict[str, int | dict[str, int | None] | None] = {
+        "prompt_tokens": 0,
+        "input_tokens": 20,
+        "completion_tokens": 0,
+        "output_tokens": 2,
+        "prompt_tokens_details": {"cached_tokens": 0},
+        "cache_read_input_tokens": 10,
+    }
+    counts: dict[str, int] = {}
+    note_usage(counts, usage)
+    assert counts == {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
+
+    counts = {}
+    note_usage(counts, {"prompt_tokens": 20, "prompt_tokens_details": None})
+    assert counts == {"prompt_tokens": 20}
+    note_usage(
+        counts,
+        {"completion_tokens": None, "output_tokens": 0, "cache_read_input_tokens": 8},
+    )
+    note_usage(counts, {"prompt_tokens_details": {"cached_tokens": None}})
+    assert counts == {"prompt_tokens": 20, "completion_tokens": 0, "cached_tokens": 8}
+
+
 def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     add = lines_of_oracle("sample.add_errand")
     send = lines_of_oracle("sample.send_list")
@@ -83,7 +161,7 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
         tmp_path / "rows.jsonl",
         *("--tasks", ",".join(f"sample.{name}" for name in names)),
         *("--runs", "2", "--parallel", "3", "--variant", "stub"),
-        *("--env", "MAX_STEPS=9"),
+        *("--env", "MAX_STEPS=9", "--env", "DRAFT_STEPS=0"),
         EXECUTOR_API_KEY="not-a-real-key",
     )
     assert finished.returncode == 0, finished.stderr

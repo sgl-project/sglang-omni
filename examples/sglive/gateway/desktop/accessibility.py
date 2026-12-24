@@ -691,7 +691,7 @@ class Paste:
         self.text = text
         self.previous: list[AppKit.NSPasteboardItem] = []
 
-    def __enter__(self) -> None:
+    def __enter__(self) -> Paste:
         count = self.board.changeCount()
         items = self.board.pasteboardItems()
         if not items and self.board.types():
@@ -703,24 +703,32 @@ class Paste:
                 if data is None or not saved.setData_forType_(data, kind):
                     raise PlaywrightError("Cannot safely preserve the clipboard")
             self.previous.append(saved)
-        if self.board.changeCount() != count:
-            raise PlaywrightError("Clipboard changed before paste")
         pasted = AppKit.NSPasteboardItem.new()
         pasted.setString_forType_(self.text, AppKit.NSPasteboardTypeString)
         for kind in UNRECORDED_PASTE_TYPES:
             pasted.setData_forType_(AppKit.NSData.data(), kind)
-        self.board.clearContents()
-        success = self.board.writeObjects_([pasted])
-        self.owned = self.board.changeCount()
-        if not success:
+        if self.board.changeCount() != count:
+            raise PlaywrightError("Clipboard changed before paste")
+        else:
+            self.owned = self.board.clearContents()
+        if not self.board.writeObjects_([pasted]):
             self.restore()
             raise PlaywrightError("Could not write pasteboard")
+        else:
+            return self
+
+    def owns_clipboard(self) -> bool:
+        return self.board.changeCount() == self.owned
 
     def restore(self) -> None:
-        if self.board.changeCount() == self.owned:
+        if self.owns_clipboard():
             self.board.clearContents()
             if self.previous and not self.board.writeObjects_(self.previous):
                 raise PlaywrightError("Could not restore pasteboard")
+            else:
+                pass
+        else:
+            pass
 
     def __exit__(self, *exc) -> None:
         self.restore()

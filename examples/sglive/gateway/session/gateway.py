@@ -70,7 +70,8 @@ class ModelClient(httpx.AsyncClient):
             except (httpx.NetworkError, httpx.RemoteProtocolError):
                 pass
             else:
-                if response.status_code < 500:
+                # Note (Jiaxin Deng): a proxy sends a 504 after a long wait of its own, which the user would sit through again.
+                if response.status_code < 500 or response.status_code == 504:
                     return response
                 await response.aclose()
             await asyncio.sleep(pause_s)
@@ -124,6 +125,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancelled_response_ids: dict[str, None] = {}
         self.cancel_pending = False
         self.front_seq = 0
+        self.front_delegate_ready = False
+        self.delegate_call_id: str | None = None
+        self.delegate_received_at: float | None = None
+        self.deferred_delegate: asyncio.Task | None = None
+        self.confirm_declined = False
+        self.stop_generation = 0
+        self.speech_generation = 0
+        self.consumed_speech_reason: str | None = None
+        self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
         self.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
         self.connecting: asyncio.Task[None] | None = None
@@ -136,6 +146,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         )
         self.quiet_s = 0.0
         self.speech_end: float | None = None
+        self.last_speech_end: float | None = None
         # What was said and done so far, in words: the memory every new request starts from.
         self.memory = SessionMemory(
             recent_events=MEMORY_RECENT_EVENTS,
@@ -149,6 +160,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
             "speech_end_to_first_action_ms": [],
+            "delegate_to_first_action_ms": [],
             "action_interval_ms": [],
             "interrupt_to_stop_ms": [],
             "asr_ms": [],
@@ -187,7 +199,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
         # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
-        if request_id is not None and event["type"] not in ("stopped", "screen_upload"):
+        # Note (Zihao Wang): TTS playback can outlive its request or be stopped by a later one, so TTS events carry no request id.
+        if request_id is not None and event["type"] not in (
+            "stopped",
+            "screen_upload",
+            "tts_audio",
+            "tts_done",
+            "tts_stop",
+        ):
             event = {"request": request_id, **event}
         else:
             pass
@@ -282,6 +301,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                     "speech_end_to_first_action_ms", (now - self.speech_end) * 1000
                 )
                 self.speech_end = None
+            if self.delegate_received_at is not None:
+                self.record(
+                    "delegate_to_first_action_ms",
+                    (now - self.delegate_received_at) * 1000,
+                )
+                self.delegate_received_at = None
             if self.last_action_t is not None:
                 self.record("action_interval_ms", (now - self.last_action_t) * 1000)
             self.last_action_t = now
@@ -308,6 +333,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 else EventKind.RESULT
             )
             self.memory.record(kind, event["answer"][:200])
+            if self.delegate_call_id is not None:
+                await self.report_delegate_output(
+                    self.delegate_call_id, event.get("answer") or "Done."
+                )
         if event["type"] != "frame":
             await self.broadcast(event)
 
@@ -319,6 +348,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if reason == "superseded":
             pending = None
         else:
+            self.stop_generation += 1
             self.dictating, self.typed_target = False, None
             pending, self.pending = self.pending, None
             self.pending_text = None
@@ -336,6 +366,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.pending_confirm.set_result(False)
         active = self.task
         self.task = self.task_text = None
+        cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
+        self.delegate_received_at = None
         self.last_action_t = None
         # A spoken stop is itself the pending request.
         interrupted = [
@@ -377,6 +409,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.remember_cancelled_response(self.front_response_id)
                 self.cancel_pending = False
             await self.front_send({"type": "response.cancel"})
+        if cancelled_call_id is not None and self.front:
+            outcome = (
+                "Task superseded by a new request."
+                if reason == "superseded"
+                else f"Task stopped ({reason})."
+            )
+            await self.send_delegate_output(cancelled_call_id, outcome)
         await self.broadcast(
             {
                 "type": "stopped",
