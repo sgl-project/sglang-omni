@@ -600,6 +600,16 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("All done.\nStop dictation.", "All done."),
         ("Stop dictation, thank  you for the reminder.", None),
         ("Okay. Stop dictation.", "Okay."),
+        ("Can you stop dictation.", ""),
+        ("Could you stop dictating.", ""),
+        ("Let's stop dictation.", ""),
+        ("Let’s end dictation mode, please.", ""),
+        ("Okay. Could you please stop dictation, thanks.", "Okay."),
+        ("Meeting at three. Can you stop dictation.", "Meeting at three."),
+        ("Can you stop dictation?", None),
+        ("Can you stop dictation is what the button says.", None),
+        ("Could you stop dictating is the last step.", None),
+        ("Meeting at three. Can you stop dictation?", None),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
         ("Meeting at three, please end dictation mode", "Meeting at three,"),
         ("Is that all? Okay, stop dictating now.", "Is that all?"),
@@ -632,6 +642,7 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
     [
         ("Start dictation.", "Stop dictation."),
         ("Hey, start dictation.", "Stop dictation, thank\tyou."),
+        ("Can you start dictation.", "Let's stop dictation, please."),
     ],
 )
 def test_english_dictation_types_what_comes_between_the_two_phrases(

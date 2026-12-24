@@ -43,6 +43,7 @@ QUESTION_REPLACEMENT = re.compile(
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
 DICTATION_SPACE = r"[^\S\r\n]+"
 DICTATION_PAUSE = r"[ \t,，]+"
+DICTATION_LEAD_WORDS = r"(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s)"
 DICTATION_TAIL_WORDS = r"(?:now|please|thanks|thank[ \t]+you)"
 # note (CruxZhou): After a separator, a dot can start a word or number such as .NET or .5.
 DICTATION_START_PUNCTUATION = r"(?!(?<=[^\w.])\.[A-Za-z0-9_])[，,。.!！:：;；]"
@@ -52,7 +53,7 @@ DICTATION_SEPARATOR: str = r"""[^\w"'“”‘’「」『』]"""
 # dictated words like "please, don't forget." stay intact.
 DICTATION_ON = re.compile(
     rf"^{DICTATION_SEPARATOR}*(?:(?:请|帮我|我要|现在)*(?:开始|进入){DICTATION_NAMES}(?:\s|{DICTATION_START_PUNCTUATION})*"
-    rf"|(?:(?:hey|ok(?:ay)?|please|now|can you|could you|let['’]s){DICTATION_SEPARATOR}+)*"
+    rf"|(?:{DICTATION_LEAD_WORDS}{DICTATION_SEPARATOR}+)*"
     rf"(?:(?:start|begin|enter|turn on){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
@@ -68,7 +69,7 @@ DICTATION_OFF = re.compile(
     r"(?:(?:请你?|麻烦你?|帮我|我要|现在|那就|好[的了]?|嗯)[ \t,，]*){0,4}"
     rf"(?:(?:结束|退出|停止|关闭){DICTATION_NAMES}|(?:听写|笔记)(?:结束|完毕))"
     r"""[^\w?？"'“”‘’「」『』]*$"""
-    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.)(?:hey|ok(?:ay)?|please|now){DICTATION_PAUSE}){{0,3}}"
+    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
     rf"(?:(?:stop|end|finish|exit|leave|turn off){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating)"
     rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
     re.IGNORECASE,
