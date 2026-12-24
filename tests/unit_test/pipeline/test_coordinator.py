@@ -1616,6 +1616,38 @@ def test_total_backlog_cap_fails_the_longest_idle_reader(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("aborted", [False, True])
+def test_late_chunk_cannot_evict_another_reader(aborted: bool) -> None:
+    async def run() -> None:
+        coordinator, control_plane = backlog_coordinator(max_total_backlog_bytes=10)
+        live = await open_stream_and_take_one(coordinator, "live", 2)
+        ending = await open_stream_and_take_one(coordinator, "ending", 2)
+        queued = audio_chunk("live", 6)
+        await coordinator.handle_stream(queued)
+        if aborted:
+            await coordinator.abort("ending")
+        else:
+            await coordinator.handle_completion(audio_completion("ending", 2))
+
+        # The reader has not yet taken its terminal event when a chunk arrives.
+        await coordinator.handle_stream(audio_chunk("ending", 6))
+        assert await anext(live) == queued
+        assert coordinator.health()["stream_delivery"]["failed_stream_count"] == 0
+        if aborted:
+            with pytest.raises(RuntimeError, match="aborted"):
+                await anext(ending)
+        else:
+            assert await anext(ending) == audio_completion("ending", 2)
+            await ending.aclose()
+        assert coordinator.health()["stream_delivery"]["stream_backlog_bytes"] == 0
+        assert [msg.request_id for msg in control_plane.aborts] == (
+            ["ending"] if aborted else []
+        )
+        await live.aclose()
+
+    asyncio.run(run())
+
+
 def test_total_backlog_cap_prefers_the_idle_reader_over_the_larger_backlog() -> None:
     async def run() -> None:
         coordinator, control_plane = backlog_coordinator(max_total_backlog_bytes=12)

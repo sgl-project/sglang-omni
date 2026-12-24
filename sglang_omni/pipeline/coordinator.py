@@ -1566,7 +1566,8 @@ class Coordinator(SessionGraphRunner):
             return
         else:
             pass
-        if request_id not in self.stream_backlogs:
+        # A reader can still be draining its terminal event after generation has ended.
+        if request_id not in self.requests or request_id not in self.stream_backlogs:
             return
         else:
             pass
