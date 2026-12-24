@@ -8,7 +8,9 @@ from contextlib import asynccontextmanager
 from typing import Awaitable
 
 from gateway.executor.actions import (
+    LEAVES,
     RISKY,
+    is_checkout,
     is_line_delete_key,
     is_risky_key,
     presses_focused,
@@ -21,6 +23,7 @@ from gateway.executor.page_scripts import (
     INNERMOST_JS,
     LAYOUT_JS,
     PRESSED_JS,
+    PRESSES_BUTTON_JS,
     SNAP_JS,
     SUBMITS,
     TEXT_INPUTS,
@@ -132,6 +135,10 @@ class PageChecks:
             return named
         try:
             label, posts, disabled = await self.read_target(action, activates)
+            risky = named or posts or bool(RISKY.search(label))
+            checkout = not (
+                DESKTOP or risky or LEAVES.search(label)
+            ) and await self.presses_checkout(action, activates)
         except PlaywrightError:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
@@ -141,7 +148,24 @@ class PageChecks:
             # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
             # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
             action["disabled"] = True
-        return named or posts or bool(RISKY.search(label))
+        if checkout:
+            action["checkout"] = True
+        return risky or checkout
+
+    async def presses_checkout(self, action: dict, activates: bool) -> bool:
+        """Whether the action presses a button of a checkout page, or of one in a frame."""
+        # The addresses are known here, so any other page costs no read.
+        if action["action"] == "drag" or not any(
+            is_checkout(frame.url) for frame in self.page.frames
+        ):
+            return False
+        element = await self.innermost(*(() if activates else self.pixel(action)))
+        if element is None or not await element.evaluate(PRESSES_BUTTON_JS):
+            return False
+        frame = await element.owner_frame()
+        while frame is not None and not is_checkout(frame.url):
+            frame = frame.parent_frame
+        return frame is not None
 
     async def innermost(self, *point: float) -> ElementHandle | None:
         """The element at a point, or with the focus, inside shadow roots and frames, which may be another site's."""
@@ -215,7 +239,13 @@ class PageChecks:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
-    async def allowed(self, action: dict, target, focus: object | None = None) -> bool:
+    async def allowed(
+        self,
+        action: dict,
+        target,
+        focus: object | None = None,
+        entry: dict | None = None,
+    ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         await self.may_act.wait()
         if self.stopped.is_set():
@@ -225,7 +255,24 @@ class PageChecks:
             (entry for entry in hits if entry and RISKY.search(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
-        sensitive = await self.is_risky(action, focus) or risky_hit is not None
+        risky = await self.is_risky(action, focus) or risky_hit is not None
+        if MACOS and not risky and action["action"] != "drag":
+            # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
+            if entry is None:
+                listed = self.page.buttons_within(target, action, hits, self.table)
+            elif entry.get("element"):
+                listed = [(entry["element"], entry["name"])]
+            else:
+                listed = []
+            for item in (*hits, *listed):
+                if item and self.page.presses_checkout(item):
+                    action["checkout"] = True
+                    # The question names the button, not the group around it.
+                    hit = item
+                    break
+        # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
+        checkout = action.get("checkout", False)
+        sensitive = risky or checkout
         exempted_line_delete = (
             MACOS and not sensitive and is_line_delete_key(str(action.get("key") or ""))
         )
@@ -264,7 +311,7 @@ class PageChecks:
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
         self.approved_desktop_text_focus = focus if exempted_line_delete else None
-        if sensitive and not action.get("disabled"):
+        if sensitive and not checkout and not action.get("disabled"):
             self.irreversible.append(action)
         return True
 

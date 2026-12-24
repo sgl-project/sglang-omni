@@ -970,7 +970,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
                         try:
-                            if not await self.allowed(action, fence, focus):
+                            if not await self.allowed(action, fence, focus, entry):
                                 return None
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
