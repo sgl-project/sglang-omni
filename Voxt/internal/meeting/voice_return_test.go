@@ -163,7 +163,7 @@ func TestVoiceNinetyMinutes(t *testing.T) {
 		}
 		v := make([]voiceVector, len(audio))
 		for i, s := range audio {
-			if len(s) != 6*asr.BytesPerSecond {
+			if len(s) != voiceLimit {
 				t.Fatal("crop")
 			}
 			v[i][i%4] = 1
@@ -191,14 +191,14 @@ func TestVoiceReturnCaps(t *testing.T) {
 		rows = append(rows, r)
 		groups = append(groups, voiceGroup{chunk: i, id: r.Speaker, rows: []int{i}, pcm: one})
 	}
-	// Budget uses six actual seconds per clip even if the source has twelve.
-	clip := make([]byte, voiceLimit)
-	for _, tc := range []struct{ base, want int }{{5, 0}, {6, 1}, {10, 1}, {64, 12}, {511, 1}, {512, 0}} {
+	// Count at most twelve seconds per clip toward the short query budget.
+	clip := make([]byte, 18*asr.BytesPerSecond)
+	for _, tc := range []struct{ base, want int }{{2, 0}, {3, 1}, {10, 3}, {32, 12}, {511, 1}, {512, 0}} {
 		input := make([][]byte, tc.base)
 		for i := range input {
 			input[i] = clip
 		}
-		q, audio := returnQueries(groups, rows, input, 6*asr.BytesPerSecond)
+		q, audio := returnQueries(groups, rows, input, voiceLimit)
 		if len(q) != tc.want || len(audio) != tc.base+tc.want {
 			t.Fatal(tc, len(q), len(audio))
 		}

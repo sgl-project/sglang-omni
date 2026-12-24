@@ -168,7 +168,7 @@ func (m *VoiceModel) matchIndependent(ctx context.Context, rows []Segment, pcm [
 	length := time.Duration(len(pcm)/asr.BytesPerSecond) * time.Second
 	limited, cancel := context.WithTimeout(ctx, min(90*time.Second, max(30*time.Second, length/6)))
 	defer cancel()
-	labels, err := m.matchLimited(limited, rows, pcm, 6*asr.BytesPerSecond, true)
+	labels, err := m.matchLimited(limited, rows, pcm, voiceLimit, true)
 	if limited.Err() != nil {
 		return nil, limited.Err()
 	}

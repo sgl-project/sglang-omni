@@ -162,7 +162,7 @@ func TestVoiceReadOnlyClips(t *testing.T) {
 }
 
 func TestIndependentVoiceBudget(t *testing.T) {
-	rows := []Segment{voiceTurn(0, "s1", 0, 12), voiceTurn(1, "s2", 12, 24)}
+	rows := []Segment{voiceTurn(0, "s1", 0, 15), voiceTurn(1, "s2", 15, 18)}
 	const b = asr.BytesPerSecond
 	pcm := make([]byte, 24*b)
 	for i := range pcm {
@@ -176,8 +176,8 @@ func TestIndependentVoiceBudget(t *testing.T) {
 		if !ok || deadline.Before(start.Add(30*time.Second)) || deadline.After(time.Now().Add(30*time.Second)) {
 			t.Fatal("missing independent window time budget", deadline)
 		}
-		if len(audio) != 2 || !bytes.Equal(audio[0], pcm[3*b:9*b]) || !bytes.Equal(audio[1], pcm[15*b:21*b]) {
-			t.Fatal("expected centered six-second crops")
+		if len(audio) != 2 || !bytes.Equal(audio[0], pcm[:12*b]) || !bytes.Equal(audio[1], pcm[15*b:18*b]) {
+			t.Fatal("expected a twelve-second sample and the full three-second reply")
 		}
 		return []voiceVector{{1}, {1}}, nil
 	}}
