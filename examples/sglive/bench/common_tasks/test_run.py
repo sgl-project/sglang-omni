@@ -337,7 +337,9 @@ def test_spoken_tasks_are_heard_through_the_microphone(tmp_path: Path) -> None:
     # The gateway waits 0.6 s of silence before it acts, and the time counts from the end of the speech.
     assert by_task["voice.fill_name"]["first_action_ms"] >= 500
     assert by_task["voice.stop_filling"]["ending"] == "stopped"
-    assert by_task["voice.submit_declined"]["ending"] == "declined"
+    declined = by_task["voice.submit_declined"]
+    assert declined["ending"] == "declined"
+    assert "不要。" in [event.get("text") for event in declined["events"]]
     assert by_task["voice.small_talk"]["ending"] == "ignored"
 
 

@@ -12,8 +12,23 @@ from scipy.signal import resample_poly
 
 HERE = Path(__file__).resolve().parent
 RATE = 16000
+# The gateway takes sound below this level for silence, and 0.6 s of it for the end of an utterance.
+QUIET, LONGEST_PAUSE_S = 500, 0.36
 # The loudness of the speech in 16-bit steps: a person at the microphone, and one a few metres behind.
 LOUDNESS = {"user_zh": 2900, "user_en": 2900, "bystander": 1200}
+
+
+def shorten_pauses(samples: np.ndarray) -> np.ndarray:
+    """Cuts every pause to LONGEST_PAUSE_S, since a longer one would end the utterance in the gateway."""
+    window = RATE // 50
+    count = len(samples) // window
+    power = np.sqrt(np.mean(samples[: count * window].reshape(count, -1) ** 2.0, 1))
+    kept, quiet = [], 0
+    for i in range(count):
+        quiet = quiet + 1 if power[i] < QUIET else 0
+        if quiet * window <= LONGEST_PAUSE_S * RATE:
+            kept.append(samples[i * window : (i + 1) * window])
+    return np.concatenate([*kept, samples[count * window :]])
 
 
 def shape(samples: np.ndarray, loudness: float) -> np.ndarray:
@@ -23,7 +38,8 @@ def shape(samples: np.ndarray, loudness: float) -> np.ndarray:
     samples = samples[max(0, loud[0] - 800) : loud[-1] + 800]
     power = np.sqrt(np.convolve(samples**2, np.ones(320) / 320, "same"))
     level = np.sqrt(np.mean(samples[power > 0.1 * power.max()] ** 2))
-    return (samples * loudness / level).clip(-32768, 32767).astype("<i2")
+    samples = shorten_pauses(samples * loudness / level)
+    return samples.clip(-32768, 32767).astype("<i2")
 
 
 def main() -> None:

@@ -294,9 +294,13 @@ class Client:
             self.has_acted.set()
         elif event["type"] == "confirm_request":
             self.answer(event)
-        elif event.get("kind") == "question" and not self.microphone.is_free.locked():
-            # Note (Jiaxin Deng): the request holds all that the task knows; a run that waits for more would only time out.
-            self.send({"type": "question_response", "id": event["id"], "text": NO_MORE})
+        elif event.get("kind") == "question":
+            self.reply = asyncio.create_task(self.say_no_more(event["id"]))
+
+    async def say_no_more(self, question_id: int) -> None:
+        # Note (Jiaxin Deng): the request holds all that the task knows; a run that waits for more would only time out.
+        async with self.microphone.is_free:
+            self.send({"type": "question_response", "id": question_id, "text": NO_MORE})
 
     def answer(self, request: dict) -> None:
         action = request["action"]
