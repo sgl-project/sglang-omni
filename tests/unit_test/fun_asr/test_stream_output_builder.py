@@ -40,7 +40,7 @@ def make_req_data(*, stream: bool = True, finished: bool = False) -> Any:
         ),
         data={},
     )
-    req = SimpleNamespace(inflight_middle_chunks=0, finished=lambda: finished)
+    req = SimpleNamespace(finished=lambda: finished)
     return SimpleNamespace(req=req, stage_payload=stage_payload)
 
 

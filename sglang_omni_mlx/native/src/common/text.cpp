@@ -95,6 +95,19 @@ void AppendUtf8(uint32_t code_point, std::string &out) {
   }
 }
 
+std::u32string FromUtf8(std::string_view text) {
+  const std::vector<uint32_t> code_points = CodePoints(std::string(text));
+  return std::u32string(code_points.begin(), code_points.end());
+}
+
+std::string ToUtf8(std::u32string_view text) {
+  std::string bytes;
+  for (const char32_t character : text) {
+    AppendUtf8(character, bytes);
+  }
+  return bytes;
+}
+
 size_t CodePointCount(const std::string &text) {
   return static_cast<size_t>(
       std::count_if(text.begin(), text.end(), [](char byte) {

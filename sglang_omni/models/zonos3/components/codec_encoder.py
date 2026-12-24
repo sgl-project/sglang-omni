@@ -52,6 +52,7 @@ from sglang_omni.models.zonos3.components.semantic_features import (
     W2vBertSemanticFeatures,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 
 TEACHER_DIRECTORY = "autoencoder/teacher"
 TEACHER_HIDDEN_DIMENSION = 1024
@@ -115,7 +116,7 @@ class ReferenceLane:
 class ReferenceEncodeGraph:
     """A captured lane length bucket: replay reads the lane's waveforms and writes its codes in place."""
 
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     internal_waveform: torch.Tensor
     teacher_waveform: torch.Tensor
     codes: torch.Tensor
@@ -187,7 +188,10 @@ class Zonos3CodecEncoder(nn.Module):
         )
         state = rename_state_dict(
             load_checkpoint_state(
-                model_directory / GENERATOR_CHECKPOINT, "generator", device
+                model_directory / GENERATOR_CHECKPOINT,
+                "generator",
+                device,
+                prefix_renames,
             ),
             prefix_renames,
             RESIDUAL_UNIT_INFIX_RENAMES + TRANSFORMER_INFIX_RENAMES,
@@ -304,39 +308,45 @@ class Zonos3CodecEncoder(nn.Module):
     def capture_encode_graphs(self) -> None:
         """Capture every lane length bucket before serving, so no capture overlaps the vocoder's."""
         device = self.input_conv.weight.device
-        graph_pool = torch.cuda.graph_pool_handle()
-        graph_stream = torch.cuda.Stream(device=device)
-        # note (zhaochenyang20): the graphs share one pool, so longest first each shorter bucket reuses blocks the longer ones freed; on one H100 the reference encoder reserved 8.8 GiB shortest first and 5.3 GiB longest first.
-        for bucket_frames in reversed(
-            (
-                *range(
-                    ENCODE_GRAPH_BUCKET_FRAMES, LANE_FRAMES, ENCODE_GRAPH_BUCKET_FRAMES
-                ),
-                LANE_FRAMES,
-            )
-        ):
-            internal_waveform = torch.zeros(
-                1, bucket_frames * INTERNAL_SAMPLES_PER_FRAME, device=device
-            )
-            teacher_waveform = torch.zeros(1, TEACHER_LANE_SAMPLES, device=device)
-            graph_stream.wait_stream(torch.cuda.current_stream(device))
-            with torch.cuda.stream(graph_stream):
-                self.lane_codes(internal_waveform, teacher_waveform)
-            torch.cuda.current_stream(device).wait_stream(graph_stream)
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(
-                graph,
-                pool=graph_pool,
-                stream=graph_stream,
-                capture_error_mode="thread_local",
+        graph_backend = current_platform.get_device_graph_backend(device)
+        if graph_backend is None:
+            return
+        else:
+            pass
+        device_module = torch.get_device_module(device)
+        with device_module.device(device):
+            current_stream = device_module.current_stream(device)
+            graph_pool = graph_backend.graph_pool_handle()
+            graph_stream = device_module.Stream(device=device)
+            # note (zhaochenyang20): the graphs share one pool, so longest first each shorter bucket reuses blocks the longer ones freed; on one H100 the reference encoder reserved 8.8 GiB shortest first and 5.3 GiB longest first.
+            for bucket_frames in reversed(
+                (
+                    *range(
+                        ENCODE_GRAPH_BUCKET_FRAMES,
+                        LANE_FRAMES,
+                        ENCODE_GRAPH_BUCKET_FRAMES,
+                    ),
+                    LANE_FRAMES,
+                )
             ):
-                codes = self.lane_codes(internal_waveform, teacher_waveform)
-            self.encode_graphs[bucket_frames] = ReferenceEncodeGraph(
-                graph=graph,
-                internal_waveform=internal_waveform,
-                teacher_waveform=teacher_waveform,
-                codes=codes,
-            )
+                internal_waveform = torch.zeros(
+                    1, bucket_frames * INTERNAL_SAMPLES_PER_FRAME, device=device
+                )
+                teacher_waveform = torch.zeros(1, TEACHER_LANE_SAMPLES, device=device)
+                graph_stream.wait_stream(current_stream)
+                with device_module.stream(graph_stream):
+                    self.lane_codes(internal_waveform, teacher_waveform)
+                current_stream.wait_stream(graph_stream)
+                with graph_backend.capture(
+                    pool=graph_pool, stream=graph_stream, thread_local_errors=True
+                ) as graph:
+                    codes = self.lane_codes(internal_waveform, teacher_waveform)
+                self.encode_graphs[bucket_frames] = ReferenceEncodeGraph(
+                    graph=graph,
+                    internal_waveform=internal_waveform,
+                    teacher_waveform=teacher_waveform,
+                    codes=codes,
+                )
 
     def reference_lanes(self, waveform: torch.Tensor) -> list[ReferenceLane]:
         """Cut a (1, samples) 44.1 kHz CPU waveform into lanes; both resamplers run on the CPU here."""

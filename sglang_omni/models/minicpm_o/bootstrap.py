@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from sglang.srt.environ import envs
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.runtime_context import max_speculative_num_draft_tokens
 from sglang.srt.speculative.ragged_verify import (
     RaggedVerifyMode,
@@ -40,12 +42,12 @@ def create_talker_scheduler(
     tp_rank: int = 0,
     nccl_port: int | None = None,
     total_gpu_memory_fraction: float | None = None,
+    enable_async_decode: bool,
     session_mode: bool = False,
     operator_selected_prefill_backend: bool = False,
 ) -> OmniScheduler[SGLangARRequestData]:
     """Create a codec scheduler with per-request condition embeddings."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.models.minicpm_o.talker_model_runner import (
         MiniCPMOTalkerModelRunner,
@@ -69,8 +71,36 @@ def create_talker_scheduler(
     from sglang_omni.utils import cuda_graph_batch_validator
     from sglang_omni.vendor.sglang.server_args import override_server_args
 
-    want_cuda_graph = not bool(resolved_view(server_args).disable_cuda_graph)
+    server_config = resolved_view(server_args)
+    want_cuda_graph = not bool(server_config.disable_cuda_graph)
+    speculative = server_config.speculative_algorithm is not None
+    device_length_graph_requested = (
+        want_cuda_graph
+        and current_platform.is_npu()
+        and not envs.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS.get()
+    )
+    if device_length_graph_requested and (
+        not session_mode or speculative or server_config.tp_size != 1
+    ):
+        # note (GitWJW): FIA graph replay needs the live host sequence lengths.
+        raise ValueError(
+            "MiniCPM-o Talker decode with SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS=0 "
+            "requires session mode, tensor parallel size 1, and speculative decoding disabled. "
+            "Remove the Talker environment override to use host sequence lengths."
+        )
+    else:
+        pass
     prefill_graph_backend = get_prefill_cuda_graph_backend(server_args)
+    if speculative:
+        # note (0xtoward): the draft modules import Triton kernels, which only a
+        # speculative deployment needs.
+        from sglang_omni.models.minicpm_o.talker_dspark import (
+            MiniCPMOTalkerDSparkWorker,
+        )
+
+        speculative_worker_class = MiniCPMOTalkerDSparkWorker
+    else:
+        speculative_worker_class = None
     # note (MayDomine): condition embeddings require an uncached, unsplit prefill.
     override_server_args(
         server_args,
@@ -96,6 +126,9 @@ def create_talker_scheduler(
         total_gpu_memory_fraction=total_gpu_memory_fraction,
         defer_cuda_graph_capture=want_cuda_graph,
         enable_prefill_input_embeds=prefill_graph_backend == CudaGraphBackend.BREAKABLE,
+        supports_speculative_decoding=speculative,
+        speculative_worker_class=speculative_worker_class,
+        enable_async_decode=enable_async_decode and not session_mode,
     )
 
     model = model_worker.model_runner.model
@@ -103,6 +136,11 @@ def create_talker_scheduler(
     codec_vocab_size = model.num_audio_tokens
     model_config.vocab_size = codec_vocab_size
     model.sampler = model_worker.model_runner.sampler
+    # note (GitWJW): Some Ascend backends keep the host mirror even when the operator disables it.
+    model.use_device_lengths = (
+        device_length_graph_requested
+        and not model_worker.model_runner.attn_backend.needs_cpu_seq_lens
+    )
     if want_cuda_graph:
         init_sglang_cuda_graphs(model_worker)
         if prefill_graph_backend == CudaGraphBackend.BREAKABLE:
@@ -117,11 +155,9 @@ def create_talker_scheduler(
 
     output_proc = SGLangOutputProcessor()
     model_runner = MiniCPMOTalkerModelRunner(model_worker, output_proc)
-    if session_mode:
-        # note (0xtoward): a session's units replay host history, so it keeps the host sampler.
-        pass
-    else:
-        model_runner.enable_device_sampling()
+    # note (0xtoward): the slot state reads each unit's own history, which a
+    # session resets at the unit's prefill, so sessions sample on the device too.
+    model_runner.enable_device_sampling()
 
     tokenizer = get_tokenizer(model_config.model_path, trust_remote_code=True)
     request_builder, result_adapter = make_talker_scheduler_adapters(
@@ -142,9 +178,21 @@ def create_talker_scheduler(
         model_runner=model_runner,
         request_builder=request_builder,
         result_adapter=result_adapter,
-        session_adapter=TalkerAdapter(model) if session_mode else None,
+        # note (0xtoward): The same request limit OmniScheduler enforces from the context and the KV pool.
+        session_adapter=(
+            TalkerAdapter(
+                model,
+                max_request_length=min(
+                    model_config.context_len,
+                    model_worker.model_runner.effective_max_total_num_tokens,
+                )
+                - 1,
+            )
+            if session_mode
+            else None
+        ),
         # note (0xtoward): the penalty and length floor read device state, never an unresolved token, so lookahead starts at one request.
-        enable_async_decode=not session_mode,
+        enable_async_decode=enable_async_decode and not session_mode,
         async_decode_min_batch_size=1,
     )
 
@@ -162,7 +210,6 @@ def create_thinker_scheduler(
 ) -> OmniScheduler[SGLangARRequestData]:
     """Create a thinker scheduler with optional hidden-state capture for speech."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
-    from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
     from sglang_omni.models.minicpm_o.request_builders import (
         build_thinker_stream_output,
@@ -305,6 +352,9 @@ def create_thinker_scheduler(
     if speculative_algorithm.is_dspark():
         model_runner.speculative_ignores_request_seed = (
             not model_worker.speculative_worker.supports_request_seed
+        )
+        model_runner.speculative_verify_applies_min_p = (
+            model_worker.speculative_worker.supports_request_seed
         )
     else:
         pass

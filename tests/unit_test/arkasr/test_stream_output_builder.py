@@ -37,9 +37,7 @@ class ByteTokenizer:
         return {}
 
 
-def make_req_data(
-    *, stream: bool = True, inflight_middle_chunks: int = 0, finished: bool = False
-) -> Any:
+def make_req_data(*, stream: bool = True, finished: bool = False) -> Any:
     stage_payload = StagePayload(
         request_id="r",
         request=OmniRequest(
@@ -49,9 +47,7 @@ def make_req_data(
         ),
         data={},
     )
-    req = SimpleNamespace(
-        inflight_middle_chunks=inflight_middle_chunks, finished=lambda: finished
-    )
+    req = SimpleNamespace(finished=lambda: finished)
     return SimpleNamespace(req=req, stage_payload=stage_payload)
 
 
@@ -87,17 +83,6 @@ def test_silent_when_not_streaming_and_does_not_create_state() -> None:
 
     assert builder("req-1", rd, make_req_output(1)) == []
     assert not hasattr(rd.req, "_arkasr_stream_pending_ids")
-
-
-def test_silent_during_chunked_prefill_then_emits_after_prefill() -> None:
-    builder = make_builder({1: b"A"})
-    rd = make_req_data(stream=True, inflight_middle_chunks=1)
-
-    assert builder("req-1", rd, make_req_output(1)) == []
-
-    rd.req.inflight_middle_chunks = 0
-    msgs = builder("req-1", rd, make_req_output(1))
-    assert [m.data["text"] for m in msgs] == ["A"]
 
 
 def test_incremental_token_delta_and_eos_emits_no_self_delta() -> None:

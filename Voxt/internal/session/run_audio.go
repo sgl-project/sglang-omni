@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -130,6 +131,9 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 		for {
 			chunk, closed, err := r.pcm.next(r.ctx, off)
 			if err != nil {
+				if r.ctx.Err() == nil {
+					sendErr <- err
+				}
 				return
 			}
 			if len(chunk) > 0 {
@@ -174,7 +178,8 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 				}
 				if gate != nil {
 					r.noteGate(gate)
-					if !gate.Open() {
+					// A gate opened by MaxHoldMS alone is silent too: silence can echo the speech context.
+					if !gate.Open() || !gate.Heard() {
 						end <- streamEnd{silent: true}
 						return
 					}
@@ -376,6 +381,17 @@ func (r *run) stopStreamReader(stream asr.Stream) bool {
 	}
 }
 
+// salvage is the text a stream whose Final failed had (asr.Salvager:
+// its pieces or its preview), else the preview the snapshot shows.
+func (r *run) salvage(st asr.Stream) string {
+	if sv, ok := st.(asr.Salvager); ok {
+		if text := strings.TrimSpace(sv.Salvage()); text != "" {
+			return text
+		}
+	}
+	return strings.TrimSpace(r.m.snapshot(r).Partial)
+}
+
 // vadParams are the local voice activity detection's parameters, and
 // false when the settings turn it off (settings.VAD).
 func (r *run) vadParams() (vad.Params, bool) {
@@ -492,4 +508,11 @@ func (r *run) streamDSP() (*dsp.HighPass, *dsp.Leveler) {
 // pcmDuration is how long n bytes of the recording's PCM play.
 func pcmDuration(n int) time.Duration {
 	return time.Duration(n/2) * time.Second / asr.SampleRate
+}
+
+// isCancelled reports whether a capture error is the end of a job that
+// Stop discarded (cancelled after Config.StopGrace).
+func isCancelled(err error, stopped bool) bool {
+	var pe *proto.Error
+	return stopped && errors.As(err, &pe) && pe.Code == proto.CodeCancelled
 }

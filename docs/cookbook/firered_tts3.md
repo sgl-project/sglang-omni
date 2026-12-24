@@ -28,6 +28,8 @@ One architecture, three checkpoints. The variant is detected from the checkpoint
 | Dual-stream decode form | no | no | opt-in via `stage_params.preprocessing.dual_stream` |
 | Pipeline stages | preprocessing → reference_encode → talker → vocoder | same as Base | preprocessing → talker → vocoder (no reference_encode) |
 
+For Intel GPUs, follow the [FireRedTTS3 XPU recipe](../other_platforms/installation_xpu.md#fireredtts3-continuous-latent-tts-with-voice-cloning-single-xpu).
+
 ## Prerequisites
 
 Install `sglang-omni` by following [Installation](../get_started/installation.md), then launch the server with the config matching your checkpoint:
@@ -48,6 +50,49 @@ For Instruct or Speaker, use the matching `firered_tts3_instruct.yaml` or `firer
 Every GPU stage warms its cold-start paths at startup (encoders, DiT compile, CUDA graph capture, vocoder decode shapes), so the first served requests are already warm. The DiT compile for a concurrency bucket that warmup did not cover runs lazily on first use — a one-time ~45-85 s pause per process (~45 s with a warm torch-inductor FX cache, which persists across restarts).
 
 The examples below read local clips; allow their directories with `--allowed-local-media-path`, or fetch reference audio over HTTP with `--allowed-media-domain`.
+
+## Intel CPU
+
+Install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md); FireRedTTS3 needs no extra packages on CPU. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` binds the calling stage thread to one core, and the threads the stages start after it inherit that mask, so a plain `sgl-omni serve` was still not ready after 4 minutes. Start the server with the CPU engine and the unchanged example config in the background, and widen every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine's memory:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path FireRedTeam/FireRedTTS3-Base-HF \
+  --model-name FireRedTTS3-Base \
+  --config examples/configs/firered_tts3_base.yaml \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000 &
+SERVER_PID=$!
+NODE0_CPUS=$(cat /sys/devices/system/node/node0/cpulist)
+while kill -0 "$SERVER_PID" 2>/dev/null; do
+  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
+    for task in /proc/"$pid"/task/*; do
+      grep -qx $'Cpus_allowed_list:\t0' "$task/status" 2>/dev/null &&
+        taskset -cp "$NODE0_CPUS" "${task##*/}" > /dev/null
+    done
+  done
+  sleep 2
+done
+```
+
+For Instruct, pass `FireRedTeam/FireRedTTS3-Instruct-HF`, `--model-name FireRedTTS3-Instruct` and `examples/configs/firered_tts3_instruct.yaml` instead. The Speaker variant has not been validated on CPU.
+
+All four stages run on CPU in one process. The backbone decodes in bf16 on the `intel_amx` attention backend and the vocoder decodes eagerly, both without graphs. The DiT runs its eager fp32 Euler loop whatever `flow_mode` selects, because Flow graphs are captured only on CUDA and XPU. The solver, CFG and stop head are unchanged, and a fixed seed reproduces the same audio byte for byte.
+
+On CPU the talker caps its KV pool at `max_running_requests` × 8192 tokens, which is 131,072 tokens or 14 GiB for the example configs. Without the cap the CPU engine would size the pool from free host RAM: about 80 GiB at the configs' `mem_fraction_static: 0.20` on a Xeon 6980P. An explicit `--talker.engine.max_total_tokens`, or `--talker.engine.kv_cache_bytes 4GiB` together with `--talker.engine.mem_fraction_static none`, takes precedence over the cap. The server peaks at about 23 GiB of resident memory.
+
+The [voice cloning](#voice-cloning-base-and-instruct), [streaming](#streaming) and [instruction task](#instruction-tasks-instruct) requests below work unchanged against the CPU server, as do the `stage_params` in [Request Parameters](#request-parameters). Speech has been validated on CPU in English, Chinese and German.
+
+Measured one request at a time with the affinity workaround above on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, on a host shared with other jobs:
+
+| Metric | Base | Instruct |
+|---|---:|---:|
+| Server ready | 35 s | 36-38 s |
+| RTF, voice cloning | 2.0-2.7 | 2.1-2.2 |
+| Time to first audio, streaming voice cloning | 1.3-1.4 s | 1.0 s |
+| Peak resident memory | 23.1 GiB | 23.0 GiB |
+
+Generation runs about two times slower than real time. The DiT's Euler steps take about 87% of the talker time, so `n_timesteps: 5` nearly halves RTF. Four concurrent requests raise throughput by about a third while each runs about three times as slow, and their audio drifts within the batched envelope described in [Known Limitations](#known-limitations). VoiceDesign streams its first audio only after its text phase, 3.5-10 s in.
 
 ## Synthesizing Speech
 

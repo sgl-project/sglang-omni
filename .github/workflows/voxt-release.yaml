@@ -217,6 +217,7 @@ jobs:
           # without it the app plays macOS's system sounds.
           ACTNOW_SOUNDS_TOKEN: ${{ secrets.ACTNOW_SOUNDS_TOKEN }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          GH_TOKEN: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/voxt-v')) && github.token || '' }}
         run: |
           set -euo pipefail
           if [[ "$HAS_UPDATE_FEED" == "true" && "$IS_SIGNED" == "true" && -z "${MYGO_UPDATER_PRIVATE_KEY:-}" ]]; then

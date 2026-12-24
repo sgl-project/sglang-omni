@@ -823,66 +823,6 @@ def test_incremental_decode_requires_cuda_fp16_and_fa3(
     )
 
 
-def test_fa3_probe_is_disabled_without_a_cuda_device(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(stages, "cuda_compute_capability", lambda device: None)
-
-    assert stages.fa3_available(torch.device("cuda")) is False
-    assert stages.fa3_available(torch.device("cpu")) is False
-
-
-def test_fa3_probe_reads_the_capability_of_the_requested_device(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    probed: list[torch.device] = []
-    monkeypatch.setattr(
-        stages,
-        "cuda_compute_capability",
-        lambda device: probed.append(device) or (9, 0),
-    )
-    monkeypatch.setattr(stages, "cuda_runtime_version", lambda: (12, 2))
-
-    assert stages.fa3_available(torch.device("cuda", 1)) is False
-    assert probed == [torch.device("cuda", 1)]
-
-
-def test_fa3_probe_rejects_a_card_outside_sm_8_and_9(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    versions: list[str] = []
-    monkeypatch.setattr(stages, "cuda_compute_capability", lambda device: (10, 0))
-    monkeypatch.setattr(
-        stages,
-        "cuda_runtime_version",
-        lambda: versions.append("probe") or (13, 0),
-    )
-
-    assert stages.fa3_available(torch.device("cuda")) is False
-    assert versions == []
-
-
-@pytest.mark.parametrize(
-    ("version", "expected"),
-    [
-        (None, False),
-        ((12, 2), False),
-        ((12, 3), True),
-        ((12, 10), True),
-        ((13, 0), True),
-    ],
-)
-def test_fa3_probe_requires_cuda_12_3_or_newer(
-    monkeypatch: pytest.MonkeyPatch,
-    version: tuple[int, ...] | None,
-    expected: bool,
-) -> None:
-    monkeypatch.setattr(stages, "cuda_compute_capability", lambda device: (9, 0))
-    monkeypatch.setattr(stages, "cuda_runtime_version", lambda: version)
-
-    assert stages.fa3_available(torch.device("cuda")) is expected
-
-
 def test_incremental_decoding_falls_back_to_overlap_without_fa3(
     codec_loads: CodecLoads, tmp_path: Path
 ) -> None:

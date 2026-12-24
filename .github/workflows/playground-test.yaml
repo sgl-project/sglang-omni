@@ -38,3 +38,17 @@ jobs:
 
       - name: Test native realtime playback cadence and lifecycle
         run: node --test playground/realtime/frontend/orb/*.test.mjs
+
+      - name: Test SGLive client playback clock reset
+        run: python3 -m unittest -v examples/sglive/tests/test_client_playback_clock.py
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test SGLive request ids
+        working-directory: examples/sglive
+        run: |
+          pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic pytest
+          python -m pytest tests/test_request_ids.py

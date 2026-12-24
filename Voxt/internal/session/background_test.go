@@ -28,6 +28,7 @@ func TestBackgroundComposesBesideANewSession(t *testing.T) {
 	h := newHarness(t, &fakeFile{text: "dictated"}, &fakeLLM{text: full, chunk: 2, pause: 15 * time.Millisecond}, func(c *Config, s *settings.Settings) {
 		c.Select = &fakeSelector{text: "Dear Ann"}
 		s.Features.Transcribe.Enhance = false // the dictation stays as recognised
+		s.Features.Translate.ShowCard = true  // a Translate with its card waits
 	})
 	id, _ := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
 	h.speak(id, 3)
@@ -81,6 +82,7 @@ func TestBackgroundStartRules(t *testing.T) {
 	} {
 		h := newHarness(t, &fakeFile{text: "dictated"}, &fakeLLM{hang: true}, func(c *Config, s *settings.Settings) {
 			c.Select = &fakeSelector{text: "Dear Ann"}
+			s.Features.Translate.ShowCard = true // a Translate with its card waits
 		})
 		id, _ := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
 		h.speak(id, 3)

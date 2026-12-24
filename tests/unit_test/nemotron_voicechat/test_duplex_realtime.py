@@ -34,6 +34,9 @@ class RecordingSessionClient:
         self.output_queue: asyncio.Queue[OutputChunk | None] = asyncio.Queue()
         self.identity: SessionIdentity | None = None
 
+    def health(self) -> dict[str, bool]:
+        return {"running": True}
+
     async def open_session(
         self,
         request: OmniRequest,
