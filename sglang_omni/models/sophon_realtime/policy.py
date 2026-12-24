@@ -738,8 +738,6 @@ class SophonPolicy(StreamComponent):
             max_seconds=self.config.history_seconds,
         )
         state = "cut" if reply.is_interrupted else "done"
-        logger.info(
-            f"reply text of turn {reply.turn} ({reply.kind}, {state}): "
-            + said[:200].replace("\n", " ")
-        )
+        shown = said[:200].replace("\n", " ")
+        logger.info(f"reply text of turn {reply.turn} ({reply.kind}, {state}): {shown}")
         return said
