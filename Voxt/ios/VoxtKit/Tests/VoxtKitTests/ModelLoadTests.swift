@@ -313,7 +313,7 @@ extension LocalEnginesTests {
         }, unload: { calls.add("unload") })
         let models = try LocalModels(outside: outside, vocab: "/nowhere", takesTurns: true)
         Thread.detachNewThread { _ = try? models.prepare(URL(fileURLWithPath: "/nowhere")) { false } }  // it fails, and the recognition comes back
-        await waitUntil { LocalEngines.readiness.preparingAgain }
+        await waitUntil { LocalEngines.readiness.preparingAgain && calls.all == ["load", "unload"] }  // on a busy machine the first load shows it too
         #expect(LocalEngines.readiness.preparingAgain && calls.all == ["load", "unload"])
         async let heard = OutsideSpeechEngine(models: models, outside: outside).transcribe(SpeechInput(recording: Recording(samples: [0]), language: nil, terms: []))
         compiled.continuation.yield()

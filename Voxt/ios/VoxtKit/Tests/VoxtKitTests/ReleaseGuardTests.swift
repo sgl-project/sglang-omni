@@ -167,7 +167,8 @@ struct ReleaseGuardTests {
         #expect(negation.error != nil && asked.count == 1, "a reminder does not bring a negation back")
     }
 
-    /// A number longer than an Int holds ended the process; it must be compared as written instead.
+    /// Each of these ended the process: numbers longer than an Int holds, loops of 万 or "thousand", full-width digits,
+    /// and "İ", which gets longer in lower case. The clean-up must come through as written.
     @Test(arguments: [
         ("The tracking number is 99662171850493260183 for the order.", "The tracking number is 99662171850493260183 for the order."),
         ("卡号是99662171850493260183，嗯，请查一下。", "卡号是99662171850493260183，请查一下。"),
@@ -176,8 +177,16 @@ struct ReleaseGuardTests {
         ("It is thousand thousand thousand thousand thousand thousand thousand thousand, um, done.",
          "It is thousand thousand thousand thousand thousand thousand thousand thousand, done."),
         ("房间是３０５，嗯，请查一下。", "房间是３０５，请查一下。"),
-    ]) func longNumbersAreKept(input: String, answer: String) {
+        ("İstanbul to İzmir, um, room four zero four", "İstanbul to İzmir, room four zero four"),
+    ]) func oddNumbersAndLettersComeThrough(input: String, answer: String) {
         #expect(Dictation.insertText("<output>\(answer)</output>", input: input, keepMeaning: true).0 == answer)
+    }
+
+    /// A recogniser's loop of fillers after a correction cue doubled the work with every one more.
+    @Test func aLoopOfFillersIsReadAtOnce() {
+        let text = "周三，不对，" + String(repeating: "嗯", count: 24) + "周四开会", start = ContinuousClock.now
+        #expect(Correction.afterCue(text).map(\.0) == [String(repeating: "嗯", count: 24) + "周四开会"])
+        #expect(ContinuousClock.now - start < .milliseconds(500))
     }
 
     /// Past 2^53 a Double rounds: the last digit of a card number has to count.
