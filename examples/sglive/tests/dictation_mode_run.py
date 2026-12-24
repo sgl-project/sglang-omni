@@ -96,6 +96,7 @@ async def decide(
         [],
         "" if is_dictation_mode else screen,
         route_run.DEFAULT_VOCABULARY,
+        os.environ.get("EXECUTOR_REASONING") or None,
         is_dictation_mode=is_dictation_mode,
     )
     elapsed = (time.perf_counter() - started) * 1000
