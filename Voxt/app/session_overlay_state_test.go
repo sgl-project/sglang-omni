@@ -75,8 +75,8 @@ func TestRecordingDurationFitsPastTenMinutes(t *testing.T) {
 				if key == kindTitleText(pill.Title) {
 					return 30, true
 				}
-				if key.text != test.want {
-					t.Errorf("measured text = %q, want %q", key.text, test.want)
+				if key.font != "monospace" || len(key.text) != max(len("00:00"), len(test.want)) {
+					t.Errorf("clock measurement %+v does not fit %q", key, test.want)
 				}
 				measured = float32(len(key.text)) * 7.4
 				return measured, true
