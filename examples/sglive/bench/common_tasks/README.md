@@ -56,7 +56,7 @@ The tasks of `voice` go through the microphone: `run.py` plays recordings to the
 python bench/common_tasks/run.py --family voice --runs 3 --env ASR_BASE_URL=http://127.0.0.1:28902/v1
 ```
 
-* Every time counts from the end of the speech, so `first_action_ms` includes the silence the gateway waits for and the recognition.
+* Every time counts from the end of the recording, so `first_action_ms` includes the silence the gateway waits for and the recognition. A recording can end with up to 0.26 s of sound too quiet for the gateway, which is the same in every run, so compare a task only with itself.
 * The recordings are synthetic, no real person's voice: `recordings/make.py` spoke `recordings/texts.json` with Qwen3-TTS, in voices made with Kokoro. The bystander is a different voice and quieter, but loud enough for the gateway to hear.
 * `spoken("fill_name", 2.0, "name_margaret", after_actions=1)` in place of `Utterance(...)` plays recordings with seconds of silence between them. `confirm_recording` answers the expected confirmation, and `watch_s` keeps watching after the last request for actions that should not come.
 
@@ -80,7 +80,7 @@ python bench/common_tasks/run.py --family voice --runs 3 --env ASR_BASE_URL=http
 | `gateway`, `task_hash`, `env`, `parallel` | commit and content hash of the gateway, content hash of the task's files, and the settings, without secrets and what follows `?` in an address |
 | `page_problems`, `events` | what a page did wrong; everything the gateway told its client |
 
-The simulated user answers a confirmation at once, so no waiting for a person is in the times. An unexpected question is approved and counted, so it does not also fail the task.
+The simulated user answers a confirmation at once, so no waiting for a person is in the times; in a spoken task the answer is a recording, and `approved` is what the user says, not what the gateway understood. An unexpected question is approved and counted, so it does not also fail the task.
 
 `commerce.mugs_to_checkout` counts one unexpected confirmation in every run that gets that far: the gateway asks before its Checkout button, which only opens the address page. A declined task also passes when the agent never tries the last step; `confirmation_missing` tells the two apart, and the report counts them.
 
