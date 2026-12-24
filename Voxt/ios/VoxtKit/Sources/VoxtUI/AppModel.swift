@@ -490,7 +490,7 @@ public final class AppModel: ObservableObject {
         var mainEnv = env
         mainEnv.pauseOnInterruption = true
         mainEnv.enableSpeakerDiarization = true
-        mainEnv.captureProfile = .closeFieldDictation
+        mainEnv.captureProfile = .ambientMeeting
         mainEnv.useLongSessionSpeechOverride = true
         let awakeCoordinator = self.screenAwakeCoordinator
         mainEnv.setScreenAwake = { awake in

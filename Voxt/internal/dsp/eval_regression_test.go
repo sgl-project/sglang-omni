@@ -671,6 +671,19 @@ func TestAudioFrontEndSixAxisMatrixRegression(t *testing.T) {
 		}
 	}
 
+	// Axis 1b: Dense continuous clean speech (~85% speech density with -43 dBFS
+	// pause floor and -13 dBFS speech) must NOT trigger floor-only denoise.
+	denseCleanBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(scaleToRMS(clean, -13.0), 0.25, 0.25)
+		return add(sp, white(len(sp), -43, seed+5)), sp, lead
+	}
+	for _, prof := range []string{ProfileDefault, ProfileNoVPIOClose} {
+		bypassed, wet, _, _, _, _ := runBatch(prof, denseCleanBuild)
+		if bypassed != len(clips) || wet > 0.001 {
+			t.Errorf("axis 1b (dense clean speech, profile=%s): must bypass GTCRN, got bypass=%d/%d wet=%.3f", prof, bypassed, len(clips), wet)
+		}
+	}
+
 	// Axis 2: Quiet whisper (-35 dBFS + 45 Hz rumble) stays 100% bypassed and boosted safely.
 	whisperBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
 		sp, lead := padWithLeadTail(scaleToRMS(clean, -35.0), 0.8, 0.6)

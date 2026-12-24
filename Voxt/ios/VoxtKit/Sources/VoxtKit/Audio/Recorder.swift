@@ -43,11 +43,14 @@ public protocol AudioRecorder: AnyObject, Sendable {
     func markLeaseCancelled(_ lease: UUID)
     /// Whether host VoiceProcessingIO is active for the current capture route.
     var isVoiceProcessingActive: Bool { get }
+    /// Current audio input port type raw value (e.g. "MicrophoneBuiltIn", "BluetoothHFP").
+    var activeInputPortType: String? { get }
 }
 
 public extension AudioRecorder {
     var activeInputDeviceName: String? { nil }
     var isVoiceProcessingActive: Bool { true }
+    var activeInputPortType: String? { nil }
 
     func start(
         profile: AudioCaptureProfile,
@@ -115,6 +118,7 @@ protocol AudioSessionDriver: AnyObject {
 protocol AudioEngineDriver: AnyObject {
     var isRunning: Bool { get }
     var voiceProcessingStatus: String { get }
+    var activeInputPortType: String? { get }
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func stopAndReset()
@@ -125,6 +129,7 @@ protocol AudioEngineDriver: AnyObject {
 
 extension AudioEngineDriver {
     var voiceProcessingStatus: String { "off" }
+    var activeInputPortType: String? { nil }
 
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         try startTap(onBuffer: onBuffer)
@@ -290,13 +295,22 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
     private var _engine = AVAudioEngine()
     private var tapInstalled = false
     private var _voiceProcessingStatus = "off"
+    private var _activeInputPortType: String?
 
     var voiceProcessingStatus: String {
         engineLock.withLock { _voiceProcessingStatus }
     }
 
+    var activeInputPortType: String? {
+        engineLock.withLock { _activeInputPortType }
+    }
+
     private func setVoiceProcessingStatus(_ status: String) {
         engineLock.withLock { _voiceProcessingStatus = status }
+    }
+
+    private func setActiveInputPortType(_ portType: String?) {
+        engineLock.withLock { _activeInputPortType = portType }
     }
 
     private var currentEngine: AVAudioEngine {
@@ -320,6 +334,7 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
         #if os(iOS)
         let inputPort = AVAudioSession.sharedInstance().currentRoute.inputs.first
         let currentPort = inputPort?.portType.rawValue
+        setActiveInputPortType((currentPort?.isEmpty == false) ? currentPort : nil)
         let btHQActive = Self.isBluetoothHighQualityRecordingActive(on: inputPort)
         let hwVoiceCallProc = inputPort?.hasHardwareVoiceCallProcessing ?? false
         let wantVP = MicRecorder.shouldEnableVoiceProcessing(
@@ -532,6 +547,18 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     ///
     /// `.ambientMeeting` keeps `VoiceProcessingIO` OFF (RemoteIO) so distant voices across a table
     /// are never suppressed as background noise.
+    /// Returns true when the active input port is a personal close-to-mouth
+    /// headset/Bluetooth microphone rather than a tabletop built-in mic.
+    public static func isCloseFieldHeadsetPort(_ portType: String?) -> Bool {
+        guard let portType, !portType.isEmpty else { return false }
+        switch portType {
+        case "BluetoothHFP", "BluetoothLE", "BluetoothA2DP", "HeadsetMic":
+            return true
+        default:
+            return false
+        }
+    }
+
     static func shouldEnableVoiceProcessing(
         portType: String?,
         isBluetoothHighQualityRecordingEnabled: Bool,
@@ -713,6 +740,18 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
 
     public var isVoiceProcessingActive: Bool {
         engine.voiceProcessingStatus == "enabled"
+    }
+
+    public var activeInputPortType: String? {
+        if let port = engine.activeInputPortType, !port.isEmpty {
+            return port
+        }
+        #if os(iOS)
+        let port = AVAudioSession.sharedInstance().currentRoute.inputs.first?.portType.rawValue
+        return (port?.isEmpty == false) ? port : nil
+        #else
+        return nil
+        #endif
     }
 
     /// Optional incremental sink receiving raw 16 kHz mono little-endian PCM16 chunks

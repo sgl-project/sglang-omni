@@ -80,9 +80,9 @@ func AdaptiveParamsForProfile(profile string) AdaptiveParams {
 		p.DenoiseMaxWet = 0.60
 		p.DenoiseBypassFloorDB = -46.0
 		p.DenoiseFullFloorDB = -30.0
-		p.DenoiseBypassSNRDB = 18.0
-		p.DenoiseFullSNRDB = 8.0
-		p.DenoiseMinSNRGateFloorDB = -48.0
+		p.DenoiseBypassSNRDB = 22.0
+		p.DenoiseFullSNRDB = 12.0
+		p.DenoiseMinSNRGateFloorDB = -52.0
 	case ProfileAmbientMeeting:
 		// Far-field multi-speaker meeting capture: gentle 110 Hz rumble cut and
 		// moderate GTCRN cap so distant voices are never over-suppressed.

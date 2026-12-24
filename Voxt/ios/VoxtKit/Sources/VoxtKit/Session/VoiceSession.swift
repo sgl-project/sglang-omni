@@ -181,7 +181,9 @@ public struct SessionEnvironment: Sendable {
     /// `enable_speaker_diarization`) and post-recording MOSS-TD chunked refinement.
     public var enableSpeakerDiarization: Bool = false
     /// Acoustic capture profile passed to `AudioRecorder.start(profile:...)`.
-    /// Keyboard keeps `.closeFieldDictation`; Main App uses `.ambientMeeting`.
+    /// Keyboard keeps `.closeFieldDictation`; Main App uses `.ambientMeeting`
+    /// for built-in mic tabletop meetings while headsets automatically promote
+    /// to `"no_vpio_close"` in DSP cleanup.
     public var captureProfile: AudioCaptureProfile = .closeFieldDictation
     /// When true (Main App sessions), resolves `settings.resolvedSpeechForLongSession()`
     /// so users can optionally route long recordings to a dedicated speech provider.
@@ -1824,7 +1826,8 @@ public final class VoiceSession: ObservableObject {
             SessionEnvironment.attachANEChunkCleaner(core: env.core) {
                 VoiceSession.resolvedAudioCleanProfile(
                     captureProfile: captureProfile,
-                    isVoiceProcessingActive: recorder.isVoiceProcessingActive
+                    isVoiceProcessingActive: recorder.isVoiceProcessingActive,
+                    inputPortType: recorder.activeInputPortType
                 )
             }
         }
@@ -1953,8 +1956,12 @@ public final class VoiceSession: ObservableObject {
     /// - Far-field meeting capture: `"ambient_meeting"` (110 Hz HPF + 0.45 max wet).
     public nonisolated static func resolvedAudioCleanProfile(
         captureProfile: AudioCaptureProfile,
-        isVoiceProcessingActive: Bool
+        isVoiceProcessingActive: Bool,
+        inputPortType: String? = nil
     ) -> String {
+        if MicRecorder.isCloseFieldHeadsetPort(inputPortType) {
+            return isVoiceProcessingActive ? "default" : "no_vpio_close"
+        }
         switch captureProfile {
         case .ambientMeeting:
             return "ambient_meeting"
@@ -1966,7 +1973,8 @@ public final class VoiceSession: ObservableObject {
     private func currentAudioCleanProfile() -> String {
         Self.resolvedAudioCleanProfile(
             captureProfile: env.captureProfile,
-            isVoiceProcessingActive: env.recorder.isVoiceProcessingActive
+            isVoiceProcessingActive: env.recorder.isVoiceProcessingActive,
+            inputPortType: env.recorder.activeInputPortType
         )
     }
 

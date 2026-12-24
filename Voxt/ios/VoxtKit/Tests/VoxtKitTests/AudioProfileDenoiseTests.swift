@@ -6,10 +6,12 @@ import Testing
 @Suite("Route-Aware Capture & Denoise Profiles")
 struct AudioProfileDenoiseTests {
     @Test func resolvedAudioCleanProfileMatchesCaptureIntentAndVPIOState() {
-        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .closeFieldDictation, isVoiceProcessingActive: true) == "default")
-        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .closeFieldDictation, isVoiceProcessingActive: false) == "no_vpio_close")
-        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .ambientMeeting, isVoiceProcessingActive: false) == "ambient_meeting")
-        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .ambientMeeting, isVoiceProcessingActive: true) == "ambient_meeting")
+        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .closeFieldDictation, isVoiceProcessingActive: true, inputPortType: "MicrophoneBuiltIn") == "default")
+        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .closeFieldDictation, isVoiceProcessingActive: false, inputPortType: "BluetoothHFP") == "no_vpio_close")
+        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .ambientMeeting, isVoiceProcessingActive: false, inputPortType: "MicrophoneBuiltIn") == "ambient_meeting")
+        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .ambientMeeting, isVoiceProcessingActive: false, inputPortType: "BluetoothHFP") == "no_vpio_close")
+        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .ambientMeeting, isVoiceProcessingActive: false, inputPortType: "HeadsetMic") == "no_vpio_close")
+        #expect(VoiceSession.resolvedAudioCleanProfile(captureProfile: .ambientMeeting, isVoiceProcessingActive: false, inputPortType: nil) == "ambient_meeting")
     }
 
     @Test func bluetoothHFPStillDisablesHostVoiceProcessing() {
@@ -28,7 +30,7 @@ struct AudioProfileDenoiseTests {
     }
 
     @MainActor
-    @Test func appModelMainAppSessionDefaultsToCloseFieldDictation() async throws {
+    @Test func appModelMainAppSessionPreservesAmbientMeetingForBuiltInMic() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let suite = "voxt.profile.default.\(UUID().uuidString)"
@@ -46,46 +48,50 @@ struct AudioProfileDenoiseTests {
         )
 
         await model.session.start()
-        #expect(recorder.startedProfiles == [.closeFieldDictation])
+        #expect(recorder.startedProfiles == [.ambientMeeting])
         model.session.cancel()
     }
 
     @MainActor
     @Test func voiceSessionPassesRouteAwareCleanProfileToCore() async throws {
-        let core = CleanCapturingCore()
-        let recorder = ProfileRecordingRecorder()
-        recorder.voiceProcessingActive = false
-        recorder.samples = (0..<8000).map { sin(Float($0) * 0.1) * 0.05 }
-        var settings = AppSettings()
-        settings.speech.engine = .remote
-        settings.speech.preset = "openai"
-        settings.transcribe.cleanup = false
+        for (portType, expected) in [("BluetoothHFP", "no_vpio_close"), ("MicrophoneBuiltIn", "ambient_meeting")] {
+            let core = CleanCapturingCore()
+            let recorder = ProfileRecordingRecorder()
+            recorder.voiceProcessingActive = false
+            recorder.inputPortType = portType
+            recorder.samples = (0..<8000).map { sin(Float($0) * 0.1) * 0.05 }
+            var settings = AppSettings()
+            settings.speech.engine = .remote
+            settings.speech.preset = "openai"
+            settings.transcribe.cleanup = false
 
-        var env = SessionEnvironment(
-            core: core,
-            recorder: recorder,
-            keys: MemoryKeyStore(),
-            history: HistoryStore(directory: scratchDirectory()),
-            speech: { _, _ in FakeSpeech("hello") },
-            microphoneAllowed: { true }
-        )
-        env.captureProfile = .closeFieldDictation
-        let session = VoiceSession(environment: env, feature: .transcribe, settings: { settings })
+            var env = SessionEnvironment(
+                core: core,
+                recorder: recorder,
+                keys: MemoryKeyStore(),
+                history: HistoryStore(directory: scratchDirectory()),
+                speech: { _, _ in FakeSpeech("hello") },
+                microphoneAllowed: { true }
+            )
+            env.captureProfile = .ambientMeeting
+            let session = VoiceSession(environment: env, feature: .transcribe, settings: { settings })
 
-        await session.start()
-        session.stop()
-        await session.settled()
+            await session.start()
+            session.stop()
+            await session.settled()
 
-        let profiles = core.cleanRequests.compactMap(\.profile)
-        #expect(profiles == ["no_vpio_close"])
+            let profiles = core.cleanRequests.compactMap(\.profile)
+            #expect(profiles == [expected])
+        }
     }
 
     @Test func aneChunkCleanerForwardsRouteAwareProfileProvider() async {
         let core = CleanCapturingCore()
         let cleaner = SessionEnvironment.makeANEChunkCleaner(core: core) {
             VoiceSession.resolvedAudioCleanProfile(
-                captureProfile: .closeFieldDictation,
-                isVoiceProcessingActive: false
+                captureProfile: .ambientMeeting,
+                isVoiceProcessingActive: false,
+                inputPortType: "BluetoothHFP"
             )
         }
         _ = await cleaner([Float](repeating: 0.05, count: 1600))
@@ -98,10 +104,15 @@ private final class ProfileRecordingRecorder: AudioRecorder, MicrophoneHolder, @
     private let lock = NSLock()
     var samples: [Float] = [0.01, -0.01]
     var voiceProcessingActive = true
+    var inputPortType: String?
     private(set) var startedProfiles: [AudioCaptureProfile] = []
 
     var isVoiceProcessingActive: Bool {
         lock.withLock { voiceProcessingActive }
+    }
+
+    var activeInputPortType: String? {
+        lock.withLock { inputPortType }
     }
 
     func hold(onLost: @escaping @Sendable () -> Void) async throws {}
