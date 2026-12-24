@@ -1,0 +1,18 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/sophon_realtime.html",
+      "title": "Sophon-Realtime",
+      "added": 22,
+      "removed": 0
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 2,
+      "removed": 2
+    }
+  ],
+  "added": [],
+  "removed": []
+}
