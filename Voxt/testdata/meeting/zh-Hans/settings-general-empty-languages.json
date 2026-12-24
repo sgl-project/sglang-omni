@@ -231,6 +231,11 @@
           "shown": true
         },
         {
+          "id": "tasks",
+          "title": "任务",
+          "shown": false
+        },
+        {
           "id": "meetings",
           "title": "会议",
           "shown": true

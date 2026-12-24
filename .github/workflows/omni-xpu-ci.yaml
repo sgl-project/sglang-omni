@@ -94,11 +94,13 @@ jobs:
               - 'sglang_omni/**'
               - 'tests/unit_test/xpu/**'
               - 'tests/unit_test/miburi/**'
+              - 'tests/unit_test/personaplex/test_depformer.py'
               - 'tests/unit_test/fixtures/miburi.py'
               - 'tests/unit_test/models/test_ellsa2_xpu.py'
               - 'tests/unit_test/benchmarks/test_ellsa2_parity.py'
               - 'tests/unit_test/fixtures/ellsa2.py'
               - 'tests/unit_test/fixtures/index_translate.py'
+              - 'tests/unit_test/minimax_music3/test_serial_offload.py'
               - 'tests/unit_test/ming3_tts/**'
               - 'tests/unit_test/dots_tts/**'
               - 'tests/unit_test/ming3_audio/**'
@@ -108,12 +110,19 @@ jobs:
               - 'tests/unit_test/qwen3_asr/**'
               - 'tests/unit_test/arkasr/**'
               - 'tests/unit_test/whisper_asr/**'
+              - 'tests/unit_test/qwen3_tts/**'
+              - 'tests/unit_test/fixtures/qwen3_tts_codec.py'
               - 'tests/unit_test/cohere_asr_v2/**'
               - 'tests/unit_test/flashhead/test_flashhead_model.py'
               - 'tests/unit_test/liveact/test_liveact_fp8_kernels.py'
               - 'tests/unit_test/liveact/test_liveact_node.py'
               - 'tests/unit_test/magenta_rt3/**'
               - 'tests/unit_test/irodori_tts/**'
+              - 'tests/unit_test/voxcpm/test_model_core.py'
+              - 'tests/unit_test/nemotron_voicechat/test_duplex_ar.py'
+              - 'tests/unit_test/nemotron_voicechat/test_duplex_hooks.py'
+              - 'tests/unit_test/nemotron_voicechat/test_streaming_codec.py'
+              - 'tests/unit_test/nemotron_voicechat/test_streaming_perception.py'
               - 'pyproject_xpu.toml'
               - 'scripts/xpu/**'
               - 'docker/xpu.Dockerfile'
@@ -355,14 +364,19 @@ jobs:
               tests/unit_test/xpu/test_moss_tts.py \
               tests/unit_test/xpu/test_sophon_realtime.py \
               tests/unit_test/miburi/test_miburi_gesture_xpu.py \
+              tests/unit_test/personaplex/test_depformer.py \
               tests/unit_test/models/test_ellsa2_xpu.py \
               tests/unit_test/benchmarks/test_ellsa2_parity.py \
               tests/unit_test/firered_tts3/test_flow_graph.py \
               tests/unit_test/firered_tts3/test_request_builders.py \
               tests/unit_test/firered_tts3/test_vocoder.py \
+              tests/unit_test/minimax_music3/test_serial_offload.py::test_offload_cycles_release_physical_memory_and_keep_weight_addresses \
+              tests/unit_test/minimax_music3/test_serial_offload.py::test_sleep_waits_for_compute_on_another_stream \
               tests/unit_test/ming3_tts/test_ming3_tts_runtime.py \
               tests/unit_test/dots_tts/test_flow_head.py \
               tests/unit_test/dots_tts/test_tail.py \
+              tests/unit_test/dots_tts/test_vocoder.py \
+              tests/unit_test/dots_tts/test_incremental_codec.py \
               tests/unit_test/ming3_audio/test_talker.py \
               tests/unit_test/nemotron3_5_asr/test_hf_compat.py \
               tests/unit_test/nemotron3_5_asr/test_model_runner.py \
@@ -373,7 +387,14 @@ jobs:
               tests/unit_test/liveact/test_liveact_fp8_kernels.py \
               tests/unit_test/liveact/test_liveact_node.py::test_a_chunks_frames_reach_the_jpeg_encoder_on_a_device_it_can_encode_on \
               tests/unit_test/irodori_tts/test_xpu.py \
+              tests/unit_test/voxcpm/test_model_core.py::test_fractional_guidance_survives_graph_replay \
+              tests/unit_test/voxcpm/test_model_core.py::test_audio_vae_graph_replay_matches_eager_decode \
               tests/unit_test/magenta_rt3/test_engine_rows.py -v -x
+          docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
+            pytest tests/unit_test/nemotron_voicechat/test_duplex_ar.py \
+              tests/unit_test/nemotron_voicechat/test_duplex_hooks.py \
+              tests/unit_test/nemotron_voicechat/test_streaming_codec.py \
+              tests/unit_test/nemotron_voicechat/test_streaming_perception.py -k xpu -v -x
 
       - name: Run model tests
         if: needs.preflight.outputs.intel_xpu_test_paths != ''

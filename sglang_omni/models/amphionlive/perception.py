@@ -17,6 +17,7 @@ from sglang_omni.models.amphionlive.perception_audio import (
 )
 from sglang_omni.models.amphionlive.perception_batch import PerceptionBatchMixin
 from sglang_omni.models.amphionlive.perception_encoder import (
+    GRAPH_CAPTURE_DEVICE_TYPES,
     AmphionLiveEncoderStatePool,
     EncoderGraphRunner,
     SilencePrimeSnapshot,
@@ -85,7 +86,7 @@ class PerceptionHooks(PerceptionBatchMixin, BatchedSessionHooks):
             subsequent_mel_frames=self.subsequent_mel_frames,
             num_lookahead_tokens=self.num_lookahead_tokens,
         )
-        if enable_cuda_graph and self.device.type == "cuda":
+        if enable_cuda_graph and self.device.type in GRAPH_CAPTURE_DEVICE_TYPES:
             self.graph_runner: EncoderGraphRunner | None = EncoderGraphRunner(
                 self.encoder,
                 self.state_pool,

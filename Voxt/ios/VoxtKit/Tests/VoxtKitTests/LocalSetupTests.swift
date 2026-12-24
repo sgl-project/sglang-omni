@@ -642,6 +642,7 @@ extension LocalEnginesTests {
         await waitFor(download) { $0.phase == .ready }
         await waitUntil(seconds: 10) { app.settings.speech.engine == .local }
         #expect(app.settings.speech.engine == .local)
+        await app.waitForSave()  // else it can land after the next launch's and undo the choice made there
         download.invalidate()
         try fm.copyItem(at: download.readyFolder, to: models)
         for path in sampleModels.keys { try fm.removeItem(at: download.readyFolder.appendingPathComponent(path)) }
@@ -683,7 +684,8 @@ extension LocalEnginesTests {
         // the whole pack reached Models, the app ended before the ASR loaded: the relaunch loads it and switches, or
         // switches at once when the ASR is already ready
         await settle()
-        try fm.removeItem(at: roots[1])
+        // the ended download's last write can still add a file while this deletes
+        try await require { (try? fm.removeItem(at: roots[1])) != nil || !fm.fileExists(atPath: roots[1].path) }
         let completeSettings = scratchDirectory()
         let chooser = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: completeSettings,
                                saveDelay: .zero, microphoneAllowed: { true })
@@ -820,7 +822,7 @@ extension LocalEnginesTests {
         fixture.site.lock.withLock { fixture.site.held = [] }
         downloader.pause()  // the held requests never answer: start them again
         downloader.resume()
-        await waitUntil(seconds: 10) { LocalEngines.readiness.cleanup == .ready }
+        await waitUntil(seconds: 10) { app.localReadiness.cleanup == .ready }
         #expect(LocalEngines.readiness.cleanup == .ready && LocalInstall.problem(models, LocalInstall.parts) == nil)
         #expect(app.localSetup?.actions == [.dismiss], "ready: says so until Done")
         app.perform(.dismiss)

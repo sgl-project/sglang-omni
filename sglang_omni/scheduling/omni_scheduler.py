@@ -27,7 +27,7 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass
 from functools import partial
 from itertools import islice
-from typing import Any, Callable, Generic, Literal, cast
+from typing import Any, Callable, Generic, Literal
 
 import sglang.srt.runtime_context as runtime_context
 import torch
@@ -1697,8 +1697,8 @@ class OmniScheduler(Generic[RequestDataT]):
         """Drain inbox on rank 0 and broadcast scheduler inputs to TP followers."""
         if self.is_entry_rank:
             # note (ratish): only this rank reads the clock.
-            # note (Richard Wang): TP above 1 broadcasts the abort in this pass. TP1
-            # applies it now because an off-thread abort can drain it past this pass.
+            # note (Richard Wang): TP above 1 broadcasts the abort in this pass.
+            # TP1 applies it immediately on the scheduler thread.
             for timeout_abort in self.poll_request_timeout_aborts():
                 if timeout_abort.rid in self.aborted_request_ids:
                     continue
@@ -4693,25 +4693,17 @@ class OmniScheduler(Generic[RequestDataT]):
         executor.shutdown(wait=False, cancel_futures=True)
         self.request_build_executor = None
 
-    def abort(
-        self,
-        request_id: str,
-        *,
-        defer_running_cleanup: bool = True,
-        batch_to_abort: ScheduleBatch | None = None,
-    ) -> None:
-        bridge = self.session_bridge
+    def handle_abort_before_row_cleanup(self, request_id: str) -> bool:
+        """Return True when local request-row cancellation must be skipped."""
         with self.request_admission_lock:
             if self.pending_results and request_id in self.pending_results:
                 self.pending_results[request_id].cancel()
-                return
+                return True
             elif self.scheduler_thread_id != threading.get_ident() and (
-                self.enable_overlap
-                or (
-                    self.scheduler_thread_id is not None
-                    and (bridge is not None or self.tp_size > 1)
-                )
+                self.enable_overlap or self.scheduler_thread_id is not None
             ):
+                # note (Richard Wang): every TP rank must drop a request in the same pass.
+                # note (Shuo_O): TP1 can hold requests outside every queue during selection.
                 if self.is_entry_rank:
                     # note (zhumengzhiren): Block replay now, but leave decode cleanup to the same broadcast step on every rank.
                     if self.queued_result_aborts is None:
@@ -4722,11 +4714,25 @@ class OmniScheduler(Generic[RequestDataT]):
                     self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
                 else:
                     pass
-                return
+                return True
             elif self.queued_result_aborts:
                 self.queued_result_aborts.discard(request_id)
             else:
                 pass
+            return False
+
+    def abort(
+        self,
+        request_id: str,
+        *,
+        defer_running_cleanup: bool = True,
+        batch_to_abort: ScheduleBatch | None = None,
+    ) -> None:
+        if self.handle_abort_before_row_cleanup(request_id):
+            return
+        else:
+            pass
+        bridge = self.session_bridge
         if bridge is not None:
             if (
                 request_id != bridge.cancelling_request_id
@@ -5715,8 +5721,13 @@ class OmniScheduler(Generic[RequestDataT]):
             return local
         else:
             # note (zhumengzhiren): Only the entry rank owns deferred results. Even an idle follower participates.
-            gathered = cast(list[list[str]], self.tp_all_gather_objects(local))
-            return sorted({rid for requests in gathered for rid in requests})
+            gathered_ids: set[str] = set()
+            for rank_requests in self.tp_all_gather_objects(local):
+                assert isinstance(rank_requests, list)
+                for request_id in rank_requests:
+                    assert isinstance(request_id, str)
+                    gathered_ids.add(request_id)
+            return sorted(gathered_ids)
 
     def can_update_active_requests(self, previously_paused: bool | None = None) -> bool:
         engine_paused = (
