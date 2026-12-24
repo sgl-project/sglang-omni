@@ -64,6 +64,45 @@ This path was validated on a MacBook Air with an M4 and 16 GB of unified
 memory using the official checkpoint and `tests/data/query_to_cars.wav`. The
 server returned the expected transcript through `/v1/audio/transcriptions`.
 
+### Intel CPU
+
+Install `sglang-omni` with the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then serve with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --port 8000
+```
+
+On CPU the engine runs eager with no decode, prefill, or encoder graphs, serves no DFlash draft, keeps async decode, and uses the `intel_amx` attention backend. The ASR stage defaults to 64 running requests, and the engine caps the KV pool at one full 1,764-token context for each: 112,896 tokens, or 3.9 GB of host RAM, where the uncapped pool was sized from free host RAM and took 404 GB and 456 GB in two launches on a 1 TB host. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+
+This has been validated in BF16 on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0. Transcripts of 31 test clips and of FLAC, MP3, OGG, M4A and 48 kHz stereo MP3 uploads are byte-identical to an Intel XPU server, and JSON, text, verbose JSON and streamed responses work unchanged. With the engine on 64 physical cores of one NUMA node, a 4 s clip transcribes in 1.4-1.5 s and a 29 s clip in 3.8-4.4 s, decoding about 28 tokens/s, and the ASR process holds 12.4 GiB.
+
+That validation needed a workaround. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` leaves the calling stage thread on the first core it binds, and the pre-LM encoder thread and request-build workers started after it inherit that mask, so a 4 s clip spent more than three minutes in the encoder. The validation bound the engine to the physical cores of one NUMA node, started the server in the background, and widened every server thread left on the first of those cores back to the whole range:
+
+```bash
+export SGLANG_USE_CPU_ENGINE=1
+export SGLANG_CPU_OMP_THREADS_BIND=128-191
+sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --port 8000 &
+SERVER_PID=$!
+FIRST_CPU=${SGLANG_CPU_OMP_THREADS_BIND%%[-,]*}
+while kill -0 "$SERVER_PID" 2>/dev/null; do
+  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
+    for task in /proc/"$pid"/task/*; do
+      grep -qx $'Cpus_allowed_list:\t'"$FIRST_CPU" "$task/status" 2>/dev/null &&
+        taskset -cp "$SGLANG_CPU_OMP_THREADS_BIND" "${task##*/}" > /dev/null
+    done
+  done
+  sleep 2
+done
+```
+
+Widen only those threads: SGLang pins each of the engine's other OpenMP threads to its own core.
+
+Overlapping requests are much slower on CPU: the pre-LM encoder of an arriving request runs on the same cores as the running decode, and two concurrent 4-8 s clips usually took 18-19 s together against about 2 s each alone. Send requests one at a time.
+
 ### Ascend NPU
 
 ARK-ASR-3B runs on Ascend 910 with the provided NPU configuration:
