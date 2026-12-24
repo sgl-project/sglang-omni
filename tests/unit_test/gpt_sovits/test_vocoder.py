@@ -8,6 +8,7 @@ import dataclasses
 import io
 import json
 from pathlib import Path
+from queue import Queue
 
 import numpy as np
 import pytest
@@ -20,7 +21,11 @@ from sglang_omni.client.types import GenerateChunk
 from sglang_omni.models.gpt_sovits import stages
 from sglang_omni.models.gpt_sovits.config import GPTSoVITSVocoderFactoryArgs, ModelDtype
 from sglang_omni.models.gpt_sovits.model_runner import TextToSemanticState
-from sglang_omni.models.gpt_sovits.payload_types import GPTSoVITSState, SentenceStream
+from sglang_omni.models.gpt_sovits.payload_types import (
+    GPTSoVITSState,
+    SentenceStream,
+    VocoderBacklog,
+)
 from sglang_omni.models.gpt_sovits.sovits.config import (
     FLOW_MATCHING_VERSIONS,
     SoVITSConfig,
@@ -934,21 +939,29 @@ def test_vocoder_batches_the_oldest_request_with_the_closest_lengths(
     synthesizers: tuple[RecordingSynthesizer, RecordingV5Synthesizer],
     tmp_path: Path,
 ) -> None:
-    """A batch takes the closest lengths from a bounded part of the queue."""
+    """A batch takes the closest lengths from a bounded part of the queue and frees their backlog places."""
     scheduler = stages.create_vocoder_executor(
         checkpoint_directory(tmp_path, "v2ProPlus"),
         device="cpu",
         **vocoder_factory_arguments("float32"),
     )
     scheduler.max_batch_size = 3
+    backlog = VocoderBacklog(7, Queue())
     for index, length in enumerate((5, 90, 9, 40, 7, 60, 30, 5)):
         payload = vocoder_payload([1] * length, "v2ProPlus")
         payload.request_id = str(index)
         payload.data.vocoder_reference_key = "voice"
+        payload.data.vocoder_backlog = backlog
+        backlog.add(payload.request_id)
         scheduler.enqueue(IncomingMessage(payload.request_id, "new_request", payload))
-    for expected in (["0", "4", "2"], ["1", "5", "3"], ["6", "7"]):
-        batch = scheduler.collect_batch(scheduler.next_message())
-        assert [message.request_id for message in batch] == expected
+    with asyncio.Runner() as runner:
+        for expected in (["0", "4", "2"], ["1", "5", "3"], ["6", "7"]):
+            batch = scheduler.collect_batch(scheduler.next_message())
+            assert [message.request_id for message in batch] == expected
+            scheduler.run_batch(batch, runner.get_loop())
+            assert not backlog.request_ids.intersection(expected)
+    assert backlog.engine_inbox.get_nowait().type == "wakeup"
+    assert backlog.engine_inbox.empty()
 
 
 def test_vocoder_pipelines_non_streaming_batches_into_single_wav_result(

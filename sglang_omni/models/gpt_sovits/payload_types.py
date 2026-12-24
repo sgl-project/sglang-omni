@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import queue
 from dataclasses import dataclass, field
 
 import torch
@@ -13,7 +14,7 @@ from sglang_omni.models.gpt_sovits.sovits.config import (
     V5_FEATURE_FRAME_STRIDE,
     V5_REFERENCE_FRAMES,
 )
-from sglang_omni.scheduling.message import StreamSentCallback
+from sglang_omni.scheduling.message import IncomingMessage, StreamSentCallback
 
 # note (XXXXRT666): far more than the requests one stage can hold between recording a handoff and its consumer waiting on it.
 HANDOFF_EVENT_COUNT = 1024
@@ -40,6 +41,32 @@ class HandoffEvents:
         event = events[slot]
         event.record(stream)
         return event
+
+
+class VocoderBacklog:
+    """Requests handed to a vocoder in the same process that it has not started on yet."""
+
+    def __init__(
+        self, capacity: int, engine_inbox: queue.Queue[IncomingMessage]
+    ) -> None:
+        self.capacity = capacity
+        self.engine_inbox = engine_inbox
+        self.request_ids: set[str] = set()
+
+    def add(self, request_id: str) -> None:
+        self.request_ids.add(request_id)
+
+    def discard(self, request_id: str) -> None:
+        """Have an engine that rests behind a full backlog look at it again."""
+        was_full = self.is_full()
+        self.request_ids.discard(request_id)
+        if was_full and not self.is_full():
+            self.engine_inbox.put(IncomingMessage(request_id="", type="wakeup"))
+        else:
+            pass
+
+    def is_full(self) -> bool:
+        return len(self.request_ids) >= self.capacity
 
 
 @dataclass
@@ -79,6 +106,7 @@ class GPTSoVITSState:
     ready_sentences: int = 0
     stream: SentenceStream | None = None
     stream_event: torch.cuda.Event | None = None
+    vocoder_backlog: VocoderBacklog | None = None
 
     @property
     def longest_sentence_tokens(self) -> int:

@@ -26,6 +26,7 @@ from sglang_omni.models.gpt_sovits.payload_types import (
     GPTSoVITSState,
     HandoffEvents,
     SentenceStream,
+    VocoderBacklog,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
@@ -38,6 +39,8 @@ DOCUMENT_REFILL_ROWS = 8
 MIN_REFILL_BATCH_SIZE = 32
 # note (XXXXRT666): Coalesce queued V2 requests into the six-row prefill graph without holding streaming or sparse traffic.
 WAV_REFILL_ROWS = 6
+# note (XXXXRT666): the engine rests while this many full vocoder batches wait. A faster decoder otherwise takes GPU time from the vocoder to finish sentences that would only queue.
+BACKLOG_BATCHES = 3
 # note (XXXXRT666): Six steps amortize scheduling for a busy decoder, while three keep the short and single-row tails responsive.
 LARGE_BURST_MIN_ROWS = 12
 SMALL_BATCH_BURST_STEPS = 3
@@ -63,7 +66,30 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         super().__init__(**kwargs)
         self.sentence_rows: dict[str, tuple[str, ...]] = {}
         self.prefix_rows = 0
+        self.vocoder_backlog: VocoderBacklog | None = None
         self.handoff_events = HandoffEvents()
+
+    def share_process_with_vocoder(self, sentence_batch_size: int) -> None:
+        self.prefix_rows = sentence_batch_size
+        if sentence_batch_size:
+            self.vocoder_backlog = VocoderBacklog(
+                BACKLOG_BATCHES * sentence_batch_size, self.inbox
+            )
+        else:
+            pass
+
+    def get_next_batch_to_run(self) -> ScheduleBatch | None:
+        if (
+            self.vocoder_backlog is not None
+            and self.vocoder_backlog.is_full()
+            and len(self.running_batch.reqs) + len(self.waiting_queue)
+            < self.max_running_requests
+            # note (XXXXRT666): the rows of a prefill join the running batch in the next round only.
+            and (self.last_batch is None or self.last_batch.forward_mode.is_decode())
+        ):
+            return None
+        else:
+            return super().get_next_batch_to_run()
 
     def on_stream_chunk(self, request_id: str, chunk: StreamItem) -> None:
         assert isinstance(chunk.data, StagePayload)
@@ -403,6 +429,11 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             else:
                 pass
             if complete:
+                if self.vocoder_backlog is not None:
+                    state.vocoder_backlog = self.vocoder_backlog
+                    self.vocoder_backlog.add(result.request_id)
+                else:
+                    pass
                 for row_id in self.sentence_rows.get(request_id, ()):
                     self.sentence_rows.pop(row_id)
                 super().emit_request_result(result.request_id, result)
@@ -455,6 +486,8 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         # note (XXXXRT666): sibling KV rows may still be retiring on the decode thread.
         if self.handle_abort_before_row_cleanup(request_id):
             return
+        elif self.vocoder_backlog is not None:
+            self.vocoder_backlog.discard(request_id)
         else:
             pass
         with self.request_admission_lock:

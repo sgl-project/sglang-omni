@@ -390,11 +390,11 @@ def create_tts_engine_executor(
     assert isinstance(scheduler, GPTSoVITSScheduler)
     if prefix_rows is None:
         version = load_sovits_config(Path(checkpoint_directory)).version
-        scheduler.prefix_rows = CUDA_SENTENCE_BATCH_SIZES.get(
-            version, DEFAULT_SENTENCE_BATCH_SIZE
+        scheduler.share_process_with_vocoder(
+            CUDA_SENTENCE_BATCH_SIZES.get(version, DEFAULT_SENTENCE_BATCH_SIZE)
         )
     else:
-        scheduler.prefix_rows = prefix_rows
+        scheduler.share_process_with_vocoder(prefix_rows)
     return scheduler
 
 
@@ -498,6 +498,20 @@ class VocoderScheduler(SimpleScheduler[StagePayload, StagePayload]):
             self.inbox.put(IncomingMessage(msg.request_id, "new_request", work))
         else:
             self.emit_result(msg.request_id, result[0], self.outbox)
+
+    def run_batch(
+        self, batch: list[IncomingMessage], loop: asyncio.AbstractEventLoop
+    ) -> None:
+        for message in batch:
+            if isinstance(message.data, Iterator):
+                continue
+            else:
+                backlog = vocoder_state(message).vocoder_backlog
+            if backlog is not None:
+                backlog.discard(message.request_id)
+            else:
+                pass
+        super().run_batch(batch, loop)
 
     def collect_batch(self, first_msg: IncomingMessage) -> list[IncomingMessage]:
         batch = [first_msg]
