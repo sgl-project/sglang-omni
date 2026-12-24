@@ -105,13 +105,29 @@ ROLE_SUFFIX = re.compile(rf"(.*?)\s*\b({'|'.join(TARGET_ROLE_MAP)})\W*")
 CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
 # These can be all that tells two controls apart, as in C# and C++ or A+ and A-. The hyphen of Sign-in is not one.
 CONTROL_SYMBOL = re.compile(r"[+#<>]|(?<!\w)-|-(?!\w)")
+# A symbol that stands alone at either end is often an icon, as in + New and Next >.
+EDGE_SYMBOL = re.compile(r"^[+#<>-]+ | [+#<>-]+$")
 DASHES = str.maketrans("\u2212\u2013\u2014", "---")
+# NFKC would spell the trademark and service marks out as letters.
+MARKS = str.maketrans("", "", "\u2122\u2120")
 
 
 def comparable_name(name: str) -> str:
     """Fold case, spaces, full-width forms and the kinds of dash, and keep every other symbol."""
-    folded = unicodedata.normalize("NFKC", name).translate(DASHES)
+    folded = unicodedata.normalize("NFKC", name.translate(MARKS)).translate(DASHES)
     return " ".join(folded.split()).casefold()
+
+
+def compatible_symbols(first: str, second: str) -> bool:
+    """Whether two names have the same symbols, or one has none or only an icon more."""
+    symbols, other = CONTROL_SYMBOL.findall(first), CONTROL_SYMBOL.findall(second)
+    return (
+        not symbols
+        or not other
+        or symbols == other
+        or first == EDGE_SYMBOL.sub("", second)
+        or second == EDGE_SYMBOL.sub("", first)
+    )
 
 
 def parse_target_name(name: str) -> tuple[str, str | None, set[str] | None]:
@@ -142,20 +158,18 @@ def matching_controls(name: str, controls: Sequence[dict]) -> list[dict]:
         if wanted is None:
             continue
         words = CONTROL_WORD.findall(wanted)
-        symbols = CONTROL_SYMBOL.findall(wanted)
         same_name = []
         same_words = []
         for entry in controls:
             if wanted_roles and entry["role"] not in wanted_roles:
                 continue
             listed = comparable_name(entry["name"])
-            listed_symbols = CONTROL_SYMBOL.findall(listed)
             if listed == wanted:
                 same_name.append(entry)
             elif (
                 words
                 and CONTROL_WORD.findall(listed) == words
-                and (not symbols or not listed_symbols or symbols == listed_symbols)
+                and compatible_symbols(wanted, listed)
             ):
                 same_words.append(entry)
             else:

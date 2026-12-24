@@ -321,6 +321,24 @@ def test_draft_is_performed_at_commit_without_the_router(queued: bool) -> None:
     run(check, lambda text: state["line"])
 
 
+def test_ignore_after_a_draft_keeps_the_action_in_memory() -> None:
+    """The draft may have clicked before the executor's first reply is ignore."""
+    replies: list[str] = []
+
+    async def check(session: Session) -> None:
+        x, y = await session.grid("#name")
+        replies.extend([f"click {x} {y} Name", "ignore"])
+        await session.draft("Click the name field")
+        with patch.object(routing, "SPECULATE", False):
+            await session.say_final("Click the name field")
+        assert await session.clicks() == ["name"]
+        assert session.of("ignored")
+        assert session.gateway.memory.lines()[0] == 'User: "Click the name field"'
+        assert "click" in session.gateway.memory.lines()[1]
+
+    run(check, lambda text: replies.pop(0))
+
+
 @pytest.mark.parametrize("same", [True, False])
 def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
     """The step's own first action is not repeated; a step that starts differently is dropped and planned again."""
