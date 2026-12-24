@@ -31,28 +31,41 @@ import Testing
                         readiness: r ?? R(asr: .notInstalled, cleanup: .notInstalled), speech: s ?? speech(.onDevice))
     }
 
-    /// Each local model says its quality, speed and size on one scale, with its download, memory and free space, and
-    /// nothing about battery until that is measured. Both screens read the same definition.
-    @Test func everyModelSaysItsQualitySpeedAndSize() throws {
-        let models = LocalRecognitionChoice.allCases.map { ($0.name, $0.facts, LocalModelStatus.note($0), $0.compileSpace) }
-            + LocalCleanupChoice.allCases.map { ($0.name, $0.facts, LocalModelStatus.note($0), $0.compileSpace) }
-        #expect(models.count == 4)
-        for (name, facts, note, space) in models {
-            let scale = LocalModelStatus.scale(facts), spoken = LocalModelStatus.spokenScale(facts)
-            for (label, level) in [(L("Quality"), facts.quality), (L("Speed"), facts.speed), (L("Size"), facts.size)] {
-                #expect(scale.contains(label) && spoken.contains(L("%@: %d of 3", label, level.rawValue)), "\(name) \(label)")
-            }
-            #expect(scale.filter { "\u{25CF}\u{25CB}".contains($0) }.count == 9, "\(name)")
-            for bytes in [facts.downloadBytes, facts.memoryBytes, space] { #expect(note.contains(LocalModelStatus.rounded(bytes)), "\(name)") }
-            #expect(facts.battery == nil, "\(name): show it once it is measured")
+    /// The tint is the theme's ink, white in dark mode: the system's prominent button writes white on it.
+    @Test func noButtonIsWhiteOnWhiteInDarkMode() throws {
+        for file in try FileManager.default.contentsOfDirectory(at: LocalizationTests.ui, includingPropertiesForKeys: nil) where file.pathExtension == "swift" {
+            #expect(!(try String(contentsOf: file, encoding: .utf8)).contains(".borderedProminent"), "\(file.lastPathComponent)")
         }
-        #expect(Set(models.map(\.2)).count == 4)
-        // the levels agree with the numbers beside them
-        let bySize = models.map(\.1).sorted { $0.downloadBytes + $0.memoryBytes < $1.downloadBytes + $1.memoryBytes }
-        #expect(bySize.map(\.size.rawValue) == bySize.map(\.size.rawValue).sorted())
-        for file in ["ModelPickerSheet.swift", "LocalModelStatus.swift"] {
+    }
+
+    /// Each local model has a line and one or two tags about what it is good at, and its download. No language says what a
+    /// model does badly or how often it is wrong. Both screens read the same definition.
+    @Test func everyModelSaysWhatItIsGoodAt() throws {
+        let models = LocalRecognitionChoice.allCases.map { ($0.name, $0.facts, LocalModelStatus.note($0)) }
+            + LocalCleanupChoice.allCases.map { ($0.name, $0.facts, LocalModelStatus.note($0)) }
+        #expect(models.count == 4)
+        for (name, facts, note) in models {
+            #expect((1...2).contains(facts.tags.count), "\(name)")
+            #expect(note.contains(LocalModelStatus.rounded(facts.downloadBytes)), "\(name)")
+        }
+        #expect(Set(models.map { $0.2.split(separator: "\n")[0] }).count == 4)
+        #expect(Set(LocalModelFacts.Tag.allCases.map(LocalModelStatus.label)).count == LocalModelFacts.Tag.allCases.count)
+
+        let source = try String(contentsOf: LocalizationTests.ui.appendingPathComponent("LocalModelStatus.swift"), encoding: .utf8)
+        let from = try #require(source.range(of: "static func label(")), to = try #require(source.range(of: "private static func download("))
+        let keys = source[from.lowerBound..<to.lowerBound].components(separatedBy: "L(\"").dropFirst().map { String($0.prefix { $0 != "\"" }) }
+        #expect(keys.count == 8, "four tags and four lines")
+        let words = ["en": ["not", "no", "rarely", "wrong", "only", "less", "low", "poor", "slow", "but", "some"], "zh-Hans": ["不", "错", "少", "仅", "只", "无法", "差", "慢", "但"]]
+        for (locale, refused) in words {
+            let table = try LocalizationTests.table(locale)
+            for key in keys {
+                let text = try #require(table[key]).lowercased(), parts = Set(text.split { !$0.isLetter }.map(String.init))
+                #expect(!refused.contains { locale == "en" ? parts.contains($0) : text.contains($0) } && !text.contains("%"), "\(text)")
+            }
+        }
+        for (file, row) in [("ModelPickerSheet.swift", "facts: choice.facts"), ("LocalModelStatus.swift", "facts: $0.facts")] {
             let source = try String(contentsOf: LocalizationTests.ui.appendingPathComponent(file), encoding: .utf8)
-            #expect(source.components(separatedBy: "facts: $0.facts").count + source.components(separatedBy: "facts: choice.facts").count == 4, "\(file): one row each for recognition and cleanup")
+            #expect(source.components(separatedBy: row).count == 3, "\(file): one row each for recognition and cleanup")
         }
     }
 

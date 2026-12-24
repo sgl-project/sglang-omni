@@ -36,7 +36,7 @@ struct LocalSetupCard: View {
                 }
                 ForEach(setup.actions, id: \.self) { action in
                     Button(action.title) { model.perform(action) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.voxt(.primary, fullWidth: true))
                         .accessibilityIdentifier("localSetup.\(action)")
                 }
             }
