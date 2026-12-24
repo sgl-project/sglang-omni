@@ -343,9 +343,9 @@ def app_note(active_window: str) -> str:
 
 
 def uses_pixel_coordinates(model: str) -> bool:
-    """Claude and DeepSeek place clicks more accurately in screenshot pixels than on a 0-1000 grid."""
+    """Claude, DeepSeek and Kimi K3 place clicks more accurately in screenshot pixels than on a 0-1000 grid."""
     name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith(("claude-", "deepseek"))
+    return name.startswith(("claude-", "deepseek", "kimi-k3"))
 
 
 def pixel_coords_sentence(image_size: tuple[int, int]) -> str:
