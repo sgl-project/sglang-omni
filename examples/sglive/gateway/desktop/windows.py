@@ -50,7 +50,15 @@ KEYS = {
     "end": keyboard.Key.end,
     "pageup": keyboard.Key.page_up,
     "pagedown": keyboard.Key.page_down,
-    **{f"f{n}": getattr(keyboard.Key, f"f{n}") for n in range(1, 13)},
+    "insert": keyboard.Key.insert,
+    "printscreen": keyboard.Key.print_screen,
+    "capslock": keyboard.Key.caps_lock,
+    "numlock": keyboard.Key.num_lock,
+    "scrolllock": keyboard.Key.scroll_lock,
+    "pause": keyboard.Key.pause,
+    "contextmenu": keyboard.Key.menu,
+    "menu": keyboard.Key.menu,
+    **{f"f{n}": getattr(keyboard.Key, f"f{n}") for n in range(1, 25)},
 }
 
 
@@ -220,7 +228,18 @@ class DesktopKeyboard:
         await asyncio.sleep(
             0.12
             if len(keys) == 1
-            and names[0] not in ("win", "enter", "return", "tab", "escape", "esc")
+            and names[0]
+            not in (
+                "win",
+                "enter",
+                "return",
+                "tab",
+                "escape",
+                "esc",
+                "contextmenu",
+                "menu",
+                "printscreen",
+            )
             else SETTLE_S
         )
 

@@ -50,6 +50,9 @@ type sgliveState struct {
 	tellComposing func(on bool)
 	heldDraft     string    // the draft at its last change
 	draftChanged  time.Time // zero after the user left the draft
+	// sgliveTypes reports whether the gateway has no screen of its own, so that
+	// Voxt types for it; nil without a gateway.
+	sgliveTypes func() bool
 }
 
 func (a *app) useSGLive(endpoint string) {
@@ -58,7 +61,7 @@ func (a *app) useSGLive(endpoint string) {
 	}}
 	a.onSession = append(a.onSession, a.silenceForRecording)
 	a.afterSession = append(a.afterSession, func(_, _ session.Snapshot) { a.syncTaskComposing() })
-	a.tasks.sglive, a.tellComposing = true, link.compose
+	a.tasks.sglive, a.tellComposing, a.sgliveTypes = true, link.compose, link.typesHere
 	a.findHarness = func() (string, error) { return "sglive", nil }
 	a.newTaskRun = func(cfg harness.Config) taskRun {
 		return &sgliveRun{link: link, changes: make(chan struct{}, 1), snap: harness.Snapshot{ID: cfg.ID, State: harness.Waiting}}
@@ -110,6 +113,9 @@ type sgliveLink struct {
 	composing bool       // the user speaks or writes
 	told      bool       // what the gateway knows of composing
 	queued    int        // texts and stops on their way to the gateway
+	types     bool       // the gateway of the last connection has no screen of its own
+
+	hand sglive.Hand // acts here for a gateway that has no screen of its own
 }
 
 // sgliveRun is one task's view of the gateway: a taskRun.
@@ -118,6 +124,7 @@ type sgliveRun struct {
 	changes chan struct{}
 	snap    harness.Snapshot
 	turn    sglive.Turn
+	screen  sgliveScreen // where the next words were said
 }
 
 func (r *sgliveRun) Start()                               {}
@@ -148,6 +155,7 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
 	}
 	replaces := other != nil && other != r && other.snap.State.Busy()
 	if replaces {
+		l.hand.Stop()
 		other.finish(harness.Stopped)
 	}
 	if r.snap.State.Busy() {
@@ -158,17 +166,19 @@ func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
 	}
 	id := rand.Text()
 	r.turn.Sent(id)
+	screen := r.screen
+	l.hand.Begin(id, &screen)
 	l.run = r
 	l.queued++
 	l.turned(r.snap)
 	r.touch()
-	go l.send(r, id, words, replaces)
+	go l.send(r, id, words, screen.target.Name, replaces)
 	return nil
 }
 
 // send sends r's words. replaces: another card, which says that it stopped, may
 // still have a task, so that one stops first, whatever comes of the words.
-func (l *sgliveLink) send(r *sgliveRun, id, words string, replaces bool) {
+func (l *sgliveLink) send(r *sgliveRun, id, words, app string, replaces bool) {
 	l.wire.Lock()
 	defer l.wire.Unlock()
 	defer l.sent()
@@ -186,7 +196,7 @@ func (l *sgliveLink) send(r *sgliveRun, id, words string, replaces bool) {
 		err = client.Stop(context.Background())
 	}
 	if wanted && err == nil {
-		err = client.SendText(context.Background(), id, words)
+		err = client.SendText(context.Background(), id, words, app)
 	}
 	if err != nil {
 		l.drop(client, reasonSGLiveAway, err)
@@ -212,6 +222,9 @@ func (l *sgliveLink) compose(on bool) {
 		return
 	}
 	l.composing = on
+	if on {
+		l.hand.Composing(true)
+	}
 	go func() {
 		l.wire.Lock()
 		defer l.wire.Unlock()
@@ -224,6 +237,9 @@ func (l *sgliveLink) compose(on bool) {
 func (l *sgliveLink) syncComposing() {
 	l.mu.Lock()
 	client, on := l.client, l.composing
+	if !on && l.queued == 0 {
+		l.hand.Composing(false)
+	}
 	if client == nil || l.told == on || !on && l.queued > 0 {
 		l.mu.Unlock()
 		return
@@ -243,15 +259,21 @@ func (l *sgliveLink) connect() (*sglive.Client, error) {
 	if client != nil {
 		return client, nil
 	}
-	client, err := sglive.Dial(context.Background(), l.endpoint)
+	client, err := sglive.Dial(context.Background(), l.endpoint, true)
 	if err != nil {
 		return nil, err
 	}
 	l.mu.Lock()
-	l.client, l.told = client, false
+	l.client, l.told, l.types = client, false, client.Calls()
 	l.mu.Unlock()
 	go l.read(client)
 	return client, nil
+}
+
+func (l *sgliveLink) typesHere() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.types
 }
 
 func (l *sgliveLink) read(client *sglive.Client) {
@@ -264,9 +286,26 @@ func (l *sgliveLink) read(client *sglive.Client) {
 func (l *sgliveLink) take(client *sglive.Client, e sglive.Event) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.client == client {
+		switch e.Type {
+		case "call":
+			l.hand.Call(e, func(output any) { l.answer(client, e.CallID, output) })
+		case "ended":
+			l.hand.Ended(e.Request)
+		}
+	}
 	if l.client == client && l.run != nil && l.run.snap.State.Busy() {
 		l.run.take(e)
 	}
+}
+
+// answer sends what a call came to. An act refused for the user's words is done
+// again once they end, so the gateway hears first that they began.
+func (l *sgliveLink) answer(client *sglive.Client, callID string, output any) {
+	l.reply(client, func(client *sglive.Client) error {
+		l.syncComposing()
+		return client.CallResult(context.Background(), callID, output)
+	})
 }
 
 // drop ends a connection; the task that still works then failed.
@@ -277,6 +316,7 @@ func (l *sgliveLink) drop(client *sglive.Client, reason harness.Reason, err erro
 		return
 	}
 	l.client = nil
+	l.hand.Stop()
 	_ = client.Close() // the reason is err
 	if l.run != nil && l.run.snap.State.Busy() {
 		l.run.fail(reason, err)
@@ -290,6 +330,7 @@ func (r *sgliveRun) Stop() {
 	if l.run != r || !r.snap.State.Busy() || r.snap.State == harness.Stopping {
 		return
 	}
+	l.hand.Stop()
 	if l.client == nil { // nothing was sent
 		r.finish(harness.Stopped)
 		return
@@ -381,6 +422,7 @@ func (r *sgliveRun) Close() {
 		return
 	}
 	l.run, l.client = nil, nil
+	l.hand.Stop()
 	if busy {
 		r.finish(harness.Stopped)
 	}

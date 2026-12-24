@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,14 +19,58 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
 )
 
-// step makes the call that sends a recorded message.
-func step(t *testing.T, c *Client, turn *Turn, recorded string) {
-	t.Helper()
-	var m struct {
-		Type, Text string
-		ID         any
-		OK, On     bool
+// message is a recorded message of the client.
+type message struct {
+	Type, Text, App string
+	ID              any
+	OK, On          bool
+	CallID          string `json:"call_id"`
+	Output          Result
+}
+
+// player is the client of a recording, with a hand whose screen comes to what
+// the recording has.
+type player struct {
+	*Client
+	turn    Turn
+	hand    Hand
+	screen  recordedScreen
+	replies chan any
+}
+
+type recordedScreen struct{ next Result }
+
+// Type waits until it is cancelled if the recording says that it was. The hand
+// has to know why.
+func (s *recordedScreen) Type(ctx context.Context, _ string) Result {
+	if s.next.Reason == "" {
+		return s.next
 	}
+	<-ctx.Done()
+	return Result{Result: Failed}
+}
+
+// call passes a call to the hand. rest is what the recording has after it.
+func (c *player) call(t *testing.T, e Event, rest []string) {
+	t.Helper()
+	i := slices.IndexFunc(rest, func(line string) bool {
+		return line[0] == '>' && strings.Contains(line, `"call_id":"`+e.CallID+`"`)
+	})
+	if i < 0 {
+		t.Fatalf("the recording has no result of %s", e.CallID)
+	}
+	var m message
+	if err := json.Unmarshal([]byte(rest[i][2:]), &m); err != nil {
+		t.Fatal(err)
+	}
+	c.screen.next = m.Output
+	c.hand.Call(e, func(output any) { c.replies <- output })
+}
+
+// step makes the call that sends a recorded message.
+func (c *player) step(t *testing.T, recorded string) {
+	t.Helper()
+	var m message
 	if err := json.Unmarshal([]byte(recorded), &m); err != nil {
 		t.Fatal(err)
 	}
@@ -34,18 +79,23 @@ func step(t *testing.T, c *Client, turn *Turn, recorded string) {
 	case "hello": // Dial sent it, and sglivetest.Serve checked it
 	case "text":
 		id := rand.Text()
-		turn.Sent(id)
-		err = c.SendText(t.Context(), id, m.Text)
+		c.turn.Sent(id)
+		c.hand.Begin(id, &c.screen)
+		err = c.SendText(t.Context(), id, m.Text, m.App)
 	case "confirm":
-		err = c.Confirm(t.Context(), turn.Ask.ID, m.OK)
+		err = c.Confirm(t.Context(), c.turn.Ask.ID, m.OK)
 	case "question_response":
 		id := rand.Text()
-		turn.Answered(id)
-		err = c.Answer(t.Context(), turn.Ask.ID, id, m.Text)
+		c.turn.Answered(id)
+		err = c.Answer(t.Context(), c.turn.Ask.ID, id, m.Text)
 	case "composing":
+		c.hand.Composing(m.On)
 		err = c.Composing(t.Context(), m.On)
 	case "stop":
+		c.hand.Stop()
 		err = c.Stop(t.Context())
+	case "call_result":
+		err = c.CallResult(t.Context(), m.CallID, <-c.replies)
 	default:
 		t.Fatalf("no call sends %s", recorded)
 	}
@@ -68,6 +118,8 @@ func TestRecordedSessions(t *testing.T) {
 		"stop_then_send": "done", "failed": "done", "error": "error model", "question": "done", "question_text": "done", "question_replaced": "done",
 		"no_change": "done", "dictation": "dictation", "dictation_text": "dictation", "dictation_failed": "error screen",
 		"dictation_stopped": "stopped",
+		"calls_dictation":   "done", "calls_user_spoke": "done", "calls_stopped": "stopped", "calls_replaced": "done",
+		"calls_unsure": "error screen", "calls_view_changed": "error screen", "calls_key": "error screen",
 	}
 	if len(recordings) != len(want) {
 		t.Errorf("%d recordings, %d expected ends", len(recordings), len(want))
@@ -75,31 +127,37 @@ func TestRecordedSessions(t *testing.T) {
 	for name, want := range want {
 		t.Run(name, func(t *testing.T) {
 			lines := sglivetest.Lines(t, "testdata/"+name+".txt")
-			c, err := Dial(t.Context(), sglivetest.Serve(t, lines))
+			client, err := Dial(t.Context(), sglivetest.Serve(t, lines), true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer c.Close()
-			var turn Turn
+			defer client.Close()
+			c := &player{Client: client, replies: make(chan any)}
 			sent, ended := 0, 0
-			for _, line := range lines[1:] { // Dial took ready
+			for i, line := range lines[1:] { // Dial took ready
 				if line[0] == '>' {
 					if strings.Contains(line, `"type":"text"`) || strings.Contains(line, `"request":`) {
 						sent++
 					}
-					step(t, c, &turn, line[2:])
+					c.step(t, line[2:])
 					continue
 				}
 				e, ok := <-c.Events()
 				if !ok {
 					t.Fatal(c.Err())
 				}
-				own := turn.Live(e.Request)
-				if turn.Apply(e); e.Type == "ended" && own {
+				own := c.turn.Live(e.Request)
+				if c.turn.Apply(e); e.Type == "ended" && own {
 					ended++
 				}
+				switch e.Type {
+				case "call":
+					c.call(t, e, lines[i+2:])
+				case "ended":
+					c.hand.Ended(e.Request)
+				}
 			}
-			got := "stopped"
+			turn, got := &c.turn, "stopped"
 			if e := turn.Outcome(); e != nil {
 				got = strings.TrimSpace(e.Type + " " + e.Code)
 			}
@@ -214,7 +272,7 @@ func serveCloses(t *testing.T, code websocket.StatusCode, messages ...string) (s
 // The gateway frees its one place on the desktop only after it cleaned up.
 func TestDialWaitsForItsPlace(t *testing.T) {
 	url, dialed := serveCloses(t, placeTaken, "", `{"type":"ready","screen":"desktop"}`)
-	c, err := Dial(t.Context(), url)
+	c, err := Dial(t.Context(), url, false)
 	if err != nil || dialed.Load() != 2 {
 		t.Fatalf("%d connections: %v", dialed.Load(), err)
 	}
@@ -223,15 +281,15 @@ func TestDialWaitsForItsPlace(t *testing.T) {
 
 func TestDialGivesUp(t *testing.T) {
 	refused, dialed := serveCloses(t, websocket.StatusPolicyViolation)
-	if _, err := Dial(t.Context(), refused); err == nil || dialed.Load() != 1 {
+	if _, err := Dial(t.Context(), refused, false); err == nil || dialed.Load() != 1 {
 		t.Errorf("refused: %d connections, error %v", dialed.Load(), err)
 	}
 	old, _ := serveCloses(t, websocket.StatusNormalClosure, `{"type":"session_state","connected":true}`)
-	if _, err := Dial(t.Context(), old); !errors.Is(err, ErrTooOld) {
+	if _, err := Dial(t.Context(), old, false); !errors.Is(err, ErrTooOld) {
 		t.Errorf("a gateway that does not say ready: %v", err)
 	}
 	taken, _ := serveCloses(t, placeTaken)
-	if _, err := Dial(t.Context(), taken); !errors.Is(err, ErrInUse) {
+	if _, err := Dial(t.Context(), taken, false); !errors.Is(err, ErrInUse) {
 		t.Errorf("a gateway with another client: %v", err)
 	}
 }
@@ -243,7 +301,7 @@ func TestDialStopsWaitingWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	start := time.Now()
-	if _, err := Dial(ctx, url); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 30*time.Second {
+	if _, err := Dial(ctx, url, false); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 30*time.Second {
 		t.Errorf("after %s: %v", time.Since(start), err)
 	}
 }
@@ -254,14 +312,14 @@ func TestDialFollowsNoRedirect(t *testing.T) {
 	defer other.Close()
 	server := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
 	defer server.Close()
-	if _, err := Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")); err == nil || reached {
+	if _, err := Dial(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), false); err == nil || reached {
 		t.Errorf("error %v, reached the other address: %v", err, reached)
 	}
 }
 
 func TestDialOnlyThisComputer(t *testing.T) {
 	for _, endpoint := range []string{"ws://192.0.2.1:8900/ws", "ws://example.com/ws", "ws://localhost.example.com/ws", "wss://127.0.0.1/ws", "http://127.0.0.1/ws", "127.0.0.1:8900"} {
-		_, err := Dial(t.Context(), endpoint)
+		_, err := Dial(t.Context(), endpoint, false)
 		if err == nil || !strings.Contains(err.Error(), "not a ws:// address on this computer") {
 			t.Errorf("%s: %v, want a refusal before dialing", endpoint, err)
 		}

@@ -23,6 +23,11 @@ type Event struct {
 	On       bool           `json:"on"`        // dictation
 	Typing   bool           `json:"typing"`    // dictation: the request also has text to type
 	Status   string         `json:"status"`    // action: succeeded, failed or uncertain; action_feedback: no_effect and others
+
+	Screen    string `json:"screen"`    // ready: client, desktop or browser, whose screen it is
+	CallID    string `json:"call_id"`   // call
+	Name      string `json:"name"`      // call: act or look
+	Arguments Act    `json:"arguments"` // call
 }
 
 // ActionText describes the event's action for a person: what it does, and to

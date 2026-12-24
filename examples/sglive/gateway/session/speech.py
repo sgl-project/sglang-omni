@@ -13,7 +13,7 @@ from pathlib import Path
 
 from gateway.config import settings
 from gateway.executor.executor import ScreenPrefill
-from gateway.executor.options import DESKTOP, MACOS, STYLE
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server
 from gateway.session.listen_ahead import LISTEN_AHEAD
 from gateway.session.options import (
@@ -74,13 +74,17 @@ class Speech:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
             # Speech meant for one window must not be typed into another.
-            moved = DESKTOP and self.tabs.page.foreground() != self.input_target
+            moved = (
+                DESKTOP
+                and not CLIENT
+                and self.tabs.page.foreground() != self.input_target
+            )
             keep = not moved and len(self.pending_audio) <= MAX_CARRIED_BYTES
             self.carried = self.pending_audio if keep else b""
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
-        if DESKTOP:
+        if DESKTOP and not CLIENT:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
                 self.tabs.page.focus(self.input_target) if MACOS else None

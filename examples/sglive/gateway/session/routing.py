@@ -10,9 +10,11 @@ import anthropic
 import httpx
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
+from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
-from gateway.executor.options import DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.requests import executor_headers
+from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
     ENGLISH_SELECT_ALL,
@@ -200,6 +202,8 @@ class Routing:
     ) -> None:
         REQUEST_ID.set(request_id)
         try:
+            if CLIENT and not self.tabs.page.ready:
+                raise PlaywrightError("The connected client does not answer calls")
             if isinstance(utterance, bytes):
                 await self.broadcast({"type": "phase", "phase": "recognizing"})
             if carried_bytes:
@@ -329,6 +333,7 @@ class Routing:
             # failed 3/7 that way.
             if (
                 SPECULATE
+                and not CLIENT
                 and instant(text) is None
                 and not (self.task and not self.task.done())
             ):
@@ -485,7 +490,8 @@ class Routing:
         partial: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
-        entering = None if self.dictating else match_dictation_start(text)
+        # Note (Jiaxin Deng): each task of the client begins with the phrase, also while the mode is still on.
+        entering = match_dictation_start(text) if CLIENT or not self.dictating else None
         if not self.dictating and not entering:
             return False
         await final.wait()
@@ -562,8 +568,22 @@ class Routing:
         if not await self.executor.allowed(action, target, focus):
             return
         started = time.perf_counter()
+        result = {"status": "succeeded"}
         try:
-            if MACOS:
+            if CLIENT:
+                outcome, message = await self.act_on_client(action)
+                if outcome == "declined":
+                    await self.on_executor_event({"type": "declined", "action": action})
+                    return
+                elif outcome in ("stopped", "user_input"):
+                    return
+                elif outcome == "unchanged":
+                    result = {"status": "uncertain", "message": message}
+                elif outcome == "unsure":
+                    raise Unanswered(message)
+                elif outcome != "done":
+                    raise PlaywrightError(message)
+            elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
                     return
                 await page.act(
@@ -601,7 +621,11 @@ class Routing:
                     "model_ms": route_ms,
                     "exec_ms": (time.perf_counter() - started) * 1000,
                     "prompt_tokens": None,
-                    "status": "failed",
+                    "status": (
+                        "uncertain"
+                        if CLIENT and isinstance(exc, Unanswered)
+                        else "failed"
+                    ),
                     "message": str(exc)[:200],
                     "summary": self.summary(),
                 }
@@ -616,7 +640,7 @@ class Routing:
                 "model_ms": route_ms,
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
-                "status": "succeeded",
+                **result,
             }
         )
         # Fast actions already record their result in memory as an action.
@@ -628,3 +652,10 @@ class Routing:
                 "dictation": self.dictating,
             }
         )
+
+    async def act_on_client(self, action: dict) -> tuple[str, str]:
+        outcome, message = client_result(await self.tabs.page.act(action))
+        if outcome == "user_spoke" and await self.executor.allowed(action, None):
+            # Note (Jiaxin Deng): nothing was done and nothing was planned from the screen, so once more is safe.
+            outcome, message = client_result(await self.tabs.page.act(action))
+        return outcome, message

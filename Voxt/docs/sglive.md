@@ -16,6 +16,10 @@ While you speak or write to a task, SGLive does nothing, and the card says **Pau
 
 Selected text stays in Voxt: the gateway sees the screen itself, and a stop word in the text would stop it. All tasks share one connection, so the words of a second task stop the first one (`TestSGLiveSecondTask`). A task goes on only with what began it: after you change the variable, start a new task (`TestSGLiveTaskKeepsItsBackend`).
 
+The gateway can also leave the screen to Voxt: start it with `--client-screen`. It then needs no permission of its own. So far Voxt can only type for it. Put the cursor in a text field, press the task shortcut, and say "Start dictation. The meeting is at three." Voxt types the text there, and nowhere else: if you moved to another field or changed the selection, it types nothing and the card says why (`TestSGLiveDictatesHere`). Any other task ends with an error.
+
+Dictation mode stays on after that, for every card: the gateway types whatever you say next. The phrase may begin each dictation, and it is not typed. To leave the mode, say "Stop dictation", or select **Stop** while a task runs. If nothing was typed, **Try again** and **Resume task** send your last words again as you said them. Once the text may be in the field, the card offers neither (`TestSGLiveDictatesAgain`).
+
 To hear the answers, also set `VOXTNEW_SGLIVE_SPEAK` to `1`:
 
 ```sh
@@ -24,7 +28,7 @@ open --env VOXTNEW_SGLIVE=ws://127.0.0.1:8900/ws --env VOXTNEW_SGLIVE_SPEAK=1 bu
 
 macOS then reads each answer aloud with `say`, in the system voice, or in the voice Tingting if the answer contains Chinese. Voxt stops reading when you start a recording, send new words, close the card, or quit. It does not read an answer that arrives while Voxt records you or a meeting. It reads only the answer, not the actions or the question before a confirmation. A gateway with its own microphone can hear the voice, so use headphones there.
 
-The tests in `app/tasks_sglive_test.go` go from a spoken sentence to the finished card. They play the recordings below. To run them against a real gateway, set `VOXTNEW_SGLIVE` for `go test`. The gateway then needs the scripted model replies that the recordings were made with. `TestSGLiveStopWhileItTypesDictation` is skipped there, because a real gateway types the words before the stop arrives.
+The tests in `app/tasks_sglive_test.go` go from a spoken sentence to the finished card. Those in `app/tasks_sglive_screen_test.go` are for a gateway with `--client-screen`. They play the recordings below. To run them against a real gateway, set `VOXTNEW_SGLIVE` for `go test`. The gateway then needs the scripted model replies that the recordings were made with. `TestSGLiveStopWhileItTypesDictation` is skipped there, because a real gateway types the words before the stop arrives.
 
 ### Build it beside your own Voxt
 
@@ -52,7 +56,7 @@ Type one request a line. `y` or `n` answers the confirmation of your own request
 
 ## Who does what
 
-Voxt captures speech, recognises it on this Mac, shows the state, and asks the user to confirm. The gateway decides what a request means, reads the screen, and acts. The gateway runs on the same computer as the screen, so the client dials only loopback addresses and follows no redirect (`TestDialOnlyThisComputer`, `TestDialFollowsNoRedirect`).
+Voxt captures speech, recognises it on this Mac, shows the state, and asks the user to confirm. The gateway decides what a request means, reads the screen, and acts. With `--client-screen` it calls for each act instead, and Voxt does it (`internal/sglive/hand.go`, `app/tasks_sglive_screen.go`). The gateway runs on the same computer as the screen, so the client dials only loopback addresses and follows no redirect (`TestDialOnlyThisComputer`, `TestDialFollowsNoRedirect`).
 
 ## Messages from Voxt
 
@@ -60,8 +64,9 @@ One WebSocket at `/ws` carries JSON text messages.
 
 | Message | Meaning | Client | Recording |
 |---|---|---|---|
-| `{"type":"hello","pid":…,"frames":false}` | Identify the process showing confirmations and opt out of screen previews on this connection. | `Dial` | all (recorded before the preview option) |
-| `{"type":"text","text":…,"id":…}` | A request. It replaces the running task. `id` is optional: a string of 1 to 64 characters that the client chooses. Any other value counts as no id. The client sends a new random id with each text. | `SendText` | `look.txt`, `replaced.txt` |
+| `{"type":"hello","pid":…,"frames":false,"screen":true}` | Identify the process showing confirmations and opt out of screen previews on this connection. `screen` says that the client answers `call`. The app sends it only to a gateway whose `ready` has `client`. Without it, such a gateway answers each `text` with an `error`. | `Dial` | all (recorded before the preview option); `screen`: `calls_*.txt` |
+| `{"type":"text","text":…,"id":…}` | A request. It replaces the running task. `id` is optional: a string of 1 to 64 characters that the client chooses. Any other value counts as no id. The client sends a new random id with each text. A gateway with `--client-screen` also gets `app`, the name of the app where the user made the request. | `SendText` | `look.txt`, `replaced.txt`; `app`: `calls_*.txt` |
+| `{"type":"call_result","call_id":…,"output":…}` | What a `call` came to. Exactly one for each. | `CallResult` | `calls_*.txt` |
 | `{"type":"confirm","id":…,"ok":…}` | The answer to the confirmation with that id. | `Confirm` | `confirmed.txt`, `declined.txt` |
 | `{"type":"question_response","id":…,"text":…,"request":…}` | The answer to the question with that id. `request` is optional: a new id, by the rules for the `id` of a `text`. If the answer begins with "new task:" or "换个任务" and more words follow, it replaces the task and is a request with that id. Any other answer starts no request, and no event has its `request`. Without a `request`, the answer to a request with an id is only an answer, also if it begins with "new task:". A `text` answers the question too, and one that begins with "new task:" replaces the task. Only a `text` without an id, or speech, can also answer a confirmation. | `Answer` | `question.txt`, `question_text.txt`, `question_replaced.txt` |
 | `{"type":"stop"}` | Stop everything. | `Stop` | `stopped.txt`, `stop_then_send.txt` |
@@ -73,15 +78,29 @@ The gateway also takes microphone audio as binary messages and a `goto` message 
 
 A `text` with an id never approves an action, also if it says "yes" and if the confirmation belongs to another client. It declines the open confirmation, and then runs as a request (`test_a_text_with_an_id_never_approves`). The app and `voxt-sglive` therefore refuse a request while their own confirmation is open. If the confirmation opens just before the text goes out, the gateway declines it (`TestSGLiveConfirmationOpensBeforeTheWordsGoOut`).
 
+### What an act came to
+
+`output` is `{"result":…,"reason":…,"message":…,"change":…,"checked":…}`. `message` is one English sentence and never has the user's text.
+
+| `result` | Meaning | What the gateway does | Recording |
+|---|---|---|---|
+| `done` | It was done. `change` is `seen` if Voxt saw it. `checked` is `value`: the text reads back the same. | Goes on. Without `seen`, the action is `uncertain`. | `calls_dictation.txt` |
+| `refused` | Voxt did not do it. `reason` is `stopped` or `user_spoke` if that was for the user. | After `user_spoke` it waits for the end of `composing` and calls once more. After `stopped`, and also `user_input` and `declined`, which Voxt does not send yet, it ends the request. Otherwise the action failed. | `calls_stopped.txt`, `calls_user_spoke.txt`, `calls_key.txt` |
+| `view_changed` | Not done: the user's field or selection is another one now. | The action failed. | `calls_view_changed.txt` |
+| `failed` | Tried, and certainly not done. | The action failed. | |
+| `unsure` | It may be done, for example because the field did not show the text, or because Voxt could not read it back. | The action is `uncertain`, and the request ends with an `error`. The gateway does not repeat it. | `calls_unsure.txt` |
+
+Voxt does one act at a time, only for a request that goes on, and none while the user speaks or writes. Stop, `ended`, new words, and the end of the connection cancel an act that has not pasted yet. A paste that went out is still checked, and its real result is sent (`TestHandCancels`). The act of a new request waits for that (`TestHandWaitsForACancelledAct`). If the gateway no longer waits for a result, it ignores it.
+
 ## Events from the gateway
 
-The first message of every connection is `{"type":"ready","screen":…}`. `screen` is `desktop` if the gateway works on the real desktop, or `browser` if it works on its own browser. In browser mode, a task that another client started can still run. `Dial` waits for `ready` and refuses a gateway that begins with anything else, because such a gateway never says that a request ended. The card then tells the user to update the gateway. On the desktop the gateway takes one client and closes a second connection with code 4001. It also does so for a moment after a client left, so `Dial` tries again for 2 seconds (`TestDialWaitsForItsPlace`). After that, the card says that another client uses the desktop (`TestSGLiveGatewayRefusesTheClient`).
+The first message of every connection is `{"type":"ready","screen":…}`. `screen` is `desktop` if the gateway works on the real desktop, `browser` if it works on its own browser, or `client` if it works on the client's screen through `call`. In browser mode, a task that another client started can still run. `Dial` waits for `ready` and refuses a gateway that begins with anything else, because such a gateway never says that a request ended. The card then tells the user to update the gateway. On the desktop, or with `client`, the gateway takes one client and closes a second connection with code 4001. It also does so for a moment after a client left, so `Dial` tries again for 2 seconds (`TestDialWaitsForItsPlace`). After that, the card says that another client uses the desktop (`TestSGLiveGatewayRefusesTheClient`).
 
 If a request has an id, its events repeat it as `request`. `stopped` never has it, because one stop can end several requests, and events of the microphone, the voice front, and a `question_response` that is only an answer have none. When the request is over, the gateway sends `{"type":"ended","request":…}`: exactly one for each `text` with an id, and for each `question_response` that became a request, after all its other events, whether it finished, was ignored, failed, was replaced, or was stopped (`examples/sglive/tests/test_request_ids.py`). A request without an id gets neither.
 
 An answer that replaces the task begins with a `user_text` that has the new id, before the `ended` of the task that it replaces. A client therefore waits for the new request only after it has seen the id in an event: a gateway that does not know `request` in a `question_response` never sends it, and takes the words as an ordinary answer. Voxt sends a new random id with each answer and shows the new request on the same card, with the words as a follow-up (`TestSGLiveQuestion`).
 
-A card can have several requests: its first one and the follow-ups sent while it runs. `Turn` keeps them, and drops the events of requests that it did not send. Only `ended` ends a request. The other events say what the request came to, and `stopped` changes nothing. When every request of the card has ended, the card shows what the newest one that started came to (`TestTurnWithAFollowUp`). The recordings are in `internal/sglive/testdata`, and `TestRecordedSessions` plays each one.
+A card can have several requests: its first one and the follow-ups sent while it runs. `Turn` keeps them, and drops the events of requests that it did not send. Only `ended` ends a request. The other events say what the request came to, and `stopped` changes nothing. When every request of the card has ended, the card shows what the newest one that started came to (`TestTurnWithAFollowUp`). The recordings are in `internal/sglive/testdata`, and `TestRecordedSessions` plays each one. `examples/sglive/tests/test_client_screen.py` plays `calls_*.txt` to the real gateway too, so neither side can change alone.
 
 | Event | Meaning | The outcome | Recording |
 |---|---|---|---|
@@ -97,9 +116,10 @@ A card can have several requests: its first one and the follow-ups sent while it
 | `ignored` | The text was not a request, or the gateway's microphone interrupted a typed request before it started. In the latter case the event carries the original text and `reason` is `interrupted_by_speech`. | Yes | `ignored.txt`, `ignored_follow_up.txt` |
 | `error` | Routing or the task failed. `code` is `model` if the gateway could not reach its model, `screen` if it could not read or use the screen, or `internal` for anything else, such as a key that does not exist. The app shows its own words for each, with `message` as the detail. Errors of the voice front have no code. | Yes | `error.txt`, `routed_failed.txt` |
 | `stopped` | `reason` says why. `superseded` means that a new request replaced the task. | No | `stopped.txt`, `replaced.txt` |
-| `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. `typing` means that the request also has text, which the gateway types next. A stop also turns the mode off. | Unless `typing` | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt`, `dictation_stopped.txt` |
+| `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. With `client`, a text that begins with the phrase gets `"on":true` again. `typing` means that the request also has text, which the gateway types next. A stop also turns the mode off. | Unless `typing` | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt`, `dictation_stopped.txt` |
+| `call` | Only with `client`: the client should do `name` with `arguments` and answer with `call_id`. `name` is `act`. Its `action` is `type` with `text`, or another action, which Voxt refuses. | No | `calls_*.txt` |
 | `ended` | The last event of the request. If it had no outcome, it was stopped or replaced. | No | all |
-| `frame` | A screen preview from an older gateway or already in flight before `hello`. The client keeps its large read limit and discards these frames. | No | The client drops it. |
+| `frame` | A screen preview from an older gateway or already in flight before `hello`. The client keeps its large read limit and discards these frames. None with `client`. | No | The client drops it. |
 | `models_ready` | Startup warm-up received a reply from one or more local models (`router`, `executor`, `asr`). `models` lists the models that have answered so far. Sent as models finish warm-up, and right after `ready` on a new connection if any model has answered. | No | None |
 
 A request that is ignored or cannot be routed does not stop the task before it. A follow-up then leaves the card working, with its open confirmation, and the card says why the words did not start. If the task ended in the meantime, its card still shows that answer or error (`TestSGLiveTaskEndsBeforeItsRefusedFollowUp`). For words of another card, the app sends `stop` first, because the first card already says that it stopped (`TestSGLiveRequestThatDoesNotStart`).
@@ -110,9 +130,9 @@ The client ignores the `speech_started`, `speech_stopped`, and `front_*` events.
 
 The prototype works around these gaps or cannot handle them. They are input for the next gateway.
 
-1. **A new connection learns nothing.** `ready` names only the kind of screen. The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval.
+1. **A new connection learns nothing.** `ready` names only the kind of screen. The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval. With `client`, it sends only the user's words.
 2. **The client does not show that the models are loading.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why. The gateway now sends `models_ready` with the `models` that answered startup warm-up (and right after `ready` on a new connection once any model has answered). The client does not use it yet.
 
 ## Record the sessions again
 
-The recordings come from the real gateway with scripted model replies, a headless browser, and the local form page. A client that sent the messages of each session wrote down both directions and left out the frames. If the gateway changes an event, record the sessions again. `TestRecordedSessions` then shows what the client has to follow.
+The recordings `calls_*.txt` come from the real gateway with `--client-screen`, no model, and a client that sends scripted results. The others come from the real gateway with scripted model replies, a headless browser, and the local form page. A client that sent the messages of each session wrote down both directions and left out the frames. If the gateway changes an event, record the sessions again. `TestRecordedSessions` then shows what the client has to follow.

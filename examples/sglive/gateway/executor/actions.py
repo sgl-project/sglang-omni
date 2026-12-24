@@ -13,7 +13,7 @@ from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
 from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
-from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
+from gateway.tool_calls import tool_parameters, validate_tool_call
 
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
 ENDS_STEP = (
@@ -32,6 +32,9 @@ ENDS_STEP = (
 )
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
+XML_POINT = re.compile(
+    r"\s*[\[(]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\])]?\s*"
+)
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
 
 
@@ -70,17 +73,25 @@ class ActionText:
                     return text
 
 
-def parse_tool_call(content: str) -> dict:
-    name, body = TOOL_CALL.search(content.split("</think>")[-1]).groups()
+def parse_tool_call(
+    content: str, parameters: dict[str, dict[str, str]]
+) -> dict[str, str | int]:
+    match = TOOL_CALL.search(content.split("</think>")[-1])
+    if match is None:
+        raise ValueError("No tool call in content")
+    else:
+        name, body = match.groups()
     arguments = {key: value for key, value in TOOL_PARAMETER.findall(body)}
-    numbers = re.findall(r"-?\d+", arguments.get("x", ""))
-    if len(numbers) == 2:
-        # Qwen sometimes writes the point as one list in x.
-        arguments["x"], arguments["y"] = numbers
-    for key in ("x", "y", "to_x", "to_y", "dy", "index", "ms"):
-        if key in arguments:
-            arguments[key] = parse_tool_integer(name, key, arguments[key])
-    return tool_action(name, arguments)
+    if "x" in arguments:
+        point_match = XML_POINT.fullmatch(arguments["x"])
+        if point_match is not None:
+            # Qwen sometimes writes the point as one list in x, with or without y.
+            arguments["x"], arguments["y"] = point_match.groups()
+        else:
+            pass
+    else:
+        pass
+    return validate_tool_call(name, arguments, parameters)
 
 
 LINE_COMMANDS = (
@@ -349,12 +360,13 @@ def is_risky_key(combo: str) -> bool:
 
 # A host label or a path segment of a page where a button buys something, whatever the button says.
 CHECKOUT = re.compile(
-    r"(?:(?:secure|guest|express)-?)?check-?outs?(?:-?now|-step.*)?|payments?|pay(?:-?now)?|place-?order",
+    r"(?:(?:secure|guest|express)-?)?check-?outs?(?:-?now|-(?:step|external).*)?|payments?|pay(?:-?now)?|place-?order",
     re.IGNORECASE,
 )
+CHECKOUT_HOST = re.compile(r"(?:buy|donate|book)\.stripe\.com|cashier\..+")
 # Note (Jiaxin Deng): pages about a checkout, not of one: docs.stripe.com/payments, github.com/actions/checkout.
 REFERENCE = re.compile(
-    r"docs?|documentation|developers?|help|support|questions|packages?|wiki|github|gitlab|gitee",
+    r"docs?|documentation|developers?|help|questions|wiki|github|gitlab|gitee|npmjs",
     re.IGNORECASE,
 )
 # The whole label of a button that leaves a page.
@@ -373,9 +385,16 @@ def is_checkout(url: str) -> bool:
         return False
     # A shop that is one script keeps its route after the #; a plain #payments is a place in the page.
     route = parts.fragment if parts.fragment.startswith(("/", "!/")) else ""
-    hosts = (parts.hostname or "").split(".")
+    host = parts.hostname or ""
+    # Only as a host: a charity takes payments at /support/payment.
+    if host.startswith("support."):
+        return False
+    elif CHECKOUT_HOST.fullmatch(host):
+        return True
     segments = f"{parts.path}/{route.partition('?')[0]}".replace("_", "-").split("/")
-    names = [*hosts, *(re.sub(r"\.\w+$", "", segment) for segment in segments)]
+    # A segment without its ;jsessionid=… and its .html.
+    paths = (re.sub(r"(?:\.\w+)?(?:;.*)?$", "", segment) for segment in segments)
+    names = [*host.split("."), *paths]
     return any(map(CHECKOUT.fullmatch, names)) and not any(
         map(REFERENCE.fullmatch, names)
     )
@@ -391,6 +410,12 @@ def presses_focused(action: dict) -> bool:
         action["action"] in ("key", "press_key")
         and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")
     )
+
+
+def presses_enter(action: dict) -> bool:
+    """Whether an action that presses the focused control does so with Enter, which a text field also takes."""
+    key = str(action.get("key", "enter")).lower()
+    return presses_focused(action) and ("enter" in key or "return" in key)
 
 
 # Actions that land on a point of the screenshot they were planned on.

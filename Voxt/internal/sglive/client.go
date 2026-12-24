@@ -46,6 +46,7 @@ type Client struct {
 	conn   *websocket.Conn
 	events chan Event
 	cancel context.CancelFunc
+	calls  bool // the gateway uses this client's screen
 
 	mu  sync.Mutex // guards err
 	err error
@@ -53,8 +54,9 @@ type Client struct {
 
 // Dial connects to a gateway on this computer, for example
 // ws://127.0.0.1:8900/ws. It refuses other hosts: the gateway acts on a
-// screen, so it belongs beside that screen.
-func Dial(ctx context.Context, endpoint string) (*Client, error) {
+// screen, so it belongs beside that screen. calls: the caller answers call events,
+// which a gateway sends if it has no screen of its own.
+func Dial(ctx context.Context, endpoint string, calls bool) (*Client, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("sglive: %q is not a ws:// address on this computer: %w", endpoint, err)
@@ -65,7 +67,7 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 	hctx, done := context.WithTimeout(ctx, dialTimeout)
 	defer done()
 	for start := time.Now(); ; {
-		c, err := open(ctx, hctx, endpoint)
+		c, err := open(ctx, hctx, endpoint, calls)
 		if err == nil {
 			return c, nil
 		}
@@ -84,7 +86,7 @@ func Dial(ctx context.Context, endpoint string) (*Client, error) {
 }
 
 // open connects once. The handshake ends with hctx, the connection does not.
-func open(ctx, hctx context.Context, endpoint string) (*Client, error) {
+func open(ctx, hctx context.Context, endpoint string, calls bool) (*Client, error) {
 	conn, _, err := websocket.Dial(hctx, endpoint, &websocket.DialOptions{HTTPClient: &http.Client{
 		// Its own transport: a system proxy must not see a loopback connection.
 		Transport: &http.Transport{},
@@ -105,7 +107,11 @@ func open(ctx, hctx context.Context, endpoint string) (*Client, error) {
 	if err == nil {
 		// On the desktop a click stops the task, except a click on this process's
 		// windows while a confirmation is open: that is how the user answers it.
-		err = c.write(hctx, map[string]any{"type": "hello", "pid": os.Getpid(), "frames": false})
+		hello := map[string]any{"type": "hello", "pid": os.Getpid(), "frames": false}
+		if c.calls = calls && first.Screen == "client"; c.calls {
+			hello["screen"] = true
+		}
+		err = c.write(hctx, hello)
 	}
 	if err != nil {
 		_ = c.Close() // err is the one to report
@@ -114,6 +120,9 @@ func open(ctx, hctx context.Context, endpoint string) (*Client, error) {
 	go c.read(rctx)
 	return c, nil
 }
+
+// Calls reports whether the gateway uses this client's screen, through call events.
+func (c *Client) Calls() bool { return c.calls }
 
 // Events gives the gateway's events in order, without the frames. It closes when
 // the connection ends; Err then says why. The caller must keep reading.
@@ -127,9 +136,19 @@ func (c *Client) Err() error {
 }
 
 // SendText sends one request. Its events carry id, and the last one is ended. A
-// request sent while a task runs replaces it.
-func (c *Client) SendText(ctx context.Context, id, text string) error {
-	return c.write(ctx, map[string]any{"type": "text", "id": id, "text": text})
+// request sent while a task runs replaces it. app is where the user made it: a
+// gateway without a screen of its own does not see that.
+func (c *Client) SendText(ctx context.Context, id, text, app string) error {
+	message := map[string]any{"type": "text", "id": id, "text": text}
+	if c.calls {
+		message["app"] = app
+	}
+	return c.write(ctx, message)
+}
+
+// CallResult answers the call callID, once.
+func (c *Client) CallResult(ctx context.Context, callID string, output any) error {
+	return c.write(ctx, map[string]any{"type": "call_result", "call_id": callID, "output": output})
 }
 
 // Confirm answers the confirmation id (Ask.ID), so an answer to an earlier one
