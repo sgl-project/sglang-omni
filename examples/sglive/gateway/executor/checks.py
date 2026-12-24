@@ -123,7 +123,12 @@ class PageChecks:
             and self.page.is_text_field(focus)
         ):
             key_risky = False
-        named = bool(RISKY.search(str(action.get("element", ""))) or key_risky)
+        # The model's mark can only add a question; without it every check below still counts.
+        named = bool(
+            action.get("ask")
+            or RISKY.search(str(action.get("element", "")))
+            or key_risky
+        )
         activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
         # on Windows the focused control's name is all there is to judge by.
