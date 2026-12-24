@@ -344,9 +344,23 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.keyboard.press("Control+End")
             else:
-                # Control+End does not move the caret on a Mac; ArrowRight leaves a selection at its end.
                 await self.page.keyboard.press("ControlOrMeta+a")
-                await self.page.keyboard.press("ArrowRight")
+                # note (XinhhD): ArrowRight collapses a selection to the start of right-to-left text.
+                field = await self.answered(self.innermost())
+                if field is None:
+                    positioned = False
+                else:
+                    self.handles.append(field)
+                    positioned = await self.answered(
+                        field.evaluate(
+                            "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"
+                            "e.setSelectionRange(e.value.length,e.value.length);return true}"
+                        )
+                    )
+                if not positioned:
+                    await self.page.keyboard.press("ArrowRight")
+                else:
+                    pass
             await self.enter_text(action["text"])
         elif kind == "enter":
             await self.page.keyboard.press("Enter")

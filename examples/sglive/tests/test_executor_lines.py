@@ -19,7 +19,7 @@ from gateway.executor.tabs import Tabs
 from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 HTTP_SEND = httpx.AsyncClient.send
 
@@ -531,6 +531,37 @@ def test_type_replaces_and_append_adds_at_the_end(
     html += "<script>field.value='old'</script>"
     lines = "click 1 20\ntype new\nclick 1 20\nappend est\n"
     run_script(monkeypatch, [lines, "done"], check, html)
+
+
+@pytest.mark.parametrize(
+    ("field", "command", "expected"),
+    [
+        ("<input dir=rtl value=مرحبا>", "append !", "مرحبا!"),
+        ("<textarea dir=ltr>שלום</textarea>", "append !", "שלום!"),
+        ("<textarea dir=auto>שלום</textarea>", 'append_json "\\nSKU"', "שלום\nSKU"),
+        ("<input type=number value=12>", "append 3", "123"),
+    ],
+)
+def test_append_uses_the_logical_end_of_the_field(
+    monkeypatch: pytest.MonkeyPatch, field: str, command: str, expected: str
+) -> None:
+    """ArrowRight put the appended text before the existing right-to-left text."""
+    content = (
+        field
+        + """<script>
+    const field = document.querySelector("input,textarea");
+    field.focus();
+    field.oninput = () => window.edited = field.value;
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.input_value("input,textarea") == expected
+        assert await page.evaluate("window.edited") == expected
+
+    run_script(monkeypatch, [command, "done"], check, content)
 
 
 def test_role_words_name_a_kind() -> None:
