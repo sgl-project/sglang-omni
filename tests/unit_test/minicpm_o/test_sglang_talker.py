@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -70,9 +71,10 @@ TALKER_CONTEXT_LENGTH = 256
 KV_POOL_TOKENS = 1024
 
 
-def bare_model() -> MiniCPMOTalkerForCausalLM:
+def bare_model(*, o5_5: bool = False) -> MiniCPMOTalkerForCausalLM:
     model = object.__new__(MiniCPMOTalkerForCausalLM)
     nn.Module.__init__(model)
+    model.config = SimpleNamespace(text_model_type="qwen3_5_moe_text" if o5_5 else None)
     model.text_eos_token_id = TEXT_EOS
     model.audio_bos_token_id = AUDIO_BOS
     model.normalize_projected_hidden = True
@@ -278,6 +280,42 @@ def test_condition_length_mismatch_raises():
         model.build_condition_embeddings(torch.tensor([1, 2]), torch.randn(3, LLM_DIM))
 
 
+@pytest.mark.parametrize(
+    ("o5_5", "expected_end"),
+    [
+        (False, (AUDIO_BOS,)),
+        (True, (TEXT_EOS, AUDIO_BOS)),
+    ],
+)
+def test_talker_adapter_adds_text_eos_only_at_end_of_turn(
+    o5_5: bool, expected_end: tuple[int, ...]
+):
+    model = bare_model(o5_5=o5_5)
+    model.codec_eos_id = CODEC_EOS
+    adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)
+    assert adapter.boundary_tokens_for(False) == (AUDIO_BOS,)
+    assert adapter.boundary_tokens_for(True) == expected_end
+
+
+@pytest.mark.parametrize(("o5_5", "extra_rows"), [(False, 0), (True, 1)])
+def test_talker_build_conditions_turn_end_boundary_by_checkpoint(
+    o5_5: bool, extra_rows: int
+):
+    model = bare_model(o5_5=o5_5)
+    model.num_audio_tokens = NUM_AUDIO_TOKENS
+    model.codec_eos_id = CODEC_EOS
+    adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)
+    payload = talker_unit_payload(TURN_END_UNIT)
+    adapter.open(IDENTITY, payload.request)
+    chunk = TimedChunk("audio", 0, 1000, 0, b"")
+
+    adapter.prepare_unit(IDENTITY, chunk, payload)
+    request_data = adapter.build(IDENTITY, chunk, payload)
+
+    condition = request_data.unit_embedding_spans[-1].input_embeds
+    assert condition.shape[0] == CONDITIONS_PER_UNIT + 1 + extra_rows
+
+
 def test_prefill_graphs_resolve_the_talker_decoder():
     model = bare_model()
     model.llama = SimpleNamespace(model=nn.Identity())
@@ -359,6 +397,56 @@ def test_talker_stage_defaults_breakable_prefill_graphs_on_nvidia(
     assert built["scheduler"]["enable_async_decode"] is (
         True if async_override is None else async_override
     )
+
+
+def test_talker_merges_attention_bias_into_user_model_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "minicpmo",
+                "text_model_type": "qwen3_5_moe_text",
+                "attention_bias": False,
+            }
+        )
+    )
+    built: dict[str, object] = {}
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(
+        stages, "resolve_concrete_device", lambda device, gpu_id: torch.device("cpu")
+    )
+    monkeypatch.setattr(
+        stages,
+        "build_sglang_server_args",
+        lambda model_path, context_length, **overrides: built.update(overrides),
+    )
+    monkeypatch.setattr(
+        stages,
+        "resolved_view",
+        lambda server_args: SimpleNamespace(
+            mem_fraction_static=0.5, max_running_requests=32, max_total_tokens=None
+        ),
+    )
+    monkeypatch.setattr(stages, "validate_generation_batch_policy", lambda **_: None)
+    monkeypatch.setattr(stages, "avail_gpu_mem", lambda gpu_id: 0)
+    monkeypatch.setattr(
+        stages,
+        "create_talker_scheduler",
+        lambda server_args, gpu_id, **kwargs: server_args,
+    )
+
+    stages.create_sglang_talker_executor_from_config(
+        str(model_dir),
+        server_args_overrides={"json_model_override_args": '{"custom": 7}'},
+    )
+
+    assert json.loads(built["json_model_override_args"]) == {
+        "custom": 7,
+        "attention_bias": True,
+    }
 
 
 @pytest.mark.parametrize("load_fails", [False, True])
@@ -571,7 +659,7 @@ def talker_unit_payload(unit_index: int) -> StagePayload:
 
 def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
     """Every unit fits the talker request limit: a unit that would not restarts the turn's history from its newest finished units that fit with it in half the limit, and a new turn starts empty."""
-    model = bare_model()
+    model = bare_model(o5_5=True)
     model.num_audio_tokens = NUM_AUDIO_TOKENS
     model.codec_eos_id = CODEC_EOS
     adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)
@@ -609,10 +697,10 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
             (is_bypassed, holds_history, request_token_ids, payload, request_data)
         )
 
-    condition_rows = CONDITIONS_PER_UNIT + 1
-    finished_unit_length = condition_rows + len(units[0][4].output_ids)
+    base_condition_rows = CONDITIONS_PER_UNIT + 1
+    finished_unit_length = base_condition_rows + len(units[0][4].output_ids)
     carried_count = (
-        TALKER_MAX_REQUEST_LENGTH // 2 - condition_rows - TALKER_TOKENS_PER_UNIT
+        TALKER_MAX_REQUEST_LENGTH // 2 - base_condition_rows - TALKER_TOKENS_PER_UNIT
     ) // finished_unit_length
     restarted_units = []
     for unit_index, (
@@ -623,6 +711,7 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
         request_data,
     ) in enumerate(units):
         is_turn_start = unit_index in (0, TURN_END_UNIT + 1)
+        condition_rows = base_condition_rows + (1 if unit_index == TURN_END_UNIT else 0)
         assert not is_bypassed, f"unit {unit_index} runs the talker"
         assert (
             len(request_token_ids) + TALKER_TOKENS_PER_UNIT <= TALKER_MAX_REQUEST_LENGTH
@@ -635,6 +724,9 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
             if is_turn_start or unit_index == TURN_END_UNIT
             else TALKER_TOKENS_PER_UNIT
         ), f"unit {unit_index} keeps the mid-turn token floor"
+        assert request_data.unit_embedding_spans[-1].input_embeds.shape[0] == (
+            condition_rows
+        ), f"unit {unit_index} conditions its boundary tokens for its turn state"
         if unit_index == 0 or holds_history:
             pass
         elif is_turn_start:
@@ -652,18 +744,24 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
                 + TALKER_TOKENS_PER_UNIT
                 > TALKER_MAX_REQUEST_LENGTH
             ), f"unit {unit_index} restarts only when appending would not fit"
+            carried_start = unit_index - carried_count
             carried = [
                 carried_request_data
-                for _, _, _, _, carried_request_data in units[
-                    unit_index - carried_count : unit_index
-                ]
+                for _, _, _, _, carried_request_data in units[carried_start:unit_index]
+            ]
+            carried_rows = [
+                base_condition_rows
+                + (1 if carried_start + offset == TURN_END_UNIT else 0)
+                for offset in range(carried_count)
             ]
             assert request_token_ids == [
                 *[
                     token_id
-                    for carried_request_data in carried
+                    for carried_request_data, carried_condition_rows in zip(
+                        carried, carried_rows, strict=True
+                    )
                     for token_id in [
-                        *[CODEC_EOS] * condition_rows,
+                        *[CODEC_EOS] * carried_condition_rows,
                         *carried_request_data.output_ids,
                     ]
                 ],
@@ -671,18 +769,18 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
             ], "the rollover keeps the newest units' conditions and codes"
             *carried_conditions, condition = request_data.unit_embedding_spans
             offset = 0
-            for carried_condition, carried_request_data in zip(
-                carried_conditions, carried, strict=True
+            for carried_condition, carried_request_data, carried_condition_rows in zip(
+                carried_conditions, carried, carried_rows, strict=True
             ):
                 assert (carried_condition.start, carried_condition.end) == (
                     offset,
-                    offset + condition_rows,
+                    offset + carried_condition_rows,
                 )
                 assert (
                     carried_condition.input_embeds
                     is carried_request_data.unit_embedding_spans[-1].input_embeds
                 ), "the rollover carries each kept unit's own condition"
-                offset += condition_rows + len(carried_request_data.output_ids)
+                offset += carried_condition_rows + len(carried_request_data.output_ids)
             assert (condition.start, condition.end) == (
                 len(request_token_ids) - condition_rows,
                 len(request_token_ids),

@@ -35,7 +35,11 @@ from benchmarks.duplex.fdb.selection import (
     select_samples,
     select_v10_samples,
 )
-from benchmarks.duplex.fdb.servers import model_server
+from benchmarks.duplex.fdb.servers import (
+    max_sessions_override,
+    model_server,
+    server_gpu_count_override,
+)
 from benchmarks.duplex.run_artifacts import accounting, load_run
 from benchmarks.duplex.v10_dataset import SUBSETS as V10_SUBSETS
 
@@ -293,8 +297,9 @@ def generate(
     should_warm_up: bool = True,
 ) -> None:
     replicas = [settings.on_gpu(gpu) for gpu in gpus]
-    max_sessions = settings.engine.max_sessions
-    if settings.engine.server_gpu_count > 1 and len(gpus) > 1:
+    max_sessions = max_sessions_override(settings.engine.max_sessions)
+    server_gpu_count = server_gpu_count_override(settings.engine.server_gpu_count)
+    if server_gpu_count > 1 and len(gpus) > 1:
         raise SystemExit(
             f"ERROR: ENGINE={settings.engine.name} runs one server on every visible "
             "GPU; leave out --gpus and raise --num-shards for parallel sessions."

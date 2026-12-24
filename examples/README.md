@@ -7,6 +7,10 @@ Run these commands from the repository root after installing `sglang-omni`.
 MiniCPM-o and PersonaPlex launch commands, server settings, and the realtime
 protocol are in
 [Full-Duplex Guide](../docs/developer_reference/full_duplex_guide.md).
+For the MiniCPM-o 5.5 Omni Agent (FC) tool-calling deployment, use
+`examples/configs/minicpm_o5_5_duplex_fc.yaml`; the [MiniCPM-o cookbook](../docs/cookbook/minicpm_o.md#full-duplex-agent-fc)
+describes the configuration and the lock-step client flow. Its benchmark is
+[Full-Duplex-Bench v3](../docs/developer_reference/full_duplex_bench_v3.md).
 
 ## Unified Launcher
 

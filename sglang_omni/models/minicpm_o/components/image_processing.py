@@ -17,6 +17,21 @@ RESAMPLE_PRECISION_BITS = 22
 RESAMPLE_BLOCK_SIZE = 256
 
 
+def token_divisor_for(downsample_mode: str | None, default: str = "16x") -> int:
+    """Patches per visual token: 4 for 4x, 16 for 16x.
+
+    The prompt expands each image placeholder with this divisor, so it must match
+    the encoder's merge factor or the placeholders and embeddings disagree.
+    """
+    mode = downsample_mode or default
+    if mode == "4x":
+        return 4
+    elif mode == "16x":
+        return 16
+    else:
+        raise ValueError(f"downsample_mode must be '16x' or '4x', got {mode!r}")
+
+
 class SliceGeometry(Protocol):
     max_slice_nums: int
     scale_resolution: int
@@ -84,6 +99,9 @@ class ImageFeatures(TypedDict):
     pixel_values: list[list[torch.Tensor]]
     image_sizes: list[list[tuple[int, int]]]
     tgt_sizes: list[torch.Tensor]
+    grids: list[list[list[int]]]
+    source_image_visual_tokens: list[list[int]]
+    patch_visual_tokens: list[list[int]]
 
 
 def slice_output_layout(
@@ -333,26 +351,57 @@ class CUDAImageProcessor:
         do_pad: bool = True,
         max_slice_nums: int | None = 1,
         return_tensors: str = "pt",
+        downsample_mode: str | None = None,
     ) -> ImageFeatures:
-        """Pack slices; do_pad is retained for the checkpoint processor contract."""
+        """Pack slices; do_pad and downsample_mode are retained for the checkpoint processor contract. The checkpoint processor expands one image sentinel into patches / divisor tokens, so the per-image grid and visual-token counts travel with the packed slices."""
         geometry = self.geometry
         slice_limit = processor_slice_limit(geometry, max_slice_nums, return_tensors)
+        mode = downsample_mode or getattr(geometry, "downsample_mode", "16x")
+        token_divisor = token_divisor_for(mode)
         pixel_batches: list[list[torch.Tensor]] = []
         size_batches: list[list[tuple[int, int]]] = []
         target_batches: list[torch.Tensor] = []
+        grid_batches: list[list[list[int]]] = []
+        source_token_batches: list[list[int]] = []
+        patch_token_batches: list[list[int]] = []
         device = self.device
+        patch_size = geometry.patch_size
         image_batches = normalize_image_batches(images)
         for image_batch in image_batches:
             packed_slices: list[torch.Tensor] = []
             target_sizes: list[tuple[int, int]] = []
             original_sizes: list[tuple[int, int]] = []
+            grids: list[list[int]] = []
+            source_visual_tokens: list[int] = []
+            patch_visual_tokens: list[int] = []
             for image in image_batch:
                 original_sizes.append(image.size)
                 pixels = torch.from_numpy(np.array(image.convert("RGB"))).to(device)
                 pixels = pixels.permute(2, 0, 1).contiguous()
-                for (width, height), grid in slice_output_layout(
-                    geometry, image.size, slice_limit
-                ):
+                output_layout = slice_output_layout(geometry, image.size, slice_limit)
+                grid = output_layout[1][1] if len(output_layout) > 1 else None
+                grids.append(
+                    [int(grid[0]), int(grid[1])] if grid is not None else [0, 0]
+                )
+                source_width, source_height = output_layout[0][0]
+                source_visual_tokens.append(
+                    source_width
+                    * source_height
+                    // (patch_size * patch_size * token_divisor)
+                )
+                if len(output_layout) > 1:
+                    refine_width, refine_height = output_layout[1][0]
+                    # Each slice of the refined grid has its own placeholder.
+                    slice_width = refine_width // int(grid[0])
+                    slice_height = refine_height // int(grid[1])
+                    patch_visual_tokens.append(
+                        slice_width
+                        * slice_height
+                        // (patch_size * patch_size * token_divisor)
+                    )
+                else:
+                    patch_visual_tokens.append(0)
+                for (width, height), grid in output_layout:
                     resized = self.resize(pixels, (width, height))
                     normalized = self.normalized_pixels[
                         torch.arange(3, device=device)[:, None, None], resized.long()
@@ -362,7 +411,6 @@ class CUDAImageProcessor:
                     ):
                         image_slice = normalized[:, top:bottom, left:right]
                         channels, slice_height, slice_width = image_slice.shape
-                        patch_size = geometry.patch_size
                         patch_rows, patch_columns = slice_patch_grid(
                             slice_height, slice_width, patch_size
                         )
@@ -384,8 +432,14 @@ class CUDAImageProcessor:
             target_batches.append(
                 torch.tensor(target_sizes, dtype=torch.int64).reshape(-1, 2)
             )
+            grid_batches.append(grids)
+            source_token_batches.append(source_visual_tokens)
+            patch_token_batches.append(patch_visual_tokens)
         return {
             "pixel_values": pixel_batches,
             "image_sizes": size_batches,
             "tgt_sizes": target_batches,
+            "grids": grid_batches,
+            "source_image_visual_tokens": source_token_batches,
+            "patch_visual_tokens": patch_token_batches,
         }

@@ -86,6 +86,7 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `vision` | `MiniCPMODuplexVision` in the same file | Camera-frame limits per unit (1 s of audio); `--vision.<field>` changes one, such as `--vision.max_frames_per_unit 2`. `--vision.stack_frames_limit` caps the high-refresh `stack_frames` a session may ask for (default 5, the most frames per second the checkpoint was tuned on); 1 turns high refresh off |
 | `window.sliding_window_mode` | `basic` | The checkpoint's `DuplexWindowConfig` mode: `basic` drops the oldest units of a long conversation; `off` keeps every unit and closes the session when its history fills |
 | `window.basic_window_high_tokens` / `window.basic_window_low_tokens` | 8000 / 6000 | History length that starts a drop, and the length the drop goes down to |
+| `window.cut_strategy` | `kv_only` | How a hybrid thinker rebuilds its history when the window cuts units or a reply rewinds: `kv_only` moves the full-attention KV rows in place and leaves the linear-attention state as the checkpoint does; `replay` releases the session and re-prefills the retained history |
 
 While the server starts, the speech stage records the voice decoder as CUDA graphs for up to 8 conversations decoded together, or `max_sessions` if lower; the graphs hold GPU memory and add to startup time, and a voice whose reference audio is longer than the default voice's is decoded without them. `speech.enable_chunk_cuda_graph: false` turns them off.
 
@@ -94,6 +95,8 @@ The two `torch.compile` switches can be enabled together. The compiled DiT block
 Speech settings also accept dotted CLI flags, such as `--speech.dtype float16 --speech.n_timesteps 10`. Stage settings use `--speech.factory.<field>` or `--speech.process`. The automatic thinker KV budget follows `thinker.engine.dtype` and `thinker.engine.kv_cache_dtype`; block-quantized KV caches require an explicit `thinker.engine.kv_cache_bytes` budget.
 
 A session holds at most 8192 tokens of history, which is the model's trained context length. With the default `basic` window, once the history passes `basic_window_high_tokens` the server drops the oldest one-second units until at most `basic_window_low_tokens` tokens remain, and it drops units early when the next unit would not fit; the system prompt and the reference audio always stay. With `--window.sliding_window_mode off`, the server sends `context_exhausted` and closes the session when the history fills. A cut moves the retained KV in place, so the window needs the default bf16 or an fp8 KV cache; with an FP4 KV recipe or an HND KV layout, the server refuses to start unless the window is off.
+
+On a hybrid linear-attention backbone, `window.cut_strategy: kv_only` (the default) drops the cut units from the full-attention KV rows only, re-encodes the retained keys at their new positions, and keeps the linear-attention recurrent and convolution state; the next unit extends the session without re-prefilling, and the linear-attention state still carries the dropped tokens, matching the checkpoint's window cut. `window.cut_strategy: replay` releases the session's KV and linear-attention state and re-prefills every retained token on the next unit, which is exact for the recurrent state but repeats a retained-history prefill after each cut. Dense backbones always cut their KV in place and ignore this setting.
 
 The voice of one spoken turn keeps up to 4096 tokens of talker history, about two minutes of speech. A longer turn restarts that history from its newest speech, up to half of it, instead of failing the session.
 
@@ -669,7 +672,7 @@ Suppose a client streams a recording that asks “Name three planets.” The rec
 
 ## Full-Duplex-Bench runbook
 
-This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`.
+This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`. The tool-calling Omni Agent (FC) benchmark is a separate runbook: see [Full-Duplex-Bench v3](full_duplex_bench_v3.md).
 
 ### What is measured
 

@@ -7,14 +7,26 @@ from collections.abc import Iterable, Iterator
 
 import torch
 import torch.nn as nn
-from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
+from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
+from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
-from sglang.srt.runtime_context import get_schedule, max_prefill_buffer_tokens
+from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
+from sglang.srt.runtime_context import (
+    get_parallel,
+    get_schedule,
+    max_prefill_buffer_tokens,
+)
 from transformers import PretrainedConfig
 
-from sglang_omni.models.minicpm_o.hf_config import derive_text_config
+from sglang_omni.models.minicpm_o.hf_config import (
+    derive_text_config,
+    is_qwen3_5_moe_backbone,
+    text_config_dict,
+)
 
 # note (0xtoward): rows kept for the talker: every running request's verify block, or one prefill chunk.
 SPECULATIVE_HIDDEN_ROWS = 8192
@@ -39,12 +51,39 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
     ) -> None:
         super().__init__()
         self.root_config = config
-        self.config = derive_text_config(config)
-        self.language_model = Qwen3ForCausalLM(
-            self.config,
-            quant_config,
-            prefix=prefix,
-        )
+        self.hybrid_backbone = is_qwen3_5_moe_backbone(config)
+        if self.hybrid_backbone:
+            self.config = Qwen3_5MoeTextConfig(**text_config_dict(config))
+            self.language_model = Qwen3_5MoeForCausalLM(
+                self.config,
+                quant_config,
+                prefix=prefix,
+            )
+            # note (MayDomine): The hybrid backbone returns hidden states and owns no
+            # logits processor, so the wrapper runs one to match the dense path.
+            self.logits_processor = LogitsProcessor(self.config)
+            if getattr(self.language_model, "lm_head", None) is None:
+                if get_parallel().pp_group.is_last_rank:
+                    # note (MayDomine): The hybrid backbone builds no output head, while this
+                    # checkpoint ties nothing and carries a real lm_head tensor of its own.
+                    self.language_model.lm_head = ParallelLMHead(
+                        self.config.vocab_size,
+                        self.config.hidden_size,
+                        quant_config=quant_config,
+                        org_num_embeddings=self.config.vocab_size,
+                        prefix=add_prefix("lm_head", prefix),
+                    )
+                else:
+                    self.language_model.lm_head = None
+            else:
+                pass
+        else:
+            self.config = derive_text_config(config)
+            self.language_model = Qwen3ForCausalLM(
+                self.config,
+                quant_config,
+                prefix=prefix,
+            )
         self.speculative_hidden_rows: torch.Tensor | None = None
         self.prefill_hidden_rows: torch.Tensor | None = None
         self.capture_hidden_for_talker: bool = False
@@ -56,11 +95,17 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
 
     @property
     def model(self) -> nn.Module:
+        if self.hybrid_backbone:
+            # note (MayDomine): The hybrid backbone holds its blocks directly and has no
+            # model submodule to unwrap.
+            return self.language_model
+        else:
+            pass
         return self.language_model.model
 
     @property
-    def lm_head(self) -> nn.Module:
-        return self.language_model.lm_head
+    def lm_head(self) -> nn.Module | None:
+        return getattr(self.language_model, "lm_head", None)
 
     def get_input_embeddings(self) -> nn.Module:
         return self.language_model.get_input_embeddings()
@@ -104,12 +149,17 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
         else:
             pass
         # note (0xtoward): captured verify and prefill graphs rewrite these fixed buffers on replay.
-        head = self.language_model.lm_head.weight
+        head = self.lm_head
+        if head is None:
+            return
+        else:
+            pass
+        weight = head.weight
         self.speculative_hidden_rows = torch.empty(
             SPECULATIVE_HIDDEN_ROWS,
             self.config.hidden_size,
-            dtype=head.dtype,
-            device=head.device,
+            dtype=weight.dtype,
+            device=weight.device,
         )
         prefill_rows = (
             max_prefill_buffer_tokens()
@@ -119,10 +169,10 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
         self.prefill_hidden_rows = torch.empty(
             max(SPECULATIVE_HIDDEN_ROWS, prefill_rows),
             self.config.hidden_size,
-            dtype=head.dtype,
-            device=head.device,
+            dtype=weight.dtype,
+            device=weight.device,
         )
-        self.language_model.model.register_forward_hook(
+        self.model.register_forward_hook(
             self.keep_speculative_hidden_rows, with_kwargs=True
         )
 
@@ -136,13 +186,34 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
         **kwargs: object,
     ) -> LogitsProcessorOutput:
         # note (Junnan Li): Request ids are part of the prefill interface; text-only prefill ignores them.
-        return self.language_model(
+        hidden_states = self.language_model(
             input_ids,
             positions,
             forward_batch,
             input_embeds=input_embeds,
             **kwargs,
         )
+        if self.hybrid_backbone:
+            if isinstance(hidden_states, tuple):
+                hidden_states, aux_hidden_states = hidden_states
+            else:
+                aux_hidden_states = None
+            # note (MayDomine): A pipeline-parallel partial return is already the
+            # engine's own output shape, so only a local hidden state is processed.
+            if not isinstance(hidden_states, torch.Tensor):
+                return hidden_states
+            else:
+                pass
+            return self.logits_processor(
+                input_ids,
+                hidden_states,
+                self.language_model.lm_head,
+                forward_batch,
+                aux_hidden_states,
+            )
+        else:
+            pass
+        return hidden_states
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         def _text_weights() -> Iterator[tuple[str, torch.Tensor]]:
@@ -152,9 +223,16 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
                 else:
                     pass
                 if name.startswith("llm."):
-                    yield name[len("llm.") :], loaded_weight
+                    name = name[len("llm.") :]
+                else:
+                    continue
+                if self.hybrid_backbone and name.startswith("model."):
+                    # note (MayDomine): The hybrid backbone holds its blocks directly, so the
+                    # checkpoint's model. prefix has no owner in that module.
+                    name = name[len("model.") :]
                 else:
                     pass
+                yield name, loaded_weight
 
         self.language_model.load_weights(_text_weights())
 
