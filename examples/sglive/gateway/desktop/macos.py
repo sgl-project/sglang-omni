@@ -17,6 +17,10 @@ import Quartz as Q
 import ScreenCaptureKit as SC
 from gateway.bar.state import BarProcess
 from gateway.desktop import accessibility as ax
+from gateway.desktop.macos_app_lookup import (
+    APP_LOOKUP_TIMEOUT_S,
+    find_app_by_display_name,
+)
 from gateway.desktop.macos_input import (
     InputMonitor,
     click,
@@ -347,7 +351,7 @@ def front_app() -> AppKit.NSRunningApplication:
     return app
 
 
-async def open_app(name: str) -> None:
+async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None:
     workspace = AppKit.NSWorkspace.sharedWorkspace()
     bundle = APP_IDS.get(name.casefold())
     url = workspace.URLForApplicationWithBundleIdentifier_(bundle) if bundle else None
@@ -356,6 +360,18 @@ async def open_app(name: str) -> None:
         if url or not candidate or "/" in candidate:
             break
         path = workspace.fullPathForApplication_(candidate)
+        if path:
+            url = AppKit.NSURL.fileURLWithPath_(path)
+    if not url:
+        try:
+            path = await asyncio.wait_for(
+                asyncio.to_thread(find_app_by_display_name, name),
+                timeout=APP_LOOKUP_TIMEOUT_S,
+            )
+        except asyncio.TimeoutError:
+            await still_ours()
+            raise PlaywrightError(f"Application lookup timed out: {name!r}")
+        await still_ours()
         if path:
             url = AppKit.NSURL.fileURLWithPath_(path)
     if not url or url.pathExtension() != "app":
@@ -823,7 +839,7 @@ class DesktopPage:
         async with self.pointer_guard(target, action):
             await still_ours()
             if kind == "open_app":
-                await open_app(action["name"])
+                await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
             elif kind in ("type", "type_text"):
                 await self.type_text(target, action["text"])
