@@ -31,6 +31,10 @@ func Lines(t *testing.T, path string) []string {
 // gets the lines after it.
 const Broken = "broken"
 
+// EitherOrder is a line before two messages of the client that can come in either
+// order.
+const EitherOrder = "either order"
+
 // ready is in the first line that a gateway sends.
 const ready = `"type": "ready"`
 
@@ -72,8 +76,15 @@ func Serve(t *testing.T, lines []string) string {
 		}
 		send(`{"type":"frame","jpeg":"` + strings.Repeat("A", 1<<20) + `"}`)
 		ids := strings.NewReplacer()
-		var pairs []string // a recorded id, and the client's for it
-		for _, line := range part {
+		var pairs []string        // a recorded id, and the client's for it
+		part = slices.Clone(part) // two lines can change places
+		either := false
+		for i := range part {
+			line := part[i]
+			if line == EitherOrder {
+				either = true
+				continue
+			}
 			if text, ok := strings.CutPrefix(line, "< "); ok {
 				send(ids.Replace(text))
 				continue
@@ -95,6 +106,15 @@ func Serve(t *testing.T, lines []string) string {
 					return
 				}
 			}
+			if either && a["type"] != b["type"] {
+				part[i+1], line = line, part[i+1]
+				b = nil
+				if err := json.Unmarshal([]byte(line[2:]), &b); err != nil {
+					t.Errorf("recorded %s: %v", line, err)
+					return
+				}
+			}
+			either = false
 			if b["type"] == "text" {
 				sent, _ := a["id"].(string)
 				recorded, _ := b["id"].(string)

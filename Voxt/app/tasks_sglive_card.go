@@ -61,6 +61,10 @@ func (r *sgliveRun) showAsk() {
 	if r.snap.State == harness.Stopping {
 		return
 	}
+	if r.press.open() {
+		r.snap.State, r.snap.Asks = harness.Asking, []harness.Ask{r.press.ask}
+		return
+	}
 	if open.ID == 0 {
 		r.snap.State, r.snap.Asks = harness.Working, nil
 		return

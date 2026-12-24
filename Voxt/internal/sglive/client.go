@@ -148,7 +148,11 @@ func (c *Client) SendText(ctx context.Context, id, text, app string) error {
 
 // CallResult answers the call callID, once.
 func (c *Client) CallResult(ctx context.Context, callID string, output any) error {
-	return c.write(ctx, map[string]any{"type": "call_result", "call_id": callID, "output": output})
+	message := map[string]any{"type": "call_result", "call_id": callID, "output": output}
+	if look, ok := output.(Look); ok {
+		message["image"] = look.JPEG
+	}
+	return c.write(ctx, message)
 }
 
 // Confirm answers the confirmation id (Ask.ID), so an answer to an earlier one

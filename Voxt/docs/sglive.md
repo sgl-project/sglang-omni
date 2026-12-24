@@ -16,7 +16,7 @@ While you speak or write to a task, SGLive does nothing, and the card says **Pau
 
 Selected text stays in Voxt: the gateway sees the screen itself, and a stop word in the text would stop it. All tasks share one connection, so the words of a second task stop the first one (`TestSGLiveSecondTask`). A task goes on only with what began it: after you change the variable, start a new task (`TestSGLiveTaskKeepsItsBackend`).
 
-The gateway can also leave the screen to Voxt: start it with `--client-screen`. It then needs no permission of its own. So far Voxt can only type for it. Put the cursor in a text field, press the task shortcut, and say "Start dictation. The meeting is at three." Voxt types the text there, and nowhere else: if you moved to another field or changed the selection, it types nothing and the card says why (`TestSGLiveDictatesHere`). Any other task ends with an error.
+The gateway can also leave the screen to Voxt: start it with `--client-screen`. It then needs no permission of its own. So far such a gateway asks Voxt only to type. Voxt can also look at the screen and click, for a later gateway ([below](#looks-and-clicks)). Put the cursor in a text field, press the task shortcut, and say "Start dictation. The meeting is at three." Voxt types the text there, and nowhere else: if you moved to another field or changed the selection, it types nothing and the card says why (`TestSGLiveDictatesHere`). Any other task ends with an error.
 
 Dictation mode stays on after that, for every card: the gateway types whatever you say next. The phrase may begin each dictation, and it is not typed. To leave the mode, say "Stop dictation", or select **Stop** while a task runs. If nothing was typed, **Try again** and **Resume task** send your last words again as you said them. Once the text may be in the field, the card offers neither (`TestSGLiveDictatesAgain`).
 
@@ -54,7 +54,7 @@ Type one request a line. `y` or `n` answers a confirmation, and the line after a
 
 ## Who does what
 
-Voxt captures speech, recognises it on this Mac, shows the state, and asks the user to confirm. The gateway decides what a request means, reads the screen, and acts. With `--client-screen` it calls for each act instead, and Voxt does it (`internal/sglive/hand.go`, `app/tasks_sglive_screen.go`). The gateway runs on the same computer as the screen, so the client dials only loopback addresses and follows no redirect (`TestDialOnlyThisComputer`, `TestDialFollowsNoRedirect`).
+Voxt captures speech, recognises it on this Mac, shows the state, and asks the user to confirm. The gateway decides what a request means, reads the screen, and acts. With `--client-screen` it calls for each act instead, and Voxt does it (`internal/sglive/hand.go` and `click.go`, `app/tasks_sglive_screen.go` and `tasks_sglive_press.go`). The gateway runs on the same computer as the screen, so the client dials only loopback addresses and follows no redirect (`TestDialOnlyThisComputer`, `TestDialFollowsNoRedirect`).
 
 ## Messages from Voxt
 
@@ -64,7 +64,7 @@ One WebSocket at `/ws` carries JSON text messages.
 |---|---|---|---|
 | `{"type":"hello","pid":…,"frames":false,"screen":true}` | Identify the process showing confirmations and opt out of screen previews on this connection. `screen` says that the client answers `call`. The app sends it only to a gateway whose `ready` has `client`. Without it, such a gateway answers each `text` with an `error`. | `Dial` | all (recorded before the preview option); `screen`: `calls_*.txt` |
 | `{"type":"text","text":…,"id":…}` | A request. It replaces the running task. `id` is optional: a string of 1 to 64 characters that the client chooses. Any other value counts as no id. The client sends a new random id with each text. A gateway with `--client-screen` also gets `app`, the name of the app where the user made the request. | `SendText` | `look.txt`, `replaced.txt`; `app`: `calls_*.txt` |
-| `{"type":"call_result","call_id":…,"output":…}` | What a `call` came to. Exactly one for each. | `CallResult` | `calls_*.txt` |
+| `{"type":"call_result","call_id":…,"output":…,"image":…}` | What a `call` came to. Exactly one for each. Only a `look` that worked has `image`, a JPEG in base64. | `CallResult` | `calls_*.txt` |
 | `{"type":"confirm","id":…,"ok":…}` | The answer to the confirmation with that id. | `Confirm` | `confirmed.txt`, `declined.txt` |
 | `{"type":"question_response","id":…,"text":…}` | The answer to the question with that id. It starts no new request, also if it begins with "new task". A `text` answers it too, and one that begins with "new task:" replaces the task. Only a `text` without an id, or speech, can also answer a confirmation. | `Answer` | `question.txt`, `question_text.txt` |
 | `{"type":"stop"}` | Stop everything. | `Stop` | `stopped.txt`, `stop_then_send.txt` |
@@ -78,17 +78,28 @@ A `text` with an id never approves an action, also if it says "yes" and if the c
 
 ### What an act came to
 
-`output` is `{"result":…,"reason":…,"message":…,"change":…,"checked":…}`. `message` is one English sentence and never has the user's text.
+`output` is `{"result":…,"reason":…,"message":…,"change":…,"checked":…,"confirmed":…}`. `confirmed` is true if the user allowed the act on the card. `message` is one English sentence and never has the user's text.
 
 | `result` | Meaning | What the gateway does | Recording |
 |---|---|---|---|
-| `done` | It was done. `change` is `seen` if Voxt saw it. `checked` is `value`: the text reads back the same. | Goes on. Without `seen`, the action is `uncertain`. | `calls_dictation.txt` |
-| `refused` | Voxt did not do it. `reason` is `stopped` or `user_spoke` if that was for the user. | After `user_spoke` it waits for the end of `composing` and calls once more. After `stopped`, and also `user_input` and `declined`, which Voxt does not send yet, it ends the request. Otherwise the action failed. | `calls_stopped.txt`, `calls_user_spoke.txt`, `calls_key.txt` |
-| `view_changed` | Not done: the user's field or selection is another one now. | The action failed. | `calls_view_changed.txt` |
+| `done` | It was done. `change` is `seen` if Voxt saw it. A click has no `change`: Voxt does not check it yet. `checked` is `value`: the text reads back the same. | Goes on. Without `seen`, the action is `uncertain`. | `calls_dictation.txt` |
+| `refused` | Voxt did not do it. `reason` is `stopped`, `user_spoke`, `user_input` (the user clicked, typed or scrolled) or `declined` if that was for the user. | After `user_spoke` it waits for the end of `composing` and calls once more. After the other reasons it ends the request. Otherwise the action failed. | `calls_stopped.txt`, `calls_user_spoke.txt`, `calls_key.txt` |
+| `view_changed` | Not done: the user's field or selection is another one now. For a click: another window is in front, or the control moved or is covered. | The action failed. | `calls_view_changed.txt` |
 | `failed` | Tried, and certainly not done. | The action failed. | |
 | `unsure` | It may be done, for example because the field did not show the text, or because Voxt could not read it back. | The action is `uncertain`, and the request ends with an `error`. The gateway does not repeat it. | `calls_unsure.txt` |
 
 Voxt does one act at a time, only for a request that goes on, and none while the user speaks or writes. Stop, `ended`, new words, and the end of the connection cancel an act that has not pasted yet. A paste that went out is still checked, and its real result is sent (`TestHandCancels`). The act of a new request waits for that (`TestHandWaitsForACancelledAct`). If the gateway no longer waits for a result, it ignores it.
+
+### Looks and clicks
+
+The gateway does not send these calls yet. The recordings do not have them, and the tests in `app/tasks_sglive_press_test.go` play lines written by hand.
+
+- `look` takes no arguments. `output` has the fields of the helper's `screen.look` ([helper-protocol.md](helper-protocol.md)) without `jpeg`, or `{"error":…}` with one sentence. Words of the user do not end a look.
+- `act` with `{"action":"click","view":…,"control":…,"element":…}` presses control number `control`, from 1, of the look `view`. `element` is what the model aims at, in its words. Voxt uses it only to decide whether to ask.
+
+For a click, Voxt asks the helper what it would press, and judges the names that are really on the screen (`internal/sglive/risk.go`). The words that need a yes are the gateway's own, and one table holds both to them (`TestRisk`, `examples/sglive/tests/test_client_risk.py`). Then the card asks, with no time limit, and shows the name of the control. A yes counts for one click. If nobody knows whether an allowed click worked, Voxt does not do it again in the same request (`TestHandRepeatsNoUnsureClick`).
+
+From the first look until no request goes on, the helper watches the user's own input. A click, a key or scrolling outside Voxt's windows stops the task (`TestSGLiveUserInputStops`). If Voxt is in front, it first brings back the app that was in front before it, but not while the user speaks or types in Voxt. During that time the browsers of App enhancement show their pages to Voxt, as App enhancement does.
 
 ## Events from the gateway
 
@@ -113,7 +124,7 @@ A card can have several requests: its first one and the follow-ups sent while it
 | `error` | Routing or the task failed. `code` is `model` if the gateway could not reach its model, `screen` if it could not read or use the screen, or `internal` for anything else, such as a key that does not exist. The app shows its own words for each, with `message` as the detail. Errors of the voice front have no code. | Yes | `error.txt`, `routed_failed.txt` |
 | `stopped` | `reason` says why. `superseded` means that a new request replaced the task. | No | `stopped.txt`, `replaced.txt` |
 | `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. With `client`, a text that begins with the phrase gets `"on":true` again. `typing` means that the request also has text, which the gateway types next. A stop also turns the mode off. | Unless `typing` | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt`, `dictation_stopped.txt` |
-| `call` | Only with `client`: the client should do `name` with `arguments` and answer with `call_id`. `name` is `act`. Its `action` is `type` with `text`, or another action, which Voxt refuses. | No | `calls_*.txt` |
+| `call` | Only with `client`: the client should do `name` with `arguments` and answer with `call_id`. `name` is `act`, or `look` (see above). The `action` of an `act` is `type` with `text`, `click`, or another action, which Voxt refuses. | No | `calls_*.txt` |
 | `ended` | The last event of the request. If it had no outcome, it was stopped or replaced. | No | all |
 | `frame` | A screen preview from an older gateway or already in flight before `hello`. The client keeps its large read limit and discards these frames. None with `client`. | No | The client drops it. |
 | `models_ready` | Startup warm-up received a reply from one or more local models (`router`, `executor`, `asr`). `models` lists the models that have answered so far. Sent as models finish warm-up, and right after `ready` on a new connection if any model has answered. | No | None |

@@ -1,7 +1,7 @@
 package main
 
 // The user's screen, for an SGLive gateway that has none of its own: it asks
-// for an action, and Voxt does it. So far it can only type dictated text.
+// for an action, and Voxt does it. Looks and clicks are in tasks_sglive_press.go.
 
 import (
 	"context"
@@ -25,6 +25,9 @@ type sgliveScreen struct {
 	item   *taskItem
 	target proto.App
 	field  string
+
+	run     *sgliveRun // the request, for looks and clicks (tasks_sglive_press.go)
+	request string
 }
 
 // aimSGLive says where item's next words were said.

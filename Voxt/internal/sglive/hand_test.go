@@ -9,6 +9,7 @@ import (
 
 // slowScreen types until the test says what that came to.
 type slowScreen struct {
+	Screen  // no looks and clicks
 	started chan context.Context
 	result  chan Result
 }
@@ -35,7 +36,7 @@ func TestHandRefuses(t *testing.T) {
 		"a stopped request":     {(*Hand).Stop, typing("a"), "stopped"},
 		"an ended request":      {func(h *Hand) { h.Ended("a") }, typing("a"), "stopped"},
 		"while the user speaks": {func(h *Hand) { h.Composing(true) }, typing("a"), "user_spoke"},
-		"another action":        {func(*Hand) {}, Event{Request: "a", Name: "act", Arguments: Act{Action: "click"}}, ""},
+		"another action":        {func(*Hand) {}, Event{Request: "a", Name: "act", Arguments: Act{Action: "scroll"}}, ""},
 		"too much text":         {func(*Hand) {}, long, ""},
 	} {
 		var h Hand
@@ -57,7 +58,7 @@ func TestHandRefuses(t *testing.T) {
 // A new request waits for an act that was cancelled but still checks its paste.
 func TestHandWaitsForACancelledAct(t *testing.T) {
 	var h Hand
-	screen := slowScreen{make(chan context.Context), make(chan Result)}
+	screen := slowScreen{started: make(chan context.Context), result: make(chan Result)}
 	first, second, third := make(chan any, 1), make(chan any, 1), make(chan any, 1)
 	h.Begin("a", screen)
 	h.Call(typing("a"), func(output any) { first <- output })
@@ -106,7 +107,7 @@ func TestHandCancels(t *testing.T) {
 		"another request ended":   {func(h *Hand) { h.Ended("b") }, Failed, Result{Result: Failed}},
 	} {
 		var h Hand
-		screen := slowScreen{make(chan context.Context), make(chan Result)}
+		screen := slowScreen{started: make(chan context.Context), result: make(chan Result)}
 		h.Begin("a", screen)
 		replies := make(chan any)
 		reply := func(output any) { replies <- output }
