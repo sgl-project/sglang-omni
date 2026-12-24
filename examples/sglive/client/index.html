@@ -875,9 +875,10 @@ $("microphone").onchange = async () => {
   try {
     stream = await openMicrophone();
   } catch (error) {
+    if (request !== micRequest) return;
     wantedMicrophoneId = previousMicrophoneId;
     log(String(error.message || error), "err");
-    if (request === micRequest) $("micStatus").textContent = "新选的麦克风打不开，还在用原来的麦克风。";
+    $("micStatus").textContent = "新选的麦克风打不开，还在用原来的麦克风。";
     refreshControls();
     return listDevices();
   }
