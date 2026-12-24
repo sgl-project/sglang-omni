@@ -336,6 +336,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         ]
         for task in interrupted:
             task.cancel()
+        if active in interrupted:
+            # note (XinhhD): A new request can start during cleanup and would inherit the old task's interruption.
+            self.memory.record(EventKind.INTERRUPTION, reason)
+        else:
+            pass
         if self.tts is not None:
             await self.tts.cancel(
                 reason,
@@ -354,7 +359,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 "interrupt_to_stop_ms",
                 (time.perf_counter() - (since or started)) * 1000,
             )
-            self.memory.record(EventKind.INTERRUPTION, reason)
         if stopped_dictation and not self.dictating:
             await self.broadcast({"type": "dictation", "on": False})
         if self.front:
