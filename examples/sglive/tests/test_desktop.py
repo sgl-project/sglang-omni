@@ -73,6 +73,9 @@ class Desktop:
     def security_switch(self, target, action, hits, controls, entry) -> None:
         return None
 
+    def leave_system_prompts(self) -> None:
+        pass
+
     def foreground(self) -> int:
         return self.window
 
