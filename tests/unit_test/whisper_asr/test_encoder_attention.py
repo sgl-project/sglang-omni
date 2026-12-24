@@ -103,7 +103,8 @@ def test_fa4_encoder_attention_matches_sdpa_on_cuda(
 
 
 @pytest.mark.parametrize(
-    "backend,error", [("unknown", ValueError), ("fa4", RuntimeError)]
+    "backend,error",
+    [("unknown", ValueError), ("fa4", RuntimeError), ("intel_amx", RuntimeError)],
 )
 def test_encoder_attention_rejects_invalid_or_unavailable_backend(
     backend: str, error: type[Exception]

@@ -88,3 +88,8 @@ def test_a_cpu_device_spec_never_gains_a_placement_index():
     assert str(dev.resolve_concrete_device("cpu")) == "cpu"
     assert dev.resolve_device_spec("cpu", 5) == "cpu"
     assert dev.resolve_device_spec("cpu") == "cpu"
+
+
+def test_cpu_platform_disables_torchaudio_resample():
+    """CPU preprocessing uses SciPy resampling so background workers do not contend on PyTorch OpenMP."""
+    assert CPUOmniPlatform().supports_torchaudio_resample() is False

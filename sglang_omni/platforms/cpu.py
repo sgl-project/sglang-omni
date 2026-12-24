@@ -17,6 +17,10 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
     def enable_code2wav_graph(self) -> bool:
         return False
 
+    def supports_torchaudio_resample(self) -> bool:
+        """Avoid PyTorch OpenMP contention with inference threads during audio resampling."""
+        return False
+
     def apply_model_worker_backend_policy(
         self,
         server_args: BackendPolicyServerArgs,

@@ -25,7 +25,7 @@ WHISPER_MAX_INPUT_SECONDS = 30
 class WhisperASRFactoryArgs(FactoryArgs):
     """Whisper's own constructor knobs, typed like the shared ones."""
 
-    encoder_attention_backend: Literal["auto", "sdpa", "fa4"] = "auto"
+    encoder_attention_backend: Literal["auto", "sdpa", "fa4", "intel_amx"] = "auto"
     enable_encoder_cuda_graph: bool | None = None
     enable_dense_prefill_cuda_graph: bool | None = None
     enable_shared_beam_cross_attention: bool | None = None

@@ -98,3 +98,18 @@ def test_whisper_cpu_accepts_supported_attention_backends(
     )
 
     assert effective_quantization is None
+
+
+def test_whisper_verify_input_declares_a_linear_chain() -> None:
+    """Whisper verify inputs use the mask-free chain path."""
+    whisper_speculative = pytest.importorskip(
+        "sglang_omni.models.whisper_asr.speculative"
+    )
+    verify_input = whisper_speculative.WhisperVerifyInput(
+        draft_token=None,
+        positions=None,
+        draft_token_num=3,
+        custom_mask=None,
+    )
+
+    assert verify_input.tree_topk == 1

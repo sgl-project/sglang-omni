@@ -10,6 +10,7 @@ from sglang_omni.models.whisper_asr.sglang_model import (
     WhisperDecoder,
     WhisperDecoderLayerNorm,
     WhisperEncoder,
+    WhisperLayerNorm,
 )
 
 
@@ -34,9 +35,9 @@ def test_flashinfer_layer_norm_is_decoder_only() -> None:
     decoder = WhisperDecoder(config)
     decoder_layer = decoder.layers[0]
 
-    assert type(encoder.layers[0].self_attn_layer_norm) is torch.nn.LayerNorm
-    assert type(encoder.layers[0].final_layer_norm) is torch.nn.LayerNorm
-    assert type(encoder.layer_norm) is torch.nn.LayerNorm
+    assert type(encoder.layers[0].self_attn_layer_norm) is WhisperLayerNorm
+    assert type(encoder.layers[0].final_layer_norm) is WhisperLayerNorm
+    assert type(encoder.layer_norm) is WhisperLayerNorm
     assert isinstance(decoder_layer.self_attn_layer_norm, WhisperDecoderLayerNorm)
     assert isinstance(decoder_layer.encoder_attn_layer_norm, WhisperDecoderLayerNorm)
     assert isinstance(decoder_layer.final_layer_norm, WhisperDecoderLayerNorm)
