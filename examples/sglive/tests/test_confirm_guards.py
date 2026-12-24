@@ -514,6 +514,15 @@ def test_a_frame_that_does_not_answer_is_asked_about() -> None:
         "https://www.shop.com/placeOrder",
         "https://www.shop.com/#/checkout?step=1",
         "https://www.shop.com/#!/payment",
+        "https://www.shop.com/checkout-external",
+        "https://www.shop.com/checkout;jsessionid=1A2B",
+        "https://www.shop.com/checkout.jsp;jsessionid=1A2B",
+        "https://buy.stripe.com/test_1a2b",
+        "https://donate.stripe.com/test_1a2b",
+        "https://book.stripe.com/test_1a2b",
+        "https://cashier.alipay.com/standard/lightpay.htm",
+        "https://www.travel.com/packages/paris/checkout",
+        "https://www.charity.org/support/payment",
     ],
 )
 def test_a_checkout_page_is_known_by_its_address(url: str) -> None:
@@ -535,6 +544,9 @@ def test_a_checkout_page_is_known_by_its_address(url: str) -> None:
         "https://support.google.com/pay/answer/1",
         "https://stackoverflow.com/questions/tagged/payment",
         "https://www.npmjs.com/package/checkout",
+        "https://github.com/orgs/shop/packages/container/checkout",
+        "https://support.shop.com/checkout",
+        "https://buy.shop.com/phones",
         "https://git-scm.com/docs/git-checkout",
         "https://www.atlassian.com/git/tutorials/git-checkout",
         "https://www.paypal.com/myaccount",
@@ -672,6 +684,32 @@ def test_only_a_button_that_goes_on_asks_on_a_checkout_page(
         assert await runner.allowed({"action": "scroll", "dy": 300}, None)
 
     on_shop({SHOP: content}, check)
+
+
+@pytest.mark.parametrize(
+    "content,key,asks",
+    [
+        ("<input>", "Enter", True),
+        ("<input type=tel>", "Return", True),
+        ("<form><input><button>Continue</button></form>", "Enter", True),
+        ("<input>", "Space", False),
+        ("<input>", "Tab", False),
+        ("<textarea></textarea>", "Enter", False),
+        ("<input type=radio>", "Enter", False),
+    ],
+)
+@pytest.mark.parametrize("url", [SHOP, TICKETS])
+def test_enter_in_a_field_of_a_checkout_page_asks_first(
+    url: str, content: str, key: str, asks: bool
+) -> None:
+    async def check(page) -> None:
+        await page.keyboard.press("Tab")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        press = {"action": "key", "key": key}
+        assert await runner.allowed(press, None) != (asks and url == SHOP)
+
+    on_shop({url: content}, check)
 
 
 def test_the_next_step_of_a_checkout_is_not_called_a_repeat() -> None:
