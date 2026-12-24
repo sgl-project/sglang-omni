@@ -1176,7 +1176,16 @@ async def chat_non_stream(
     requested_modalities = req.modalities or ["text"]
 
     # Build message content
-    message: dict[str, str | dict[str, str | None]] = {"role": "assistant"}
+    message: dict[str, object] = {"role": "assistant"}
+    if result.tool_calls:
+        message["tool_calls"] = result.tool_calls
+        message["content"] = None
+    else:
+        pass
+    if result.reasoning_content:
+        message["reasoning_content"] = result.reasoning_content
+    else:
+        pass
 
     if "text" in requested_modalities and result.text:
         message["content"] = result.text
@@ -1316,7 +1325,10 @@ async def chat_stream_events(
             else:
                 pass
             if chunk.finish_reason is not None:
-                finish_reason = chunk.finish_reason
+                if finish_reason != "tool_calls":
+                    finish_reason = chunk.finish_reason
+                else:
+                    pass
                 if chunk.usage is not None:
                     final_usage = UsageResponse(
                         prompt_tokens=chunk.usage.prompt_tokens or 0,
@@ -1334,7 +1346,7 @@ async def chat_stream_events(
                     and chunk.audio_b64 is not None
                     and "audio" in requested_modalities
                 )
-                if not has_payload:
+                if not (has_payload or chunk.tool_calls or chunk.reasoning_content):
                     continue
                 else:
                     pass
@@ -1346,6 +1358,19 @@ async def chat_stream_events(
                 chunk.segment if isinstance(chunk, UMMCompletionStreamChunk) else None
             )
             emit = segment is not None
+            if chunk.tool_calls:
+                delta.tool_calls = [
+                    dict(call, index=i) for i, call in enumerate(chunk.tool_calls)
+                ]
+                finish_reason = "tool_calls"
+                emit = True
+            else:
+                pass
+            if chunk.reasoning_content:
+                delta.reasoning_content = chunk.reasoning_content
+                emit = True
+            else:
+                pass
 
             # Send role on first chunk
             if not role_sent:
@@ -1467,7 +1492,15 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
     )
 
     # Convert messages
-    messages = [Message(role=m.role, content=m.content) for m in req.messages]
+    messages = [
+        Message(
+            role=m.role,
+            content=m.content,
+            tool_calls=m.tool_calls,
+            tool_call_id=m.tool_call_id,
+        )
+        for m in req.messages
+    ]
 
     # Determine output modalities
     output_modalities = req.modalities or ["text"]  # e.g. ["text", "audio"]
@@ -1543,8 +1576,11 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
     else:
         pass
 
-    extra_params: dict[str, int | float] = {}
+    extra_params: dict[str, object] = {}
     for field_name, value in (
+        ("tools", req.tools),
+        ("tool_choice", req.tool_choice),
+        ("reasoning_effort", req.reasoning_effort),
         ("talker_temperature", req.talker_temperature),
         ("talker_top_p", req.talker_top_p),
         ("talker_top_k", req.talker_top_k),

@@ -64,8 +64,60 @@ The default voice is Dave. Other profiles are Alba, Bruno, Clara, Mateo
 and Piper. Use `params["tools"]` for function schemas. The `decode` result
 keeps `text`, `reasoning_content` and `tool_calls` separate. Validate the
 call in the application and return a matching tool result on a new turn.
-Very short labels can generate excessive audio; speech quality has not
-been evaluated by listeners.
+Very short labels can generate excessive audio. The default generation
+limit is 24 codec frames plus eight per speech token, capped at 2,048.
+One speech token therefore gets at most 32 frames (2.56 seconds at
+12.5 frames/s). This is a guard against runaway generation, not a duration
+prediction. It can cut off speech before the model emits its stop token.
+Set `talker_max_new_tokens` to an explicit frame count from 1 to 2,048
+to override it. Speech quality has not been evaluated by listeners.
+
+## Chat Completions
+
+With the pipeline running behind the OpenAI-compatible server, send the
+same inline WAV part to `/v1/chat/completions`. For example:
+
+```python
+import base64
+import json
+import os
+from pathlib import Path
+
+import httpx
+
+wav = base64.b64encode(Path(os.environ["SHERRY_WAV"]).read_bytes()).decode()
+request = {
+    "model": "SherryOmni 1.0",
+    "messages": [{"role": "user", "content": [
+        {"type": "input_audio", "input_audio": {"data": wav, "format": "wav"}}
+    ]}],
+    "modalities": ["text", "audio"],
+    "audio": {"voice": "dave", "format": "pcm"},
+    "reasoning_effort": "low",
+    "temperature": 0.0,
+    "max_tokens": 832,
+    "stream": True,
+}
+with httpx.stream("POST", os.environ["CHAT_URL"], json=request, timeout=180) as response:
+    response.raise_for_status()
+    for line in response.iter_lines():
+        if line == "data: [DONE]":
+            break
+        if line.startswith("data: "):
+            delta = json.loads(line[6:])["choices"][0]["delta"]
+            if delta.get("content"):
+                print(delta["content"])
+            if delta.get("audio"):
+                print(len(base64.b64decode(delta["audio"]["data"])) // 2, "samples")
+```
+
+Set `CHAT_URL` to the full endpoint URL. The text arrives as a completed
+decision, followed by audio blocks. With `stream: false`, read
+`choices[0].message` instead. For tools, send a `tools` array with
+`tool_choice: "auto"`. A completed call has `finish_reason: "tool_calls"`
+and no audio. Return the assistant call and a `role: "tool"` message with
+the matching `tool_call_id`, then use `tool_choice: "none"` for the reply.
+Only one call per turn is supported.
 
 ## Thinker only
 

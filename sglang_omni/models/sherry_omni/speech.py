@@ -231,6 +231,15 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
                     self.encode,
                     self.context_length - 2048,
                 )
+            # At 12.5 frames/s a single label otherwise has a 164-second
+            # decode allowance. Bound generation before streaming, not after.
+            frame_limit = payload.request.params.get(
+                "talker_max_new_tokens", min(2048, 24 + 8 * len(answer))
+            )
+            if not isinstance(frame_limit, int) or not 1 <= frame_limit <= 2048:
+                raise ValueError("talker_max_new_tokens must be in [1, 2048]")
+            else:
+                pass
             audio_config = payload.request.metadata.get("audio_config") or {}
             voice = payload.request.params.get(
                 "voice", audio_config.get("voice", "dave")
@@ -261,7 +270,7 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
                 tokenizer=None,
                 codec_vocab_size=vocab,
                 temperature=0.9,
-                max_new_tokens=2048,
+                max_new_tokens=frame_limit,
                 request_id=payload.request_id,
                 codec_bos_id=talker["codec_bos_id"],
                 codec_eos_id=stop,

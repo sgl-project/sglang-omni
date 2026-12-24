@@ -1,13 +1,67 @@
 # SPDX-License-Identifier: Apache-2.0
 import unittest
+from types import SimpleNamespace
 
 import torch
 
 from sglang_omni.models.sherry_omni.decision import finish_turn
-from sglang_omni.models.sherry_omni.speech import pcm16, project_speech, speech_tokens
+from sglang_omni.models.sherry_omni.speech import (
+    SherrySpeech,
+    pcm16,
+    project_speech,
+    speech_tokens,
+)
+from sglang_omni.proto.request import OmniRequest, StagePayload
 
 
 class SpeechTest(unittest.TestCase):
+    def test_native_codec_budget(self):
+        engine = object.__new__(SherrySpeech)
+        engine.config = dict(
+            tts_bos_token_id=1,
+            tts_eos_token_id=2,
+            tts_pad_token_id=3,
+            talker_config=dict(
+                text_config={"vocab_size": 3072},
+                codec_eos_token_id=2150,
+                speaker_id={"dave": 9},
+                codec_nothink_id=1,
+                codec_think_bos_id=2,
+                codec_think_eos_id=3,
+                codec_pad_id=4,
+                codec_bos_id=5,
+            ),
+        )
+        engine.tokenizer = SimpleNamespace(
+            encode=lambda text, add_special_tokens: [1, 2, 3]
+        )
+        engine.embedding = torch.ones(10, 4)
+        model = SimpleNamespace(
+            model=SimpleNamespace(codec_embedding=torch.nn.Embedding(10, 4)),
+            text_projection=torch.nn.Identity(),
+            activation_dtype=torch.float32,
+        )
+        build, _ = engine.make_adapters(model)
+        for length, limit, expected in [
+            (1, None, 32),
+            (1, 12, 12),
+            (1, 64, 64),
+            (300, None, 2048),
+        ]:
+            params = {} if limit is None else {"talker_max_new_tokens": limit}
+            payload = StagePayload(
+                "example",
+                OmniRequest(inputs={}, params=params),
+                {"speech_tokens": ([1], [2] * length)},
+            )
+            data = build(payload)
+            self.assertEqual(data.req.sampling_params.max_new_tokens, expected)
+            self.assertEqual(data.max_new_tokens, expected)
+        for invalid in [0, -1, 2049]:
+            payload.request.params["talker_max_new_tokens"] = invalid
+            with self.assertRaises(ValueError):
+                build(payload)
+
     def test_pcm_clips_without_wrapping(self):
         samples = torch.tensor([-1.1, 0.0, 0.5, 1.2]).numpy()
         data = {"sample_rate": 24000, "audio_waveform": samples.tobytes()}
