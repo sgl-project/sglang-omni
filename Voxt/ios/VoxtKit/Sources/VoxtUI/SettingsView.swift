@@ -172,6 +172,7 @@ struct SettingsView: View {
                             let total = 1 + (model.isLocalANEProviderActive ? 1 : 0) + model.configuredProviderAccountsCount
                             VoxtSettingRow(
                                 title: L("Providers"),
+                                subtitle: query.isEmpty ? nil : L("Models / Providers"),
                                 value: total == 1 ? L("1 provider") : L("%d providers", total)
                             )
                         }
@@ -187,6 +188,7 @@ struct SettingsView: View {
                             HStack(spacing: VoxtSpacing.sp2) {
                                 VoxtSettingRow(
                                     title: L("Speech models"),
+                                    subtitle: query.isEmpty ? nil : L("Models / Speech recognition"),
                                     value: model.speechDisplayName
                                 )
                                 Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
@@ -209,6 +211,7 @@ struct SettingsView: View {
                             HStack(spacing: VoxtSpacing.sp2) {
                                 VoxtSettingRow(
                                     title: L("Language models"),
+                                    subtitle: query.isEmpty ? nil : L("Models / Language cleanup"),
                                     value: llmShortValue
                                 )
                                 Image(systemName: locked ? "lock.fill" : "chevron.up.chevron.down")
@@ -306,12 +309,7 @@ struct SettingsView: View {
                                     case .checked(let availability, _):
                                         if let release = availability.availableRelease {
                                             HStack(spacing: 6) {
-                                                Circle()
-                                                    .fill(theme.colors.ink.color)
-                                                    .frame(width: 6, height: 6)
-                                                Text(L("Build %d available", release.latestBuild))
-                                                    .font(.system(size: 13.5, weight: .regular))
-                                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                                VoxtBadge(L("Build %d available", release.latestBuild))
                                                 Image(systemName: "chevron.right")
                                                     .font(.system(size: 11, weight: .semibold))
                                                     .foregroundStyle(theme.colors.textSecondary.color)
@@ -1080,6 +1078,7 @@ struct LocalANEModelsView: View {
     @State private var filter: CatalogFilter = .all
     @State private var confirmHighRiskDownload = false
     @State private var blockedActionAlert: BlockedActionAlert?
+    @State private var expandLocalLLM = false
 
     private struct BlockedActionAlert: Identifiable {
         let id = UUID()
@@ -1205,8 +1204,48 @@ struct LocalANEModelsView: View {
         }
     }
 
+    private var dualModelActive: Bool { model.settings.speech.hasLocalCleanupActive }
+
+    private var idleTimeoutLabel: String {
+        let sec = Int(Qwen3ASRANEDeviceCapability.recommendedIdleUnloadSeconds(
+            physicalMemoryGB: Qwen3ASRANEModelStore.physicalMemoryGB()
+        ).rounded())
+        if sec >= 60 {
+            return L("%d min", sec / 60)
+        }
+        return L("%d s", sec)
+    }
+
+    private func isActiveModel(_ item: ModelItem) -> Bool {
+        let s = model.settings.speech
+        switch item {
+        case .qwen06B:
+            return s.engine == .local && s.localRecognition == .qwen3_06B
+        case .qwen17B:
+            return (s.engine == .local && s.localRecognition == .qwen3_17B)
+                || (s.engine != .remote && s.effectiveLocalModel == .qwen3ASR17BANE)
+        case .qwen35_08B:
+            return s.hasLocalCleanupActive && s.localCleanupModel == .qwen35_08B
+        case .qwen3_4B:
+            return s.hasLocalCleanupActive && s.localCleanupModel == .qwen3_4B
+        }
+    }
+
+    private var inactiveLLMSummary: String {
+        if model.settings.transcribe.cleanup {
+            let name = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return L("Currently using cloud: %@", name.isEmpty ? model.settings.languageModel.preset : name)
+        }
+        return L("Cleanup off")
+    }
+
     var body: some View {
         let items = filteredItems
+        let speechItems = items.filter(\.isSpeech)
+        let languageItems = items.filter { !$0.isSpeech }
+        let showSplitSections = filter == .all || filter == .installed
+        let shouldCollapseLLM = filter == .all && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !dualModelActive && !expandLocalLLM
+
         Form {
             Section {
                 filterBar
@@ -1214,23 +1253,87 @@ struct LocalANEModelsView: View {
                     .listRowBackground(Color.clear)
             }
 
-            Section {
-                if items.isEmpty {
+            if items.isEmpty {
+                Section {
                     Text(L("No matching models."))
                         .voxtText(.callout)
                         .foregroundStyle(theme.colors.textSecondary.color)
-                } else {
+                } header: {
+                    VoxtSectionHeader(L("Tested"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Third-party open models tested with Voxt, downloaded directly from Hugging Face."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+            } else if showSplitSections {
+                if !speechItems.isEmpty {
+                    Section {
+                        ForEach(speechItems) { item in
+                            modelRow(item)
+                        }
+                    } header: {
+                        VoxtSectionHeader(L("Speech recognition (ASR)"))
+                            .textCase(nil)
+                    } footer: {
+                        if languageItems.isEmpty {
+                            Text(L("Third-party open models tested with Voxt, downloaded directly from Hugging Face."))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                    }
+                }
+
+                if !languageItems.isEmpty {
+                    Section {
+                        if shouldCollapseLLM {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    expandLocalLLM = true
+                                }
+                            } label: {
+                                VoxtSettingRow(
+                                    title: inactiveLLMSummary,
+                                    subtitle: L("Tap to manage on-device cleanup models"),
+                                    value: L("Show")
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("localModels.expandLLM")
+                        } else {
+                            ForEach(languageItems) { item in
+                                modelRow(item)
+                            }
+                        }
+                    } header: {
+                        VoxtSectionHeader(L("Language cleanup (LLM)"))
+                            .textCase(nil)
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("Tested"))
+                            Text(L("Third-party open models tested with Voxt, downloaded directly from Hugging Face."))
+                        }
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                    }
+                }
+            } else {
+                Section {
                     ForEach(items) { item in
                         modelRow(item)
                     }
+                } header: {
+                    VoxtSectionHeader(L("Tested"))
+                        .textCase(nil)
+                } footer: {
+                    Text(L("Third-party open models tested with Voxt, downloaded directly from Hugging Face."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
-            } header: {
-                VoxtSectionHeader(L("Tested"))
-                    .textCase(nil)
-            } footer: {
-                Text(L("Third-party open models tested with Voxt, downloaded directly from Hugging Face."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+
+            if LocalEngines.available && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                memoryStrategySection
             }
         }
         .voxtGroupedSurface()
@@ -1292,14 +1395,75 @@ struct LocalANEModelsView: View {
         }
     }
 
+    private var memoryStrategySection: some View {
+        let dual = dualModelActive
+        let modes = model.settings.speech.availableMemoryModes
+        let selected = model.settings.speech.memoryMode
+        let locked = model.isScopeLocked(.speechModel)
+        let title = dual ? L("Memory strategy (2 models)") : L("Memory strategy (1 model)")
+        return Section {
+            ForEach(modes, id: \.self) { mode in
+                let isSelected = selected == mode
+                Button {
+                    guard !locked else {
+                        blockedActionAlert = lockedAlert()
+                        return
+                    }
+                    VoxtHaptics.selection()
+                    model.settings.speech.localMemory = mode
+                    model.saveNow()
+                } label: {
+                    HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(isSelected ? theme.colors.ink.color : theme.colors.textMuted.color)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(LocalModelStatus.name(mode, dualModel: dual))
+                                    .voxtText(.body)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                if dual && mode == model.settings.speech.recommendedMemory {
+                                    VoxtBadge(L("Recommended"))
+                                }
+                            }
+                            Text(LocalModelStatus.detail(mode, dualModel: dual, idleMinutesText: idleTimeoutLabel))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.plain)
+                .opacity(locked ? 0.55 : 1.0)
+                .accessibilityIdentifier("localModels.memory.\(mode.rawValue)")
+            }
+        } header: {
+            VoxtSectionHeader(title)
+                .textCase(nil)
+        } footer: {
+            Text(
+                dual
+                    ? L("Devices with tighter memory or 1.7B + 4B work best on the middle option so both models do not stay resident at once.")
+                    : L("Only on-device speech recognition is enabled, so options apply to that single model.")
+            )
+            .voxtText(.footnote)
+            .foregroundStyle(theme.colors.textSecondary.color)
+        }
+    }
+
     @ViewBuilder
     private func modelRow(_ item: ModelItem) -> some View {
+        let activeBadge: String? = isActiveModel(item) ? L("Active") : nil
         switch item {
         case .qwen06B:
             localPackageRow(
                 parts: [ModelCatalog.firstPart],
                 title: LocalRecognitionChoice.qwen3_06B.name,
-                badge: L("Fast"),
+                badge: activeBadge ?? L("Fast"),
                 benefit: L("Everyday dictation"),
                 bytes: LocalRecognitionChoice.qwen3_06B.facts.downloadBytes,
                 installed: model.isLocal06BInstalled,
@@ -1316,7 +1480,7 @@ struct LocalANEModelsView: View {
             localPackageRow(
                 parts: LocalCleanupChoice.qwen35_08B.parts,
                 title: LocalCleanupChoice.qwen35_08B.name,
-                badge: L("Fast"),
+                badge: activeBadge ?? L("Fast"),
                 benefit: L("Single-line cleanup (ignores custom rules)"),
                 bytes: LocalCleanupChoice.qwen35_08B.facts.downloadBytes,
                 installed: model.isLocalCleanupModelInstalled(.qwen35_08B),
@@ -1331,7 +1495,7 @@ struct LocalANEModelsView: View {
             localPackageRow(
                 parts: LocalCleanupChoice.qwen3_4B.parts,
                 title: LocalCleanupChoice.qwen3_4B.name,
-                badge: L("Most thorough"),
+                badge: activeBadge ?? L("Most thorough"),
                 benefit: L("Follows custom rules and corrections"),
                 bytes: LocalCleanupChoice.qwen3_4B.facts.downloadBytes,
                 installed: model.isLocalCleanupModelInstalled(.qwen3_4B),
@@ -1710,13 +1874,14 @@ struct OnDeviceAdvancedDiagnosticsView: View {
     var body: some View {
         Form {
             if LocalEngines.available {
+                let dual = model.settings.speech.hasLocalCleanupActive
                 Section {
                     Picker(L("Memory"), selection: Binding(
                         get: { model.settings.speech.memoryMode },
                         set: { model.settings.speech.localMemory = $0 }
                     )) {
-                        ForEach(LocalMemoryMode.allCases, id: \.self) {
-                            Text(LocalModelStatus.choice($0)).tag($0)
+                        ForEach(model.settings.speech.availableMemoryModes, id: \.self) {
+                            Text(LocalModelStatus.name($0, dualModel: dual)).tag($0)
                         }
                     }
                     .disabled(model.isScopeLocked(.speechModel))
@@ -1725,9 +1890,13 @@ struct OnDeviceAdvancedDiagnosticsView: View {
                     VoxtSectionHeader(L("Memory"))
                         .textCase(nil)
                 } footer: {
-                    Text(LocalModelStatus.recommendation(model.settings.speech.recommendedMemory))
-                        .voxtText(.footnote)
-                        .foregroundStyle(theme.colors.textSecondary.color)
+                    Text(
+                        dual
+                            ? LocalModelStatus.recommendation(model.settings.speech.recommendedMemory)
+                            : L("Only on-device speech recognition is enabled, so options apply to that single model.")
+                    )
+                    .voxtText(.footnote)
+                    .foregroundStyle(theme.colors.textSecondary.color)
                 }
             }
 

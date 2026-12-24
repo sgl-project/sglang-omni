@@ -9,6 +9,7 @@ struct OrganizationMDMView: View {
     @State private var copiedLink = false
     @State private var copiedPlist = false
     @State private var linkUnavailable = false
+    @State private var showTeamDeployment = false
     @Environment(\.voxtTheme) private var theme
 
     var body: some View {
@@ -17,7 +18,7 @@ struct OrganizationMDMView: View {
                 if model.activeManagedPolicy.isManaged {
                     VoxtSettingRow(
                         title: L("Status"),
-                        value: L("Managed by MDM")
+                        value: L("Managed by IT")
                     )
                     if let org = model.activeManagedOrganization, !org.isEmpty {
                         VoxtSettingRow(
@@ -35,97 +36,102 @@ struct OrganizationMDMView: View {
                             subtitleLineLimit: nil
                         )
                     }
+                    HStack {
+                        VoxtSettingRow(title: L("Work profile isolation"))
+                        VoxtBadge(L("Active"))
+                    }
+                    if model.isScopeLocked(.mcpServers) {
+                        HStack {
+                            VoxtSettingRow(title: L("Connected apps"))
+                            VoxtBadge(L("Locked by policy"))
+                        }
+                    }
                 } else {
                     VoxtSettingRow(
-                        title: L("Status"),
-                        value: L("Personal (Not managed)")
+                        title: L("Personal device"),
+                        subtitle: L("Not managed by an organization. Settings stay on this device and iCloud."),
+                        subtitleLineLimit: nil
                     )
                 }
             } header: {
                 VoxtSectionHeader(L("Management status"))
                     .textCase(nil)
             } footer: {
-                Text(
-                    model.activeManagedPolicy.isManaged
-                        ? L("Managed configurations are pushed by your IT administrator. Locked settings cannot be exported, imported, or synced to personal iCloud.")
-                        : L("Voxt supports zero-server enterprise deployment via Apple MDM Managed App Configuration and user-confirmed setup links. Personal devices have no restrictions.")
-                )
-                .voxtText(.footnote)
-                .foregroundStyle(theme.colors.textSecondary.color)
-            }
-
-            if !model.isScopeLocked(.importExport) && !model.isScopeLocked(.providers) {
-                Section {
-                    Button {
-                        if let url = model.generateShareableSetupURL() {
-                            Clipboard.copy(url.absoluteString)
-                            VoxtHaptics.success()
-                            linkUnavailable = false
-                            copiedLink = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.5))
-                                copiedLink = false
-                            }
-                        } else {
-                            linkUnavailable = true
-                        }
-                    } label: {
-                        VoxtSettingRow(
-                            title: copiedLink ? L("Copied") : L("Copy setup link (no secrets)"),
-                            subtitle: L("Share current endpoints, models, dictionary terms, and OAuth apps")
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("mdm.copySetupLink")
-
-                    if linkUnavailable {
-                        Text(L("Configure a custom endpoint, model, or dictionary term first."))
-                            .voxtText(.footnote)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                    }
-                } header: {
-                    VoxtSectionHeader(L("Team setup link"))
-                        .textCase(nil)
-                } footer: {
-                    Text(L("Setup links never include API keys, OAuth tokens, or policy locks. Recipients review and confirm before applying."))
+                if model.activeManagedPolicy.isManaged {
+                    Text(L("Managed configurations are pushed by your IT administrator. Locked settings cannot be exported, imported, or synced to personal iCloud."))
                         .voxtText(.footnote)
                         .foregroundStyle(theme.colors.textSecondary.color)
                 }
             }
 
-            Section {
-                VoxtSettingRow(
-                    title: L("1. Push App Configuration"),
-                    subtitle: L("Deploy a managed plist via Jamf, Intune, Kandji, or Apple Business Manager"),
-                    subtitleLineLimit: nil
-                )
-                VoxtSettingRow(
-                    title: L("2. Define allowed scopes"),
-                    subtitle: L("Pre-fill endpoints, models, optional keys, and lock specific scopes"),
-                    subtitleLineLimit: nil
-                )
-                VoxtSettingRow(
-                    title: L("3. Keep work isolated"),
-                    subtitle: L("When any scope is locked, personal iCloud sync and settings export/import turn off automatically"),
-                    subtitleLineLimit: nil
-                )
+            if !model.activeManagedPolicy.isManaged {
+                Section {
+                    DisclosureGroup(isExpanded: $showTeamDeployment) {
+                        Button {
+                            if let url = model.generateShareableSetupURL() {
+                                Clipboard.copy(url.absoluteString)
+                                VoxtHaptics.success()
+                                linkUnavailable = false
+                                copiedLink = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    copiedLink = false
+                                }
+                            } else {
+                                linkUnavailable = true
+                            }
+                        } label: {
+                            VoxtSettingRow(
+                                title: copiedLink ? L("Copied") : L("Copy setup link (no secrets)"),
+                                subtitle: L("Share current endpoints, models, dictionary terms, and OAuth apps")
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("mdm.copySetupLink")
 
-                Button {
-                    Clipboard.copy(VoxtProvisioningProfile.sampleMDMPlistXML)
-                    VoxtHaptics.success()
-                    copiedPlist = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copiedPlist = false
+                        if linkUnavailable {
+                            Text(L("Configure a custom endpoint, model, or dictionary term first."))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+
+                        VoxtSettingRow(
+                            title: L("1. Push App Configuration"),
+                            subtitle: L("Deploy a managed plist via Jamf, Intune, Kandji, or Apple Business Manager"),
+                            subtitleLineLimit: nil
+                        )
+                        VoxtSettingRow(
+                            title: L("2. Define allowed scopes"),
+                            subtitle: L("Pre-fill endpoints, models, optional keys, and lock specific scopes"),
+                            subtitleLineLimit: nil
+                        )
+                        VoxtSettingRow(
+                            title: L("3. Keep work isolated"),
+                            subtitle: L("When any scope is locked, personal iCloud sync and settings export/import turn off automatically"),
+                            subtitleLineLimit: nil
+                        )
+
+                        Button {
+                            Clipboard.copy(VoxtProvisioningProfile.sampleMDMPlistXML)
+                            VoxtHaptics.success()
+                            copiedPlist = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copiedPlist = false
+                            }
+                        } label: {
+                            VoxtSettingRow(title: copiedPlist ? L("Copied") : L("Copy sample MDM plist"))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("mdm.copySamplePlist")
+                    } label: {
+                        VoxtSettingRow(
+                            title: L("Need to deploy to a team?"),
+                            subtitle: L("View Apple MDM deployment guide")
+                        )
                     }
-                } label: {
-                    VoxtSettingRow(title: copiedPlist ? L("Copied") : L("Copy sample MDM plist"))
+                    .accessibilityIdentifier("mdm.teamDisclosure")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("mdm.copySamplePlist")
-            } header: {
-                VoxtSectionHeader(L("MDM deployment guide"))
-                    .textCase(nil)
             }
         }
         .voxtGroupedSurface()

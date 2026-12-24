@@ -28,6 +28,8 @@ public final class LocalModels: @unchecked Sendable {
     /// LocalMemoryMode.turns: the recognition and the 4B never share the memory. The 4B loads for a take's
     /// final clean-up and goes when the recognition is asked for again, so nothing is cleaned while recording.
     let takesTurns: Bool
+    /// LocalMemoryMode.onDemand: do not reload recognition after cleanup finishes; let takeEnded() unload all models.
+    let unloadsAfterUse: Bool
     /// Taking turns: the 4B's folder once `prepare` ran it, nil before. Under cleanLock.
     private var turnFolder: URL?
     /// Taking turns: why the 4B's last load in a take failed, and the free storage then. Under cleanLock.
@@ -68,15 +70,15 @@ public final class LocalModels: @unchecked Sendable {
     private var kept: [String: LlamaClean.Result] = [:]
     /// asr: the Core ML ASR folder; clean: the Core ML 4B folder; vocab: the 4B's GGUF (its tokenizer and template).
     /// takesTurns, mark: see there.
-    public init(asr: URL, clean: URL?, vocab: String, takesTurns: Bool = false, mark: URL? = nil) throws {
-        (asrFolder, outside, self.vocab, self.takesTurns, self.mark) = (asr, nil, vocab, takesTurns, mark)
+    public init(asr: URL, clean: URL?, vocab: String, takesTurns: Bool = false, unloadsAfterUse: Bool = false, mark: URL? = nil) throws {
+        (asrFolder, outside, self.vocab, self.takesTurns, self.unloadsAfterUse, self.mark) = (asr, nil, vocab, takesTurns, unloadsAfterUse, mark)
         self.asr = try Self.recognizer(asr)
         if let clean { _clean = try Self.cleanup(clean, vocab: vocab) }
     }
 
     /// With the recognition in another engine, loaded before this returns.
-    public init(outside: OutsideRecognition, vocab: String, takesTurns: Bool = false, mark: URL? = nil) throws {
-        (asrFolder, self.outside, self.vocab, self.takesTurns, self.mark) = (nil, outside, vocab, takesTurns, mark)
+    public init(outside: OutsideRecognition, vocab: String, takesTurns: Bool = false, unloadsAfterUse: Bool = false, mark: URL? = nil) throws {
+        (asrFolder, self.outside, self.vocab, self.takesTurns, self.unloadsAfterUse, self.mark) = (nil, outside, vocab, takesTurns, unloadsAfterUse, mark)
         try queue.sync { try recognition() }
     }
 
@@ -202,9 +204,10 @@ public final class LocalModels: @unchecked Sendable {
         return false
     }
 
-    /// Taking turns: a take's processing ended, so the recognition is back before the next press.
+    /// Taking turns: a take's processing ended, so the recognition is back before the next press
+    /// unless `unloadsAfterUse` (`.onDemand`) is active, in which case models stay unloaded until needed.
     func takeEnded() {
-        guard takesTurns else { return }
+        guard takesTurns, !unloadsAfterUse else { return }
         queue.async { [self] in try? recognition() }
     }
 

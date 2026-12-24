@@ -779,11 +779,12 @@ public final class AppModel: ObservableObject {
         ].compactMap { $0 }
         let memMode: String = {
             if settings.speech.engine == .local {
+                if settings.speech.memoryMode == .onDemand { return "on_demand" }
                 if !settings.speech.localCleanup { return "single_asr" }
                 return settings.speech.memoryMode == .turns ? "turns" : "together"
             }
             if settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE {
-                return "single_asr"
+                return settings.speech.memoryMode == .onDemand ? "on_demand" : "single_asr"
             }
             return "remote"
         }()

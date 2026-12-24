@@ -1695,6 +1695,8 @@ extension LocalEnginesTests {
     @Test func theMemoryModeIsTheUsersChoice() throws {
         defer { LocalEngines.littleMemory = false }
         var speech = AppSettings().speech
+        speech.engine = .local
+        speech.localCleanup = true
         for little in [false, true] {
             LocalEngines.littleMemory = little
             speech.localMemory = nil

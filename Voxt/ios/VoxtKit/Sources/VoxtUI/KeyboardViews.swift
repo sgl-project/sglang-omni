@@ -92,91 +92,123 @@ struct KeyboardSettings: View {
         ScrollViewReader { proxy in
             Form {
                 Section {
-                    VStack(alignment: .leading, spacing: VoxtSpacing.sp1) {
-                        HStack(spacing: 6) {
-                            Text(inKeyboardMicActive
-                                 ? L("In-keyboard mic")
-                                 : (model.keyboardActive ? L("Voxt keyboard is ready") : L("Voxt keyboard")))
-                                .voxtText(.cardTitle)
-                                .foregroundStyle(theme.colors.textPrimary.color)
-                            Spacer()
-                            if model.keyboardActive {
-                                Button(L("Turn off")) {
-                                    model.turnOffKeyboard()
-                                }
-                                .buttonStyle(.voxt(.subtle, size: .compact))
-                                .accessibilityIdentifier("keyboard.turnOff")
+                    HStack(spacing: VoxtSpacing.sp3) {
+                        Image(systemName: model.keyboardActive ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(model.keyboardActive ? theme.colors.ink.color : theme.colors.textMuted.color)
+                        VoxtSettingRow(
+                            title: L("Background mic host"),
+                            value: model.keyboardActive ? L("Ready") : L("Standby")
+                        )
+                        if model.keyboardActive {
+                            Button(L("Turn off")) {
+                                model.turnOffKeyboard()
                             }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                            .accessibilityIdentifier("keyboard.turnOff")
                         }
-                        Text(L("Speak in any app: the Voxt keyboard types what you say, cleaned up or translated by your language model, like the Voice screen."))
-                            .voxtText(.footnote)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.vertical, 4)
+                    HStack(spacing: VoxtSpacing.sp3) {
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                        VoxtSettingRow(
+                            title: L("Add Voxt keyboard & allow Full Access"),
+                            subtitle: L("Required once in iOS Settings so Voxt can type in any app")
+                        )
+                    }
+                } header: {
+                    VoxtSectionHeader(L("Readiness"))
+                        .textCase(nil)
                 }
 
                 Section {
-                    Group {
-                        if model.canSupportInKeyboardMic {
-                            Toggle(
-                                L("Record right in the keyboard"),
-                                isOn: $model.settings.developer.experimentalInKeyboardMic
-                            )
-                            .voxtText(.body)
-                            .accessibilityIdentifier("keyboard.experimentalInKeyboardMic")
-                        } else {
-                            Button {
-                                VoxtHaptics.lightImpact()
-                                showingInKeyboardMicUnavailableAlert = true
-                            } label: {
-                                HStack(spacing: VoxtSpacing.sp3) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(L("Record right in the keyboard"))
-                                            .voxtText(.body)
-                                            .foregroundStyle(theme.colors.textPrimary.color)
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "info.circle")
-                                                .font(.system(size: 11.5, weight: .semibold))
-                                                .foregroundStyle(theme.colors.textSecondary.color)
-                                            Text(L("Requires remote speech (%@)", model.speechDisplayName))
-                                                .voxtText(.footnote)
-                                                .foregroundStyle(theme.colors.textSecondary.color)
-                                        }
-                                    }
-                                    Spacer(minLength: 8)
-                                    Toggle("", isOn: .constant(false))
-                                        .labelsHidden()
-                                        .allowsHitTesting(false)
-                                        .opacity(0.45)
-                                }
-                                .contentShape(Rectangle())
+                    Button {
+                        VoxtHaptics.selection()
+                        model.settings.developer.experimentalInKeyboardMic = false
+                    } label: {
+                        HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                            Image(systemName: !inKeyboardMicActive ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(!inKeyboardMicActive ? theme.colors.ink.color : theme.colors.textMuted.color)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("Host app background mic"))
+                                    .voxtText(.body)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                Text(L("Supports on-device models and noise reduction. Keeps working while the keyboard closes."))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("keyboard.experimentalInKeyboardMic")
+                            Spacer(minLength: 0)
                         }
+                        .contentShape(Rectangle())
+                        .padding(.vertical, 2)
                     }
-                    .padding(.vertical, 2)
-                    .listRowBackground(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(theme.colors.elevatedCard.color)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(
-                                        highlightMicToggle ? theme.colors.ink.color : Color.clear,
-                                        lineWidth: highlightMicToggle ? 1.5 : 0
-                                    )
-                            )
-                    )
-                } footer: {
-                    Text(
-                        model.canSupportInKeyboardMic
-                            ? L("No switching back to Voxt and no persistent mic indicator. Pauses when the keyboard closes or screen locks. Turn off if you want recording to continue while closed.")
-                            : L("Tap to see why or switch your speech model.")
-                    )
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("keyboard.recordingMode.host")
+
+                    Button {
+                        VoxtHaptics.selection()
+                        if model.canSupportInKeyboardMic {
+                            model.settings.developer.experimentalInKeyboardMic = true
+                        } else {
+                            showingInKeyboardMicUnavailableAlert = true
+                        }
+                    } label: {
+                        HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                            Image(systemName: inKeyboardMicActive ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(inKeyboardMicActive ? theme.colors.ink.color : theme.colors.textMuted.color)
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("Record right in the keyboard"))
+                                    .voxtText(.body)
+                                    .foregroundStyle(model.canSupportInKeyboardMic ? theme.colors.textPrimary.color : theme.colors.textSecondary.color)
+                                Text(L("No switching back to Voxt and no persistent mic indicator. Limited to 60 MB, remote speech only."))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                        .padding(.vertical, 2)
+                        .opacity(model.canSupportInKeyboardMic ? 1.0 : 0.6)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("keyboard.experimentalInKeyboardMic")
+
+                    if !model.canSupportInKeyboardMic {
+                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                            Text(L("Current speech model (%@) runs on-device and cannot run inside the keyboard extension.", model.speechDisplayName))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button(L("Switch speech model")) {
+                                showingSpeechPicker = true
+                            }
+                            .buttonStyle(.voxt(.subtle, size: .compact))
+                            .accessibilityIdentifier("keyboard.switchSpeechModel")
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } header: {
+                    VoxtSectionHeader(L("Recording mode"))
+                        .textCase(nil)
                 }
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(theme.colors.elevatedCard.color)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(
+                                    highlightMicToggle ? theme.colors.ink.color : Color.clear,
+                                    lineWidth: highlightMicToggle ? 1.5 : 0
+                                )
+                        )
+                )
                 .id("keyboard.micToggle")
 
                 if !inKeyboardMicActive {

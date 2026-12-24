@@ -407,15 +407,28 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var localANEProviderAdded = false
         /// Whether recognition and clean-up stay in memory together; nil: not chosen, so Voxt's recommendation.
         public var localMemory: LocalMemoryMode?
-        /// The mode in use.
-        public var memoryMode: LocalMemoryMode { localMemory ?? recommendedMemory }
+        /// True when both on-device ASR and on-device cleanup LLM are active (3-tier residency policy).
+        public var hasLocalCleanupActive: Bool { engine == .local && localCleanup }
+        /// Single-model mode exposes 2 residency tiers (`onDemand`, `turns` = keep warm briefly).
+        /// Dual-model mode exposes 3 residency tiers (`onDemand`, `turns` = keep speech warm, `together` = keep both warm).
+        public var availableMemoryModes: [LocalMemoryMode] {
+            hasLocalCleanupActive ? [.onDemand, .turns, .together] : [.onDemand, .turns]
+        }
+        /// The mode in use (clamped to `.turns` when single-model mode has stored `.together`).
+        public var memoryMode: LocalMemoryMode {
+            let raw = localMemory ?? recommendedMemory
+            if !hasLocalCleanupActive && raw == .together {
+                return .turns
+            }
+            return raw
+        }
         /// The 1.7B with the 4B takes turns even where both fit: loaded together they brought a memory warning on a 12 GB
         /// iPhone, and changing over takes 0.4 s.
         public var recommendedMemory: LocalMemoryMode {
             localCleanup && uses17B && localCleanupModel == .qwen3_4B ? .turns : LocalEngines.recommendedMemory
         }
         /// Both stay loaded because the user said so, not because Voxt recommends it.
-        public var keepsBothModels: Bool { engine == .local && localMemory == .together }
+        public var keepsBothModels: Bool { hasLocalCleanupActive && localMemory == .together }
 
         /// A backup from another iPhone may choose models this one cannot run: the defaults run on every one.
         public mutating func dropUnsupportedLocalModels(on device: Qwen3ASRANEDeviceCapability = Qwen3ASRANEModelStore.deviceCapability()) {

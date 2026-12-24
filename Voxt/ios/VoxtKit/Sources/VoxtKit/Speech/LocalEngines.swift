@@ -60,12 +60,17 @@ extension LocalCleanupChoice {
     }
 }
 
-/// How recognition and clean-up share the memory. The user's choice; Voxt only recommends one.
+/// How recognition and clean-up share memory. The user's choice; Voxt only recommends one.
 public enum LocalMemoryMode: String, Codable, CaseIterable, Sendable {
-    /// Both stay loaded: the clean-up starts at once.
-    case together
-    /// One at a time: the clean-up loads after the user stops speaking, and the recognition comes back after it.
+    /// Unload every local model immediately after each dictation ends (lowest RAM usage; next start warms up ~0.4-1 s).
+    case onDemand
+    /// One at a time (dual model) or keep the single ASR warm until the idle timeout expires.
     case turns
+    /// Both stay loaded until the idle timeout or memory pressure expires: clean-up starts at once.
+    case together
+
+    public var unloadsAfterUse: Bool { self == .onDemand }
+    public var takesTurns: Bool { self != .together }
 }
 
 /// Experimental, off by default: Voxt's own models on this iPhone. A build with VoxtLocal registers a factory at
@@ -247,7 +252,7 @@ public enum LocalEngines {
             residentMB: resident,
             peakResidentMB: resident,
             thermalState: TelemetryAnalytics.currentThermalState(),
-            memoryMode: keepsBoth ? "together" : (loadedMode == .turns ? "turns" : "single_asr"),
+            memoryMode: memoryModeLabel(keepsBoth: keepsBoth),
             detail: "availMB=\(availMB) kept=\(keepsBoth ? 1 : 0) busy=\(busy ? 1 : 0)"
         ))
         if keepsBoth { return }
@@ -259,14 +264,40 @@ public enum LocalEngines {
             }
         }
     }
+    private static func memoryModeLabel(keepsBoth: Bool) -> String {
+        if keepsBoth { return "together" }
+        switch loadedMode {
+        case .onDemand: return "on_demand"
+        case .turns: return "turns"
+        case .together, .none: return "single_asr"
+        }
+    }
+
     /// Off the caller's thread too: the take's end comes on the main thread, and letting go waits for a 4B call in flight.
     static func takeEnded() {
-        // taking turns, the take's own 4B may bring the warning, and it goes with the take
-        if stateLock.withLock({ defer { relievePending = false }; return relievePending && (loadedMode ?? recommendedMemory) == .together }) {
+        let (shouldRelieve, shouldUnloadOnDemand): (Bool, Bool) = stateLock.withLock {
+            let relieve = relievePending && (loadedMode ?? recommendedMemory) == .together
+            relievePending = false
+            let onDemand = loadedMode == .onDemand
+            return (relieve, onDemand)
+        }
+        if shouldRelieve {
             DispatchQueue.global(qos: .userInitiated).async {
                 relieveMemory?()
                 recordModelUnload(reason: "memory_deferred")
             }
+            restartIdleTimer()
+            return
+        }
+        if shouldUnloadOnDemand {
+            let mine = stateLock.withLock { idleTimer += 1; return idleTimer }
+            let still: @Sendable () -> Bool = { stateLock.withLock { idleTimer == mine } }
+            DispatchQueue.global(qos: .utility).async {
+                if unloadIdle?(still) == true {
+                    recordModelUnload(reason: "on_demand")
+                }
+            }
+            return
         }
         restartIdleTimer()
     }
@@ -281,7 +312,7 @@ public enum LocalEngines {
             success: true,
             residentMB: resident,
             thermalState: TelemetryAnalytics.currentThermalState(),
-            memoryMode: keepsBoth ? "together" : (loadedMode == .turns ? "turns" : "single_asr"),
+            memoryMode: memoryModeLabel(keepsBoth: keepsBoth),
             detail: reason
         ))
     }

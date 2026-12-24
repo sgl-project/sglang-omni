@@ -425,7 +425,7 @@ struct ActiveSpeechPickerSheet: View {
                                     Text(L("Same as default"))
                                         .voxtText(.body)
                                         .foregroundStyle(theme.colors.textPrimary.color)
-                                    Text(L("Follow your primary speech model"))
+                                    Text(L("Currently using: %@", model.speechDisplayName))
                                         .voxtText(.caption)
                                         .foregroundStyle(theme.colors.textSecondary.color)
                                 }
@@ -713,7 +713,7 @@ struct ActiveSpeechPickerSheet: View {
             .navigationTitle(title)
             .inlineTitle()
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(L("Done")) { dismiss() }
                 }
             }
@@ -1028,6 +1028,20 @@ struct ActiveLanguagePickerSheet: View {
                 }
 
                 if allowInheritDefault && query.isEmpty {
+                    let resolvedDefaultName: String = {
+                        if model.settings.speech.hasLocalCleanupActive {
+                            return model.settings.speech.localCleanupModel.name
+                        }
+                        if !model.settings.transcribe.cleanup {
+                            return L("Off (raw transcript)")
+                        }
+                        let m = activeModelID
+                        if let acct = model.configuredLanguageAccounts.first(where: { model.llmSlotID(for: $0) == activeSlotID }) {
+                            return m.isEmpty ? model.accountDisplayName(acct) : "\(m) (\(model.accountDisplayName(acct)))"
+                        }
+                        return m.isEmpty ? activeSlotID : m
+                    }()
+                    let defaultIsSmall08B = model.settings.speech.hasLocalCleanupActive && model.settings.speech.localCleanupModel == .qwen35_08B
                     Section {
                         Button {
                             VoxtHaptics.selection()
@@ -1039,7 +1053,7 @@ struct ActiveLanguagePickerSheet: View {
                                     Text(L("Same as default"))
                                         .voxtText(.body)
                                         .foregroundStyle(theme.colors.textPrimary.color)
-                                    Text(L("Follow your primary language model"))
+                                    Text(L("Currently using: %@", resolvedDefaultName))
                                         .voxtText(.caption)
                                         .foregroundStyle(theme.colors.textSecondary.color)
                                 }
@@ -1053,6 +1067,12 @@ struct ActiveLanguagePickerSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                    } footer: {
+                        if defaultIsSmall08B {
+                            Text(L("Qwen3.5-0.8B is designed for single-line cleanup. Choose Qwen3-4B or a cloud model for long voice summaries."))
+                                .voxtText(.footnote)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
                     }
                 }
 
@@ -1325,7 +1345,7 @@ struct ActiveLanguagePickerSheet: View {
             .navigationTitle(title)
             .inlineTitle()
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .confirmationAction) {
                     Button(L("Done")) { dismiss() }
                 }
             }

@@ -128,14 +128,53 @@ enum LocalModelStatus {
     static func rounded(_ n: Int64) -> String { LocalSetup.bytes(n < 1_000_000_000 ? n : (n + 50_000_000) / 100_000_000 * 100_000_000) }
     static var preparation: String { L("The first setup takes about a minute per model.") }
 
-    static func name(_ mode: LocalMemoryMode) -> String { mode == .together ? L("Keep both loaded") : L("Load in turns") }
+    static func name(_ mode: LocalMemoryMode) -> String {
+        switch mode {
+        case .onDemand: L("Unload after each use")
+        case .turns: L("Load in turns")
+        case .together: L("Keep both loaded")
+        }
+    }
+
+    static func name(_ mode: LocalMemoryMode, dualModel: Bool) -> String {
+        if !dualModel {
+            return mode == .onDemand ? L("Unload after each use") : L("Keep warm briefly")
+        }
+        switch mode {
+        case .onDemand: return L("Unload after each use")
+        case .turns: return L("Keep speech warm (in turns)")
+        case .together: return L("Keep both warm")
+        }
+    }
+
+    static func detail(_ mode: LocalMemoryMode, dualModel: Bool, idleMinutesText: String, little: Bool = LocalEngines.littleMemory) -> String {
+        if !dualModel {
+            return mode == .onDemand
+                ? L("Unloads immediately after each dictation. Frees background memory; next start warms up in about 0.4–1 s.")
+                : L("Stays ready for %@, then unloads automatically when idle or in the background.", idleMinutesText)
+        }
+        switch mode {
+        case .onDemand:
+            return L("Runs speech and cleanup in order, then unloads both after each dictation. Lowest memory usage.")
+        case .turns:
+            return L("Keeps speech recognition ready and loads cleanup only after you finish speaking (~0.4 s swap), then releases cleanup.")
+        case .together:
+            return little
+                ? L("Keeps both models loaded for instant cleanup. May exceed memory limits on this iPhone.")
+                : L("Keeps both models loaded for instant cleanup. Unloads automatically when idle or under memory pressure.")
+        }
+    }
+
     /// The choice in the picker: keeping both stays selectable where iOS gives too little memory, and says so.
     static func choice(_ mode: LocalMemoryMode, little: Bool = LocalEngines.littleMemory) -> String {
         mode == .together && little ? L("Keep both loaded (not enough memory)") : name(mode)
     }
     static func effect(_ mode: LocalMemoryMode) -> String {
-        mode == .together ? L("Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt.")
-                          : L("In turns: uses less memory, but cleanup starts later.")
+        switch mode {
+        case .onDemand: L("Unloads right after each dictation to save memory; next dictation warms up briefly.")
+        case .turns: L("In turns: uses less memory, but cleanup starts later.")
+        case .together: L("Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt.")
+        }
     }
     /// What Voxt would choose and why; the choice stays the user's. `memory` 0: the system sets no limit.
     static func recommendation(_ mode: LocalMemoryMode = LocalEngines.recommendedMemory, memory: Int = LocalEngines.launchMemory) -> String {
