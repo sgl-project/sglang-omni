@@ -182,6 +182,36 @@ def test_dictation_check_scores_the_app_and_typed_text(
     assert asyncio.run(dictation_route_run.main()) == exit_code
 
 
+def test_the_dictation_report_is_utf8_when_stdout_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Redirected to a file on Windows, stdout uses the locale encoding; the Chinese cases must still print.
+
+    The dictation check has its own main(), so the UTF-8 stdout of route_run.main() does not reach it.
+    """
+    monkeypatch.delenv("EXECUTOR_BASE_URL", raising=False)
+    monkeypatch.delenv("EXECUTOR_MODEL", raising=False)
+    case = (dictation_route_run.TYPING, "记得保存文件。", "type_text")
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+    call = {"function": {"name": "dictate", "arguments": {"skip": ""}}}
+    reply = {"choices": [{"message": {"tool_calls": [call]}}]}
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    stdout = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert asyncio.run(dictation_route_run.main()) == 0
+
+    stdout.flush()
+    lines = stdout.buffer.getvalue().decode("utf-8").splitlines()
+    assert lines[0].startswith(
+        "ok   记得保存文件。 [after you: type_text 今天去买菜。] -> "
+    )
+    assert lines[-1] == "1/1"
+
+
 def test_matches_expected_checks_action_and_key_arguments() -> None:
     open_case = route_run.RouteCase(
         (), "Active window: Claude", "launch Slack", "open_app", {"name": ("Slack",)}
