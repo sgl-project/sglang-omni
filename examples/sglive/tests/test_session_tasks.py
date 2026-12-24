@@ -267,6 +267,83 @@ def test_background_talk_starts_nothing(monkeypatch: pytest.MonkeyPatch) -> None
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("speculate", "talk", "response"),
+    [
+        (True, "Thanks, Bob.", "ignore"),
+        (False, "Thanks, Bob.", "progress Checking the page\nignore"),
+        (True, "What are we having for dinner? " * 10, "ignore"),
+    ],
+)
+def test_ignored_screen_request_keeps_the_previous_task(
+    monkeypatch: pytest.MonkeyPatch, speculate: bool, talk: str, response: str
+) -> None:
+    """A correction referred to background talk even after the executor ignored it."""
+    monkeypatch.setattr(routing, "SPECULATE", speculate)
+
+    async def reply(prompt: str, step: int) -> str:
+        return response
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            gateway.memory = SessionMemory(recent_events=2, budget_characters=120)
+            gateway.memory.record(EventKind.INSTRUCTION, "Search for SGLang")
+            gateway.memory.record(EventKind.RESULT, "Found it")
+            before = gateway.memory.lines()
+            await ask(gateway, talk)
+            assert client.of("ignored")[-1]["terminal"]
+            assert gateway.memory.recent_lines() == before
+            assert gateway.memory.lines() == before
+            assert (
+                'revise an earlier request ("Search for SGLang")'
+                in gateway.look_task("Actually, search for vLLM")
+            )
+
+    asyncio.run(run())
+
+
+def test_ignored_screen_request_does_not_restore_cleared_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last browser client can leave while the executor is deciding."""
+    monkeypatch.setattr(routing, "SPECULATE", False)
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            gateway.memory.record(EventKind.INSTRUCTION, "Search for SGLang")
+
+            async def reply(prompt: str, step: int) -> str:
+                gateway.memory.reset()
+                return "ignore"
+
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Thanks, Bob.")
+            assert client.of("ignored")
+            assert not gateway.memory.lines()
+
+    asyncio.run(run())
+
+
+def test_literal_ignored_answer_stays_in_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading the word ignored from the screen completed the task and then reported it ignored."""
+
+    async def reply(prompt: str, step: int) -> str:
+        return "done ignored"
+
+    async def run() -> None:
+        async with session("<p>Status: ignored</p>") as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Read the status in one word")
+            assert client.of("done")[-1]["answer"] == "ignored"
+            assert not client.of("ignored")
+            assert gateway.memory.lines()[-1] == "  you: done ignored"
+
+    asyncio.run(run())
+
+
 @BOTH
 def test_a_correction_late_in_a_long_session_keeps_the_rest_of_the_request(
     monkeypatch: pytest.MonkeyPatch, is_wrong: bool
