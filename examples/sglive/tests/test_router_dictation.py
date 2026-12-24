@@ -133,8 +133,7 @@ LONG = "Buy milk. " * 30
         (TYPED + ['User: "换行"', "  you: press_key Enter Text editor"] * 2, True),
         (TYPED + ['User: "帮我换一行"', "  you: press_key Enter"], True),
         (TYPED + ['User: "Go to the next line."', "  you: press_key Enter"], True),
-        (TYPED + ['User: "帮我换一行"', "  you: press_key Return Text editor"], True),
-        (TYPED + ['User: "Please start a new line."', "  you: press_key enter"], True),
+        (TYPED + ['User: "Please start a new line."', "  you: press_key Enter"], True),
         (TYPED + ['User: "New  line."', "  you: press_key Enter"], True),
         ([], False),
         (TYPED[:2], False),
@@ -142,8 +141,6 @@ LONG = "Buy milk. " * 30
         # These Enters may have sent the words.
         (TYPED + ['User: "Send it."', "  you: press_key Enter"], False),
         (TYPED + ['User: "回车"', "  you: press_key Enter"], False),
-        (TYPED + ['User: "Send it."', "  you: press_key Return"], False),
-        (TYPED + ['User: "换行"', "  you: FAILED: no focus: press_key Return"], False),
         (TYPED + ['User: "换行"', "  you: press_key Enter+Tab"], False),
         (
             TYPED + ['User: "new line"', "  you: FAILED: no window: press_key Enter"],
@@ -250,7 +247,11 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
             gateway.http = http
             await say("Milk and eggs.", "new line", "Who called?", "Two lemons.")
-            await say("帮我换一行", "Thanks for your help.")
+            await say("帮我换一行")
+            assert gateway.memory.recent_lines()[-1].startswith(
+                "  you: press_key Enter"
+            )
+            await say("Thanks for your help.")
             page.window = 2
             await say("new line", "What does it cost?", "Three pears.")
             await gateway.stop("button")

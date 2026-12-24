@@ -303,8 +303,6 @@ ENGLISH_NEWLINE = re.compile(
 NEW_LINE = re.compile(
     r"换行|[换起下]一行|\b(?:new|next)\s*line\b", re.IGNORECASE | re.ASCII
 )
-# note (CruxZhou): The action log keeps the model's spelling of the key, sometimes followed by a focus label.
-ENTER_ACTION = re.compile(r"  you: press_key (?:enter|return)(?: |$)", re.IGNORECASE)
 ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
     r"^(?:please\s+)?select\s+all$", re.IGNORECASE | re.ASCII
@@ -404,9 +402,10 @@ def instant(text: str) -> dict[str, str | int] | None:
 
 def is_dictating(log: list[str]) -> bool:
     """Whether the last request had its own words typed. Spoken new lines after it do not end the dictation."""
+    enter = "  you: press_key Enter"
     while (
         len(log) > 1
-        and ENTER_ACTION.match(log[-1])
+        and (log[-1] == enter or log[-1].startswith(enter + " "))
         # Any other Enter may have sent the words.
         and NEW_LINE.search(log[-2])
     ):
@@ -566,4 +565,10 @@ async def route_request(
         rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
-    return route
+    elif route["action"] == "press_key" and str(route["key"]).lower() in (
+        "enter",
+        "return",
+    ):
+        return {"action": "press_key", "key": "Enter"}
+    else:
+        return route
