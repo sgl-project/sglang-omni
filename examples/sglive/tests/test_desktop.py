@@ -1556,7 +1556,11 @@ def test_drag_onto_risky_destination_requires_confirmation_and_binds_both_endpoi
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 def test_secure_input_never_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ax, "secure_input", lambda: False)
-    monkeypatch.setattr(ax, "attribute", lambda element, name: "AXSecureTextField")
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (0, "AXSecureTextField"),
+    )
     with pytest.raises(PlaywrightError, match="Secure input"):
         ax.check_input(1)
     monkeypatch.setattr(ax, "secure_input", lambda: True)
@@ -2865,6 +2869,7 @@ def test_text_that_does_not_appear_may_still_be_typed(
         (False, {"AXRole": "AXTextField", "AXEditable": False}, False, False),
         (False, {"AXRole": "AXTextArea", "AXEnabled": False}, False, False),
         (True, {"AXRole": "AXTextField"}, True, True),
+        (True, {"AXRole": "AXTextArea"}, True, True),
         (False, {"AXRole": "AXTextArea"}, False, True),
         (True, {"AXRole": "AXGroup"}, False, True),
     ],
@@ -2905,6 +2910,70 @@ def test_typing_after_a_missed_click(
             asyncio.run(typing)
         paste.assert_not_called()
         assert "key" not in events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "role,attribute,failed_reads,answer,accepts_paste",
+    [
+        ("AXTextField", "AXEnabled", (1,), False, False),
+        ("AXTextField", "AXEnabled", (1, 2), False, True),
+        ("AXTextField", "AXSubrole", (1,), None, True),
+        ("AXTextField", "AXSubrole", (1,), "AXSecureTextField", False),
+        ("AXGroup", "AXSubrole", (1, 2), None, False),
+        ("AXTextField", "AXSubrole", (2, 3), None, False),
+        ("AXTextField", "AXIsEditable", (1,), False, False),
+        ("AXTextField", "AXEditable", (1, 2), False, True),
+        ("AXWebArea", "AXRole", (1,), "AXWebArea", False),
+    ],
+)
+def test_typing_when_a_field_read_times_out(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    attribute: str,
+    failed_reads: tuple[int, ...],
+    answer: str | bool | None,
+    accepts_paste: bool,
+) -> None:
+    """A single timed-out accessibility read stopped typing into a writable field."""
+    page, target, events = quartz_page
+    paste = MagicMock()
+    reads = 0
+
+    def read_field(element: int, name: str, out: None) -> tuple[int, str | bool | None]:
+        nonlocal reads
+        if name == attribute:
+            reads += 1
+            if reads in failed_reads:
+                return ax.AX.kAXErrorCannotComplete, None
+            else:
+                return 0, answer
+        elif name == "AXRole":
+            return 0, role
+        else:
+            return ax.AX.kAXErrorAttributeUnsupported, None
+
+    monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read_field)
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementIsAttributeSettable", lambda element, name, out: (0, True)
+    )
+    typing = page.act(target, {"action": "type", "text": "hello"})
+    if accepts_paste:
+        asyncio.run(typing)
+        paste.assert_called_once_with("hello")
+        assert events.count("key") == 1
+    else:
+        with pytest.raises(PlaywrightError, match="focus|Secure input"):
+            asyncio.run(typing)
+        assert "key" not in events
+        if 1 in failed_reads:
+            paste.assert_not_called()
+        else:
+            paste.assert_called_once_with("hello")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
@@ -3233,7 +3302,12 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(asyncio, "sleep", sleep)
     monkeypatch.setattr(ax, "focus", lambda pid: None)
-    monkeypatch.setattr(ax, "check_input", lambda element: None)
+    monkeypatch.setattr(ax, "secure_input", lambda: False)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (ax.AX.kAXErrorAttributeUnsupported, None),
+    )
     return page, target, log
 
 

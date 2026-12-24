@@ -565,18 +565,21 @@ class DesktopPage:
 
     async def type_text(self, target: Target, text: str) -> None:
         element = ax.focus(target.pid)
-        ax.check_input(element)
+        ax.check_input(element, for_typing=True)
         if element is None or not target.window:
             raise PlaywrightError("No focused text target")
         chromium = is_chromium(target.pid)
-        if ax.attribute(element, "AXRole") in (
+        _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
+        if role in (
             *ax.PRESSED_ROLES,
             *ax.TEXT_ROLES,
             "AXWebArea",
             "AXList",
             "AXCheckBox",
             "AXRadioButton",
-        ) and not ax.is_text_field(element, allow_paste_only=not chromium):
+        ) and not ax.accepts_text(
+            element, role, for_typing=True, allow_paste_only=not chromium
+        ):
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
@@ -597,7 +600,7 @@ class DesktopPage:
             return
         with ax.Paste(text):
             self.check(target)
-            ax.check_input(element)
+            ax.check_input(element, for_typing=True)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError("Text focus changed before paste")
             keypress("Command+v")
