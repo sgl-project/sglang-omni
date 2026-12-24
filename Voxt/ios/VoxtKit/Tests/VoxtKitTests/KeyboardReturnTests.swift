@@ -5,43 +5,26 @@ import Testing
 @testable import VoxtKit
 @testable import VoxtUI
 
-/// The keyboard and the app behind it, from the keyboard's appearance to its leaving.
+/// What the app does for the keyboard on screen and for one that went away.
 @MainActor struct KeyboardReturnTests {
     typealias Keyboard = KeyboardModelTests.Setup
 
     /// The host and the keyboard on one channel, with takes kept on disk.
-    private func recording(grace: Duration = .seconds(45), limit: Duration = .seconds(600)) async -> (Keyboard, DictationHostTests.Setup, TakeStore) {
+    private func recording(limit: Duration) async -> (Keyboard, DictationHostTests.Setup, TakeStore) {
         let channel = testChannel(), takes = TakeStore(directory: scratchDirectory())
         let h = DictationHostTests.Setup(channel: channel, takes: takes)
         h.host.beat = .milliseconds(10)
         h.host.maxRecordingDuration = limit
         await h.host.activate()
         let k = Keyboard(channel: channel)
-        k.model.disappearGrace = grace
         k.model.appear()
         k.model.press()
         k.model.release()
+        let life = k.channel!.command()?.deadline?.timeIntervalSinceNow ?? 0
+        #expect(life > 9 && life <= 10, "as long as the app's heartbeat")
         h.host.handleCommand()
         await waitUntil { h.session.state == .recording }
         return (k, h, takes)
-    }
-
-    @Test func aKeyboardThatDoesNotReturnCancelsItsRecordingAndKeepsTheAudio() async {
-        let (k, h, takes) = await recording(grace: .milliseconds(60))
-        defer { h.host.end() }
-        k.model.disappear()
-        #expect(h.session.state == .recording)
-        await waitUntil(seconds: 3) { h.session.state == .idle }
-        #expect(h.session.state == .idle && takes.takes().map(\.status) == [.cancelled])
-    }
-
-    @Test func aQuickReturnKeepsTheRecording() async throws {
-        let (k, h, _) = await recording(grace: .milliseconds(60))
-        defer { h.host.end() }
-        k.model.disappear()
-        k.model.appear()
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(h.session.state == .recording && k.model.isRecording)
     }
 
     @Test func aRecordingNobodyStopsEndsAtTheLimitAndTheKeyboardSeesIt() async {
@@ -78,58 +61,6 @@ import Testing
             k.model.appear()
             k.publish(KeyboardModelTests.alive(.done, resultID: 1, result: answer))
             #expect(k.input.text == after)
-        }
-    }
-
-    private func late(by seconds: TimeInterval, _ phase: DictationState.Phase = .ready) -> Keyboard {
-        let k = Keyboard(state: DictationState(phase: phase, aliveUntil: Date().addingTimeInterval(-seconds)))
-        k.model.appear()
-        return k
-    }
-
-    /// An app whose heartbeat is late may only be busy: the press waits for it instead of opening Voxt.
-    @Test func aPressOnALateAppTriesItFirst() {
-        let k = late(by: 5)
-        k.model.press()
-        k.model.release()
-        #expect(k.opened.urls.isEmpty && k.channel!.command()?.action == .start && k.model.isConnectingMic)
-        #expect(k.channel!.command()?.deadline != nil, "an app that wakes after the keyboard gave up must not record")
-        k.model.refresh()
-        #expect(k.model.isRecording && k.model.isConnectingMic, "still waiting")
-        k.handled(.recording)
-        #expect(k.model.isRecording && !k.model.isConnectingMic)
-        k.model.finish()
-        #expect(k.channel!.command()?.action == .stop)
-    }
-
-    @Test func aPressOnAnAppThatIsOffOrLongGoneOpensVoxtAtOnce() {
-        for k in [late(by: 31), late(by: 5, .off)] {
-            k.model.press()
-            #expect(k.opened.urls == [DictationChannel.startURL] && k.channel!.command() == nil)
-        }
-    }
-
-    /// Nobody takes the press: it is cancelled, and the next one opens Voxt.
-    @Test(arguments: [true, false]) func aPressNobodyTakesIsGivenUp(late isLate: Bool) {
-        let k = isLate ? late(by: 5) : Keyboard(state: KeyboardModelTests.alive(.ready))
-        k.model.startTimeout = 0
-        k.model.press()
-        #expect(k.model.isRecording)
-        k.model.refresh()
-        #expect(!k.model.isRecording && k.model.status == .off && k.channel!.command()?.action == .cancel)
-        k.model.press()
-        #expect(k.opened.urls == [DictationChannel.startURL])
-        k.handled(.ready)
-        #expect(k.model.status == .ready, "the app is back")
-    }
-
-    @Test func leavingOrFinishingBeforeALateAppRecordsGivesThePressUp() {
-        for leave in [true, false] {
-            let k = late(by: 5)
-            k.model.press()
-            k.model.release()
-            if leave { k.model.disappear() } else { k.model.finish() }
-            #expect(!k.model.isRecording && !k.model.isConnectingMic && k.channel!.command()?.action == .cancel)
         }
     }
 

@@ -1032,7 +1032,7 @@ struct ResultCard: View {
                         }
                     }
                     if let problem = session.warningProblem {
-                        VoxtNotice(tone: .warning, message: problem.resultNote)
+                        VoxtNotice(tone: .warning, message: problem.keptMessage)
                     }
                     if !shouldShowMeetingDualTab {
                         if let receipts = session.meetingSummary?.sentReceipts, !receipts.isEmpty {

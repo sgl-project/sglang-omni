@@ -664,8 +664,8 @@ final class FakeInput: TextInput {
         #expect(s.model.status == .off)
         s.model.press()
         #expect(s.opened.urls == [DictationChannel.startURL] && !s.model.isRecording)
-        // A session whose heartbeat ran out long ago is gone too.
-        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-31)))
+        // A session whose heartbeat ran out is gone too.
+        s.publish(DictationState(phase: .ready, aliveUntil: Date().addingTimeInterval(-1)))
         #expect(s.model.status == .off)
         s.model.press()
         #expect(s.opened.urls.count == 2 && s.channel!.command() == nil)

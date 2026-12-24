@@ -1503,12 +1503,27 @@ extension LocalEnginesTests {
         defer { UILanguage.current = previous }
         UILanguage.current = "en"
         #expect(SessionProblem.cleanupSkipped(.refused(.number)).message == "Kept your wording: a number changed.")
-        #expect(SessionProblem.cleanupSkipped(.refused(.number)).resultNote == "Kept your wording: a number changed.")
-        #expect(SessionProblem.other("slow").resultNote == "Kept as recognised: slow")
         #expect(SessionProblem.cleanupSkipped(.held(.lowPower)).message == "Recognition only: cleanup waits while Low Power Mode is on.")
         UILanguage.current = "zh-Hans"
         #expect(SessionProblem.cleanupSkipped(.notLoaded).message == "仅识别结果：整理模型未加载。")
         #expect(SessionProblem.cleanupSkipped(.cut).message == "保留了原话：整理超时。")
+    }
+
+    /// H4: the Voice page and the History detail show the reason, in place of the core's raw warning.
+    @Test func aKeptResultShowsItsReasonOnTheVoicePageAndInHistory() throws {
+        #expect(SessionProblem.cleanupSkipped(.refused(.number)).keptMessage == CleanupSkip.refused(.number).message)
+        #expect(SessionProblem.other("no network").keptMessage == L("Kept as recognised: %@", "no network"))
+        let raw = "piece 1 of 1 kept as recognised: refused: digits changed: 12"
+        #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a", warning: raw, cleanupSkip: .refused(.number)).keptMessage
+            == CleanupSkip.refused(.number).message)
+        #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a", cleanupSkip: .notLoaded).keptMessage
+            == CleanupSkip.notLoaded.message)
+        #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a", warning: "no network").keptMessage == VoxtErrorDisplay.message(for: "no network"))
+        #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a").keptMessage == nil)
+        // The views are not rendered in tests: they must read the reason.
+        let ui = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/VoxtUI")
+        #expect(try String(contentsOf: ui.appendingPathComponent("VoiceView.swift"), encoding: .utf8).contains("message: problem.keptMessage"))
+        #expect(try String(contentsOf: ui.appendingPathComponent("HistoryView.swift"), encoding: .utf8).contains("entry.keptMessage"))
     }
 }
 
