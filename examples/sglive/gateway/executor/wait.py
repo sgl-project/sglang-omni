@@ -13,6 +13,7 @@ from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
     action_visual_effect,
+    classify_mixed_wait_change,
     classify_wait_change,
 )
 
@@ -123,6 +124,7 @@ class WaitPace:
         hard_limit_s = self.episode_credit_limit_s
         weak_limit_s = max(0.0, hard_limit_s - WAIT_TIMEOUT_S)
         deadline = ordinary_deadline + self._compensation_s(hard_limit_s)
+        unseen_change: tuple[ScreenSample, NormalizedRegion] | None = None
         can_probe = True
         if post_action_surface is not None:
             try:
@@ -133,7 +135,17 @@ class WaitPace:
             if anchor is None or monotonic() >= deadline:
                 can_probe = False
             else:
-                # The anchor absorbs immediate action effects before probing for changes.
+                if (
+                    self.surface == post_action_surface
+                    and self.action_region is not None
+                    and classify_mixed_wait_change(
+                        baseline, anchor, anchor, self.action_region, strong_only=True
+                    )
+                    is VisualChange.STRONG
+                ):
+                    unseen_change = baseline, self.action_region
+                else:
+                    pass
                 self._observe(post_action_surface, anchor, final=False)
                 baseline = anchor
                 deadline = ordinary_deadline + self._compensation_s(hard_limit_s)
@@ -191,15 +203,24 @@ class WaitPace:
             else:
                 evidence = self.action_effect_sample
                 self._observe_action_effect(sample)
-                change = classify_wait_change(baseline, sample)
-                confirms_progress = (
-                    change is VisualChange.STRONG
-                    and evidence is not None
-                    and (
-                        evidence is baseline
-                        or classify_wait_change(evidence, sample) is VisualChange.STRONG
+                if unseen_change is not None:
+                    unseen_origin, unseen_region = unseen_change
+                    change = classify_mixed_wait_change(
+                        unseen_origin, baseline, sample, unseen_region
                     )
-                )
+                    # Recovering an unseen anchor change is not additional independent progress.
+                    confirms_progress = False
+                else:
+                    change = classify_wait_change(baseline, sample)
+                    confirms_progress = (
+                        change is VisualChange.STRONG
+                        and evidence is not None
+                        and (
+                            evidence is baseline
+                            or classify_wait_change(evidence, sample)
+                            is VisualChange.STRONG
+                        )
+                    )
             now = monotonic()
             next_poll = regular_first_poll if strong_only else now + WAIT_POLL_S
             if now >= deadline:

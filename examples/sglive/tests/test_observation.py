@@ -535,6 +535,94 @@ def test_mixed_wait_probes_before_credit_allows_release(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("scenario", "anchor_state", "probe_state", "elapsed_s"),
+    [
+        ("external_only", "external", "external", 0.25),
+        ("local_and_external", "both", "both", 0.25),
+        ("local_only", "local", "local", 1.5),
+        ("transient_external", "external", "before", 1.5),
+        ("transient_with_local", "both", "local", 1.5),
+        ("credit_exhausted", "both", "both", 1.5),
+        ("surface_changed", "both", "both", 1.5),
+        ("no_action_region", "both", "both", 1.5),
+    ],
+    ids=[
+        "external_only",
+        "local_and_external",
+        "local_only",
+        "transient_external",
+        "transient_with_local",
+        "credit_exhausted",
+        "surface_changed",
+        "no_action_region",
+    ],
+)
+def test_mixed_wait_preserves_unobserved_anchor_change(
+    virtual_clock, scenario, anchor_state, probe_state, elapsed_s
+):
+    now, advance = virtual_clock
+    original = Image.new("RGB", (128, 80), (20, 20, 20))
+    local = original.copy()
+    ImageDraw.Draw(local).rectangle((20, 24, 38, 40), fill=(230, 230, 230))
+    external = original.copy()
+    ImageDraw.Draw(external).rectangle((80, 14, 115, 63), fill=(230, 230, 230))
+    both = external.copy()
+    both.paste(local.crop((16, 16, 48, 48)), (16, 16))
+    states = {
+        "before": jpeg_frame(original),
+        "local": jpeg_frame(local),
+        "external": jpeg_frame(external),
+        "both": jpeg_frame(both),
+    }
+    before, anchor = states["before"], states[anchor_state]
+    assert classify_wait_change(before, anchor) is VisualChange.STRONG
+    region = (0.08, 0.14, 0.42, 0.66)
+    surface_changed = scenario == "surface_changed"
+
+    async def run():
+        pacing = wait.WaitPace(pressure=3)
+        pacing.decision(
+            "tab", before, remaining_steps=2 if scenario == "credit_exhausted" else 7
+        )
+        pacing.action_succeeded(None if scenario == "no_action_region" else region)
+        probe_times, probe_samples = [], []
+
+        async def capture(deadline):
+            assert deadline == pytest.approx(1.5)
+            assert now() < deadline
+            if now() == 0.0:
+                await advance(0.02)
+                return anchor
+            assert pacing.pressure == (0 if surface_changed else 3)
+            assert pacing.progress_credit is surface_changed
+            assert pacing.episode_saved_wait_s == 0.0
+            probe_times.append(now())
+            sample = ScreenSample(states[probe_state].data)
+            probe_samples.append(sample)
+            return sample
+
+        released = await pacing.wait(
+            capture, post_action_surface="other tab" if surface_changed else "tab"
+        )
+        if elapsed_s < 1.5:
+            assert released is probe_samples[-1]
+            assert probe_times == pytest.approx([0.12, 0.25])
+            assert pacing.last_wake_change is VisualChange.STRONG
+            assert pacing.episode_saved_wait_s == pytest.approx(1.25)
+            assert pacing.pressure == 4
+        else:
+            assert released is None
+            assert pacing.last_wake_change is None
+            assert pacing.episode_saved_wait_s == 0.0
+            assert pacing.pressure == (0 if surface_changed else 3)
+        assert now() == pytest.approx(elapsed_s)
+        assert pacing.saved_wait_s == pytest.approx(1.5 - elapsed_s)
+        assert not pacing.progress_credit
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("reply", ["pure", "mixed", "mixed-delayed"])
 def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
     virtual_clock, reply
