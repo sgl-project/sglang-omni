@@ -570,6 +570,7 @@ public final class AppModel: ObservableObject {
         dictation?.waitingMessage = { [weak self] in
             self.map { LocalModelStatus.waiting(LocalEngines.readiness, $0.settings.speech) } ?? ""
         }
+        dictation?.onIdleEnd = { [weak self] in self?.releaseModelsBeforeSuspension() }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
