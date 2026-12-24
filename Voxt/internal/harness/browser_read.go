@@ -12,6 +12,9 @@ const browserReadPrefix = "voxt-browser-read:"
 // The plugin supplies the origin independently of the tool input. Require
 // an exact read, never infer one from a label or the model's description.
 func (a *Ask) browserRead(origin string) bool {
+	if !json.Valid([]byte(a.Step.Input)) {
+		return false
+	}
 	d := json.NewDecoder(strings.NewReader(a.Step.Input))
 	if token, _ := d.Token(); token != json.Delim('{') {
 		return false

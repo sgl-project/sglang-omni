@@ -7,6 +7,8 @@ func TestMailReasons(t *testing.T) {
 		input, reason string
 		want          bool
 	}{
+		{`{"action":"read","url":"https://example.org/page"`, "voxt-browser-read:https://example.org", false},
+		{`{"action":"read","url":"https://example.org/page"}{}`, "voxt-browser-read:https://example.org", false},
 		{`{"action":"read","url":"https://EXAMPLE.org:443/page"}`, "voxt-browser-read:https://example.org", true},
 		{`{"action":"read","url":"http://localhost:8200/page"}`, "voxt-browser-read:http://localhost:8200", true},
 		{`{"action":"read","url":"https://example.org.evil.invalid/"}`, "voxt-browser-read:https://example.org", false},
