@@ -68,6 +68,8 @@ let mutedAt = -Infinity;
 let lastInputSpeechAt = -Infinity;
 // A response is open but has not produced audio yet.
 let awaitingAudio = false;
+// The open response has not produced text yet.
+let awaitingText = false;
 // When the server last confirmed a stop with a cancelled response.done.
 let stoppedAt = -Infinity;
 let lastSpokeAt = 0;
@@ -170,7 +172,7 @@ function mood(micLevel, modelLevel, now) {
   if (muted) return { mood: "idle", level: 0, line: "Microphone muted" };
   if (!captureStream) return { mood: "idle", level: 0, line: startingMic ? "Allow the microphone to start" : "Microphone off" };
   if (now - lastMicLoudAt < MIC_HOLD_MS) return { mood: "user", level: micLevel, line: "Listening" };
-  if (session.responseOpen && awaitingAudio) return { mood: "thinking", level: 0, line: "Thinking…" };
+  if (session.responseOpen && awaitingAudio && awaitingText) return { mood: "thinking", level: 0, line: "Thinking…" };
   return { mood: "listening", level: micLevel, line: "Listening" };
 }
 
@@ -178,7 +180,7 @@ function mood(micLevel, modelLevel, now) {
 // the output level only covers the tail still playing after response.done.
 function turnMood(micLevel, modelLevel, now) {
   if (session.userSpeaking) return { mood: "user", level: micLevel, line: "Listening" };
-  if (session.responseOpen && awaitingAudio) return { mood: "thinking", level: 0, line: "Thinking…" };
+  if (session.responseOpen && awaitingAudio && awaitingText) return { mood: "thinking", level: 0, line: "Thinking…" };
   if (session.responseOpen || now - lastModelLoudAt < MODEL_HOLD_MS) return { mood: "speaking", level: modelLevel, line: "" };
   if (muted) return { mood: "idle", level: 0, line: "Microphone muted" };
   if (!captureStream) return { mood: "idle", level: 0, line: startingMic ? "Allow the microphone to start" : "Microphone off" };
@@ -407,6 +409,7 @@ function sessionListeners(activeSession) {
       // Only the server's cancelled response.done confirms a stop.
       if (stopConfirmed) stoppedAt = performance.now();
       awaitingAudio = open;
+      awaitingText = open;
       setButtons();
       if (playbackNode) {
         // note (luojiaxuan): turn-based playback never trims, so once the user has taken the turn the previous reply's leftovers are dropped by its id.
@@ -423,7 +426,10 @@ function sessionListeners(activeSession) {
       afterPause = !open && status === "completed" && reason === "pause";
       renderTranscript();
     },
-    text: renderTranscript,
+    text: () => {
+      awaitingText = false;
+      renderTranscript();
+    },
     unit: (unit) => {
       // The model stopped talking (a unit without audio): what is still queued was
       // generated before that decision, keep at most one unit of it.

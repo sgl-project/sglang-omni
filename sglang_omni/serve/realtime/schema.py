@@ -150,12 +150,21 @@ class SamplingConfig(TypedDict, total=False):
     top_p: Annotated[float, Field(gt=0, le=1)]
     repetition_penalty: Annotated[float, Field(ge=1)]
     listen_prob_scale: Annotated[float, Field(ge=0)]
+    length_penalty: Annotated[float, Field(gt=0)]
     greedy: bool
     force_listen_count: Annotated[int, Field(ge=0)]
     max_new_tokens_per_unit: Annotated[int, Field(ge=1)]
     repetition_window_size: Annotated[int, Field(ge=1)]
+    listen_speak_decision_mode: Literal["legacy", "binary"]
+    speak_threshold: Annotated[float, Field(gt=0, lt=1)]
+    strict_unit: bool
+    log_prob: bool
     talker_temperature: Annotated[float, Field(ge=0, le=2)]
     talker_repetition_penalty: Annotated[float, Field(ge=1)]
+    duplex_protocol: Literal["chat", "fc"]
+    non_spoken_budget_while_listening: Annotated[int, Field(ge=0)]
+    non_spoken_budget_while_speaking: Annotated[int, Field(ge=0)]
+    tts_pad_protocol: Literal["legacy", "revised"]
     talker_top_k: Annotated[
         int, Field(ge=-1), AfterValidator(disabled_or_positive_top_k)
     ]
@@ -238,6 +247,7 @@ class SessionExtension(TypedDict, total=False):
     max_slice_nums: Annotated[int, Field(ge=1)]
     stack_frames: Annotated[int, Field(ge=1)]
     avatar: AvatarConfig
+    post_audio_instructions: str
 
 
 class FunctionTool(TypedDict, total=False):

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Iterator, Mapping
@@ -27,13 +28,21 @@ from sglang_omni.models.minicpm_o.bootstrap import (
     create_thinker_scheduler,
 )
 from sglang_omni.models.minicpm_o.components.audio_encoder import MiniCPMOAudioEncoder
-from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
+from sglang_omni.models.minicpm_o.components.code2wav import (
+    MiniCPMOCode2Wav,
+    resolve_token2wav_assets,
+)
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerReferenceEncoder,
 )
-from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
+from sglang_omni.models.minicpm_o.hf_config import (
+    MiniCPMOConfig,
+    checkpoint_uses_hybrid_backbone,
+    is_qwen3_5_moe_backbone,
+    register_minicpm_o_hf_config,
+)
 from sglang_omni.models.minicpm_o.merge import build_decode_result
 from sglang_omni.models.minicpm_o.native_config import (
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
@@ -105,6 +114,7 @@ def create_preprocessing_executor(
     gpu_id: int | None = None,
     max_concurrency: int,
     video_decode_threads: int | None = None,
+    downsample_mode: str = "16x",
 ) -> (
     SimpleScheduler[StagePayload, StagePayload]
     | ThreadedSimpleScheduler[StagePayload, StagePayload]
@@ -119,6 +129,7 @@ def create_preprocessing_executor(
         speech_enabled=speech_enabled,
         device=resolve_concrete_device(device, gpu_id),
         video_decode_threads=video_decode_threads,
+        downsample_mode=downsample_mode,
         image_cache=encoder_output_cache(IMAGE_STAGE),
     )
 
@@ -148,9 +159,8 @@ def create_preprocessing_executor(
 def create_reference_executor(
     model_path: str, *, max_concurrency: int, cache_entries: int, cache_bytes: int
 ) -> SimpleScheduler[StagePayload, StagePayload]:
-    encoder = SpeakerReferenceEncoder(
-        Path(resolve_model_path(model_path)) / "assets" / "token2wav"
-    )
+    asset_directory, _ = resolve_token2wav_assets(str(resolve_model_path(model_path)))
+    encoder = SpeakerReferenceEncoder(Path(asset_directory))
     service = ReferenceEncodeService(
         encoder, max_items=cache_entries, max_bytes=cache_bytes
     )
@@ -265,9 +275,13 @@ def create_image_encoder_executor(
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str | None = None,
+    downsample_mode: str = "16x",
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     encoder = MiniCPMOImageEncoder(
-        model_path, device=str(resolve_concrete_device(device, gpu_id)), dtype=dtype
+        model_path,
+        device=str(resolve_concrete_device(device, gpu_id)),
+        dtype=dtype,
+        downsample_mode=downsample_mode,
     )
     return create_encoder_executor(
         encoder,
@@ -387,6 +401,33 @@ def create_sglang_talker_executor_from_config(
         ),
     )
     overrides.setdefault("trust_remote_code", False)
+    # note (MayDomine): the talker backbone is a plain Llama, but a MiniCPM-o 5.5
+    # checkpoint's outer config reports the thinker's hybrid text backbone.
+    # SGLang keys its hybrid linear-attention backend on get_text_config(), so
+    # the talker engine would route Llama attention to the GDN backend.
+    # attention_bias=True makes MiniCPMOConfig.get_text_config() return the
+    # outer config, which is not a hybrid backbone class; the talker model
+    # builds its own LlamaConfig, so the override does not reach its weights.
+    checkpoint_dir = Path(model_path)
+    if checkpoint_dir.is_dir() and (checkpoint_dir / "config.json").is_file():
+        if is_qwen3_5_moe_backbone(
+            MiniCPMOConfig.from_pretrained(str(checkpoint_dir), local_files_only=True)
+        ):
+            model_overrides = json.loads(
+                overrides.get("json_model_override_args") or "{}"
+            )
+            if not isinstance(model_overrides, dict):
+                raise ValueError(
+                    "json_model_override_args must decode to a JSON object"
+                )
+            else:
+                pass
+            model_overrides["attention_bias"] = True
+            overrides["json_model_override_args"] = json.dumps(model_overrides)
+        else:
+            pass
+    else:
+        pass
     if session_mode:
         overrides.update(
             enable_streaming_session=True,
@@ -645,6 +686,22 @@ def create_sglang_thinker_executor_from_config(
         sampling_backend="pytorch",
     )
     overrides.setdefault("trust_remote_code", False)
+    if checkpoint_uses_hybrid_backbone(model_path):
+        if (server_args_overrides or {}).get("disable_radix_cache") is False:
+            raise ValueError(
+                "MiniCPM-o hybrid backbone needs disable_radix_cache=True: "
+                "SGLang's radix cache restores attention KV but not linear-attention state"
+            )
+        else:
+            pass
+        overrides["disable_radix_cache"] = True
+        logger.info(
+            "MiniCPM-o thinker: hybrid linear-attention backbone detected; "
+            "setting disable_radix_cache=True because radix cache cannot restore "
+            "linear-attention state"
+        )
+    else:
+        pass
     overrides["tp_size"] = tp_size
     draft_model_path = overrides.get("speculative_draft_model_path")
     speculative_algorithm = SpeculativeAlgorithm.from_string(

@@ -16,10 +16,11 @@ from sglang.srt.managers.io_struct import (
     SessionParams,
     TokenizedGenerateReqInput,
 )
-from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
+from sglang.srt.managers.schedule_batch import FINISH_ABORT, MultimodalInputs, Req
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
 from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
+from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 from sglang.srt.session.session_controller import Session, SessionController
 from sglang.srt.utils.common import ceil_align
 
@@ -51,6 +52,11 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
 )
+from sglang_omni.scheduling.sglang_backend.session_positions import (
+    cut_session_positions,
+    request_positions,
+    rewind_session_positions,
+)
 from sglang_omni.scheduling.types import RequestOutput
 
 SESSION_STRING_LENGTH_LIMIT_CHARACTERS = 0
@@ -71,6 +77,9 @@ class SessionKV(RetainedKV, Protocol):
 
 class SessionTreeCache(SessionRows, Protocol):
     def session_records(self) -> Mapping[str, SessionKV]:
+        pass
+
+    def release_session(self, session_id: str) -> None:
         pass
 
     def evictable_size(self) -> int:
@@ -268,6 +277,14 @@ class ARSessionAdapter:
         """Re-encode each cached key distances[i] positions earlier, in its dtype."""
         raise NotImplementedError
 
+    def cuts_hybrid_history_in_place(self) -> bool:
+        """Whether a cut on a hybrid cache moves its full-attention KV in place and keeps the linear-attention state.
+
+        A false adapter releases the hybrid session's KV and recurrent state, so the next
+        unit re-prefills the kept history.
+        """
+        return False
+
     def early_result(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
     ) -> StagePayload | None:
@@ -322,6 +339,8 @@ class SessionUnit:
     prompt_length: int = 0
     # note (bianyutong): A draft borrows the session's KV record and hands it back on completion or preemption.
     is_draft: bool = False
+    # note (MayDomine): The full MRoPE positions of this unit's prompt; only the session carries them while a canvas checkpoint serves images.
+    mrope_positions: torch.Tensor | None = None
 
 
 @dataclass(kw_only=True)
@@ -335,6 +354,8 @@ class BridgeSession:
     output_read: StagePayload | None = None
     # note (bianyutong): The finished unit a draft unit follows, until the draft starts or the next input arrives first.
     draft_source_unit: SessionUnit | None = None
+    # note (MayDomine): Committed MRoPE positions for the session's prompt tokens.
+    mrope_positions: torch.Tensor | None = None
 
 
 class ARSessionBridge:
@@ -512,6 +533,7 @@ class ARSessionBridge:
         if preparation.reset_history:
             session_id = unit.session_identity.id
             self.sessions[session_id].embedding_spans.clear()
+            self.sessions[session_id].mrope_positions = None
             self.release_streaming_session(session_id)
             if not self.open_streaming_session(session_id):
                 raise RuntimeError("native session reset failed")
@@ -550,7 +572,7 @@ class ARSessionBridge:
             pass
 
     def rewind_streaming_session(self, session_id: str, kept_token_count: int) -> None:
-        """Rewind the native session to its first kept_token_count tokens, a prefix of the last unit's prompt that ends between units: the last request's generated tokens, the session's committed array lengths, its KV record and the retained spans shrink together, so the next unit extends the kept tokens without a re-prefill."""
+        """Rewind the native session to its first kept_token_count tokens, a prefix of the last unit's prompt that ends between units: the last request's generated tokens, the session's committed array lengths, its KV record and the retained spans shrink together, so the next unit extends the kept tokens without a re-prefill; a replay hybrid cache instead releases its record and recurrent state, so the next unit re-prefills the kept tokens."""
         native_session = self.bridge_scheduler.session_controller.get(session_id)
         [last_request] = native_session.turns.values()
         session = self.sessions[session_id]
@@ -572,15 +594,30 @@ class ARSessionBridge:
             native_session.committed_origin_len = kept_token_count
             native_session.committed_unpadded_len = kept_token_count
             native_session.committed_fill_len = kept_token_count
-            # note (bianyutong): A failed forward's release drops the session's KV record; the next input still rewinds the retained tokens.
-            record = self.bridge_scheduler.tree_cache.session_records().get(session_id)
-            if record is not None:
-                record.truncate_committed(kept_token_count)
+            if (
+                isinstance(
+                    self.bridge_scheduler.req_to_token_pool, HybridReqToTokenPool
+                )
+                and not self.adapter.cuts_hybrid_history_in_place()
+            ):
+                # note (MayDomine): A replay hybrid rewind cannot truncate recurrent state, so the slot's attention KV and linear-attention state are released together and the next unit re-prefills the kept history.
+                self.bridge_scheduler.tree_cache.release_session(session_id)
             else:
-                pass
+                # note (bianyutong): A failed forward's release drops the session's KV record; the next input still rewinds the retained tokens.
+                # note (MayDomine): An in-place hybrid rewind truncates the attention KV row and keeps the linear-attention state as it is, which still covers the dropped tail.
+                record = self.bridge_scheduler.tree_cache.session_records().get(
+                    session_id
+                )
+                if record is not None:
+                    record.truncate_committed(kept_token_count)
+                else:
+                    pass
             session.embedding_spans = [
                 span for span in session.embedding_spans if span.end <= kept_token_count
             ]
+            session.mrope_positions = rewind_session_positions(
+                getattr(session, "mrope_positions", None), kept_token_count
+            )
 
     def create_session_request(
         self, payload: StagePayload, request_data: SGLangARRequestData
@@ -688,6 +725,24 @@ class ARSessionBridge:
         unit.native_offset = offset
         unit.prompt_length = len(adapter_request.origin_input_ids)
         request_data.session_history_length = offset
+        positioned = request_positions(
+            getattr(session, "mrope_positions", None),
+            offset,
+            unit.prompt_length,
+            request_data.unit_mrope_positions,
+        )
+        if positioned is not None:
+            full_positions, delta = positioned
+            assert full_positions.shape[1] == offset + unit.prompt_length
+            multimodal_inputs = MultimodalInputs(mm_items=[])
+            multimodal_inputs.mrope_positions = full_positions
+            multimodal_inputs.mrope_position_delta = torch.tensor(
+                delta, dtype=torch.long
+            )
+            session_request.multimodal_inputs = multimodal_inputs
+            unit.mrope_positions = full_positions
+        else:
+            pass
         unit.embedding_spans = [
             EmbeddingSpan(
                 start=span.start + offset,
@@ -722,12 +777,32 @@ class ARSessionBridge:
         self, session: BridgeSession, native_session: Session, cut: HistoryCut
     ) -> None:
         """Drop the cut from an idle session's ids, KV and embedding spans; later positions move down."""
-        cut_token_ids(native_session, cut)
         record = self.bridge_scheduler.tree_cache.session_records().get(
             native_session.session_id
         )
+        mrope_distances: torch.Tensor | None = None
+        mrope_positions = getattr(session, "mrope_positions", None)
+        if mrope_positions is None:
+            pass
+        else:
+            total_length = (
+                record.kv_committed_len
+                if record is not None
+                else mrope_positions.shape[1]
+            )
+            session.mrope_positions, mrope_distances = cut_session_positions(
+                mrope_positions, cut, total_length
+            )
+        cut_token_ids(native_session, cut)
         # note (0xtoward): After an abort the session holds no KV, and the next unit re-prefills the shortened ids.
-        if record is not None and record.holds_kv:
+        hybrid = isinstance(
+            self.bridge_scheduler.req_to_token_pool, HybridReqToTokenPool
+        )
+        if hybrid and not self.adapter.cuts_hybrid_history_in_place():
+            # note (MayDomine): A replay hybrid cut invalidates every later recurrent state, so the session releases both its attention KV and linear-attention state and the next unit re-prefills the retained tokens.
+            self.bridge_scheduler.tree_cache.release_session(native_session.session_id)
+        elif record is not None and record.holds_kv:
+            # note (MayDomine): An in-place hybrid cut moves only the full-attention KV rows and their positions; the linear-attention state stays as the checkpoint's window cut leaves it.
             cut_retained_kv(
                 self.bridge_scheduler.tree_cache,
                 self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache(),
@@ -735,7 +810,11 @@ class ARSessionBridge:
                 cut,
                 self.adapter.shift_key_positions,
                 draft_kv=self.draft_kv,
+                position_distances=mrope_distances,
             )
+        elif hybrid:
+            # A hybrid slot without a KV row still holds a state slot; release it so the next unit starts clean.
+            self.bridge_scheduler.tree_cache.release_session(native_session.session_id)
         else:
             pass
         session.embedding_spans = [
@@ -1127,6 +1206,11 @@ class ARSessionBridge:
                 self.trim_draft_kv(unit)
             elif not unit.is_draft:
                 session.embedding_spans.extend(unit.embedding_spans)
+                unit_mrope_positions = getattr(unit, "mrope_positions", None)
+                if unit_mrope_positions is not None:
+                    session.mrope_positions = unit_mrope_positions
+                else:
+                    pass
             else:
                 pass
             session.unit = None

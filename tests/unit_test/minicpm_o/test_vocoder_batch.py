@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -101,11 +102,12 @@ class FakeCode2Wav:
 def open_runtime(
     session_ids: list[str],
     max_state_bytes_per_session: int = DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
+    max_open_sessions: int = DEFAULT_MAX_SESSIONS,
 ) -> MiniCPMOVocoderRuntime:
     runtime = MiniCPMOVocoderRuntime(
         FakeCode2Wav(),
         max_state_bytes_per_session=max_state_bytes_per_session,
-        max_open_sessions=DEFAULT_MAX_SESSIONS,
+        max_open_sessions=max_open_sessions,
     )
     for session_id in session_ids:
         runtime.open_session(session_id, reference_audio=b"voice")
@@ -174,9 +176,18 @@ def test_forward_width_follows_the_unheld_state_budget() -> None:
         request(session_id, list(range(CODEC_CHUNK_SIZE)), is_turn_start=True)
         for session_id in session_ids
     ]
-    runtime = open_runtime(session_ids)
+    runtime = open_runtime(session_ids, max_open_sessions=64)
     list(runtime.synthesize_batch(requests))
-    assert runtime.token2wav.forward_sizes == [len(session_ids)]
+    assert runtime.token2wav.forward_sizes == [CHUNK_GRAPH_MAX_STREAMS] * 6
+
+    session_ids = [str(index) for index in range(4)]
+    requests = [
+        request(session_id, list(range(CODEC_CHUNK_SIZE)), is_turn_start=True)
+        for session_id in session_ids
+    ]
+    runtime = open_runtime(session_ids, max_open_sessions=2)
+    list(runtime.synthesize_batch(requests))
+    assert runtime.token2wav.forward_sizes == [2, 2]
 
     runtime = open_runtime(session_ids, max_state_bytes_per_session=1)
     list(runtime.synthesize_batch(requests))
@@ -213,7 +224,7 @@ def test_units_finish_before_later_rounds_in_request_order() -> None:
 
 
 @pytest.mark.parametrize(
-    ("max_open_sessions", "chunk_graph_max_streams", "stream_counts", "forward_widths"),
+    ("max_open_sessions", "chunk_graph_max_streams", "stream_counts", "batch_sizes"),
     [
         (1, CHUNK_GRAPH_MAX_STREAMS, (1,), (2,)),
         (2, CHUNK_GRAPH_MAX_STREAMS, (1, 2), (2,)),
@@ -237,7 +248,7 @@ def test_units_finish_before_later_rounds_in_request_order() -> None:
 def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
     max_open_sessions: int,
     stream_counts: tuple[int, ...],
-    forward_widths: tuple[int, ...],
+    batch_sizes: tuple[int, ...],
     chunk_graph_max_streams: int,
 ) -> None:
     runtime = MiniCPMOVocoderRuntime(
@@ -273,15 +284,45 @@ def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
     else:
         assert runtime.token2wav.captured_graphs == []
     expected_forwards = []
-    for width in forward_widths:
-        expected_forwards += [
-            [(window, False, OPENED_HISTORY_FRAMES)] * width,
-            [(window, False, OPENED_HISTORY_FRAMES + 1)] * (width - 1)
-            + [(PRE_LOOKAHEAD, True, OPENED_HISTORY_FRAMES + 1)],
+    max_forward_streams = min(CHUNK_GRAPH_MAX_STREAMS, max_open_sessions)
+    for batch_size in batch_sizes:
+        forward_index_ranges = [
+            range(start, min(start + max_forward_streams, batch_size))
+            for start in range(0, batch_size, max_forward_streams)
         ]
+        expected_forwards.extend(
+            [
+                [(window, False, OPENED_HISTORY_FRAMES) for _ in index_range]
+                for index_range in forward_index_ranges
+            ]
+        )
+        expected_forwards.extend(
+            [
+                [
+                    (
+                        PRE_LOOKAHEAD if index == batch_size - 1 else window,
+                        index == batch_size - 1,
+                        OPENED_HISTORY_FRAMES + 1,
+                    )
+                    for index in index_range
+                ]
+                for index_range in forward_index_ranges
+            ]
+        )
     assert forwards == expected_forwards
     assert not runtime.sessions and not runtime.speakers
     assert runtime.token2wav.vocoder_warm_ups == []
+
+
+def test_warm_up_releases_allocator_cache_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Warm-up leaves no cached device blocks for the first real units to reuse."""
+    empty_cache = Mock()
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    runtime = open_runtime([])
+    runtime.warm_up(b"voice", chunk_graph_max_streams=0)
+    empty_cache.assert_called_once_with()
 
 
 def speech_hooks(runtime: MiniCPMOVocoderRuntime) -> SpeechHooks:
@@ -357,6 +398,26 @@ def test_speech_hooks_gather_peers_only_for_units_the_vocoder_runs(
     assert hooks.gathers_peers(append.payload, chunk) is gathers
 
 
+def test_speech_hooks_forward_an_early_codec_eos_chunk_end() -> None:
+    """An FC unit whose talker ended at a codec EOS flushes its partial buffer in the same voice chunk."""
+    runtime = open_runtime([])
+    hooks = speech_hooks(runtime)
+    session_identity = SessionIdentity("fc")
+    hooks.open(session_identity, SimpleNamespace(params={"duplex_protocol": "fc"}))
+    emitted: list[TimedChunk] = []
+    append = speech_append(
+        session_identity, emitted, codec_tokens=list(range(9)), is_listen=False
+    )
+    append.payload.data["speech_turn_start"] = False
+    append.payload.data["has_chunk_eos"] = True
+
+    hooks.append_batch([append])
+
+    assert len(emitted) == 1
+    assert emitted[0].payload["pcm"]
+    assert emitted[0].duration_ms > 0
+
+
 @pytest.mark.parametrize("stream_decode_chunks", [False, True])
 def test_speech_hooks_emit_voice_chunks_for_the_correct_session(
     stream_decode_chunks: bool,
@@ -422,6 +483,31 @@ def test_speech_hooks_emit_voice_chunks_for_the_correct_session(
     assert "".join(chunk.payload["text"] for chunk in speaking_chunks) == "hi"
     assert all(not chunk.payload["is_speech_cut"] for chunk in speaking_chunks)
     assert runtime.token2wav.forward_sizes == [1, 1]
+
+
+def test_speech_hooks_forward_speak_probability_only_when_the_thinker_reported_it() -> (
+    None
+):
+    """The voice chunk carries the thinker's P(speak) for the realtime decision event; a legacy result leaves the key out."""
+    runtime = open_runtime([])
+    hooks = speech_hooks(runtime)
+    reported, legacy = SessionIdentity("reported"), SessionIdentity("legacy")
+    for session_identity in (reported, legacy):
+        hooks.open(session_identity, SimpleNamespace(params={}))
+    reported_chunks: list[TimedChunk] = []
+    legacy_chunks: list[TimedChunk] = []
+    reported_append = speech_append(
+        reported, reported_chunks, codec_tokens=[], is_listen=True
+    )
+    reported_append.payload.data["speak_probability"] = 0.75
+    legacy_append = speech_append(
+        legacy, legacy_chunks, codec_tokens=[], is_listen=True
+    )
+
+    hooks.append_batch([reported_append, legacy_append])
+
+    assert (reported_chunks[0].payload["speak_probability"]) == 0.75
+    assert "speak_probability" not in legacy_chunks[0].payload
 
 
 def run_speech_stage(

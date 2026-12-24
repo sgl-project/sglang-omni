@@ -726,6 +726,7 @@ def test_speech_capture_copies_the_prefill_ceiling_and_text_capture_stays_empty(
         thinker_module.MiniCPMOThinkerForCausalLM
     )
     torch.nn.Module.__init__(model)
+    model.hybrid_backbone = False
     model.config = SimpleNamespace(hidden_size=2)
     model.language_model = SimpleNamespace(
         lm_head=torch.nn.Linear(2, 2, bias=False), model=torch.nn.Identity()
@@ -939,7 +940,7 @@ def duplex_runner(
 
 
 def session_state(
-    **sampling_overrides: float | int | bool,
+    **sampling_overrides: float | int | bool | str,
 ) -> MiniCPMOThinkerSessionState:
     sampling = {"greedy": True, "repetition_penalty": 1.0, **sampling_overrides}
     return MiniCPMOThinkerSessionState(
@@ -2392,6 +2393,186 @@ def test_listen_prob_scale_rescales_the_listen_logit(
     logits = unit_logits({SPECIAL_TOKENS.listen: 10.0, PLAIN_TOKEN_ID: 8.0})
 
     assert sample(runner, logits, [unit_request(state)]) == [expected_token_id]
+
+
+@pytest.mark.parametrize(
+    ("length_penalty", "expected_token_id"),
+    [(1.0, SPECIAL_TOKENS.turn_eos), (1.2, PLAIN_TOKEN_ID)],
+)
+def test_turn_eos_length_penalty_scales_the_turn_eos_logit(
+    length_penalty: float, expected_token_id: int
+) -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = session_state(length_penalty=length_penalty)
+    state.is_turn_ended = False
+    logits = unit_logits({SPECIAL_TOKENS.turn_eos: 2.0, PLAIN_TOKEN_ID: 1.8})
+
+    assert sample(runner, logits, [unit_request(state)]) == [expected_token_id]
+
+
+def binary_state(**overrides: float | int | bool | str) -> MiniCPMOThinkerSessionState:
+    return session_state(listen_speak_decision_mode="binary", **overrides)
+
+
+@pytest.mark.parametrize(
+    ("speak_threshold", "expected_token_id"),
+    [(0.5, SPECIAL_TOKENS.listen), (0.49, SPECIAL_TOKENS.speak)],
+)
+def test_binary_decision_compares_the_pair_probability_with_the_threshold(
+    speak_threshold: float, expected_token_id: int
+) -> None:
+    """Equal logits are p_speak == 0.5; the comparison is strict, as in the reference."""
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = binary_state(speak_threshold=speak_threshold)
+    logits = unit_logits({SPECIAL_TOKENS.listen: 0.0, SPECIAL_TOKENS.speak: 0.0})
+
+    assert sample(runner, logits, [unit_request(state, generation_step=0)]) == [
+        expected_token_id
+    ]
+    assert state.speak_probability == pytest.approx(0.5)
+
+
+def test_binary_decision_renormalises_over_the_pair_only() -> None:
+    """A huge logit outside {listen, speak} must not move the decision."""
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = binary_state(speak_threshold=0.6)
+    logits = unit_logits(
+        {
+            SPECIAL_TOKENS.listen: 1.0,
+            SPECIAL_TOKENS.speak: 2.0,
+            PLAIN_TOKEN_ID: 1000.0,
+        }
+    )
+
+    assert sample(runner, logits, [unit_request(state, generation_step=0)]) == [
+        SPECIAL_TOKENS.speak
+    ]
+    expected = math.exp(2.0) / (math.exp(1.0) + math.exp(2.0))
+    assert state.speak_probability == pytest.approx(expected)
+
+
+def test_binary_decision_locks_speak_mid_turn() -> None:
+    """A turn already speaking cannot listen, whatever the pair probability says."""
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = binary_state(speak_threshold=0.99)
+    state.is_turn_ended = False
+    logits = unit_logits({SPECIAL_TOKENS.listen: 10.0, SPECIAL_TOKENS.speak: -10.0})
+
+    assert sample(runner, logits, [unit_request(state, generation_step=0)]) == [
+        SPECIAL_TOKENS.speak
+    ]
+    assert state.is_turn_ended is False
+
+
+def test_binary_threshold_is_overridable_per_session() -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    logits = unit_logits({SPECIAL_TOKENS.listen: 0.0, SPECIAL_TOKENS.speak: 1.0})
+    decisive = binary_state(speak_threshold=0.5)
+    cautious = binary_state(speak_threshold=0.9)
+
+    assert sample(runner, logits, [unit_request(decisive, generation_step=0)]) == [
+        SPECIAL_TOKENS.speak
+    ]
+    assert sample(runner, logits, [unit_request(cautious, generation_step=0)]) == [
+        SPECIAL_TOKENS.listen
+    ]
+
+
+def test_binary_decisions_use_each_rows_own_threshold_in_one_batch() -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    decisive = binary_state(speak_threshold=0.4)
+    cautious = binary_state(speak_threshold=0.6)
+    logits = unit_logits(
+        {SPECIAL_TOKENS.listen: 0.0, SPECIAL_TOKENS.speak: 4.0},
+        {SPECIAL_TOKENS.listen: 4.0, SPECIAL_TOKENS.speak: 0.0},
+    )
+
+    token_ids = sample(
+        runner,
+        logits,
+        [
+            unit_request(decisive, generation_step=0),
+            unit_request(cautious, generation_step=0),
+        ],
+    )
+
+    assert token_ids == [SPECIAL_TOKENS.speak, SPECIAL_TOKENS.listen]
+    assert decisive.speak_probability == pytest.approx(
+        math.exp(4.0) / (1.0 + math.exp(4.0))
+    )
+    assert cautious.speak_probability == pytest.approx(1.0 / (math.exp(4.0) + 1.0))
+
+
+def test_legacy_decision_is_unchanged_by_the_binary_fields() -> None:
+    """With the legacy mode a third token still wins, as the full draw did before."""
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = session_state(speak_threshold=0.5)
+    logits = unit_logits(
+        {
+            SPECIAL_TOKENS.listen: 0.0,
+            SPECIAL_TOKENS.speak: 1.0,
+            PLAIN_TOKEN_ID: 5.0,
+        }
+    )
+
+    assert sample(runner, logits, [unit_request(state, generation_step=0)]) == [
+        PLAIN_TOKEN_ID
+    ]
+    assert state.speak_probability is None
+
+
+def test_log_prob_records_the_decision_probability_on_the_legacy_path() -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = session_state(log_prob=True)
+    logits = unit_logits({SPECIAL_TOKENS.listen: 0.0, SPECIAL_TOKENS.speak: 1.0})
+
+    assert sample(runner, logits, [unit_request(state, generation_step=0)]) == [
+        SPECIAL_TOKENS.speak
+    ]
+    assert state.speak_probability == pytest.approx(
+        math.exp(1.0) / (math.exp(0.0) + math.exp(1.0))
+    )
+
+
+@pytest.mark.parametrize("strict_unit", [False, True])
+def test_strict_unit_keeps_control_tokens_out_of_the_chunk(strict_unit: bool) -> None:
+    """After the decision position, strict_unit masks listen and speak."""
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = session_state(strict_unit=strict_unit)
+    logits = unit_logits(
+        {SPECIAL_TOKENS.listen: 10.0, SPECIAL_TOKENS.speak: 9.0, PLAIN_TOKEN_ID: 1.0}
+    )
+
+    expected = PLAIN_TOKEN_ID if strict_unit else SPECIAL_TOKENS.listen
+    assert sample(runner, logits, [unit_request(state, generation_step=1)]) == [
+        expected
+    ]
+
+
+@pytest.mark.parametrize("strict_unit", [False, True])
+def test_strict_unit_disables_the_chunk_eos_presample_at_the_decision(
+    strict_unit: bool,
+) -> None:
+    """Training never labels the decision position with chunk_eos."""
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = session_state(strict_unit=strict_unit)
+    logits = unit_logits({SPECIAL_TOKENS.chunk_eos: 10.0, PLAIN_TOKEN_ID: 1.0})
+
+    expected = PLAIN_TOKEN_ID if strict_unit else SPECIAL_TOKENS.chunk_eos
+    assert sample(runner, logits, [unit_request(state, generation_step=0)]) == [
+        expected
+    ]
+
+
+def test_forced_listen_wins_over_a_binary_speak_decision() -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = binary_state(speak_threshold=0.5)
+    logits = unit_logits({SPECIAL_TOKENS.listen: 0.0, SPECIAL_TOKENS.speak: 10.0})
+
+    assert sample(
+        runner, logits, [unit_request(state, generation_step=0, is_listen_forced=True)]
+    ) == [SPECIAL_TOKENS.listen]
+    assert state.speak_probability is None
 
 
 def test_sampled_and_greedy_rows_share_one_step() -> None:

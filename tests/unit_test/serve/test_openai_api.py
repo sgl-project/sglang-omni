@@ -891,6 +891,65 @@ def test_chat_rejects_invalid_envelope_before_generation(
 
 
 @pytest.mark.parametrize(
+    ("invalid_fields", "expected_detail"),
+    [
+        ({"num_beams": 2, "temperature": 0.7}, "needs temperature 0"),
+        ({"beam_width": 2, "logprobs": True}, "does not support logprobs"),
+        ({"num_beams": 2, "stream": True}, "returns final text only"),
+        ({"num_beams": 2, "stop": ["</s>"]}, "does not support stop strings"),
+    ],
+)
+def test_chat_rejects_unsupported_beam_options_with_400(
+    invalid_fields: dict[str, object], expected_detail: str
+) -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], **invalid_fields},
+    )
+
+    assert response.status_code == 400
+    assert expected_detail in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_detail"),
+    [
+        (
+            {"prompt": "hi", "sampling_params": {"beam_width": 2}},
+            "does not support logprobs",
+        ),
+        (
+            {
+                "prompt": "hi",
+                "return_logprob": False,
+                "sampling_params": {"beam_width": 2, "stop": ["</s>"]},
+            },
+            "does not support stop strings",
+        ),
+        (
+            {
+                "prompt": "hi",
+                "return_logprob": False,
+                "sampling_params": {"beam_width": 2, "temperature": 0.5},
+            },
+            "needs temperature 0",
+        ),
+    ],
+)
+def test_generate_rejects_unsupported_beam_options_with_400(
+    body: dict[str, object], expected_detail: str
+) -> None:
+    client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
+
+    response = client.post("/generate", json=body)
+
+    assert response.status_code == 400
+    assert expected_detail in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
     ("media", "expected_status"),
     [
         ({}, 422),
@@ -1865,6 +1924,21 @@ def test_chat_request_forwards_video_options(
     assert inputs["use_audio_in_video"] is use_audio_in_video
     assert inputs["video_fps"] == 4.0
     assert inputs["video_max_frames"] == 8
+
+
+def test_chat_request_forwards_mm_processor_kwargs() -> None:
+    req = ChatCompletionRequest(
+        model="MiniCPM-o-5.5",
+        messages=[{"role": "user", "content": "hello"}],
+        mm_processor_kwargs={"max_slice_nums": 1, "use_image_id": False},
+    )
+
+    omni_request = Client.build_omni_request(build_chat_generate_request(req))
+
+    assert omni_request.metadata["mm_processor_kwargs"] == {
+        "max_slice_nums": 1,
+        "use_image_id": False,
+    }
 
 
 def test_chat_request_keeps_every_set_sampling_value() -> None:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import subprocess
 import sys
@@ -24,9 +25,11 @@ from sglang_omni.cli import app
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import (
     apply_typed_stage_kwargs,
+    resolve_factory_signature_args,
     resolve_stage_factory_args,
     resolve_stage_typed_kwargs,
 )
+from sglang_omni.config.schema import EndpointsConfig
 from sglang_omni.models.minicpm_o import engine_builder, native_stages, stages
 from sglang_omni.models.minicpm_o.components import audio_encoder, image_encoder
 from sglang_omni.models.minicpm_o.components.tts_runtime import CHUNK_GRAPH_MAX_STREAMS
@@ -46,6 +49,8 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.native_stages import SpeechHooks
 from sglang_omni.models.minicpm_o.session_adapters import build_realtime_deployment
+from sglang_omni.pipeline.mp_runner import build_stage_groups
+from sglang_omni.pipeline.runtime_config import prepare_pipeline_runtime
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
@@ -56,6 +61,7 @@ from sglang_omni.scheduling.sglang_backend.server_args_builder import (
 )
 from sglang_omni.scheduling.stage_kv_budget import consume_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_memory import GpuDeviceInfo
+from tests.unit_test.fixtures.pipeline_fakes import FakeMpContext
 
 
 class ConfigLoaded(Exception):
@@ -274,11 +280,12 @@ def test_duplex_yaml_builds_session_stages(
         assert (
             kwargs["server_args_overrides"]["enable_torch_compile"] is compile_enabled
         )
-    for encoder in (
-        native_stages.MiniCPMOAudioEncoder,
-        native_stages.MiniCPMOImageEncoder,
-    ):
-        encoder.assert_called_once_with("unused", device="cpu", dtype="float32")
+    native_stages.MiniCPMOAudioEncoder.assert_called_once_with(
+        "unused", device="cpu", dtype="float32"
+    )
+    native_stages.MiniCPMOImageEncoder.assert_called_once_with(
+        "unused", device="cpu", dtype="float32", downsample_mode="16x"
+    )
     assert (
         native_stages.PerceptionHooks.call_args.kwargs["image_encoder"]
         is native_stages.MiniCPMOImageEncoder.return_value
@@ -440,6 +447,10 @@ def test_duplex_settings_select_decode_graphs_without_compile(
     assert talker_server_args["disable_cuda_graph"] is disable_cuda_graph
     assert (
         "disable_cuda_graph"
+        not in MiniCPMOThinkerEngineBuilder().generation_defaults(dtype="bfloat16")
+    )
+    assert (
+        "disable_radix_cache"
         not in MiniCPMOThinkerEngineBuilder().generation_defaults(dtype="bfloat16")
     )
 
@@ -920,6 +931,56 @@ def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting
     assert overrides.get("speculative_algorithm") == served_algorithm
 
 
+@pytest.mark.parametrize(
+    "config_name",
+    [
+        "minicpm_o5_5_session.yaml",
+        "minicpm_o5_5_duplex_fc.yaml",
+        "minicpm_o5_5_duplex_fc_tp2.yaml",
+    ],
+)
+def test_duplex_example_configs_enable_float16_speech(config_name: str) -> None:
+    """The shipped duplex configs use FP16 speech, matching the o4.5 latency and memory result."""
+    config = ConfigManager.from_file(
+        str(Path(__file__).parents[3] / "examples/configs" / config_name)
+    ).config
+    assert config.stage_factory_kwargs("speech")["dtype"] == "float16"
+
+
+def test_duplex_speech_rejects_an_unknown_dtype() -> None:
+    """An unsupported vocoder dtype fails at config load before any stage starts."""
+    with pytest.raises(ValidationError, match="dtype"):
+        MiniCPMODuplexPipelineConfig(model_path="unused", speech={"dtype": "float8"})
+
+
+def test_duplex_perception_downsample_mode_reaches_all_perception_layers(
+    tmp_path: Path, stub_stage_models: None
+) -> None:
+    reference_path = tmp_path / "reference.wav"
+    reference_path.write_bytes(b"reference")
+    config = MiniCPMODuplexPipelineConfig(
+        model_path="unused",
+        reference_audio=str(reference_path),
+        downsample_mode="4x",
+    )
+    assert config.stage_factory_kwargs("perception")["downsample_mode"] == "4x"
+    native_stages.create_perception_scheduler(
+        config.model_path,
+        device="cpu",
+        dtype="float32",
+        **config.stage_factory_kwargs("perception"),
+    )
+    assert (
+        native_stages.MiniCPMOImageEncoder.call_args.kwargs["downsample_mode"] == "4x"
+    )
+    assert native_stages.PerceptionHooks.call_args.kwargs["downsample_mode"] == "4x"
+
+
+def test_duplex_rejects_an_unknown_downsample_mode() -> None:
+    with pytest.raises(ValidationError, match="downsample_mode"):
+        MiniCPMODuplexPipelineConfig(model_path="unused", downsample_mode="8x")
+
+
 @pytest.mark.parametrize("max_graph_streams", [0, 5])
 def test_npu_chunk_graph_width_rejects_unsupported_limits(
     max_graph_streams: int,
@@ -929,3 +990,165 @@ def test_npu_chunk_graph_width_rejects_unsupported_limits(
             model_path="unused",
             speech={"chunk_npu_graph_max_streams": max_graph_streams},
         )
+
+
+def test_duplex_thinker_builder_wires_tensor_and_expert_parallelism() -> None:
+    builder = MiniCPMOThinkerEngineBuilder(tp_rank=1, tp_size=2, nccl_port=25000)
+    overrides: dict[str, object] = {"ep_size": 2, "disable_radix_cache": True}
+
+    builder.adjust_overrides(overrides)
+
+    assert overrides["tp_size"] == 2
+    assert overrides["ep_size"] == 2
+    assert builder.infra_kwargs() == {"tp_rank": 1, "nccl_port": 25000}
+
+
+@pytest.mark.parametrize(
+    ("builder_kwargs", "overrides", "error"),
+    [
+        ({"tp_size": 0}, {}, "tp_size must be >= 1"),
+        ({"tp_rank": 2, "tp_size": 2}, {}, "tp_rank must be in"),
+        ({}, {"ep_size": 2}, "requires tp_size > 1"),
+        ({"tp_size": 2}, {"ep_size": 4}, "must divide tp_size"),
+        ({"tp_size": 2}, {"tp_size": 1}, "conflicts with stage tp_size"),
+        ({"tp_size": 2}, {"ep_size": True}, "positive integer"),
+    ],
+)
+def test_duplex_thinker_builder_rejects_invalid_tp_or_ep(
+    builder_kwargs: dict[str, int],
+    overrides: dict[str, object],
+    error: str,
+) -> None:
+    with pytest.raises(ValueError, match=error):
+        builder = MiniCPMOThinkerEngineBuilder(**builder_kwargs)
+        builder.adjust_overrides(dict(overrides))
+
+
+def test_duplex_thinker_factory_forwards_tp_to_builder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class RecordingBuilder:
+        def __init__(self, **kwargs: object) -> None:
+            captured["init"] = kwargs
+
+        def build(self, model_path: str, **kwargs: object) -> str:
+            captured["build"] = (model_path, kwargs)
+            return "scheduler"
+
+    monkeypatch.setattr(native_stages, "MiniCPMOThinkerEngineBuilder", RecordingBuilder)
+    result = native_stages.create_thinker_scheduler(
+        "model",
+        gpu_id=1,
+        tp_rank=1,
+        tp_size=2,
+        nccl_port=41234,
+        server_args_overrides={"ep_size": 2},
+    )
+
+    assert result == "scheduler"
+    init = captured["init"]
+    assert isinstance(init, dict)
+    assert init["tp_rank"] == 1
+    assert init["tp_size"] == 2
+    assert init["nccl_port"] == 41234
+    build = captured["build"]
+    assert isinstance(build, tuple)
+    assert build[0] == "model"
+    assert build[1]["gpu_id"] == 1
+    assert build[1]["server_args_overrides"] == {"ep_size": 2}
+
+
+@pytest.mark.parametrize(("tp_size", "kv_heads_per_rank"), [(1, 8), (2, 4), (16, 1)])
+def test_thinker_kv_pool_budget_shards_kv_heads_across_tp_ranks(
+    snapshot: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tp_size: int,
+    kv_heads_per_rank: int,
+) -> None:
+    monkeypatch.setattr(
+        MiniCPMOThinkerEngineBuilder,
+        "build",
+        lambda self, *args, **kwargs: consume_stage_kv_cache_bytes(),
+    )
+
+    assert native_stages.create_thinker_scheduler(
+        str(snapshot),
+        device="cpu",
+        tp_size=tp_size,
+        kv_cache_tokens=1000,
+        total_gpu_memory_fraction=0.4,
+    ) == (1000 * 2 * 1 * kv_heads_per_rank * 8 * 2)
+
+
+def test_duplex_fc_tp2_example_config_compiles_two_rank_thinker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = ConfigManager.from_file(
+        str(
+            Path(__file__).parents[3]
+            / "examples"
+            / "configs"
+            / "minicpm_o5_5_duplex_fc_tp2.yaml"
+        )
+    ).config
+    assert isinstance(config, MiniCPMODuplexPipelineConfig)
+    thinker = config.stage_named("thinker")
+    assert thinker.tp_size == 2
+    assert thinker.gpu == [0, 1]
+    assert thinker.engine is not None and thinker.engine.ep_size == 2
+    assert config.stage_named("perception").gpu == 0
+    assert config.stage_named("speech").gpu == 0
+    assert config.stage_named("talker").gpu == 1
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.runtime_config.visible_device_count", lambda: 2
+    )
+    config = config.model_copy(
+        update={"endpoints": EndpointsConfig(base_path=str(tmp_path))}
+    )
+    prep = prepare_pipeline_runtime(config)
+    try:
+        assert prep.process_plan.tp_stage_to_processes == {
+            "thinker": ("thinker_tp0", "thinker_tp1")
+        }
+        assert prep.placement_plan.gpus[1].total_gpu_memory_fraction <= 1.0
+        groups = build_stage_groups(
+            config,
+            ctx=FakeMpContext(),
+            stages_cfg=prep.stages_cfg,
+            endpoints=prep.endpoints,
+            placement_plan=prep.placement_plan,
+            process_plan=prep.process_plan,
+        )
+    finally:
+        prep.runtime_dir.close()
+
+    thinker_group = next(group for group in groups if group.group_name == "thinker")
+    leader, follower = thinker_group.specs
+    assert (leader.role, leader.tp_rank) == ("leader", 0)
+    assert (follower.role, follower.tp_rank) == ("follower", 1)
+    assert (leader.placement_gpu_id, follower.placement_gpu_id) == (0, 1)
+    assert leader.factory_kwargs["tp_size"] == 2
+    assert follower.factory_kwargs["tp_size"] == 2
+    assert leader.factory_kwargs["nccl_port"] == follower.factory_kwargs["nccl_port"]
+    factory = native_stages.create_thinker_scheduler
+    for spec in (leader, follower):
+        kwargs = apply_typed_stage_kwargs(
+            factory,
+            spec.factory_kwargs,
+            spec.typed_kwargs,
+            stage_name="thinker",
+        )
+        kwargs = resolve_factory_signature_args(
+            factory,
+            kwargs,
+            defaults=spec.factory_arg_defaults,
+            require_gpu_id=spec.require_factory_gpu_id,
+            stage_name="thinker",
+        )
+        inspect.signature(factory).bind_partial(**kwargs)
+        assert kwargs["tp_rank"] == spec.tp_rank
+        assert kwargs["tp_size"] == 2
+        assert kwargs["nccl_port"] == leader.nccl_port
+        assert kwargs["server_args_overrides"]["ep_size"] == 2

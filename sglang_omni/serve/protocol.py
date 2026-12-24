@@ -234,6 +234,13 @@ class ChatCompletionRequest(BaseModel):
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
     seed: int | None = None
+    num_beams: int | None = Field(default=None, ge=1)
+    beam_width: int | None = Field(default=None, ge=1)
+    beam_search_diversity_rate: float | None = None
+    beam_search_diversity_mode: str | None = None
+    beam_search_length_penalty: float | None = None
+    beam_search_early_stopping: bool | str | None = None
+    logprobs: bool | None = None
 
     # Streaming
     stream: bool = False
@@ -262,6 +269,9 @@ class ChatCompletionRequest(BaseModel):
     video_total_pixels: int | None = None
     use_audio_in_video: bool | None = None
 
+    # Per-request multimodal processor overrides (vLLM OpenAI extension)
+    mm_processor_kwargs: dict[str, object] | None = None
+
     # Per-stage sampling overrides (sglang-omni specific)
     stage_sampling: dict[str, dict[str, object]] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
@@ -287,6 +297,22 @@ class ChatCompletionRequest(BaseModel):
         else:
             pass
         return self
+
+    @model_validator(mode="after")
+    def validate_beam_width(self) -> ChatCompletionRequest:
+        if (
+            self.num_beams is not None
+            and self.beam_width is not None
+            and self.num_beams != self.beam_width
+        ):
+            raise ValueError("num_beams and beam_width must agree when both are set")
+        else:
+            pass
+        return self
+
+    @property
+    def effective_beam_width(self) -> int | None:
+        return self.num_beams if self.num_beams is not None else self.beam_width
 
     @property
     def effective_max_tokens(self) -> int | None:
@@ -369,6 +395,28 @@ class RolloutSamplingParams(BaseModel):
     seed: int | None = None
     max_new_tokens: int | None = Field(default=None, ge=1)
     max_tokens: int | None = Field(default=None, ge=1)
+    num_beams: int | None = Field(default=None, ge=1)
+    beam_width: int | None = Field(default=None, ge=1)
+    beam_search_diversity_rate: float | None = None
+    beam_search_diversity_mode: str | None = None
+    beam_search_length_penalty: float | None = None
+    beam_search_early_stopping: bool | str | None = None
+
+    @model_validator(mode="after")
+    def validate_beam_width(self) -> RolloutSamplingParams:
+        if (
+            self.num_beams is not None
+            and self.beam_width is not None
+            and self.num_beams != self.beam_width
+        ):
+            raise ValueError("num_beams and beam_width must agree when both are set")
+        else:
+            pass
+        return self
+
+    @property
+    def effective_beam_width(self) -> int | None:
+        return self.num_beams if self.num_beams is not None else self.beam_width
 
 
 class RolloutMessage(BaseModel):
