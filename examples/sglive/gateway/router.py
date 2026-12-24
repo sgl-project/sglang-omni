@@ -14,7 +14,7 @@ from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.model_profiles import model_profile
-from gateway.session.phrases import DICTATION_THANKS
+from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -118,6 +118,82 @@ def dictation_prompt(desktop: bool) -> str:
         "them to do or stop something here, telling them what the user does right now (come in and sit down, 我马上过来, "
         "leave it over there, 不要辣的)."
     )
+
+
+# Added only for words that mention dictation, so every other request keeps its prompt.
+START_DICTATION_RULE = (
+    "\nstart_dictation_mode: the user tells you to turn on dictation mode now, in any wording (turn dictation on, "
+    "switch to dictation, 打开听写, 帮我开一下听写). In that mode everything they say next is typed. When text to type "
+    "follows in the same words, pass in skip the instruction at the start, copied exactly; otherwise an empty string. "
+    "This comes before the other rules, but it is not for words that only mention dictation: a question about it (how do "
+    "I turn on dictation), a setting, button, page or file with that name, a remark, a text to type, turning it off, or "
+    "not wanting it."
+)
+START_DICTATION_TOOL = tool(
+    "start_dictation_mode",
+    "Turn on dictation mode, which types everything the user says next",
+    {
+        "skip": {
+            "type": "string",
+            "description": "The instruction at the start, when text to type follows it",
+        }
+    },
+)
+STOP_DICTATION_PROMPT = (
+    "The user of a {target} is in dictation mode: what they say is typed as it is. The words are a speech transcript, so "
+    "names can be misheard (for example {vocabulary}). The next words mention dictation. Call exactly one tool.\n"
+    "stop_dictation_mode: the words, or the end of them, tell you to turn dictation mode off now, in any wording (turn "
+    "dictation off, that is enough dictation, 关掉听写, 听写到这里). Pass in command that instruction, copied exactly up to "
+    "the end of the words, without the text before it.\n"
+    "type_words: anything else. The words are part of the text: a statement or a question about dictation (how do I turn "
+    "dictation off), a quotation, a button or a setting with that name, a step in written instructions (press the button "
+    "to end dictation), a plan for later, telling someone else. When you are not sure, call type_words."
+)
+STOP_DICTATION_TOOLS = [
+    tool(
+        "stop_dictation_mode",
+        "Turn off dictation mode",
+        {
+            "command": {
+                "type": "string",
+                "description": "The instruction at the end of the words, copied exactly",
+            }
+        },
+    ),
+    tool("type_words", "Type the words as part of the text", {}),
+]
+
+
+def text_after(text: str, command: str) -> str:
+    """The words after the command that text starts with, or nothing when the model did not copy the command."""
+    command = command.strip(" ，,。.:：!！")
+    rest = text[len(command) :]
+    if (
+        not command
+        or text[: len(command)].casefold() != command.casefold()
+        or (rest[:1] in ASCII_WORD_CHARS and command[-1] in ASCII_WORD_CHARS)
+    ):
+        return ""
+    else:
+        # A dot after a space can start a word such as .NET.
+        return rest.lstrip(".").lstrip(" ，,。:：!！").rstrip()
+
+
+def text_before(text: str, command: str) -> str | None:
+    """The words before the command that text ends with, or None when the model did not copy the command."""
+    marks = " ，,。.:：!！?？"
+    text, command = text.rstrip(marks), command.strip(marks)
+    before = text[: len(text) - len(command)]
+    if (
+        not command
+        or text[len(before) :].casefold() != command.casefold()
+        or (
+            before and before[-1] in ASCII_WORD_CHARS and command[0] in ASCII_WORD_CHARS
+        )
+    ):
+        return None
+    else:
+        return before.rstrip()
 
 
 def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
@@ -444,25 +520,39 @@ async def route_request(
     vocabulary: str,
     reasoning: str | None = None,
     is_same_window: bool = True,
+    is_dictation_mode: bool = False,
 ) -> dict:
-    if (route := instant(text)) is not None:
+    if not is_dictation_mode and (route := instant(text)) is not None:
         return route
-    tools = router_tools(DESKTOP, MACOS or CLIENT)
+    tools = (
+        STOP_DICTATION_TOOLS
+        if is_dictation_mode
+        else router_tools(DESKTOP, MACOS or CLIENT)
+    )
     target = (
         ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
     )
     session = "\n".join(log) or "(nothing yet)"
-    if is_same_window and is_dictating(log):
+    if is_dictation_mode:
+        prompt = STOP_DICTATION_PROMPT
+    elif is_same_window and is_dictating(log):
         prompt = dictation_prompt(DESKTOP)
         prompt += MESSAGE_THANKS_RULE if THANKS.search(text) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
+    if not is_dictation_mode and DICTATION_MENTION.search(text):
+        prompt += START_DICTATION_RULE
+        tools = [*tools, START_DICTATION_TOOL]
+    else:
+        pass
     body = {
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": (
-            tools + [CLICK_COUNT_TOOL, SEQUENCE_TOOL] if EXPLICIT_CLICK_COUNT else tools
+            tools + [CLICK_COUNT_TOOL, SEQUENCE_TOOL]
+            if EXPLICIT_CLICK_COUNT and not is_dictation_mode
+            else tools
         ),
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
@@ -563,7 +653,20 @@ async def route_request(
     if route["action"] == "open_app" and re.search(r"\w", route.pop("rest", "")):
         # Small models open the app whatever OPEN_APP_RULE says, but they do name what they would drop.
         return {"action": "look"}
-    if route["action"] == "dictate":
+    if route["action"] == "start_dictation_mode":
+        return {
+            "action": "start_dictation_mode",
+            "text": text_after(text, str(route.get("skip", ""))),
+        }
+    elif route["action"] == "stop_dictation_mode":
+        before = text_before(text, str(route["command"]))
+        # The user's words are kept when it is unclear which of them were the command.
+        return (
+            {"action": "type_words"}
+            if before is None
+            else {"action": "stop_dictation_mode", "text": before}
+        )
+    elif route["action"] == "dictate":
         # Note (Jiaxin Deng): the typed text is cut from the transcript, never regenerated: this model miscopies
         # characters, and decoding a long dictation would cost about 13 ms a token.
         skip = route.get("skip", "").strip(" ，,。:：")

@@ -142,6 +142,22 @@ HELD_CLICK_LINE = re.compile(
     rf"^click\s+((?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*)\s+(?=#?-?\d)", re.IGNORECASE
 )
 
+# Actions the model can mark with "ask" in front, so the user confirms them first.
+ASKABLE = (
+    "click",
+    "double_click",
+    "drag",
+    "long_press",
+    "select",
+    "enter",
+    "key",
+    "hold",
+)
+# Stricter inside a typed text, where "ask key customers" is a line of the text.
+ASK_IN_TEXT = re.compile(
+    r"ask\s+(?:enter[.。]?|key\s+\S+|(?:click|double|drag|hold|select)\s.*\d.*)"
+)
+
 
 def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
@@ -151,7 +167,9 @@ def is_command(line: str, in_text: bool = False) -> bool:
         kind = kind[:-1]
     else:
         pass
-    if kind == "note":
+    if kind == "ask":
+        return bool(ASK_IN_TEXT.fullmatch(cleaned)) if in_text else is_command(rest)
+    elif kind == "note":
         # "note that ..." is ordinary prose, so inside a typed text or a question it stays text.
         return NOTES and not in_text
     elif kind == "drag":
@@ -188,7 +206,13 @@ def split_point(rest: str) -> tuple[str, str, str]:
 def parse_action(line: str) -> dict:
     cleaned = line.strip().strip("`").strip()
     kind, _, payload = cleaned.partition(" ")
-    if kind in ("type_json", "append_json"):
+    if kind == "ask":
+        action = parse_action(payload)
+        if action["action"] not in ASKABLE:
+            raise ValueError(f"nothing to confirm: {line!r}")
+        else:
+            return {**action, "ask": True}
+    elif kind in ("type_json", "append_json"):
         # Note (Jinyan): splitlines also splits valid JSON string characters U+2028 and U+2029.
         text = json.loads(payload)
         if not isinstance(text, str):

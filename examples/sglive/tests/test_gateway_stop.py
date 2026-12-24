@@ -80,16 +80,16 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             await gateway.pending
             await server.client_socket(leaving_client)
 
-            gateway.start_text("Still dictating.", 0.0)
+            gateway.start_text("Still talking.", 0.0)
             await gateway.pending
-            self.page.keyboard.type.assert_awaited_once_with("Still dictating.")
+            self.page.keyboard.type.assert_awaited_once_with("Still talking.")
             router.assert_not_awaited()
 
             await server.client_socket(remaining_client)
             gateway.start_text("Open settings.", 0.0)
             await gateway.pending
 
-        self.page.keyboard.type.assert_awaited_once_with("Still dictating.")
+        self.page.keyboard.type.assert_awaited_once_with("Still talking.")
         router.assert_awaited_once()
         self.assertEqual(router.await_args.args[3], "Open settings.")
 

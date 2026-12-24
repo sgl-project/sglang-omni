@@ -62,6 +62,10 @@ def trace(line: str) -> None:
 class Speech:
     """The part of the gateway that listens."""
 
+    def notify_speech_change(self) -> None:
+        self.speech_event.set()
+        self.speech_event = asyncio.Event()
+
     def drop_speech(self) -> None:
         """Forget an utterance that is cut off."""
         if len(self.speech) > NOISE_WINDOW_CHUNKS - NOISE_QUIETEST_CHUNKS:
@@ -69,6 +73,7 @@ class Speech:
         else:
             pass
         self.speech.clear()
+        self.notify_speech_change()
 
     def hold(self) -> None:
         if self.pending:
@@ -248,9 +253,12 @@ class Speech:
                 self.pending.cancel()
                 self.pending = None
             self.speech.append(pcm)
+            self.speech_generation += 1
             if self.screen and not self.screen_task:
                 self.screen_task = asyncio.create_task(self.prefill_screen(self.screen))
             self.silence_s = 0.0
+            self.last_speech_end = None
+            self.notify_speech_change()
             if self.partials:
                 if starting:
                     self.listen_ahead.reset()
@@ -279,8 +287,21 @@ class Speech:
             self.speech.append(pcm)
             self.silence_s += seconds
             spoken_s = len(self.speech) * seconds - self.silence_s
+            needs_local_asr = (
+                not (self.front_delegate_ready and self.front is not None)
+                or self.dictating
+                or bool(self.pending_confirm and not self.pending_confirm.done())
+                or self.pending_question is not None
+                or bool(self.task and not self.task.done())
+                or self.consumed_speech_reason is not None
+            )
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
+            if (
+                needs_local_asr
+                and self.silence_s >= VAD_EARLY_S
+                and not self.pending
+                and spoken_s >= 0.1
+            ):
                 # Note (Jiaxin Deng): from here a capture or a new prefill would delay the router and step 0.
                 self.pause_screen()
                 self.utterance_final = asyncio.Event()
@@ -296,6 +317,7 @@ class Speech:
                     )
                 )
             if self.silence_s >= VAD_SILENCE_S:
+                self.last_speech_end = time.perf_counter() - self.silence_s
                 self.speech = []
                 self.preroll.clear()
                 if self.pending:
@@ -304,6 +326,7 @@ class Speech:
                         self.pending = None
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
+            self.notify_speech_change()
 
         if self.front:
             await self.front_send(

@@ -84,6 +84,16 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+    route_request = routing.route_request
+
+    async def route(*args, **options) -> dict:
+        # In dictation mode, words that mention dictation are part of the text unless a test says otherwise.
+        if options.get("is_dictation_mode"):
+            return {"action": "type_words"}
+        else:
+            return await route_request(*args, **options)
+
+    monkeypatch.setattr(routing, "route_request", route)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
