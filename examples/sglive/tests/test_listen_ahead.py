@@ -160,6 +160,20 @@ async def pause(session: Session) -> asyncio.Task:
     return request
 
 
+def test_dictation_start_with_nonbreaking_space_does_not_draft() -> None:
+    """A partial start command should not be planned as a browser action."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        try:
+            planner = listen_ahead.ListenAhead(gateway)
+            assert not planner.can_draft("Start dictation\u00a0please.")
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 def test_flag_off_changes_nothing() -> None:
     async def check(session: Session) -> None:
         assert session.gateway.listen_ahead is None

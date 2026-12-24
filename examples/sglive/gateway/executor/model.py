@@ -12,6 +12,7 @@ import httpx
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
     TOOL_CALL,
+    ActionText,
     is_command,
     parse_action,
     parse_tool_call,
@@ -197,6 +198,7 @@ class ModelCalls:
             "stream_options": {"include_usage": True, "continuous_usage_stats": True},
         }
         content, yielded, self.thinking = "", 0, ""
+        action_text = ActionText()
         pending: dict[int, ToolCall] = {}
         calls_finished = False
         async with client.stream(
@@ -236,7 +238,7 @@ class ModelCalls:
                         calls_finished = bool(finish)
                         continue
                 else:
-                    content += delta.get("content") or ""
+                    content += action_text.feed(delta.get("content") or "")
                 calls = TOOL_CALL.findall(content.split("</think>")[-1])
                 while yielded < min(len(calls), CALLS_PER_STEP):
                     call = "<function={}>{}</function>".format(*calls[yielded])
@@ -294,6 +296,7 @@ class ModelCalls:
         # Before the request, so a step that is interrupted or fails is in the log too.
         self.dump_told(text)
         pending, yielded, done, leaked = "", 0, None, False
+        action_text = ActionText()
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
         question: list[str] = []
@@ -327,7 +330,7 @@ class ModelCalls:
                 pass
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
-                    pending += delta
+                    pending += action_text.feed(delta)
                     while "</think>" in pending and not self.reasoning:
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
                         # unfinished work. As a stop string it would also end a model that thinks before it acts.

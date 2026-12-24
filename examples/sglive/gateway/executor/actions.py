@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+from dataclasses import dataclass
+from typing import Literal
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
 from gateway.executor.options import DESKTOP, MACOS, NOTES
@@ -30,6 +32,41 @@ ENDS_STEP = (
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
+
+
+@dataclass(kw_only=True)
+class ActionText:
+    """Skip leading think blocks before a line or XML call can be dispatched."""
+
+    state: Literal["prefix", "thinking", "actions"] = "prefix"
+    tail: str = ""
+
+    def feed(self, delta: str) -> str:
+        if self.state == "actions":
+            return delta
+        else:
+            text = self.tail + delta
+        while True:
+            if self.state == "thinking":
+                before, closing, text = text.partition("</think>")
+                if not closing:
+                    # Only a split closing tag can matter in the next delta.
+                    self.tail = before[-(len("</think>") - 1) :]
+                    return ""
+                else:
+                    self.state = "prefix"
+            else:
+                prefix = text.lstrip()
+                if prefix.startswith("<think>"):
+                    self.state = "thinking"
+                    text = prefix.removeprefix("<think>")
+                elif "<think>".startswith(prefix):
+                    self.tail = prefix
+                    return ""
+                else:
+                    self.state = "actions"
+                    self.tail = ""
+                    return text
 
 
 def parse_tool_call(content: str) -> dict:

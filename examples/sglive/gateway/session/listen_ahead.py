@@ -162,7 +162,7 @@ class ListenAhead:
         gateway = self.gateway
         return not (
             gateway.dictating
-            or phrases.DICTATION_ON.match(text)
+            or phrases.match_dictation_start(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
             or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS
