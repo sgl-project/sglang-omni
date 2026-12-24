@@ -1313,6 +1313,206 @@ def test_a_button_whose_row_is_gone_is_not_mistaken_for_the_next(
     run_script(monkeypatch, [reply + "\n", "done"], check, rows)
 
 
+NESTED = """<body style="margin:0"><div id=place></div><script>window.pressed = '';
+const place = document.querySelector('#place');
+const frame = parent => {
+  const f = document.createElement('iframe');
+  f.style.cssText = 'display:block;border:10px solid white;width:800px;height:400px';
+  parent.append(f);
+  f.contentDocument.body.style.margin = 0;
+  return f.contentDocument.body;
+};
+const shadow = parent => parent.appendChild(parent.ownerDocument.createElement('div')).attachShadow({mode: 'open'});
+const root = ROOT;
+root.innerHTML = '<style>div{height:100px;display:flex}button{width:200px}span{margin-left:300px}</style>' +
+  [...'abcd'].map(n => `<div><button onclick="top.pressed += this.nextSibling.textContent">Archive</button><span>${n}</span></div>`).join('')
+</script></body>"""
+
+
+@pytest.mark.parametrize(
+    "root", ["frame(place)", "shadow(place)", "shadow(frame(frame(place)))"]
+)
+@pytest.mark.parametrize(
+    "change,pressed",
+    [
+        ("root.querySelector('div').remove()", ""),
+        (COVER.replace("COLOR", "'transparent'"), ""),
+        ("root.innerHTML += ''", "b"),
+        ("1", "b"),
+    ],
+)
+@pytest.mark.parametrize("control", [True, False])
+def test_a_row_inside_a_frame_or_a_shadow_root_is_looked_up_too(
+    monkeypatch: pytest.MonkeyPatch, root: str, change: str, pressed: str, control: bool
+) -> None:
+    content = NESTED.replace("ROOT", root)
+    if not control:
+        # The name first, then a paragraph that takes the click and does not say so.
+        button = '<button onclick="top.pressed += this.nextSibling.textContent">Archive</button>'
+        assert button in content
+        content = (
+            content.replace(button, "")
+            .replace(
+                "<span>${n}</span>",
+                '<span>${n}</span><p onclick="top.pressed += this.previousSibling.textContent">Archive</p>',
+            )
+            .replace("span{margin-left:300px}", "p{margin:0;width:200px}")
+        )
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the change.
+            await self.page.evaluate(f"() => {{ {change} }}")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(
+        monkeypatch,
+        ["click 50 200\n", "done"],
+        check,
+        content,
+    )
+
+
+SEATS = """<body style="margin:0"><style>text{font-size:16px}</style><svg id=plan width=900 height=600></svg><script>
+window.pressed = ''; let rows = ['B', 'C', 'D'], cols = [1, 2, 3], note = '', free = '';
+const draw = () => { plan.innerHTML = cols.map((c, x) => `<text x=${x * 100 + 215} y=20>${c}</text>`).join('') +
+  rows.map((r, y) => `<text x=20 y=${y * 100 + 105}>${r}</text><text x=150 y=${y * 100 + 105}>${free}</text>` + cols.map((c, x) =>
+    `<rect id=${r}${c} x=${x * 100 + 200} y=${y * 100 + 70} width=50 height=50 fill=#9cf />`).join('')).join('') +
+  `<text x=600 y=205>${note}</text>` };
+plan.onclick = e => { pressed += e.target.id };
+draw()</script></body>"""
+
+
+@pytest.mark.parametrize(
+    "change,pressed",
+    [
+        # A seat is no control and all seats look alike; only the letter and the number beside them tell.
+        ("rows.unshift('A')", ""),
+        ("cols.unshift(0)", ""),
+        ("rows.push('E')", "C2"),
+        ("note = '12:01'", "C2"),
+    ],
+)
+@pytest.mark.parametrize("y", [244, 265])
+# Rows can all end in the same number of free seats, which then does not tell them apart.
+@pytest.mark.parametrize("free", ["", "3"])
+def test_a_shape_that_is_no_control_is_told_by_the_words_beside_it(
+    monkeypatch: pytest.MonkeyPatch, change: str, pressed: str, y: int, free: str
+) -> None:
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the change.
+            await self.page.evaluate(f"() => {{ {change}; draw() }}")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(
+        monkeypatch,
+        [f"click 255 {y}\n", "done"],
+        check,
+        SEATS.replace("free = ''", f"free = '{free}'"),
+    )
+
+
+@pytest.mark.parametrize(
+    "after,pressed",
+    [
+        # The page counts the seats taken, right above the next one.
+        ("count.textContent = `Taken: ${taken}`", "B1C1D1"),
+        # A row that is sold out goes away, or the next page of rows takes its place.
+        ("rows.shift(); draw()", "B1"),
+        ("rows = ['X', 'Y', 'Z']; draw()", "B1"),
+    ],
+)
+def test_seats_taken_by_one_reply_are_not_skipped_for_the_count_they_change(
+    monkeypatch: pytest.MonkeyPatch, after: str, pressed: str
+) -> None:
+    content = SEATS.replace(
+        "pressed += e.target.id", f"pressed += e.target.id; taken++; {after}"
+    )
+    content = content.replace(
+        "window.pressed = '';", "window.pressed = ''; let taken = 0;"
+    )
+    content = content.replace("y=20>", "y=-9>").replace(
+        "<svg",
+        "<p id=count style='position:absolute;margin:0;left:200px;top:20px'>Taken: 0</p><svg",
+        1,
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (pressed == "B1")
+
+    reply = "click 175 119\nclick 175 244\nclick 175 369\n"
+    run_script(monkeypatch, [reply, "done"], check, content)
+
+
+CARDS = """<body style="margin:0"><style>.card{position:absolute;width:200px;height:60px}.card div{margin-left:20px;width:90px;height:30px}</style>
+<div id=cards></div><script>window.pressed = ''; let names = ['Ada', 'Ben', 'Cleo', 'Dan', 'Eve', 'Finn'];
+const draw = () => { cards.innerHTML = names.map((n, i) => `<div class=card style="left:${i % 3 * 200}px;top:${100 + (i / 3 | 0) * 60}px">` +
+  `<span>${n}</span><div data-name=${n}>Delete</div></div>`).join('') };
+cards.onclick = e => { if (e.target.dataset.name) { pressed += e.target.dataset.name + ' '; CHANGE } };
+draw()</script></body>"""
+SHEET = """if (!window.sheet) { sheet = document.createElement('div'); sheet.textContent = 'Please wait';
+sheet.style.cssText = 'position:fixed;inset:0;background:#fff'; sheet.onclick = () => { pressed += 'sheet' }; document.body.append(sheet) }"""
+
+
+@pytest.mark.parametrize(
+    "change,pressed",
+    [
+        # Every card says Delete, and the cards above say it closer to the click than the card says its own name.
+        ("names = names.filter(n => n !== 'Ada'); draw()", "Ada "),
+        # The words are still in the page, under a sheet that the first click has opened.
+        (SHEET, "Ada "),
+        ("draw()", "Ada Eve "),
+    ],
+)
+def test_a_second_click_beside_repeated_or_covered_words_is_checked_too(
+    monkeypatch: pytest.MonkeyPatch, change: str, pressed: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (pressed == "Ada ")
+
+    # Cards 1 and 5, on their Delete.
+    reply = "click 51 168\nclick 207 242\n"
+    run_script(monkeypatch, [reply, "done"], check, CARDS.replace("CHANGE", change))
+
+
+def test_a_second_click_in_a_dense_grid_goes_by_the_name_of_its_own_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The name in the card below is closer in height to the click, and the longer name above reaches further towards it.
+    dense = CARDS.replace(
+        "['Ada', 'Ben', 'Cleo', 'Dan', 'Eve', 'Finn']",
+        "['Ada', 'Beatrice', 'Cleo', 'Dan', 'Eve', 'Finn', 'Gus', 'Hal', 'Ivy']",
+    )
+    dense = dense.replace("(i / 3 | 0) * 60", "(i / 3 | 0) * 44")
+    swap = "if (names[3] === 'Dan') { [names[3], names[4]] = ['Eve', 'Dan']; draw() }"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == "Ada "
+        assert "SKIPPED" in texts[1]
+
+    # Cards 1 and 5, on their Delete.
+    reply = "click 31 160\nclick 188 225\n"
+    run_script(monkeypatch, [reply, "done"], check, dense.replace("CHANGE", swap))
+
+
 def test_reading_the_focus_does_not_wait_for_a_site_that_never_answers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1482,11 +1682,23 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
             )
             for hidden in ("visibility:hidden", "opacity:0;pointer-events:none")
         ),
-        # What a frame or a shadow root shows cannot be told from outside: like a video, it is known by its place.
+        # A reply is still being written above a Stop that is no control.
+        (
+            f'<p id=t style="position:absolute;left:100px;top:70px;margin:0;font-size:20px">The</p><div style="{BOX}" {CLICKED}>Stop</div>',
+            "n => { t.textContent += ' answer is long'.split(' ', 4)[n] || '' }",
+            True,
+        ),
+        # Without a control in it, a frame or a shadow root is like a video: known by its place.
+        (
+            f'<div style="{BOX}" {CLICKED}><iframe id=t style="border:0;width:200px;height:60px"></iframe></div>',
+            "n => { t.contentDocument.body.innerHTML = '<p style=font-size:30px;margin:0 onclick=parent.clicks=1>' + 'WiM'[n - 1].repeat(5) }",
+            True,
+        ),
+        # A button in it is read, as one outside is: it says something else each time.
         (
             f'<div style="{BOX}" {CLICKED}><iframe id=t style="border:0;width:200px;height:60px"></iframe></div>',
             "n => { t.contentDocument.body.innerHTML = '<button style=font-size:30px;width:100% onclick=parent.clicks=1>' + 'WiM'[n - 1].repeat(5) }",
-            True,
+            False,
         ),
         (
             f'<div style="{BOX}" {CLICKED}><div id=t></div></div>',
@@ -1526,7 +1738,9 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
         "transparent",
         "hidden-dialog",
         "faded-dialog",
+        "reply-above",
         "frame",
+        "button-in-a-frame",
         "shadow",
         "another-frame",
         "frame-of-another-page",
