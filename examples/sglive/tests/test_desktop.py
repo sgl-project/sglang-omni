@@ -4084,7 +4084,7 @@ def test_a_scroll_waits_for_the_panel_over_its_place(
         macos, "window_frames", lambda *args, **kwargs: [(80, 40, 100, 60)]
     )
     # The pointer itself is away from the panel.
-    monkeypatch.setattr(macos.Q, "CGEventGetLocation", lambda _: Mock(x=5, y=5))
+    monkeypatch.setattr(macos.Q, "CGEventGetLocation", lambda _: (5.0, 5.0))
     scroll = {"action": "scroll", "x": 900, "y": 500, "dy": 300}
     assert page.panel_overlaps(target, scroll)
     assert not page.panel_overlaps(target, {**scroll, "x": 100})

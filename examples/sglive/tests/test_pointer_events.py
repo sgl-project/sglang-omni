@@ -119,6 +119,7 @@ def test_a_scroll_at_a_place_on_a_moving_page(
         page_ready=AsyncMock(return_value=False),
         elements=AsyncMock(return_value=[]),
         pointer_position=Mock(return_value=(350, 500)),
+        apps_on_other_screens=Mock(return_value=[]),
         action_hits=AsyncMock(return_value=(None,)),
         act=AsyncMock(return_value={"desktop_point": (850, 600)}),
     )
