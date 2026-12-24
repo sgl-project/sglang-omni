@@ -64,7 +64,7 @@ public enum PressRules {
                                           hit: (CGPoint) -> T.Element?) -> Result<PressFound, ScreenMiss> {
         let element = listed.element
         guard let place = tree.rect(element), place.size.width > 0, place.size.height > 0,
-              ScreenRules.roles[role(element, in: tree)] == listed.control.role,
+              ScreenRules.kind(role: role(element, in: tree), subrole: tree.string(element, "AXSubrole") ?? "") == listed.control.role,
               label(element, in: tree) == listed.control.name else { return .failure(.moved) }
         guard (tree.number(element, "AXEnabled") ?? 1) != 0 else { return .failure(.disabled) }
         let point = CGPoint(x: place.midX, y: place.midY)

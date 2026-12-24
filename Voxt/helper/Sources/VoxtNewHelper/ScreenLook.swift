@@ -161,6 +161,10 @@ struct AXTree: ScreenTree {
         return found
     }
 
+    func element(_ e: AXUIElement, _ attribute: String) -> AXUIElement? {
+        Self.timed(Browser.element(read(e, attribute)))
+    }
+
     func rect(_ e: AXUIElement) -> CGRect? {
         var origin = CGPoint.zero
         var size = CGSize.zero
