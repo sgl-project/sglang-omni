@@ -41,7 +41,7 @@ from gateway.session.tts import (
 # note (Wilson Zheng): people pause longer than httpx's 5 s between two spoken requests, and a new connection to a hosted endpoint took 0.6 s.
 HTTP_LIMITS = httpx.Limits(keepalive_expiry=60)
 # note (Wilson Zheng): an SGLang server closes after 5 s idle; a request sent around then failed in 36 of 150 tries through an SSH tunnel.
-# Note (Jiaxin Deng): so the first retry is immediate. The second gives a busy or restarting server time, as one 503 ended the whole task.
+# Note (Jiaxin Deng): so the first retry is immediate; the second gives a restarting server time. A 429 needs a longer wait, and by then the screenshot is old.
 RETRY_PAUSES_S = (0, 1)
 # A gateway inside a signed app must write outside the app: a new file in there breaks the signature.
 # Note (Wilson Zheng): a desktop session names the user's own windows and texts, so it is kept only with --dump-dir.
@@ -61,7 +61,7 @@ MEMORY_BUDGET_CHARACTERS = 2000
 
 
 class ModelClient(httpx.AsyncClient):
-    """Sends a request again when the model server dropped or refused it before any part of a reply."""
+    """Sends a request again when the model server dropped it or failed before any part of a reply."""
 
     async def send(self, request: httpx.Request, **options: bool) -> httpx.Response:
         for pause_s in RETRY_PAUSES_S:
@@ -70,7 +70,7 @@ class ModelClient(httpx.AsyncClient):
             except (httpx.NetworkError, httpx.RemoteProtocolError):
                 pass
             else:
-                if response.status_code != 429 and response.status_code < 500:
+                if response.status_code < 500:
                     return response
                 await response.aclose()
             await asyncio.sleep(pause_s)

@@ -95,14 +95,22 @@ def test_request_on_a_connection_the_server_just_closed_is_sent_again(
     ("failures", "requests", "status"),
     [
         ([503], 2, 200),
-        ([429, 502], 3, 200),
+        ([503, 502], 3, 200),
         ([httpx.ConnectError("refused"), httpx.ReadError("reset")], 3, 200),
         ([503, 503, 503], 3, 503),
+        ([429], 1, 429),
         ([400], 1, 400),
     ],
-    ids=["busy once", "busy twice", "unreachable twice", "down", "bad request"],
+    ids=[
+        "busy once",
+        "busy twice",
+        "unreachable twice",
+        "down",
+        "rate limit",
+        "bad request",
+    ],
 )
-def test_request_the_server_refused_for_now_is_sent_again(
+def test_request_the_server_failed_is_sent_again(
     monkeypatch: pytest.MonkeyPatch,
     failures: list[int | httpx.TransportError],
     requests: int,
