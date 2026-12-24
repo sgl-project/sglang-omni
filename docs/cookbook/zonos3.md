@@ -235,9 +235,9 @@ The Apache-2.0 DFlash2 draft [wilsonzheng0327/ZONOS3-Small-dflash2](https://hugg
 
 | Workload | Draft setting | 1 | 4 | 8 | 16 |
 |---|---|---|---|---|---|
-| Chat | 4 requests (default) | 241 (1.71x) | 570 (1.48x) | 570 (0.98x) | 575 (0.69x) |
-| Chat | 12 requests | 240 (1.70x) | 567 (1.48x) | 801 (1.39x) | 1004 (1.20x) |
-| ASR | 4 requests (default) | 335 (2.74x) | 646 (2.24x) | 683 (1.69x) | 684 (1.22x) |
-| ASR | 12 requests | 339 (2.77x) | 656 (2.27x) | 884 (2.19x) | 1093 (1.94x) |
+| Chat | 4 requests (default) | 254 (1.71x) | 605 (1.50x) | 612 (0.99x) | 616 (0.69x) |
+| Chat | 12 requests | 254 (1.70x) | 610 (1.51x) | 842 (1.36x) | 1105 (1.24x) |
+| ASR | 4 requests (default) | 353 (2.70x) | 663 (2.11x) | 714 (1.59x) | 713 (1.17x) |
+| ASR | 12 requests | 356 (2.72x) | 673 (2.14x) | 899 (2.00x) | 1134 (1.85x) |
 
-With the 12-request setting, GSM8K accuracy over all 1,319 test questions is 85.6% with the draft and 85.2% without, and WER on the 200 clips is 1.2-1.3% with and without the draft. The draft has not been measured on two GPUs or on H100.
+With the 12-request setting, GSM8K accuracy over all 1,319 test questions is 85.7% with the draft and 85.2% without, and WER on the 200 clips is 1.2-1.3% with and without the draft. The draft has not been measured on two GPUs or on H100.
