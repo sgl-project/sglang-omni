@@ -38,7 +38,10 @@ type player struct {
 	replies chan any
 }
 
-type recordedScreen struct{ next Result }
+type recordedScreen struct {
+	Screen // no looks and clicks
+	next   Result
+}
 
 // Type waits until it is cancelled if the recording says that it was. The hand
 // has to know why.
