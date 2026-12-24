@@ -64,6 +64,8 @@ add_library(common STATIC
   src/common/audio_chunks.cpp
   src/common/campplus.cpp
   src/common/campplus_weights.cpp
+  src/common/chunk_decoder.cpp
+  src/common/cohere_language.cpp
   src/common/dflash_draft.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
@@ -73,6 +75,7 @@ add_library(common STATIC
   src/common/layers.cpp
   src/common/nemo_features.cpp
   src/common/npz.cpp
+  src/common/previewed_realtime.cpp
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
   src/common/reference_audio.cpp
@@ -231,6 +234,20 @@ set_target_properties(cohere_transcribe_server cohere_transcribe PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
   INSTALL_RPATH "@loader_path")
 install(TARGETS cohere_transcribe_server cohere_transcribe RUNTIME DESTINATION bin)
+# Cohere Transcribe 2: cohere2_transcribe_server, with the transcription API and
+# a realtime API of refreshed segments, and its parity tool.
+add_library(cohere2_asr STATIC src/cohere2/cohere2_model.cpp src/cohere2/cohere2_transcriber.cpp
+  src/cohere2/cohere2_realtime.cpp)
+target_link_libraries(cohere2_asr PUBLIC common)
+target_compile_options(cohere2_asr PRIVATE -Wall -Wextra)
+add_executable(cohere2_transcribe_server src/cohere2/cohere2_transcribe_server.cpp)
+target_link_libraries(cohere2_transcribe_server PRIVATE cohere2_asr asr_service)
+add_executable(cohere2_transcribe tools/cohere2_transcribe.cpp)
+target_link_libraries(cohere2_transcribe PRIVATE cohere2_asr)
+set_target_properties(cohere2_transcribe_server cohere2_transcribe PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path"
+  INSTALL_RPATH "@loader_path")
+install(TARGETS cohere2_transcribe_server cohere2_transcribe RUNTIME DESTINATION bin)
 # Note (Dayuxiaoshui): MOSS-Transcribe-Diarize on Qwen3-ASR's decoder, WAV and
 # form handling, with its own server and parity tool.
 add_library(moss_asr STATIC src/moss/moss_model.cpp src/moss/moss_transcriber.cpp src/moss/moss_realtime.cpp)
@@ -654,6 +671,12 @@ add_executable(gpt_sovits_generator_test EXCLUDE_FROM_ALL tests/gpt_sovits_gener
 target_link_libraries(gpt_sovits_generator_test PRIVATE gpt_sovits)
 target_compile_options(gpt_sovits_generator_test PRIVATE -Wall -Wextra)
 set_target_properties(gpt_sovits_generator_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
+
+add_executable(cohere2_realtime_test EXCLUDE_FROM_ALL tests/cohere2_realtime_test.cpp)
+target_link_libraries(cohere2_realtime_test PRIVATE cohere2_asr)
+target_compile_options(cohere2_realtime_test PRIVATE -Wall -Wextra)
+set_target_properties(cohere2_realtime_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};@loader_path")
 
 add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
