@@ -53,11 +53,11 @@ type SpeakerSuggestion struct {
 // confirmed proposal may reach the snapshot-checked UPDATE.
 func (m *Manager) FillSpeakers(ctx context.Context, id string, confirm func([]SpeakerSuggestion) bool) (int, error) {
 	m.mu.Lock()
-	if m.finalizing[id] || m.id == id && m.state.Active() {
+	if _, running := m.finalizing[id]; running || m.id == id && m.state.Active() {
 		m.mu.Unlock()
 		return 0, ErrBusy
 	}
-	m.finalizing[id] = true
+	m.finalizing[id] = finalPass{since: m.cfg.Now()}
 	cfg := m.cfg
 	m.mu.Unlock()
 	defer m.releaseFinalPass(id)

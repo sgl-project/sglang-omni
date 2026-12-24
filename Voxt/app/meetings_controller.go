@@ -44,6 +44,7 @@ type meetingsView struct {
 	hasMore    bool
 	detail     *meetingDetail
 	detailView *meetingDetailViewState
+	followUps  map[string]*strings.Builder
 	typing     summaryTyping
 	// The detail's other inputs that change outside its own events, to rebuild it when they do.
 	detailMTD    bool
@@ -51,6 +52,7 @@ type meetingsView struct {
 	detailActive bool
 	// detailFinishing: meetingFinishingSince of the open meeting
 	detailFinishing time.Time
+	detailPercent   int // meetingFinishingPercent of the open meeting
 	locale          string
 	translator      *i18n.Translator
 	listItems       []meetingItemViewState
@@ -145,7 +147,8 @@ func (a *app) prepareMeetingsPage() {
 		if a.mv.detailView == nil || a.mv.detailView.CanUseLLM != canUseLLM || a.mv.locale != i18n.Locale() ||
 			a.mv.detailVoice != (a.voiceModel.Load() != nil) ||
 			a.mv.detailMTD != a.meetingMTDInstalled() || a.mv.detailActive != a.meetingActive() ||
-			!a.mv.detailFinishing.Equal(a.meetingFinishingSince(a.mv.detail.id)) {
+			!a.mv.detailFinishing.Equal(a.meetingFinishingSince(a.mv.detail.id)) ||
+			a.mv.detailPercent != a.meetingFinishingPercent(a.mv.detail.id) {
 			a.rebuildMeetingDetail()
 		}
 		if a.mvUI.detail == nil {
@@ -184,11 +187,13 @@ func (a *app) meetingsPageModel(now time.Time) meetingsViewState {
 		Read: a.mv.read, Loading: a.mv.loading, Error: a.mv.err, Query: a.mvUI.query,
 		Page: a.mvUI.page, HasMore: a.mv.hasMore, Active: a.meetingActive(), SettingsAvailable: true,
 		MeetingCount: len(a.mv.list), Items: a.mv.listItems, Detail: a.mv.detailView,
+		NextContext: a.prefs.Features.Meeting.NextContext,
 	}
 	return state
 }
 
 func (a *app) closeMeetingDetail() {
+	a.flushMeetingContext()
 	a.stopMeetingPlayback()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.mv.detail, a.mv.detailView = nil, nil

@@ -104,7 +104,7 @@ func meetingAskView(c *ui.Context, state meetingAskViewState, actions meetingAsk
 			meetingAskRow(c, state, actions)
 		})
 		if (over || state.MenuOpen || state.End) && !state.Compact {
-			meetingAskCloseButton(c, state, actions)
+			overlayCloseButton(c, state.CloseLabel, false, actions.dismissMeetingAsk)
 		}
 	})
 }
@@ -213,13 +213,18 @@ func meetingAskMenu(c *ui.Context, state meetingAskViewState, actions meetingAsk
 	ui.Box(c).Height(1).Shrink(0).Margin(meetingAskMenuPad, 0, 0).Background(line)
 }
 
-// meetingAskCloseButton sits on the card's top left corner, half outside
+// overlayCloseButton sits on the card's top corner, half outside
 // it, in the shadow's margin.
-func meetingAskCloseButton(c *ui.Context, state meetingAskViewState, actions meetingAskActions) {
+func overlayCloseButton(c *ui.Context, label string, right bool, dismiss func()) {
 	k := tok(c.Theme())
 	offset := float32(layout.Pad) - meetingAskClose/2 + 2
-	button := ui.ButtonBase(c.Key("ask-close")).Absolute().Left(offset).Top(offset).Size(meetingAskClose, meetingAskClose).
-		Radius(meetingAskClose/2).Center().Label(state.CloseLabel).Tooltip(state.CloseLabel).Border(1, k.OverlayLine)
+	button := ui.ButtonBase(c.Key("ask-close")).Absolute().Top(offset).Size(meetingAskClose, meetingAskClose).
+		Radius(meetingAskClose/2).Center().Label(label).Tooltip(label).Border(1, k.OverlayLine)
+	if right {
+		button.Right(offset)
+	} else {
+		button.Left(offset)
+	}
 	fill := k.OverlayFace
 	if button.Hovered() {
 		fill = k.OverlayFace.Mix(ovInk(c, 1), 0.16)
@@ -227,6 +232,6 @@ func meetingAskCloseButton(c *ui.Context, state meetingAskViewState, actions mee
 	if button.Background(fill).Children(func() {
 		ui.Icon(c, icons.Close.Linear).Size(11, 11).TextColor(ovText(c)).Shrink(0)
 	}).Clicked() {
-		actions.dismissMeetingAsk()
+		dismiss()
 	}
 }

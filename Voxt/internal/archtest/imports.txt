@@ -33,6 +33,8 @@ dsp vad
 fileasr asr
 fileasr historyapi
 fileasr meeting
+harness appbundle
+harness foldersnap
 helper core
 helper helper/proto
 helper/helpertest helper/proto
@@ -80,6 +82,7 @@ session settings
 session snippet
 session store
 session vad
+sglive helper/proto
 snippet lang
 store/sqlitestore core
 store/sqlitestore store

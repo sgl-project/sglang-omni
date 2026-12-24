@@ -3,12 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -246,6 +248,11 @@ func TestMeetingOverlayMenus(t *testing.T) {
 		frames(tt)
 	}
 	click("More")
+	click("Dictionary…")
+	if a.router.Path() != "/dictionary" || a.meetOvUI.menu != meetingMenuNone {
+		t.Fatalf("after Dictionary…: path %q, menu %v", a.router.Path(), a.meetOvUI.menu)
+	}
+	click("More")
 	click("Cancel meeting")
 	if !a.meetOvUI.abandon || a.meetOvUI.menu != meetingMenuNone {
 		t.Fatalf("after Cancel meeting: asks %v, menu %v", a.meetOvUI.abandon, a.meetOvUI.menu)
@@ -289,6 +296,35 @@ func TestMeetingFailureToasts(t *testing.T) {
 	} {
 		if got := meetingStartProblem(err); !strings.HasPrefix(got, want) {
 			t.Errorf("%v: %q, want %q…", err, got, want)
+		}
+	}
+}
+
+// TestMeetingOverlayCapsulesShowTheirWords: Live translation's two capsules
+// read "Li…" and "…" in the card's 520, beside the waves and the buttons.
+func TestMeetingOverlayCapsulesShowTheirWords(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	for _, target := range append([]string{""}, compose.TargetLanguages...) {
+		s := meeting.Snapshot{ID: "m1", State: meeting.StateRecording, Mode: meeting.ModeMeeting, Translate: target, Elapsed: time.Hour + 754*time.Second}
+		a.meetSnap, a.meetOvUI.collapsed = s, false
+		m := a.meetingOverlayModel()
+		widths := func(w int) (out []float32) {
+			tt := ui.NewTester(a.meetingOverlayView, w, m.Layout.Height)
+			frames(tt)
+			for _, label := range []string{a.meetOvView.ModeTitle, a.meetOvView.TargetTitle} {
+				if label == "" {
+					continue
+				}
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("target %q: no %q in a %d card", target, label, w)
+				}
+				out = append(out, r.W)
+			}
+			return out
+		}
+		if got, whole := widths(m.Layout.Width), widths(2000); !slices.Equal(got, whole) {
+			t.Errorf("target %q: capsule words %v wide in the %d card, %v whole", target, got, m.Layout.Width, whole)
 		}
 	}
 }

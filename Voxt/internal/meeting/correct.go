@@ -83,6 +83,7 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	if m.cfg.Context != nil {
 		tc = m.cfg.Context(ctx)
 	}
+	tc = tc.withContext(mt.Context)
 	fixed := map[int]string{}
 	var firstErr error
 	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), clean: m.cfg.clean(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
@@ -122,6 +123,15 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 		return err
 	}
 	return firstErr
+}
+
+// CorrectAndSummarize corrects a stored meeting's transcript, then
+// summarizes it, also when the correction failed: the summary then reads
+// the lines as recognised, as it does after a meeting ends
+// (correctAndSummarize). It returns the first error.
+func (m *Manager) CorrectAndSummarize(ctx context.Context, id string) error {
+	err := m.CorrectTranscript(ctx, id)
+	return cmp.Or(err, m.GenerateMeetingSummary(ctx, id))
 }
 
 type correctLine struct {

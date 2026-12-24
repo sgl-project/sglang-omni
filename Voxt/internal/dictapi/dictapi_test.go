@@ -125,3 +125,67 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+// serveNotes runs a Server that keeps the personal dictionary in *text.
+func serveNotes(t *testing.T, text *string, setErr error) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dapi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, SocketName)
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv := &Server{
+		Notes: func(context.Context) (string, error) { return *text, nil },
+		SetNotes: func(_ context.Context, got string) error {
+			if setErr == nil {
+				*text = got
+			}
+			return setErr
+		},
+	}
+	go srv.Serve(ctx, ln)
+	return path
+}
+
+func TestNotesAreReadAndReplaced(t *testing.T) {
+	text := "| Roth | `wrath` |\n"
+	path := serveNotes(t, &text, nil)
+	got, err := Notes(path)
+	if err != nil || got != text {
+		t.Fatalf("Notes = %q, %v, want %q", got, err, text)
+	}
+	for _, want := range []string{"| 繁齐 | `凡奇` |\nsecond line\n", ""} {
+		if err := SetNotes(path, []byte(want)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Notes(path); err != nil || got != want {
+			t.Errorf("after SetNotes: %q, %v, want %q", got, err, want)
+		}
+	}
+}
+
+func TestSetNotesFailures(t *testing.T) {
+	text := "kept"
+	path := serveNotes(t, &text, errors.New("the personal dictionary is being edited"))
+	if err := SetNotes(path, []byte("new")); err == nil || err.Error() != "the personal dictionary is being edited" {
+		t.Errorf("the app's error: %v", err)
+	}
+	if err := SetNotes(path, make([]byte, MaxNotesBytes+1)); err == nil {
+		t.Error("a file over the limit was sent")
+	}
+	if text != "kept" {
+		t.Errorf("notes %q, want them kept", text)
+	}
+	// A server without the notes ops (an older app) refuses them.
+	old := serve(t, func(context.Context, string, []byte, bool) (Result, error) { return Result{}, nil })
+	if _, err := Notes(old); err == nil || err.Error() != "bad request" {
+		t.Errorf("Notes on a server without it: %v", err)
+	}
+}

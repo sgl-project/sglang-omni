@@ -154,6 +154,17 @@ func cardLog(c answerCard) string {
 // switchSession is the user's own switch to session id (a session on
 // the card, a session shortcut): it counts in Settings' use counts.
 func (a *app) switchSession(id int) {
+	if a.taskInFront() || a.panel.open && a.panelVisible() {
+		if a.sess.State.Live() || a.slotIndex(id) < 0 {
+			return
+		}
+		a.panel.selected = false
+		if id == a.slot {
+			a.showSession(id)
+			a.overlaySync()
+			return
+		}
+	}
 	from := a.slot
 	a.switchSlot(id)
 	if a.slot == from {
@@ -171,6 +182,9 @@ func (a *app) switchSession(id int) {
 // newSession adds an empty session at the end of the list and switches
 // to it (the session row's "+").
 func (a *app) newSession() {
+	if a.taskVoiceOnCard() {
+		return
+	}
 	a.sessions()
 	a.slotSeq++
 	a.slots = append(a.slots, parkedSlot{id: a.slotSeq})

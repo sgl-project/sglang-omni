@@ -7,9 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
@@ -40,6 +38,12 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	current, previous, err := cfg.Store.Meeting(ctx, mt.ID)
 	if err != nil {
 		return err
+	}
+	if global := cfg.ASR; global != nil { // every track's request below carries the meeting's context
+		cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+			ta, err := global(ctx, src)
+			return ta.withContext(current.Context), err
+		}
 	}
 	if cfg.keepLive { // the live transcript is the final one: the meeting is only filed
 		if err := (voicePass{}).save(ctx, cfg, current, previous, nil); err != nil {
@@ -236,7 +240,7 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 			if d != nil {
 				independent := voices != nil && voices.model != nil && voices.model.independentChinese &&
 					voices.model.consent.Err() == nil && rate == asr.SampleRate && ts.kept == nil && lang.Canonical(req.Lang) == "zh"
-				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script}, req, rate, pcm, speech, independent, onProgress)
+				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script, ta.Spoken}, req, rate, pcm, speech, independent, onProgress)
 				if err != nil {
 					return nil, err
 				}
@@ -278,130 +282,6 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 		return segs, nil
 	}
 	return nil, fmt.Errorf("meeting: ASR not configured")
-}
-
-// diarizeChunkMax is how much of a track one MTD request covers: small
-// enough that a dictation waits at most one request (the runtime lets it
-// in between), and far from the native decoder's own 20-minute split.
-const diarizeChunkMax = 2 * time.Minute
-
-// mossPrompt is the instruction MOSS gets with no prompt of its own
-// (moss_transcriber.cpp's kDefaultPrompt, repeated here: a prompt of ours
-// replaces it, and the format must stay).
-const mossPrompt = "Transcribe the audio into text. Start each segment with the start timestamp and speaker label ([S01], [S02], [S03], ...), write the corresponding spoken content, and end each segment with the ending timestamp to clearly mark the segment range."
-
-// mossPromptTail keeps the previous window's last 300 characters without
-// converting the entire transcript of that window to a rune slice.
-func mossPromptTail(text string) string {
-	const maxRunes = 300
-	start := len(text)
-	for n := 0; n < maxRunes && start > 0; n++ {
-		_, size := utf8.DecodeLastRuneInString(text[:start])
-		start -= size
-	}
-	return text[start:]
-}
-
-// Independent Chinese windows leave cross-window identity to overlap
-// anchors and the local matcher. Both modes decode each window once.
-func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileRequest, rate int, pcm []byte, speech []vad.Segment, independent bool, onProgress func(float64)) ([]Segment, error) {
-	p := DefaultChunkParams()
-	p.Rate = rate
-	p.MaxDur = diarizeChunkMax
-	// Pack speech across pauses up to the chunk cap: with the plain-ASR
-	// pause threshold every pause would start a new request, and the
-	// fixed per-request cost would dominate a pause-rich track.
-	p.PauseMin = diarizeChunkMax
-	chunks := PlanChunks(speech, len(pcm)/2, p)
-	var out []Segment
-	var carry strings.Builder
-	var covered time.Duration // the earlier chunks returned audio up to here
-	var prevText string       // the last emitted line, for the straddling one
-	var tail []labeledLine    // the trailing emitted lines, for speaker anchors
-	used := map[string]bool{}
-	needTrim := false
-	for i, ch := range chunks {
-		if onProgress != nil {
-			onProgress(float64(i) / float64(len(chunks)))
-		}
-		sub := req
-		sub.Audio = pcm[ch.Start*2 : ch.End*2]
-		sub.Prompt = mossPrompt
-		if req.Prompt != "" {
-			sub.Prompt += "\n" + req.Prompt
-		}
-		if carry.Len() > 0 {
-			sub.Prompt += "\nThis recording's earlier part ended with these labeled segments; the same voices keep their labels:\n" + mossPromptTail(carry.String())
-		}
-		res, err := d.Diarize(ctx, sub)
-		if err != nil {
-			return nil, err
-		}
-		window := ch.mtdWindow(rate)
-		// A hard cut starts this chunk inside audio the previous chunk
-		// returned; the model numbers what it hears there over, and the
-		// repeated lines anchor its numbers to the earlier ones.
-		anchors := anchorSpeakers(res.Segments, window.start, covered, tail)
-		if independent && i > 0 {
-			anchors = isolateWindowSpeakers(res.Segments, anchors, used)
-		}
-		separateSpeakerAnchors(res.Segments, anchors, used)
-		tail = tail[:0] // Only adjacent requests share audio.
-		marked := 0
-		carry.Reset()
-		for _, part := range res.Segments {
-			text := sanitizeSegmentText(part.Text, req, false)
-			if text == "" {
-				continue
-			}
-			marked++
-			start := window.start + max(part.Start, time.Duration(0))
-			end := max(window.start+part.End, start)
-			if end <= covered {
-				continue // already returned with the previous chunk
-			}
-			if needTrim {
-				text = DedupeOverlapText(prevText, text)
-				if text == "" {
-					continue
-				}
-			}
-			text = collapseLoops(text)
-			speaker := mtdSpeaker(part.Speaker)
-			if anchored, ok := anchors[speaker]; ok {
-				speaker = anchored
-			}
-			out = append(out, Segment{
-				ID: core.NewID(time.Now()), Source: src, Speaker: speaker, mtdChunk: i, mtdAudio: window,
-				Start: start, End: end, Text: text, Final: true,
-			})
-			prevText = text
-			needTrim = false
-			if speaker != "" {
-				used[speaker] = true
-				tail = append(tail, labeledLine{words: echoWords(text), speaker: speaker, start: start, end: end})
-				if len(tail) > 8 {
-					tail = tail[len(tail)-8:]
-				}
-				if !independent && i+1 < len(chunks) {
-					carry.WriteString("[" + mtdLabel(speaker) + "] " + text + "\n")
-				}
-			}
-		}
-		if marked == 0 && strings.TrimSpace(res.Text) != "" {
-			text := sanitizeSegmentText(res.Text, req, false)
-			text = collapseLoops(text)
-			if text != "" {
-				out = append(out, Segment{ID: core.NewID(time.Now()), Source: src, Start: window.start, End: window.start + asr.Duration(sub.Audio, rate), Text: text, Final: true})
-			}
-		}
-		covered = window.end
-		needTrim = true
-	}
-	if onProgress != nil {
-		onProgress(1)
-	}
-	return out, nil
 }
 
 func transcribeChunks(ctx context.Context, src Source, ft asr.FileTranscriber, req asr.FileRequest, rate int, pcm []byte, chunks []Chunk, onProgress func(float64)) ([]Segment, error) {
