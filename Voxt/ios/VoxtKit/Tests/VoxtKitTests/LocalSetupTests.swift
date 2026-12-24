@@ -1041,7 +1041,8 @@ extension LocalEnginesTests {
             #expect(r.vocab == r.new["qasr06am/vocab.bin"])
             try writeSet(r.ready, r.new, LocalInstall.parts)
             r.prepare()
-            await waitUntil(seconds: 5) { r.embed == r.new["coreml-4b-am/embed.f16"] }
+            await waitUntil(seconds: 5) { LocalInstall.problem(r.models, LocalInstall.parts) == nil }
+            #expect(r.embed == r.new["coreml-4b-am/embed.f16"])
             #expect(LocalInstall.problem(r.models, LocalInstall.parts) == nil)
         }
     }

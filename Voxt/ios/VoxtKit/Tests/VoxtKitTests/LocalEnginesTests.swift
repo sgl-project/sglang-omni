@@ -1520,6 +1520,19 @@ extension LocalEnginesTests {
             == CleanupSkip.notLoaded.message)
         #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a", warning: "no network").keptMessage == VoxtErrorDisplay.message(for: "no network"))
         #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a").keptMessage == nil)
+        // The history screen reads entries back from disk: the reason must survive an insert, an update and JSON.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var saved = HistoryEntry(feature: .transcribe, speech: "a", result: "a", warning: raw, cleanupSkip: .refused(.number))
+        try HistoryStore(directory: folder).add(saved)
+        #expect(HistoryStore(directory: folder).entries().first?.cleanupSkip == .refused(.number))
+        // a history written before the reason was saved opens and gets the column
+        do { try SQLiteDatabase(url: folder.appendingPathComponent("history.sqlite3")).exec("ALTER TABLE history DROP COLUMN cleanup_skip;") }
+        #expect(HistoryStore(directory: folder).entries().map(\.warning) == [raw])
+        saved.cleanupSkip = .notLoaded
+        try HistoryStore(directory: folder).replace(saved)
+        #expect(HistoryStore(directory: folder).entries().first?.cleanupSkip == .notLoaded)
+        #expect(try JSONDecoder().decode(HistoryEntry.self, from: JSONEncoder().encode(saved)) == saved)
         // The views are not rendered in tests: they must read the reason.
         let ui = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/VoxtUI")
         #expect(try String(contentsOf: ui.appendingPathComponent("VoiceView.swift"), encoding: .utf8).contains("message: problem.keptMessage"))

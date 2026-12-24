@@ -263,6 +263,7 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
         result = try values.decode(String.self, forKey: .result)
         title = try values.decode(String.self, forKey: .title)
         warning = try values.decode(String.self, forKey: .warning)
+        cleanupSkip = try? values.decodeIfPresent(CleanupSkip.self, forKey: .cleanupSkip) // a reason a newer build added must not lose the entry
         seconds = try values.decode(Double.self, forKey: .seconds)
         audioID = try values.decodeIfPresent(UUID.self, forKey: .audioID)
         noiseFloorDB = try values.decodeIfPresent(Double.self, forKey: .noiseFloorDB)
@@ -356,7 +357,7 @@ public final class HistoryStore: @unchecked Sendable {
                     _ = try migrateLegacyJSONLocked(db: db, moveCorruptAside: false)
                 }
                 let stmt = try db.prepare("""
-                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json
+                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json, cleanup_skip
                     FROM history
                     WHERE id = ?
                     LIMIT 1;
@@ -424,7 +425,7 @@ public final class HistoryStore: @unchecked Sendable {
                 }
 
                 let stmt = try db.prepare("""
-                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json
+                    SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json, cleanup_skip
                     FROM history
                     \(whereSQL)
                     ORDER BY seq DESC
@@ -560,8 +561,8 @@ public final class HistoryStore: @unchecked Sendable {
             try db.withTransaction {
                 let insertStmt = try db.prepare("""
                     INSERT OR REPLACE INTO history
-                    (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary, cleanup_skip)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """)
                 var deltaSessions: Int64 = 0
                 var deltaUnits: Int64 = 0
@@ -638,7 +639,7 @@ public final class HistoryStore: @unchecked Sendable {
                         UPDATE history
                         SET date = ?, feature = ?, speech = ?, source = ?, result = ?, title = ?,
                             warning = ?, seconds = ?, audio_id = ?, noise_floor_db = ?, speech_level_db = ?,
-                            unit_count = ?, is_noisy = ?, is_whisper = ?, metrics_json = ?, meeting_json = ?, has_summary = ?
+                            unit_count = ?, is_noisy = ?, is_whisper = ?, metrics_json = ?, meeting_json = ?, has_summary = ?, cleanup_skip = ?
                         WHERE id = ?;
                         """)
                     stmt.bind(1, double: entry.date.timeIntervalSinceReferenceDate)
@@ -658,7 +659,8 @@ public final class HistoryStore: @unchecked Sendable {
                     stmt.bind(15, text: encodeMetrics(entry.metrics))
                     stmt.bind(16, text: encodeMeeting(entry.meeting))
                     stmt.bind(17, int64: Self.hasSummaryFlag(entry))
-                    stmt.bind(18, text: entry.id.uuidString)
+                    stmt.bind(18, text: encodeSkip(entry.cleanupSkip))
+                    stmt.bind(19, text: entry.id.uuidString)
                     try stmt.stepDone()
 
                     try applyStatsDeltaLocked(
@@ -673,8 +675,8 @@ public final class HistoryStore: @unchecked Sendable {
                 } else {
                     let insertStmt = try db.prepare("""
                         INSERT INTO history
-                        (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary, cleanup_skip)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """)
                     let seq = nextSeq
                     nextSeq += 1
@@ -1091,7 +1093,8 @@ public final class HistoryStore: @unchecked Sendable {
                 is_whisper INTEGER NOT NULL DEFAULT 0,
                 metrics_json TEXT,
                 meeting_json TEXT,
-                has_summary INTEGER NOT NULL DEFAULT 0
+                has_summary INTEGER NOT NULL DEFAULT 0,
+                cleanup_skip TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_history_seq ON history(seq DESC);
             CREATE INDEX IF NOT EXISTS idx_history_feature_seq ON history(feature, seq DESC);
@@ -1145,6 +1148,9 @@ public final class HistoryStore: @unchecked Sendable {
         }
         if !columns.contains("has_summary") {
             try database.exec("ALTER TABLE history ADD COLUMN has_summary INTEGER NOT NULL DEFAULT 0;")
+        }
+        if !columns.contains("cleanup_skip") {
+            try database.exec("ALTER TABLE history ADD COLUMN cleanup_skip TEXT;")
         }
         try database.exec("CREATE INDEX IF NOT EXISTS idx_history_summary_seq ON history(has_summary, seq DESC);")
 
@@ -1242,6 +1248,7 @@ public final class HistoryStore: @unchecked Sendable {
         stmt.bind(17, text: encodeMetrics(entry.metrics))
         stmt.bind(18, text: encodeMeeting(entry.meeting))
         stmt.bind(19, int64: Self.hasSummaryFlag(entry))
+        stmt.bind(20, text: encodeSkip(entry.cleanupSkip))
     }
 
     private static func hasSummaryFlag(_ entry: HistoryEntry) -> Int64 {
@@ -1507,6 +1514,16 @@ public final class HistoryStore: @unchecked Sendable {
         return try? payloadDecoder.decode(KotoMeetingSummary.self, from: data)
     }
 
+    private func encodeSkip(_ skip: CleanupSkip?) -> String? {
+        guard let skip, let data = try? payloadEncoder.encode(skip) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func decodeSkip(_ json: String?) -> CleanupSkip? {
+        guard let json else { return nil }
+        return try? payloadDecoder.decode(CleanupSkip.self, from: Data(json.utf8))
+    }
+
     private func fetchRowMetricsLocked(id: UUID, db: SQLiteDatabase) throws -> RowMetrics? {
         let stmt = try db.prepare("SELECT unit_count, seconds, is_noisy, is_whisper FROM history WHERE id = ? LIMIT 1;")
         stmt.bind(1, text: id.uuidString)
@@ -1616,7 +1633,7 @@ public final class HistoryStore: @unchecked Sendable {
         let stmt: SQLiteDatabase.Statement
         if let limit {
             stmt = try db.prepare("""
-                SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json
+                SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json, cleanup_skip
                 FROM history
                 ORDER BY seq DESC
                 LIMIT ?;
@@ -1624,7 +1641,7 @@ public final class HistoryStore: @unchecked Sendable {
             stmt.bind(1, int64: Int64(limit))
         } else {
             stmt = try db.prepare("""
-                SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json
+                SELECT id, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, metrics_json, meeting_json, cleanup_skip
                 FROM history
                 ORDER BY seq DESC;
                 """)
@@ -1649,6 +1666,7 @@ public final class HistoryStore: @unchecked Sendable {
             let speechLevelDB = stmt.columnDouble(11)
             let metrics = decodeMetrics(stmt.columnText(12))
             let meeting = decodeMeeting(stmt.columnText(13))
+            let cleanupSkip = decodeSkip(stmt.columnText(14))
             out.append(HistoryEntry(
                 id: id,
                 date: date,
@@ -1658,6 +1676,7 @@ public final class HistoryStore: @unchecked Sendable {
                 result: result,
                 title: title,
                 warning: warning,
+                cleanupSkip: cleanupSkip,
                 seconds: seconds,
                 audioID: audioID,
                 noiseFloorDB: noiseFloorDB,
@@ -1700,8 +1719,8 @@ public final class HistoryStore: @unchecked Sendable {
             try db.exec("DELETE FROM history;")
             let insertStmt = try db.prepare("""
                 INSERT OR REPLACE INTO history
-                (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                (id, seq, date, feature, speech, source, result, title, warning, seconds, audio_id, noise_floor_db, speech_level_db, unit_count, is_noisy, is_whisper, metrics_json, meeting_json, has_summary, cleanup_skip)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """)
             for (idx, entry) in bounded.enumerated() {
                 let seq = Int64(bounded.count - idx)
