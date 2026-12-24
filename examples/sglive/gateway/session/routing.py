@@ -457,18 +457,19 @@ class Routing:
                     await asyncio.gather(run, return_exceptions=True)
 
     def look_task(self, text: str) -> str:
-        session = self.session_text()
-        self.record("context_characters", len(session) if self.memory.lines() else 0)
+        # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
+        entries = self.memory.lines()
+        self.record("context_characters", len("\n".join(entries)))
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
-        said = [line for line in session.splitlines() if line.startswith("User")]
+        said = [entry for entry in entries if entry.startswith("User")]
         heard = [name for name in names if name in "\n".join([*said, text])]
         examples = VOCABULARY
         if heard:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(session)})'
+        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(entries)})'
 
     def look_head(self) -> str:
         """The part of look_task that is known before the user has said anything."""
@@ -478,14 +479,14 @@ class Routing:
         return "\n".join(self.memory.lines()) or "(nothing yet)"
 
     @staticmethod
-    def revision_note(session: str) -> str:
+    def revision_note(entries: list[str]) -> str:
         # Note (Jiaxin Deng): a first request keeps main's wording; with the new one Qwen clicked a dropdown's option
         # instead of selecting it (s_track 0/3, from 3/3).
-        if session == "(nothing yet)":
+        if not entries:
             return "If the new words revise or continue an earlier request, carry on from the current state of the screen."
         # Note (Jiaxin Deng): stopped before its first search ran, the request was still dropped to "search vLLM" (0/6 with
         # LISTEN_AHEAD) until the note named the request it revises.
-        earlier = [line for line in session.splitlines() if line.startswith('User: "')]
+        earlier = [entry for entry in entries if entry.startswith('User: "')]
         request = (
             f"an earlier request ({earlier[-1][6:]})"
             if earlier
