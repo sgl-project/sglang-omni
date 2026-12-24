@@ -379,52 +379,92 @@ def is_settable(element: AXUIElementRef, name: str) -> bool | None:
     return bool(writable) if error == AX.kAXErrorSuccess else None
 
 
-def optional_attribute(element: AXUIElementRef, name: str) -> tuple[
+def optional_attribute(
+    element: AXUIElementRef, name: str, *, for_typing: bool = False
+) -> tuple[
     bool,
     str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None,
 ]:
-    """Read an optional AX attribute, returning ok=False on unexpected errors such as timeouts."""
+    """Read an optional AX attribute, distinguishing a missing value from a failed read."""
     error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    if for_typing and error == AX.kAXErrorCannotComplete:
+        error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    else:
+        pass
     if error == AX.kAXErrorSuccess:
         return True, value
-    if error in OPTIONAL_ATTRIBUTE_ERRORS:
+    elif error in OPTIONAL_ATTRIBUTE_ERRORS:
         return True, None
-    return False, None
+    elif for_typing and error == AX.kAXErrorCannotComplete and name != "AXSubrole":
+        # Note (ethanzhao): A missing flag can leave a field writable. An unreadable subrole could hide a password field.
+        return True, None
+    else:
+        return False, None
 
 
 def is_text_field(element: AXUIElementRef | None) -> bool:
     """Whether the focused macOS element accepts text editing."""
     if element is None:
         return False
-    ok, enabled = optional_attribute(element, "AXEnabled")
+    else:
+        ok, subrole = optional_attribute(element, "AXSubrole")
+        return (
+            ok
+            and subrole != "AXSecureTextField"
+            and accepts_text(element, attribute(element, "AXRole"))
+        )
+
+
+def accepts_text(
+    element: AXUIElementRef,
+    role: str | None,
+    *,
+    for_typing: bool = False,
+    allow_paste_only: bool = False,
+) -> bool:
+    """Check editability after ruling out secure input."""
+    ok, enabled = optional_attribute(element, "AXEnabled", for_typing=for_typing)
     if not ok or (enabled is not None and not enabled):
         return False
-    ok, subrole = optional_attribute(element, "AXSubrole")
-    if not ok or subrole == "AXSecureTextField":
-        return False
+    else:
+        pass
     explicit_editable = False
     for name in EDITABLE_ATTRIBUTES:
-        ok, editable = optional_attribute(element, name)
+        ok, editable = optional_attribute(element, name, for_typing=for_typing)
         if not ok or (editable is not None and not editable):
             return False
-        if editable is not None:
+        elif editable is not None:
             explicit_editable = True
+        else:
+            pass
     if explicit_editable:
         return True
-    ok, role = optional_attribute(element, "AXRole")
-    if not ok or role not in TEXT_ROLES:
+    elif role not in TEXT_ROLES:
         return False
-    return (
-        is_settable(element, "AXValue") is True
-        or is_settable(element, "AXSelectedText") is True
-    )
+    else:
+        return (
+            allow_paste_only
+            or is_settable(element, "AXValue") is True
+            or is_settable(element, "AXSelectedText") is True
+        )
 
 
-def check_input(element: AXUIElementRef | None) -> None:
-    if secure_input() or (
-        element is not None and attribute(element, "AXSubrole") == "AXSecureTextField"
-    ):
+def check_input(element: AXUIElementRef | None, *, for_typing: bool = False) -> None:
+    secure = secure_input()
+    if not secure and element is not None:
+        ok, subrole = optional_attribute(element, "AXSubrole", for_typing=for_typing)
+        if for_typing and not ok:
+            raise PlaywrightError(
+                "Could not check whether the focused field is a password field"
+            )
+        else:
+            secure = subrole == "AXSecureTextField"
+    else:
+        pass
+    if secure:
         raise PlaywrightError("Secure input is active; take over manually")
+    else:
+        pass
 
 
 def insert(element: AXUIElementRef, text: str) -> bool:
