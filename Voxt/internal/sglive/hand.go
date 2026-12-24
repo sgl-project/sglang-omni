@@ -39,7 +39,7 @@ type Result struct {
 	Message string `json:"message,omitempty"`
 	Change  string `json:"change,omitempty"`  // Done: seen; absent: not checked
 	Checked string `json:"checked,omitempty"` // Done: value or control, what showed the change
-	// Confirmed: the user allowed this act before it began.
+	// Confirmed: the user allowed this act before it began, and it cannot be undone.
 	Confirmed bool `json:"confirmed,omitempty"`
 }
 

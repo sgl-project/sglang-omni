@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import wave
 from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -84,6 +85,16 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+    route_request = routing.route_request
+
+    async def route(*args, **options) -> dict:
+        # In dictation mode, words that mention dictation are part of the text unless a test says otherwise.
+        if options.get("is_dictation_mode"):
+            return {"action": "type_words"}
+        else:
+            return await route_request(*args, **options)
+
+    monkeypatch.setattr(routing, "route_request", route)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
@@ -544,6 +555,48 @@ def test_session_logs_go_to_the_folder_that_was_set(
     )
     assert Path(shown.stdout.strip()) == folder
     assert folder.is_dir()
+
+
+def test_vad_trace_and_its_utterances_go_to_the_folder_that_was_set(
+    tmp_path: Path,
+) -> None:
+    """A trace file in a folder that did not exist was never written, nor were the utterances, and nothing said so."""
+    trace_file = tmp_path / "logs" / "trace.log"
+    chosen = {
+        "vad_trace": str(trace_file),
+        "session_log_dir": str(tmp_path / "sessions"),
+    }
+    code = (
+        "import asyncio\n"
+        "import httpx\n"
+        "from gateway import config\n"
+        f"config.settings = config.Settings(**{chosen!r})\n"
+        "from gateway.session import speech\n"
+        "from gateway.session.gateway import Gateway\n"
+        "speech.trace('rms 1')\n"
+        "async def asr(request):\n"
+        "    return httpx.Response(200, json={'text': '打开记事本'})\n"
+        "async def main():\n"
+        "    gateway = Gateway()\n"
+        "    await gateway.http.aclose()\n"
+        "    gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(asr))\n"
+        f"    await gateway.transcribe(bytes(2 * {speech.MIC_RATE}))\n"
+        "    await gateway.http.aclose()\n"
+        "asyncio.run(main())"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=options.ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = trace_file.read_text(encoding="utf-8").splitlines()
+    assert [line.split(" ", 1)[1] for line in lines] == ["rms 1", "asr '打开记事本'"]
+    utterances = list(trace_file.with_name("utterances").iterdir())
+    assert [utterance.suffix for utterance in utterances] == [".wav"]
+    with wave.open(str(utterances[0]), "rb") as saved:
+        assert saved.getnframes() == speech.MIC_RATE
 
 
 @pytest.mark.parametrize(

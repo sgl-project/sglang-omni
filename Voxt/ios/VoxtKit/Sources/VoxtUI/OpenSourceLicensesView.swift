@@ -99,6 +99,7 @@ public enum ThirdPartyTrademarkNotices {
         ThirdPartyTrademarkNotice(id: "hubspot", brand: "HubSpot", owner: "HubSpot, Inc."),
         ThirdPartyTrademarkNotice(id: "linear", brand: "Linear", owner: "Linear Orbit, Inc."),
         ThirdPartyTrademarkNotice(id: "lmstudio", brand: "LM Studio", owner: "Element Labs, Inc."),
+        ThirdPartyTrademarkNotice(id: "meta", brand: "Meta, Muse", owner: "Meta Platforms, Inc."),
         ThirdPartyTrademarkNotice(id: "minimax", brand: "MiniMax", owner: "MiniMax Group"),
         ThirdPartyTrademarkNotice(id: "mistral", brand: "Mistral AI, Voxtral", owner: "Mistral AI"),
         ThirdPartyTrademarkNotice(id: "monday", brand: "monday.com", owner: "monday.com Ltd."),

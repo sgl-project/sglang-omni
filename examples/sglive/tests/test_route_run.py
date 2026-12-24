@@ -57,6 +57,38 @@ def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
         route_run.validate_no_instant_cases({"windows": [instant_case]})
 
 
+def test_browser_followups_depend_on_history() -> None:
+    cases = route_run.CASE_SETS["browser"]
+    actions_by_input: dict[tuple[str, str], set[str]] = {}
+    for case in cases:
+        if case.log:
+            actions_by_input.setdefault((case.screen, case.text), set()).add(
+                case.action
+            )
+    assert {"look", "type_text"} in actions_by_input.values()
+    assert {"ignore", "type_text"} in actions_by_input.values()
+
+
+def test_windows_language_switch_distinguishes_mentioning_save_from_saving() -> None:
+    for history, english_text in (
+        (route_run.WINDOWS_TYPING, True),
+        (route_run.WINDOWS_EN_TYPING, False),
+    ):
+        followups = [
+            case
+            for case in route_run.CASE_SETS["windows"]
+            if case.log == history and case.text.isascii() == english_text
+        ]
+        assert any(
+            case.action == "type_text" and case.expected_args == {"text": case.text}
+            for case in followups
+        )
+        assert any(
+            case.action == "press_key" and case.expected_args == {"key": "Control+s"}
+            for case in followups
+        )
+
+
 def test_dictation_check_sends_every_case_to_the_router(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -180,6 +212,36 @@ def test_dictation_check_scores_the_app_and_typed_text(
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
     assert asyncio.run(dictation_route_run.main()) == exit_code
+
+
+def test_the_dictation_report_is_utf8_when_stdout_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Redirected to a file on Windows, stdout uses the locale encoding; the Chinese cases must still print.
+
+    The dictation check has its own main(), so the UTF-8 stdout of route_run.main() does not reach it.
+    """
+    monkeypatch.delenv("EXECUTOR_BASE_URL", raising=False)
+    monkeypatch.delenv("EXECUTOR_MODEL", raising=False)
+    case = (dictation_route_run.TYPING, "记得保存文件。", "type_text")
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+    call = {"function": {"name": "dictate", "arguments": {"skip": ""}}}
+    reply = {"choices": [{"message": {"tool_calls": [call]}}]}
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    stdout = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert asyncio.run(dictation_route_run.main()) == 0
+
+    stdout.flush()
+    lines = stdout.buffer.getvalue().decode("utf-8").splitlines()
+    assert lines[0].startswith(
+        "ok   记得保存文件。 [after you: type_text 今天去买菜。] -> "
+    )
+    assert lines[-1] == "1/1"
 
 
 def test_matches_expected_checks_action_and_key_arguments() -> None:
@@ -541,8 +603,6 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     seen_requests: list[tuple[str, str, set[str]]] = []
 
     def expected_reply(case: route_run.RouteCase) -> dict:
-        if case.action == "type_text":
-            return {"action": "type_text", "text": case.text}
         reply: dict[str, object] = {"action": case.action}
         for field, value in case.expected_args.items():
             reply[field] = value[0] if isinstance(value, tuple) else value

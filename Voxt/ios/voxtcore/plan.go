@@ -1,6 +1,7 @@
 package voxtcore
 
 import (
+	"cmp"
 	"net/url"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/doubao"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/gemini"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/muse"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/soniox"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
@@ -109,6 +111,8 @@ func ResolveASRPlan(req ASRPlanRequest) (ResolvedASRPlan, error) {
 		return resolveMiMoPlan(plan, rawEP, req)
 	case gemini.ID:
 		return resolveGeminiPlan(plan, rawEP, req)
+	case muse.ID:
+		return resolveMusePlan(plan, rawEP, req)
 	default:
 		return resolveOpenAICompatPlan(plan, pr, rawEP, req)
 	}
@@ -242,6 +246,17 @@ func resolveGeminiPlan(plan ResolvedASRPlan, rawEP string, req ASRPlanRequest) (
 	if ctx := buildBoundedContext(req.Terms, ""); ctx != nil && len(ctx.Terms) > 0 {
 		plan.Context = ctx
 	}
+	return plan, nil
+}
+
+func resolveMusePlan(plan ResolvedASRPlan, rawEP string, req ASRPlanRequest) (ResolvedASRPlan, error) {
+	u, err := asr.CheckEndpoint(muse.ID, cmp.Or(rawEP, muse.DefaultEndpoint), "wss")
+	if err != nil {
+		return ResolvedASRPlan{}, err
+	}
+	plan.Transport, plan.Stream, plan.Endpoint = "ws_muse", true, u.String()
+	plan.Headers = map[string]string{"Authorization": "Bearer " + apiKeyPlaceholder}
+	plan.Context = buildBoundedContext(req.Terms, "")
 	return plan, nil
 }
 

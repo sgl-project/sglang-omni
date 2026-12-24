@@ -21,6 +21,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/doubao"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/gemini"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/muse"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/soniox"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
@@ -52,6 +53,8 @@ type Speech struct {
 	// server) takes no key (SpeechKeyOptional).
 	KeyOptional bool   `json:"keyOptional,omitempty"`
 	KeyURL      string `json:"keyURL,omitempty"` // where to get a key
+	// NoPrompt: the service accepts no free-text recognition prompt.
+	NoPrompt bool `json:"noPrompt,omitempty"`
 	// Basic sends file, model and prompt only (Zhipu GLM-ASR).
 	Basic bool `json:"basic,omitempty"`
 	// SupportsContext reports whether the provider materially uses dictionary
@@ -247,6 +250,8 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		return mimo.New(cfg)
 	case gemini.ID:
 		return gemini.New(cfg)
+	case muse.ID:
+		return muse.New(cfg)
 	}
 	return nil, asr.Errorf(p.ID, asr.KindConfig, "unknown speech service %q", p.ID)
 }
@@ -263,7 +268,14 @@ func TestSpeech(ctx context.Context, p settings.Provider, key string, client *ht
 	res := TestResult{At: time.Now()}
 	c, err := NewASR(p, key, client)
 	if err == nil {
-		_, err = asr.Recognize(ctx, c, asr.Silence(time.Second), "", nil, "", asr.Feed{})
+		silence := asr.Silence(time.Second)
+		// Test the realtime address shown in the dialog even when the
+		// service also supports uploading finished recordings.
+		if st, ok := c.(asr.Streamer); ok && c.Caps().Stream && c.Caps().File {
+			_, err = asr.StreamAll(ctx, st, asr.StreamRequest{SampleRate: asr.SampleRate}, silence, asr.Feed{Pace: 1})
+		} else {
+			_, err = asr.Recognize(ctx, c, silence, "", nil, "", asr.Feed{})
+		}
 	}
 	res.Latency, res.Err = time.Since(res.At), err
 	return res

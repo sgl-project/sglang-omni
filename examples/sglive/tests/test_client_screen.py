@@ -631,7 +631,16 @@ def test_the_model_is_offered_only_what_the_client_can_do() -> None:
     )
     commands = {line.split(" ")[0] for line in run.stdout.decode().splitlines()}
     assert {"click", "wait", "done"} <= commands
-    assert not {"open", "double", "drag", "type", "enter", "key", "scroll"} & commands
+    assert not commands & {
+        "open",
+        "double",
+        "drag",
+        "type",
+        "enter",
+        "key",
+        "scroll",
+        "ask",
+    }
 
 
 @pytest.mark.parametrize(

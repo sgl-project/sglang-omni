@@ -181,7 +181,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.liveResult` | bool | `false` | `true` keeps the live text instead of recognising the recording again | Recognise the whole recording again (inverted) |
 | `audio.vad.off` | bool | `false` | | Skip silence (inverted) |
 | `audio.clean.off` | bool | `false` | | Optimise sound (inverted) |
-| `audio.uploadMB` | integer | `0` | MB per upload to a speech service that takes whole files (OpenAI, Doubao): a longer recording goes in pieces of at most this size; 0 = the service's limit (25 MB for OpenAI, 100 MB for Doubao) | Upload size limit |
+| `audio.uploadMB` | integer | `0` | MB per upload to a speech service. Voxt splits longer recordings into pieces of at most this size. At 0 it uses the service's limit (25 MB for OpenAI, 100 MB for Doubao, 10 minutes for Muse Voice). | Upload size limit |
 | `audio.maxSeconds` | integer | `0` | seconds; 0 = no limit | Recording length limit (shown in minutes) |
 
 **Silence detection and sound clean-up, for troubleshooting only.** These fields have no UI and are absent from a fresh install's document. Leave them absent: Voxt then uses the effective default in the table. It also uses the effective default for `0` or a value outside the range; a few values are capped instead, as noted.
@@ -386,7 +386,9 @@ to Pat. The saved name stays in the meeting.
 | `providers.llm` | array of providers | `[]` | one entry per language model service | Language models (one card per service set up) |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Speech models → online services |
 
-A provider is an object. Set the key on the page; an entry without one fails its connection test.
+For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
+
+A provider is an object. Set the key on the page. Services that require a key fail their connection test without one.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|

@@ -20,6 +20,10 @@ import Testing
         #expect(speechPresets.first { $0.id == "siliconflow" }?.defaultModel == "Qwen/Qwen3-ASR-1.7B")
         #expect(speechPresets.first { $0.id == "openrouter" }?.defaultModel == "qwen/qwen3-asr-1.7b")
         #expect(speechPresets.contains { $0.id == "custom" })
+        let muse = try #require(speechPresets.first { $0.id == "muse" })
+        #expect(muse.name == "Meta Muse Voice")
+        #expect(muse.defaultModel == "muse-voice-transcribe-1.0")
+        #expect(muse.endpoint == "wss://api.meta.ai/v1/asr/realtime")
         let languages = try await core.languages()
         #expect(languages.first { $0.code == "zh" }?.chinese == "中文")
     }

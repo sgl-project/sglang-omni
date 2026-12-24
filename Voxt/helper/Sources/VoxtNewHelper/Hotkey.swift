@@ -214,7 +214,7 @@ final class HotkeyTap: @unchecked Sendable {
     var installTap: (() -> Void)?
 
     /// The tap callback: true swallows the event.
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+    func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         let start = monotonicMs()
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             lock.withLock {

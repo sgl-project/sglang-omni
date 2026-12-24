@@ -89,15 +89,9 @@
         "selected": false
       },
       {
-        "id": "translate",
-        "title": "Live translation",
-        "hint": "Each line with its translation",
-        "selected": false
-      },
-      {
         "id": "captions",
         "title": "Subtitles",
-        "hint": "Captions with their translation, as on a screen",
+        "hint": "Show the latest phrase in a subtitle band",
         "selected": false
       },
       {

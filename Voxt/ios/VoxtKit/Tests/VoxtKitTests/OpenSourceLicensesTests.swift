@@ -95,7 +95,7 @@ import Testing
             "openai", "chatgpt", "notion", "feishu", "lark", "linear",
             "confluence", "jira", "asana", "google", "gemini", "anthropic",
             "deepseek", "xai", "alibaba", "qwen", "volcengine", "doubao",
-            "zhipu", "minimax", "stepfun", "xiaomi", "mimo", "soniox",
+            "zhipu", "minimax", "stepfun", "xiaomi", "mimo", "soniox", "muse",
             "moss", "siliconflow", "moonshot", "kimi", "openrouter",
             "ollama", "omlx", "lm studio", "apple", "siri"
         ] {

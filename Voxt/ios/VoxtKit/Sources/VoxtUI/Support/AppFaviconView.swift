@@ -521,6 +521,15 @@ public enum AIProviderCatalog {
             keywords: ["mosi", "mtd", "diarize", "会议"]
         ),
         AIProviderEntry(
+            id: "muse",
+            displayName: "Meta Muse Voice",
+            glyph: "Me",
+            websiteDomain: "meta.ai",
+            speechPresetID: "muse",
+            llmPresetID: nil,
+            keywords: ["meta", "muse", "asr"]
+        ),
+        AIProviderEntry(
             id: "siliconflow",
             displayName: "SiliconFlow",
             glyph: "SF",

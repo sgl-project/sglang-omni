@@ -25,6 +25,7 @@ type sgliveScreen struct {
 	item   *taskItem
 	target proto.App
 	field  string
+	app    string // the app of the newest look; acts on another one are refused
 
 	run     *sgliveRun // the request, for looks and clicks (tasks_sglive_press.go)
 	request string
