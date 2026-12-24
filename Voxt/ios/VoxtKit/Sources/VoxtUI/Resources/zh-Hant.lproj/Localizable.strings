@@ -245,6 +245,8 @@
 "Delete %d summaries" = "刪除 %d 份總結";
 "Delete %d summaries?" = "刪除 %d 份總結？";
 "Delete all" = "全部刪除";
+"A newer version of this model makes fewer mistakes. Download: %@. The one you have works until the new one is ready to replace it." = "這個模型有更準確的新版本。需要下載：%@。新版本準備好取代之前，現有版本可以繼續使用。";
+"Download the new version" = "下載新版本";
 "Delete downloaded model" = "刪除已下載模型";
 "Delete summary" = "刪除總結";
 "Delete the whole history?" = "要刪除全部歷史紀錄嗎？";
@@ -266,7 +268,7 @@
 "Don't Allow" = "不允許";
 "Done" = "完成";
 "Download anyway" = "仍然下載";
-"Download model (2.14 GB)" = "下載模型 (2.14 GB)";
+"Download model (1.93 GB)" = "下載模型 (1.93 GB)";
 "Download source" = "下載來源";
 "Duration" = "時長";
 "Dynamic Island controls" = "動態島控制";
@@ -418,7 +420,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "模型 ID（例如 gpt-4.1-mini）";
 "Model download failed. Check your network and try again." = "模型下載失敗，請檢查網路連線後重試。";
 "Model download was incomplete. Please retry." = "模型檔案下載不完整，請重試。";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "模型已下載 (2.14 GB)。開始語音轉錄前，請先在前景預編譯一次（約 30 秒）。";
+"Model downloaded (1.93 GB). Precompile once in foreground (~30 s) before dictating." = "模型已下載 (1.93 GB)。開始語音轉錄前，請先在前景預編譯一次（約 30 秒）。";
 "Model package" = "模型套件";
 "Models" = "模型";
 "More" = "更多";
@@ -604,7 +606,7 @@
 "Rewrite" = "改寫";
 "Rewrite latest transcript and copy" = "改寫最近一次原文並複製";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "把一週的總結自動合併成一份簡報，直接傳送到 Notion、Linear、GitHub 或任意已連線 App。";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "在 Apple 神經網路引擎上完全離線執行 Apache-2.0 Qwen3-ASR-1.7B（Core ML 編碼器 + Core AI 4-bit 解碼器）。支援語音頁與背景鍵盤錄音，閒置、記憶體吃緊或切換引擎時會自動釋放記憶體。";
+"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core AI). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "在 Apple 神經網路引擎上完全離線執行 Apache-2.0 Qwen3-ASR-1.7B（Core AI）。支援語音頁與背景鍵盤錄音，閒置、記憶體吃緊或切換引擎時會自動釋放記憶體。";
 "Runs eyes-free before you check a single app." = "不用解鎖看手機，起床就能聽。";
 "Runs locally — no API key required." = "本機執行，無需 API 金鑰。";
 "Same as default" = "跟隨預設";

@@ -630,6 +630,7 @@ extension AppModel {
     public var isQwenANEReady: Bool {
         switch aneModelManager.phase {
         case .ready, .downloaded, .compiling: true
+        case .downloading, .downloadFailed: aneModelManager.store.isDownloaded  // the older version, while a new one comes
         default: false
         }
     }

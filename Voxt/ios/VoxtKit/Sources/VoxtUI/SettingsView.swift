@@ -956,7 +956,7 @@ private struct Qwen3ASRANESettingsSection: View {
             VoxtSectionHeader(L("Qwen3-ASR 1.7B (Experimental)"))
                 .textCase(nil)
         } footer: {
-            Text(L("Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines."))
+            Text(L("Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core AI). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines."))
                 .voxtText(.footnote)
                 .foregroundStyle(theme.colors.textSecondary.color)
         }
@@ -977,7 +977,7 @@ private struct Qwen3ASRANESettingsSection: View {
                         manager.startDownload()
                     }
                 } label: {
-                    Text(L("Download model (2.14 GB)"))
+                    Text(L("Download model (1.93 GB)"))
                 }
                 .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
                 .disabled(!capability.isAllowed || !hasEnoughDisk)
@@ -1029,7 +1029,7 @@ private struct Qwen3ASRANESettingsSection: View {
                 VStack(alignment: .leading, spacing: 10) {
                     VoxtNotice(
                         tone: .neutral,
-                        message: L("Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating.")
+                        message: L("Model downloaded (1.93 GB). Precompile once in foreground (~30 s) before dictating.")
                     )
                     Button {
                         manager.precompile()
@@ -1098,6 +1098,20 @@ private struct Qwen3ASRANESettingsSection: View {
                         }
                     }
                     .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                }
+                .padding(.vertical, 4)
+            }
+
+            if manager.store.isOlder && !isBusy {
+                VStack(alignment: .leading, spacing: 10) {
+                    VoxtNotice(
+                        tone: .neutral,
+                        message: L("A newer version of this model makes fewer mistakes. Download: %@. The one you have works until the new one is ready to replace it.", LocalSetup.bytes(Qwen3ASRANEModelStore.updateBytes))
+                    )
+                    Button(L("Download the new version")) { manager.startDownload() }
+                        .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                        .disabled(!capability.isAllowed)
+                        .accessibilityIdentifier("speech.ane.update")
                 }
                 .padding(.vertical, 4)
             }

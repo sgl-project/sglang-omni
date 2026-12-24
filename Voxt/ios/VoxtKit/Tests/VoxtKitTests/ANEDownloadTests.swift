@@ -6,13 +6,19 @@ import Testing
 @MainActor @Suite struct ANEDownloadTests {
     private let files = ["cai/main.bin": Data("abcdefghij".utf8), "vocab.json": Data("{}".utf8)]
 
-    private func make(_ dir: URL) throws -> (Qwen3ASRANEModelStore, ModelsFixture) {
+    private func make(_ dir: URL, older: [String: Data] = [:]) throws -> (Qwen3ASRANEModelStore, ModelsFixture) {
         let fixture = try makeModelsFixture(dir, files: files)
         for (path, data) in files { try data.write(to: dir.appendingPathComponent("served").appendingPathComponent(URL(fileURLWithPath: path).lastPathComponent)) }
         let text = String(decoding: fixture.catalogData, as: UTF8.self).replacingOccurrences(of: "\"version\": 1", with: "\"version\": 1, \"wholeFiles\": true")
         let whole = ModelsFixture(files: files, catalogData: Data(text.utf8), catalog: try ModelCatalog(data: Data(text.utf8)), base: fixture.base, site: fixture.site)
         let manifest = whole.catalog.files.map { Qwen3ASRANEModelStore.FileEntry(path: $0.path, bytes: $0.bytes) }
-        return (Qwen3ASRANEModelStore(rootDirectory: dir.appendingPathComponent("asr17"), manifest: manifest), whole)
+        let store = Qwen3ASRANEModelStore(rootDirectory: dir.appendingPathComponent("asr17"), manifest: manifest,
+                                          older: older.map { Qwen3ASRANEModelStore.FileEntry(path: $0.key, bytes: Int64($0.value.count)) })
+        for (path, data) in older {
+            try FileManager.default.createDirectory(at: store.fileURL(for: path).deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: store.fileURL(for: path))
+        }
+        return (store, whole)
     }
 
     private func manager(_ store: Qwen3ASRANEModelStore, _ fixture: ModelsFixture) -> Qwen3ASRANEModelManager {
@@ -24,7 +30,8 @@ import Testing
                 return c
             }
             return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: $0.stagingDirectory, configuration: configuration("background"),
-                                   foreground: configuration("front"), maximumConcurrentChunks: 4, reserveBytes: 0, freeBytes: { _ in .max })
+                                   foreground: configuration("front"), maximumConcurrentChunks: 4, reserveBytes: 0,
+                                   reuseFolders: [$0.rootDirectory], freeBytes: { _ in .max })
         }
         manager.busy = { true }  // no compile: the files are not a model
         return manager
@@ -100,5 +107,38 @@ import Testing
         await wait("downloaded") { manager.phase == .downloaded }
         #expect(try Data(contentsOf: store.fileURL(for: "cai/main.bin")) == files["cai/main.bin"])
         #expect(site.requests.filter { $0 == "main.bin" }.count == 4)
+    }
+
+    /// The version before stays usable until the new one is checked and no dictation runs; then its files go.
+    @Test func theOlderVersionWorksUntilTheNewOneReplacesIt() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let older = ["cai/main.bin": Data("old".utf8), "enc.bin": Data("gone".utf8), "vocab.json": Data("{}".utf8)]
+        let (store, fixture) = try make(dir, older: older), site = fixture.site
+        site.lock.withLock { site.held = ["main.bin"] }
+        // half a download of the version before, from an app before this one
+        let stale = store.stagingDirectory.appendingPathComponent(String(repeating: "a", count: 64) + ".partial")
+        try FileManager.default.createDirectory(at: stale, withIntermediateDirectories: true)
+        let manager = manager(store, fixture)
+        await wait("goes on") { !site.requests.isEmpty }
+        #expect(store.isDownloaded && store.isOlder)
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        manager.cancelActiveOperation()
+        await wait("cancelled: the older one is ready to use") { manager.phase == .downloaded }
+        #expect(store.isDownloaded && store.isOlder)
+
+        site.lock.withLock { site.held = [] }
+        manager.startDownload()
+        await wait("checked") { manager.downloader?.state.phase == .ready }
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(store.isDownloaded && store.isOlder, "a dictation runs")
+        #expect(site.requests.filter { $0 == "vocab.json" }.isEmpty, "cloned from the older version")
+
+        manager.busy = { false }
+        await wait("replaced") { store.isCurrent }
+        manager.cancelActiveOperation()  // no compile: the files are not a model
+        #expect(!FileManager.default.fileExists(atPath: store.fileURL(for: "enc.bin").path))
+        for (path, data) in files { #expect(try Data(contentsOf: store.fileURL(for: path)) == data) }
+        #expect(!FileManager.default.fileExists(atPath: store.stagingDirectory.path))
     }
 }

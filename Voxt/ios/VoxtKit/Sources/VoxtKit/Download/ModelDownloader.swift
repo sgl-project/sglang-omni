@@ -604,6 +604,10 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
         for name in try files.contentsOfDirectory(atPath: chunksFolder.path) {
             if wanted.contains(name) { verifiedChunks.insert(name) } else { try files.removeItem(at: chunksFolder.appendingPathComponent(name)) }
         }
+        // nothing reads another version's half-assembled files: their room goes to this download
+        for name in try files.contentsOfDirectory(atPath: root.path) where name.hasSuffix(".partial") && name != partialFolder.lastPathComponent {
+            try files.removeItem(at: root.appendingPathComponent(name))
+        }
         let reuseSources = reuseFolders + (try files.contentsOfDirectory(atPath: root.path))
             .filter { ModelCatalog.isHash($0) && $0 != catalog.version }
             .map { root.appendingPathComponent($0, isDirectory: true) }

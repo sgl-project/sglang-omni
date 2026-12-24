@@ -245,6 +245,8 @@
 "Delete %d summaries" = "요약 %d개 삭제";
 "Delete %d summaries?" = "요약 %d개를 삭제할까요?";
 "Delete all" = "모두 삭제";
+"A newer version of this model makes fewer mistakes. Download: %@. The one you have works until the new one is ready to replace it." = "이 모델의 새 버전은 오류가 더 적습니다. 다운로드: %@. 새 버전으로 교체될 때까지 지금 모델을 계속 쓸 수 있습니다.";
+"Download the new version" = "새 버전 다운로드";
 "Delete downloaded model" = "다운로드한 모델 삭제";
 "Delete summary" = "요약 삭제";
 "Delete the whole history?" = "전체 기록을 삭제할까요?";
@@ -266,7 +268,7 @@
 "Don't Allow" = "허용 안 함";
 "Done" = "완료";
 "Download anyway" = "그래도 다운로드";
-"Download model (2.14 GB)" = "모델 다운로드(2.14 GB)";
+"Download model (1.93 GB)" = "모델 다운로드(1.93 GB)";
 "Download source" = "다운로드 소스";
 "Duration" = "길이";
 "Dynamic Island controls" = "Dynamic Island 제어";
@@ -418,7 +420,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "모델 ID (예: gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "모델 다운로드에 실패했습니다. 네트워크를 확인하고 다시 시도하세요.";
 "Model download was incomplete. Please retry." = "모델 다운로드가 완료되지 않았습니다. 다시 시도하세요.";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "모델이 다운로드되었습니다(2.14 GB). 받아쓰기 전에 포그라운드에서 한 번 사전 컴파일하세요(약 30초).";
+"Model downloaded (1.93 GB). Precompile once in foreground (~30 s) before dictating." = "모델이 다운로드되었습니다(1.93 GB). 받아쓰기 전에 포그라운드에서 한 번 사전 컴파일하세요(약 30초).";
 "Model package" = "모델 패키지";
 "Models" = "모델";
 "More" = "더 보기";
@@ -604,7 +606,7 @@
 "Rewrite" = "다시 쓰기";
 "Rewrite latest transcript and copy" = "최신 원문 다시 써서 복사";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "한 주 동안의 요약을 하나의 브리프로 합친 뒤 Notion, Linear, GitHub 또는 연결된 앱으로 바로 보냅니다.";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apple Neural Engine(Core ML 인코더 + Core AI 4-bit 디코더)에서 Apache-2.0 Qwen3-ASR-1.7B를 완전히 오프라인으로 실행합니다. 음성 탭과 백그라운드 키보드에서 작동하며 유휴 상태, 메모리 부족 또는 엔진 전환 시 가중치가 자동 해제됩니다.";
+"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core AI). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apple Neural Engine(Core AI)에서 Apache-2.0 Qwen3-ASR-1.7B를 완전히 오프라인으로 실행합니다. 음성 탭과 백그라운드 키보드에서 작동하며 유휴 상태, 메모리 부족 또는 엔진 전환 시 가중치가 자동 해제됩니다.";
 "Runs eyes-free before you check a single app." = "앱을 열기 전에 화면 없이 실행됩니다.";
 "Runs locally — no API key required." = "로컬에서 실행되므로 API 키가 필요하지 않습니다.";
 "Same as default" = "기본값 따르기";

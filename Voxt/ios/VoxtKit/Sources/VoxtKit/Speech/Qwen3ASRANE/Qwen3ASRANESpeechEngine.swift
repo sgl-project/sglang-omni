@@ -35,7 +35,7 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
 public struct Qwen3ASRANEPauseChunker: Sendable {
     public static let defaultSampleRate: Int = 16_000
     public static let defaultMinChunkSeconds: Double = 5.5
-    /// Preferred single-window ceiling matching Qwen3-ASR's fixed 8.0 s Core ML encoder window.
+    /// Preferred single-window ceiling matching Qwen3-ASR's fixed 8.0 s encoder window.
     /// Chunker prefers cutting at a natural breath pause inside `5.5–8.0 s` so ~90% of chunks fit
     /// in a single encoder pass instead of triggering a wasted 2nd 8 s encoder pass.
     public static let defaultPreferredWindowSeconds: Double = 8.0
@@ -123,7 +123,7 @@ public struct Qwen3ASRANEPauseChunker: Sendable {
                 scannedOffset += frameSize
 
                 // Record brief natural breath pauses inside 5.5–8.0 s so we can fit cleanly
-                // inside a single 8 s Core ML encoder window.
+                // inside a single 8 s encoder window.
                 if scannedOffset >= minChunkSamples
                     && scannedOffset <= preferredWindowSamples
                     && quietFrameStreak >= shortPauseQuietFrames {
@@ -984,7 +984,7 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         self.engine = engine
         makeDownloader = downloader
         refreshStatus()
-        if !store.isDownloaded, FileManager.default.fileExists(atPath: store.stagingDirectory.path) { follow().start() }
+        if !store.isCurrent, FileManager.default.fileExists(atPath: store.stagingDirectory.path) { follow().start() }
     }
 
     /// The app came to the front or is leaving it (ModelDownloader.setForeground).
@@ -1011,15 +1011,25 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         case .paused:
             if case .downloading = phase { phase = .notDownloaded }
             refreshStatus()
-        case .ready where !store.isDownloaded:
-            do {
-                try store.install(from: ready)
-                phase = .downloaded
-                compileWhenIdle()
-            } catch { phase = .downloadFailed(.storage(error.localizedDescription)) }
+        case .ready where store.isOlder:
+            // the older version serves until no dictation uses it and the new one can compile
+            whenIdle { manager in
+                await manager.engine.unloadMemory()
+                if !Task.isCancelled { manager.install(from: ready) }
+            }
+        case .ready where !store.isCurrent:
+            install(from: ready)
         case .ready, .idle:
             break
         }
+    }
+
+    private func install(from ready: URL) {
+        do {
+            try store.install(from: ready)
+            phase = .downloaded
+            compileWhenIdle()
+        } catch { phase = .downloadFailed(.storage(error.localizedDescription)) }
     }
 
     public func refreshStatus() {
@@ -1051,11 +1061,11 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     public func startDownload() {
         activeTask?.cancel()
-        guard !store.isDownloaded else {
+        guard !store.isCurrent else {
             phase = .downloaded
             return compileWhenIdle()
         }
-        try? store.deleteModel()  // files an older version left half done
+        if !store.isDownloaded { try? store.deleteModel() }  // files an older version left half done
         follow().restart(from: mirror == .huggingFace ? 0 : 1)
     }
 
@@ -1109,11 +1119,15 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     /// Compiles a downloaded model without a tap, so that the first dictation does not wait for it.
     private func compileWhenIdle() {
+        whenIdle { if $0.phase == .downloaded { $0.precompile() } }
+    }
+
+    private func whenIdle(_ work: @escaping @MainActor (Qwen3ASRANEModelManager) async -> Void) {
         activeTask?.cancel()
         activeTask = Task { [weak self] in
             while self?.busy() == true || self?.inForeground == false, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
-            guard !Task.isCancelled, let self, self.phase == .downloaded else { return }
-            self.precompile()
+            guard !Task.isCancelled, let self else { return }
+            await work(self)
         }
     }
 

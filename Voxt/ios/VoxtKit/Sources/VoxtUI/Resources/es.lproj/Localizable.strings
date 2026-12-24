@@ -245,6 +245,8 @@
 "Delete %d summaries" = "Eliminar %d resúmenes";
 "Delete %d summaries?" = "¿Eliminar %d resúmenes?";
 "Delete all" = "Eliminar todo";
+"A newer version of this model makes fewer mistakes. Download: %@. The one you have works until the new one is ready to replace it." = "Una versión más reciente de este modelo comete menos errores. Descarga: %@. La que tienes funciona hasta que la nueva esté lista para sustituirla.";
+"Download the new version" = "Descargar la nueva versión";
 "Delete downloaded model" = "Eliminar modelo descargado";
 "Delete summary" = "Eliminar resumen";
 "Delete the whole history?" = "¿Eliminar todo el historial?";
@@ -266,7 +268,7 @@
 "Don't Allow" = "No permitir";
 "Done" = "Listo";
 "Download anyway" = "Descargar de todos modos";
-"Download model (2.14 GB)" = "Descargar modelo (2.14 GB)";
+"Download model (1.93 GB)" = "Descargar modelo (1.93 GB)";
 "Download source" = "Origen de descarga";
 "Duration" = "Duración";
 "Dynamic Island controls" = "Controles en Dynamic Island";
@@ -418,7 +420,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "ID de modelo (p. ej., gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Error al descargar el modelo. Comprueba tu conexión e inténtalo de nuevo.";
 "Model download was incomplete. Please retry." = "La descarga del modelo quedó incompleta. Vuelve a intentarlo.";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "Modelo descargado (2.14 GB). Precompílalo una vez en primer plano (~30 s) antes de dictar.";
+"Model downloaded (1.93 GB). Precompile once in foreground (~30 s) before dictating." = "Modelo descargado (1.93 GB). Precompílalo una vez en primer plano (~30 s) antes de dictar.";
 "Model package" = "Paquete del modelo";
 "Models" = "Modelos";
 "More" = "Más";
@@ -604,7 +606,7 @@
 "Rewrite" = "Reescribir";
 "Rewrite latest transcript and copy" = "Reescribir última transcripción y copiar";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "Reúne todos los resúmenes de la semana en un solo informe y envíalo directo a Notion, Linear, GitHub o cualquier app conectada.";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Ejecuta Apache-2.0 Qwen3-ASR-1.7B totalmente sin conexión en Apple Neural Engine (codificador Core ML + decodificador Core AI de 4 bits). Funciona en la pestaña Voz y en el teclado en segundo plano; los pesos se descargan solos al quedar inactivo, bajo presión de memoria o al cambiar de motor.";
+"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core AI). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Ejecuta Apache-2.0 Qwen3-ASR-1.7B totalmente sin conexión en Apple Neural Engine (Core AI). Funciona en la pestaña Voz y en el teclado en segundo plano; los pesos se descargan solos al quedar inactivo, bajo presión de memoria o al cambiar de motor.";
 "Runs eyes-free before you check a single app." = "Se ejecuta sin mirar la pantalla antes de abrir ninguna app.";
 "Runs locally — no API key required." = "Se ejecuta localmente; no requiere clave API.";
 "Same as default" = "Igual que el predeterminado";

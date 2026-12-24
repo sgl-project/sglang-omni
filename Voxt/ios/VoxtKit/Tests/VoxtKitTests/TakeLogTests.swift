@@ -34,7 +34,7 @@ extension LocalEnginesTests {
         let lines = try text.split(separator: "\n").map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
         #expect(lines.count == 3)
         let take = lines[0]
-        for (key, value) in ["asr": "Qwen3-ASR 1.7B", "asrFramework": "Core ML encoder + Core AI decoder", "cleanup": "Qwen3-4B", "cleanupFramework": "Core ML",
+        for (key, value) in ["asr": "Qwen3-ASR 1.7B", "asrFramework": "Core AI", "cleanup": "Qwen3-4B", "cleanupFramework": "Core ML",
                              "memoryMode": "turns", "result": "done", "commit": "abc"] {
             #expect(take[key] as? String == value, "\(key)")
         }
@@ -80,7 +80,7 @@ extension LocalEnginesTests {
         var speech = AppSettings().speech
         speech.engine = .local
         let choices: [(LocalRecognitionChoice, LocalCleanupChoice, String, String)] = [
-            (.qwen3_06B, .qwen35_08B, "Core ML", "Core AI"), (.qwen3_17B, .qwen3_4B, "Core ML encoder + Core AI decoder", "Core ML"),
+            (.qwen3_06B, .qwen35_08B, "Core ML", "Core AI"), (.qwen3_17B, .qwen3_4B, "Core AI", "Core ML"),
         ]
         for (recognition, cleanup, _, _) in choices {
             (speech.localRecognition, speech.localCleanup, speech.localCleanupModel, speech.localMemory) = (recognition, true, cleanup, .together)

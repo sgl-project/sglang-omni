@@ -245,6 +245,8 @@
 "Delete %d summaries" = "%d 件の要約を削除";
 "Delete %d summaries?" = "%d 件の要約を削除しますか？";
 "Delete all" = "すべて削除";
+"A newer version of this model makes fewer mistakes. Download: %@. The one you have works until the new one is ready to replace it." = "このモデルの新しいバージョンは誤りが少なくなっています。ダウンロード：%@。新しいバージョンに置き換わるまで、今のモデルを使えます。";
+"Download the new version" = "新しいバージョンをダウンロード";
 "Delete downloaded model" = "ダウンロード済みモデルを削除";
 "Delete summary" = "要約を削除";
 "Delete the whole history?" = "履歴をすべて削除しますか？";
@@ -266,7 +268,7 @@
 "Don't Allow" = "許可しない";
 "Done" = "完了";
 "Download anyway" = "それでもダウンロード";
-"Download model (2.14 GB)" = "モデルをダウンロード (2.14 GB)";
+"Download model (1.93 GB)" = "モデルをダウンロード (1.93 GB)";
 "Download source" = "ダウンロード元";
 "Duration" = "長さ";
 "Dynamic Island controls" = "Dynamic Island コントロール";
@@ -418,7 +420,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "モデル ID（例：gpt-4.1-mini）";
 "Model download failed. Check your network and try again." = "モデルのダウンロードに失敗しました。ネットワークを確認して再試行してください。";
 "Model download was incomplete. Please retry." = "モデルのダウンロードが不完全です。再試行してください。";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "モデルをダウンロード済み (2.14 GB)。使用する前にフォアグラウンドで一度事前コンパイル（約 30 秒）を行ってください。";
+"Model downloaded (1.93 GB). Precompile once in foreground (~30 s) before dictating." = "モデルをダウンロード済み (1.93 GB)。使用する前にフォアグラウンドで一度事前コンパイル（約 30 秒）を行ってください。";
 "Model package" = "モデルパッケージ";
 "Models" = "モデル";
 "More" = "その他";
@@ -604,7 +606,7 @@
 "Rewrite" = "書き換え";
 "Rewrite latest transcript and copy" = "最新の文字起こしを書き換えてコピー";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "1 週間分の要約を 1 つのブリーフにまとめ、Notion・Linear・GitHub や接続済みアプリへそのまま送信します。";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apache-2.0 の Qwen3-ASR-1.7B を Apple Neural Engine（Core ML エンコーダ + Core AI 4-bit デコーダ）で完全オフライン実行します。音声タブとバックグラウンドキーボードに対応し、待機中やメモリ不足時、エンジン切替時に重みを自動解放します。";
+"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core AI). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apache-2.0 の Qwen3-ASR-1.7B を Apple Neural Engine（Core AI）で完全オフライン実行します。音声タブとバックグラウンドキーボードに対応し、待機中やメモリ不足時、エンジン切替時に重みを自動解放します。";
 "Runs eyes-free before you check a single app." = "スマホを見る前にハンズフリーで実行されます。";
 "Runs locally — no API key required." = "ローカル実行のためAPIキーは不要です。";
 "Same as default" = "デフォルトに従う";

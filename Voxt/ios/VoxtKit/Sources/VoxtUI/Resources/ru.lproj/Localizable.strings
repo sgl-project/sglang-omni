@@ -245,6 +245,8 @@
 "Delete %d summaries" = "Удалить итогов: %d";
 "Delete %d summaries?" = "Удалить итогов: %d?";
 "Delete all" = "Удалить всё";
+"A newer version of this model makes fewer mistakes. Download: %@. The one you have works until the new one is ready to replace it." = "Новая версия этой модели делает меньше ошибок. Загрузка: %@. Текущая работает, пока новая не будет готова её заменить.";
+"Download the new version" = "Загрузить новую версию";
 "Delete downloaded model" = "Удалить загруженную модель";
 "Delete summary" = "Удалить итоги";
 "Delete the whole history?" = "Удалить всю историю?";
@@ -266,7 +268,7 @@
 "Don't Allow" = "Не разрешать";
 "Done" = "Готово";
 "Download anyway" = "Всё равно загрузить";
-"Download model (2.14 GB)" = "Загрузить модель (2,14 ГБ)";
+"Download model (1.93 GB)" = "Загрузить модель (1,93 ГБ)";
 "Download source" = "Источник загрузки";
 "Duration" = "Длительность";
 "Dynamic Island controls" = "Управление в Dynamic Island";
@@ -418,7 +420,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "ID модели (напр. gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "Не удалось загрузить модель. Проверьте сеть и повторите попытку.";
 "Model download was incomplete. Please retry." = "Загрузка модели не завершена. Повторите попытку.";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "Модель загружена (2,14 ГБ). Один раз скомпилируйте её на переднем плане (~30 с) перед диктовкой.";
+"Model downloaded (1.93 GB). Precompile once in foreground (~30 s) before dictating." = "Модель загружена (1,93 ГБ). Один раз скомпилируйте её на переднем плане (~30 с) перед диктовкой.";
 "Model package" = "Пакет модели";
 "Models" = "Модели";
 "More" = "Ещё";
@@ -604,7 +606,7 @@
 "Rewrite" = "Переписать";
 "Rewrite latest transcript and copy" = "Переписать последнюю расшифровку и скопировать";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "Соберите все сводки за неделю в один краткий отчёт и отправьте его прямо в Notion, Linear, GitHub или любое подключённое приложение.";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Запускает Apache-2.0 Qwen3-ASR-1.7B полностью офлайн на Apple Neural Engine (энкодер Core ML + 4-битный декодер Core AI). Работает во вкладке «Голос» и фоновой клавиатуре; веса автоматически выгружаются в простое, при нехватке памяти или смене движка.";
+"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core AI). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Запускает Apache-2.0 Qwen3-ASR-1.7B полностью офлайн на Apple Neural Engine (Core AI). Работает во вкладке «Голос» и фоновой клавиатуре; веса автоматически выгружаются в простое, при нехватке памяти или смене движка.";
 "Runs eyes-free before you check a single app." = "Запускается без экрана ещё до открытия приложений.";
 "Runs locally — no API key required." = "Работает локально — API-ключ не требуется.";
 "Same as default" = "Как по умолчанию";

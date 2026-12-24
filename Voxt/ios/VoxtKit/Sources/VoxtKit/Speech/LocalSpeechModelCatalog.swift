@@ -54,7 +54,7 @@ public enum LocalSpeechModelCatalog {
             id: .qwen3ASR17BANE,
             isSystemBuiltIn: false,
             requiresCoreAI: true,
-            downloadSizeGB: 2.14,
+            downloadSizeGB: 1.93,
             contextCapability: .sharedCap(bytes: 360)
         ),
     ]

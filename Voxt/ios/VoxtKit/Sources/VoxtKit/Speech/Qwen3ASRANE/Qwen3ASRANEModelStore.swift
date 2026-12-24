@@ -1,6 +1,6 @@
 import Foundation
 
-/// Device capability assessment for running Qwen3-ASR-1.7B on Apple Neural Engine (Core AI + Core ML).
+/// Device capability assessment for running Qwen3-ASR-1.7B on Apple Neural Engine (Core AI).
 /// Grounded in real iPhone telemetry (~2.17 GB peak resident footprint):
 /// - < iOS 27: Core AI unavailable (hard-blocked).
 /// - < 5.2 GiB usable RAM (4 GB class iPhones, ~2.0 GB Jetsam limit): guaranteed OOM crash (hard-blocked).
@@ -108,13 +108,20 @@ public final class Qwen3ASRANEModelStore: Sendable {
         manifest.reduce(0) { $0 + $1.bytes }
     }
 
+    /// What a user of the older version downloads: files of the same path and size are cloned from it (ModelDownloader.reuse).
+    public static var updateBytes: Int64 {
+        let older = Dictionary(uniqueKeysWithValues: olderManifest.map { ($0.path, $0.bytes) })
+        return manifest.reduce(0) { $0 + (older[$1.path] == $1.bytes ? 0 : $1.bytes) }
+    }
+
     public let rootDirectory: URL
     public let files: [FileEntry]
+    private let olderFiles: [FileEntry]
 
     private final class StatusCache: @unchecked Sendable {
         enum State {
             case incomplete(firstMissingIndex: Int)
-            case downloaded(compiled: Bool)
+            case downloaded(compiled: Bool, older: Bool)
         }
         private let lock = NSLock()
         private var state: State?
@@ -144,10 +151,11 @@ public final class Qwen3ASRANEModelStore: Sendable {
     private let install: String
 
     public init(rootDirectory: URL = Qwen3ASRANEModelStore.defaultRootDirectory, manifest: [FileEntry] = Qwen3ASRANEModelStore.manifest,
-                install: String = Qwen3ASRANEModelStore.currentInstall) {
+                older: [FileEntry] = Qwen3ASRANEModelStore.olderManifest, install: String = Qwen3ASRANEModelStore.currentInstall) {
         self.install = install
         self.rootDirectory = rootDirectory
         self.files = manifest
+        olderFiles = older
     }
 
     public static func baseURL(_ mirror: Qwen3ASRANEMirror) -> URL {
@@ -160,12 +168,14 @@ public final class Qwen3ASRANEModelStore: Sendable {
     /// The app's downloader for this model: it goes on while the app is away and takes the other mirror when one fails.
     public static func downloader(_ store: Qwen3ASRANEModelStore) -> ModelDownloader {
         .background(catalog: catalog, baseURL: baseURL(.huggingFace), mirrors: [baseURL(.hfMirror)], root: store.stagingDirectory,
-                    name: "models.asr17", reserveBytes: LocalRecognitionChoice.qwen3_17B.compileSpace)
+                    name: "models.asr17", reserveBytes: LocalRecognitionChoice.qwen3_17B.compileSpace, reuseFolders: [store.rootDirectory])
     }
 
-    /// Moves the downloader's checked files into place.
+    /// Moves the downloader's checked files into place of an older version. Interrupted after the removal, the next launch
+    /// finds the checked files in the staging and installs them.
     func install(from ready: URL) throws {
         defer { statusCache.set(nil) }
+        ModelLoad.forget(LocalRecognitionChoice.qwen3_17B)
         let fm = FileManager.default
         try? fm.removeItem(at: ready.appendingPathComponent("manifest.json"))
         try? fm.removeItem(at: rootDirectory)
@@ -180,7 +190,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
         rootDirectory.appendingPathComponent(relativePath)
     }
 
-    public var encoderURL: URL { fileURL(for: "e17m.mlmodelc") }
+    public var encoderURL: URL { fileURL(for: isOlder ? "e17m.mlmodelc" : "e17m.aimodel") }
     public var decoderDirectoryURL: URL { fileURL(for: "cai_q4m") }
     public var embedURL: URL { fileURL(for: "embed.f16") }
     public var vocabURL: URL { fileURL(for: "vocab.json") }
@@ -207,14 +217,22 @@ public final class Qwen3ASRANEModelStore: Sendable {
         let fm = FileManager.default
         for (idx, entry) in files.enumerated() {
             if !verifyFileEntry(entry, fm: fm) {
-                return .incomplete(firstMissingIndex: idx)
+                guard !olderFiles.isEmpty, olderFiles.allSatisfy({ verifyFileEntry($0, fm: fm) }) else { return .incomplete(firstMissingIndex: idx) }
+                return .downloaded(compiled: markedByThisInstall, older: true)
             }
         }
-        let compiled = markedByThisInstall
-        return .downloaded(compiled: compiled)
+        return .downloaded(compiled: markedByThisInstall, older: false)
     }
 
-    /// Returns true only when every manifest file exists on disk with its exact expected byte length.
+    /// The model here is the version before this build's: it works until the user has downloaded the new one.
+    public var isOlder: Bool {
+        guard isDownloaded, case .downloaded(_, older: true) = statusCache.get() else { return false }
+        return true
+    }
+    /// This build's version is here: nothing to download.
+    public var isCurrent: Bool { isDownloaded && !isOlder }
+
+    /// Returns true only when every file of this version, or of the one before it, exists on disk with its exact expected byte length.
     /// Cached in-memory to eliminate 58–87 synchronous `stat()` syscalls on startup and stream start.
     public var isDownloaded: Bool {
         if let cached = statusCache.get() {
@@ -242,11 +260,11 @@ public final class Qwen3ASRANEModelStore: Sendable {
     public var isCompiled: Bool {
         if let cached = statusCache.get() {
             switch cached {
-            case .downloaded(compiled: true):
+            case .downloaded(compiled: true, _):
                 return true
-            case .downloaded(compiled: false):
+            case .downloaded(compiled: false, let older):
                 if markedByThisInstall {
-                    statusCache.set(.downloaded(compiled: true))
+                    statusCache.set(.downloaded(compiled: true, older: older))
                     return true
                 }
                 return false
@@ -258,7 +276,7 @@ public final class Qwen3ASRANEModelStore: Sendable {
         }
         let fresh = scanDownloadState()
         statusCache.set(fresh)
-        if case .downloaded(let compiled) = fresh {
+        if case .downloaded(let compiled, _) = fresh {
             return compiled
         }
         return false
@@ -272,8 +290,8 @@ public final class Qwen3ASRANEModelStore: Sendable {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? url.setResourceValues(values)
-        if case .downloaded = statusCache.get() {
-            statusCache.set(.downloaded(compiled: true))
+        if case .downloaded(_, let older) = statusCache.get() {
+            statusCache.set(.downloaded(compiled: true, older: older))
         } else {
             statusCache.set(nil)
         }

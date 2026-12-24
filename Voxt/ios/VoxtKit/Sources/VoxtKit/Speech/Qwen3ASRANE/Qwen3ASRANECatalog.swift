@@ -2,86 +2,72 @@ import Foundation
 
 extension Qwen3ASRANEModelStore {
     /// The commit of `repoID` that `catalog` lists.
-    static let revision = "68c839bf5f9fe7aed8656461a885e6af492349c2"
+    static let revision = "73db16ecd286293f35a1233117b4cd4886b84735"
 
     /// Its files as ModelDownloader reads them: size, SHA-256, and the SHA-256 of each 32 MiB range.
     static let catalog = try! ModelCatalog(data: Data(#"""
     {"version": 1, "chunkBytes": 33554432, "wholeFiles": true, "files": {
-    "cai_q4m/build.json": {"bytes": 156, "sha256": "bcfc19f042c40fe9bef02827674ad5a5b3722ccf22014c19e472ca0f5648fea2", "chunks": ["bcfc19f042c40fe9bef02827674ad5a5b3722ccf22014c19e472ca0f5648fea2"]},
-    "cai_q4m/chunk0.aimodel/main.hash": {"bytes": 32, "sha256": "65357d2cbeb4aee9d5d79e6df52b5f7e19b0daa3e046b54370d871b45413a680", "chunks": ["65357d2cbeb4aee9d5d79e6df52b5f7e19b0daa3e046b54370d871b45413a680"]},
-    "cai_q4m/chunk0.aimodel/main.mlirb": {"bytes": 220896332, "sha256": "3ca3d94f6244b79f6c9daf680eb7206dbf022deeb2d97cee2cff3d15ade38863", "chunks": [
-        "5a8cc1fbb6063cb823f2747d4e3b6d7b5bb368c9942e002b87a579529c52251d",
-        "de5e5c3b642da93a153be0416d49fbf09331117311eacfc1884411595e013f4c",
-        "7638f92150cad50272ef38ca713fc025baa01aeca6d81701c11ad6f585c08e46",
-        "f142478a521104e67567cf3f491a44bf780410c541417ec6c0b55afbb96ca4a8",
-        "58d05027cd7b4c2cd608650fb7bc6a3cdf8cf60c4ce3406b750fdf52cb12b732",
-        "c3dfc01b67d0a938a292e4dd313b2e13b92cb34468db3d479b2c114c476522c9",
-        "9289b2127720d8ab203c2c5f86d668148392207ff0067815e6031da804800526"]},
-    "cai_q4m/chunk0.aimodel/metadata.json": {"bytes": 105, "sha256": "0bb4c0ad9558895660a075b52752c6e1b27178fd953cc34a0fbe124465e350ba", "chunks": ["0bb4c0ad9558895660a075b52752c6e1b27178fd953cc34a0fbe124465e350ba"]},
-    "cai_q4m/chunk1.aimodel/main.hash": {"bytes": 32, "sha256": "b11f3efbea60abb01236464f7024fe1205c4090618a6d1fc7a59823a63d52dfe", "chunks": ["b11f3efbea60abb01236464f7024fe1205c4090618a6d1fc7a59823a63d52dfe"]},
-    "cai_q4m/chunk1.aimodel/main.mlirb": {"bytes": 220896331, "sha256": "cc7e915df79765dfeff37782e9adbaf657f58448fdc75600628ef82c4f5560a9", "chunks": [
-        "d746dbf714c59adb2d80747f6ece6cc42746ef31d8650f27e3dd8619cdfeb4b4",
-        "7847ae267dd58b36261b62dbd393fbf672b544c2ad1738e7ffc006570b3c5255",
-        "30e539d288e498dc5986671958947126d322ed08c95aa16991b7732c32b3db94",
-        "19cf824670250a9cfa73cb5413f4032914d515afa95c8d37e975e0b47785be92",
-        "41710e54e9791ed992dae227685aa4994f45698edafe787bd5cbe356eb25ceab",
-        "18dfa81c0df57429c979bccc6780f0d457376c98a68c3451bb44bdb5af63467e",
-        "318896b8e7418228f5406ac339f28fb1b9341ce3663719f632af7e3b29aea385"]},
-    "cai_q4m/chunk1.aimodel/metadata.json": {"bytes": 105, "sha256": "3d3dd5555ca0c2c698f33728ab3d7c9bf1f36b452e0b903b70fc8f00e224daa2", "chunks": ["3d3dd5555ca0c2c698f33728ab3d7c9bf1f36b452e0b903b70fc8f00e224daa2"]},
-    "cai_q4m/chunk2.aimodel/main.hash": {"bytes": 32, "sha256": "3c95ff95d0ae5eca03682c794baa38fe391bc3bc191e22d4dc26948642424628", "chunks": ["3c95ff95d0ae5eca03682c794baa38fe391bc3bc191e22d4dc26948642424628"]},
-    "cai_q4m/chunk2.aimodel/main.mlirb": {"bytes": 220896345, "sha256": "603a3ada4a89998cd27729873bf625aaffee77d5e6bcab568012b079080b71c5", "chunks": [
-        "97f1aeb99c8268e9992b5b74e400faae36a66ddae3062bd294268b953199106c",
-        "5aaf7c3c84e9ba040c15293e3f519e74a5b3835508fba5455019db626e25440e",
-        "57f2913df0aefb7d8ff4312f45d66b289a8416e938a3572ff2a30f062c95f25e",
-        "cad5b4d4f91a3061d30dfc4bdc7a703ea1fb1f0ccffa6ed7021c2ba3a5b9de26",
-        "4669d750d62f0283daffbe247b87726e635e110102ed93e870d000cf7b43c8a6",
-        "250fdb1c18115349fa8feb6571906257b592edc1847cadb3e0a88c5fb6a176af",
-        "1192c22d55062253009008a6b98a34bc8dd34e6a96d3324ca9a852f4a66e4207"]},
-    "cai_q4m/chunk2.aimodel/metadata.json": {"bytes": 105, "sha256": "510905307212dc278ea81509e12a85a6f15aac965f0e8b191411d8af6da7126a", "chunks": ["510905307212dc278ea81509e12a85a6f15aac965f0e8b191411d8af6da7126a"]},
-    "cai_q4m/chunk3.aimodel/main.hash": {"bytes": 32, "sha256": "1d99b5a919d8e1cceaed340b9a2821c4045fa4f49becfcce4dbee0b1bb02a220", "chunks": ["1d99b5a919d8e1cceaed340b9a2821c4045fa4f49becfcce4dbee0b1bb02a220"]},
-    "cai_q4m/chunk3.aimodel/main.mlirb": {"bytes": 220896339, "sha256": "b890a55fa8971670a3e5eca077be13641ce2e3e57e7aa1a07f80e05341aa020c", "chunks": [
-        "dd4cb877db6c9f757aa38062a9379656300124ea70438e9a9118db7bac135897",
-        "436ac60f6d3f67424bb848c2ed7624b9e470db0ed65200aa1cc92c4d8fad0979",
-        "ab41143d34a1b6ab126f96f64616c3aeb0756743a3d9941dcd01f60d6bf3a969",
-        "22b6c8b3c887e355315fd4c5642dac368a77ba97803be6cc4a3d62ff11f901e5",
-        "78115f896b29562046043c2f97cf2d923c7993325f2a0970b872cae5567dfdc6",
-        "ba65888340ecaed694abf11f5258998f02bd01900a4223fe879e68daa8d21ed6",
-        "307d15434f448756e15d7c73752ab7d0397bded7c3c6613a7bb6c1e3a3fc7cb1"]},
-    "cai_q4m/chunk3.aimodel/metadata.json": {"bytes": 105, "sha256": "65a51615d15e93d506723c7e04b2655ddb3153d0f01eca7316bbcc4d81a56792", "chunks": ["65a51615d15e93d506723c7e04b2655ddb3153d0f01eca7316bbcc4d81a56792"]},
-    "cai_q4m/head.aimodel/main.hash": {"bytes": 32, "sha256": "0a594dfd718b163903cda283290cf5a7e19fa858df579a2116891b1fe8e9eb22", "chunks": ["0a594dfd718b163903cda283290cf5a7e19fa858df579a2116891b1fe8e9eb22"]},
-    "cai_q4m/head.aimodel/main.mlirb": {"bytes": 156201391, "sha256": "0d6220543a28b43429a2569c194e952766a36de16ab8f32b01f511bbd9c355bd", "chunks": [
-        "8a7a270d04deb1381bf2f01b3a295f423cf807adf35e790dab7b248b9ee14e34",
-        "7e293e0cf2f5e90e5f5db6a14f0f9d8bf53e53c8d6116d8c48672789a2fb9861",
-        "ec81f84bc6a2644b712e329950817ce61a46f19e961905a1395b243c5ace3e40",
-        "f49bbe268ca10c0f28e73f2869d24adc2b8cf4085716b038773067b5e6e01845",
-        "6065bb047d9342f73ddda450dca2f0d2752761b1cfd7776250cd6c0e412fa047"]},
-    "cai_q4m/head.aimodel/metadata.json": {"bytes": 105, "sha256": "4c7afcd097ab5ee19b50d0b48dc061f4d1616fd690b564ad903c33712d7f932a", "chunks": ["4c7afcd097ab5ee19b50d0b48dc061f4d1616fd690b564ad903c33712d7f932a"]},
+    "cai_q4m/build.json": {"bytes": 159, "sha256": "f38fc200866a6af36b5a525637c56258ab2cb477e0fb80b4682fc1c730980a3d", "chunks": ["f38fc200866a6af36b5a525637c56258ab2cb477e0fb80b4682fc1c730980a3d"]},
+    "cai_q4m/chunk0.aimodel/main.hash": {"bytes": 32, "sha256": "a7dc120a65085b747a3770c928b5346ce7ef962dd695017b3e0ab1ef1e13db86", "chunks": ["a7dc120a65085b747a3770c928b5346ce7ef962dd695017b3e0ab1ef1e13db86"]},
+    "cai_q4m/chunk0.aimodel/main.mlirb": {"bytes": 228221483, "sha256": "7f0ce38bbde59c8724349ded3fb56906333a638dd7e768d10748bac5b92fccc1", "chunks": [
+        "478d625c4b08b795287fda9d61499e5c36343d73462348bbd91141052c97f529",
+        "45310cd619aa95fb573d40c76330af10b4ed772199ebdfe7f5056db5ba57013b",
+        "e9fae6bbe6437fe66e92631c7dd1042b7a43ee3e95f641ffef8247c328f4ca7f",
+        "8ee01d96193c56b79461218b790f8fc108ee6410d5155b473f67d5fe8cc87a29",
+        "43275274de0b8cd612f67db26cc98bcba7906b6121d6e53c5e00cf9d0a713311",
+        "e16399b8e213d76ecf3572fc186af1b6918310fa71df220b39cc81bf9b633c3e",
+        "9642dd151fcec8dd09c1cda18b1b84da4a800d7b279387b3ec6b5f913c941893"]},
+    "cai_q4m/chunk0.aimodel/metadata.json": {"bytes": 105, "sha256": "500f1ed24c051a61e8853c5be8d0691ccaf216bb0c075f1a6648172b89ffe4d4", "chunks": ["500f1ed24c051a61e8853c5be8d0691ccaf216bb0c075f1a6648172b89ffe4d4"]},
+    "cai_q4m/chunk1.aimodel/main.hash": {"bytes": 32, "sha256": "9a3feb672dd7ca8be4d9bd5384115d53a06141d83b6be81ccd8df98bff3c7d3a", "chunks": ["9a3feb672dd7ca8be4d9bd5384115d53a06141d83b6be81ccd8df98bff3c7d3a"]},
+    "cai_q4m/chunk1.aimodel/main.mlirb": {"bytes": 228221492, "sha256": "d8b45001ab787d05a2cf9ded8fdcad2f3accd3a18ea2aee8a377595d95d6c6ad", "chunks": [
+        "5f9d56371141d08e9deb1927ec9ad6cccf197aedeb93f1764612a3cf1fbe549e",
+        "b3c01e060bc621f5aad377107c7ada101ea998726b14ad16304c38457e3377b5",
+        "28c9a76d8b6280b8607dadebb4089ddf689a7163f6d9dadac6e2bcbbb07c54c3",
+        "024d911a687581a81c59d4918d5bdc4ebb1fc04f35ab26c41513a86a0f0abe3e",
+        "0d13446b0fa1d1f0ccdc5c01b3566d379059189d6568fc9882d9d34feb7cda1b",
+        "9538b22b6da803c74951a2b3dc0084a152c3b498e0125e2b4a9b40e7c0ba02d5",
+        "487db0fec2e66d09b42f0a72b250928d18c5f524b714bfc4aefc7973e5b169c4"]},
+    "cai_q4m/chunk1.aimodel/metadata.json": {"bytes": 105, "sha256": "ccb6ab956c06facfaf9900fffd97dcdf79b06e4be53dec251f82b8d946931ff3", "chunks": ["ccb6ab956c06facfaf9900fffd97dcdf79b06e4be53dec251f82b8d946931ff3"]},
+    "cai_q4m/chunk2.aimodel/main.hash": {"bytes": 32, "sha256": "d2fc50d4d5acb543236194ae1936af799534103f8dab5d249a8a0556fa53b173", "chunks": ["d2fc50d4d5acb543236194ae1936af799534103f8dab5d249a8a0556fa53b173"]},
+    "cai_q4m/chunk2.aimodel/main.mlirb": {"bytes": 228221471, "sha256": "5ee8f771a039981519b66a421ff52d161fe6f6f5ba8d2d4fa98d5d3f203da6ac", "chunks": [
+        "8db5f7bfe62c1996a36666d7f9a5fbaafe90f235ba1ed5b944d163fafca57c40",
+        "ba59e3c7c71c0988d8a7322da40d7ab8d3163136933af96b7fcb51769dba2146",
+        "47d10a6e22f21d84f50d3aec8f7e4101d74318532e1af792913ea420c50b00fe",
+        "7e695fdc4f3aa1da9b7985fcde83a48c000860a66a6777336ca1399ef9ed1741",
+        "464a1b94fd470e30ab8aee275806465b9fd09d68c557430e0bbd08186da351e3",
+        "9dd95409d509145bbcfcfa9f360d077eca832f7e9f98590589b52acf28e9a0df",
+        "87231551436b08f91a1be96bb40fd8625a42b9fe6a7359d6f01d7d80d0252a82"]},
+    "cai_q4m/chunk2.aimodel/metadata.json": {"bytes": 105, "sha256": "5f6d631a7b34b9f4ed0978fe4932abcd8c5bb521e7ab2300afc2cc4ed19a2661", "chunks": ["5f6d631a7b34b9f4ed0978fe4932abcd8c5bb521e7ab2300afc2cc4ed19a2661"]},
+    "cai_q4m/chunk3.aimodel/main.hash": {"bytes": 32, "sha256": "83071e322a78954d3cf39c0cbd5d89b387a6523175466cc1cbba71d01bd510dc", "chunks": ["83071e322a78954d3cf39c0cbd5d89b387a6523175466cc1cbba71d01bd510dc"]},
+    "cai_q4m/chunk3.aimodel/main.mlirb": {"bytes": 228221478, "sha256": "0ac6855de2a4094bd375966b550a9e6f64640cd3919890091695315a276320bf", "chunks": [
+        "c1864bf18dc9a97ca8d29e19382b0083b6efe0541d7acad7d6ed2ff2f85aaaf4",
+        "85ba3e8c158682da7e29f9ec9bd16a318dd2c2f8749311dcd9f0b1d097281e95",
+        "cc349338507d6988e29c7581482ad6dbd334385b3d33911213a8bc78ca865ed0",
+        "642673a15ff36de66ebd14af63cd8b0dd48cddc44ca457c6774a9bf6a666819b",
+        "6adaa2c0e3fa58d245c9c4f57548990858ca51af075645c85ee8e3e625f54346",
+        "31daa25f18e850d91cc4f43362c5a5fc6ab627b5a427440114fecf31c947d8af",
+        "b107fef2915dc0619bdc61552b817bf6a927db74780364fcc0d9231071b75d27"]},
+    "cai_q4m/chunk3.aimodel/metadata.json": {"bytes": 105, "sha256": "78c5fa4935793c9d71ecb3a35a8b065b11f7a1e3c7183d9830f409aabe2dec9e", "chunks": ["78c5fa4935793c9d71ecb3a35a8b065b11f7a1e3c7183d9830f409aabe2dec9e"]},
+    "cai_q4m/head.aimodel/main.hash": {"bytes": 32, "sha256": "38966d75b5952a3d2e6397b6f40c7a830a8883fece224a240825f14363ab138a", "chunks": ["38966d75b5952a3d2e6397b6f40c7a830a8883fece224a240825f14363ab138a"]},
+    "cai_q4m/head.aimodel/main.mlirb": {"bytes": 156201366, "sha256": "20cb49202afe765641bcdd228ed612d77f35260fccf0a655d7112af08b4b99ca", "chunks": [
+        "807b8bb5b36ae0a865de94d7c0196711a750e1e2585eae116a044eb2d158e2b0",
+        "516daa57fef26db5c26be1100316fec1fc90a250441c261d90eebfd2f3b465af",
+        "5626312036a1753d1a639a3ad391209bfbe558ed2edac8af7117a588b4530579",
+        "c8c33352e22afef770d61fe780c488a6a7b6101d4bba04dc837e1cc024adcb1c",
+        "d1092f2e73a0ecd62650b8a5be8b65866bdcfd5bac658c86058193e8012458fe"]},
+    "cai_q4m/head.aimodel/metadata.json": {"bytes": 105, "sha256": "db5fd32669e4ebeebcd260b1829a78a59fd0e6f949c10222dc2906b470a1c6ce", "chunks": ["db5fd32669e4ebeebcd260b1829a78a59fd0e6f949c10222dc2906b470a1c6ce"]},
     "chat_template.json": {"bytes": 1161, "sha256": "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff", "chunks": ["75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff"]},
     "config.json": {"bytes": 7188, "sha256": "1b76b3b6c655fc54595da025f7a96474ad9fa86363303fbdd61a7d8483ccfaf7", "chunks": ["1b76b3b6c655fc54595da025f7a96474ad9fa86363303fbdd61a7d8483ccfaf7"]},
-    "e17m.mlmodelc/analytics/coremldata.bin": {"bytes": 243, "sha256": "332e1d99503bf8758f93f05fcebc01b30c9e802274fd559884678688c0489efa", "chunks": ["332e1d99503bf8758f93f05fcebc01b30c9e802274fd559884678688c0489efa"]},
-    "e17m.mlmodelc/coremldata.bin": {"bytes": 389, "sha256": "637f1ae6568c3e6152fd5e02acf34fc024de686112ea89d659d22b1032769fab", "chunks": ["637f1ae6568c3e6152fd5e02acf34fc024de686112ea89d659d22b1032769fab"]},
-    "e17m.mlmodelc/metadata.json": {"bytes": 2172, "sha256": "566efbaac6be25fc7a4cdc3d944659e64215a1bad5e46ebcbd70a0a8b1452e6a", "chunks": ["566efbaac6be25fc7a4cdc3d944659e64215a1bad5e46ebcbd70a0a8b1452e6a"]},
-    "e17m.mlmodelc/model.mil": {"bytes": 278170, "sha256": "fdbee2f3434cdf59d588a76657ff8d130f40077930ca05509bc0744f76337adf", "chunks": ["fdbee2f3434cdf59d588a76657ff8d130f40077930ca05509bc0744f76337adf"]},
-    "e17m.mlmodelc/weights/weight.bin": {"bytes": 635009280, "sha256": "05b31950cd63a883b1259555a8c000c768803206438c028d919f61e563699fea", "chunks": [
-        "fec67990bc179ce517e77903c973b65b64e0437f7640a7aa47d5ef66f1ab31c3",
-        "74af85fac7377aa8a035a8033c752a670a376e035c4eac240859f2bf32497a1b",
-        "c8bb7ebfe2f7d7d62f4e5616b0524f1e5c97082bdc2df19dffae4c8f1b378b70",
-        "fd88cf8883d5b7235af9b3e32a6ca2d13bf9247295d2f022d00af46290912706",
-        "39752dd15e1e30104693473b174f3a721841d5c1306ac36575ec4f5f2891ca27",
-        "84e18516f23ea79e0399904d6c47ac67a02ca68f0be625a4646a3ae56c2adb48",
-        "d4211ef7076ddb8971984604d660644e947b686da4c236ee24adaa6861f6467a",
-        "d283b5f3dcd4c2acbd5eb9a3ba3b92c5e45ed402ecbc871398f24f171f61a7f0",
-        "aeec82d9ed4ae985d29380ff7642f95ab0dcbb60e8263e94a9cd701b61cdc0ac",
-        "cf7d4dab9093cdb53cfc9e7b4bfea7fd2638f5a4fd9981ade83c4366121ddc06",
-        "3f37f5940075d3c6895af01023c34ded67e57386d4c8ceffa99c7af37ec10c11",
-        "de1f06434e8f6d9bf49efac67a357fa2c0b3a3341589ffc1d6281486f289abe4",
-        "d3bc9fd1b81db724e571a19fd76e83cd880abf379ff232ea8287a37ac2229cda",
-        "f2c02d7c462980c888e7aac8d680e5e000d0d2917ff9da599438fcbdac4fa687",
-        "0c4b03cf3e9082763cc73b31b9393198ccd9918b4637784a9fc71264991e1bf5",
-        "42e59dfb4d5aaacd18e147338ebd1b7bcdec0b6e4aac8078bd1734c8baccbf6a",
-        "256573147099f5a62dad00ca0f8874721e475603fe24d5f22fd71cb1572290a0",
-        "3489f45c8155960963c7bb287c3b2e05120e8a341386adfd2532a4564407da7f",
-        "3172151943d343f8bb3e1d2593af511ba75b9efcbf106f95ec136f1f840be088"]},
+    "e17m.aimodel/main.hash": {"bytes": 32, "sha256": "4173cdbd683570af85a4151548d0d85daec97da2ec63f9f8513282340eeaa660", "chunks": ["4173cdbd683570af85a4151548d0d85daec97da2ec63f9f8513282340eeaa660"]},
+    "e17m.aimodel/main.mlirb": {"bytes": 229273483, "sha256": "9231282e6fa740a7cf1ba0d909fd0091c59e93fce16aaf2a8f1b08c262296a2f", "chunks": [
+        "9053a291673a298feb70842cb3e67b47fa0243548eef0df705ef1c6ac51a2b27",
+        "70e9fff2eb6dc76bf7c7b29822f2280edec704b90a441b908617ca674fb3da56",
+        "3ddcbac9571b09dc12fa901b008dd0dd2a11ba35304c6dade94b8ec0e813368f",
+        "377b2175545fce74301493a65534b4fff6e8be5673291e74552c8d743a1511c2",
+        "84708698d8a46933381c6672d1098d2e5db3468b74397d5248f09bdbd45896da",
+        "98364cd2a9016ff4fdae1f22ee3d1931216185d4120f441a3c5b1709a34c88bc",
+        "99b9ce7e7a9f23d524ee44f28c29b7ba7fd687f599680f2b0234970b5a1d7af2"]},
+    "e17m.aimodel/metadata.json": {"bytes": 105, "sha256": "db3efa31839b4086086e62544b38f5b6f0a6ec5ebaedcef7a415002bf889f8fa", "chunks": ["db3efa31839b4086086e62544b38f5b6f0a6ec5ebaedcef7a415002bf889f8fa"]},
     "embed.f16": {"bytes": 622329856, "sha256": "dd3ee448e5ed791fdc97385b2c68a2fc9d7d338ef1d5fa736819d591f32ff8a8", "chunks": [
         "4d039256c5ac2fd3aa9f0aa0830f0230db07c3ba802097db2ce1ba4e950efa15",
         "37c093daf7aab0d5721304066744582c6069e50dd615a087c9e3a4d3f7800cb9",
@@ -109,4 +95,21 @@ extension Qwen3ASRANEModelStore {
     "vocab.json": {"bytes": 2776833, "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910", "chunks": ["ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"]}
     }}
     """#.utf8))
+
+    /// The version before this one (commit 68c839bf): the files of the same size are `manifest`'s. It has a Core ML encoder.
+    public static let olderManifest: [FileEntry] = manifest.filter { !$0.path.hasPrefix("e17m.aimodel/") && olderSizes[$0.path] == nil }
+        + olderSizes.map { FileEntry(path: $0.key, bytes: $0.value) }
+    private static let olderSizes: [String: Int64] = [
+        "cai_q4m/build.json": 156,
+        "cai_q4m/chunk0.aimodel/main.mlirb": 220896332,
+        "cai_q4m/chunk1.aimodel/main.mlirb": 220896331,
+        "cai_q4m/chunk2.aimodel/main.mlirb": 220896345,
+        "cai_q4m/chunk3.aimodel/main.mlirb": 220896339,
+        "cai_q4m/head.aimodel/main.mlirb": 156201391,
+        "e17m.mlmodelc/analytics/coremldata.bin": 243,
+        "e17m.mlmodelc/coremldata.bin": 389,
+        "e17m.mlmodelc/metadata.json": 2172,
+        "e17m.mlmodelc/model.mil": 278170,
+        "e17m.mlmodelc/weights/weight.bin": 635009280,
+    ]
 }

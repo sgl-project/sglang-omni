@@ -414,13 +414,14 @@ private final class MMapEmbeddingTable {
     }
 }
 
-/// Clean-room Apple Neural Engine runtime for `Qwen3-ASR-1.7B` combining Core ML (`e17m.mlmodelc`)
-/// and Core AI (`chunk0..3.aimodel` + `head.aimodel`) with host-owned KV caches and idle auto-unload.
+/// Clean-room Apple Neural Engine runtime for `Qwen3-ASR-1.7B`: a Core AI encoder (`e17m.aimodel`, or Core ML
+/// `e17m.mlmodelc` in the version before) and decoder (`chunk0..3.aimodel` + `head.aimodel`) with host-owned KV caches and idle auto-unload.
 @available(iOS 27.0, macOS 27.0, *)
 public actor Qwen3ASRANERuntime {
     public static let kvCapacity = 512
     public static let blockSize = 64
     public static let hiddenDim = 2_048
+    private static let windowTokens = 104
     public static let numChunks = 4
     public static let layersPerChunk = 7
     public static let numLayers = numChunks * layersPerChunk // 28
@@ -449,8 +450,14 @@ public actor Qwen3ASRANERuntime {
         case decodeNext
     }
 
+    private enum Encoder {
+        case coreAI(AIModel, InferenceFunction)
+        /// The version before, until the user downloads the new one.
+        case coreML(MLModel)
+    }
+
     private final class LoadedResources: @unchecked Sendable {
-        let encoder: MLModel
+        let encoder: Encoder
         let embeddings: MMapEmbeddingTable
         let tokenizer: Qwen3ASRBPE
         let chunkModels: [AIModel]
@@ -459,6 +466,9 @@ public actor Qwen3ASRANERuntime {
         let headV1: InferenceFunction
 
         // Reusable IOSurface tensors (zero per-call allocation)
+        let mel: ANETensorBuffer      // [1, 128, 800]
+        let km: ANETensorBuffer       // [1, 1, 1, 104], 0 for an audio token and -10000 for padding
+        let emb: ANETensorBuffer      // [1, 104, 2048]
         let hiddenA: ANETensorBuffer
         let hiddenB: ANETensorBuffer
         let cosBuf: ANETensorBuffer
@@ -476,13 +486,16 @@ public actor Qwen3ASRANERuntime {
         let ropeSin: [Float16]
 
         init(
-            encoder: MLModel,
+            encoder: Encoder,
             embeddings: MMapEmbeddingTable,
             tokenizer: Qwen3ASRBPE,
             chunkModels: [AIModel],
             chunkFunctions: [InferenceFunction],
             headModel: AIModel,
             headV1: InferenceFunction,
+            mel: ANETensorBuffer,
+            km: ANETensorBuffer,
+            emb: ANETensorBuffer,
             hiddenA: ANETensorBuffer,
             hiddenB: ANETensorBuffer,
             cosBuf: ANETensorBuffer,
@@ -504,6 +517,9 @@ public actor Qwen3ASRANERuntime {
             self.chunkFunctions = chunkFunctions
             self.headModel = headModel
             self.headV1 = headV1
+            self.mel = mel
+            self.km = km
+            self.emb = emb
             self.hiddenA = hiddenA
             self.hiddenB = hiddenB
             self.cosBuf = cosBuf
@@ -619,20 +635,16 @@ public actor Qwen3ASRANERuntime {
             throw SpeechError.unavailable("Qwen3-ASR ANE model is not downloaded yet.")
         }
 
-        // Load Core ML FP16 audio encoder.
-        let mlConfig = MLModelConfiguration()
-        mlConfig.computeUnits = LocalEngines.encoderUnits
-        let encoder = try MLModel(contentsOf: store.encoderURL, configuration: mlConfig)
-
         let embeddings = try MMapEmbeddingTable(url: store.embedURL)
         let tokenizer = try Qwen3ASRBPECache.shared.tokenizer(for: store)
 
-        // Load Core AI decoder chunks + LM head with automatic nilError cache-eviction retry.
-        let (chunkModels, chunkFunctions, headModel, headV1) = try await loadCoreAIDecoderWithRetry(
-            decoderDir: store.decoderDirectoryURL
-        )
+        // Load the encoder, decoder chunks + LM head with automatic nilError cache-eviction retry.
+        let (encoder, chunkModels, chunkFunctions, headModel, headV1) = try await loadModelsWithRetry(store: store)
 
         // Pre-allocate reusable zero-copy IOSurface buffers.
+        let mel = try ANETensorBuffer(shape: [1, Qwen3ASRMelSpectrogram.nMels, Qwen3ASRMelSpectrogram.windowFrames])
+        let km = try ANETensorBuffer(shape: [1, 1, 1, Self.windowTokens])
+        let emb = try ANETensorBuffer(shape: [1, Self.windowTokens, Self.hiddenDim])
         let hiddenA = try ANETensorBuffer(shape: [1, Self.hiddenDim, 1, Self.blockSize])
         let hiddenB = try ANETensorBuffer(shape: [1, Self.hiddenDim, 1, Self.blockSize])
         let cosBuf = try ANETensorBuffer(shape: [Self.blockSize, Self.headDim])
@@ -674,6 +686,9 @@ public actor Qwen3ASRANERuntime {
             chunkFunctions: chunkFunctions,
             headModel: headModel,
             headV1: headV1,
+            mel: mel,
+            km: km,
+            emb: emb,
             hiddenA: hiddenA,
             hiddenB: hiddenB,
             cosBuf: cosBuf,
@@ -690,21 +705,37 @@ public actor Qwen3ASRANERuntime {
         )
     }
 
-    private static func loadCoreAIDecoderWithRetry(
-        decoderDir: URL
-    ) async throws -> ([AIModel], [InferenceFunction], AIModel, InferenceFunction) {
+    private static func loadModelsWithRetry(
+        store: Qwen3ASRANEModelStore
+    ) async throws -> (Encoder, [AIModel], [InferenceFunction], AIModel, InferenceFunction) {
         do {
-            return try await loadCoreAIDecoderOnce(decoderDir: decoderDir)
+            return try await loadModelsOnce(store: store)
         } catch {
             // Core AI caches can become invalid after iOS updates, app reinstalls, or low-disk purge (<15 GB).
             Self.clearCoreAICaches()
-            return try await loadCoreAIDecoderOnce(decoderDir: decoderDir)
+            return try await loadModelsOnce(store: store)
         }
     }
 
-    private static func loadCoreAIDecoderOnce(
-        decoderDir: URL
-    ) async throws -> ([AIModel], [InferenceFunction], AIModel, InferenceFunction) {
+    private static func loadEncoder(store: Qwen3ASRANEModelStore) async throws -> Encoder {
+        if store.isOlder {
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = LocalEngines.encoderUnits
+            return .coreML(try await MLModel.load(contentsOf: store.encoderURL, configuration: configuration))
+        }
+        let unit: ComputeUnitKind = LocalEngines.encoderUnits == .cpuAndGPU ? .gpu : .neuralEngine
+        let model = try await AIModel(contentsOf: store.encoderURL, options: SpecializationOptions(preferredComputeUnitKind: unit))
+        guard let main = try model.loadFunction(named: "main") else {
+            throw SpeechError.unavailable("Missing main function in e17m.aimodel")
+        }
+        return .coreAI(model, main)
+    }
+
+    private static func loadModelsOnce(
+        store: Qwen3ASRANEModelStore
+    ) async throws -> (Encoder, [AIModel], [InferenceFunction], AIModel, InferenceFunction) {
+        let encoder = try await loadEncoder(store: store)
+        let decoderDir = store.decoderDirectoryURL
         let opts = SpecializationOptions(preferredComputeUnitKind: .neuralEngine)
         var models: [AIModel] = []
         var functions: [InferenceFunction] = []
@@ -727,7 +758,7 @@ public actor Qwen3ASRANERuntime {
             throw SpeechError.unavailable("Missing v1 function in head.aimodel")
         }
 
-        return (models, functions, headModel, headV1)
+        return (encoder, models, functions, headModel, headV1)
     }
 
     private static func clearCoreAICaches() {
@@ -768,7 +799,7 @@ public actor Qwen3ASRANERuntime {
     private func encodeAudioWindows(
         resources: LoadedResources,
         samples: ArraySlice<Float>
-    ) throws -> (embeddings: [Float16], tokenCount: Int) {
+    ) async throws -> (embeddings: [Float16], tokenCount: Int) {
         let windowSamples = Qwen3ASRMelSpectrogram.windowFrames * Qwen3ASRMelSpectrogram.hopLength // 128,000 (8 s)
         var allAudioEmbeddings: [Float16] = []
         var totalTokens = 0
@@ -780,6 +811,21 @@ public actor Qwen3ASRANERuntime {
             let window = Qwen3ASRMelSpectrogram.extractWindow(samples: samples[cursor..<sliceEnd])
             cursor = sliceEnd
             guard window.validAudioTokens > 0 else { continue }
+
+            guard case .coreML(let encoder) = resources.encoder else {
+                resources.mel.withFloat16Pointer { mel in
+                    for i in 0..<window.mel.count { mel[i] = Float16(window.mel[i]) }
+                }
+                resources.km.withFloat16Pointer { km in
+                    for i in 0..<Self.windowTokens { km[i] = i < window.validAudioTokens ? 0 : -10000 }
+                }
+                try await runEncoder(resources: resources)
+                resources.emb.withReadOnlyFloat16Pointer { emb in
+                    allAudioEmbeddings.append(contentsOf: UnsafeBufferPointer(start: emb, count: window.validAudioTokens * Self.hiddenDim))
+                }
+                totalTokens += window.validAudioTokens
+                continue
+            }
 
             let melArray = try MLMultiArray(shape: [1, 128, 800], dataType: .float16)
             let melPtr = melArray.dataPointer.assumingMemoryBound(to: Float16.self)
@@ -826,7 +872,7 @@ public actor Qwen3ASRANERuntime {
             }
 
             // The smaller encoder names its mask and output differently and takes one mask row per audio token.
-            let small = resources.encoder.modelDescription.inputDescriptionsByName["attention_mask"] != nil
+            let small = encoder.modelDescription.inputDescriptionsByName["attention_mask"] != nil
             let maskRows = small ? 104 : 1
             let kmArray = try MLMultiArray(shape: [1, 1, NSNumber(value: maskRows), 104], dataType: .float16)
             let kmPtr = kmArray.dataPointer.assumingMemoryBound(to: Float16.self)
@@ -842,7 +888,7 @@ public actor Qwen3ASRANERuntime {
                 "mel": MLFeatureValue(multiArray: melArray),
                 small ? "attention_mask" : "km": MLFeatureValue(multiArray: kmArray),
             ])
-            let output = try resources.encoder.prediction(from: provider)
+            let output = try await encoder.prediction(from: provider)
             guard let embArray = output.featureValue(for: small ? "audio_embeds" : "emb")?.multiArrayValue else {
                 throw SpeechError.unavailable("Audio encoder output missing.")
             }
@@ -883,9 +929,9 @@ public actor Qwen3ASRANERuntime {
     ) async throws -> (text: String, telemetry: Qwen3ASRANETelemetry) {
         let totalStart = CFAbsoluteTimeGetCurrent()
 
-        // 1. Audio Encoder (Core ML FP16 on ANE)
+        // 1. Audio encoder
         let encStart = CFAbsoluteTimeGetCurrent()
-        let (audioEmbs, audioTokenCount) = try encodeAudioWindows(resources: resources, samples: samples)
+        let (audioEmbs, audioTokenCount) = try await encodeAudioWindows(resources: resources, samples: samples)
         let encoderMs = (CFAbsoluteTimeGetCurrent() - encStart) * 1000.0
         guard audioTokenCount > 0 else {
             throw SpeechError.noSpeech
@@ -1164,6 +1210,18 @@ public actor Qwen3ASRANERuntime {
                 }
             }
         }
+    }
+
+    private func runEncoder(resources: LoadedResources) async throws {
+        guard case .coreAI(_, let encoder) = resources.encoder else { return }
+        let mel = resources.mel, km = resources.km, emb = resources.emb
+        let sm = mel.surface, sk = km.surface, se = emb.surface
+        var inputs = InferenceFunction.Inputs()
+        inputs.insert(_overrideLifetime(NDArray.RawView(ioSurface: sm, scalarType: mel.scalarType, shape: mel.shape, strides: mel.strides), borrowing: resources), for: "mel")
+        inputs.insert(_overrideLifetime(NDArray.RawView(ioSurface: sk, scalarType: km.scalarType, shape: km.shape, strides: km.strides), borrowing: resources), for: "km")
+        var outputs = InferenceFunction.MutableViews()
+        outputs.insert(_overrideLifetime(NDArray.MutableRawView(ioSurface: se, scalarType: emb.scalarType, shape: emb.shape, strides: emb.strides), borrowing: resources), for: "emb")
+        _ = try await encoder.run(inputs: inputs, outputViews: outputs)
     }
 
     private func runSingleChunk(

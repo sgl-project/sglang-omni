@@ -245,6 +245,8 @@
 "Delete %d summaries" = "%d सारांश हटाएं";
 "Delete %d summaries?" = "%d सारांश हटाएं?";
 "Delete all" = "सभी हटाएँ";
+"A newer version of this model makes fewer mistakes. Download: %@. The one you have works until the new one is ready to replace it." = "इस मॉडल का नया संस्करण कम गलतियाँ करता है। डाउनलोड: %@। नया संस्करण तैयार होने तक मौजूदा संस्करण काम करता रहेगा।";
+"Download the new version" = "नया संस्करण डाउनलोड करें";
 "Delete downloaded model" = "डाउनलोड किया गया मॉडल हटाएँ";
 "Delete summary" = "सारांश हटाएं";
 "Delete the whole history?" = "पूरा इतिहास हटाएँ?";
@@ -266,7 +268,7 @@
 "Don't Allow" = "अनुमति न दें";
 "Done" = "पूर्ण";
 "Download anyway" = "फिर भी डाउनलोड करें";
-"Download model (2.14 GB)" = "मॉडल डाउनलोड करें (2.14 GB)";
+"Download model (1.93 GB)" = "मॉडल डाउनलोड करें (1.93 GB)";
 "Download source" = "डाउनलोड स्रोत";
 "Duration" = "अवधि";
 "Dynamic Island controls" = "Dynamic Island नियंत्रण";
@@ -418,7 +420,7 @@
 "Model ID (e.g. gpt-4.1-mini)" = "मॉडल ID (जैसे gpt-4.1-mini)";
 "Model download failed. Check your network and try again." = "मॉडल डाउनलोड विफल हुआ। अपना नेटवर्क जांचें और पुनः प्रयास करें।";
 "Model download was incomplete. Please retry." = "मॉडल डाउनलोड अधूरा रह गया। कृपया पुनः प्रयास करें।";
-"Model downloaded (2.14 GB). Precompile once in foreground (~30 s) before dictating." = "मॉडल डाउनलोड हो गया (2.14 GB)। बोलने से पहले फ़ोरग्राउंड में एक बार प्रीकंपाइल (~30 से.) करें।";
+"Model downloaded (1.93 GB). Precompile once in foreground (~30 s) before dictating." = "मॉडल डाउनलोड हो गया (1.93 GB)। बोलने से पहले फ़ोरग्राउंड में एक बार प्रीकंपाइल (~30 से.) करें।";
 "Model package" = "मॉडल पैकेज";
 "Models" = "मॉडल";
 "More" = "अधिक";
@@ -604,7 +606,7 @@
 "Rewrite" = "फिर से लिखें";
 "Rewrite latest transcript and copy" = "नवीनतम ट्रांसक्रिप्ट दोबारा लिखें और कॉपी करें";
 "Roll up an entire week of summaries into one brief, then send it straight to Notion, Linear, GitHub, or any connected app." = "पूरे सप्ताह के सारांश को एक संक्षिप्त रिपोर्ट में जोड़ें और सीधे Notion, Linear, GitHub या किसी भी जुड़े ऐप में भेजें।";
-"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core ML encoder + Core AI 4-bit decoder). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apple Neural Engine (Core ML एन्कोडर + Core AI 4-bit डिकोडर) पर Apache-2.0 Qwen3-ASR-1.7B को पूरी तरह ऑफ़लाइन चलाता है। वॉइस टैब और बैकग्राउंड कीबोर्ड दोनों में काम करता है; निष्क्रिय रहने, मेमोरी दबाव या इंजन बदलने पर वेट्स स्वतः अनलोड हो जाते हैं।";
+"Runs Apache-2.0 Qwen3-ASR-1.7B fully offline on Apple Neural Engine (Core AI). Works in Voice tab and background keyboard; weights auto-unload when idle, under memory pressure, or when switching engines." = "Apple Neural Engine (Core AI) पर Apache-2.0 Qwen3-ASR-1.7B को पूरी तरह ऑफ़लाइन चलाता है। वॉइस टैब और बैकग्राउंड कीबोर्ड दोनों में काम करता है; निष्क्रिय रहने, मेमोरी दबाव या इंजन बदलने पर वेट्स स्वतः अनलोड हो जाते हैं।";
 "Runs eyes-free before you check a single app." = "कोई भी ऐप खोलने से पहले बिना देखे चलता है।";
 "Runs locally — no API key required." = "लोकल चलता है — API कुंजी की आवश्यकता नहीं।";
 "Same as default" = "डिफ़ॉल्ट के समान";

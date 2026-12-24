@@ -17,7 +17,7 @@ struct Qwen3ASRANETests {
         #expect(qwen != nil)
         #expect(qwen?.isSystemBuiltIn == false)
         #expect(qwen?.requiresCoreAI == true)
-        #expect((qwen?.downloadSizeGB ?? 0) > 2.0)
+        #expect((qwen?.downloadSizeGB ?? 0) > 1.9)
     }
 
     @Test("AppSettings.Speech migrates legacy engine=localANE into onDevice + qwen3_asr_1_7b_ane")
@@ -119,18 +119,18 @@ struct Qwen3ASRANETests {
         }
     }
 
-    @Test("Model store manifest covers all 29 HF files and builds primary + mirror URLs")
+    @Test("Model store manifest covers all 27 HF files and builds primary + mirror URLs")
     func modelStoreManifestAndURLs() {
         let files = Qwen3ASRANEModelStore.manifest
-        #expect(files.count == 29)
-        #expect(Qwen3ASRANEModelStore.totalBytes > 2_000_000_000)
+        #expect(files.count == 27)
+        #expect(Qwen3ASRANEModelStore.totalBytes == 1_925_161_604)
         #expect(files.contains { $0.path == "embed.f16" && $0.bytes == 622_329_856 })
-        #expect(files.contains { $0.path == "e17m.mlmodelc/weights/weight.bin" && $0.bytes == 635_009_280 })
+        #expect(files.contains { $0.path == "e17m.aimodel/main.mlirb" && $0.bytes == 229_273_483 })
         #expect(files.contains { $0.path == "cai_q4m/chunk0.aimodel/main.mlirb" })
         #expect(files.contains { $0.path == "cai_q4m/head.aimodel/main.mlirb" })
 
         let official = Qwen3ASRANEModelStore.baseURL(.huggingFace).absoluteString
-        #expect(official == "https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/68c839bf5f9fe7aed8656461a885e6af492349c2")
+        #expect(official == "https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/73db16ecd286293f35a1233117b4cd4886b84735")
         #expect(ModelDownloader.mirrors(of: URL(string: official)!) == [Qwen3ASRANEModelStore.baseURL(.hfMirror)])
     }
 
@@ -166,6 +166,38 @@ struct Qwen3ASRANETests {
         try store.deleteModel()
         #expect(!store.isDownloaded)
         #expect(!store.isCompiled)
+    }
+
+    @Test("The version before this one still counts as downloaded, and is told apart")
+    func olderVersionStillWorks() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-ane-older-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        // sizes only: truncate makes sparse files
+        func write(_ files: [Qwen3ASRANEModelStore.FileEntry]) throws {
+            for file in files {
+                let url = tmp.appendingPathComponent(file.path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+                let handle = try FileHandle(forWritingTo: url)
+                try handle.truncate(atOffset: UInt64(file.bytes))
+                try handle.close()
+            }
+        }
+        let older = Qwen3ASRANEModelStore.olderManifest
+        #expect(older.count == 29 && older.reduce(0) { $0 + $1.bytes } == 2_301_877_683)
+        #expect(Qwen3ASRANEModelStore.updateBytes < 1_300_000_000)
+        try write(older)
+        let store = Qwen3ASRANEModelStore(rootDirectory: tmp)
+        #expect(store.isDownloaded && store.isOlder && !store.isCurrent)
+        #expect(store.encoderURL.lastPathComponent == "e17m.mlmodelc")
+        store.markCompiled()
+        #expect(store.isCompiled && store.isOlder)
+
+        try FileManager.default.removeItem(at: tmp)
+        try write(Qwen3ASRANEModelStore.manifest)
+        store.invalidateStatusCache()
+        #expect(store.isCurrent && !store.isOlder && !store.isCompiled)
+        #expect(store.encoderURL.lastPathComponent == "e17m.aimodel")
     }
 
     @Test("Mel spectrogram produces finite Whisper/Qwen3 log-mel and exact conv token counts")
@@ -419,8 +451,8 @@ struct Qwen3ASRANETests {
         #expect(!ram8GB.requiresHighRiskConfirmation)
 
         #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 3.9))
-        #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.4))
-        #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.6))
+        #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.0))
+        #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.3))
         #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 20.0))
 
         // Adaptive idle unload duration scales with physical RAM

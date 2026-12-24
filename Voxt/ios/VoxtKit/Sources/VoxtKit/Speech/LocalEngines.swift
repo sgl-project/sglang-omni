@@ -25,7 +25,7 @@ public enum LocalCleanupChoice: String, Codable, CaseIterable, Sendable {
 public enum LocalRecognitionChoice: String, Codable, CaseIterable, Sendable {
     /// Core ML, the smaller one.
     case qwen3_06B = "qwen3-asr-0.6b"
-    /// Qwen3ASRANESpeechEngine: a Core ML encoder and a Core AI decoder, more accurate and larger.
+    /// Qwen3ASRANESpeechEngine: Core AI, more accurate and larger.
     case qwen3_17B = "qwen3-asr-1.7b"
 
     public var name: String { self == .qwen3_17B ? "Qwen3-ASR 1.7B" : "Qwen3-ASR 0.6B" }
@@ -112,7 +112,7 @@ public enum LocalEngines {
     // shortcut: one amount for every pair of models, measured with the 0.6B and the 4B; per pair once a phone measured them
     public static let bothNeed = 5 << 30
     public static var recommendedMemory: LocalMemoryMode { littleMemory ? .turns : .together }
-    /// Where both recognition models' Core ML encoder runs. The launch argument `-localEncoder gpu` puts it on the GPU to
+    /// Where both recognition models' encoder runs. The launch argument `-localEncoder gpu` puts it on the GPU to
     /// measure it; iOS may refuse the GPU while Voxt is in the background, so the settings do not offer it.
     nonisolated(unsafe) public static var encoderUnits = encoderUnits(UserDefaults.standard.string(forKey: "localEncoder"))
     static func encoderUnits(_ argument: String?) -> MLComputeUnits { argument == "gpu" ? .cpuAndGPU : .cpuAndNeuralEngine }

@@ -65,7 +65,7 @@ public final class TakeLog: @unchecked Sendable {
         var f: [String: Any] = [:]
         if s.uses17B {
             f["asr"] = LocalRecognitionChoice.qwen3_17B.name
-            f["asrFramework"] = "Core ML encoder + Core AI decoder"
+            f["asrFramework"] = Qwen3ASRANESpeechEngine.shared.store.isOlder ? "Core ML encoder + Core AI decoder" : "Core AI"
             f["asrEncoderUnits"] = LocalEngines.encoderUnits == .cpuAndGPU ? "cpuAndGPU" : "cpuAndNeuralEngine"
         } else if s.engine == .local {
             f["asr"] = s.localRecognition.name
