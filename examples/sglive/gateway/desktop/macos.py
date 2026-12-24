@@ -42,6 +42,11 @@ from gateway.executor.actions import (
     split_shortcut,
 )
 from gateway.executor.browser import check_hold_time
+from gateway.executor.settings_risk import (
+    SECURITY,
+    SETTINGS_APP,
+    changes_security,
+)
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -621,22 +626,79 @@ class DesktopPage:
             and any(map(is_checkout, ax.page_urls(button)))
         )
 
-    @staticmethod
+    def security_switch(
+        self,
+        target: Target,
+        action: dict,
+        hits: tuple,
+        controls: Sequence[ax.Control],
+    ) -> tuple[AX.AXUIElementRef | None, str] | None:
+        """What an action presses in System Settings that protects or shares the Mac, with its name for the question."""
+        if action["action"] not in (
+            "click",
+            "double_click",
+            "drag",
+        ) and not presses_focused(action):
+            return None
+        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+            target.pid
+        )
+        name = str(app.localizedName() or "") if app else ""
+        if not SETTINGS_APP.fullmatch(name):
+            return None
+        window = ax.attribute(
+            AX.AXUIElementCreateApplication(target.pid), "AXFocusedWindow"
+        )
+        title = str((window and ax.attribute(window, "AXTitle")) or "")
+        said = str(action.get("element") or "")
+        # Note (Jiaxin Deng): the hit test can answer with the group around a listed switch, which is then still pressed.
+        within = self.listed_within(
+            target, action, hits, controls, tuple(ax.ROLES.values())
+        )
+        found = [(control["role"], control["element"], "") for control in within]
+        for hit in hits:
+            role, element = ax.control_around(hit[0]) if hit else ("", None)
+            if role or not within:
+                found.append((role, element, hit[1] if hit else ""))
+        for role, element, label in found:
+            own = [ax.label(element) if role else "", label]
+            # A switch without a name of its own asks, whatever the model calls it.
+            nameless = role in ("checkbox", "radio") and not any(own)
+            names = own if nameless else [*own, said]
+            if changes_security(name, title, role, *names):
+                shown = next(filter(None, (*own, said)), "")
+                if title and not SECURITY.search(shown):
+                    shown = f"{shown} ({title})"
+                return element, shown
+        return None
+
+    @classmethod
     def buttons_within(
-        target: Target, action: dict, hits: tuple, controls: Sequence[ax.Control]
+        cls, target: Target, action: dict, hits: tuple, controls: Sequence[ax.Control]
     ) -> list[tuple[AX.AXUIElementRef, str]]:
         """The listed buttons at a clicked point that lie inside the element the hit test answered with."""
+        within = cls.listed_within(target, action, hits, controls, ("button",))
+        return [(control["element"], control["name"]) for control in within]
+
+    @staticmethod
+    def listed_within(
+        target: Target,
+        action: dict,
+        hits: tuple,
+        controls: Sequence[ax.Control],
+        roles: tuple[str, ...],
+    ) -> list[ax.Control]:
         if action["action"] not in ("click", "double_click") or not on_grid(action):
             return []
         found = []
         for control in controls:
-            if control["role"] == "button" and hits and hits[0]:
+            if control["role"] in roles and hits and hits[0]:
                 x, y = target.point(action["x"], action["y"])
                 left, top, right, bottom = control["rect"]
                 x, y = x - target.display[0], y - target.display[1]
                 if left <= x < right and top <= y < bottom:
                     if ax.contains(hits[0][0], control["element"]):
-                        found.append((control["element"], control["name"]))
+                        found.append(control)
         return found
 
     def check(self, target: Target) -> None:

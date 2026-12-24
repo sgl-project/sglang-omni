@@ -155,6 +155,12 @@ def label(element: AXUIElementRef) -> str:
     name = explicit_label(element)
     if name:
         return name
+    # Note (Jiaxin Deng): the switches of System Settings have their name only in the text beside them.
+    beside = attribute(element, "AXTitleUIElement")
+    if beside is not None and attribute(beside, "AXRole") == "AXStaticText":
+        name = attribute(beside, "AXValue") or attribute(beside, "AXTitle")
+        if isinstance(name, str) and name.strip():
+            return " ".join(name.split())[:100]
     role = role_of(element)
     if role == "AXRow":
         return row_text(element)
@@ -199,6 +205,19 @@ def pressed_button(element: AXUIElementRef) -> AXUIElementRef | None:
         if element is None or role in ROLES or role in PAGE_ROLES:
             break
     return None
+
+
+def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:
+    """The listed kind of an element, or of the control that it is in; "" for neither."""
+    for _ in range(MAX_VISITS):
+        role = role_of(element)
+        if role in ROLES:
+            return ROLES[role], element
+        parent = attribute(element, "AXParent")
+        if parent is None or role in PAGE_ROLES:
+            break
+        element = parent
+    return "", element
 
 
 def page_urls(element: AXUIElementRef) -> Iterator[str]:

@@ -265,6 +265,11 @@ class PageChecks:
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
+        if MACOS and not risky:
+            listed = self.table if entry is None else [entry]
+            switch = self.page.security_switch(target, action, hits, listed)
+            if switch:
+                risky, hit = True, switch
         if MACOS and not risky and action["action"] != "drag":
             # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
             if entry is None:

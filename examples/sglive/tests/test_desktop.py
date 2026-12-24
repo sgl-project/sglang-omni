@@ -66,6 +66,9 @@ class Desktop:
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
 
+    def security_switch(self, target, action: dict, hits: tuple, controls) -> None:
+        return None
+
     def foreground(self) -> int:
         return self.window
 
@@ -3806,6 +3809,98 @@ def test_a_button_of_a_checkout_page_asks_first(
         question = confirm.await_args.args[0]
         name = "Email" if point == "field" else "Start"
         assert (question["target"], question["checkout"]) == (name, True)
+
+
+# Role, name, parent, and the text beside it that names it.
+SETTINGS_TREE = {
+    "switch": ("AXCheckBox", "", "group", "beside"),
+    "new switch": ("AXButton", "", "group", "beside"),
+    "unnamed switch": ("AXCheckBox", "", "group", None),
+    "beside": ("AXStaticText", "Firewall", "group", None),
+    "options": ("AXButton", "Options…", "group", None),
+    "turn off": ("AXButton", "Turn Off…", "group", None),
+    "group": ("AXGroup", "", "window", None),
+    "text in the row": ("AXStaticText", "Firewall", "row", None),
+    "row": ("AXRow", "Firewall", "group", None),
+    "window": ("AXWindow", "Network", None, None),
+}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,said,listed,question",
+    [
+        ("switch", "", None, "Firewall"),
+        ("new switch", "", None, "Firewall"),  # macOS 27
+        ("unnamed switch", "the toggle", None, "the toggle (Network)"),
+        ("turn off", "", None, "Turn Off… (Network)"),
+        ("group", "", "switch", "Firewall"),
+        ("group", "Firewall", None, "Firewall"),  # nobody knows what is there
+        (None, "Firewall", None, "Firewall"),
+        ("options", "Firewall options", None, None),
+        ("text in the row", "Firewall", None, None),  # it opens the page
+        ("group", "Firewall", "row", None),
+        (None, "Wi-Fi", None, None),
+    ],
+)
+@pytest.mark.parametrize("app", ["System Settings", "Notes"])
+def test_a_security_switch_of_system_settings_asks_first(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    point: str | None,
+    said: str,
+    listed: str | None,
+    question: str | None,
+    app: str,
+) -> None:
+    question = question if app == "System Settings" else None
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2, "AXTitleUIElement": 3}
+
+    def attribute(element: str, name: str) -> str | None:
+        if name == "AXFocusedWindow":
+            return "window"
+        elif name == "AXSubrole":
+            return "AXSwitch" if element == "new switch" else None
+        else:
+            return SETTINGS_TREE[element][keys[name]] if name in keys else None
+
+    running = Mock(localizedName=lambda: app, bundleIdentifier=lambda: "")
+    monkeypatch.setattr(
+        macos.AppKit,
+        "NSRunningApplication",
+        Mock(runningApplicationWithProcessIdentifier_=lambda pid: running),
+    )
+    monkeypatch.setattr(ax, "attribute", attribute)
+    monkeypatch.setattr(ax, "hit", lambda x, y: point)
+    monkeypatch.setattr(ax, "focus", lambda pid: point)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    async def run(action: dict) -> bool:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        if listed:
+            role = ax.ROLES[SETTINGS_TREE[listed][0]]
+            runner.table = [
+                {"role": role, "name": "", "element": listed, "rect": (0, 0, 9, 9)}
+            ]
+        return await runner.allowed(action, target, point)
+
+    click = {"action": "click", "element": said, "x": 50, "y": 50}
+    assert asyncio.run(run(click)) == (question is None)
+    assert confirm.await_count == (question is not None)
+    if question:
+        assert confirm.await_args.args[0]["target"] == question
+    # Space presses the switch that has the focus.
+    if point and not listed and point != "group":
+        asked = confirm.await_count
+        space = {"action": "key", "key": "Space", "element": said}
+        assert asyncio.run(run(space)) == (question is None)
+        assert confirm.await_count == asked + (question is not None)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

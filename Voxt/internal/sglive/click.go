@@ -72,6 +72,10 @@ func (h *Hand) look(ctx context.Context, screen Screen) any {
 		screen.Front(ctx)
 		var look Look
 		if look, err = screen.Look(ctx); err == nil {
+			h.mu.Lock()
+			h.looked = look
+			h.looked.JPEG = nil
+			h.mu.Unlock()
 			return look
 		}
 	}
@@ -96,14 +100,21 @@ func (h *Hand) click(ctx context.Context, screen Screen, e Event) Result {
 	}
 	h.mu.Lock()
 	again := slices.Contains(h.unsure[e.Request], sameLabel(label))
+	looked := h.looked
 	h.mu.Unlock()
 	if again {
 		return Result{Result: Refused, Message: "An earlier click on this control may have worked. It is not repeated."}
 	}
+	question := askText(label, target.Labels)
 	if !Risky(target.Labels, e.Arguments.Element) {
-		return screen.Press(ctx, target.Target)
+		if !looked.changesSecurity(e.Arguments, target.Labels) {
+			return screen.Press(ctx, target.Target)
+		}
+		if looked.Title != "" && !security.MatchString(label) {
+			question = shortLabel(label) + " (" + shortLabel(looked.Title) + ")"
+		}
 	}
-	if err := h.confirm(ctx, screen, askText(label, target.Labels)); err != nil {
+	if err := h.confirm(ctx, screen, question); err != nil {
 		return refusedFor(err)
 	}
 	screen.Front(ctx)
