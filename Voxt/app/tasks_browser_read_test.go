@@ -1,0 +1,99 @@
+package main
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+)
+
+func TestTaskBrowserReadGrant(t *testing.T) {
+	const site = "https://mail.google.com"
+	for _, mode := range []string{settings.TaskAutomatic, settings.TaskCritical, settings.TaskAll} {
+		t.Run(mode, func(t *testing.T) {
+			r := newPanelRig(t)
+			r.a.setTaskPermission(mode)
+			item := r.begin("check inbox")
+			run := item.run.(*fakeTask)
+			read := func(id, origin string, auto bool) {
+				t.Helper()
+				ask := harness.Ask{ID: id, Matched: true, BrowserOrigin: origin, Step: harness.Step{ID: id, Tool: "voxt_browser", Input: `{"action":"read","url":"` + origin + `/"}`}}
+				r.change(item, func(s *harness.Snapshot) { s.State, s.Asks = harness.Asking, []harness.Ask{ask} })
+				if slices.Contains(run.did, "allow "+id) != auto || item.needsTaskReply(id) == auto {
+					t.Fatalf("%s: %v", id, run.did)
+				}
+			}
+			read("once", site, false)
+			click(t, r.tt, "Allow once")
+			read("grant", site, false)
+			r.a.allowTaskReads(item.id, "once")
+			if item.permissions.browser != "" || slices.Contains(run.did, "allow grant") {
+				t.Fatal("stale button granted a different read")
+			}
+			click(t, r.tt, "Allow reads for this turn")
+			if !r.a.tasksSettingsModel().CanRevoke {
+				t.Fatal("cannot revoke")
+			}
+			r.a.panelFold()
+			read("again", site, true)
+			if r.a.panel.open {
+				t.Fatal("automatic read reopened panel")
+			}
+			read("again2", site, true)
+			r.change(item, func(s *harness.Snapshot) {
+				s.Asks = []harness.Ask{{ID: "command", Step: harness.Step{Tool: "bash", Input: `{"command":"pwd"}`}}}
+			})
+			r.a.replyTask(item.id, "command", false)
+			read("after-denial", site, false)
+			r.a.allowTaskReads(item.id, "after-denial")
+			read("other", "https://example.org", false)
+			r.a.replyTask(item.id, "other", false)
+			read("retry", site, false)
+			r.a.allowTaskReads(item.id, "retry")
+			r.a.revokeTaskPermissions()
+			read("revoked", site, false)
+			r.a.allowTaskReads(item.id, "revoked")
+			for _, id := range []string{"login", "resume", "click", "fill", "send"} {
+				ask := harness.Ask{ID: id, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","label":"Send"}`}}
+				if id == "login" || id == "resume" {
+					ask.MailProvider = "Gmail"
+					ask.MailResume = id == "resume"
+				}
+				if id == "fill" {
+					ask.Step.Input = `{"action":"fill"}`
+				}
+				if id == "send" {
+					ask.Mail = &harness.MailReview{To: "qa@example.invalid", Body: "test"}
+				}
+				r.change(item, func(s *harness.Snapshot) { s.Asks = []harness.Ask{ask} })
+				r.a.allowTaskReads(item.id, id)
+				if slices.Contains(run.did, "allow "+id) || r.has("Allow reads for this turn") {
+					t.Fatal(id, run.did)
+				}
+				read("after-"+id, site, false)
+				r.a.allowTaskReads(item.id, "after-"+id)
+			}
+			r.change(item, func(s *harness.Snapshot) {
+				s.Started = s.Started.Add(time.Second)
+				s.State = harness.Working
+				s.Asks = nil
+			})
+			read("follow-up", site, false)
+			r.a.allowTaskReads(item.id, "follow-up")
+			other := r.begin("separate task")
+			r.change(other, func(s *harness.Snapshot) {
+				s.State = harness.Asking
+				s.Asks = []harness.Ask{{ID: "another", Matched: true, BrowserOrigin: site, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"read","url":"https://mail.google.com/"}`}}}
+			})
+			if slices.Contains(other.run.(*fakeTask).did, "allow another") || item.permissions.browser != site {
+				t.Fatal("read grant not isolated by task")
+			}
+			r.a.stopTask(item.id)
+			if item.permissions.browser != "" {
+				t.Fatal("grant survived stop")
+			}
+		})
+	}
+}

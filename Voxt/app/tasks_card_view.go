@@ -474,6 +474,12 @@ func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, ac
 		if ask.Warning != "" && ask.Mail == nil {
 			strong = recordButton // with no limits: the colour of what cannot be undone
 		}
+		if ask.ReadOrigin != "" && ui.Button(c.Key("allow-reads"), i18n.T("Allow reads for this turn")).Clicked() {
+			actions.allowTaskReads(task, ask.ID)
+		}
+		if ask.Reusable && ui.Button(c.Key("allow-file"), i18n.T("Allow for this turn")).Clicked() {
+			actions.allowTaskFile(task, ask.ID)
+		}
 		label := cmp.Or(ask.Confirm, i18n.T("Allow once"))
 		allow := strong(c.Key("allow"), "").Label(label).Disabled(ask.Checking)
 		allow.Children(func() { keyedLabel(c, label, "⌘⏎", keys && ask.Confirm == "") })

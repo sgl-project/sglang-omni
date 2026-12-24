@@ -43,13 +43,10 @@ type Features struct {
 	// Tap, double tap or long press. Empty keys (the default) turn it off.
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
-	TaskDir string `json:"taskDir,omitempty"`
-	// TaskAsk: a task asks before it writes outside TaskDir. On by
-	// default. When off, it asks for nothing and can change or delete anything the
-	// user's account can.
-	TaskAsk    bool      `json:"taskAsk"`
-	TaskBackup bool      `json:"taskBackup,omitempty"`
-	TaskModel  TaskModel `json:"taskModel,omitzero"`
+	TaskDir        string    `json:"taskDir,omitempty"`
+	TaskPermission string    `json:"taskPermission,omitempty"`
+	TaskBackup     bool      `json:"taskBackup,omitempty"`
+	TaskModel      TaskModel `json:"taskModel,omitzero"`
 	// TaskTold: the user was told what a task may do, and that what it
 	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
 	// existing consent field independent of the approval preference.
@@ -374,4 +371,20 @@ func splitChord(keys string) (key string, mods map[string]string) {
 		key = part
 	}
 	return key, mods
+}
+
+const (
+	TaskAutomatic = "automatic"
+	TaskCritical  = "critical"
+	TaskAll       = "all"
+)
+
+// TaskMode also handles absent, legacy and unrecognized preferences.
+func TaskMode(mode string) string {
+	switch mode {
+	case TaskCritical, TaskAll:
+		return mode
+	default:
+		return TaskAutomatic
+	}
 }

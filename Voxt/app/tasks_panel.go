@@ -283,7 +283,7 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 			a.addTaskResult(item)
 		}
 	}
-	if len(snap.Asks) > 0 {
+	if len(snap.Asks) > 0 && item.needsTaskReply(snap.Asks[0].ID) {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
 			p.opened[key] = true
 			if !p.draft && a.tasksUI.draft == "" && (!p.open || p.current == item.id) {

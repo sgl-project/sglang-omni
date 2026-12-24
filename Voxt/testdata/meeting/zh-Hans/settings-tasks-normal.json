@@ -145,7 +145,22 @@
       ],
       "problems": null,
       "folder": "~/Voxt Tasks",
-      "ask": true
+      "permission": "自动",
+      "permissions": [
+        {
+          "code": "automatic",
+          "label": "自动"
+        },
+        {
+          "code": "critical",
+          "label": "仅关键操作询问"
+        },
+        {
+          "code": "all",
+          "label": "全部允许"
+        }
+      ],
+      "permission_note": "修改任务文件夹和临时文件夹以外的文件前先问。"
     }
   }
 }

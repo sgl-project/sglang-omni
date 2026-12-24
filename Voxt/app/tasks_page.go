@@ -41,6 +41,8 @@ type tasksActions interface {
 	stopTask(id string)
 	continueTask(id string)
 	replyTask(id, ask string, allow bool)
+	allowTaskFile(id, ask string)
+	allowTaskReads(id, ask string)
 	chooseTaskOption(id, ask, question, label string)
 	sendTaskAnswers(id, ask string)
 	declineTask(id, ask string)

@@ -1,4 +1,6 @@
 {
+  "Allow reads for this turn": "本轮允许读取",
+  "If you allow reads for this turn, the task model can read text and controls on other pages at %s.": "选择「本轮允许读取」后，任务模型可在本轮内读取 %s 上的网页文字和控件。",
   "The task changed this script. It can access files outside the task folder. Stops after 5 minutes.": "任务生成或修改了此脚本。它能访问任务文件夹之外的文件，运行 5 分钟后会自动停止。",
   "This HTTP connection is not encrypted.": "此 HTTP 连接未加密。",
   "Program stopped after 5 minutes.": "运行达到 5 分钟，程序已停止。",
@@ -74,6 +76,8 @@
   "The file changed. Check it in Finder before running it.": "文件已变更，请先在访达中检查。",
   "Pending requests: %d · Review one at a time": "共 %d 条请求待处理，请逐条确认",
   "Allow once runs the entire command, including all chained steps.": "点“仅允许这一次”会执行整条命令，包括里面的所有步骤。",
+  "Allow for this turn": "本轮允许",
+  "Tasks can read files and use the web. What they read goes to this model.\nTasks can change files in task and temporary folders and may write documents in your home folder without asking. Review Task permissions in Settings.": "任务可读取文件并联网，读取的内容会发给此模型。\n任务可以更改任务文件夹和临时文件夹内的文件，也可能无需询问就写入个人文件夹中的文档。请在设置中查看任务权限。",
   "Copy link": "复制链接",
   "Double-click to open": "双击打开",
   "Copy path": "复制路径",
@@ -283,7 +287,6 @@
   "%d commands still run.": "还有 %d 条命令在跑。",
   "%d tasks": "%d 个任务",
   "Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete files in the task and temporary folders without asking. Other changes need your approval.": "任务可读取文件并联网，读取的内容会发给此模型。\n任务文件夹和临时文件夹内可直接修改或删除文件，其他改动需你批准。",
-  "Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete any file without asking. You can turn on approvals in Settings.": "任务可读取文件并联网，读取的内容会发给此模型。\n任务可直接修改或删除任何文件。你可以在设置中开启审批。",
   "A task still needs you.": "有个任务还在等你。",
   "DeepSeek Harness is not on this Mac yet.": "这台 Mac 上还没有 DeepSeek Harness。",
   "DeepSeek Harness stopped with an error. What it did is kept.": "DeepSeek Harness 出错停下了，已经做完的部分都还在。",

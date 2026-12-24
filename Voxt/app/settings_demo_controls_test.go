@@ -95,7 +95,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "tasks backup", fixture: "en/settings-tasks-normal", steps: historySteps("Back up the task folder"), want: []string{"setTaskBackup true"}},
 		{name: "show backups", fixture: "en/settings-tasks-normal", steps: []historyDemoStep{{label: "Show backups"}, {label: "ZIP archives", menu: true}}, want: []string{"showTaskBackups false"}},
 		{name: "show versions", fixture: "en/settings-tasks-normal", steps: []historyDemoStep{{label: "Show backups"}, {label: "File versions", menu: true}}, want: []string{"showTaskBackups true"}},
-		{name: "tasks ask", fixture: "en/settings-tasks-normal", steps: historySteps("Ask before changing other files"), want: []string{"setTaskAsk false"}},
+		{name: "tasks ask", fixture: "en/settings-tasks-normal", scroll: "Task permissions", steps: settingsDemoSelect("Task permissions", ui.KeyDown), want: []string{"setTaskPermission critical"}},
 		{name: "tasks folder", fixture: "en/settings-tasks-normal", steps: historySteps("Choose…"), want: []string{"chooseTasksFolder"}},
 		{name: "experimental sessions", fixture: "en/settings-experimental-normal", steps: historySteps("Sessions (experimental)"), want: []string{"setSessionsOn true"}},
 		{name: "sglive screen recording", fixture: "en/settings-experimental-sglive", steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyScreenCapture}},

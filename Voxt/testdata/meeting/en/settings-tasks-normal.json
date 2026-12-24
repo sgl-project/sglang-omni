@@ -145,7 +145,22 @@
       ],
       "problems": null,
       "folder": "~/Voxt Tasks",
-      "ask": true
+      "permission": "Automatic",
+      "permissions": [
+        {
+          "code": "automatic",
+          "label": "Automatic"
+        },
+        {
+          "code": "critical",
+          "label": "Ask only for critical actions"
+        },
+        {
+          "code": "all",
+          "label": "Allow all"
+        }
+      ],
+      "permission_note": "Ask before changes outside the task and temporary folders."
     }
   }
 }

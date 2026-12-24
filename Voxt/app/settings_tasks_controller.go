@@ -91,6 +91,13 @@ func (a *app) tasksSettingsModel() settingsTasksViewState {
 		setup := a.computerSetup
 		state.Setup = &setup
 	}
+	for _, item := range a.tasks.items {
+		p := item.permissions
+		if !item.sglive && item.snap.State.Busy() && (p.browser != "" || len(p.grants) > 0 || p.mode == settings.TaskAll || p.mode == settings.TaskCritical) {
+			state.CanRevoke = true
+			break
+		}
+	}
 	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
 	state.Address = a.prefs.Features.TaskModel.BaseURL
 	state.Models = a.taskModelOptions(false)
@@ -109,10 +116,16 @@ func (a *app) chooseTasksFolder() {
 	})
 }
 
-// setTaskAsk chooses whether tasks ask before they go beyond their
-// folder. It is read as a task's process starts.
-func (a *app) setTaskAsk(on bool) {
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = on })
+func (a *app) setTaskPermission(mode string) {
+	a.revokeTaskPermissions()
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskPermission = settings.TaskMode(mode) })
+}
+
+// Changing the preset never broadens a running turn's permissions.
+func (a *app) revokeTaskPermissions() {
+	for _, item := range a.tasks.items {
+		item.permissions = taskPermissions{}
+	}
 }
 
 func (a *app) taskBackupDir() string { return filepath.Join(a.harnessDir(), "Backups") }
