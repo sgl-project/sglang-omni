@@ -6,7 +6,7 @@ import asyncio
 import time
 
 from gateway.executor.executor import Executor
-from gateway.executor.options import DESKTOP
+from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
 from gateway.session.phrases import QUESTION_REPLACEMENT, is_stop
@@ -29,7 +29,7 @@ class Questions:
     """The part of the gateway that waits for the user's answers."""
 
     def input_monitor(self):
-        if DESKTOP and self.tabs and hasattr(self.tabs.page, "monitor"):
+        if (DESKTOP or MACOS) and self.tabs and hasattr(self.tabs.page, "monitor"):
             return self.tabs.page.monitor
         return None
 

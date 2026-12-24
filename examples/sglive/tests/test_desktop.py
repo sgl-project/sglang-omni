@@ -1177,6 +1177,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
     user32 = Mock()
     user32.GetForegroundWindow.return_value = 500
     user32.WindowFromPoint.return_value = 500
+    user32.GetAncestor.side_effect = lambda window, flags: window
 
     def get_window_pid(window: int, out_pid) -> int:
         out_pid._obj.value = target
@@ -1271,6 +1272,47 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
         await gateway.http.aclose()
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+def test_windows_process_at_uses_top_level_owner_for_webview2_child_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Clicks on a WebView2 child window belong to the host client process that owns its top-level window."""
+    child_hwnd, host_hwnd = 501, 500
+    window_pids = {child_hwnd: 99, host_hwnd: 77}
+    user32 = Mock()
+    user32.WindowFromPoint.return_value = child_hwnd
+    user32.GetAncestor.side_effect = lambda window, flags: (
+        host_hwnd
+        if window == child_hwnd and flags == windows_desktop.GA_ROOT
+        else window
+    )
+
+    def get_window_pid(window: int, out_pid) -> int:
+        out_pid._obj.value = window_pids.get(window, 0)
+        return 1
+
+    user32.GetWindowThreadProcessId.side_effect = get_window_pid
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+
+    events: list[tuple[bool, bool]] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener"),
+        patch("gateway.desktop.windows.mouse.Listener") as mouse_listener,
+    ):
+        listeners = on_physical_input(
+            lambda is_escape, is_client=False: events.append((is_escape, is_client))
+        )
+
+    listeners.client_process_id = 77
+    mouse_filter = mouse_listener.call_args.kwargs["win32_event_filter"]
+    assert mouse_filter(
+        windows_desktop.mouse.Listener.WM_LBUTTONDOWN,
+        Mock(flags=0, dwExtraInfo=None, pt=Mock(x=100, y=200)),
+    )
+    assert events == [(False, True)]
+    user32.GetAncestor.assert_called_once_with(child_hwnd, windows_desktop.GA_ROOT)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")

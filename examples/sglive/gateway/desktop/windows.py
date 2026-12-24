@@ -90,6 +90,8 @@ user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 user32.GetClipboardSequenceNumber.argtypes = []
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetForegroundWindow.argtypes = []
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.WindowFromPoint.restype = wintypes.HWND
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
@@ -97,6 +99,7 @@ user32.GetWindowThreadProcessId.argtypes = [
     wintypes.HWND,
     ctypes.POINTER(wintypes.DWORD),
 ]
+GA_ROOT = 2
 UNICODE_TEXT = 13
 DWORD_ZERO = b"\x00\x00\x00\x00"
 # Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
@@ -438,8 +441,10 @@ def is_user_pointer(event) -> bool:
 def window_process_id(window: int | None) -> int | None:
     if not window:
         return None
+    # WebView2 child windows belong to msedgewebview2.exe; the host client owns the top-level window.
+    root = user32.GetAncestor(window, GA_ROOT) or window
     process_id = wintypes.DWORD()
-    user32.GetWindowThreadProcessId(window, ctypes.byref(process_id))
+    user32.GetWindowThreadProcessId(root, ctypes.byref(process_id))
     return process_id.value or None
 
 
