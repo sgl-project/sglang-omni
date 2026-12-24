@@ -247,6 +247,25 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             {"text": "Thanks, that looks great."},
         ),
         RouteCase(
+            MACOS_EN_TYPING,
+            "Active window: Untitled — TextEdit",
+            "Thanks, that looks great.",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            (
+                'User: "Type Hi Nora,"',
+                "  you: type_text Hi Nora,",
+                'User: "New line"',
+                "  you: press_key Enter",
+            ),
+            "Active window: Untitled — TextEdit",
+            "Thank you for the update.",
+            "type_text",
+            {"text": "Thank you for the update."},
+        ),
+        RouteCase(
             (),
             "Active window: Safari",
             "Open Calculator and calculate 25 times 17.",
@@ -345,6 +364,25 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "谢谢",
             "type_text",
             {"text": "谢谢"},
+        ),
+        RouteCase(
+            WINDOWS_TYPING,
+            "Active window: 无标题 - 记事本",
+            "谢谢",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            (
+                'User: "输入小林你好，"',
+                "  you: type_text 小林你好，",
+                'User: "换行"',
+                "  you: press_key Enter",
+            ),
+            "Active window: 无标题 - 记事本",
+            "谢谢你的帮忙。",
+            "type_text",
+            {"text": "谢谢你的帮忙。"},
         ),
         RouteCase(
             ('User: "Open Notepad"', "  you: open_app notepad"),

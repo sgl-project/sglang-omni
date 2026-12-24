@@ -13,6 +13,7 @@ from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.session.phrases import DICTATION_THANKS
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -80,6 +81,15 @@ def router_prompt(desktop: bool, macos: bool) -> str:
         "app, click or find something, change or delete what is already written, save, send, play) or are plainly "
         "meant for someone in the room."
     )
+
+
+# Note (Yuanfan Chen): giving Qwen3.8-27B this reminder on every turn sent unrelated dictated questions to look.
+THANKS = re.compile(rf"\b(?:thanks|thank\s+you)\b|{DICTATION_THANKS}", re.IGNORECASE)
+MESSAGE_THANKS_RULE = (
+    "\nLook at the last type_text, even across a new line. After a greeting to a reader, thanks or "
+    'praise belong in the message. For example, "Dear Jo," followed by "Thanks, that works for me." '
+    'or "小张你好，" followed by "谢谢你帮我搬家。" calls for dictate.'
+)
 
 
 # Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
@@ -443,6 +453,7 @@ async def route_request(
     session = "\n".join(log) or "(nothing yet)"
     if is_same_window and is_dictating(log):
         prompt = dictation_prompt(DESKTOP)
+        prompt += MESSAGE_THANKS_RULE if THANKS.search(text) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
     body = {
