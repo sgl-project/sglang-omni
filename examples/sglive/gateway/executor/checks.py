@@ -362,6 +362,31 @@ class PageChecks:
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
 
+    async def in_text_field(self) -> bool:
+        """Whether the focus is in an input or textarea, which keeps a text the way it is typed."""
+        try:
+            found = await self.answered(
+                self.read_pressed("e=>[!!e?.matches('input,textarea')]")
+            )
+        except PlaywrightError:
+            return False
+        else:
+            return found[0]
+
+    async def holds(self, text: str) -> bool:
+        """Whether the editor with the focus still has every line of text. Puts the caret at the end of its line."""
+        if "\n" not in text or await self.in_text_field():
+            return True
+        else:
+            # note (Haoling Pu): Chromium can leave the caret one character early for each line break it inserted between paragraphs.
+            found = await self.answered(
+                self.read_pressed(
+                    "e=>{e?.ownerDocument.getSelection().modify('move','forward','paragraphboundary');"
+                    "return [e?.innerText??'']}"
+                )
+            )
+            return "".join(text.split()) in "".join(found[0].split())
+
     async def held(self, script: str) -> JSHandle | None:
         """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
         try:

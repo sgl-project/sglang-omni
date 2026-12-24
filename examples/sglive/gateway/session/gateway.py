@@ -327,6 +327,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             event = {**event, "summary": self.summary()}
+        elif event["type"] == "action_text":
+            action = event["action"]
+            self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
         elif event["type"] == "assistant_message":
             self.memory.record(EventKind.DIALOGUE, f"Assistant: {event['text']}")
         elif event["type"] == "done":
