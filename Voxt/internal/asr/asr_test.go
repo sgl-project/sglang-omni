@@ -210,6 +210,13 @@ func TestStreamAll(t *testing.T) {
 	if d := time.Since(start); d < 100*time.Millisecond {
 		t.Errorf("paced feed took %v", d)
 	}
+	start = time.Now()
+	if _, err := asr.StreamAll(context.Background(), fakeStreamer{}, asr.StreamRequest{}, asr.Silence(400*time.Millisecond), asr.Feed{Pace: 100, RealTimeTail: 200 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 200*time.Millisecond {
+		t.Errorf("a feed with 200 ms at real time took %v", d)
+	}
 	want := &asr.Error{Kind: asr.KindAuth}
 	if _, err := asr.Recognize(context.Background(), fakeStreamer{fail: want}, nil, "", nil, "", asr.Feed{}); err != want {
 		t.Errorf("open error %v", err)
