@@ -66,15 +66,22 @@ CLICK_KEYS = {
 }
 
 
+def shortcut_key_names(shortcut: str) -> list[str]:
+    """Trim key names but keep a literal space as the final key in "Shift+ "."""
+    *prefix, key = shortcut.split("+")
+    names = [part.strip() for part in prefix]
+    names.append(key.strip() or key)
+    return names
+
+
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
     if desktop:
         return shortcut
     else:
-        *prefix, key = shortcut.split("+")
-        names = [part.strip() for part in prefix]
-        # A final space can itself be the key, as in "Shift+ ".
-        names.append(key.strip() or key)
-        return "+".join(BROWSER_KEYS.get(name.lower(), name) for name in names)
+        return "+".join(
+            BROWSER_KEYS.get(name.lower(), name)
+            for name in shortcut_key_names(shortcut)
+        )
 
 
 async def press_shortcut(page: Page, shortcut: str) -> None:
