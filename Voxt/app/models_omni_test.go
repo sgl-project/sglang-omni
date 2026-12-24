@@ -73,7 +73,18 @@ func TestSessionOmni(t *testing.T) {
 	}
 	rs := omnitest.Records(log)
 	finals := omnitest.Of(rs, "final")
-	if len(omnitest.Of(rs, "launch")) != 2 || len(finals) != 1 || finals[0].Fields["language"] != "zh" || len(omnitest.Of(rs, "vad-stream")) != 1 {
+	// One Final is the session's; the other is the decoder's warm-up,
+	// one short non-empty recognition when the server became ready.
+	userFinals, warmFinals := 0, 0
+	for _, f := range finals {
+		switch {
+		case f.Fields["language"] == "zh":
+			userFinals++
+		case f.Samples == 16000:
+			warmFinals++
+		}
+	}
+	if len(omnitest.Of(rs, "launch")) != 2 || userFinals != 1 || warmFinals != 1 || len(omnitest.Of(rs, "vad-stream")) != 1 {
 		t.Errorf("omni records %+v", rs)
 	}
 
