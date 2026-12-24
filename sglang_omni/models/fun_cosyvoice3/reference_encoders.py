@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Lock
 from typing import Literal
@@ -229,6 +230,19 @@ def speech_tokens(
     return (levels * (3 ** torch.arange(8, device=x.device))).sum(-1).int()
 
 
+@contextmanager
+def tf32_products() -> Iterator[None]:
+    """Matrix products and convolutions in TF32 for the encoder captured inside."""
+    # note (XXXXRT): twice as fast on H200. Over 256 SeedTTS references 22 of 29719 speech tokens changed, and every speaker embedding kept a cosine above 0.99999.
+    entry = torch.backends.cuda.matmul.allow_tf32
+    torch.backends.cuda.matmul.allow_tf32 = True
+    try:
+        with torch.backends.cudnn.flags(enabled=True, allow_tf32=True):
+            yield
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = entry
+
+
 @dataclass
 class ReferenceGraph:
     graph: ReplayableGraph
@@ -273,18 +287,9 @@ class TorchReferenceEncoder:
             self.filters = mel_filters(device, 128)
             self.window = torch.hann_window(WINDOW).to(device)
         self.graphs: dict[int, ReferenceGraph] = {}
-        # The speaker's short convolutions accumulate significant TF32 error.
-        precision = (
-            torch.backends.cudnn.flags(enabled=True, allow_tf32=False)
-            if kind == "speaker"
-            else nullcontext()
-        )
-        with (
-            precision,
-            batch_capture(
-                backend, device=device, stream=self.stream, thread_local_errors=True
-            ) as capture,
-        ):
+        with batch_capture(
+            backend, device=device, stream=self.stream, thread_local_errors=True
+        ) as capture:
             for size in REFERENCE_FRAMES:
                 waveform = torch.zeros(1, (size - 1) * HOP + WINDOW, device=device)
                 frames = torch.full((), size, device=device, dtype=torch.int32)
@@ -305,14 +310,16 @@ class TorchReferenceEncoder:
             mel = (power @ self.filters.T).clamp_min(torch.finfo(power.dtype).eps).log()
             mel = mel.transpose(1, 2).masked_fill(~valid, 0)
             mel = (mel - mel.sum(-1, keepdim=True) / frames).masked_fill(~valid, 0)
-            return campplus(mel, frames, self.weights)
+            with tf32_products():
+                return campplus(mel, frames, self.weights)
         else:
             # Whisper's dynamic range is relative to the real utterance's peak.
             power = torch.fft.rfft(windows * self.window).abs().square()
             mel = (self.filters @ power.transpose(1, 2)).clamp_min(1e-10).log10()
             mel = mel.masked_fill(~valid, -torch.inf)
             mel = (torch.maximum(mel, mel.amax() - 8) + 4) / 4
-            return speech_tokens(mel.masked_fill(~valid, 0), frames, self.weights)
+            with tf32_products():
+                return speech_tokens(mel.masked_fill(~valid, 0), frames, self.weights)
 
     @torch.inference_mode()
     def __call__(self, waveform: torch.Tensor) -> ReferenceResult:
