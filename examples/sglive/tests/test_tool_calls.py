@@ -577,6 +577,55 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 actions = await self.stream_actions(stream + event({}, "tool_calls"))
                 self.assertEqual(actions, [{"action": "enter"}])
 
+    async def test_native_action_reports_final_usage(self) -> None:
+        """A server can report token counts only after the last tool call."""
+        page, emit = AsyncMock(), AsyncMock()
+        agent = Executor(
+            "https://example.org/v1", "test", Tabs([page]), emit, AsyncMock()
+        )
+        agent.may_act.set()
+        key = {"name": "key", "arguments": '{"key":"ArrowLeft"}'}
+        answer = {"name": "answer", "arguments": '{"content":"finished"}'}
+        usage = {
+            "prompt_tokens": 1500,
+            "prompt_tokens_details": {"cached_tokens": 1408},
+        }
+        trailer = json.dumps({"choices": [], "usage": usage})
+        streams = iter(
+            [
+                event({"tool_calls": [{"index": 0, "id": "a", "function": key}]})
+                + event({}, "tool_calls")
+                + f"data: {trailer}\n\ndata: [DONE]\n\n",
+                event(
+                    {"tool_calls": [{"index": 0, "id": "b", "function": answer}]},
+                    "stop",
+                ),
+            ]
+        )
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=next(streams))
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patch.object(httpx, "AsyncClient", return_value=client),
+            patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
+            patched("executor", "looks_same", return_value=False),
+        ):
+            self.assertEqual(await agent.run("Move left"), "finished")
+        page.keyboard.press.assert_awaited_once_with("ArrowLeft")
+        actions = [
+            call.args[0]
+            for call in emit.await_args_list
+            if call.args[0]["type"] == "action"
+        ]
+        self.assertEqual(
+            [(action["prompt_tokens"], action["cached_tokens"]) for action in actions],
+            [(1500, 1408)],
+        )
+
     async def test_incomplete_batch_emits_nothing(self) -> None:
         """Do not start a batch if a later call is incomplete or the stream is cut off."""
         complete = {
@@ -590,10 +639,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "function": {"name": "type", "arguments": '{"text":'},
         }
         first = event({"tool_calls": [complete]})
+        error = (
+            'data:{"error":{"message":"server error","code":500}}\n\ndata:[DONE]\n\n'
+        )
         for tail in (
             "",
             event({}, "length"),
-            'data:{"error":{"message":"server error","code":500}}\n\ndata:[DONE]\n\n',
+            error,
+            event({}, "stop") + error,
             event({"tool_calls": [partial]}) + "data: [DONE]\n\n",
         ):
             with self.subTest(tail=tail):

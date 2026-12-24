@@ -188,6 +188,7 @@ class ModelCalls:
         }
         content, yielded, self.thinking = "", 0, ""
         pending: dict[int, ToolCall] = {}
+        calls_finished = False
         async with client.stream(
             "POST",
             f"{self.base_url}/chat/completions",
@@ -208,7 +209,7 @@ class ModelCalls:
                 else:
                     self.usage = data.get("usage") or self.usage
                     choices = data.get("choices", [])
-                if not choices or choices[0].get("index", 0) != 0:
+                if calls_finished or not choices or choices[0].get("index", 0) != 0:
                     continue
                 else:
                     choice = choices[0]
@@ -218,11 +219,11 @@ class ModelCalls:
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
                         part.merge_into(pending)
-                    if choice.get("finish_reason") in ("stop", "tool_calls"):
-                        break
-                    elif choice.get("finish_reason"):
+                    finish = choice.get("finish_reason")
+                    if finish and finish not in ("stop", "tool_calls"):
                         raise ValueError("Incomplete tool call stream")
                     else:
+                        calls_finished = bool(finish)
                         continue
                 else:
                     content += delta.get("content") or ""
@@ -234,7 +235,7 @@ class ModelCalls:
                 if yielded == CALLS_PER_STEP:
                     break
             else:
-                if pending:
+                if pending and not calls_finished:
                     raise ValueError("Tool call stream ended without a finish marker")
         if pending:
             indices = sorted(pending)[:CALLS_PER_STEP]
