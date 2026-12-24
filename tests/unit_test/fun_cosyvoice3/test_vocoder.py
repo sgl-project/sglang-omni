@@ -2547,6 +2547,45 @@ def test_flow_step_puts_hops_and_last_chunks_in_one_prefix_call() -> None:
     ]
 
 
+def test_flow_step_gives_a_new_prompt_a_spare_row_and_no_other() -> None:
+    """Streams with a known prompt start past it; a new one is solved beside its stream
+    while the step has a row to spare, and a first chunk that is the last shares none.
+    """
+    scheduler, _ = prefix_pool_scheduler(room=[True, True])
+    scheduler.max_batch_size = 6
+    flow = scheduler.vocoder.flow
+    flow.prefix_pool = SimpleNamespace(prompts={b"known": object()})
+    flow.packed_estimator = SimpleNamespace(chunk_size=stages.BLOCK_FRAMES)
+
+    def prefix_cache_rows_after_prompt(
+        key: bytes, prompt_frames: int, total_frames: int
+    ) -> tuple[str, int]:
+        flow.prefix_pool.prompts.setdefault(key, object())
+        return (key.decode(), prompt_frames)
+
+    scheduler.vocoder.prefix_cache_rows_after_prompt = prefix_cache_rows_after_prompt
+    keys = (b"known", b"new", b"new", b"no row", b"known")
+    states = [
+        CosyVoice3StreamState(
+            prompt_key=key, prompt_token=torch.zeros(1, 75, dtype=torch.int32)
+        )
+        for key in keys
+    ]
+    participants = [(str(index), state) for index, state in enumerate(states)]
+
+    scheduler.flow_step(
+        participants, [prefix_hop_item(8)] * 5, [False, False, False, False, True]
+    )
+
+    assert [state.flow_cache for state in states] == [
+        ("known", 100),
+        ("new", 100),
+        ("new", 100),
+        ("pair", 18),
+        ("pair", 24),
+    ]
+
+
 def test_flow_step_drops_a_row_the_pool_cannot_grow_and_readmits_it() -> None:
     scheduler, released = prefix_pool_scheduler(room=[True, False, True])
     state = CosyVoice3StreamState()

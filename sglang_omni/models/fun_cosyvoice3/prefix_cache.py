@@ -7,10 +7,15 @@ positional convs only look left and every hop restarts from the same noise, so
 a frame whose chunk is complete produces the same K and V at every Euler step
 and layer on every later hop. This keeps those in a paged pool and runs a hop
 over the frames past them, attending to the cached prefix.
+
+The frames of a reference prompt's whole chunks that read no generated token are the
+same in every stream that speaks with it, so the pool keeps them once and those
+streams start past them.
 """
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -35,7 +40,8 @@ from sglang_omni.models.fun_cosyvoice3.packed_dit import (
     rotated,
 )
 
-BLOCK_FRAMES = 64
+# note (XXXXRT): one chunk of the released model, so a shared prompt ends on a block's edge and no stream writes into its blocks.
+BLOCK_FRAMES = 50
 # note(ratish): FA3's pick for these segments with a tight page table; pinned, since a
 # graph's wider table would change the pick and the result.
 PREFIX_FA3_SPLITS = 1
@@ -90,6 +96,8 @@ class PrefixKVPool:
             for _ in range(euler_steps)
         ]
         self.free_blocks: list[int] = list(range(block_count))
+        # note (XXXXRT): least recently used first; one no stream reads gives its blocks up when a row needs them.
+        self.prompts: OrderedDict[bytes, PromptPrefix] = OrderedDict()
         self.device = device
         # Note (Jiaxin Deng): the compile warmup installs the compiled contract.
         self.forward: PrefixForward = forward_prefix
@@ -98,8 +106,30 @@ class PrefixKVPool:
     def free_frames(self) -> int:
         return len(self.free_blocks) * BLOCK_FRAMES
 
+    def reclaim(self, block_count: int) -> bool:
+        """Drop unused prompts, least recently used first, until block_count blocks are
+        free; False, with nothing dropped, when they cannot be."""
+        idle = [prompt for prompt in self.prompts.values() if prompt.reader_count == 0]
+        idle_blocks = sum(len(row.blocks) for prompt in idle for row in prompt.pair)
+        if block_count > len(self.free_blocks) + idle_blocks:
+            return False
+        else:
+            for prompt in idle:
+                if block_count <= len(self.free_blocks):
+                    break
+                else:
+                    self.drop_prompt(prompt)
+            return True
+
+    def drop_prompt(self, prompt: PromptPrefix) -> None:
+        del self.prompts[prompt.key]
+        for row in prompt.pair:
+            self.release(row.blocks)
+            row.blocks = []
+            row.conv_context = None
+
     def allocate(self, block_count: int) -> list[int] | None:
-        if block_count > len(self.free_blocks):
+        if not self.reclaim(block_count):
             return None
         else:
             taken = self.free_blocks[-block_count:] if block_count else []
@@ -130,9 +160,11 @@ class PrefixKVPool:
 
 @dataclass
 class PrefixCacheRow:
-    """One row's (one CFG twin's) cached frames."""
+    """One row's (one CFG twin's) cached frames. A row that starts past a shared
+    prompt lists the prompt's blocks first and does not own them."""
 
     blocks: list[int] = field(default_factory=list)
+    prompt: PromptPrefix | None = None
     committed_frames: int = 0
     # (euler_steps, 2, CONV_CONTEXT_FRAMES, hidden_size): each positional conv's
     # input over the last committed frames at each Euler step.
@@ -150,6 +182,62 @@ class PrefixCacheRow:
         ).reshape(-1)
 
 
+@dataclass(kw_only=True, eq=False)
+class PromptPrefix:
+    """The leading whole chunks of one reference prompt, both CFG twins, cached for every
+    stream that speaks with it. The step that adds it solves it."""
+
+    key: bytes
+    frames: int
+    pair: tuple[PrefixCacheRow, PrefixCacheRow]
+    reader_count: int = 0
+
+    @property
+    def is_solved(self) -> bool:
+        return self.pair[0].committed_frames == self.frames
+
+
+def prompt_prefix_frames(
+    prompt_token_count: int, *, lookahead: int, token_mel_ratio: int, chunk_size: int
+) -> int:
+    """The mel frames of a prompt's whole chunks that read no token after it; 0 when a
+    chunk is not one block."""
+    if chunk_size == BLOCK_FRAMES:
+        frames = max(prompt_token_count - lookahead, 0) * token_mel_ratio
+        return frames // chunk_size * chunk_size
+    else:
+        return 0
+
+
+def rows_after_prompt(
+    pool: PrefixKVPool, key: bytes, prompt_frames: int, total_frames: int
+) -> tuple[PrefixCacheRow, PrefixCacheRow] | None:
+    """A fresh twin pair past the prompt's cached frames with room for total_frames,
+    the prompt added to the pool when it is new; None without room."""
+    prompt = pool.prompts.get(key)
+    if prompt is None:
+        twins = (PrefixCacheRow(), PrefixCacheRow())
+        if not grow_rows(pool, list(twins), [prompt_frames, prompt_frames]):
+            return None
+        else:
+            prompt = PromptPrefix(key=key, frames=prompt_frames, pair=twins)
+            pool.prompts[key] = prompt
+    else:
+        pool.prompts.move_to_end(key)
+    pair = (PrefixCacheRow(), PrefixCacheRow())
+    for row, prompt_row in zip(pair, prompt.pair, strict=True):
+        row.blocks = list(prompt_row.blocks)
+        row.prompt = prompt
+        row.committed_frames = prompt.frames
+        row.conv_context = prompt_row.conv_context
+        prompt.reader_count += 1
+    if grow_rows(pool, list(pair), [total_frames, total_frames]):
+        return pair
+    else:
+        release_rows(pool, list(pair))
+        return None
+
+
 def grow_rows(
     pool: PrefixKVPool, rows: list[PrefixCacheRow], total_frames: list[int]
 ) -> bool:
@@ -159,7 +247,7 @@ def grow_rows(
         max((frames + BLOCK_FRAMES - 1) // BLOCK_FRAMES - len(row.blocks), 0)
         for row, frames in zip(rows, total_frames, strict=True)
     ]
-    if sum(needed_blocks) > len(pool.free_blocks):
+    if not pool.reclaim(sum(needed_blocks)):
         return False
     else:
         for row, block_count in zip(rows, needed_blocks, strict=True):
@@ -171,7 +259,18 @@ def grow_rows(
 
 def release_rows(pool: PrefixKVPool, rows: list[PrefixCacheRow]) -> None:
     for row in rows:
-        pool.release(row.blocks)
+        prompt = row.prompt
+        if prompt is None:
+            pool.release(row.blocks)
+        else:
+            pool.release(row.blocks[len(prompt.pair[0].blocks) :])
+            row.prompt = None
+            prompt.reader_count -= 1
+            # note (XXXXRT): the step that was to solve it failed.
+            if prompt.reader_count == 0 and not prompt.is_solved:
+                pool.drop_prompt(prompt)
+            else:
+                pass
         row.blocks = []
         row.committed_frames = 0
         row.conv_context = None
@@ -204,7 +303,10 @@ class PrefixRowAttention:
         chunk_size: int,
         device: torch.device,
         is_final: Sequence[bool] = (),
+        context_rows: Sequence[int | None] = (),
     ) -> None:
+        """context_rows: per row of a CFG half, the row of that half whose last frames
+        this step are its conv context, None for its own cached one."""
         assert chunk_size <= BLOCK_FRAMES, "a padding segment reads one block"
         row_count = len(rows) // 2
         row_slots = layout.row_slots
@@ -301,8 +403,19 @@ class PrefixRowAttention:
             torch.arange(len(query_of_frame))
         )
         row_context_starts = torch.tensor(context_starts, dtype=torch.int64)
+        context_sources = row_query_slots * CONV_CONTEXT_FRAMES
+        for index, context_row in enumerate(context_rows):
+            if context_row is None:
+                continue
+            else:
+                assert new_frames[context_row] >= CONV_CONTEXT_FRAMES
+            for half in range(2):
+                source_end = lengths[: half * (row_count + 1) + context_row + 1].sum()
+                context_sources[half * row_count + index] = (
+                    2 * row_slots - 1
+                ) * CONV_CONTEXT_FRAMES + source_end
         extended_index[row_context_starts.unsqueeze(1) + context_frames] = (
-            row_query_slots.unsqueeze(1) * CONV_CONTEXT_FRAMES + context_frames
+            context_sources.unsqueeze(1) + context_frames
         )
         tail_index = torch.zeros(2 * row_slots, CONV_CONTEXT_FRAMES, dtype=torch.int64)
         tail_index[row_query_slots] = (
@@ -603,12 +716,13 @@ def solve_flow_euler_prefix(
     *,
     cfg_rate: float,
     is_final: Sequence[bool] = (),
+    context_rows: Sequence[int | None] = (),
 ) -> torch.Tensor:
     """Euler steps over the new frames of each row with classifier free
     guidance; the conditional rows and their unconditional twins each keep
     their own cached prefix. noise, mu, mel_conditioning: (1, total new frames,
-    channels) in row order; speaker_embeddings: (rows, channels). Commits every
-    cache up to its last whole chunk."""
+    channels) in row order; speaker_embeddings: (rows, channels); context_rows as in
+    PrefixRowAttention. Commits every cache up to its last whole chunk."""
     device = noise.device
     chunk_size = estimator.chunk_size
     twin_caches = [pair[0] for pair in caches] + [pair[1] for pair in caches]
@@ -633,6 +747,7 @@ def solve_flow_euler_prefix(
         chunk_size=chunk_size,
         device=device,
         is_final=[*is_final, *is_final],
+        context_rows=context_rows,
     )
     angles, scale = estimator.dit.rotary_embed.forward_from_seq_len(max(end_frames))
     assert not isinstance(scale, torch.Tensor), "the DiT's RoPE has no xpos scale"
