@@ -250,7 +250,7 @@ relax:
 			streamUsage = false
 		case (sent["temperature"] != nil || sent["top_p"] != nil) && (strings.Contains(detail, "temperature") || strings.Contains(detail, "top_p")):
 			sampling = false
-		case effort && strings.Contains(detail, "reasoning_effort"):
+		case effort && sent["reasoning_effort"] != nil && (strings.Contains(detail, "reasoning_effort") || strings.Contains(detail, "thinking")):
 			effort = false
 		case extra && o.mentionsExtra(detail):
 			extra = false

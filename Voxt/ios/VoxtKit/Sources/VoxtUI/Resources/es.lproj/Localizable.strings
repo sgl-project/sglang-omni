@@ -1076,3 +1076,17 @@
 "missing" = "falta";
 "not enough storage" = "almacenamiento insuficiente";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“hola karen em la calefacción del 4B dejó de funcionar el martes, eh, ¿puedes enviar a alguien esta semana? gracias”";
+"API key was rejected. Check your key in Settings → Providers." = "La clave API fue rechazada. Revísala en Ajustes → Proveedores.";
+"Connected with %@ (%d ms)." = "Conectado con %@ (%d ms).";
+"Could not reach the model service. Check your connection and try again." = "No se pudo conectar al servicio de modelos. Revisa tu conexión e inténtalo de nuevo.";
+"Couldn't refresh models" = "No se pudieron actualizar los modelos";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "El modelo \"%@\" no está disponible para esta cuenta. Elige otro modelo en Ajustes → Proveedores.";
+"Model \"%@\" is unavailable: %@" = "El modelo \"%@\" no está disponible: %@";
+"Model ID" = "ID de modelo";
+"Rate limit reached. Try again in a moment." = "Se alcanzó el límite de solicitudes. Inténtalo de nuevo en un momento.";
+"Refresh models" = "Actualizar modelos";
+"The model service is temporarily overloaded. Try again shortly." = "El servicio de modelos está sobrecargado temporalmente. Inténtalo en breve.";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "El servicio de modelos rechazó esta solicitud. Revisa el modelo y los ajustes en Ajustes → Proveedores.";
+"The model service returned a server error. Try again shortly." = "El servicio de modelos devolvió un error del servidor. Inténtalo en breve.";
+"The model service timed out. Check your connection and try again." = "Se agotó el tiempo de espera del servicio de modelos. Revisa tu conexión e inténtalo de nuevo.";
+"This model is not available for your account. Choose another model in Settings → Providers." = "Este modelo no está disponible para tu cuenta. Elige otro modelo en Ajustes → Proveedores.";

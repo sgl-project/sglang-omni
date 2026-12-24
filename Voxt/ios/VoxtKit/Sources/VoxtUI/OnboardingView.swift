@@ -430,6 +430,8 @@ private struct ConnectAIStep: View {
     @State private var testSucceeded = false
     @State private var testMessage: String?
     @State private var testTask: Task<Void, Never>?
+    @State private var discoveredModels: [String] = []
+    @State private var discoveringModels = false
 
     private var selectedPreset: Preset? {
         model.presets.first { $0.id == model.settings.languageModel.preset }
@@ -652,6 +654,70 @@ private struct ConnectAIStep: View {
                                 }
                             }
 
+                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                HStack {
+                                    Text(L("Model"))
+                                        .voxtText(.footnote)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                    Spacer()
+                                    if discoveringModels {
+                                        ProgressView().controlSize(.mini)
+                                    }
+                                }
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    TextField(
+                                        selectedPreset?.defaultModel ?? L("Model ID"),
+                                        text: Binding(
+                                            get: { model.settings.languageModel.model },
+                                            set: { model.settings.languageModel.model = $0 }
+                                        )
+                                    )
+                                    #if os(iOS)
+                                    .textInputAutocapitalization(.never)
+                                    #endif
+                                    .autocorrectionDisabled()
+                                    .font(.system(size: 14, design: .monospaced))
+                                    .accessibilityIdentifier("onboarding.model")
+
+                                    Menu {
+                                        let choices = onboardingModelChoices
+                                        if !choices.isEmpty {
+                                            ForEach(choices, id: \.self) { candidate in
+                                                Button {
+                                                    model.settings.languageModel.model = candidate
+                                                    model.saveNow()
+                                                } label: {
+                                                    if candidate == activeModelDisplayValue {
+                                                        Label(candidate, systemImage: "checkmark")
+                                                    } else {
+                                                        Text(verbatim: candidate)
+                                                    }
+                                                }
+                                            }
+                                            Divider()
+                                        }
+                                        Button {
+                                            refreshOnboardingModels()
+                                        } label: {
+                                            Label(L("Refresh models"), systemImage: "arrow.clockwise")
+                                        }
+                                        .disabled(discoveringModels || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                                    } label: {
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    .accessibilityIdentifier("onboarding.modelMenu")
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(theme.colors.groupedCanvas.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                                )
+                            }
+
                             Button {
                                 persistCurrentKeyIfNeeded()
                                 testTask?.cancel()
@@ -708,6 +774,10 @@ private struct ConnectAIStep: View {
             testing = false
             testMessage = nil
             testSucceeded = false
+            discoveredModels = model.cachedLiveModels(
+                forPreset: model.settings.languageModel.preset,
+                baseURL: model.settings.languageModel.baseURL.isEmpty ? nil : model.settings.languageModel.baseURL
+            )
             loadKeyForCurrentPreset()
         }
         .onAppear {
@@ -715,6 +785,10 @@ private struct ConnectAIStep: View {
                 showEditorWhenReady = true
             }
             loadKeyForCurrentPreset()
+            discoveredModels = model.cachedLiveModels(
+                forPreset: model.settings.languageModel.preset,
+                baseURL: model.settings.languageModel.baseURL.isEmpty ? nil : model.settings.languageModel.baseURL
+            )
             if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 showAPIKeyEditor = true
             }
@@ -853,17 +927,81 @@ private struct ConnectAIStep: View {
         model.saveNow()
     }
 
+    private var onboardingModelChoices: [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for id in discoveredModels + (selectedPreset?.models ?? []) {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            out.append(trimmed)
+        }
+        return out
+    }
+
+    private var activeModelDisplayValue: String {
+        let cur = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cur.isEmpty ? (selectedPreset?.defaultModel ?? "") : cur
+    }
+
+    private func refreshOnboardingModels() {
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let presetID = model.settings.languageModel.preset
+        let baseURL = model.settings.languageModel.baseURL
+        discoveringModels = true
+        Task {
+            defer { discoveringModels = false }
+            if let live = try? await model.fetchLiveModelsForPreset(
+                preset: presetID,
+                baseURL: baseURL.isEmpty ? nil : baseURL,
+                key: cleanKey.isEmpty ? nil : cleanKey
+            ), !live.isEmpty {
+                discoveredModels = live
+                if model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let preferred = ProviderModelDiscovery.pickDefaultLanguageModel(from: live) {
+                    model.settings.languageModel.model = preferred
+                    model.saveNow()
+                }
+            }
+        }
+    }
+
     private func runTest() async {
         testing = true
         defer {
             if !Task.isCancelled { testing = false }
         }
+        let presetID = model.settings.languageModel.preset
+        let baseURL = model.settings.languageModel.baseURL
+        let currentModel = model.settings.languageModel.model
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = cleanKey.isEmpty ? model.keys.key(activeAccount) : cleanKey
         do {
-            let result = try await model.core.testProvider(model.settings.languageModel.provider(keys: model.keys))
-            model.persistRotatedLanguageModelKey(result.rotatedKey, preset: model.settings.languageModel.preset)
+            let outcome = try await model.testLanguageProviderWithModelFallback(
+                preset: presetID,
+                baseURL: baseURL.isEmpty ? nil : baseURL,
+                model: currentModel.isEmpty ? nil : currentModel,
+                key: key
+            )
+            model.persistRotatedLanguageModelKey(outcome.result.rotatedKey, preset: presetID)
             guard !Task.isCancelled else { return }
             testSucceeded = true
-            testMessage = L("Connected in %d ms.", result.latencyMillis)
+            if let switched = outcome.switchedModel {
+                testMessage = L("Connected with %@ (%d ms).", switched, outcome.result.latencyMillis)
+            } else {
+                testMessage = L("Connected in %d ms.", outcome.result.latencyMillis)
+            }
+            if discoveredModels.isEmpty {
+                Task {
+                    if let live = try? await model.fetchLiveModelsForPreset(
+                        preset: presetID,
+                        baseURL: baseURL.isEmpty ? nil : baseURL,
+                        key: key,
+                        forceRefresh: false
+                    ), !live.isEmpty {
+                        discoveredModels = live
+                    }
+                }
+            }
         } catch {
             guard !Task.isCancelled else { return }
             testSucceeded = false

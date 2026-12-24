@@ -1076,3 +1076,17 @@
 "missing" = "缺少";
 "not enough storage" = "儲存空間不足";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "「嗨 Karen，嗯，4B 的暖氣星期二就壞了，呃，這週能派人來看看嗎？謝謝」";
+"API key was rejected. Check your key in Settings → Providers." = "API 金鑰遭到拒絕，請在設定 → 服務商中檢查金鑰。";
+"Connected with %@ (%d ms)." = "已透過 %@ 連線（%d ms）。";
+"Could not reach the model service. Check your connection and try again." = "無法連線至模型服務，請檢查網路後重試。";
+"Couldn't refresh models" = "無法重新整理模型清單";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "目前帳號無法使用模型「%@」，請在設定 → 服務商中選擇其他模型。";
+"Model \"%@\" is unavailable: %@" = "模型「%@」無法使用：%@";
+"Model ID" = "模型 ID";
+"Rate limit reached. Try again in a moment." = "已達請求速率限制，請稍後重試。";
+"Refresh models" = "重新整理模型";
+"The model service is temporarily overloaded. Try again shortly." = "模型服務暫時過載，請稍後重試。";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "模型服務拒絕了此請求，請在設定 → 服務商中檢查模型與設定。";
+"The model service returned a server error. Try again shortly." = "模型服務傳回了伺服器錯誤，請稍後重試。";
+"The model service timed out. Check your connection and try again." = "模型服務請求逾時，請檢查網路後重試。";
+"This model is not available for your account. Choose another model in Settings → Providers." = "目前帳號無法使用此模型，請在設定 → 服務商中選擇其他模型。";

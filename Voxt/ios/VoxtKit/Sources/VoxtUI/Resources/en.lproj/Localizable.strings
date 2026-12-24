@@ -1076,3 +1076,17 @@
 "missing" = "missing";
 "not enough storage" = "not enough storage";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”";
+"API key was rejected. Check your key in Settings → Providers." = "API key was rejected. Check your key in Settings → Providers.";
+"Connected with %@ (%d ms)." = "Connected with %@ (%d ms).";
+"Could not reach the model service. Check your connection and try again." = "Could not reach the model service. Check your connection and try again.";
+"Couldn't refresh models" = "Couldn't refresh models";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "Model \"%@\" is not available for this account. Choose another model in Settings → Providers.";
+"Model \"%@\" is unavailable: %@" = "Model \"%@\" is unavailable: %@";
+"Model ID" = "Model ID";
+"Rate limit reached. Try again in a moment." = "Rate limit reached. Try again in a moment.";
+"Refresh models" = "Refresh models";
+"The model service is temporarily overloaded. Try again shortly." = "The model service is temporarily overloaded. Try again shortly.";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "The model service rejected this request. Check the model and settings in Settings → Providers.";
+"The model service returned a server error. Try again shortly." = "The model service returned a server error. Try again shortly.";
+"The model service timed out. Check your connection and try again." = "The model service timed out. Check your connection and try again.";
+"This model is not available for your account. Choose another model in Settings → Providers." = "This model is not available for your account. Choose another model in Settings → Providers.";

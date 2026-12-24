@@ -1076,3 +1076,17 @@
 "missing" = "मौजूद नहीं";
 "not enough storage" = "पर्याप्त स्टोरेज नहीं";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“हाय करेन, अम्म, 4B का हीटर मंगलवार को बंद हो गया, उह, क्या इस हफ़्ते किसी को भेज सकती हैं? थैंक्स”";
+"API key was rejected. Check your key in Settings → Providers." = "API कुंजी अस्वीकार कर दी गई। सेटिंग्स → प्रदाता में अपनी कुंजी जांचें।";
+"Connected with %@ (%d ms)." = "%@ से कनेक्ट हुआ (%d ms)।";
+"Could not reach the model service. Check your connection and try again." = "मॉडल सेवा से संपर्क नहीं हो सका। अपना कनेक्शन जांचें और फिर से प्रयास करें।";
+"Couldn't refresh models" = "मॉडल रीफ़्रेश नहीं हो सके";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "मॉडल \"%@\" इस खाते के लिए उपलब्ध नहीं है। सेटिंग्स → प्रदाता में कोई अन्य मॉडल चुनें।";
+"Model \"%@\" is unavailable: %@" = "मॉडल \"%@\" उपलब्ध नहीं है: %@";
+"Model ID" = "मॉडल ID";
+"Rate limit reached. Try again in a moment." = "दर सीमा पूरी हो गई। थोड़ी देर में फिर से प्रयास करें।";
+"Refresh models" = "मॉडल रीफ़्रेश करें";
+"The model service is temporarily overloaded. Try again shortly." = "मॉडल सेवा अस्थायी रूप से ओवरलोड है। थोड़ी देर में फिर प्रयास करें।";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "मॉडल सेवा ने इस अनुरोध को अस्वीकार कर दिया। सेटिंग्स → प्रदाता में मॉडल और सेटिंग्स जांचें।";
+"The model service returned a server error. Try again shortly." = "मॉडल सेवा ने सर्वर त्रुटि लौटाई। थोड़ी देर में फिर प्रयास करें।";
+"The model service timed out. Check your connection and try again." = "मॉडल सेवा का समय समाप्त हो गया। अपना कनेक्शन जांचें और फिर से प्रयास करें।";
+"This model is not available for your account. Choose another model in Settings → Providers." = "यह मॉडल आपके खाते के लिए उपलब्ध नहीं है। सेटिंग्स → प्रदाता में कोई अन्य मॉडल चुनें।";

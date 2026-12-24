@@ -490,7 +490,7 @@ extension AppModel {
         return list
     }
 
-    /// Full Layer 2 Language catalog for a provider account (preset models + saved + custom).
+    /// Full Layer 2 Language catalog for a provider account (preset models + saved + custom + cached live models).
     public func suggestedLanguageModels(for account: ProviderAccount) -> [String] {
         guard let llmSlot = llmSlotID(for: account) else { return [] }
         let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
@@ -498,6 +498,14 @@ extension AppModel {
         if let saved = settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model,
            !saved.isEmpty, !list.contains(saved) {
             list.insert(saved, at: 0)
+        }
+        let cachedBase = !account.llmBaseURL.isEmpty
+            ? account.llmBaseURL
+            : (presets.first(where: { $0.id == canonical })?.baseURL ?? "")
+        if !cachedBase.isEmpty, let cached = ProviderModelDiscovery.cachedModels(for: cachedBase, defaults: defaults) {
+            for m in cached where !m.isEmpty && !list.contains(m) {
+                list.append(m)
+            }
         }
         for custom in account.customModelIDs where !custom.isEmpty && !list.contains(custom) {
             list.append(custom)
@@ -705,42 +713,84 @@ extension AppModel {
         "oauth.custom.\(accountID)"
     }
 
-    /// Discovers OpenAI-compatible models via `GET /models`, adds them to `customModelIDs`,
-    /// and selects a sensible default language model if none is set yet.
+    /// Returns locally cached live models immediately (even when stale or offline).
+    public func cachedLiveModels(forPreset preset: String, baseURL: String?) -> [String] {
+        let canonical = SavedProviderProfile.canonicalPreset(for: preset)
+        let effectiveBase = (baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? presets.first(where: { $0.id == canonical })?.baseURL
+            ?? ""
+        guard !effectiveBase.isEmpty else { return [] }
+        return ProviderModelDiscovery.cachedModels(for: effectiveBase, defaults: defaults) ?? []
+    }
+
+    public func isLiveModelsCacheFresh(forPreset preset: String, baseURL: String?) -> Bool {
+        let canonical = SavedProviderProfile.canonicalPreset(for: preset)
+        let effectiveBase = (baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? presets.first(where: { $0.id == canonical })?.baseURL
+            ?? ""
+        guard !effectiveBase.isEmpty else { return false }
+        return ProviderModelDiscovery.isCacheFresh(for: effectiveBase, defaults: defaults)
+    }
+
+    /// Discovers OpenAI-compatible or Anthropic models via `GET /models` for any remote provider account.
+    /// Serves persistent cache immediately when `!forceRefresh` and TTL is fresh; never wipes cached models on failure.
     @discardableResult
-    public func discoverModelsForCustomAccount(
+    public func discoverModelsForAccount(
         accountID: String,
         baseURLOverride: String? = nil,
         tokenOverride: String? = nil,
+        forceRefresh: Bool = true,
         session: URLSession = .shared
     ) async throws -> [String] {
         guard let account = configuredProviderAccounts.first(where: { $0.id == accountID }) else {
             return []
         }
+        let llmSlot = llmSlotID(for: account)
+        let canonical = llmSlot.map(SavedProviderProfile.canonicalPreset(for:)) ?? account.providerID
+        let presetBase = presets.first(where: { $0.id == canonical })?.baseURL ?? ""
         let base = (baseURLOverride?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (!account.llmBaseURL.isEmpty ? account.llmBaseURL : account.speechEndpoint)
+            ?? (!account.llmBaseURL.isEmpty ? account.llmBaseURL : (!presetBase.isEmpty ? presetBase : account.speechEndpoint))
+        if !forceRefresh,
+           ProviderModelDiscovery.isCacheFresh(for: base, defaults: defaults),
+           let cached = ProviderModelDiscovery.cachedModels(for: base, defaults: defaults),
+           !cached.isEmpty {
+            return cached
+        }
         let token = tokenOverride ?? {
             let existing = accountKey(for: account)
             return existing.isEmpty ? nil : existing
         }()
-        let discovered = try await ProviderModelDiscovery.fetchModels(
-            baseURL: base,
-            bearerToken: token,
-            session: session
-        )
-        guard !discovered.isEmpty else { return [] }
+        let discovered: [String]
+        do {
+            discovered = try await ProviderModelDiscovery.fetchModels(
+                baseURL: base,
+                bearerToken: token,
+                presetID: canonical,
+                session: session
+            )
+        } catch {
+            if !forceRefresh, let cached = ProviderModelDiscovery.cachedModels(for: base, defaults: defaults), !cached.isEmpty {
+                return cached
+            }
+            throw error
+        }
+        guard !discovered.isEmpty else {
+            return ProviderModelDiscovery.cachedModels(for: base, defaults: defaults) ?? []
+        }
+        ProviderModelDiscovery.saveCachedModels(discovered, for: base, defaults: defaults)
 
         var updated = configuredProviderAccounts.first(where: { $0.id == accountID }) ?? account
+        let autoEnableAll = updated.providerID == "custom" || updated.enabledModels.isEmpty
         for id in discovered {
             if !updated.customModelIDs.contains(id) && updated.customModelIDs.count < ProviderModelDiscovery.maxDiscoveredModels {
                 updated.customModelIDs.append(id)
             }
-            if !updated.enabledModels.contains(id) && updated.enabledModels.count < ProviderModelDiscovery.maxDiscoveredModels {
+            if autoEnableAll && !updated.enabledModels.contains(id) && updated.enabledModels.count < ProviderModelDiscovery.maxDiscoveredModels {
                 updated.enabledModels.append(id)
             }
         }
         let existingSavedModel: String = {
-            guard updated.supportsLanguage, let llmSlot = llmSlotID(for: updated) else { return "" }
+            guard updated.supportsLanguage, let llmSlot else { return "" }
             return settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }()
@@ -752,6 +802,163 @@ extension AppModel {
             setCustomPrimaryModelID(defaultModel, for: accountID)
         }
         return discovered
+    }
+
+    @discardableResult
+    public func discoverModelsForCustomAccount(
+        accountID: String,
+        baseURLOverride: String? = nil,
+        tokenOverride: String? = nil,
+        forceRefresh: Bool = true,
+        session: URLSession = .shared
+    ) async throws -> [String] {
+        try await discoverModelsForAccount(
+            accountID: accountID,
+            baseURLOverride: baseURLOverride,
+            tokenOverride: tokenOverride,
+            forceRefresh: forceRefresh,
+            session: session
+        )
+    }
+
+    /// Fetches live models directly from a provider's `/models` endpoint before an account is saved (e.g. Onboarding).
+    /// Respects persistent cache when `!forceRefresh` and falls back to cached models on network error.
+    public func fetchLiveModelsForPreset(
+        preset: String,
+        baseURL: String?,
+        key: String?,
+        forceRefresh: Bool = true,
+        session: URLSession = .shared
+    ) async throws -> [String] {
+        let canonical = SavedProviderProfile.canonicalPreset(for: preset)
+        let effectiveBase = (baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? presets.first(where: { $0.id == canonical })?.baseURL
+            ?? ""
+        guard !effectiveBase.isEmpty else { return [] }
+        if !forceRefresh,
+           ProviderModelDiscovery.isCacheFresh(for: effectiveBase, defaults: defaults),
+           let cached = ProviderModelDiscovery.cachedModels(for: effectiveBase, defaults: defaults),
+           !cached.isEmpty {
+            return cached
+        }
+        do {
+            let live = try await ProviderModelDiscovery.fetchModels(
+                baseURL: effectiveBase,
+                bearerToken: key,
+                presetID: canonical,
+                session: session
+            )
+            if !live.isEmpty {
+                ProviderModelDiscovery.saveCachedModels(live, for: effectiveBase, defaults: defaults)
+                return live
+            }
+            return ProviderModelDiscovery.cachedModels(for: effectiveBase, defaults: defaults) ?? []
+        } catch {
+            if !forceRefresh,
+               let cached = ProviderModelDiscovery.cachedModels(for: effectiveBase, defaults: defaults),
+               !cached.isEmpty {
+                return cached
+            }
+            throw error
+        }
+    }
+
+    /// Tests a language model connection; if the vendor returns `llm.model_not_found`, tries once
+    /// with the vendor-suggested replacement model or a live/cached model from `GET /models`,
+    /// persisting the working model and any rotated OAuth key automatically.
+    public func testLanguageProviderWithModelFallback(
+        preset: String,
+        baseURL: String?,
+        model modelID: String?,
+        key: String?,
+        accountID: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> (result: TestResult, switchedModel: String?) {
+        let canonical = SavedProviderProfile.canonicalPreset(for: preset)
+        let cleanBase = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = modelID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBase = (cleanBase?.isEmpty == false ? cleanBase : nil)
+        let effectiveModel = (cleanModel?.isEmpty == false ? cleanModel : nil)
+        let effectiveKey = (cleanKey?.isEmpty == false ? cleanKey : nil)
+        let keySlot = accountID.flatMap { aid in
+            configuredProviderAccounts.first(where: { $0.id == aid }).flatMap { llmSlotID(for: $0) }
+        } ?? canonical
+
+        do {
+            let res = try await core.testProvider(
+                CoreProvider(
+                    preset: canonical,
+                    baseURL: effectiveBase,
+                    model: effectiveModel,
+                    key: effectiveKey
+                )
+            )
+            persistRotatedLanguageModelKey(res.rotatedKey, preset: keySlot)
+            return (res, nil)
+        } catch {
+            persistRotatedLanguageModelKey((error as? CoreError)?.rotatedKey, preset: keySlot)
+            guard ProviderModelDiscovery.isModelNotFoundError(error) else {
+                throw error
+            }
+            let failedModel = effectiveModel
+                ?? presets.first(where: { $0.id == canonical })?.defaultModel
+                ?? ""
+            let errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+            var candidate = ProviderModelDiscovery.extractSuggestedReplacementModel(from: errorText)
+            if candidate == failedModel {
+                candidate = nil
+            }
+            if candidate == nil {
+                let discoveryBase = effectiveBase ?? presets.first(where: { $0.id == canonical })?.baseURL ?? ""
+                if !discoveryBase.isEmpty {
+                    let liveOrCached: [String]
+                    if let live = try? await ProviderModelDiscovery.fetchModels(
+                        baseURL: discoveryBase,
+                        bearerToken: effectiveKey,
+                        presetID: canonical,
+                        session: session
+                    ), !live.isEmpty {
+                        ProviderModelDiscovery.saveCachedModels(live, for: discoveryBase, defaults: defaults)
+                        liveOrCached = live
+                    } else {
+                        liveOrCached = ProviderModelDiscovery.cachedModels(for: discoveryBase, defaults: defaults) ?? []
+                    }
+                    let filtered = liveOrCached.filter { $0 != failedModel }
+                    candidate = ProviderModelDiscovery.pickDefaultLanguageModel(from: filtered)
+                }
+            }
+            guard let replacement = candidate, !replacement.isEmpty, replacement != failedModel else {
+                throw error
+            }
+            do {
+                let retryRes = try await core.testProvider(
+                    CoreProvider(
+                        preset: canonical,
+                        baseURL: effectiveBase,
+                        model: replacement,
+                        key: effectiveKey
+                    )
+                )
+                persistRotatedLanguageModelKey(retryRes.rotatedKey, preset: keySlot)
+                if let accountID, configuredProviderAccounts.contains(where: { $0.id == accountID }) {
+                    setCustomPrimaryModelID(replacement, for: accountID)
+                } else {
+                    if SavedProviderProfile.canonicalPreset(for: settings.languageModel.preset) == canonical {
+                        settings.languageModel.model = replacement
+                    }
+                    if let idx = settings.savedLanguageModels.firstIndex(where: { SavedProviderProfile.canonicalPreset(for: $0.id) == canonical }) {
+                        settings.savedLanguageModels[idx].model = replacement
+                    }
+                    saveNow()
+                    objectWillChange.send()
+                }
+                return (retryRes, replacement)
+            } catch {
+                persistRotatedLanguageModelKey((error as? CoreError)?.rotatedKey, preset: keySlot)
+                throw error
+            }
+        }
     }
 
     /// Runs optional standardized RFC 9728 / 8414 / 7591 OAuth 2.1 + PKCE sign-in for any

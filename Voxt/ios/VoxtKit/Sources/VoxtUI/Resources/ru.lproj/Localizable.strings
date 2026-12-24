@@ -1076,3 +1076,17 @@
 "missing" = "отсутствует";
 "not enough storage" = "недостаточно свободного места";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "«привет, карен, эээ, в квартире 4B во вторник сломался обогреватель, мм, можешь прислать кого-нибудь на этой неделе? спасибо»";
+"API key was rejected. Check your key in Settings → Providers." = "API-ключ отклонён. Проверьте ключ в Настройки → Провайдеры.";
+"Connected with %@ (%d ms)." = "Подключено через %@ (%d ms).";
+"Could not reach the model service. Check your connection and try again." = "Не удалось связаться с сервисом моделей. Проверьте подключение и повторите попытку.";
+"Couldn't refresh models" = "Не удалось обновить список моделей";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "Модель «%@» недоступна для этого аккаунта. Выберите другую модель в Настройки → Провайдеры.";
+"Model \"%@\" is unavailable: %@" = "Модель «%@» недоступна: %@";
+"Model ID" = "ID модели";
+"Rate limit reached. Try again in a moment." = "Достигнут лимит запросов. Повторите попытку чуть позже.";
+"Refresh models" = "Обновить модели";
+"The model service is temporarily overloaded. Try again shortly." = "Сервис моделей временно перегружен. Повторите попытку позже.";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "Сервис моделей отклонил запрос. Проверьте модель и параметры в Настройки → Провайдеры.";
+"The model service returned a server error. Try again shortly." = "Сервис моделей вернул ошибку сервера. Повторите попытку позже.";
+"The model service timed out. Check your connection and try again." = "Превышено время ожидания сервиса моделей. Проверьте подключение и повторите попытку.";
+"This model is not available for your account. Choose another model in Settings → Providers." = "Эта модель недоступна для вашего аккаунта. Выберите другую модель в Настройки → Провайдеры.";

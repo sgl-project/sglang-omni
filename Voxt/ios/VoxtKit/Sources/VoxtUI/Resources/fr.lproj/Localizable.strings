@@ -1076,3 +1076,17 @@
 "missing" = "manquant";
 "not enough storage" = "stockage insuffisant";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "« salut karen euh le chauffage du 4B marche plus depuis mardi, hum, tu peux envoyer quelqu’un cette semaine ? merci »";
+"API key was rejected. Check your key in Settings → Providers." = "La clé API a été refusée. Vérifiez votre clé dans Réglages → Fournisseurs.";
+"Connected with %@ (%d ms)." = "Connecté avec %@ (%d ms).";
+"Could not reach the model service. Check your connection and try again." = "Impossible de joindre le service de modèles. Vérifiez votre connexion et réessayez.";
+"Couldn't refresh models" = "Impossible d'actualiser les modèles";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "Le modèle « %@ » n'est pas disponible pour ce compte. Choisissez-en un autre dans Réglages → Fournisseurs.";
+"Model \"%@\" is unavailable: %@" = "Le modèle « %@ » est indisponible : %@";
+"Model ID" = "ID du modèle";
+"Rate limit reached. Try again in a moment." = "Limite de requêtes atteinte. Réessayez dans un instant.";
+"Refresh models" = "Actualiser les modèles";
+"The model service is temporarily overloaded. Try again shortly." = "Le service de modèles est temporairement surchargé. Réessayez bientôt.";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "Le service de modèles a refusé cette requête. Vérifiez le modèle et les réglages dans Réglages → Fournisseurs.";
+"The model service returned a server error. Try again shortly." = "Le service de modèles a renvoyé une erreur serveur. Réessayez bientôt.";
+"The model service timed out. Check your connection and try again." = "Le service de modèles a expiré. Vérifiez votre connexion et réessayez.";
+"This model is not available for your account. Choose another model in Settings → Providers." = "Ce modèle n'est pas disponible pour votre compte. Choisissez-en un autre dans Réglages → Fournisseurs.";

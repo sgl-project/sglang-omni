@@ -1076,3 +1076,17 @@
 "missing" = "Fehlt";
 "not enough storage" = "Nicht genügend Speicherplatz";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "„hi karen ähm die heizung in 4B geht seit dienstag nicht mehr, äh, kannst du diese woche jemanden schicken? danke“";
+"API key was rejected. Check your key in Settings → Providers." = "Der API-Schlüssel wurde abgelehnt. Prüfe deinen Schlüssel unter Einstellungen → Anbieter.";
+"Connected with %@ (%d ms)." = "Verbunden mit %@ (%d ms).";
+"Could not reach the model service. Check your connection and try again." = "Der Modelldienst ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.";
+"Couldn't refresh models" = "Modelle konnten nicht aktualisiert werden";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "Das Modell „%@“ ist für dieses Konto nicht verfügbar. Wähle ein anderes Modell unter Einstellungen → Anbieter.";
+"Model \"%@\" is unavailable: %@" = "Das Modell „%@“ ist nicht verfügbar: %@";
+"Model ID" = "Modell-ID";
+"Rate limit reached. Try again in a moment." = "Ratenlimit erreicht. Versuche es gleich noch einmal.";
+"Refresh models" = "Modelle aktualisieren";
+"The model service is temporarily overloaded. Try again shortly." = "Der Modelldienst ist vorübergehend überlastet. Versuche es gleich erneut.";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "Der Modelldienst hat diese Anfrage abgelehnt. Prüfe Modell und Einstellungen unter Einstellungen → Anbieter.";
+"The model service returned a server error. Try again shortly." = "Der Modelldienst hat einen Serverfehler zurückgegeben. Versuche es gleich erneut.";
+"The model service timed out. Check your connection and try again." = "Zeitüberschreitung beim Modelldienst. Prüfe deine Verbindung und versuche es erneut.";
+"This model is not available for your account. Choose another model in Settings → Providers." = "Dieses Modell ist für dein Konto nicht verfügbar. Wähle ein anderes Modell unter Einstellungen → Anbieter.";

@@ -4,6 +4,73 @@ import Foundation
 /// Works identically with standard OAuth 2.1 Bearer tokens and static API keys.
 public enum ProviderModelDiscovery {
     public static let maxDiscoveredModels = 100
+    public static let defaultCacheTTL: TimeInterval = 6 * 60 * 60
+    private static let cacheDefaultsKey = "voxt.providerModelDiscoveryCache.v1"
+    private static let maxCachedEndpoints = 40
+
+    private struct CachedEntry: Codable {
+        let models: [String]
+        let fetchedAt: Date
+    }
+
+    private static func normalizedCacheKey(for baseURL: String) -> String? {
+        modelsEndpointURL(from: baseURL)?.absoluteString.lowercased()
+    }
+
+    private static func loadCache(defaults: UserDefaults) -> [String: CachedEntry] {
+        guard let data = defaults.data(forKey: cacheDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: CachedEntry].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    /// Returns cached models immediately (even if stale/offline) for zero-latency UI.
+    public static func cachedModels(for baseURL: String, defaults: UserDefaults = .standard) -> [String]? {
+        guard let key = normalizedCacheKey(for: baseURL),
+              let entry = loadCache(defaults: defaults)[key],
+              !entry.models.isEmpty else {
+            return nil
+        }
+        return entry.models
+    }
+
+    public static func isCacheFresh(
+        for baseURL: String,
+        ttl: TimeInterval = defaultCacheTTL,
+        now: Date = Date(),
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard let key = normalizedCacheKey(for: baseURL),
+              let entry = loadCache(defaults: defaults)[key],
+              !entry.models.isEmpty else {
+            return false
+        }
+        return now.timeIntervalSince(entry.fetchedAt) < ttl
+    }
+
+    /// Persists discovered models locally; ignores empty arrays so failures never wipe valid cache.
+    public static func saveCachedModels(
+        _ models: [String],
+        for baseURL: String,
+        now: Date = Date(),
+        defaults: UserDefaults = .standard
+    ) {
+        let cleaned = Array(models.prefix(maxDiscoveredModels))
+        guard !cleaned.isEmpty, let key = normalizedCacheKey(for: baseURL) else { return }
+        var cache = loadCache(defaults: defaults)
+        cache[key] = CachedEntry(models: cleaned, fetchedAt: now)
+        if cache.count > maxCachedEndpoints {
+            let trimmedKeys = cache.sorted { $0.value.fetchedAt > $1.value.fetchedAt }
+                .prefix(maxCachedEndpoints)
+                .map(\.key)
+            let keep = Set(trimmedKeys)
+            cache = cache.filter { keep.contains($0.key) }
+        }
+        if let data = try? JSONEncoder().encode(cache) {
+            defaults.set(data, forKey: cacheDefaultsKey)
+        }
+    }
 
     private static let nonLanguageModelTokens = [
         "embedding",
@@ -15,6 +82,12 @@ public enum ProviderModelDiscovery {
         "rerank",
         "transcribe",
         "audio-",
+        "native-audio",
+        "-live",
+        "imagen",
+        "veo",
+        "aqa",
+        "lyria",
     ]
 
     private static let speechModelTokens = [
@@ -78,12 +151,64 @@ public enum ProviderModelDiscovery {
         var seen: Set<String> = []
         var out: [String] = []
         for item in items {
-            let id = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            var id = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if id.lowercased().hasPrefix("models/") {
+                id = String(id.dropFirst("models/".count))
+            }
             guard !id.isEmpty, seen.insert(id).inserted else { continue }
             out.append(id)
             if out.count >= maxDiscoveredModels { break }
         }
         return out
+    }
+
+    public static func stripModelsPrefix(_ modelID: String) -> String {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("models/") {
+            return String(trimmed.dropFirst("models/".count))
+        }
+        return trimmed
+    }
+
+    /// Extracts a replacement model ID suggested by a vendor's deprecation / 404 message
+    /// (e.g. `"Please update your code to use models/gemini-3.5-flash-lite for ..."`).
+    public static func extractSuggestedReplacementModel(from raw: String) -> String? {
+        let patterns = [
+            #"(?:use|switch to|migrate to|replaced by|try)\s+['"`]?(?:models/)?([A-Za-z0-9._:/-]+)['"`]?"#,
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+            for match in regex.matches(in: raw, options: [], range: range) {
+                guard match.numberOfRanges >= 2,
+                      let capRange = Range(match.range(at: 1), in: raw) else { continue }
+                var candidate = String(raw[capRange])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:()[]\"'`"))
+                candidate = stripModelsPrefix(candidate)
+                // Require at least one hyphen, digit, or slash so prose words like "the" never match.
+                let hasModelShape = candidate.contains("-") || candidate.contains("/") || candidate.rangeOfCharacter(from: .decimalDigits) != nil
+                if !candidate.isEmpty, hasModelShape, !candidate.lowercased().hasPrefix("http") {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func isModelNotFoundError(_ error: Error) -> Bool {
+        let text = ((error as? LocalizedError)?.errorDescription ?? String(describing: error)).lowercased()
+        let rawDesc = String(describing: error).lowercased()
+        let combined = text + " " + rawDesc
+        if combined.contains("llm.model_not_found")
+            || combined.contains("model_not_found")
+            || combined.contains("model not found")
+            || combined.contains("no longer available") {
+            return true
+        }
+        if combined.contains("status=\"404\"") && combined.contains("model") {
+            return true
+        }
+        return false
     }
 
     public static func pickDefaultLanguageModel(from models: [String]) -> String? {
@@ -106,16 +231,22 @@ public enum ProviderModelDiscovery {
     public static func fetchModels(
         baseURL: String,
         bearerToken: String?,
+        presetID: String? = nil,
         session: URLSession = .shared
     ) async throws -> [String] {
         guard let url = modelsEndpointURL(from: baseURL) else {
             throw URLError(.badURL)
         }
-        var request = URLRequest(url: url, timeoutInterval: 15)
+        var request = URLRequest(url: url, timeoutInterval: 8)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if presetID?.lowercased() == "anthropic" {
+                request.setValue(token, forHTTPHeaderField: "x-api-key")
+                request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            } else {
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {

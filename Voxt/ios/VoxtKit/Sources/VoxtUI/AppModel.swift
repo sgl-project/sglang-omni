@@ -364,7 +364,7 @@ public final class AppModel: ObservableObject {
     private var readingLibraryTask: Task<Void, Never>?
     private let settingsStore: SettingsStore
     let historyStore: HistoryStore
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let updateChecker: AppUpdateChecker
     private let updateHintStore: AppUpdateHintStore?
     let takes: TakeStore

@@ -1123,7 +1123,7 @@ struct ProviderAccountDetailView: View {
                     }
                     .accessibilityIdentifier("providers.manageModels")
 
-                    if isCustom && !providersLocked {
+                    if !providersLocked && supportsLanguage && entry?.isSignIn != true && !effectiveLLMBaseURL(for: account).isEmpty {
                         Button {
                             discoverModels(for: account.id)
                         } label: {
@@ -1135,8 +1135,8 @@ struct ProviderAccountDetailView: View {
                                     .foregroundStyle(theme.colors.textPrimary.color)
                             }
                         }
-                        .disabled(discoveringModels || llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("providers.custom.discoverModels")
+                        .disabled(discoveringModels)
+                        .accessibilityIdentifier(isCustom ? "providers.custom.discoverModels" : "providers.discoverModels")
                     }
                 } header: {
                     VoxtSectionHeader(L("Models"))
@@ -1355,6 +1355,14 @@ struct ProviderAccountDetailView: View {
         }
     }
 
+    private func effectiveLLMBaseURL(for account: ProviderAccount) -> String {
+        let draft = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !draft.isEmpty { return draft }
+        if !account.llmBaseURL.isEmpty { return account.llmBaseURL }
+        let canonical = model.llmSlotID(for: account).map(SavedProviderProfile.canonicalPreset(for:)) ?? account.providerID
+        return model.presets.first(where: { $0.id == canonical })?.baseURL ?? ""
+    }
+
     private func discoverModels(for accountID: String) {
         discoveringModels = true
         statusMessage = nil
@@ -1363,7 +1371,7 @@ struct ProviderAccountDetailView: View {
         Task {
             defer { discoveringModels = false }
             do {
-                let found = try await model.discoverModelsForCustomAccount(
+                let found = try await model.discoverModelsForAccount(
                     accountID: accountID,
                     baseURLOverride: cleanBase.isEmpty ? nil : cleanBase,
                     tokenOverride: cleanKey.isEmpty ? nil : cleanKey
@@ -1371,6 +1379,7 @@ struct ProviderAccountDetailView: View {
                 statusIsError = false
                 statusMessage = L("Found %d models", found.count)
                 if let acct = model.configuredProviderAccounts.first(where: { $0.id == accountID }),
+                   isCustom,
                    defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let resolved = model.resolvedTestLanguageModelID(for: acct)
                     if !resolved.isEmpty {
@@ -1516,17 +1525,25 @@ struct ProviderAccountDetailView: View {
                     statusMessage = L("Enter a model ID or add one in Manage models.")
                     return
                 }
-                let res = try await model.core.testProvider(
-                    CoreProvider(
-                        preset: canonical,
-                        baseURL: cleanLLMURL.isEmpty ? nil : cleanLLMURL,
-                        model: testModel.isEmpty ? nil : testModel,
-                        key: key.isEmpty ? nil : key
-                    )
+                let outcome = try await model.testLanguageProviderWithModelFallback(
+                    preset: canonical,
+                    baseURL: cleanLLMURL.isEmpty ? nil : cleanLLMURL,
+                    model: testModel.isEmpty ? nil : testModel,
+                    key: key.isEmpty ? nil : key,
+                    accountID: account.id
                 )
-                model.persistRotatedLanguageModelKey(res.rotatedKey, preset: llmSlot)
-                statusIsError = false
-                statusMessage = L("Connected (%d ms)", res.latencyMillis)
+                model.persistRotatedLanguageModelKey(outcome.result.rotatedKey, preset: llmSlot)
+                if let switched = outcome.switchedModel {
+                    if isCustom {
+                        defaultModelID = switched
+                        initialSavedModelID = switched
+                    }
+                    statusIsError = false
+                    statusMessage = L("Connected with %@ (%d ms).", switched, outcome.result.latencyMillis)
+                } else {
+                    statusIsError = false
+                    statusMessage = L("Connected (%d ms)", outcome.result.latencyMillis)
+                }
             } else if supportsSpeech, let speechSlot = model.speechSlotID(for: account) ?? (isCustom ? account.id : nil) {
                 let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
                 let testModel = model.resolvedTestSpeechModelID(for: account)

@@ -1076,3 +1076,17 @@
 "missing" = "見つかりません";
 "not enough storage" = "空き容量不足";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "「あーカレンさん、えっと 4B の暖房が火曜日から動かなくなってて、うーん、今週だれか見に来てもらえますか？ありがとう」";
+"API key was rejected. Check your key in Settings → Providers." = "API キーが拒否されました。設定 → プロバイダーでキーを確認してください。";
+"Connected with %@ (%d ms)." = "%@ で接続しました（%d ms）。";
+"Could not reach the model service. Check your connection and try again." = "モデルサービスに接続できませんでした。接続を確認して再試行してください。";
+"Couldn't refresh models" = "モデル一覧を更新できませんでした";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "モデル「%@」はこのアカウントでは利用できません。設定 → プロバイダーで別のモデルを選択してください。";
+"Model \"%@\" is unavailable: %@" = "モデル「%@」は利用できません: %@";
+"Model ID" = "モデル ID";
+"Rate limit reached. Try again in a moment." = "レート制限に達しました。しばらくしてから再試行してください。";
+"Refresh models" = "モデルを更新";
+"The model service is temporarily overloaded. Try again shortly." = "モデルサービスが一時的に混雑しています。しばらくしてから再試行してください。";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "モデルサービスがこのリクエストを拒否しました。設定 → プロバイダーでモデルと設定を確認してください。";
+"The model service returned a server error. Try again shortly." = "モデルサービスがサーバーエラーを返しました。しばらくしてから再試行してください。";
+"The model service timed out. Check your connection and try again." = "モデルサービスがタイムアウトしました。接続を確認して再試行してください。";
+"This model is not available for your account. Choose another model in Settings → Providers." = "このモデルはお使いのアカウントでは利用できません。設定 → プロバイダーで別のモデルを選択してください。";

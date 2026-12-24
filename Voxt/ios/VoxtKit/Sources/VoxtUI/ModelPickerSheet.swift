@@ -26,6 +26,9 @@ struct ProviderModelCatalogView: View {
     @State private var collapsedVendors: Set<String> = []
     @State private var customModelDraft = ""
     @State private var showingAddCustomModel = false
+    @State private var refreshingLiveModels = false
+    @State private var refreshErrorMessage: String?
+    @State private var didAutoRefresh = false
     @Environment(\.voxtTheme) private var theme
 
     private enum CatalogFilter: String, CaseIterable {
@@ -178,9 +181,56 @@ struct ProviderModelCatalogView: View {
                 .navigationTitle(L("Manage models"))
                 .inlineTitle()
                 .hideTabBarOnPush()
+                .toolbar {
+                    if canRefreshLiveModels(account) {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button {
+                                Task { await refreshLiveModels(for: account.id, forceRefresh: true) }
+                            } label: {
+                                if refreshingLiveModels {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                            }
+                            .disabled(refreshingLiveModels)
+                            .accessibilityIdentifier("providers.catalog.refreshModels")
+                        }
+                    }
+                }
+                .task(id: account.id) {
+                    if !didAutoRefresh, canRefreshLiveModels(account), !model.accountKey(for: account).isEmpty {
+                        didAutoRefresh = true
+                        await refreshLiveModels(for: account.id, forceRefresh: false, silent: true)
+                    }
+                }
+                .alert(L("Couldn't refresh models"), isPresented: Binding(
+                    get: { refreshErrorMessage != nil },
+                    set: { if !$0 { refreshErrorMessage = nil } }
+                )) {
+                    Button(L("OK"), role: .cancel) { refreshErrorMessage = nil }
+                } message: {
+                    Text(refreshErrorMessage ?? "")
+                }
             } else {
                 Text(L("Account not found."))
                     .foregroundStyle(theme.colors.textSecondary.color)
+            }
+        }
+    }
+
+    private func canRefreshLiveModels(_ account: ProviderAccount) -> Bool {
+        account.supportsLanguage && account.providerID != "codex"
+    }
+
+    private func refreshLiveModels(for accountID: String, forceRefresh: Bool = true, silent: Bool = false) async {
+        refreshingLiveModels = true
+        defer { refreshingLiveModels = false }
+        do {
+            _ = try await model.discoverModelsForAccount(accountID: accountID, forceRefresh: forceRefresh)
+        } catch {
+            if !silent {
+                refreshErrorMessage = VoxtErrorDisplay.message(for: error)
             }
         }
     }

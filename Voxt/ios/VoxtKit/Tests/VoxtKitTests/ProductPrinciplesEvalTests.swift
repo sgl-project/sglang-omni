@@ -259,4 +259,49 @@ import Testing
         #expect(providersText.contains("providers.custom.discoverModels"), "Custom providers must offer 1-tap /v1/models discovery")
         #expect(providersText.contains("API key (optional)"), "Standardized OAuth must remain optional alongside API key entry")
     }
+
+    @Test func evalProviderPresetsFreshAndLiveDiscoveryEnabled() throws {
+        struct PresetDoc: Decodable {
+            struct Item: Decodable {
+                let id: String
+                let defaultModel: String?
+                let models: [String]?
+            }
+            let presets: [Item]
+        }
+
+        let retiredDefaults: Set<String> = [
+            "gemini-2.5-flash",
+            "llama-3.3-70b-versatile",
+            "grok-4-1-fast-non-reasoning",
+            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            "voxtral-mini-latest",
+        ]
+
+        let presetFiles = [
+            Self.repoRootURL().appendingPathComponent("Voxt/internal/llm/presets.json"),
+            Self.repoRootURL().appendingPathComponent("Voxt/internal/providers/speech_presets.json"),
+        ]
+        for file in presetFiles {
+            let data = try Data(contentsOf: file)
+            let doc = try JSONDecoder().decode(PresetDoc.self, from: data)
+            for item in doc.presets {
+                guard let def = item.defaultModel, !def.isEmpty else { continue }
+                #expect(!retiredDefaults.contains(def), "\(file.lastPathComponent) preset \(item.id) uses retired defaultModel \(def)")
+                if let models = item.models, !models.isEmpty {
+                    #expect(models.contains(def), "\(file.lastPathComponent) preset \(item.id) defaultModel \(def) missing from models list")
+                }
+            }
+        }
+
+        let onboardingText = try Self.read(Self.uiSourcesURL().appendingPathComponent("OnboardingView.swift"))
+        #expect(onboardingText.contains("onboarding.model"), "Onboarding must expose model selection/entry")
+        #expect(onboardingText.contains("testLanguageProviderWithModelFallback"), "Onboarding must auto-recover on model_not_found")
+
+        let providersText = try Self.read(Self.uiSourcesURL().appendingPathComponent("ProvidersHubView.swift"))
+        #expect(providersText.contains("discoverModelsForAccount"), "Provider detail must support live model discovery for all remote providers")
+
+        let pickerText = try Self.read(Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"))
+        #expect(pickerText.contains("discoverModelsForAccount"), "ProviderModelCatalogView must support live model refresh")
+    }
 }

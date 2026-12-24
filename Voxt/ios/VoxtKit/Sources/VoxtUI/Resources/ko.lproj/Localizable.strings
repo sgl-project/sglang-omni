@@ -1076,3 +1076,17 @@
 "missing" = "누락됨";
 "not enough storage" = "저장 공간 부족";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“안녕하세요 카렌, 음 4B호 히터가 화요일부터 안 나오는데, 어 이번 주에 사람 좀 보내주실 수 있나요? 감사합니다”";
+"API key was rejected. Check your key in Settings → Providers." = "API 키가 거부되었습니다. 설정 → 제공업체에서 키를 확인하세요.";
+"Connected with %@ (%d ms)." = "%@로 연결됨(%d ms).";
+"Could not reach the model service. Check your connection and try again." = "모델 서비스에 연결할 수 없습니다. 연결 상태를 확인하고 다시 시도하세요.";
+"Couldn't refresh models" = "모델 목록을 새로고침하지 못했습니다";
+"Model \"%@\" is not available for this account. Choose another model in Settings → Providers." = "이 계정에서는 \"%@\" 모델을 사용할 수 없습니다. 설정 → 제공업체에서 다른 모델을 선택하세요.";
+"Model \"%@\" is unavailable: %@" = "\"%@\" 모델을 사용할 수 없습니다: %@";
+"Model ID" = "모델 ID";
+"Rate limit reached. Try again in a moment." = "요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.";
+"Refresh models" = "모델 새로고침";
+"The model service is temporarily overloaded. Try again shortly." = "모델 서비스가 일시적으로 과부하 상태입니다. 잠시 후 다시 시도하세요.";
+"The model service rejected this request. Check the model and settings in Settings → Providers." = "모델 서비스가 이 요청을 거부했습니다. 설정 → 제공업체에서 모델과 설정을 확인하세요.";
+"The model service returned a server error. Try again shortly." = "모델 서비스에서 서버 오류가 발생했습니다. 잠시 후 다시 시도하세요.";
+"The model service timed out. Check your connection and try again." = "모델 서비스 시간이 초과되었습니다. 연결 상태를 확인하고 다시 시도하세요.";
+"This model is not available for your account. Choose another model in Settings → Providers." = "이 모델은 현재 계정에서 사용할 수 없습니다. 설정 → 제공업체에서 다른 모델을 선택하세요.";

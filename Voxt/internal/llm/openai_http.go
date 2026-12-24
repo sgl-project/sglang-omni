@@ -248,6 +248,13 @@ func (o *OpenAI) chatFailure(r oaResponse) *Error {
 // errorDetail pulls the message out of the usual error bodies:
 // {"error":{"message":…,"code":…}}, {"error":"…"}, {"message":…}, {"detail":…}.
 func errorDetail(raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var arr []json.RawMessage
+		if json.Unmarshal(trimmed, &arr) == nil && len(arr) > 0 {
+			return errorDetail(arr[0])
+		}
+	}
 	var v struct {
 		Error   json.RawMessage `json:"error"`
 		Message string          `json:"message"`
