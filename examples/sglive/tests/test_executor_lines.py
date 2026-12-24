@@ -2152,11 +2152,15 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
         (["</think>\n\nclick 1 2 Next\n</think>\n\ndone"], ["click"]),
         (["The button is on the right.\n</think>\n\nclick 1 2 Next\n"], ["click"]),
         (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
+        (list(" \n<think>\nclick 1 2 Next\n</think>\ndone ready"), ["done"]),
+        (["<think>\nclick 1 2 Next\n"], []),
     ],
 )
 def test_a_reply_ends_at_think_tag_only_after_an_action(
     monkeypatch: pytest.MonkeyPatch, deltas: list[str], expected: list[str]
 ) -> None:
+    """A click inside a leading think block used to run before the closing tag arrived."""
+
     async def reply(*args: object) -> AsyncIterator[str]:
         for delta in deltas:
             yield delta
@@ -2172,11 +2176,15 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
     assert "think" not in str(actions)
 
 
+@pytest.mark.parametrize("prefix", ["", "<think>\nkey ArrowLeft\n</think>\n"])
 def test_a_reply_with_a_reasoning_effort_is_read_past_the_think_tag(
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> None:
+    """An explicit think block used to add a key press even with reasoning enabled."""
+
     async def reply(*args: object) -> AsyncIterator[str]:
-        yield "type a\n</think>\nclick 1 2 Next\n"
+        yield prefix + "type a\n</think>\nclick 1 2 Next\n"
 
     async def read() -> list[str]:
         actor = Executor(

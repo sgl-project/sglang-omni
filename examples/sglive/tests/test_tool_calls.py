@@ -557,6 +557,27 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                 await self.stream_actions(event({"tool_calls": [call]}, "tool_calls"))
 
+    async def test_thinking_does_not_dispatch_xml_before_the_action(self) -> None:
+        """A complete XML example could displace the real XML or native call."""
+        example = "<function=key><parameter=key>ArrowLeft</parameter></function>"
+        start = event({"content": "<thi"}) + event({"content": "nk>" + example})
+        with self.assertRaisesRegex(ValueError, "no tool call"):
+            await self.stream_actions(start + "data: [DONE]\n\n")
+
+        end = event({"content": "</thi"}) + event({"content": "nk>"})
+        xml = "<function=key><parameter=key>ArrowRight</parameter></function>"
+        call = {
+            "index": 0,
+            "id": "a",
+            "function": {"name": "key", "arguments": '{"key":"ArrowRight"}'},
+        }
+        for action in (event({"content": xml}), event({"tool_calls": [call]})):
+            with self.subTest(action=action):
+                actions = await self.stream_actions(
+                    start + end + action + "data: [DONE]\n\n"
+                )
+                self.assertEqual(actions, [{"action": "key", "key": "ArrowRight"}])
+
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
         xml = "<function=key><parameter=key>Enter</parameter></function>"
