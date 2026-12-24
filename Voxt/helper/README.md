@@ -32,6 +32,7 @@ helper/
     ManualAccessibility.swift     which apps get AXManualAccessibility, once per process
     ScreenRules.swift             screen.look's list: roles, names, order, limits; which window and display
     ScreenPress.swift             screen.act: what a press reaches, whose input counts, who wins when a stop and a press meet
+    PageRules.swift               screen.target: the button of a web page that a press reaches, and the page's addresses
     OutputMute.swift              the output's claims and their journal (MuteClaims), the watch's changes
   Sources/VoxtNewHelper/    the executable:
     main.swift, Server.swift      stdin/stdout, hello, routing, the capture job, slow-request lines

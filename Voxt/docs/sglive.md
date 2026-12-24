@@ -80,7 +80,7 @@ A `text` with an id never approves an action, also if it says "yes" and if the c
 
 ### What an act came to
 
-`output` is `{"result":…,"reason":…,"message":…,"change":…,"checked":…,"confirmed":…}`. `confirmed` is true if the user allowed the act on the card. `message` is one English sentence and never has the user's text.
+`output` is `{"result":…,"reason":…,"message":…,"change":…,"checked":…,"confirmed":…}`. `confirmed` is true if the user allowed the act on the card. It is absent if the card asked only because of a checkout page, because the gateway tells its model that a confirmed act cannot be undone, and each step of a checkout has its own Continue. `message` is one English sentence and never has the user's text.
 
 | `result` | Meaning | What the gateway does | Recording |
 |---|---|---|---|
@@ -107,7 +107,9 @@ The gateway waits at most 10 seconds for a look, and with no limit for a click, 
 - `declined` ends the task with `declined`. `stopped` and `user_input` end it without another event.
 - `done` with `confirmed`: the model is told that the act cannot be undone.
 
-For a click, Voxt asks the helper what it would press, and judges the names that are really on the screen (`internal/sglive/risk.go`). The words that need a yes are the gateway's own, and one table holds both to them (`TestRisk`, `examples/sglive/tests/test_client_risk.py`). Then the card asks, with no time limit, and shows the name of the control. A yes counts for one click. If nobody knows whether an allowed click worked, Voxt does not do it again in the same request (`TestHandRepeatsNoUnsureClick`).
+For a click, Voxt asks the helper what it would press, and judges the names that are really on the screen (`internal/sglive/risk.go`). The words that need a yes are the gateway's own, and one table holds both to them (`TestRisk`, `examples/sglive/tests/test_client_risk.py`). Then the card asks, with no time limit, and shows the name of the control and of the app: "click Send in Mail" (`TestSGLiveAskNamesTheApp`). A yes counts for one click. If nobody knows whether an allowed click worked, Voxt does not do it again in the same request (`TestHandRepeatsNoUnsureClick`). A click that asked only because of a checkout page is not remembered: the card asks about the next one too (`TestHandAsksAgainAfterAnUnsureCheckout`).
+
+On a checkout or payment page every button asks, whatever its name says, except one that leaves the page, such as Back or Cancel. The card then says "click Start in Safari (on a checkout page)" (`TestHandAsksOnACheckoutPage`, `TestSGLiveClicksHere`). If the button has no name on the screen, the card says that the words are SGLive's. Voxt knows such a page by its address, or by that of a page around it (`internal/sglive/risk_checkout.go`). A browser that gives no address is judged by names alone. The helper reads the address again right before the press, and presses nothing if it is another one. The address stays on this Mac: the helper leaves out the query, and Voxt neither logs it, shows it, nor sends it to the gateway. The rules are the gateway's own, and `risk_checkout.json` holds both to them (`TestCheckout`, `test_client_risk.py`).
 
 From the first look until no request goes on, the helper watches the user's own input. A click, a key or scrolling outside Voxt's windows stops the task (`TestSGLiveUserInputStops`). If Voxt is in front, it first brings back the app that was in front before it, but not while the user speaks or types in Voxt. During that time the browsers of App enhancement show their pages to Voxt, as App enhancement does.
 

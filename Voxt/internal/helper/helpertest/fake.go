@@ -101,6 +101,9 @@ package helpertest
 //	                 Shot(pid) for any pid but 0); screen.look too (screen.go)
 //	screen-act=R     screen.act comes to R (default done): user_input (the user's input
 //	                 comes first, with screen.userInput) or hang (until job.cancel)
+//	screen-page=URL  a click on any control of the look presses the button Start of
+//	                 the page URL too
+//	screen-icon=1    that button has no name
 //	clipboard-image  clipboard.image answers ClipImage (else no picture)
 //	clipboard-too-large  clipboard.image rejects the source as too large
 //	clipboard-error  clipboard.image fails
