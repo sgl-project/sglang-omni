@@ -1,6 +1,7 @@
 """Keys held down for a time, alone and together, in a real page."""
 
 import asyncio
+import json
 import time
 from unittest.mock import AsyncMock
 
@@ -225,6 +226,21 @@ def test_a_risky_hold_asks_first(keys: str, focus: str | None, asks: bool) -> No
     on_page(check, allow=False)
 
 
+@pytest.mark.parametrize("keys", ["Space + d", "Space ", " Enter"])
+def test_spaces_around_a_held_key_do_not_skip_the_question(keys: str) -> None:
+    """A tool call can write the keys with spaces, which the Mac strips before it presses Send."""
+    call = ToolCall(
+        function={"name": "hold", "arguments": json.dumps({"key": keys, "ms": 500})}
+    )
+
+    async def check(page, gateway) -> None:
+        await page.focus("#send")
+        action = call.action(actions.EXECUTOR_PARAMETERS)
+        assert await gateway.executor.allowed(action, None) is False
+
+    on_page(check, allow=False)
+
+
 def test_the_browser_prompt_explains_hold_last() -> None:
     # In the command list it made Qwen3.8-27B fail ordinary tasks, such as submitting a filled form.
     *commands, last = prompts.BROWSER_LINES.splitlines()
@@ -237,9 +253,11 @@ def test_only_the_exact_form_is_a_command(monkeypatch: pytest.MonkeyPatch) -> No
         assert actions.is_command(line)
     for line in ("hold on 5", "hold the key", "hold ArrowRight 0.8", "hold d"):
         assert not actions.is_command(line)
-    # The desktop prompt does not offer it and its keyboards cannot hold a key.
+    # The Windows prompt does not offer it and its keyboard cannot hold a key.
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     assert not actions.is_command("hold d 800")
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    assert actions.is_command("hold d 800")
 
 
 def test_the_tool_call_is_the_same_action() -> None:

@@ -21,12 +21,14 @@ from gateway.desktop.macos_input import (
     InputMonitor,
     click,
     drag,
+    hold,
     keypress,
     scroll,
     type_characters,
     window_frames,
 )
-from gateway.executor.actions import RISKY, split_shortcut
+from gateway.executor.actions import RISKY, presses_focused, split_shortcut
+from gateway.executor.browser import check_hold_time
 from playwright.async_api import Error as PlaywrightError
 
 APP_IDS = {
@@ -537,11 +539,7 @@ class DesktopPage:
             if not on_grid(action):
                 return None
             element = ax.hit(*target.point(action["x"], action["y"]))
-        elif action["action"] == "enter" or (
-            action["action"] in ("key", "press_key")
-            and str(action.get("key") or "").strip().lower()
-            in ("enter", "return", "numpadenter", "space")
-        ):
+        elif presses_focused(action):
             element = ax.focus(target.pid)
         else:
             return None
@@ -762,7 +760,7 @@ class DesktopPage:
     ) -> dict[str, str | tuple[float, float] | None] | None:
         kind = action["action"]
 
-        async def still_ours() -> None:
+        def check_target() -> None:
             if target.generation != self.monitor.generation:
                 raise PlaywrightError(
                     "User took control before click"
@@ -770,6 +768,9 @@ class DesktopPage:
                     else "Action interrupted by user input"
                 )
             self.check(target)
+
+        async def still_ours() -> None:
+            check_target()
             if expected_hits is not None:
                 hits = await self.settled_action_hits(target, action)
                 if not self.same_hits(target, expected_hits, hits):
@@ -810,6 +811,11 @@ class DesktopPage:
                 modifiers, name = split_shortcut(key)
                 fast = not modifiers and name not in SLOW_KEYS
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
+            elif kind == "hold":
+                check_hold_time(action["ms"])
+                ax.check_input(ax.focus(target.pid))
+                await hold(action["key"], action["ms"], check_target)
+                await asyncio.sleep(KEY_SETTLE_S)
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"
                 if control is None and listed_controls:
