@@ -38,6 +38,7 @@ START_URL = settings.start_url or (ROOT / "testpage" / "form.html").as_uri()
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
 STATUS_BAR = settings.status_bar
 HEADED = settings.headed
+BROWSER_PROFILE = settings.browser_profile
 NATIVE_CLIENT = MACOS and settings.native_client
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
@@ -139,16 +140,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await gateway.http.aclose()
         return
     playwright = await async_playwright().start()
-    # A fresh Chromium with an empty profile: nothing of the user's own browser or desktop is reachable.
+    # The gateway's own Chromium: nothing of the user's own browser or desktop is reachable.
     # Note (Jiaxin Deng): --cdp-port lets a demo recorder attach to this same page to capture it; off by default.
     debug = (
         [f"--remote-debugging-port={settings.cdp_port}"] if settings.cdp_port else []
     )
-    browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
-    context = await browser.new_context(viewport=VIEWPORT)
+    if BROWSER_PROFILE:
+        # Playwright's headless shell does not find the sign-ins that --headed saved on macOS, so both use the full browser.
+        context = await playwright.chromium.launch_persistent_context(
+            BROWSER_PROFILE,
+            channel="chromium",
+            headless=not HEADED,
+            args=debug,
+            viewport=VIEWPORT,
+        )
+    else:
+        browser = await playwright.chromium.launch(headless=not HEADED, args=debug)
+        context = await browser.new_context(viewport=VIEWPORT)
+    # A browser with a profile opens with a blank tab.
+    blank = list(context.pages)
     pages = []
     for url in START_URL.split(","):
-        pages.append(await context.new_page())
+        pages.append(blank.pop() if blank else await context.new_page())
         await pages[-1].goto(url)
     gateway.tabs = Tabs(pages)
     gateway.tabs.watch(context)
@@ -179,6 +192,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             frames.cancel()
             await asyncio.gather(frames, return_exceptions=True)
             await gateway.close_front()
+            # Closing the context writes the cookies of a profile to disk.
+            await context.close()
             await playwright.stop()
         finally:
             await gateway.http.aclose()

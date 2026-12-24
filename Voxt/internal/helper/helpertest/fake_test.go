@@ -2,7 +2,9 @@ package helpertest
 
 import (
 	"bufio"
+	"bytes"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -50,5 +52,43 @@ func TestHotkeyConfigureKeepsTheNewest(t *testing.T) {
 	old.hotkeys(m)
 	if len(old.hkBindings) != 0 {
 		t.Errorf("generation-less configure: bindings %+v", old.hkBindings)
+	}
+}
+
+// TestScreenLook: a look lists controls of the app in front, each look has
+// its own view id, and a missing permission is named.
+func TestScreenLook(t *testing.T) {
+	look := func(f *fake) (r proto.ScreenLookResult, m proto.Message) {
+		t.Helper()
+		var line bytes.Buffer
+		f.out = bufio.NewWriter(&line)
+		req, err := proto.NewRequest("1", proto.MethodScreenLook, proto.ScreenLookParams{Hide: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.serve(req)
+		if m, err = proto.Decode(line.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if m.Error == nil {
+			if err := m.DecodeResult(&r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return r, m
+	}
+	f := &fake{opts: map[string]string{}, hello: true, trusted: true, screen: true}
+	first, _ := look(f)
+	second, _ := look(f)
+	if first.App != "Slack" || len(first.Controls) != 3 || len(first.JPEG) == 0 || first.View == second.View || first.Window != second.Window {
+		t.Errorf("two looks: %+v, %+v", first, second)
+	}
+	for want, f := range map[string]*fake{
+		proto.PermissionAccessibility:   {opts: map[string]string{}, hello: true, screen: true},
+		proto.PermissionScreenRecording: {opts: map[string]string{}, hello: true, trusted: true},
+	} {
+		if _, m := look(f); m.Error == nil || m.Error.Code != proto.CodePermissionDenied || !strings.Contains(string(m.Error.Data), want) {
+			t.Errorf("without %s: %+v", want, m.Error)
+		}
 	}
 }

@@ -109,6 +109,8 @@ LINE_COMMANDS = (
 COPIED_NAME = re.compile(
     r"^((?:click|double|drag|hold)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)"
 )
+# The model sometimes copies the placeholder DY in front of the scroll offset ("scroll DY -1000" or "scroll dy=500").
+SCROLL_DY_PREFIX = re.compile(r"^dy(?:\s*=\s*|\s+)(?=[+-]?\d)", re.IGNORECASE)
 # "1,000" may be one number with a thousands comma, so a drag never reads it as two.
 DRAG_NUMBER = r"(?!-?\d,\d{3}(?!\d))(-?\d+)"
 DRAG_POINT = rf"{DRAG_NUMBER}(?:\s*,\s*|\s+){DRAG_NUMBER}"
@@ -241,7 +243,7 @@ def parse_action(line: str) -> dict:
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
     elif kind == "scroll":
-        return {"action": "scroll", "dy": int(rest)}
+        return {"action": "scroll", "dy": int(SCROLL_DY_PREFIX.sub("", rest))}
     elif kind == "tab":
         return {"action": "tab", "index": int(rest)}
     elif kind == "key":

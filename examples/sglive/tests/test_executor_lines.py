@@ -2523,3 +2523,31 @@ def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
 
     replies = ["click 100 900 Nothing"] * 2 + ["done"]
     run_script(monkeypatch, replies, check, "<p>Still</p>")
+
+
+@pytest.mark.parametrize(
+    "line,expected_dy",
+    [
+        ("scroll 500", 500),
+        ("scroll -1000", -1000),
+        ("scroll DY 500", 500),
+        ("scroll DY -1000", -1000),
+        ("scroll dy=-250", -250),
+    ],
+)
+def test_parse_action_scroll_offset(line: str, expected_dy: int) -> None:
+    assert executor_actions.parse_action(line) == {
+        "action": "scroll",
+        "dy": expected_dy,
+    }
+
+
+@pytest.mark.parametrize("line", ["scroll", "scroll DY", "scroll down"])
+def test_parse_action_scroll_rejects_invalid(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor_actions.parse_action(line)
+
+
+def test_scroll_prompts_document_direction() -> None:
+    assert "positive down, negative up" in executor_prompts.BROWSER_LINES
+    assert "positive down, negative up" in executor_prompts.DESKTOP_LINES

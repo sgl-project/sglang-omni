@@ -46,6 +46,7 @@ const (
 	MethodBrowserURL = "browser.url" // request: the front tab's URL of a browser (Accessibility only)
 
 	MethodScreenWindow   = "screen.window"   // request: a JPEG of an app's front window (Screen Recording)
+	MethodScreenLook     = "screen.look"     // request: the display in front as a JPEG, and the controls of the window in front
 	MethodClipboardImage = "clipboard.image" // request: the picture on the clipboard as a JPEG
 
 	MethodOutputWatch   = "output.watch"   // request: the default output and its mute; output.changed while on
@@ -163,6 +164,8 @@ func ParamsFor(method string) any {
 		return new(AppIconsParams)
 	case MethodScreenWindow:
 		return new(ScreenWindowParams)
+	case MethodScreenLook:
+		return new(ScreenLookParams)
 	case MethodClipboardImage:
 		return new(ClipboardImageParams)
 	case MethodOutputWatch:
@@ -250,6 +253,8 @@ func ResultFor(method string) any {
 		return new(AppIconsResult)
 	case MethodScreenWindow:
 		return new(ScreenWindowResult)
+	case MethodScreenLook:
+		return new(ScreenLookResult)
 	case MethodClipboardImage:
 		return new(ClipboardImageResult)
 	case MethodOutputWatch:
@@ -280,7 +285,7 @@ var (
 		MethodHotkeyConfigure, MethodHotkeyStatus, MethodHotkeyRecord, MethodHotkeyCancelRecord,
 		MethodAppFrontmost, MethodAppList, MethodAppConfigure, MethodAppIcons,
 		MethodTextFocus, MethodTextSelection, MethodTextPaste, MethodTextWaitForRestore, MethodTextRead,
-		MethodBrowserURL, MethodScreenWindow, MethodClipboardImage,
+		MethodBrowserURL, MethodScreenWindow, MethodScreenLook, MethodClipboardImage,
 		MethodOutputWatch, MethodOutputMute, MethodOutputRelease, MethodOutputRecover, MethodOutputPlaying,
 		MethodSpeechRecognize, MethodSpeechAudio, MethodMicWatch,
 	}

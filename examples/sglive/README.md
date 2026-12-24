@@ -60,6 +60,8 @@ A launch argument wins over the file. A misspelled name stops the start. API key
 
 What each setting does: [docs/settings.md](docs/settings.md)
 
+To run speech recognition and the router on an Apple-silicon Mac, see [docs/local-mac.md](docs/local-mac.md).
+
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with `CDP_PORT` set to the gateway's `--cdp-port`, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
 
@@ -157,7 +159,7 @@ The code is in `gateway/`:
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
   page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
-* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `--desktop`
+* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile unless `--browser-profile` names one. `--desktop`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 
 ## Results, gaps

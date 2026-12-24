@@ -98,7 +98,7 @@ package helpertest
 //	speech-perm=STATE  Speech Recognition, as mic=
 //	no-screen        no Screen Recording until permissions.request asks for it:
 //	                 screen.window fails with permission_denied (else it answers
-//	                 Shot(pid) for any pid but 0)
+//	                 Shot(pid) for any pid but 0); screen.look too (screen.go)
 //	clipboard-image  clipboard.image answers ClipImage (else no picture)
 //	clipboard-too-large  clipboard.image rejects the source as too large
 //	clipboard-error  clipboard.image fails
@@ -234,6 +234,7 @@ type fake struct {
 	outSim     *OutputHelper         // output.* (output.go)
 	moved      *proto.App            // the app in front since a script's app.activated
 	reads      int                   // textio.read calls so far (read=)
+	looks      int                   // screen.look calls so far
 }
 
 // Run serves the protocol on stdin and stdout with opts (see the top of
@@ -498,6 +499,8 @@ func (f *fake) serve(m proto.Message) {
 		default:
 			f.result(m.ID, proto.ScreenWindowResult{JPEG: Shot(p.PID)})
 		}
+	case proto.MethodScreenLook:
+		f.screenLook(m)
 	case proto.MethodClipboardImage:
 		if f.has("clipboard-error") {
 			f.fail(m.ID, proto.CodeInternal, "clipboard.image failed")

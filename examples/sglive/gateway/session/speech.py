@@ -228,6 +228,10 @@ class Speech:
                 )
                 self.carried_bytes = len(self.carried)
                 self.carried = b""
+                if self.connecting is None or self.connecting.done():
+                    self.connecting = asyncio.create_task(self.connect_early())
+                else:
+                    pass
             elif self.pending:
                 # The user kept talking: what was computed from the partial utterance is discarded.
                 self.pending.cancel()
