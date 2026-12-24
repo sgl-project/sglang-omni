@@ -28,6 +28,10 @@ const (
 	// sgliveDraftHold is how long a draft holds the task after its last change.
 	sgliveDraftHold = 30 * time.Second
 
+	// sgliveUploadShown is how long the card says at least that a screenshot is
+	// being sent. Some take only a few milliseconds.
+	sgliveUploadShown = time.Second
+
 	// sgliveNoAnswer is the reply to a question that the user does not answer.
 	// The model reads it.
 	sgliveNoAnswer = "I do not want to answer that. Do what you can without it."
@@ -52,7 +56,10 @@ type sgliveState struct {
 	draftChanged  time.Time // zero after the user left the draft
 	// sgliveTypes reports whether the gateway has no screen of its own, so that
 	// Voxt types for it; nil without a gateway.
-	sgliveTypes      func() bool
+	sgliveTypes func() bool
+	// sgliveSends reports whether a screenshot is on its way to a model, for the
+	// card of the task that spoke last; nil without a gateway.
+	sgliveSends      func(taskRun) bool
 	sgliveWatchState // tasks_sglive_press.go
 }
 
@@ -63,7 +70,7 @@ func (a *app) useSGLive(endpoint string) {
 	a.watchForSGLive(link)
 	a.onSession = append(a.onSession, a.silenceForRecording)
 	a.afterSession = append(a.afterSession, func(_, _ session.Snapshot) { a.syncTaskComposing() })
-	a.tasks.sglive, a.tellComposing, a.sgliveTypes = true, link.compose, link.typesHere
+	a.tasks.sglive, a.tellComposing, a.sgliveTypes, a.sgliveSends = true, link.compose, link.typesHere, link.sends
 	a.findHarness = func() (string, error) { return "sglive", nil }
 	a.newTaskRun = func(cfg harness.Config) taskRun {
 		return &sgliveRun{link: link, changes: make(chan struct{}, 1), snap: harness.Snapshot{ID: cfg.ID, State: harness.Waiting}}
@@ -119,6 +126,9 @@ type sgliveLink struct {
 	told      bool       // what the gateway knows of composing
 	queued    int        // texts and stops on their way to the gateway
 	types     bool       // the gateway of the last connection has no screen of its own
+
+	uploads   map[int]bool // the screenshots on their way to a model, by id
+	uploading time.Time    // when the last of them started
 
 	hand    sglive.Hand // acts here for a gateway that has no screen of its own
 	watch   sgliveWatch
@@ -303,11 +313,44 @@ func (l *sgliveLink) take(client *sglive.Client, e sglive.Event) {
 			l.hand.Call(e, func(output any) { l.answer(client, e.CallID, output) })
 		case "ended":
 			l.hand.Ended(e.Request)
+		case "screen_upload":
+			l.upload(e)
 		}
 	}
 	if l.client == client && l.run != nil && l.run.snap.State.Busy() {
 		l.run.take(e)
 	}
+}
+
+// upload follows the screenshots on their way. It needs mu.
+func (l *sgliveLink) upload(e sglive.Event) {
+	if e.State == "start" {
+		if l.uploads == nil {
+			l.uploads = map[int]bool{}
+		}
+		l.uploads[e.ID], l.uploading = true, time.Now()
+	} else {
+		delete(l.uploads, e.ID)
+	}
+	l.showUploads()
+}
+
+// showUploads updates the card now, and again when the mark may go. It needs mu.
+func (l *sgliveLink) showUploads() {
+	if l.run == nil {
+		return
+	}
+	l.run.touch()
+	if len(l.uploads) == 0 {
+		time.AfterFunc(time.Until(l.uploading.Add(sgliveUploadShown)), l.run.touch)
+	}
+}
+
+// sends reports whether run's card says that a screenshot is being sent.
+func (l *sgliveLink) sends(run taskRun) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.run != nil && run == taskRun(l.run) && (len(l.uploads) > 0 || time.Since(l.uploading) < sgliveUploadShown)
 }
 
 // answer sends what a call came to. An act refused for the user's words is done
@@ -327,6 +370,8 @@ func (l *sgliveLink) drop(client *sglive.Client, reason harness.Reason, err erro
 		return
 	}
 	l.client = nil
+	clear(l.uploads) // no end follows
+	l.showUploads()
 	l.hand.Stop()
 	_ = client.Close() // the reason is err
 	if l.run != nil && l.run.snap.State.Busy() {
@@ -444,6 +489,7 @@ func (r *sgliveRun) Close() {
 		return
 	}
 	l.run, l.client = nil, nil
+	clear(l.uploads)
 	l.hand.Stop()
 	if busy {
 		r.finish(harness.Stopped)

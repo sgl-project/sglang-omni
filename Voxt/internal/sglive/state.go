@@ -15,7 +15,7 @@ type Event struct {
 	Route    string         `json:"route"`     // task: look, or the name of a single action
 	Action   map[string]any `json:"action"`    // action, confirm_request, declined
 	ActionID int            `json:"action_id"` // action, action_feedback: counts the actions of a request
-	ID       int            `json:"id"`        // confirm_request, assistant_message and question_answered
+	ID       int            `json:"id"`        // confirm_request, assistant_message, question_answered and screen_upload
 	Answer   string         `json:"answer"`    // done
 	Message  string         `json:"message"`   // error
 	Code     string         `json:"code"`      // error: model, screen or internal
@@ -23,6 +23,7 @@ type Event struct {
 	On       bool           `json:"on"`        // dictation
 	Typing   bool           `json:"typing"`    // dictation: the request also has text to type
 	Status   string         `json:"status"`    // action: succeeded, failed or uncertain; action_feedback: no_effect and others
+	State    string         `json:"state"`     // screen_upload: start or end
 
 	Screen    string `json:"screen"`    // ready: client, desktop or browser, whose screen it is
 	CallID    string `json:"call_id"`   // call
