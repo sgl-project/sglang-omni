@@ -86,14 +86,55 @@ class Routing:
                 )
             )
 
-    def mark_speech_consumed(self, reason: str) -> None:
-        self.consumed_speech_generation = self.utterance_generation
+    def clear_consumed_speech(self) -> None:
+        self.consumed_speech_generation = None
+        self.consumed_utterance_generation = None
+        self.consumed_speech_text = ""
+        self.consumed_speech_kind = ""
+        self.consumed_speech_reason = ""
+
+    def mark_speech_consumed(
+        self, reason: str, text: str = "", *, kind: str = ""
+    ) -> None:
+        self.consumed_speech_generation = self.speech_generation
+        self.consumed_utterance_generation = self.utterance_generation
+        self.consumed_speech_text = text.strip()
+        self.consumed_speech_kind = kind
         self.consumed_speech_reason = reason
 
-    def speech_already_consumed_locally(self) -> bool:
-        return (
-            self.consumed_speech_generation is not None
-            and self.consumed_speech_generation == self.utterance_generation
+    def matches_consumed_delegate(self, task_text: str) -> bool:
+        if self.consumed_speech_generation is None:
+            return False
+        # No new speech chunk arrived since the local handler consumed this utterance.
+        if self.consumed_speech_generation == self.speech_generation:
+            return True
+        # Sustained new speech (2+ loud chunks) clearly belongs to a new utterance.
+        if self.consumed_utterance_generation != self.utterance_generation:
+            return False
+        # One loud chunk arrived since: could be a cough before the old delegate or a short 1-chunk command
+        # such as "返回". Refuse only when the delegate matches the consumed transcript or command kind.
+        candidate = task_text.strip()
+        if not candidate:
+            return False
+        if self.consumed_speech_kind == "stop" and is_stop(candidate):
+            return True
+        if self.consumed_speech_kind == "confirm" and bool(
+            YES_WORDS.fullmatch(candidate)
+        ):
+            return True
+        consumed = self.consumed_speech_text
+        if not consumed:
+            return False
+        norm_cand = candidate.strip("。.!！?？,， ").lower()
+        norm_cons = consumed.strip("。.!！?？,， ").lower()
+        return bool(
+            norm_cand
+            and norm_cons
+            and (
+                norm_cand == norm_cons
+                or norm_cand in norm_cons
+                or norm_cons in norm_cand
+            )
         )
 
     def start_delegated_task(
@@ -106,11 +147,12 @@ class Routing:
                 )
             )
             return
-        if self.speech_already_consumed_locally():
-            asyncio.create_task(
-                self.send_delegate_output(call_id, self.consumed_speech_reason)
-            )
+        if self.matches_consumed_delegate(task_text):
+            reason = self.consumed_speech_reason
+            self.clear_consumed_speech()
+            asyncio.create_task(self.send_delegate_output(call_id, reason))
             return
+        self.clear_consumed_speech()
         if self.speech and self.silence_s > 0.0:
             speech_end: float | None = received - self.silence_s
         else:
@@ -170,6 +212,7 @@ class Routing:
         pending_stop_check: asyncio.Task | None,
         stop_gen: int,
         received: float,
+        task_text: str,
     ) -> bool:
         """Preserve buffered speech and finish checking it for a spoken stop or confirmation answer.
 
@@ -179,7 +222,7 @@ class Routing:
             if (
                 self.stop_generation != stop_gen
                 or self.dictating
-                or self.speech_already_consumed_locally()
+                or self.matches_consumed_delegate(task_text)
             ):
                 return True
             task = pending_stop_check
@@ -198,7 +241,7 @@ class Routing:
                 if (
                     self.stop_generation != stop_gen
                     or self.dictating
-                    or self.speech_already_consumed_locally()
+                    or self.matches_consumed_delegate(task_text)
                 ):
                     return True
                 if not task.cancelled() and self.speech_generation == audio_gen:
@@ -213,7 +256,7 @@ class Routing:
                 if (
                     self.stop_generation != stop_gen
                     or self.dictating
-                    or self.speech_already_consumed_locally()
+                    or self.matches_consumed_delegate(task_text)
                 ):
                     return True
                 if self.pending is not None and not self.pending.done():
@@ -250,13 +293,14 @@ class Routing:
             if wait_for_speech or pending_stop_check is not None:
                 check_stop_gen = self.stop_generation if stop_gen is None else stop_gen
                 aborted = await self.wait_for_speech_stop_check(
-                    pending_stop_check, check_stop_gen, received
+                    pending_stop_check, check_stop_gen, received, task_text
                 )
                 if aborted:
                     if self.dictating:
                         outcome = "Dictation mode is active; ignored delegated task."
-                    elif self.speech_already_consumed_locally():
+                    elif self.matches_consumed_delegate(task_text):
                         outcome = self.consumed_speech_reason
+                        self.clear_consumed_speech()
                     else:
                         outcome = "Task stopped (voice)."
                     await self.send_delegate_output(call_id, outcome)
@@ -499,7 +543,7 @@ class Routing:
         await self.broadcast({"type": "user_text", "text": text, "partial": partial})
         if stopping:
             if not from_text:
-                self.mark_speech_consumed("Task stopped (voice).")
+                self.mark_speech_consumed("Task stopped (voice).", text, kind="stop")
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
@@ -516,7 +560,9 @@ class Routing:
             # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
             # anything but a plain yes only declines.
             if not from_text:
-                self.mark_speech_consumed("Confirmation was already handled by voice.")
+                self.mark_speech_consumed(
+                    "Confirmation was already handled by voice.", text, kind="confirm"
+                )
             pending.set_result(bool(YES_WORDS.fullmatch(text)))
             return
         if question_id is not None or self.pending_question is not None:
@@ -538,7 +584,9 @@ class Routing:
             if replacement is None:
                 if not from_text:
                     self.mark_speech_consumed(
-                        "Clarification reply was already handled by voice."
+                        "Clarification reply was already handled by voice.",
+                        text,
+                        kind="question",
                     )
                 await self.answer_question(question_id, text, publish_text=False)
                 return
@@ -549,7 +597,7 @@ class Routing:
             owner = self.executor
             # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
             if not text and not from_text:
-                self.mark_speech_consumed("Task stopped (voice).")
+                self.mark_speech_consumed("Task stopped (voice).", "", kind="stop")
             await self.stop("superseded" if text else "voice", since)
             if (
                 not text
@@ -740,7 +788,9 @@ class Routing:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
         if not from_text:
-            self.mark_speech_consumed("Dictation was already handled by voice.")
+            self.mark_speech_consumed(
+                "Dictation was already handled by voice.", text, kind="dictation"
+            )
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True

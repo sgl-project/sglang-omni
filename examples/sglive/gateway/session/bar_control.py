@@ -152,6 +152,12 @@ class BarControl:
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
             had_speech = bool(self.speech)
+            if self.dictating:
+                self.mark_speech_consumed(
+                    "Dictation ended when the microphone was muted.",
+                    "",
+                    kind="dictation",
+                )
             self.speech.clear()
             self.utterance_loud_chunks = 0
             self.notify_speech_change()

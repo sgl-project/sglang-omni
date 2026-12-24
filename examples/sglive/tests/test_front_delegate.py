@@ -1010,3 +1010,75 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
         broadcasted = [call.args[0] for call in self.gateway.broadcast.call_args_list]
         error_events = [e for e in broadcasted if e.get("type") == "error"]
         self.assertTrue(error_events[-1]["terminal"])
+
+    async def test_short_one_chunk_command_after_voice_stop_still_runs(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        started_a = asyncio.Event()
+        gate_a = asyncio.Event()
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            if 'asks: "Task A"' in prompt:
+                started_a.set()
+                await gate_a.wait()
+            return None
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+        silent_pcm = array("h", [0] * 2048).tobytes()
+
+        with (
+            patch.object(Executor, "run", fake_run),
+            patch.object(self.gateway, "transcribe", AsyncMock(return_value="停")),
+        ):
+            self.gateway.start_delegated_task("call-a", "Task A", 0.0)
+            await asyncio.wait_for(started_a.wait(), timeout=5)
+
+            # User says "停" and Task A stops.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            await asyncio.sleep(0.05)
+            self.assertIsNone(self.gateway.task)
+
+            # Next, user says a short 1-chunk command "返回"; it must run instead of being refused.
+            await self.gateway.on_mic(loud_pcm)
+            for _ in range(6):
+                await self.gateway.on_mic(silent_pcm)
+            self.gateway.start_delegated_task("call-back", "返回", 0.0)
+            await asyncio.sleep(0.05)
+
+        self.assertEqual(len(started_tasks), 2)
+        self.assertIn("返回", started_tasks[1])
+
+    async def test_delegate_after_muting_mid_dictation_is_dropped(self) -> None:
+        self.gateway.front = AsyncMock()
+        self.gateway.front_delegate_ready = True
+        self.gateway.dictating = True
+        started_tasks: list[str] = []
+
+        async def fake_run(executor_self: object, prompt: str) -> None:
+            started_tasks.append(prompt)
+            return None
+
+        loud_pcm = array("h", [2000] * 2048).tobytes()
+
+        with patch.object(Executor, "run", fake_run):
+            await self.gateway.on_mic(loud_pcm)
+            await self.gateway.receive_mic_state({"active": False, "pending": False})
+            self.assertFalse(self.gateway.dictating)
+
+            # Front emits a delegate for the sentence cut off by muting; it must be dropped.
+            self.gateway.start_delegated_task("call-muted-dict", "半句话", 0.0)
+            await asyncio.sleep(0.02)
+
+        self.assertEqual(started_tasks, [])
+        outputs = [
+            json.loads(call.args[0])["item"]
+            for call in self.gateway.front.send.call_args_list
+            if json.loads(call.args[0])["type"] == "conversation.item.create"
+        ]
+        by_id = {item["call_id"]: item["output"] for item in outputs}
+        self.assertIn("call-muted-dict", by_id)
+        self.assertIn("dictation", by_id["call-muted-dict"].lower())
