@@ -164,6 +164,23 @@ The code is in `gateway/`:
 * **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile unless `--browser-profile` names one. `--desktop`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 
+## Changing how SGLive behaves
+
+In the pull request, say which kind of change it is:
+
+* **Safety**: what needs a confirmation.
+* **Facts or parsing**: what the model is told about the screen, or which spellings of an action are accepted.
+* **Model difference**: something only one model needs.
+* **Wording**: the text of a prompt.
+
+If the change alters anything the model reads:
+
+* Show results on two models from different families.
+* Include tasks the change was not written for, for example from [bench/common_tasks](bench/common_tasks/README.md).
+* Let the second model decide. If it is unaffected, the change applies to every model. If it gets worse, the change applies only to the model it helps.
+
+Parsing fixes, phrase lists and safety checks that leave the prompt alone need ordinary tests, not model runs.
+
 ## Results, gaps
 
 * Measured latency, executor model bench and what is not verified: [docs/RESULTS.md](docs/RESULTS.md)
