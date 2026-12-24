@@ -51,7 +51,7 @@ type ScreenTargetParams struct {
 // before it asks for screen.act. Without Target, Result says why not.
 type ScreenTargetResult struct {
 	Target  string   `json:"target,omitempty"`  // for one screen.act; the next screen.look or screen.target drops it
-	Labels  []string `json:"labels,omitempty"`  // the control's and what is around it, at most 100 characters each
+	Labels  []string `json:"labels,omitempty"`  // the full names of the control and of what is around it
 	Result  string   `json:"result,omitempty"`  // ScreenViewChanged or ScreenFailed
 	Message string   `json:"message,omitempty"` // an English sentence, without a control's name
 }
