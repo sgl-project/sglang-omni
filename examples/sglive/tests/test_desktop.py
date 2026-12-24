@@ -1535,6 +1535,55 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
     assert monitor.generation == 1, "the page moved, so a planned click looks again"
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize(
+    "mark,key,stops,generation",
+    [
+        ("voxt", "v", 0, 1),
+        ("voxt", "return", 0, 1),
+        ("voxt", "escape", 1, 1),
+        ("voxt", "click", 1, 1),
+        ("voxt", "v in the bar", 0, 0),
+        ("gateway", "v", 0, 0),
+        ("none", "v", 1, 1),
+        ("none", "escape", 1, 1),
+        ("other", "v", 1, 1),
+    ],
+)
+def test_a_voxt_paste_makes_the_task_look_again_and_does_not_stop_it(
+    mark: str, key: str, stops: int, generation: int
+) -> None:
+    """A dictation that Voxt pasted with Command+V stopped the running task. A key of the user, or of another app, still stops it."""
+    q = macos_input.Q
+    marks = {
+        "voxt": 0x564F5854,
+        "gateway": macos_input.MARKER,
+        "none": 0,
+        "other": 0x41555241,
+    }
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback = Mock()
+    monitor.generation = 0
+    monitor.ignored_process_id = monitor.client_process_id = None
+    if key == "click":
+        kind = q.kCGEventLeftMouseDown
+        event = q.CGEventCreateMouseEvent(None, kind, (5, 5), q.kCGMouseButtonLeft)
+    else:
+        if key == "v in the bar":
+            key, monitor.ignored_process_id, monitor.composing = "v", 42, True
+        kind = q.kCGEventKeyDown
+        event = q.CGEventCreateKeyboardEvent(None, macos_input.KEYS[key], True)
+        q.CGEventSetFlags(event, q.kCGEventFlagMaskCommand if key == "v" else 0)
+    q.CGEventSetIntegerValueField(event, q.kCGEventSourceUserData, marks[mark])
+
+    monitor.receive(None, kind, event, None)
+
+    # Input to the bar reaches the callback too, and stops nothing.
+    stopping = [call for call in monitor.callback.call_args_list if not call.args[1]]
+    assert len(stopping) == stops
+    assert monitor.generation == generation
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")
 @pytest.mark.parametrize(
     "pid,kind,target,acts",
