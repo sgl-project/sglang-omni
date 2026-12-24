@@ -13,6 +13,7 @@ import (
 type VoiceFilter func(context.Context, []byte) (bool, error)
 
 const (
+	ProblemVoicePartial  = "voicePartial"
 	ProblemVoiceMismatch = "voiceMismatch"
 	ProblemVoiceFilter   = "voiceFilter"
 )
@@ -69,6 +70,9 @@ func (r *run) recordAudio(ctx context.Context, params proto.CaptureParams) (prot
 			}
 		}
 	})
+	// The capture has stopped. The local encoder may still have queued
+	// windows, which are independent of the helper stop deadline.
+	r.drainingVoice.Store(true)
 	if err == nil && len(pending) > 0 {
 		select {
 		case windows <- pending:
@@ -99,7 +103,11 @@ func (r *run) keepMatching(ctx context.Context, match VoiceFilter, windows <-cha
 		if ok {
 			r.pcm.append(pcm)
 			matched = true
-		} else if matched {
+		} else {
+			r.voiceFiltered.Store(true)
+			if !matched {
+				continue
+			}
 			// Preserve the pause between accepted utterances without retaining
 			// a rejected speaker's audio.
 			r.pcm.append(make([]byte, len(pcm)))

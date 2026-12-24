@@ -14,6 +14,7 @@
   button:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
   #main { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 20px; }
   .preview-header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; color: #a4b2c4; font-size: 12px; }
+  #preview { flex-shrink: 0; padding: 5px 10px; }
   #tabs { display: flex; gap: 6px; overflow: hidden; min-width: 0; }
   body:has(#side[hidden]) { grid-template-columns: minmax(0, 1fr); }
   #desktopSummary { margin-left: auto; color: #a4b2c4; overflow-wrap: anywhere; }
@@ -45,6 +46,10 @@
   #end { background: transparent; }
   .hint { font-size: 12px; color: #a3b2c4; line-height: 1.5; }
   .mic-info { min-height: 18px; margin: 8px 1px 0; }
+  #silentMicrophone { margin-top: 8px; font-size: 13px; line-height: 1.55; background: #352c20; border-color: #846539; overflow-wrap: anywhere; }
+  #devices { display: grid; gap: 6px; margin-top: 8px; }
+  #devices label { display: flex; gap: 8px; align-items: center; white-space: nowrap; font-size: 12px; color: #a3b2c4; }
+  #devices select { font: inherit; flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #3b4450; border-radius: 8px; color: #f0f2f4; background: #11171d; }
   #textform { display: flex; gap: 8px; }
   #send { flex-shrink: 0; white-space: nowrap; min-width: 56px; }
   input { border-radius: 8px; border: 1px solid #3b4450; padding: 10px 12px; width: 100%; min-width: 0; color: #f0f2f4; background: #11171d; }
@@ -80,7 +85,7 @@
 </style>
 <main id="main">
   <div class="preview-header">
-    <span>屏幕预览</span><div id="tabs"></div>
+    <button id="preview" type="button" disabled>暂停预览</button><div id="tabs"></div>
     <span id="desktopSummary" role="status" hidden>桌面模式 · 已连接</span>
     <button id="desktopMicPrompt" hidden>开启麦克风</button>
   </div>
@@ -95,6 +100,8 @@
       <button id="end" disabled>结束会话</button>
     </div>
     <p id="micStatus" class="hint mic-info" role="status">麦克风已关闭</p>
+    <div id="silentMicrophone" class="card" role="status" hidden></div>
+    <div id="devices" hidden><label>麦克风 <select id="microphone"></select></label><label id="speakerRow">扬声器 <select id="speaker"></select></label></div>
   </div>
   <form id="textform"><input id="text" aria-label="文字指令" placeholder="输入文字指令" autocomplete="off" disabled><button id="send" type="submit" disabled>发送</button></form>
   <section class="card" aria-label="语音识别">
@@ -116,18 +123,34 @@ const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${l
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
 let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
-let playCtx = null, playAt = 0, confirmationId;
+let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "", confirmationId;
+let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
-let taskActive = false, taskRoute = "", pendingAction = null;
+let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let draftQuestionId = null, draftBound = false;
 let nativeControls = false;
+// note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
+const SILENT_AFTER_SECONDS = 3;
+let wantedMicrophoneId = localStorage.microphone;
 const actionRows = new Map();
 const phaseLabels = { recognizing: "正在识别语音…", routing: "正在理解指令…", observing: "正在观察屏幕…", verifying: "正在检查结果…" };
 const statusLabels = { pending: "即将执行", waiting: "等待确认", succeeded: "已执行", failed: "失败", uncertain: "结果待确认", skipped: "已跳过", no_effect: "无明显变化", cancelled: "已取消" };
 const stopReasons = { button: "你点了急停", voice: "收到停止指令", key: "你按了急停键", "user input": "检测到你的操作", superseded: "收到新任务", disconnect: "会话已断开", shutdown: "服务已关闭" };
 
+let previewEnabled = true;
+$("preview").onclick = () => {
+  previewEnabled = !previewEnabled;
+  send({ type: "hello", frames: previewEnabled });
+  $("preview").textContent = previewEnabled ? "暂停预览" : "恢复预览";
+  $("tabs").textContent = "";
+  $("screen").hidden = true;
+  $("overlay").hidden = !previewEnabled;
+  $("screenPlaceholder").hidden = false;
+  $("screenPlaceholder").textContent = previewEnabled ? "等待屏幕画面…" : "预览已暂停，智能体仍可查看和操作屏幕";
+};
 $("screen").onload = () => {
+  if (!previewEnabled) return;
   const { naturalWidth: width, naturalHeight: height } = $("screen");
   if (!width || !height) return;
   $("screenPlaceholder").hidden = true;
@@ -205,9 +228,12 @@ function describe(action = {}) {
     case "type_text": return `输入 ${text(action.text)}`;
     case "key":
     case "press_key": return `按 ${action.key || "指定按键"}`;
+    case "hold": return `按住 ${action.key} ${action.ms} 毫秒`;
     case "enter": return "按 Return 确认";
     case "scroll": return `滚动屏幕${action.direction ? `（${action.direction}）` : ""}`;
     case "drag": return `拖动${target}`;
+    case "draw": return "用画笔绘制";
+    case "long_press": return `长按${target}`;
     case "open_app": return `打开 ${action.name || name || "应用"}`;
     case "switch_tab": return `切换至第 ${action.index || "指定"} 个标签页`;
     case "goto":
@@ -265,6 +291,7 @@ function startTask(e) {
   subtitlesBlocked = false;
   taskActive = true;
   taskRoute = e.route || "look";
+  taskFrom = requestedAt;
   pendingSpeech = false;
   $("voiceState").textContent = "指令已接收";
   if (e.text) $("heard").textContent = e.text;
@@ -275,6 +302,13 @@ function startTask(e) {
   $("activityEmpty").hidden = false;
   actionRows.clear();
   pendingAction = null;
+}
+function completedLabel() {
+  const parts = ["任务完成"];
+  if (actionRows.size) parts.push(`${actionRows.size} 步`);
+  // A page that connected in the middle of a task does not know when it was asked.
+  if (taskFrom) parts.push(`${((performance.now() - taskFrom) / 1000).toFixed(1)} 秒`);
+  return parts.join(" · ");
 }
 function finishTask(state, label, result = "") {
   clearSubtitle();
@@ -378,23 +412,40 @@ draw();
 function stopPlayback() {
   if (playCtx) { playCtx.close(); playCtx = null; }
   playAt = 0;
+  playKind = "";
 }
 function stopAll() {
   clearSubtitle();
   subtitlesBlocked = true;
   cancelPendingPointerMotion();
   send({ type: "stop" });
+  stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
   stopPlayback();
 }
-function playPcm(b64) {
-  playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
+function playPcm(b64, sampleRate = 24000, channels = 1, kind = "front") {
+  if (playCtx && playSampleRate !== sampleRate) stopPlayback();
+  if (!playCtx) {
+    playCtx = new AudioContext({ sampleRate });
+    playSampleRate = sampleRate;
+    useSpeaker();
+  }
   const raw = atob(b64);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
-  const buffer = playCtx.createBuffer(1, pcm.length, 24000);
-  const channel = buffer.getChannelData(0);
-  for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768;
+  const frames = Math.floor(pcm.length / channels);
+  if (!frames) return;
+  playKind = kind;
+  const buffer = playCtx.createBuffer(channels, frames, sampleRate);
+  if (channels === 1) {
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < frames; i++) channel[i] = pcm[i] / 32768;
+  } else {
+    for (let index = 0; index < channels; index++) {
+      const channel = buffer.getChannelData(index);
+      for (let i = 0; i < frames; i++) channel[i] = pcm[i * channels + index] / 32768;
+    }
+  }
   const source = playCtx.createBufferSource(); source.buffer = buffer; source.connect(playCtx.destination);
   playAt = Math.max(playAt, playCtx.currentTime); source.start(playAt); playAt += buffer.duration;
 }
@@ -414,10 +465,10 @@ function showMetrics(summary) {
 }
 function refreshControls() {
   const online = connected();
-  $("mic").disabled = !online || micOpening;
+  $("mic").disabled = $("microphone").disabled = !online || micOpening;
   $("mic").textContent = micOpening ? "正在打开麦克风…" : mic ? "🎤 暂停监听" : "🎤 开始对话";
   $("mic").dataset.listening = mic && !micOpening ? "true" : "false";
-  for (const id of ["stop", "end", "text", "send"]) $(id).disabled = !online;
+  for (const id of ["stop", "end", "text", "send", "preview"]) $(id).disabled = !online;
 }
 function reportMicState(message = "") {
   if (!connected()) return;
@@ -426,11 +477,10 @@ function reportMicState(message = "") {
   if (nativeControls) showDesktopMicState(event);
   send(event);
 }
-function releaseMic(message = "") {
-  micRequest++;
-  micOpening = false;
+function closeMic() {
   const active = mic;
   mic = null;
+  $("silentMicrophone").hidden = true;
   if (active) {
     if (active.node) active.node.port.onmessage = null;
     active.stream.getTracks().forEach(track => track.stop());
@@ -438,6 +488,11 @@ function releaseMic(message = "") {
     if (active.node) active.node.disconnect();
     if (active.context && active.context.state !== "closed") active.context.close();
   }
+}
+function releaseMic(message = "") {
+  micRequest++;
+  micOpening = false;
+  closeMic();
   $("micStatus").textContent = message || "麦克风已关闭 · 可以继续输入文字";
   refreshControls();
   reportMicState(message);
@@ -490,16 +545,36 @@ ws.onmessage = (message) => {
     refreshControls();
     reportMicState();
   }
-  if (e.type === "mic_state" && nativeControls) showDesktopMicState(e);
+  if (e.type === "mic_state") {
+    if (nativeControls) showDesktopMicState(e);
+    if (!e.active && !e.pending && pendingSpeech) {
+      pendingSpeech = false;
+      $("voiceState").textContent = "已暂停监听";
+      if ($("heard").textContent === "…") $("heard").textContent = "—";
+    }
+  }
   if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
   if (e.type === "session_end") { disconnect(); ws.close(); return; }
   if (e.type === "frame") {
+    if (!previewEnabled) return;
     $("screen").src = "data:image/jpeg;base64," + e.jpeg;
     $("tabs").textContent = "";
     (e.tabs || []).forEach((title, i) => { const tab = document.createElement("span"); tab.className = "tab" + (i === e.active ? " active" : ""); tab.textContent = title; $("tabs").appendChild(tab); });
     return;
   }
-  if (e.type === "front_audio") { playPcm(e.pcm); return; }
+  if (e.type === "front_audio") { playPcm(e.pcm, 24000, 1, "front"); return; }
+  if (e.type === "tts_audio") {
+    if (typeof e.speech_id === "number" && e.speech_id <= stoppedSpeechId) return;
+    activeSpeechId = Math.max(activeSpeechId, e.speech_id || 0);
+    playPcm(e.pcm, e.sample_rate || 24000, e.channels || 1, "tts");
+    return;
+  }
+  if (e.type === "tts_stop") {
+    stoppedSpeechId = Math.max(stoppedSpeechId, e.speech_id || activeSpeechId);
+    if (playKind === "tts") stopPlayback();
+    return;
+  }
+  if (e.type === "tts_done") { return; }
   log(JSON.stringify(e));
   if (e.type === "front_text") { caption(e.text, "front"); return; }
   if (e.type === "assistant_message") {
@@ -519,6 +594,8 @@ ws.onmessage = (message) => {
     return;
   }
   if (e.type === "speech_started") {
+    stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
+    if (playKind === "tts") stopPlayback();
     pendingSpeech = true;
     $("heard").textContent = "…";
     $("voiceState").textContent = taskActive ? "正在听你说话 · 操作暂缓" : "正在听你说话…";
@@ -527,7 +604,10 @@ ws.onmessage = (message) => {
   if (e.type === "user_text") {
     $("heard").textContent = e.text || "—";
     $("voiceState").textContent = e.partial ? "正在识别语音…" : "正在理解指令…";
-    if (!e.partial) caption("你：" + e.text, "you");
+    if (!e.partial) {
+      requestedAt = performance.now();
+      caption("你：" + e.text, "you");
+    }
   }
   if (e.type === "phase" && phaseLabels[e.phase]) {
     if (e.phase === "recognizing" || e.phase === "routing") $("voiceState").textContent = phaseLabels[e.phase];
@@ -576,11 +656,11 @@ ws.onmessage = (message) => {
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
-    $("confirmText").textContent = `${e.action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${describe(e.action)}？${e.desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`;
+    $("confirmText").textContent = `${e.action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${describe(e.action)}${e.action.checkout ? "（结账页面）" : ""}？${e.desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`;
     if (pendingAction) setActionStatus(pendingAction, "waiting");
     setTaskState("working", "等待你的确认");
   }
-  if (["declined", "stopped", "done", "action", "error"].includes(e.type)) $("confirm").style.display = "none";
+  if (["declined", "stopped", "done", "action"].includes(e.type)) $("confirm").style.display = "none";
   if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
   if (e.type === "declined") {
     finishPending("cancelled", "你取消了确认。");
@@ -588,12 +668,17 @@ ws.onmessage = (message) => {
   }
   if (e.type === "ignored") {
     pendingSpeech = false;
+    if (e.reason === "interrupted_by_speech") {
+      caption("麦克风输入打断了文字指令：" + e.text, "err");
+      return;
+    }
     $("voiceState").textContent = "未识别为操作指令";
     if (e.terminal || (!taskActive && !taskRoute)) finishTask("idle", "未执行操作", "没有识别到需要执行的任务。");
   }
   if (e.type === "stopped") {
     clearSubtitle();
     subtitlesBlocked = true;
+    stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
     stopPlayback();
     if (taskActive || pendingSpeech) finishTask("stopped", "已停止", stopReasons[e.reason] || "当前操作已停止");
     $("voiceState").textContent = "等待指令";
@@ -605,7 +690,7 @@ ws.onmessage = (message) => {
     const status = e.status || inferredStatus;
     if (taskRoute !== "dictation") {
       const previousResult = $("taskResult").textContent;
-      finishTask(status, status === "completed" ? "任务完成" : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
+      finishTask(status, status === "completed" ? completedLabel() : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
     }
     if (answer) caption(answer, status === "completed" ? "front" : "err");
     const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model wrote no command for this request.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
@@ -613,10 +698,15 @@ ws.onmessage = (message) => {
     else clearSubtitle();
   }
   if (e.type === "error") {
-    finishPending("failed", e.message);
-    if (e.terminal || pendingQuestionId === null) clearSubtitle();
+    const terminal = e.terminal === true;
+    const hasLiveWork = taskActive || pendingAction !== null || $("confirm").style.display === "block";
+    if (terminal) {
+      $("confirm").style.display = "none";
+      finishPending("failed", e.message);
+    }
+    if (terminal || pendingQuestionId === null) clearSubtitle();
     // A transcription error can occur while another task is still running.
-    if (!taskActive || e.terminal) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
+    if (terminal || !hasLiveWork) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
     else setResult("发生错误：" + friendlyMessage(e.message));
     $("voiceState").textContent = "出现错误";
     pendingSpeech = false;
@@ -659,7 +749,31 @@ addEventListener("pagehide", () => {
   ws.close();
 });
 
-async function setMicActive(active) {
+function useSpeaker() {
+  if (localStorage.speaker) playCtx?.setSinkId(localStorage.speaker).catch((error) => log("扬声器打不开：" + error.message, "err"));
+}
+
+async function listDevices() {
+  // note (Haoling Pu): a page opened over plain http from another machine has no mediaDevices.
+  const devices = await navigator.mediaDevices?.enumerateDevices() ?? [];
+  const show = (select, kind, selectedDeviceId) => {
+    select.replaceChildren(...devices.filter((device) => device.kind === kind).map((device) => new Option(device.label, device.deviceId)));
+    select.value = selectedDeviceId;
+  };
+  show($("microphone"), "audioinput", mic?.stream.getTracks()[0].getSettings().deviceId ?? wantedMicrophoneId ?? "default");
+  show($("speaker"), "audiooutput", localStorage.speaker ?? "default");
+  $("speakerRow").hidden = !("setSinkId" in AudioContext.prototype);
+  // note (Haoling Pu): without the microphone permission the browser hides the names.
+  $("devices").hidden = !devices.some((device) => device.label);
+}
+
+function openMicrophone() {
+  const open = (deviceId) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  // note (Haoling Pu): OverconstrainedError means the wanted microphone is unplugged, so the browser picks one.
+  return open(wantedMicrophoneId).catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error));
+}
+
+async function setMicActive(active, openedStream) {
   if (!connected()) return;
   if (!active) {
     releaseMic();
@@ -675,12 +789,19 @@ async function setMicActive(active) {
   refreshControls();
   reportMicState();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+    const stream = openedStream ?? await openMicrophone();
     if (!connected() || request !== micRequest) {
       stream.getTracks().forEach(track => track.stop());
       return;
     }
     mic = { stream, context: null, source: null, node: null };
+    for (const track of stream.getTracks()) {
+      track.addEventListener("ended", () => {
+        if (request === micRequest) {
+          releaseMic("麦克风已断开，请检查输入设备后重试。");
+        }
+      });
+    }
     const context = new AudioContext({ sampleRate: 16000 });
     mic.context = context;
     // A native click can request capture, but Web Audio may still require a click in the browser.
@@ -696,12 +817,13 @@ async function setMicActive(active) {
     }
     // Collect fixed PCM frames on the audio thread so a busy page cannot drop spoken words.
     const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
-      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; }
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; this.silentSamples = 0; }
       process(inputs) {
         const f = inputs[0][0];
         if (f) for (let i = 0; i < f.length; i++) {
           this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
-          if (this.filled === this.buffer.length) { this.port.postMessage(this.buffer.buffer, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+          this.silentSamples = f[i] === 0 ? this.silentSamples + 1 : 0;
+          if (this.filled === this.buffer.length) { this.port.postMessage({ pcm: this.buffer.buffer, silentSeconds: this.silentSamples / sampleRate }, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
         }
         return true;
       }
@@ -717,18 +839,19 @@ async function setMicActive(active) {
     mic.node = node;
     const source = context.createMediaStreamSource(stream);
     mic.source = source;
+    const [track] = stream.getTracks();
+    $("silentMicrophone").textContent = `「${track.label}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`;
     node.port.onmessage = (e) => {
-      if (connected() && mic && mic.node === node && !micOpening) ws.send(e.data);
+      if (connected() && mic && mic.node === node && !micOpening) {
+        ws.send(e.data.pcm);
+        $("silentMicrophone").hidden = e.data.silentSeconds < SILENT_AFTER_SECONDS;
+      }
     };
     source.connect(node); node.connect(context.destination);
-    for (const track of stream.getTracks()) {
-      track.addEventListener("ended", () => {
-        if (request === micRequest) {
-          releaseMic("麦克风已断开，请检查输入设备后重试。");
-        }
-      });
-    }
     micOpening = false;
+    // note (Haoling Pu): a microphone that did not open, for example because another program uses it, must not be asked for first on the next visit.
+    if (wantedMicrophoneId) localStorage.microphone = wantedMicrophoneId;
+    navigator.mediaDevices.ondevicechange = listDevices;
     $("micStatus").textContent = "麦克风已开启 · 可以随时暂停监听";
     refreshControls();
     reportMicState();
@@ -738,8 +861,34 @@ async function setMicActive(active) {
     releaseMic(message);
     log(String(error.message || error), "err");
   }
+  await listDevices();
 }
 $("mic").onclick = () => setMicActive(!mic && !micOpening);
-
+$("microphone").onchange = async () => {
+  const previousMicrophoneId = wantedMicrophoneId;
+  wantedMicrophoneId = $("microphone").value;
+  // note (Haoling Pu): while listening is paused, the choice waits for the next start.
+  if (!mic) return;
+  const request = micRequest;
+  $("microphone").disabled = true;
+  let stream;
+  try {
+    stream = await openMicrophone();
+  } catch (error) {
+    wantedMicrophoneId = previousMicrophoneId;
+    log(String(error.message || error), "err");
+    if (request === micRequest) $("micStatus").textContent = "新选的麦克风打不开，还在用原来的麦克风。";
+    refreshControls();
+    return listDevices();
+  }
+  if (!connected() || request !== micRequest) {
+    stream.getTracks().forEach(track => track.stop());
+    return;
+  }
+  // note (Haoling Pu): releaseMic would report a pause, which makes the gateway drop the current utterance and end a dictation.
+  closeMic();
+  await setMicActive(true, stream);
+};
+$("speaker").onchange = () => { localStorage.speaker = $("speaker").value; useSpeaker(); };
 </script>
 </html>

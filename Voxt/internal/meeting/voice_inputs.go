@@ -55,7 +55,8 @@ func (v *voiceInputs) encoded() string {
 }
 
 // Filter the summary's input only. Never trim text on a time estimate.
-// Keep system, mixed, unknown and boundary-crossing turns intact.
+// A final ASR chunk may include silence at either end. Require at least
+// 90% overlap as well, so a short adjacent utterance stays in the minutes.
 func summaryRows(rows []store.MeetingSegment, raw string) ([]store.MeetingSegment, error) {
 	if raw == "" {
 		return rows, nil
@@ -69,7 +70,15 @@ func summaryRows(rows []store.MeetingSegment, raw string) ([]store.MeetingSegmen
 		omit := false
 		if r.Source == store.SegmentMic && r.Speaker == "me" && r.StartMS >= 0 && r.EndMS > r.StartMS {
 			for _, s := range spans {
-				if s[0] >= 0 && r.StartMS >= s[0] && r.EndMS <= s[1] {
+				if s[0] < 0 || s[1] <= s[0] {
+					continue
+				}
+				pad := int64(0)
+				if r.Final {
+					pad = 250
+				}
+				left, right := max(0, s[0]-r.StartMS), max(0, r.EndMS-s[1])
+				if left <= pad && right <= pad && left+right <= (r.EndMS-r.StartMS)/10 {
 					omit = true
 					break
 				}

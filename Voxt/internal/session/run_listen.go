@@ -350,6 +350,11 @@ func (r *run) listen() (string, bool) {
 			}()
 			stopTimer = time.After(cfg.StopGrace)
 		case <-stopTimer:
+			if r.drainingVoice.Swap(false) {
+				// Give the bounded queue a separate deadline without extending microphone capture.
+				stopTimer = time.After(15 * time.Second)
+				continue
+			}
 			r.logf("warning", "the recording did not end %v after Stop: discarding the capture job", cfg.StopGrace)
 			capCancel()
 		case c := <-capDone:

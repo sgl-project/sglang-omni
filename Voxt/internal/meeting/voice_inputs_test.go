@@ -34,7 +34,7 @@ func TestVoiceInputsOnlyFilterMinutes(t *testing.T) {
 	clk := newFakeClock(time.Unix(1700000000, 0))
 	prefs := settings.Meeting{NoAutoSummary: true, NoFinalPass: true}
 	chat := new(minutesRecorder)
-	cfg := meeting.Config{Store: db.Meetings(), Dir: filepath.Join(dir, "meetings"), Now: clk.Now,
+	cfg := meeting.Config{FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil }, Store: db.Meetings(), Dir: filepath.Join(dir, "meetings"), Now: clk.Now,
 		Mic: newFakeAudio(nil), System: newFakeAudio(nil), Settings: func() settings.Meeting { return prefs },
 		Privacy: func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
 		LLM:     func(context.Context, string) (meeting.SummaryChat, error) { return chat, nil }}
@@ -70,9 +70,9 @@ func TestVoiceInputsOnlyFilterMinutes(t *testing.T) {
 	}
 	rows := []store.MeetingSegment{
 		{Source: store.SegmentMic, Speaker: "me", StartMS: 1100, EndMS: 2200, Text: "personalTask"},
-		{Source: store.SegmentMic, Speaker: "me", StartMS: 4000, EndMS: 5000, Text: "personalDictation"},
+		{Source: store.SegmentMic, Speaker: "me", Final: true, StartMS: 4000, EndMS: 5100, Text: "personalDictation"},
 		{Source: store.SegmentSystem, Speaker: "me", StartMS: 1100, EndMS: 2200, Text: "remoteVoice"},
-		{Source: store.SegmentMic, Speaker: "me", StartMS: 800, EndMS: 1600, Text: "crossingBoundary"},
+		{Source: store.SegmentMic, Speaker: "me", Final: true, StartMS: 800, EndMS: 1600, Text: "crossingBoundary"},
 		{Source: store.SegmentMic, Speaker: "s2", StartMS: 1200, EndMS: 1800, Text: "otherSpeaker"},
 		{Source: store.SegmentMic, StartMS: 1300, EndMS: 1500, Text: "unknownSpeaker"},
 		{Source: store.SegmentMic, Speaker: "me", StartMS: 5100, EndMS: 5800, Text: "meetingDecision"},

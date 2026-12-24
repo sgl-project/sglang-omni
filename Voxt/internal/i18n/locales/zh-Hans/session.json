@@ -1,4 +1,5 @@
 {
+  "Voice filtering skipped some audio. Check the text for missing words.": "声音筛选已跳过部分音频，请检查文字是否有遗漏。",
   "No matching voice. Speak a little longer or choose a new voice sample in Privacy.": "未匹配到你的声音。请多说几句，或前往隐私设置重新选择语音样本。",
   "Voxt could not check your voice. Try again or turn off voice filtering in Privacy.": "无法验证你的声音。请重试，或在隐私设置中关闭声音筛选。",
   "%d tokens": "%d 个 token",

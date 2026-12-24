@@ -428,7 +428,7 @@ class ConfigPath:
             pass
         try:
             return TypeAdapter(annotation).validate_python(value)
-        except Exception:
+        except Exception:  # noqa: S110  # fallback to validate_json
             pass
         try:
             return TypeAdapter(annotation).validate_json(value)

@@ -144,7 +144,7 @@ func meetingLLMSettings(c *ui.Context, state settingsMeetingViewState, actions s
 		})
 	exclude := state.ExcludeVoiceInputs
 	settingRowNote(c, "mt-exclude-voice", i18n.T("Skip personal voice input in summaries"),
-		i18n.T("Skip microphone lines entirely inside a dictation or voice task. Mixed or uncertain lines stay. Recordings and transcripts stay intact. Turn this off and regenerate to include everything."), func() {
+		i18n.T("Skip your microphone lines during personal voice input, allowing brief padding on finalized lines. Mixed and unidentified lines stay. Recordings and transcripts stay intact. Turn this off and regenerate to include everything."), func() {
 			if ui.Switch(c.Key("mt-exclude-voice-sw"), &exclude).Label(i18n.T("Skip personal voice input in summaries")).Changed() {
 				actions.setExcludeVoiceInputs(exclude)
 			}

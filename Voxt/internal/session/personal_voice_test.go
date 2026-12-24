@@ -52,7 +52,11 @@ func TestPersonalVoiceBeforeRecognition(t *testing.T) {
 				t.Fatal("audio blocked")
 			}
 			h.m.Stop(id)
-			if s := h.rec.wait(t); s.State != Done || s.Problem != nil || s.Task != tc.task {
+			s := h.rec.wait(t)
+			if !tc.disabled && (s.Problem == nil || s.Problem.Code != ProblemVoicePartial || !s.Problem.Degraded) {
+				t.Fatalf("missing partial voice notice: %+v", s.Problem)
+			}
+			if s.State != Done || tc.disabled && s.Problem != nil || s.Task != tc.task {
 				t.Fatalf("end %+v", s)
 			}
 			got := file.audio
@@ -105,5 +109,39 @@ func TestPersonalVoiceFailureDoesNotSendAudio(t *testing.T) {
 				t.Fatalf("result %+v, speech requests %d", end, file.calls)
 			}
 		})
+	}
+}
+
+// A final window starts matching only after the helper has stopped.
+func TestPersonalVoiceSlowTail(t *testing.T) {
+	const grace = 100 * time.Millisecond
+	h := newHarness(t, &fakeFile{text: "words"}, nil, func(c *Config, s *settings.Settings) {
+		c.StopGrace = grace
+		s.Audio.Clean.Off, s.Audio.VAD.Off = true, true
+		c.VoiceFilter = func() VoiceFilter {
+			return func(ctx context.Context, _ []byte) (bool, error) {
+				select {
+				case <-ctx.Done():
+					return false, ctx.Err()
+				case <-time.After(3 * grace):
+					return true, nil
+				}
+			}
+		}
+	})
+	h.audio.file = bytes.Repeat([]byte{7, 16}, asr.BytesPerSecond)
+	h.audio.drained = make(chan struct{})
+	id, err := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: slack})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-h.audio.drained:
+	case <-time.After(3 * time.Second):
+		t.Fatal("capture stalled")
+	}
+	h.m.Stop(id)
+	if s := h.rec.wait(t); s.State != Done || s.Problem != nil {
+		t.Fatalf("lost a delayed match: %+v", s)
 	}
 }

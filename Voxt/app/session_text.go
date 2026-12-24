@@ -24,6 +24,8 @@ func sessionProblemText(p *session.Problem) (text, more, action string) {
 
 func sessionProblemTextFor(translator *i18n.Translator, p *session.Problem) (text, more, action string) {
 	switch p.Code {
+	case session.ProblemVoicePartial:
+		return translator.T("Voice filtering skipped some audio. Check the text for missing words."), "", actionNone
 	case session.ProblemVoiceMismatch:
 		return translator.T("No matching voice. Speak a little longer or choose a new voice sample in Privacy."), "", actionNone
 	case session.ProblemVoiceFilter:

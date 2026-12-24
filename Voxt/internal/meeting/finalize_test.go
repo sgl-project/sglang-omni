@@ -91,7 +91,7 @@ func TestFinalizeReplacesMicSegments(t *testing.T) {
 
 	mt := store.Meeting{
 		ID: "m1", CreatedAt: time.Now(), Status: store.MeetingDone,
-		Mode: store.MeetingModeMeeting, Audio: "m1", DurationMS: 3000,
+		Mode: store.MeetingModeMeeting, Audio: "m1", DurationMS: 3000, VoiceInputs: "[[0,1900]]",
 	}
 	created, err := db.Meetings().CreateMeeting(ctx, mt)
 	if err != nil {
@@ -140,6 +140,22 @@ func TestFinalizeReplacesMicSegments(t *testing.T) {
 				sysText = s.Text
 			}
 		}
+	}
+	// The final chunk extends beyond the key release, but only by padding.
+	for _, row := range segs {
+		if row.Source == store.SegmentMic && (!row.Final || row.EndMS != 2000) {
+			t.Fatalf("expected padded final chunk: %+v", row)
+		}
+	}
+	chat := new(minutesRecorder)
+	cfg.Settings = func() settings.Meeting { return settings.Meeting{ExcludeVoiceInputs: true} }
+	cfg.LLM = func(context.Context, string) (meeting.SummaryChat, error) { return chat, nil }
+	if err := meeting.NewManager(cfg).GenerateMeetingSummary(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	prompt := strings.Join(chat.prompts, " ")
+	if strings.Contains(prompt, "final mic") || !strings.Contains(prompt, "final sys") {
+		t.Fatalf("unexpected summary input: %s", prompt)
 	}
 	if micText != "final mic" || sysText != "final sys" {
 		t.Fatalf("segments mic=%q sys=%q", micText, sysText)

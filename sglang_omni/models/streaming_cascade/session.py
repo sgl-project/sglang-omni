@@ -6,7 +6,6 @@ import threading
 from collections.abc import AsyncIterator, Callable, Coroutine
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
-from typing import cast
 
 from sglang_omni.models.streaming_cascade.base import control_chunk
 from sglang_omni.models.streaming_cascade.components import COMPONENTS
@@ -15,11 +14,11 @@ from sglang_omni.models.streaming_cascade.dialog import Dialog
 from sglang_omni.models.streaming_cascade.synthesizers import OpenAISpeechSynthesizer
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
-    TENTATIVE_BARGE_IN_METADATA_KEY,
     ResourceUsage,
     SessionIdentity,
     TentativeBargeInContext,
     TimedChunk,
+    find_tentative_barge_in_context,
 )
 from sglang_omni.proto.streams import (
     COMMIT,
@@ -265,13 +264,11 @@ class ComponentHooks(SessionHooks):
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         async def create() -> None:
+            barge_in_context = find_tentative_barge_in_context(request.metadata)
             self.sessions[session_identity] = ComponentSession(
                 self.name,
                 self.settings.apply(dict(request.params)),
-                cast(
-                    TentativeBargeInContext | None,
-                    request.metadata.get(TENTATIVE_BARGE_IN_METADATA_KEY),
-                ),
+                barge_in_context,
             )
 
         self.call(create())
@@ -297,9 +294,9 @@ class ComponentHooks(SessionHooks):
         )
         try:
             future.result(self.timeout_s)
-        except FutureTimeout:
+        except FutureTimeout as exc:
             future.cancel()
-            raise TimeoutError(f"component {self.name!r} append timed out")
+            raise TimeoutError(f"component {self.name!r} append timed out") from exc
         payload.data = {"accepted": True}
         return payload
 

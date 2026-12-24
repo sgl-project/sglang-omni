@@ -303,7 +303,7 @@ func (a *app) sessionChanged(s session.Snapshot) {
 			a.meetMgr.VoiceInput(a.meetSnap.ID, was.ID, false, s.StoppedAt)
 		}
 		if s.State == session.Recording && !s.HeardAt.IsZero() && (was.ID != s.ID || was.HeardAt.IsZero() || was.State != session.Recording) &&
-			(s.Task || s.Kind == store.KindTranscribe && !s.Note && !s.Try) {
+			(s.Task || !s.Note && !s.Try && (s.Kind == store.KindTranscribe || s.Kind == store.KindRewrite || s.Kind == store.KindTranslate)) {
 			a.meetMgr.VoiceInput(a.meetSnap.ID, s.ID, true, time.Time{})
 		}
 	}
