@@ -111,6 +111,7 @@ class FakeAudioContext {
     this.currentTime = 0;
     this.closed = 0;
     this.starts = [];
+    this.stops = [];
     this.buffers = [];
     this.disconnected = 0;
     this.destination = {};
@@ -138,7 +139,11 @@ class FakeAudioContext {
       buffer: null,
       connect() {},
       start(when) {
+        this.startTime = when;
         ctx.starts.push(when);
+      },
+      stop() {
+        ctx.stops.push(this.startTime);
       },
     };
   }
@@ -309,6 +314,42 @@ sendAudio(0.5);
 emit({ type: "speech_started" });
 assert.equal(contexts[1].closed, 0);
 assert.deepEqual(contexts[1].starts, [0, 0.25]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_MIXED_BARGE_IN_JS = (
+    TTS_SETUP_JS
+    + r"""
+const interrupt = speechId => emit({ type: "tts_stop", speech_id: speechId, reason: "speech_started" });
+sendAudio(1);
+speak(1);
+speak(1);
+emit({ type: "tts_done", speech_id: 1 });
+const ctx = contexts[0];
+ctx.currentTime = 0.55;
+interrupt(1);
+assert.equal(ctx.closed, 0);
+assert.deepEqual(ctx.stops, [1, 1.25]);
+sendAudio(0.25);
+assert.equal(ctx.starts.at(-1), 1);
+
+ctx.currentTime = 1.25;
+speak(2);
+sendAudio(0.5);
+interrupt(1);
+assert.deepEqual(ctx.stops, [1, 1.25]);
+interrupt(2);
+assert.equal(ctx.closed, 0);
+assert.deepEqual(ctx.stops, [1, 1.25, 1.25]);
+sendAudio(0.25);
+assert.equal(ctx.starts.at(-1), 2);
+
+ctx.currentTime = 2.25;
+speak(3);
+ctx.currentTime = 2.5;
+interrupt(3);
+assert.equal(ctx.closed, 0);
 console.log(JSON.stringify({ passed: true }));
 """
 )
@@ -1215,6 +1256,12 @@ class ClientPlaybackClockTest(unittest.TestCase):
 
     def test_speech_started_does_not_stop_tts_by_itself(self) -> None:
         self.assertEqual(self.run_client_harness(TTS_BARGE_IN_JS), {"passed": True})
+
+    def test_barge_in_keeps_front_audio_on_the_same_playback_clock(self) -> None:
+        """An interruption stopped the front or missed TTS depending on which arrived last."""
+        self.assertEqual(
+            self.run_client_harness(TTS_MIXED_BARGE_IN_JS), {"passed": True}
+        )
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(PLAYBACK_SCENARIO_JS + LOCAL_STOP_JS)

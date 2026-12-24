@@ -303,7 +303,9 @@ class Speech:
                     starting or was_below_minimum or self.tts.active_state is not None
                 ):
                     self.is_tts_interrupted_by_voice = True
-                    interrupted = await self.tts.cancel("speech_started")
+                    interrupted = await self.tts.cancel(
+                        "speech_started", stop_queued_audio=True
+                    )
                     if not utterance or self.speech is not utterance:
                         return
                     elif interrupted is None and TTS_BARGE_IN_MIN_SECONDS > 0:

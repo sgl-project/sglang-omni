@@ -317,6 +317,43 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             '  conversation: Assistant speech interrupted after 0.6s (heard: "Hello...")'
         ]
 
+    async def test_barge_in_stops_audio_delivered_late_to_the_browser(self) -> None:
+        """A delayed browser kept playing after the gateway thought the reply had ended."""
+        release = asyncio.Event()
+
+        async def delayed_send(text: str) -> None:
+            await release.wait()
+            self.receive_text(text)
+
+        self.socket.send_text.side_effect = delayed_send
+        sender = BrowserSender(self.socket)
+        self.gateway.browser_senders[self.socket] = sender
+        self.addAsyncCleanup(sender.stop)
+        self.response = httpx.Response(200, content=bytes(24000))
+        await self.synthesizer.speak("Hello world.", "done")
+        await self.finish_stream()
+        assert not self.events
+
+        self.elapsed_seconds = 0.2
+        release.set()
+        assert sender.writer is not None
+        await asyncio.wait_for(sender.writer, timeout=5)
+        assert self.events[-1] == {
+            "type": "tts_done",
+            "speech_id": 1,
+            "duration_s": 0.5,
+        }
+        self.events.clear()
+
+        self.elapsed_seconds = 0.55
+        await self.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+        await asyncio.wait_for(sender.writer, timeout=5)
+        assert self.events == [
+            {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"},
+            {"type": "speech_started"},
+        ]
+        assert self.gateway.memory.lines() == []
+
     async def test_short_sound_does_not_interrupt_tts_before_the_minimum(self) -> None:
         """A notification sound must not cut off a reply before it lasts long enough."""
         await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})

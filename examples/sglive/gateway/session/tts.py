@@ -333,6 +333,7 @@ class SpeechSynthesizer:
         *,
         emit_stop: bool = True,
         record_interruption: bool = True,
+        stop_queued_audio: bool = False,
     ) -> InterruptedSpeech | None:
         """Serialize starts and stops so a barge-in during supersession also stops the replacement."""
         self.cancel_generation += 1
@@ -341,6 +342,7 @@ class SpeechSynthesizer:
                 reason,
                 emit_stop=emit_stop,
                 record_interruption=record_interruption,
+                stop_queued_audio=stop_queued_audio,
             )
 
     async def cancel_locked(
@@ -349,6 +351,7 @@ class SpeechSynthesizer:
         *,
         emit_stop: bool,
         record_interruption: bool,
+        stop_queued_audio: bool = False,
     ) -> InterruptedSpeech | None:
         state, task = self.active_state, self.active_task
         if state is None:
@@ -372,12 +375,17 @@ class SpeechSynthesizer:
             await asyncio.gather(task, return_exceptions=True)
         else:
             pass
-        if not is_still_playing:
-            return None
-        elif emit_stop:
+        # Note (Zihao Wang): Browser delivery can lag the playback estimate, so a stop need not imply an interruption in memory.
+        if emit_stop and (
+            is_still_playing or (stop_queued_audio and state.streamed_seconds > 0.0)
+        ):
             await self.broadcast(
                 {"type": "tts_stop", "speech_id": state.speech_id, "reason": reason}
             )
+        else:
+            pass
+        if not is_still_playing:
+            return None
         else:
             pass
 
