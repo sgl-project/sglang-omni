@@ -178,9 +178,12 @@ def test_live_stream_error_discards_the_last_line(text: str) -> None:
     assert not run.events("done")
 
 
-def test_draft_without_an_action_is_asked_again() -> None:
-    run = Run([FIRST, "", "done fresh"])
+@pytest.mark.parametrize("draft", ["", "<think>\nclick 90 90 example\n"])
+def test_draft_without_an_action_is_asked_again(draft: str) -> None:
+    """An example in an unfinished think block used to cause an extra click."""
+    run = Run([FIRST, draft, "done fresh"])
     assert asyncio.run(run.answer()) == "fresh"
+    assert run.clicks == 1
     drafted, again = (body["messages"][-1]["content"] for body in run.bodies[1:])
     assert again[0] == drafted[0]
     assert again[1]["text"] == drafted[1]["text"] + prompts.NO_ACTION_NOTE
