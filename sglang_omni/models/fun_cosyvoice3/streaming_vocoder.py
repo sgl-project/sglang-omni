@@ -134,6 +134,7 @@ class LaunchedStep:
     participants: list[tuple[str, CosyVoice3StreamState]]
     is_final: list[bool]
     samples: HiftStepSamples
+    flow_done: torch.cuda.Event | None = None
 
 
 class FunCosyVoice3StreamingVocoderScheduler(
@@ -186,6 +187,17 @@ class FunCosyVoice3StreamingVocoderScheduler(
             request_cost_fn=request_cost_fn,
             max_batch_cost=max_batch_cost,
         )
+
+    def service_deferred_work(self, loop: asyncio.AbstractEventLoop) -> bool:
+        """Hold the loop until the step in flight has solved its Flow, so the next one
+        takes every stream that is ready by then. Its launch overlaps the HiFT of the
+        step in flight."""
+        launched = self.launched_step
+        if launched is not None and launched.flow_done is not None:
+            launched.flow_done.synchronize()
+        else:
+            pass
+        return super().service_deferred_work(loop)
 
     def pump_one_step(self) -> list[str] | None:
         """Overlap launch and readback unless a ready continuation needs to go out.
@@ -795,6 +807,7 @@ class FunCosyVoice3StreamingVocoderScheduler(
                 f"Fun-CosyVoice3 Flow batch size={len(items)} finals={sum(is_final)}"
             )
             mels = self.flow_step(participants, items, is_final)
+            flow_done = self.vocoder.record_flow_done()
             samples = self.hift_step(participants, mels, is_final)
             now = self.clock()
             for (_, state), final, new_samples, offset in zip(
@@ -827,7 +840,10 @@ class FunCosyVoice3StreamingVocoderScheduler(
                 else:
                     state.ready_since = None
             return LaunchedStep(
-                participants=participants, is_final=is_final, samples=samples
+                participants=participants,
+                is_final=is_final,
+                samples=samples,
+                flow_done=flow_done,
             )
 
     def complete_step(self, launched: LaunchedStep) -> list[str]:
