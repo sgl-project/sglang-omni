@@ -367,10 +367,8 @@ class ModelCalls:
                             if yielded == MAX_LINES:
                                 return
                         fenced = fenced or fence
-                        if (
-                            is_command(line)
-                            and line.strip().strip("`").split(" ", 1)[0] == "done"
-                        ):
+                        command = line.strip().strip("`").split(" ", 1)[0]
+                        if is_command(line) and command in ("done", "done.", "done。"):
                             # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
                             # paragraph); acting on the first line alone cut such answers short.
                             done = line
