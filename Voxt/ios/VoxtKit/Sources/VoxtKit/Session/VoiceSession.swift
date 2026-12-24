@@ -310,16 +310,21 @@ public struct SessionEnvironment: Sendable {
         }
     }
 
-    private static func attachANEChunkCleaner(core: CoreService) {
-        Qwen3ASRANESpeechEngine.shared.setChunkCleaner { samples in
+    internal static func makeANEChunkCleaner(
+        core: CoreService,
+        profileProvider: (@Sendable () -> String)? = nil
+    ) -> Qwen3ASRANEStreamingSession.ChunkCleaner {
+        { samples in
             guard !samples.isEmpty else { return (samples, nil) }
             let pcmBase64 = await Task.detached(priority: .userInitiated) {
                 WAV.encodePCM16(samples[...]).base64EncodedString()
             }.value
+            let profile = profileProvider?()
             do {
                 let res = try await core.cleanAudio(AudioCleanRequest(
                     pcmBase64: pcmBase64,
-                    sampleRate: Recording.sampleRate
+                    sampleRate: Recording.sampleRate,
+                    profile: profile
                 ))
                 let decoded: [Float]? = await Task.detached(priority: .userInitiated) {
                     guard let outData = Data(base64Encoded: res.pcmBase64), !outData.isEmpty else { return nil }
@@ -331,6 +336,12 @@ public struct SessionEnvironment: Sendable {
                 return (samples, nil)
             }
         }
+    }
+
+    internal static func attachANEChunkCleaner(core: CoreService, profileProvider: (@Sendable () -> String)? = nil) {
+        Qwen3ASRANESpeechEngine.shared.setChunkCleaner(
+            makeANEChunkCleaner(core: core, profileProvider: profileProvider)
+        )
     }
 }
 
@@ -1807,6 +1818,16 @@ public final class VoiceSession: ObservableObject {
               let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
             return
         }
+        if snapshot.speech.uses17B {
+            let recorder = env.recorder
+            let captureProfile = env.captureProfile
+            SessionEnvironment.attachANEChunkCleaner(core: env.core) {
+                VoiceSession.resolvedAudioCleanProfile(
+                    captureProfile: captureProfile,
+                    isVoiceProcessingActive: recorder.isVoiceProcessingActive
+                )
+            }
+        }
         // The local clean-up runs one call to its end: a guess that misses would hold back the final one, and taking turns
         // it would push the recognition out while the user speaks.
         if feature == .transcribe && snapshot.speech.engine != .local && snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled {
@@ -1926,12 +1947,36 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
-    /// Applies the shared Go adaptive audio front-end (95 Hz high-pass + SNR-gated
+    /// Maps capture intent and actual hardware VoiceProcessingIO state to the Go DSP profile name.
+    /// - Close-field with VPIO active (built-in mic): `"default"` (preserves Build 100 KTV & whisper tuning).
+    /// - Close-field without VPIO (AirPods HFP, Bluetooth, wired mic): `"no_vpio_close"` (140 Hz HPF + wider SNR gate + 0.60 max wet).
+    /// - Far-field meeting capture: `"ambient_meeting"` (110 Hz HPF + 0.45 max wet).
+    public nonisolated static func resolvedAudioCleanProfile(
+        captureProfile: AudioCaptureProfile,
+        isVoiceProcessingActive: Bool
+    ) -> String {
+        switch captureProfile {
+        case .ambientMeeting:
+            return "ambient_meeting"
+        case .closeFieldDictation:
+            return isVoiceProcessingActive ? "default" : "no_vpio_close"
+        }
+    }
+
+    private func currentAudioCleanProfile() -> String {
+        Self.resolvedAudioCleanProfile(
+            captureProfile: env.captureProfile,
+            isVoiceProcessingActive: env.recorder.isVoiceProcessingActive
+        )
+    }
+
+    /// Applies the shared Go adaptive audio front-end (route-aware HPF + SNR-gated
     /// GTCRN denoiser + quiet/whisper soft gain + limiter) before ASR without altering
     /// the raw archived take on disk. Heavy PCM16/base64 encoding runs off `@MainActor`.
     private func cleanForSpeech(_ recording: Recording) async -> Recording {
         guard !recording.samples.isEmpty else { return recording }
         let rawSamples = recording.samples
+        let profile = currentAudioCleanProfile()
         let pcmBase64: String = await Task.detached(priority: .userInitiated) {
             WAV.encodePCM16(rawSamples[...]).base64EncodedString()
         }.value
@@ -1939,7 +1984,8 @@ public final class VoiceSession: ObservableObject {
         do {
             let res = try await env.core.cleanAudio(AudioCleanRequest(
                 pcmBase64: pcmBase64,
-                sampleRate: Recording.sampleRate
+                sampleRate: Recording.sampleRate,
+                profile: profile
             ))
             let elapsedMs = Int(start.duration(to: ContinuousClock.now).components.seconds * 1000
                                 + start.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)

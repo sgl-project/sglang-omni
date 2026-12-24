@@ -1393,10 +1393,12 @@ public struct StreamCancelResult: Codable, Equatable, Sendable {
 public struct AudioCleanRequest: Codable, Equatable, Sendable {
     public var pcmBase64: String
     public var sampleRate: Int?
+    public var profile: String?
 
-    public init(pcmBase64: String, sampleRate: Int? = Recording.sampleRate) {
+    public init(pcmBase64: String, sampleRate: Int? = Recording.sampleRate, profile: String? = nil) {
         self.pcmBase64 = pcmBase64
         self.sampleRate = sampleRate
+        self.profile = profile
     }
 }
 

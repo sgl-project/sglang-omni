@@ -52,6 +52,46 @@ type AdaptiveParams struct {
 	// DenoiseFullFloorDB is the ambient floor at or above which neural wet mix
 	// reaches DenoiseMaxWet (default -25 dBFS).
 	DenoiseFullFloorDB float64
+	// DenoiseBypassSNRDB, DenoiseFullSNRDB, and DenoiseMinSNRGateFloorDB
+	// optionally override the relative-SNR gate thresholds (zero = gtcrn default).
+	DenoiseBypassSNRDB       float64
+	DenoiseFullSNRDB         float64
+	DenoiseMinSNRGateFloorDB float64
+}
+
+// Route-aware DSP profile names shared across Go Core and iOS.
+const (
+	ProfileDefault        = "default"
+	ProfileNoVPIOClose    = "no_vpio_close"
+	ProfileAmbientMeeting = "ambient_meeting"
+)
+
+// AdaptiveParamsForProfile returns tuned DSP parameters for a specific capture
+// route/intent without altering the default built-in-mic + VPIO baseline.
+func AdaptiveParamsForProfile(profile string) AdaptiveParams {
+	p := AdaptiveDefaults()
+	switch profile {
+	case ProfileNoVPIOClose:
+		// Bluetooth HFP (e.g. AirPods Pro) or wired close mic without host VPIO:
+		// strip heavy <140 Hz bass boom, widen SNR gating to catch non-stationary
+		// music/chatter with short gaps, and raise max wet to the Apple Speech
+		// verified sweet spot (0.60) while keeping quiet whispers 100% bypassed.
+		p.HighPassHz = 140
+		p.DenoiseMaxWet = 0.60
+		p.DenoiseBypassFloorDB = -46.0
+		p.DenoiseFullFloorDB = -30.0
+		p.DenoiseBypassSNRDB = 18.0
+		p.DenoiseFullSNRDB = 8.0
+		p.DenoiseMinSNRGateFloorDB = -48.0
+	case ProfileAmbientMeeting:
+		// Far-field multi-speaker meeting capture: gentle 110 Hz rumble cut and
+		// moderate GTCRN cap so distant voices are never over-suppressed.
+		p.HighPassHz = 110
+		p.DenoiseMaxWet = 0.45
+		p.DenoiseBypassFloorDB = -41.0
+		p.DenoiseFullFloorDB = -25.0
+	}
+	return p
 }
 
 // AdaptiveDefaults returns tuned defaults for both everyday noisy environments
@@ -118,6 +158,16 @@ func (p AdaptiveParams) Resolved() AdaptiveParams {
 	neg(&p.DenoiseFullFloorDB, d.DenoiseFullFloorDB)
 	if p.DenoiseFullFloorDB <= p.DenoiseBypassFloorDB {
 		p.DenoiseFullFloorDB = min(p.DenoiseBypassFloorDB+20, -10)
+	}
+	gd := gtcrn.DefaultAdaptiveConfig()
+	if !(p.DenoiseBypassSNRDB > 0 && p.DenoiseBypassSNRDB <= 60) {
+		p.DenoiseBypassSNRDB = gd.BypassSNRDB
+	}
+	if !(p.DenoiseFullSNRDB > 0 && p.DenoiseFullSNRDB < p.DenoiseBypassSNRDB) {
+		p.DenoiseFullSNRDB = gd.FullNoiseSNRDB
+	}
+	if !(p.DenoiseMinSNRGateFloorDB < 0 && p.DenoiseMinSNRGateFloorDB >= minDB) {
+		p.DenoiseMinSNRGateFloorDB = gd.MinSNRGateFloorDB
 	}
 	return p
 }
@@ -330,9 +380,12 @@ func ProcessAdaptiveSplitFile(pcm []byte, rate int, p AdaptiveParams) (asrPCM, v
 		denoiseTrigger = "disabled"
 	} else if rate == gtcrn.SampleRate {
 		cfg := gtcrn.AdaptiveConfig{
-			BypassFloorDB:    p.DenoiseBypassFloorDB,
-			FullNoiseFloorDB: p.DenoiseFullFloorDB,
-			MaxWet:           p.DenoiseMaxWet,
+			BypassFloorDB:     p.DenoiseBypassFloorDB,
+			FullNoiseFloorDB:  p.DenoiseFullFloorDB,
+			BypassSNRDB:       p.DenoiseBypassSNRDB,
+			FullNoiseSNRDB:    p.DenoiseFullSNRDB,
+			MinSNRGateFloorDB: p.DenoiseMinSNRGateFloorDB,
+			MaxWet:            p.DenoiseMaxWet,
 		}
 		if aOut, vOut, drep, err := gtcrn.ProcessSplitPCM16(filtered, cfg); err == nil {
 			work = aOut

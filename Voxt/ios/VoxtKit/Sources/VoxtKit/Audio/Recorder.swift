@@ -41,10 +41,13 @@ public protocol AudioRecorder: AnyObject, Sendable {
     func cancel(lease: UUID)
     /// Marks a pending or active start lease as cancelled before/while it opens.
     func markLeaseCancelled(_ lease: UUID)
+    /// Whether host VoiceProcessingIO is active for the current capture route.
+    var isVoiceProcessingActive: Bool { get }
 }
 
 public extension AudioRecorder {
     var activeInputDeviceName: String? { nil }
+    var isVoiceProcessingActive: Bool { true }
 
     func start(
         profile: AudioCaptureProfile,
@@ -286,7 +289,15 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
     private let engineLock = NSLock()
     private var _engine = AVAudioEngine()
     private var tapInstalled = false
-    private(set) var voiceProcessingStatus = "off"
+    private var _voiceProcessingStatus = "off"
+
+    var voiceProcessingStatus: String {
+        engineLock.withLock { _voiceProcessingStatus }
+    }
+
+    private func setVoiceProcessingStatus(_ status: String) {
+        engineLock.withLock { _voiceProcessingStatus = status }
+    }
 
     private var currentEngine: AVAudioEngine {
         engineLock.withLock { _engine }
@@ -320,13 +331,13 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
         if wantVP {
             do {
                 try startTapInternal(enableVoiceProcessing: true, onBuffer: onBuffer)
-                voiceProcessingStatus = "enabled"
+                setVoiceProcessingStatus("enabled")
                 return
             } catch {
                 // Fall back seamlessly to standard RemoteIO if VoiceProcessingIO fails
                 // on this route or simulator so recording is never blocked.
                 rebuild()
-                voiceProcessingStatus = "fallback(\(error.localizedDescription))"
+                setVoiceProcessingStatus("fallback(\(error.localizedDescription))")
                 try startTapInternal(enableVoiceProcessing: false, onBuffer: onBuffer)
                 return
             }
@@ -335,9 +346,9 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
                 rebuild()
             }
             if profile == .ambientMeeting {
-                voiceProcessingStatus = "off(ambient)"
+                setVoiceProcessingStatus("off(ambient)")
             } else {
-                voiceProcessingStatus = btHQActive ? "off(btHQ)" : "off(\(currentPort ?? "none"))"
+                setVoiceProcessingStatus(btHQActive ? "off(btHQ)" : "off(\(currentPort ?? "none"))")
             }
         }
         #endif
@@ -698,6 +709,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         #else
         return nil
         #endif
+    }
+
+    public var isVoiceProcessingActive: Bool {
+        engine.voiceProcessingStatus == "enabled"
     }
 
     /// Optional incremental sink receiving raw 16 kHz mono little-endian PCM16 chunks
