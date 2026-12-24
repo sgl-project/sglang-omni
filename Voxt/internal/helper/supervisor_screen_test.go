@@ -40,7 +40,7 @@ func TestCancelScreenAct(t *testing.T) {
 	}
 }
 
-// A helper holds a mouse button during a click and lets go as it exits.
+// A helper holds a key or a mouse button during an act and lets go as it exits.
 // One that is killed cannot, so it is asked first, and killed only if it stays.
 func TestHelperExitsByItself(t *testing.T) {
 	if runtime.GOOS == "windows" {

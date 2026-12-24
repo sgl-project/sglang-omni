@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 )
 
 // The rules for the switches of System Settings are the gateway's (examples/sglive/gateway/executor/settings_risk.py).
@@ -85,10 +87,35 @@ func changesSecurity(app, title, role string, names []string, said string) bool 
 	return false
 }
 
-// changesSecurity judges a click that was planned on the look. An older look has no target any more.
-func (l Look) changesSecurity(act Act, labels []string) bool {
-	if l.View != act.View || act.Control < 1 || act.Control > len(l.Controls) {
+// changesSecurity judges an act that was planned on the look. An older look has no target any more.
+func (l Look) changesSecurity(act Act, target proto.ScreenTargetResult) bool {
+	if act.View == "" || l.View != act.View {
 		return false
 	}
-	return changesSecurity(l.App, l.Title, l.Controls[act.Control-1].Role, labels, act.Element)
+	role := "" // nobody says what kind of control has the focus
+	switch act.Action {
+	case proto.ScreenClick:
+		if act.Control < 1 || act.Control > len(l.Controls) {
+			return false
+		}
+		role = l.Controls[act.Control-1].Role
+	case proto.ScreenKey:
+		if !pressesFocus(act.Key) {
+			return false
+		}
+		if target.Editable {
+			role = "button" // Return in a text field presses only the default button
+		}
+	default:
+		return false
+	}
+	return changesSecurity(l.App, l.Title, role, target.Labels, act.Element)
+}
+
+// settingText is label for the card, with the page if that says what the switch is for.
+func (l Look) settingText(label string) string {
+	if l.Title == "" || security.MatchString(label) {
+		return shortLabel(label)
+	}
+	return shortLabel(label) + " (" + shortLabel(l.Title) + ")"
 }

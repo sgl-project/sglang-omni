@@ -315,7 +315,8 @@ final class TextIO: @unchecked Sendable {
         key.flatMap { taskFields.object(forKey: $0 as NSString) }
     }
 
-    func paste(_ p: PasteParams) async throws -> PasteResult {
+    /// If the hook refuses, nothing is pasted and the clipboard is as it was.
+    func paste(_ p: PasteParams, hook: PasteHook? = nil) async throws -> PasteResult {
         let t0 = monotonicMs()
         try requireTrust()
         let targetOnly = p.targetOnly == true
@@ -354,9 +355,12 @@ final class TextIO: @unchecked Sendable {
         let restore = !(p.keepClipboard ?? false)
         let (board, ours, wrote) = await onMain {
             let board = self.clipboard
-            let write = board.writeChecked(p.text, restore: restore || targetOnly)
+            let write = board.writeChecked(p.text, restore: restore || targetOnly, goOn: hook?.goOn ?? { true })
             return (board, write.count, write.wrote)
         }
+        // The checks and the ⌘V take a while, and the helper can exit meanwhile. Once it is restored or kept, this does nothing.
+        let early = restore ? restores.add { onMainSync { _ = board.restore(ours) } } : nil
+        defer { if let early { restores.done(early) } }
         let secure = secureInputOwner()
         if targetOnly {
             // Focus may have moved during the AX reads or clipboard snapshot.
@@ -373,6 +377,8 @@ final class TextIO: @unchecked Sendable {
             }
             if let refused { return refused }
             if !restore { _ = await board.keep(ours) }
+        } else if let hook {
+            if let refused = await hook.send(ours, wrote: wrote, from: board, start: t0) { return refused }
         } else {
             postKey(UInt16(kVK_ANSI_V), flags: .maskCommand)
         }
@@ -537,7 +543,7 @@ final class TextIO: @unchecked Sendable {
     }
 
     /// The text of r in e (AXStringForRange), nil when e has none.
-    private func string(_ e: AXUIElement, in r: VoxtNewHelperKit.TextRange) -> String? { // Carbon has a TextRange too
+    func string(_ e: AXUIElement, in r: VoxtNewHelperKit.TextRange) -> String? { // Carbon has a TextRange too
         var cf = CFRange(location: r.location, length: r.length)
         var v: CFTypeRef?
         guard let axr = AXValueCreate(.cfRange, &cf),
@@ -552,7 +558,7 @@ final class TextIO: @unchecked Sendable {
     /// Terminal's Secure Keyboard Entry), nil when it is off. The owner's
     /// pid is the login session's kCGSSessionSecureInputPID (what
     /// `ioreg -l | grep SecureInput` shows); 0 when it is not there.
-    private func secureInputOwner() -> App? {
+    func secureInputOwner() -> App? {
         var pid = 0
         if let d = CGSessionCopyCurrentDictionary() as? [String: Any], let n = d["kCGSSessionSecureInputPID"] as? Int {
             pid = n
@@ -592,7 +598,8 @@ func keyEvents(_ key: UInt16, flags: CGEventFlags) -> [CGEvent] {
     let src = CGEventSource(stateID: .hidSystemState)
     return [true, false].compactMap { down in
         guard let e = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down) else { return nil }
-        e.flags = down ? flags : []
+        // Note (Jiaxin Deng): macOS marks arrows and function keys itself, and its shortcuts for them, such as the next Space, need the mark.
+        e.flags = down ? flags.union(e.flags.intersection([.maskSecondaryFn, .maskNumericPad])) : []
         e.setIntegerValueField(.eventSourceUserData, value: InjectedEvent.marker)
         return e
     }

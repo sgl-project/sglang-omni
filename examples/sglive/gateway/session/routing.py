@@ -1036,8 +1036,8 @@ class Routing:
         )
 
     async def act_on_client(self, action: dict) -> tuple[str, str]:
-        outcome, message = client_result(await self.tabs.page.act(action))
+        outcome, message = client_result(await self.tabs.page.act(action), action)
         if outcome == "user_spoke" and await self.executor.allowed(action, None):
             # Note (Jiaxin Deng): nothing was done and nothing was planned from the screen, so once more is safe.
-            outcome, message = client_result(await self.tabs.page.act(action))
+            outcome, message = client_result(await self.tabs.page.act(action), action)
         return outcome, message

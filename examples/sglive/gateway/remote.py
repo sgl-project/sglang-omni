@@ -8,6 +8,7 @@ import itertools
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from gateway.executor.prompts import MAX_HOLD_MS
 from playwright.async_api import Error as PlaywrightError
 
 ACTIONS = {"type_text": "type", "press_key": "key"}
@@ -19,7 +20,7 @@ NO_CHANGE_SEEN = ("unchanged", "unchecked")
 USER_REFUSALS = ("declined", "stopped", "user_input", "user_spoke")
 
 
-def client_result(output: dict) -> tuple[str, str]:
+def client_result(output: dict, action: dict) -> tuple[str, str]:
     """What an act of the client came to, and a sentence about it.
 
     done, moving, unchanged, unchecked, view_changed, failed and unsure are about the action. moving is done, but only
@@ -29,7 +30,10 @@ def client_result(output: dict) -> tuple[str, str]:
     result, reason = output.get("result"), output.get("reason")
     message = str(output.get("message") or "")[:200]
     if result == "done":
-        if output.get("change") == "seen":
+        if action["action"] == "open_app":
+            # The client waits until an app is in front, so it has no change to look for.
+            return "done", ""
+        elif output.get("change") == "seen":
             return ("moving" if output.get("checked") == "window" else "done"), ""
         elif output.get("change") == "none":
             return "unchanged", "no change seen"
@@ -43,6 +47,29 @@ def client_result(output: dict) -> tuple[str, str]:
         return result, message or "The window, the focus or the target changed."
     else:
         return "unsure", message or "This may have been done."
+
+
+def planned_act(action: dict, view: str) -> dict | None:
+    """The act for an action that goes to the focus or to no window; None if the client has none for it."""
+    kind = action["action"]
+    if kind in ("type", "append"):
+        # Note (Jiaxin Deng): both paste at the cursor, as on the desktop, where nothing replaces a field's text either.
+        return {"action": "type", "text": action["text"], "view": view}
+    elif kind == "enter":
+        return {"action": "key", "key": "Enter", "view": view}
+    elif kind == "key":
+        return {"action": "key", "key": action["key"], "view": view}
+    elif kind == "hold":
+        return {
+            "action": "key",
+            "key": action["key"],
+            "ms": action["ms"],
+            "view": view,
+        }
+    elif kind == "open_app":
+        return {"action": "open_app", "name": action["name"]}
+    else:
+        return None
 
 
 @dataclass(frozen=True)
@@ -160,6 +187,20 @@ class ClientScreen:
         look = read_look(output, output.get("image"))
         self.shown = " - ".join(filter(None, (look.app, look.title)))
         return look
+
+    async def perform(self, action: dict, number: int | None, look: ClientLook) -> dict:
+        """Does an action planned on look. number is the control of look that the model gave instead of a position."""
+        if action["action"] == "click":
+            return await self.click(action, number, look)
+        act = planned_act(action, look.view)
+        if act is None:
+            message = f"{action['action']} does not work on this screen yet"
+            return {"result": "failed", "message": message}
+        elif not 0 < act.get("ms", 1) <= MAX_HOLD_MS:
+            message = f"hold takes 1 to {MAX_HOLD_MS} milliseconds"
+            return {"result": "failed", "message": message}
+        else:
+            return await self.call("act", act)
 
     async def click(self, action: dict, number: int | None, look: ClientLook) -> dict:
         """Clicks control number of look, or the listed control of the action's name at its position."""

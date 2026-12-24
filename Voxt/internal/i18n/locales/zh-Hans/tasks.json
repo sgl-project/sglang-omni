@@ -233,6 +233,8 @@
   "SGLive did not take this as a request.": "SGLive 没有把这句话当成请求。",
   "click %s": "点击“%s”",
   "click %s in %s": "在“%[2]s”中点击“%[1]s”",
+  "press %s": "按 %s",
+  "press %s in %s": "在“%[2]s”中按 %[1]s",
   "Look at the screen and do only what is left of this request:": "看一下屏幕，只做这条请求里还没做完的部分：",
   "SGLive could not do this request.": "SGLive 没能完成这条请求。",
   "SGLive could not reach its model. Check that the model server is running.": "SGLive 连不上它的模型，请检查模型服务是否在运行。",

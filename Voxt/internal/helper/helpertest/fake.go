@@ -356,6 +356,11 @@ func (f *fake) front() proto.App {
 	if moved != nil {
 		return *moved
 	}
+	return f.first()
+}
+
+// first is the app in front until the test moves it.
+func (f *fake) first() proto.App {
 	if a, ok := Apps[f.opts["front"]]; ok {
 		return a
 	}

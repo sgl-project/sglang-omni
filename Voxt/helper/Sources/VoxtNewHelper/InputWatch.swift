@@ -20,7 +20,10 @@ final class InputWatch: @unchecked Sendable {
     }
 
     /// Whether input would be seen now.
-    var alive: Bool { (lock.withLock { tap })?.alive ?? false }
+    var alive: Bool { sees?() ?? (lock.withLock { tap })?.alive ?? false }
+
+    /// Stands for a tap in tests; nil in the app.
+    var sees: (() -> Bool)?
 
     /// Starts a new watch or ends it, in the order of the calls; answer
     /// comes once it runs.

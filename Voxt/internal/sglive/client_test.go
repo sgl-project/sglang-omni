@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
 )
 
@@ -39,9 +40,17 @@ type player struct {
 }
 
 type recordedScreen struct {
-	Screen // no looks and clicks
+	Screen // no looks
 	next   Result
 }
+
+func (s *recordedScreen) Watch(context.Context) error { return nil }
+func (s *recordedScreen) Front(context.Context)       {}
+func (s *recordedScreen) Keyboard(context.Context)    {}
+func (s *recordedScreen) Target(context.Context, proto.ScreenTargetParams) proto.ScreenTargetResult {
+	return proto.ScreenTargetResult{Target: "t1"}
+}
+func (s *recordedScreen) Press(context.Context, string) Result { return s.next }
 
 // Type waits until it is cancelled if the recording says that it was. The hand
 // has to know why.
@@ -122,7 +131,7 @@ func TestRecordedSessions(t *testing.T) {
 		"no_change": "done", "dictation": "dictation", "dictation_text": "dictation", "dictation_failed": "error screen",
 		"dictation_stopped": "stopped",
 		"calls_dictation":   "done", "calls_user_spoke": "done", "calls_stopped": "stopped", "calls_replaced": "done",
-		"calls_unsure": "error screen", "calls_view_changed": "error screen", "calls_key": "error screen",
+		"calls_unsure": "error screen", "calls_view_changed": "error screen", "calls_key": "done",
 	}
 	if len(recordings) != len(want) {
 		t.Errorf("%d recordings, %d expected ends", len(recordings), len(want))

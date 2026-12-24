@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +161,42 @@ func TestScreenPress(t *testing.T) {
 	}
 	if r := aim(call, "view-1"); r.Result != proto.ScreenViewChanged || r.Target != "" {
 		t.Errorf("the look before: %+v", r)
+	}
+
+	for _, tc := range []struct {
+		params proto.ScreenTargetParams
+		found  proto.ScreenTargetResult // but for its target
+		act    proto.ScreenActResult
+	}{
+		{proto.ScreenTargetParams{View: "view-2", Action: proto.ScreenType, Text: "hi"}, proto.ScreenTargetResult{},
+			proto.ScreenActResult{Result: proto.ScreenDone, Via: "key", Change: "seen", Checked: "value"}},
+		{proto.ScreenTargetParams{View: "view-2", Action: proto.ScreenKey, Key: "Enter"},
+			proto.ScreenTargetResult{Labels: []string{"Note", "Send"}, Editable: true}, proto.ScreenActResult{Result: proto.ScreenDone, Via: "key"}},
+		{proto.ScreenTargetParams{Action: proto.ScreenKey, Key: "Command+a", Front: 812},
+			proto.ScreenTargetResult{Editable: true}, proto.ScreenActResult{Result: proto.ScreenDone, Via: "key"}},
+		{proto.ScreenTargetParams{Action: proto.ScreenOpenApp, Name: "TextEdit"}, proto.ScreenTargetResult{},
+			proto.ScreenActResult{Result: proto.ScreenDone, Via: "app"}},
+		{proto.ScreenTargetParams{Action: proto.ScreenKey, Key: "Command+a", Front: 1},
+			proto.ScreenTargetResult{Result: proto.ScreenViewChanged, Reason: proto.ScreenAnotherApp}, proto.ScreenActResult{Result: proto.ScreenViewChanged}},
+		{proto.ScreenTargetParams{Action: proto.ScreenOpenApp, Name: "Nothing"},
+			proto.ScreenTargetResult{Result: proto.ScreenFailed}, proto.ScreenActResult{Result: proto.ScreenViewChanged}},
+	} {
+		var found proto.ScreenTargetResult
+		if err := call("t", proto.MethodScreenTarget, tc.params)[0].DecodeResult(&found); err != nil {
+			t.Fatal(err)
+		}
+		r := outcome(act(found.Target))
+		if (found.Target == "") != (tc.found.Result != "") {
+			t.Errorf("%+v: target %q", tc.params, found.Target)
+		}
+		if found.Target, found.Message, r.Message = "", "", ""; !reflect.DeepEqual(found, tc.found) || r != tc.act {
+			t.Errorf("%+v: %+v, then %+v", tc.params, found, r)
+		}
+	}
+
+	// What the helper refuses, the fake does not let through, or a test would hide it.
+	if m := call("t", proto.MethodScreenTarget, proto.ScreenTargetParams{Action: proto.ScreenKey, Key: "Command+a"})[0]; m.Error == nil || m.Error.Code != proto.CodeBadRequest {
+		t.Errorf("a key without a look or an app: %+v", m)
 	}
 
 	call = start(map[string]string{"screen-act": proto.ScreenUserInput})

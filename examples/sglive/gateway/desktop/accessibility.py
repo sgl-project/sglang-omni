@@ -51,6 +51,8 @@ PRESSED_ROLES = (
 SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
 # Fields of one line, where Enter submits.
 LINE_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
+# In a web page Return submits the form of these too.
+SUBMIT_ROLES = (*LINE_ROLES, "AXRadioButton", "AXCheckBox")
 TEXT_ROLES = (*LINE_ROLES, "AXTextArea")
 EDITABLE_ATTRIBUTES = (AX.kAXIsEditableAttribute, "AXEditable")
 OPTIONAL_ATTRIBUTE_ERRORS = (

@@ -15,27 +15,30 @@ const lookWait = 10 * time.Second
 // UserInput is why an act was refused after the user clicked, typed or scrolled.
 const UserInput = "user_input"
 
-// clicker is the part of a Screen that looks and clicks. Every error is a plain
-// English sentence for the gateway's model, without the user's text.
+// clicker is the part of a Screen that looks and acts on what a look showed. Every
+// error is a plain English sentence for the gateway's model, without the user's text.
 type clicker interface {
 	// Watch has the user's own input stop the request. Nothing is looked at or
-	// clicked without it.
+	// done without it.
 	Watch(ctx context.Context) error
 	Look(ctx context.Context) (Look, error)
 	// Front brings the app that the user worked in back if Voxt is in front.
 	Front(ctx context.Context)
-	// Target says what a click would press, and why not if its Target is empty.
-	Target(ctx context.Context, view string, control int) proto.ScreenTargetResult
+	// Keyboard gives the keyboard back to that app if Voxt's panel has it.
+	Keyboard(ctx context.Context)
+	// Target says what an act would do and press, and why not if its Target is empty.
+	Target(ctx context.Context, act proto.ScreenTargetParams) proto.ScreenTargetResult
 	// Confirm asks the user, however long that takes, or until ctx is done.
 	Confirm(ctx context.Context, about Question) bool
-	// Press presses target once. It returns only after that is over.
+	// Press does what target found, once. It returns only after that is over.
 	Press(ctx context.Context, target string) Result
 }
 
-// Question is what the user is asked about a click.
+// Question is what the user is asked about an act.
 type Question struct {
-	What     string // the control, with its risky words
-	Checkout bool   // it asks only because the click goes on in a checkout page
+	Action   string // of proto.ScreenTargetParams
+	What     string // the control or the key, with its risky words
+	Checkout bool   // it asks only because the act goes on in a checkout page
 	Unnamed  bool   // the button has no name on the screen: What has the model's words for it, if any
 }
 
@@ -82,6 +85,7 @@ func (h *Hand) look(ctx context.Context, screen Screen) any {
 			h.mu.Lock()
 			h.looked = look
 			h.looked.JPEG = nil
+			h.moved = false
 			h.mu.Unlock()
 			return look
 		}
@@ -89,93 +93,13 @@ func (h *Hand) look(ctx context.Context, screen Screen) any {
 	return failure(err.Error())
 }
 
-// judgement is what the user is asked about a click.
-type judgement struct {
-	Question
-	asks  bool
-	final bool   // it cannot be undone, and the model is told so
-	again string // the name that may not be pressed twice when the first try is unsure; empty: none
-}
-
-// judge says what the user is asked about a at target, a control of looked.
-func (a Act) judge(target proto.ScreenTargetResult, looked Look) (j judgement) {
-	label := a.Element
-	if len(target.Labels) > 0 {
-		label = target.Labels[0]
-	}
-	if Risky(target.Labels, a.Element) {
-		j.asks, j.final, j.What = true, true, askText(label, target.Labels)
-	} else if on := checkoutPress(target.Presses); on != nil {
-		label = on.Name // not the group around the button
-		if j.Checkout, j.Unnamed = true, on.Name == ""; j.Unnamed {
-			label = a.Element
-		}
-		j.asks, j.What = true, shortLabel(label)
-		// Note (Jiaxin Deng): each step of a checkout has its Continue, and the user is asked about every one anyway.
-		return j
-	} else if looked.changesSecurity(a, target.Labels) {
-		j.asks, j.What = true, shortLabel(label)
-		if looked.Title != "" && !security.MatchString(label) {
-			j.What += " (" + shortLabel(looked.Title) + ")"
-		}
-	}
-	j.again = sameLabel(label)
-	return j
-}
-
-func (h *Hand) click(ctx context.Context, screen Screen, e Event) Result {
-	if err := screen.Watch(ctx); err != nil {
-		return Result{Result: Failed, Message: err.Error()}
-	}
-	screen.Front(ctx)
-	if ctx.Err() != nil {
-		return Result{Result: Refused}
-	}
-	target := screen.Target(ctx, e.Arguments.View, e.Arguments.Control)
-	if ctx.Err() != nil || target.Target == "" {
-		return Result{Result: target.Result, Message: target.Message}
-	}
-	h.mu.Lock()
-	j := e.Arguments.judge(target, h.looked)
-	repeated := j.again != "" && slices.Contains(h.unsure[e.Request], j.again)
-	h.mu.Unlock()
-	if repeated {
-		return Result{Result: Refused, Message: "An earlier click on this control may have worked. It is not repeated."}
-	}
-	if !j.asks {
-		return screen.Press(ctx, target.Target)
-	}
-	if err := h.confirm(ctx, screen, j.Question); err != nil {
-		return refusedFor(err)
-	}
-	screen.Front(ctx)
-	if ctx.Err() != nil {
-		return Result{Result: Refused, Confirmed: j.final}
-	}
-	result := screen.Press(ctx, target.Target)
-	// Note (Jiaxin Deng): the model takes a confirmed act for one that is over, but each step of a checkout has its
-	// Continue, and a switch can be turned back.
-	result.Confirmed = j.final
-	if result.Result == Unsure && j.again != "" {
-		h.mu.Lock()
-		if _, on := h.screens[e.Request]; on {
-			if h.unsure == nil {
-				h.unsure = map[string][]string{}
-			}
-			h.unsure[e.Request] = append(h.unsure[e.Request], j.again)
-		}
-		h.mu.Unlock()
-	}
-	return result
-}
-
 // confirm returns nil once the user allowed the act and it may still go on. Words
 // leave the question open, but a yes counts only when they are over.
-func (h *Hand) confirm(ctx context.Context, screen Screen, about Question) error {
+func (h *Hand) confirm(ctx context.Context, screen Screen, j judgement) error {
 	h.mu.Lock()
 	h.patient = true
 	h.mu.Unlock()
-	yes := screen.Confirm(ctx, about)
+	yes := screen.Confirm(ctx, j.Question)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.patient = false

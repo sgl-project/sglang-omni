@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
-from gateway.executor.options import DESKTOP, MACOS, NOTES
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import tool_parameters, validate_tool_call
@@ -183,7 +183,7 @@ def is_command(line: str, in_text: bool = False) -> bool:
         arguments = rest.strip()
         if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
             return True
-        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(arguments))
+        return (MACOS or CLIENT or not DESKTOP) and bool(HOLD_LINE.match(arguments))
     else:
         return kind in LINE_COMMANDS
 
@@ -389,6 +389,9 @@ def is_risky_key(combo: str) -> bool:
     elif has_close_modifier and bool(token_set & {"w", "q"}):
         return True
     elif has_platform_command and "backspace" in token_set:
+        return True
+    # Send in Apple Mail.
+    elif has_platform_command and {"shift", "d"} <= token_set:
         return True
     elif has_platform_command and has_option and bool(token_set & {"esc", "escape"}):
         return True

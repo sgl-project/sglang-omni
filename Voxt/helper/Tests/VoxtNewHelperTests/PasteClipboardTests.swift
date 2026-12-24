@@ -25,6 +25,46 @@ final class PasteClipboardTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "original")
     }
 
+    /// The checks before a task's ⌘V take a while. What another app copied meanwhile must not be pasted.
+    @MainActor func testHookSendsOnlyItsOwnText() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let clipboard = PasteClipboard(board)
+        for copied in [false, true] {
+            board.clearContents()
+            board.setString("original", forType: .string)
+            let write = clipboard.writeChecked("typed", restore: true)
+            let hook = PasteHook(goOn: { true }, post: { ours in
+                if copied {
+                    onMainSync {
+                        clipboard.board.clearContents()
+                        clipboard.board.setString("private", forType: .string)
+                    }
+                }
+                return ours()
+            })
+            let refused = await hook.send(write.count, wrote: write.wrote, from: clipboard, start: 0)
+            XCTAssertEqual(refused?.posted, copied ? false : nil)
+            XCTAssertEqual(board.string(forType: .string), copied ? "private" : "typed")
+        }
+    }
+
+    /// A stopped act can still run while the next one pastes.
+    @MainActor func testStoppedPasteLeavesTheClipboardAlone() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("original", forType: .string)
+        let clipboard = PasteClipboard(board)
+        let next = clipboard.write("next", restore: true)
+        let write = clipboard.writeChecked("stopped", restore: true, goOn: { false })
+        let hook = PasteHook(goOn: { false }, post: { _ in XCTFail("posted"); return true })
+        let refused = await hook.send(write.count, wrote: write.wrote, from: clipboard, start: 0)
+        XCTAssertEqual(refused?.posted, false)
+        XCTAssertEqual(board.string(forType: .string), "next")
+        XCTAssertTrue(clipboard.restore(next))
+        XCTAssertEqual(board.string(forType: .string), "original")
+    }
+
     /// Shutdown can run immediately after the reply. The delayed task must leave the next copy alone.
     @MainActor func testExitBeforeRestoreDelay() async {
         let board = NSPasteboard.withUniqueName()

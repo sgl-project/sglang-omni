@@ -4,22 +4,21 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 )
 
-// maxTyped is the longest text of one act, in characters.
-const maxTyped = 10_000
-
-// Act is what a call asks for. The other fields of a call belong to actions
-// that the Hand does not have yet.
+// Act is what a call asks for. The other fields of a
+// call belong to actions that the Hand does not have yet.
 type Act struct {
 	Action  string `json:"action"`
-	Text    string `json:"text"`    // type
 	View    string `json:"view"`    // the look that the act was planned from; Control is from it
 	Control int    `json:"control"` // click: its number there, from 1
 	Element string `json:"element"` // click: what the model aims at, in its words
+	Text    string `json:"text"`    // type
+	Key     string `json:"key"`     // key: "Command+l"
+	MS      int    `json:"ms"`      // key: how long it is held; 0 for a tap
+	Name    string `json:"name"`    // open_app
 }
 
 // What an act came to. Only Done and Unsure can have changed the screen.
@@ -74,6 +73,7 @@ type Hand struct {
 	patient   bool                // words do not cancel it: it looks, or waits for the user's yes
 	unsure    map[string][]string // by request: the risky controls that may have been pressed
 	looked    Look                // the newest one, without its picture
+	moved     bool                // an act since then may have opened another page
 }
 
 // Begin allows the acts of request, on screen.
@@ -186,17 +186,16 @@ func (h *Hand) Call(e Event, reply func(output any)) {
 		h.start(e.Request, reply, func(ctx context.Context) any { return h.look(ctx, screen) })
 		h.patient = true
 		return
-	case e.Arguments.Action == proto.ScreenClick:
-		h.start(e.Request, reply, func(ctx context.Context) any { return h.click(ctx, screen, e) })
-		return
-	case e.Arguments.Action != "type":
-		refused.Message = "This client can only click and type dictated text yet."
-	case e.Arguments.View != "": // Type knows only where the user spoke
-		refused.Message = "This client cannot type into what a look showed yet."
-	case utf8.RuneCountInString(e.Arguments.Text) > maxTyped:
-		refused.Message = "The text is too long to type."
 	default:
-		h.start(e.Request, reply, func(ctx context.Context) any { return screen.Type(ctx, e.Arguments.Text) })
+		if refused.Message = e.Arguments.wrong(); refused.Message != "" {
+			break
+		}
+		h.start(e.Request, reply, func(ctx context.Context) any {
+			if e.Arguments.Action == proto.ScreenType && e.Arguments.View == "" {
+				return screen.Type(ctx, e.Arguments.Text) // a dictation, into where the user spoke
+			}
+			return h.act(ctx, screen, e)
+		})
 		return
 	}
 	if look {

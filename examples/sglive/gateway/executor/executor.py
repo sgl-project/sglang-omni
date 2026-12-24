@@ -258,13 +258,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     async def act_on_client(
         self, action: dict, number: int | None, look: ClientLook
     ) -> tuple[str, str]:
-        if action["action"] != "click" or "modifiers" in action:
-            # TODO (Jiaxin Deng): the other actions. Until then the client would type where the user spoke.
-            return "failed", "only click works on this screen yet"
-        output = await self.page.click(action, number, look)
+        if "modifiers" in action:
+            # TODO (Jiaxin Deng): clicks with a key held, once the client can do them.
+            return "failed", "a click with a key held does not work on this screen yet"
+        output = await self.page.perform(action, number, look)
         if output.get("confirmed") is True and output.get("result") == "done":
             self.irreversible.append(action)
-        return client_result(output)
+        return client_result(output, action)
 
     async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
@@ -1346,10 +1346,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             results.append(f"{line}   ok")
                         except Unanswered:
                             status = "uncertain"
-                            message = "The app did not answer in time."
+                            if CLIENT:
+                                message = client_message
+                                why = message.rstrip(".")
+                            else:
+                                message = "The app did not answer in time."
+                                why = "the app did not answer in time, so this may have been done"
                             history.append(
-                                f"{line}   UNSURE: the app did not answer in time, so this may have been done; "
-                                "check this screenshot before doing it again"
+                                f"{line}   UNSURE: {why}; check this screenshot before doing it again"
                             )
                             results.append(history[-1])
                         except PlaywrightError as exc:
@@ -1362,7 +1366,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             results.append(history[-1])
                         last_screen_result = results[-1]
                         last_screen_history_index = len(history) - 1
-                        if client_outcome == "done":
+                        # Note (Jiaxin Deng): an app that opens says nothing about a change: it may have been in front already.
+                        if client_outcome == "done" and action["action"] != "open_app":
                             seen_change_index = last_screen_history_index
                         else:
                             pass

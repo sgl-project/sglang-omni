@@ -52,26 +52,30 @@ func sayWhyItLeft(t *testing.T, a *sessionApp, item *taskItem) {
 	}
 }
 
-// Only a look that found the user in another app says so, and an error of the model
-// keeps its own words.
+// A spoken key says the same, and any later error something else.
 func TestSGLiveSaysThatTheUserLeft(t *testing.T) {
 	const why = "Another app is in front than the one the user spoke in"
 	a := newSessionApp(t, "", func(*settings.Settings) {}, nil)
 	a.pump("the app in front", func() bool { return a.front.PID != 0 })
 	for name, tc := range map[string]struct {
 		target proto.App // where the user spoke
+		again  int       // its new process
 		code   string
 		want   harness.Reason
 	}{
-		"another app":           {helpertest.Apps["com.apple.TextEdit"], "screen", reasonSGLiveMoved},
-		"the model did not run": {helpertest.Apps["com.apple.TextEdit"], "model", reasonSGLiveModel},
-		"the same app":          {a.front, "screen", reasonSGLiveScreen},
+		"another app":             {helpertest.Apps["com.apple.TextEdit"], 0, "screen", reasonSGLiveMoved},
+		"the model did not run":   {helpertest.Apps["com.apple.TextEdit"], 0, "model", reasonSGLiveModel},
+		"the same app":            {a.front, 0, "screen", reasonSGLiveScreen},
+		"the same app, restarted": {proto.App{PID: 1, BundleID: a.front.BundleID}, a.front.PID, "screen", reasonSGLiveScreen},
 	} {
 		r := sgliveRunning("a")
-		screen := &sgliveScreen{a: a.app, run: r, did: sgliveSaid(tc.target)}
-		looked := make(chan error, 1)
-		go func() { _, err := screen.Look(t.Context()); looked <- err; a.post(func() {}) }()
-		a.pump("the look", func() bool { return len(looked) == 1 })
+		screen := &sgliveScreen{a: a.app, run: r, did: sgliveSaid(tc.target), again: tc.again}
+		got := make(chan proto.ScreenTargetResult, 1)
+		go func() {
+			got <- screen.Target(t.Context(), proto.ScreenTargetParams{Action: proto.ScreenKey, Key: "Command+a"})
+			a.post(func() {})
+		}()
+		a.pump("the target", func() bool { return len(got) == 1 })
 		r.link.take(nil, sglive.Event{Request: "a", Type: "error", Code: tc.code, Message: why})
 		r.link.take(nil, sglive.Event{Request: "a", Type: "ended"})
 		if snap := r.Snapshot(); snap.Reason != tc.want {

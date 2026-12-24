@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
 )
@@ -76,8 +77,8 @@ func (r *sgliveRun) take(e sglive.Event) {
 	}
 }
 
-// blocks notes what kept Voxt from looking or typing the last time, which the
-// card says in words of its own.
+// blocks notes what kept Voxt from looking, typing or pressing a spoken key the
+// last time, which the card says in words of its own.
 func (r *sgliveRun) blocks(reason harness.Reason) {
 	if r == nil {
 		return // a test without a request
@@ -129,9 +130,13 @@ func sgliveAsk(about sglive.Question, app string) string {
 	if unnamed && what == "" {
 		what, unnamed = i18n.T("a button without a name"), false
 	}
-	ask := i18n.T("click %s", what)
+	ask, where := i18n.T("click %s", what), i18n.T("click %s in %s", what, app)
+	switch about.Action {
+	case proto.ScreenKey:
+		ask, where = i18n.T("press %s", what), i18n.T("press %s in %s", what, app)
+	}
 	if app != "" {
-		ask = i18n.T("click %s in %s", what, app)
+		ask = where
 	}
 	switch {
 	case unnamed:

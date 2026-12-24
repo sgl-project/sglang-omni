@@ -61,6 +61,9 @@ final class ScreenRulesTests: XCTestCase {
         XCTAssertFalse(refuses(5, front: 0))
         XCTAssertFalse(refuses(5, front: 5))
         XCTAssertEqual(ScreenLookParams(hide: 9, front: 6).refuses(5)?.data, .object(["reason": .string("another_app")]), "the app tells the user why")
+        XCTAssertEqual(ScreenTargetResult(.anotherApp).reason, "another_app", "a spoken key")
+        XCTAssertEqual(ScreenTargetResult(.systemPrompt).reason, "system_prompt")
+        XCTAssertNil(ScreenTargetResult(.anotherView).reason)
         XCTAssertTrue(refuses(9), "Voxt itself")
         XCTAssertTrue(refuses(0))
     }

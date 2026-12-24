@@ -90,12 +90,12 @@ func onMain<T: Sendable>(_ body: @MainActor @Sendable () throws -> T) async reth
 }
 
 /// Runs body on the main thread now, from any thread: an exit's last
-/// clipboard restore, which cannot wait for a task.
-func onMainSync(_ body: @MainActor @Sendable () -> Void) {
+/// clipboard restore and a paste's last look, which cannot wait for a task.
+func onMainSync<T: Sendable>(_ body: @MainActor @Sendable () -> T) -> T {
     if Thread.isMainThread {
-        MainActor.assumeIsolated(body)
+        return MainActor.assumeIsolated(body)
     } else {
-        DispatchQueue.main.sync { MainActor.assumeIsolated(body) }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated(body) }
     }
 }
 
@@ -132,7 +132,7 @@ final class Server: @unchecked Sendable {
         hotkeys = HotkeyTap(out: out, front: front)
         keyRecorder = HotkeyRecorder()
         textio = TextIO(front: front)
-        acts = ScreenAct(front: front)
+        acts = ScreenAct(front: front, textio: textio)
         screen = ScreenLook(front: front, acts: acts)
         output = Output(out: out)
         mic = Mic(out: out)
@@ -305,7 +305,8 @@ final class Server: @unchecked Sendable {
         case Method.textSelection:
             return try await textio.selection(try msg.decodeParams(SelectionParams.self))
         case Method.textPaste:
-            return try await textio.paste(try msg.decodeParams(PasteParams.self))
+            let p = try msg.decodeParams(PasteParams.self)
+            return try await acts.outdated { try await textio.paste(p) }
         case Method.textWaitForRestore:
             await textio.clipboard.waitForRestore()
             return Empty()

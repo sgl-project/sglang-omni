@@ -54,4 +54,9 @@ def test_any_other_window_keeps_the_prompt(
 def test_the_shared_prompt_names_no_application_with_notes() -> None:
     assert prompts.APP_NOTES
     for name in prompts.APP_NOTES.keys() - {"2048"}:
-        assert name not in prompts.SYSTEM_PROMPT.lower()
+        for shared in (
+            prompts.SYSTEM_PROMPT,
+            prompts.DESKTOP_LINES,
+            prompts.CLIENT_LINES,
+        ):
+            assert name not in shared.lower()

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
@@ -20,10 +22,12 @@ func TestSGLiveLeavesSystemDialogsToTheUser(t *testing.T) {
 		return []string{`> {"type":"call_result","call_id":"` + call + `","output":{"error":"` + systemAsks + `"}}`,
 			`< {"request": "r1", "type": "error", "code": "screen", "message": "` + systemAsks + `"}`, `< {"type": "ended", "request": "r1"}`}
 	}
-	afterALook := slices.Concat(lookAndCall(t, 2), []string{
-		`> {"type":"call_result","call_id":"c2","output":{"result":"view_changed","message":"` + systemAsks + `"}}`,
-		`< {"request": "r1", "type": "call", "call_id": "c3", "name": "look", "arguments": {}}`,
-	}, refused("c3"))
+	afterALook := func(act string) []string {
+		return slices.Concat(lookAndAct(t, act), []string{
+			`> {"type":"call_result","call_id":"c2","output":{"result":"view_changed","message":"` + systemAsks + `"}}`,
+			`< {"request": "r1", "type": "call", "call_id": "c3", "name": "look", "arguments": {}}`,
+		}, refused("c3"))
+	}
 	// The click went out, so it is done; the next look ends the task.
 	afterAClick := slices.Concat(lookAndCall(t, 2), []string{
 		`> {"type":"call_result","call_id":"c2","output":{"result":"done"}}`,
@@ -34,7 +38,10 @@ func TestSGLiveLeavesSystemDialogsToTheUser(t *testing.T) {
 		lines []string
 	}{
 		"before the first look": {"0", append(lookAndCall(t, 2)[:5], refused("c1")...)},
-		"before the click":      {"1", afterALook},
+		"before the click":      {"1", afterALook(`{"action": "click", "view": "view-1", "control": 2}`)},
+		"before the text":       {"1", afterALook(`{"action": "type", "view": "view-1", "text": "hello"}`)},
+		"before a key":          {"1", afterALook(`{"action": "key", "view": "view-1", "key": "Command+l"}`)},
+		"before the app opens":  {"1", afterALook(`{"action": "open_app", "name": "TextEdit"}`)},
 		"after the click":       {"act", afterAClick},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -43,6 +50,34 @@ func TestSGLiveLeavesSystemDialogsToTheUser(t *testing.T) {
 			saysTheSystemAsks(t, a, item)
 		})
 	}
+}
+
+// No look follows a spoken key, so what keeps it from the app is what the card says.
+func TestSGLivePressesNoSpokenKeyBesideASystemDialog(t *testing.T) {
+	for name, after := range map[string]string{"before Voxt looks for the app": "0", "right before the key": "target"} {
+		t.Run(name, func(t *testing.T) {
+			lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", "calls_key.txt"))
+			call := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"type": "call"`) })
+			lines = append(lines[:call+1:call+1], `> {"type":"call_result","call_id":"c1","output":{"result":"view_changed","message":"`+systemAsks+`"}}`,
+				`< {"request": "r1", "type": "error", "code": "screen", "message": "`+systemAsks+`"}`, `< {"type": "ended", "request": "r1"}`)
+			a, item := speakToSGLive(t, sglivetest.Serve(t, lines), "全选", helpertest.Opt("system-prompt", after))
+			a.pump("the end", func() bool { return !item.snap.State.Busy() })
+			saysTheSystemAsks(t, a, item)
+		})
+	}
+}
+
+// macOS can ask before it lets an app start. No look follows the spoken "open TextEdit".
+func TestSGLiveSaysThatADialogKeepsASpokenAppBack(t *testing.T) {
+	const act = `"arguments": {"action": "key", "key": "Command+a"}`
+	lines := sglivetest.Lines(t, filepath.Join("internal", "sglive", "testdata", "calls_key.txt"))
+	call := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, act) })
+	lines[call] = strings.Replace(lines[call], act, `"arguments": {"action": "open_app", "name": "TextEdit"}`, 1)
+	lines = append(lines[:call+1:call+1], `> {"type":"call_result","call_id":"c1","output":{"result":"unsure","message":"`+systemAsks+`"}}`,
+		`< {"request": "r1", "type": "error", "code": "screen", "message": "`+systemAsks+`"}`, `< {"type": "ended", "request": "r1"}`)
+	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), "全选", helpertest.Opt("system-prompt", "during"))
+	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+	saysTheSystemAsks(t, a, item)
 }
 
 // A dictation is not typed either, whether the dialog has the keyboard or not.

@@ -1,7 +1,7 @@
 package main
 
 // The user's screen, for an SGLive gateway that has none of its own: it asks
-// for an action, and Voxt does it. Looks and clicks are in tasks_sglive_press.go.
+// for an action, and Voxt does it. Looks and planned acts are in tasks_sglive_press.go.
 
 import (
 	"cmp"

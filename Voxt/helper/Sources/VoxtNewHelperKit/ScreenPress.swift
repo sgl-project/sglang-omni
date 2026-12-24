@@ -47,6 +47,8 @@ public struct PressFound: Equatable, Sendable {
     public var point: CGPoint
     /// ScreenVia.
     public var via: String
+    /// It is a text field, which must have the keyboard focus after a click.
+    public var field = false
     public var presses: [ScreenPressed] = []
 }
 
@@ -86,11 +88,9 @@ public enum PressRules {
         } else {
             via = ScreenVia.mouse
         }
-        var labels: [String] = []
-        for text in [fullLabel(element, in: tree)] + pressedLabels(found, in: tree) where !text.isEmpty && !labels.contains(text) {
-            labels.append(text)
-        }
-        return .success(PressFound(labels: labels, point: point, via: via, presses: PageRules.pressed([element, found], in: tree)))
+        let labels = distinct([fullLabel(element, in: tree)] + pressedLabels(found, in: tree))
+        return .success(PressFound(labels: labels, point: point, via: via, field: FieldRules.isText(element, in: tree),
+                                   presses: PageRules.pressed([element, found], in: tree)))
     }
 
     /// Whether hit is a button of a page, or the text or image that it shows.
@@ -107,6 +107,10 @@ public enum PressRules {
         guard kind == "AXStaticText", role(around, in: tree) == "AXGroup", let button = tree.parent(around), tree.same(button, listed.element),
               case .names(let names) = tree.actions(around) else { return false }
         return !names.contains("AXPress")
+    }
+
+    public static func distinct(_ labels: [String]) -> [String] {
+        labels.reduce(into: []) { if !$1.isEmpty, !$0.contains($1) { $0.append($1) } }
     }
 
     /// Whether every label, or press in a page, found now was among those the app judged.
@@ -170,7 +174,7 @@ public enum PressRules {
         return false
     }
 
-    static func contains<T: PressTree>(_ ancestor: T.Element, _ element: T.Element, in tree: T) -> Bool {
+    public static func contains<T: PressTree>(_ ancestor: T.Element, _ element: T.Element, in tree: T) -> Bool {
         var next = tree.parent(element)
         for _ in 0..<maxDepth {
             guard let e = next else { return false }
@@ -262,6 +266,9 @@ public final class PressGate: @unchecked Sendable {
 
     public init(prompt: @escaping () -> Bool = { false }) { self.prompt = prompt }
 
+    /// Whether macOS asks the user something now.
+    var prompted: Bool { prompt() }
+
     /// Starts a new watch, which forgets the input so far, or ends it.
     public func watch(_ on: Bool) {
         lock.withLock {
@@ -341,7 +348,7 @@ public final class PressGate: @unchecked Sendable {
         end(job) { act in
             guard let via = act.via else { return Self.cancelled }
             if let done = act.delivered { return done }
-            return ScreenActResult(result: ScreenOutcome.unsure, message: "Stopped while the control was pressed", via: via)
+            return ScreenActResult(result: ScreenOutcome.unsure, message: "Stopped in the middle", via: via)
         }
     }
 

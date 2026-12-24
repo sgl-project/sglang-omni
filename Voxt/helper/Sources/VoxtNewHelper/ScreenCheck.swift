@@ -30,7 +30,7 @@ struct ScreenCheck: Sendable {
         let sample = ChangeRules.before(inFront: { inFront(target) }) {
             camera = ScreenCamera(target, hiding: pid_t(hide), within: Self.cameraMs)
             let picture = camera?.shoot(within: taken + Self.cameraMs - monotonicMs())
-            return ScreenSample(state: state(target, element, since: nil, within: Self.stateMs), picture: picture)
+            return ScreenSample(state: state(target, element, pressed: false, since: nil, within: Self.stateMs), picture: picture)
         }
         return ScreenBefore(target: target, element: element, camera: camera, sample: sample, taken: taken)
     }
@@ -49,12 +49,13 @@ struct ScreenCheck: Sendable {
             usleep(10_000)
             func left() -> Double { max(Self.graceMs, end - monotonicMs()) }
             let picture = before.camera?.shoot(within: left())
-            return ScreenSample(state: state(before.target, before.element, since: before.sample.state?.focus, within: left()), picture: picture)
+            return ScreenSample(state: state(before.target, before.element, pressed: point != nil, since: before.sample.state?.focus, within: left()), picture: picture)
         }
     }
 
-    /// nil when the app did not answer in time, or its window is between two places. since: what had the focus before.
-    private func state(_ target: ScreenTarget, _ element: AXUIElement?, since old: AXUIElement?, within ms: Double) -> ScreenState<AXUIElement>? {
+    /// nil when the app did not answer in time, or its window is between two places. pressed: a press of element was the
+    /// act, and no key, for which a focus that leaves a field is a change. since: what had the focus before.
+    private func state(_ target: ScreenTarget, _ element: AXUIElement?, pressed: Bool, since old: AXUIElement?, within ms: Double) -> ScreenState<AXUIElement>? {
         let deadline = monotonicMs() + ms
         let reader = PressReader(goOn: { monotonicMs() < deadline })
         let tree = AXTree(read: { reader.attribute($0, $1) })
@@ -64,7 +65,7 @@ struct ScreenCheck: Sendable {
         let focus = Browser.element(reader.attribute(app, kAXFocusedUIElementAttribute))
         var follows = false
         // Asked only of a focus that moved, as it can read every element around the control.
-        if let focus, let element, old.map({ !CFEqual($0, focus) }) ?? true {
+        if pressed, let focus, let element, old.map({ !CFEqual($0, focus) }) ?? true {
             follows = ChangeRules.takesFocus(focus, pressed: element, in: tree)
         }
         let state = ScreenState(

@@ -309,6 +309,7 @@ async def work(
         monkeypatch.setattr(module, "MACOS", False)
     for module in (actions, model):
         monkeypatch.setattr(module, "DESKTOP", True)
+    monkeypatch.setattr(actions, "CLIENT", True)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
     events: list[dict] = []
     asked: list[str] = []
@@ -451,18 +452,6 @@ def test_a_click_by_position_needs_a_listed_control_of_that_name(
 
 
 @pytest.mark.parametrize(
-    "command", ["type hello", "enter", "scroll 300", "click Shift 140 430 Send"]
-)
-def test_the_client_is_not_asked_for_what_it_cannot_do_yet(
-    monkeypatch: pytest.MonkeyPatch, command: str
-) -> None:
-    """It would type the text where the user spoke, and not where the task is."""
-    voxt = Voxt()
-    _, _, asked = asyncio.run(work(monkeypatch, voxt, command, "done ok"))
-    assert voxt.acts == [] and "FAILED: only click works" in asked[1]
-
-
-@pytest.mark.parametrize(
     "output,told,status",
     [
         (
@@ -578,6 +567,15 @@ def test_a_click_that_only_seems_to_work_is_not_repeated_forever(
     voxt = StillVoxt(*results, spot=False)
     _, events, _ = asyncio.run(work(monkeypatch, voxt, *["click #2"] * clicks))
     assert (len(voxt.acts), events[-1]["status"]) == (clicks, "stuck")
+
+
+def test_an_app_that_was_in_front_already_is_no_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    voxt = StillVoxt(*[{"result": "done"}] * 3, spot=False)
+    _, events, asked = asyncio.run(work(monkeypatch, voxt, *["open Mail"] * 3))
+    assert "NO EFFECT:" in asked[1] and events[-1]["status"] == "stuck"
+    assert {e["status"] for e in events if e["type"] == "action"} == {"succeeded"}
 
 
 @pytest.mark.parametrize("window,left", [("5/7/moved/1", False), ("5/8/at/1", True)])
@@ -737,17 +735,11 @@ def test_the_model_is_offered_only_what_the_client_can_do() -> None:
         [sys.executable, "-c", code], cwd=FOLDER, capture_output=True, check=True
     )
     commands = {line.split(" ")[0] for line in run.stdout.decode().splitlines()}
-    assert {"click", "wait", "done"} <= commands
-    assert not commands & {
-        "open",
-        "double",
-        "drag",
-        "type",
-        "enter",
-        "key",
-        "scroll",
-        "ask",
-    }
+    offered = {"open", "click", "type", "type_json", "enter", "key", "wait", "done"}
+    assert offered <= commands and not {"double", "drag", "scroll"} & commands
+    assert b"write hold KEY MS" in run.stdout
+    refused = run.stdout.split(b"You cannot ")[-1]
+    assert refused.startswith(b"double-click, right-click, drag, scroll or click with")
 
 
 @pytest.mark.parametrize(

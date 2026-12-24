@@ -1,0 +1,14 @@
+{
+  "asks": [
+    "Command+w", "cmd + Q", "Meta+W", "Command+Shift+w", "ControlOrMeta+w", "Command+w+a",
+    "Delete", "ForwardDelete", "Shift+Delete", "Command+Backspace", "Command+Option+Backspace",
+    "Command+Enter", "Shift+Return", "Control+NumpadEnter", "a+Enter", "Alt+F4",
+    "Command+Option+Escape", "Command+Alt+esc", "Command+Shift+d", "Shift+Meta+D"
+  ],
+  "does_not_ask": [
+    "Enter", "Return", "Space", "Tab", "Escape", "Backspace", "Option+Backspace", "Command+l", "Command+a", "Command+z",
+    "Control+w", "Command+d", "Shift+d", "w", "q", "+", "Command++", "Command+plus", "ArrowRight+d", "Option+Escape", "F4", "Option+F4"
+  ],
+  "deletes_a_line": ["Command+Backspace", "cmd+backspace", " Meta + Backspace "],
+  "deletes_no_line": ["Backspace", "Command+Shift+Backspace", "Option+Backspace", "Command+Delete", "Command+l", "Backspace+Command"]
+}

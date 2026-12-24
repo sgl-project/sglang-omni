@@ -1,21 +1,25 @@
 import Foundation
 
-// Which buttons of a web page a press reaches, and the page's addresses. The app decides what they mean.
+// Which buttons and fields of a web page a press reaches, and the page's addresses. The app decides what they mean.
 // Ported from SGLive's Python driver (pressed_button and page_urls in gateway/desktop/accessibility.py).
 
 public enum PageRules {
     /// Pages nest deeper than PressRules.maxDepth.
     static let maxAround = 400
+    /// Return submits the form of a field of one line, and of a radio button or checkbox.
+    static let submitRoles: Set<String> = ["AXTextField", "AXSearchField", "AXComboBox", "AXRadioButton", "AXCheckBox"]
 
-    /// What a press on elements reaches in a web page.
-    public static func pressed<T: PressTree>(_ elements: [T.Element], in tree: T) -> [ScreenPressed] {
+    /// What a press on elements reaches in a web page. submits: the press is
+    /// Return, which also counts in a control that it submits.
+    public static func pressed<T: PressTree>(_ elements: [T.Element], submits: Bool = false, in tree: T) -> [ScreenPressed] {
         var reached: [T.Element] = []
         return elements.compactMap { element in
-            guard let control = button(element, in: tree), !reached.contains(where: { tree.same($0, control) }) else { return nil }
+            let isField = submits && submitRoles.contains(tree.string(element, "AXRole") ?? "")
+            guard let control = isField ? element : button(element, in: tree), !reached.contains(where: { tree.same($0, control) }) else { return nil }
             reached.append(control)
             let pages = addresses(around: control, in: tree)
             guard !pages.isEmpty else { return nil }
-            return ScreenPressed(control: ScreenPressed.button, name: PressRules.fullLabel(control, in: tree), pages: pages)
+            return ScreenPressed(control: isField ? ScreenPressed.field : ScreenPressed.button, name: PressRules.fullLabel(control, in: tree), pages: pages)
         }
     }
 

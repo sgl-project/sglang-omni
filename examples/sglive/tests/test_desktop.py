@@ -4463,8 +4463,9 @@ def test_a_button_of_a_checkout_page_asks_first(
     asks: bool,
     kind: str,
 ) -> None:
-    # Enter in a field submits it; a click only puts the cursor there.
-    asks = asks or (point == "field" and kind == "enter")
+    # Enter submits the form of these; a click only chooses them.
+    submits = {"field": "Email", "radio": "Express"}
+    asks = asks or (point in submits and kind == "enter")
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, _ = quartz_page
@@ -4486,7 +4487,7 @@ def test_a_button_of_a_checkout_page_asks_first(
     assert confirm.await_count == asks
     if asks:
         question = confirm.await_args.args[0]
-        name = "Email" if point == "field" else "Start"
+        name = submits.get(point, "Start")
         assert (question["target"], question["checkout"]) == (name, True)
 
 

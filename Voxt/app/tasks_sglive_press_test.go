@@ -189,7 +189,7 @@ func TestSGLiveAsksAboutTheAppOfTheLook(t *testing.T) {
 		r := sgliveRunning("a")
 		screen := &sgliveScreen{run: r, request: "a", app: app, did: sgliveSaid(proto.App{PID: 5, Name: "Notes"}), target: proto.App{PID: 6, Name: "Slack"}}
 		yes := make(chan bool)
-		go func() { yes <- screen.Confirm(t.Context(), sglive.Question{What: "Send"}) }()
+		go func() { yes <- screen.Confirm(t.Context(), sglive.Question{Action: proto.ScreenClick, What: "Send"}) }()
 		sgliveUntil(t, r, harness.Asking)
 		ask := r.Snapshot().Asks[0]
 		if ask.Step.Detail != want {
@@ -306,10 +306,12 @@ func TestSGLiveAskNamesTheApp(t *testing.T) {
 		about     sglive.Question
 		app, want string
 	}{
-		{sglive.Question{What: "Send"}, "Mail", "click Send in Mail"},
-		{sglive.Question{What: "Delete"}, "", "click Delete"},
-		{sglive.Question{What: strings.Repeat("b", 100) + "… Delete"}, long, "click " + strings.Repeat("b", 100) + "… Delete in " + long[:40] + "…"},
-		{sglive.Question{Checkout: true, Unnamed: true}, "Safari", "click a button without a name in Safari (on a checkout page)"},
+		{sglive.Question{Action: proto.ScreenClick, What: "Send"}, "Mail", "click Send in Mail"},
+		{sglive.Question{Action: proto.ScreenKey, What: "Enter (Send)"}, "Mail", "press Enter (Send) in Mail"},
+		{sglive.Question{Action: proto.ScreenKey, What: "Command+w"}, "", "press Command+w"},
+		{sglive.Question{Action: proto.ScreenClick, What: "Delete"}, "", "click Delete"},
+		{sglive.Question{Action: proto.ScreenClick, What: strings.Repeat("b", 100) + "… Delete"}, long, "click " + strings.Repeat("b", 100) + "… Delete in " + long[:40] + "…"},
+		{sglive.Question{Action: proto.ScreenClick, Checkout: true, Unnamed: true}, "Safari", "click a button without a name in Safari (on a checkout page)"},
 	} {
 		if got := sgliveAsk(tc.about, tc.app); got != tc.want {
 			t.Errorf("%q, want %q", got, tc.want)
@@ -317,7 +319,7 @@ func TestSGLiveAskNamesTheApp(t *testing.T) {
 	}
 	i18n.SetLocale("zh-Hans")
 	t.Cleanup(func() { i18n.SetLocale("en") })
-	if got := sgliveAsk(sglive.Question{What: "Send"}, "Mail"); got != "在“Mail”中点击“Send”" {
+	if got := sgliveAsk(sglive.Question{Action: proto.ScreenClick, What: "Send"}, "Mail"); got != "在“Mail”中点击“Send”" {
 		t.Errorf("in Chinese: %q", got)
 	}
 }

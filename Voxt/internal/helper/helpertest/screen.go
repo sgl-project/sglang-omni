@@ -46,10 +46,14 @@ func (f *fake) screenLook(m proto.Message) {
 const systemAsks = "macOS is asking the user something in a system dialog, which only the user may answer"
 
 // asks reports whether macOS shows a dialog of its own after so many looks:
-// from the start with system-prompt=0, and with system-prompt=act once an act
-// was done. It needs mu.
+// from the start with system-prompt=0, with system-prompt=target once a target
+// was found, and with system-prompt=act once an act was done. With
+// system-prompt=during it comes in the middle of an act. It needs mu.
 func (f *fake) asks(looks int) bool {
-	if f.opts["system-prompt"] == "act" {
+	switch f.opts["system-prompt"] {
+	case "target":
+		return f.press.targets > 0
+	case "act":
 		return f.press.done
 	}
 	after, err := strconv.Atoi(f.opts["system-prompt"])
@@ -66,9 +70,10 @@ var screenControls = []proto.ScreenControl{
 type fakePress struct {
 	watching, input bool
 	targets         int
-	target          string // the one that screen.act may press
-	job             string // the act that hangs (screen-act=hang)
-	done            bool   // an act was done
+	target          string                   // the one that screen.act may press
+	act             proto.ScreenTargetParams // what target is for
+	job             string                   // the act that hangs (screen-act=hang)
+	done            bool                     // an act was done
 }
 
 // screenPress answers screen.watch, screen.target and screen.act. As in the
@@ -88,29 +93,97 @@ func (f *fake) screenPress(m proto.Message) {
 		var p proto.ScreenTargetParams
 		m.DecodeParams(&p)
 		s.target = ""
-		switch {
-		case p.View != fmt.Sprintf("view-%d", f.looks):
-			f.result(m.ID, proto.ScreenTargetResult{Result: proto.ScreenViewChanged, Message: "Another window is in front, or the window moved"})
-		case p.Action != proto.ScreenClick:
-			f.fail(m.ID, proto.CodeBadRequest, "Unknown action")
-		case p.Control < 1 || p.Control > len(screenControls):
-			f.fail(m.ID, proto.CodeBadRequest, "No such control in this view")
-		default:
-			s.targets++
-			s.target = fmt.Sprintf("target-%d", s.targets)
-			found := proto.ScreenTargetResult{Target: s.target, Labels: []string{screenControls[p.Control-1].Name}}
-			if page := f.opts["screen-page"]; page != "" {
-				start := proto.ScreenPressed{Control: proto.ScreenButton, Name: "Start", Pages: []string{page}}
-				if f.opts["screen-icon"] != "" {
-					start.Name = ""
-				}
-				found.Presses = []proto.ScreenPressed{start}
-			}
-			f.result(m.ID, found)
+		found, wrong := f.screenTarget(p)
+		if wrong != "" {
+			f.fail(m.ID, proto.CodeBadRequest, "%s", wrong)
+			return
 		}
+		if found.Result == "" {
+			s.targets++
+			s.target, s.act = fmt.Sprintf("target-%d", s.targets), p
+			found.Target = s.target
+		}
+		f.result(m.ID, found)
 	case proto.MethodScreenAct:
 		f.screenAct(m)
 	}
+}
+
+// screenTarget answers screen.target but for the target. The focus is in the
+// field Note, and Send is the window's default button.
+func (f *fake) screenTarget(p proto.ScreenTargetParams) (found proto.ScreenTargetResult, wrong string) {
+	front := f.moved
+	if front == nil {
+		app := f.first()
+		front = &app
+	}
+	if p.Action != proto.ScreenOpenApp && f.asks(f.looks) {
+		return proto.ScreenTargetResult{Result: proto.ScreenViewChanged, Reason: proto.ScreenSystemPrompt, Message: systemAsks}, ""
+	}
+	spoken := p.View == "" && (p.Action == proto.ScreenKey || p.Action == proto.ScreenOpenApp)
+	if !spoken && p.View != fmt.Sprintf("view-%d", f.looks) {
+		return proto.ScreenTargetResult{Result: proto.ScreenViewChanged, Message: "Another window is in front, or the window moved"}, ""
+	}
+	switch p.Action {
+	case proto.ScreenType:
+		if p.Text == "" {
+			return found, "type needs a text"
+		}
+	case proto.ScreenKey:
+		if p.MS < 0 || p.MS > 3000 {
+			return found, "ms must be 1 to 3000"
+		}
+		if spoken && p.Front == 0 {
+			return found, "A key without a view needs front"
+		}
+		if spoken && p.Front != front.PID {
+			return proto.ScreenTargetResult{Result: proto.ScreenViewChanged, Reason: proto.ScreenAnotherApp, Message: "Another app is in front than the one the user spoke in"}, ""
+		}
+		if found.Editable = true; p.Key == "Enter" || p.Key == "Space" {
+			found.Labels = []string{"Note", "Send"}
+		}
+	case proto.ScreenOpenApp:
+		for _, app := range Apps {
+			if app.Name == p.Name {
+				return found, ""
+			}
+		}
+		return proto.ScreenTargetResult{Result: proto.ScreenFailed, Message: "There is no app of that name"}, ""
+	case proto.ScreenClick:
+		if p.Control < 1 || p.Control > len(screenControls) {
+			return found, "No such control in this view"
+		}
+		found.Labels = []string{screenControls[p.Control-1].Name}
+		if page := f.opts["screen-page"]; page != "" {
+			start := proto.ScreenPressed{Control: proto.ScreenButton, Name: "Start", Pages: []string{page}}
+			if f.opts["screen-icon"] != "" {
+				start.Name = ""
+			}
+			found.Presses = []proto.ScreenPressed{start}
+		}
+	default:
+		return found, "Unknown action"
+	}
+	return found, ""
+}
+
+// screenDone is what an act that works comes to. change is what the comparison
+// shows, empty if nobody could compare: typed text is read back instead, and an
+// app that opened is only waited for.
+func screenDone(p proto.ScreenTargetParams, change string) proto.ScreenActResult {
+	done := proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: change}
+	switch {
+	case p.Action == proto.ScreenOpenApp:
+		return proto.ScreenActResult{Result: proto.ScreenDone, Via: "app"}
+	case p.Action == proto.ScreenType:
+		return proto.ScreenActResult{Result: proto.ScreenDone, Via: "key", Change: proto.ScreenSeen, Checked: "value"}
+	case p.Action == proto.ScreenKey:
+		done.Via = "key"
+	}
+	if change == proto.ScreenSeen {
+		done.Checked = "control"
+	}
+	return done
 }
 
 // screenAct runs under fake.mu.
@@ -134,22 +207,22 @@ func (f *fake) screenAct(m proto.Message) {
 	}
 	switch {
 	case f.asks(f.looks):
-		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenViewChanged, Message: systemAsks})
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenViewChanged, Reason: proto.ScreenSystemPrompt, Message: systemAsks})
 	case s.input:
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenRefused, Reason: proto.ScreenUserInput})
 	case !known:
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenViewChanged, Message: "Another window is in front, or the window moved"})
+	case f.opts["system-prompt"] == "during":
+		done := screenDone(s.act, "")
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenUnsure, Reason: proto.ScreenSystemPrompt, Message: systemAsks, Via: done.Via})
 	case f.opts["screen-act"] == "hang":
 		s.job = m.ID
-	case f.opts["screen-act"] == proto.ScreenSeen:
+	case f.opts["screen-act"] == proto.ScreenSeen, f.opts["screen-act"] == proto.ScreenNone:
 		s.done = true
-		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: proto.ScreenSeen, Checked: "control"})
-	case f.opts["screen-act"] == proto.ScreenNone:
-		s.done = true
-		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax", Change: proto.ScreenNone})
+		f.result(m.ID, screenDone(s.act, f.opts["screen-act"]))
 	default:
 		s.done = true
-		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenDone, Via: "ax"})
+		f.result(m.ID, screenDone(s.act, ""))
 	}
 }
 

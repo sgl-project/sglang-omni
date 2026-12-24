@@ -14,11 +14,12 @@ final class ScreenLook: Sendable {
         let title: String
         let listed: [ListedControl<AXUIElement>]
         let cut: Bool
+        let focus: AXUIElement?
     }
 
     private let front: FrontApps
     private let acts: ScreenAct
-    private let queue = DispatchQueue(label: "voxtnew.screen", qos: .userInitiated, attributes: .concurrent)
+    private static let queue = DispatchQueue(label: "voxtnew.screen", qos: .userInitiated, attributes: .concurrent)
 
     /// The display of the last look; 0 before the first.
     private static let lastDisplay = OSAllocatedUnfairLock<UInt32>(initialState: 0)
@@ -41,32 +42,34 @@ final class ScreenLook: Sendable {
         guard CGPreflightScreenCaptureAccess() else {
             throw RPCError.denied(PermissionName.screenRecording, "Voxt may not record the screen")
         }
-        _ = await onQueue { [front] in front.comes { p.refuses($0 ?? 0) == nil } }
+        _ = await Self.onQueue { [front] in front.comes { p.refuses($0 ?? 0) == nil } }
         for _ in 0..<Self.tries {
+            let pasted = acts.pasted
             let app = await front.current()
-            if await onQueue({ ScreenWindow.systemAsks(front: app) }) { throw SystemPrompts.refusal }
+            if await Self.onQueue({ ScreenWindow.systemAsks(front: app) }) { throw SystemPrompts.refusal }
             if let refusal = p.refuses(app.pid) { throw refusal }
-            guard let target = await onQueue({ Self.target(pid: app.pid) }) else {
+            guard let target = await Self.onQueue({ Self.target(pid: app.pid) }) else {
                 try await Task.sleep(nanoseconds: Self.slideMs * 1_000_000)
                 continue
             }
-            try await pageReady(app)
+            try await Self.pageReady(app, front)
             let t0 = monotonicMs()
             async let picture = ScreenWindow.display(target, hiding: pid_t(p.hide))
-            let view = await onQueue { Self.view(target) }
+            let view = await Self.onQueue { Self.view(target) }
             let listed = monotonicMs()
             let jpeg = try await picture
             let done = monotonicMs()
             let after = await front.current()
             // One that came meanwhile can be in the picture.
-            if await onQueue({ ScreenWindow.systemAsks(front: after) }) { throw SystemPrompts.refusal }
-            guard after.pid == app.pid, await onQueue({ Self.target(pid: app.pid) }) == target else { continue }
+            if await Self.onQueue({ ScreenWindow.systemAsks(front: after) }) { throw SystemPrompts.refusal }
+            guard after.pid == app.pid, await Self.onQueue({ Self.target(pid: app.pid) }) == target else { continue }
             guard jpeg.count <= ScreenRules.maxJPEG else { throw RPCError(Code.internal, "The picture of the screen is too large") }
             front.out.logLine("debug", "screen.look: \(view.listed.count) controls in \(ms(listed - t0)), with the picture \(ms(done - t0))\(view.cut ? ", cut" : "")")
             let size = target.imageSize
             let id = UUID().uuidString
             Self.lastDisplay.withLock { $0 = target.displayID }
-            acts.see(SeenView(id: id, target: target, hide: p.hide, listed: view.listed))
+            let seen = SeenView(id: id, target: target, hide: p.hide, listed: view.listed, focus: view.focus)
+            guard acts.see(seen, since: pasted) else { continue }
             return ScreenLookResult(view: id, window: target.id,
                                     app: ScreenRules.oneLine(app.name ?? "", limit: ScreenRules.maxName), title: view.title,
                                     size: [Double(target.display.width), Double(target.display.height)],
@@ -78,7 +81,7 @@ final class ScreenLook: Sendable {
 
     /// Runs a read off the cooperative threads: each call into an app may
     /// take the messaging timeout.
-    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+    static func onQueue<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { k in
             queue.async { k.resume(returning: body()) }
         }
@@ -86,7 +89,7 @@ final class ScreenLook: Sendable {
 
     /// Asks an app for its web page's tree and waits for it, once per
     /// process: until then a browser lists only its own toolbar.
-    private func pageReady(_ app: App) async throws {
+    static func pageReady(_ app: App, _ front: FrontApps) async throws {
         guard front.manual.claim(pid: app.pid, .look) else { return }
         let pid = pid_t(app.pid)
         let electron = NSRunningApplication(processIdentifier: pid)?.bundleURL.map(front.isElectron) ?? false
@@ -95,14 +98,14 @@ final class ScreenLook: Sendable {
         guard waits else { return }
         let deadline = monotonicMs() + Self.pageMs
         while monotonicMs() < deadline {
-            if await onQueue({ Self.hasPage(pid: pid) }) { return }
+            if await Self.onQueue({ Self.hasPage(pid: pid) }) { return }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
     }
 
     // MARK: Reading (on the queue)
 
-    private static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
+    static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
         AXTree.timed(Browser.element(Browser.attribute(AXTree.app(pid), kAXFocusedWindowAttribute)))
     }
 
@@ -131,7 +134,7 @@ final class ScreenLook: Sendable {
             title = ScreenRules.oneLine(AXTree().string(window, kAXTitleAttribute) ?? "", limit: ScreenRules.maxTitle)
             (listed, cut) = ScreenRules.controls(of: window, in: AXTree(), display: target.display, now: monotonicMs)
         }
-        return View(title: title, listed: listed, cut: cut)
+        return View(title: title, listed: listed, cut: cut, focus: ScreenInput.focus(ofApp: target.pid))
     }
 }
 

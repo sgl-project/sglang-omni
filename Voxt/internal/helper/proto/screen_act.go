@@ -41,35 +41,49 @@ type ScreenWatchParams struct {
 	Ignore int  `json:"ignore,omitempty"` // Voxt's process: input on its windows does not count
 }
 
-// ScreenTargetParams asks what an action would press. Nothing is pressed.
+// ScreenTargetParams asks what an action would do and press. It holds all of
+// the action, so that screen.act does what the user allowed. Nothing is done.
 type ScreenTargetParams struct {
-	View    string `json:"view"`    // the newest screen.look's
-	Action  string `json:"action"`  // ScreenClick
-	Control int    `json:"control"` // its number in that look, from 1
+	View    string `json:"view"`              // the newest screen.look's; ScreenKey and ScreenOpenApp may have none
+	Action  string `json:"action"`            // ScreenClick and the others below
+	Control int    `json:"control,omitempty"` // of a click: its number in that look, from 1
+	Text    string `json:"text,omitempty"`    // of ScreenType
+	Key     string `json:"key,omitempty"`     // of ScreenKey: "Command+l", "ArrowRight+d"
+	MS      int    `json:"ms,omitempty"`      // of ScreenKey: how long it is held, 1 to 3000
+	Name    string `json:"name,omitempty"`    // of ScreenOpenApp
+	Front   int    `json:"front,omitempty"`   // of ScreenKey without a view: the process that must be in front
 }
 
 // ScreenTargetResult is what the action would press, for the app to judge
 // before it asks for screen.act. Without Target, Result says why not.
 type ScreenTargetResult struct {
-	Target string   `json:"target,omitempty"` // for one screen.act; the next screen.look or screen.target drops it
-	Labels []string `json:"labels,omitempty"` // the full names of the control and of what is around it
-	// What a click presses in a web page. Absent outside a page, or if the page has no web address.
+	Target string `json:"target,omitempty"` // for one screen.act; the next screen.look or screen.target drops it
+	// The full names of the control and of what is around it. For Return and
+	// Space: of the focus and of the window's default button.
+	Labels   []string `json:"labels,omitempty"`
+	Editable bool     `json:"editable,omitempty"` // of ScreenKey: the focus is in a text field that can be edited
+	// What a click or a key presses in a web page. Absent outside a page, or if the page has no web address.
 	Presses []ScreenPressed `json:"presses,omitempty"`
 	Result  string          `json:"result,omitempty"`  // ScreenViewChanged or ScreenFailed
+	Reason  string          `json:"reason,omitempty"`  // ScreenAnotherApp, of a key without View, or ScreenSystemPrompt
 	Message string          `json:"message,omitempty"` // an English sentence, without a control's name
 }
 
-// ScreenPressed is a button in a web page that a press lands on.
+// ScreenPressed is a button in a web page that a press lands on, or the field
+// of one line that Return submits.
 type ScreenPressed struct {
-	Control string `json:"control"` // ScreenButton
+	Control string `json:"control"` // ScreenButton or ScreenField
 	Name    string `json:"name"`    // its full name, which may be empty
 	// The page's address and those around it: scheme, host, path and the route after the #, never the query.
 	// Note (Jiaxin Deng): they can still be private, so they stay in the app and out of its logs.
 	Pages []string `json:"pages"`
 }
 
-// ScreenButton is the only control of ScreenPressed so far.
-const ScreenButton = "button"
+// The controls of ScreenPressed.
+const (
+	ScreenButton = "button"
+	ScreenField  = "field"
+)
 
 // ScreenActParams does what screen.target found, once. A job: job.cancel stops
 // it, and it still answers with a ScreenActResult.
@@ -81,15 +95,20 @@ type ScreenActParams struct {
 // have changed the screen.
 type ScreenActResult struct {
 	Result  string `json:"result"`
-	Reason  string `json:"reason,omitempty"` // of ScreenRefused: ScreenCancelled or ScreenUserInput
+	Reason  string `json:"reason,omitempty"` // of ScreenRefused: ScreenCancelled or ScreenUserInput; of ScreenViewChanged and ScreenUnsure: ScreenSystemPrompt or none
 	Message string `json:"message,omitempty"`
-	Via     string `json:"via,omitempty"`     // of ScreenDone and ScreenUnsure: "ax" (the control's press action) or "mouse"
+	Via     string `json:"via,omitempty"`     // of ScreenDone and ScreenUnsure: "ax" (the control's press action), "mouse", "key" or "app"
 	Change  string `json:"change,omitempty"`  // of ScreenDone: ScreenSeen or ScreenNone; absent: nobody could check
-	Checked string `json:"checked,omitempty"` // of ScreenSeen, what showed it: "control", "near" or "window"
+	Checked string `json:"checked,omitempty"` // of ScreenSeen, what showed it: "value", "control", "near" or "window"
 }
 
-// ScreenClick is the only action so far.
-const ScreenClick = "click"
+// The actions of screen.target.
+const (
+	ScreenClick   = "click"
+	ScreenType    = "type"     // a paste at the focus
+	ScreenKey     = "key"      // keys, all down together
+	ScreenOpenApp = "open_app" // open an app and wait until it is in front
+)
 
 // What an act came to.
 const (
@@ -106,10 +125,11 @@ const (
 	ScreenNone = "none"
 )
 
-// Why an act was refused. ScreenAnotherApp is in the data of the error of
-// screen.look: the user spoke in another app than the one in front. So is
-// ScreenSystemPrompt: macOS asks the user for a permission, a password or the
-// keychain in a dialog that only the user may answer.
+// Why an act was refused. ScreenAnotherApp is of screen.target, and in the data
+// of the error of screen.look: the user spoke in another app than the one in
+// front. So is ScreenSystemPrompt, which screen.act can answer too: macOS asks
+// the user for a permission, a password or the keychain in a dialog that only
+// the user may answer.
 const (
 	ScreenAnotherApp   = "another_app"
 	ScreenSystemPrompt = "system_prompt"
