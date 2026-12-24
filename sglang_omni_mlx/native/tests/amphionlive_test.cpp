@@ -14,8 +14,9 @@
 #include "amphionlive/amphionlive_kernels.h"
 #include "amphionlive/amphionlive_perception.h"
 #include "amphionlive/amphionlive_session.h"
-#include "amphionlive/amphionlive_talker.h"
 #include "common/audio.h"
+#include "common/gpu_turn_gate.h"
+#include "common/realtime_duplex.h"
 #include "mlx/backend/metal/metal.h"
 #include "mlx/mlx.h"
 #include "qwen3_tts/qwen3_tts_model.h"
@@ -92,6 +93,50 @@ void TestToolCallXmlParser() {
     const auto parsed = amphionlive::ParseToolCallXml(raw, &err);
     Expect(!parsed.has_value(), "trailing text must fail");
   }
+  // 6. 4-bit fallback: delegate parameter emitted as text>...</text> or
+  //    text=...</text> without <parameter= prefix
+  {
+    const std::string raw =
+        "<tool_call><function=delegate>text>用蓝色那一版</text></function>"
+        "</tool_call>";
+    std::string err;
+    const auto parsed = amphionlive::ParseToolCallXml(raw, &err);
+    Expect(parsed.has_value(), "delegate text>...</text> fallback must parse");
+    if (parsed) {
+      Expect(parsed->name == "delegate", "fallback fn name mismatch");
+      Expect(parsed->arguments.size() == 1 &&
+                 parsed->arguments.at("text") == "用蓝色那一版",
+             "fallback text> payload mismatch");
+    }
+  }
+  {
+    const std::string raw =
+        "<tool_call><function=delegate>text=Order a pizza.</text></function>"
+        "</tool_call>";
+    std::string err;
+    const auto parsed = amphionlive::ParseToolCallXml(raw, &err);
+    Expect(parsed.has_value(), "delegate text=...</text> fallback must parse");
+    if (parsed) {
+      Expect(parsed->arguments.at("text") == "Order a pizza.",
+             "fallback text= payload mismatch");
+    }
+  }
+  // 7. Fallback must not accept empty payload, wrong function, or missing close
+  {
+    std::string err;
+    Expect(!amphionlive::ParseToolCallXml(
+                "<tool_call><function=delegate>text></text></function>"
+                "</tool_call>",
+                &err)
+                .has_value(),
+           "empty fallback delegate text must fail");
+    Expect(!amphionlive::ParseToolCallXml(
+                "<tool_call><function=memory>text>foo</text></function>"
+                "</tool_call>",
+                &err)
+                .has_value(),
+           "fallback must apply only to delegate");
+  }
   std::cout << "[PASS] TestToolCallXmlParser\n";
 }
 
@@ -138,37 +183,70 @@ void TestSystemPromptLanguageWithInstructions() {
   Expect(zh_qa.find("<tools>") == std::string::npos,
          "qa prompt must omit tool schema block");
 
+  cfg.delegation_prompts_v5_1["zh"] = "自定义中文委派提示词。";
+  const std::string zh_override =
+      amphionlive::RenderSystemPromptText(cfg, "delegation", "zh", "");
+  Expect(zh_override.find("自定义中文委派提示词。") != std::string::npos,
+         "zh delegation prompt must prefer checkpoint v5.1 override");
+
   std::cout << "[PASS] TestSystemPromptLanguageWithInstructions\n";
 }
 
 void TestGpuTurnGateSafety() {
-  amphionlive::GpuTurnGate gate;
-  // 1) ThinkerGuard must release gpu_busy_ if an exception is thrown.
+  omni_common::GpuTurnGate gate;
+  // 1) ForegroundGuard must release gpu_busy_ if an exception is thrown.
   bool caught = false;
   try {
-    amphionlive::GpuTurnGate::ThinkerGuard guard(&gate);
-    throw std::runtime_error("simulated thinker failure");
+    omni_common::GpuTurnGate::ForegroundGuard guard(&gate);
+    throw std::runtime_error("simulated foreground failure");
   } catch (const std::runtime_error &) {
     caught = true;
   }
-  Expect(caught, "ThinkerGuard test should catch simulated error");
+  Expect(caught, "ForegroundGuard test should catch simulated error");
 
   std::atomic<bool> cancel{false};
   bool ran = false;
-  const bool ok = gate.RunTalkerSlice(5.0, cancel, [&] { ran = true; });
-  Expect(ok && ran,
-         "GpuTurnGate must allow Talker slice after ThinkerGuard unwinds");
+  const bool ok = gate.RunBackgroundSlice(5.0, cancel, [&] { ran = true; });
+  Expect(
+      ok && ran,
+      "GpuTurnGate must allow background slice after ForegroundGuard unwinds");
 
-  // 2) RunTalkerSlice must also release gpu_busy_ when fn throws.
-  bool talker_caught = false;
+  // 2) RunBackgroundSlice must also release gpu_busy_ when fn throws.
+  bool bg_caught = false;
   try {
-    (void)gate.RunTalkerSlice(
-        5.0, cancel, [&] { throw std::runtime_error("talker slice error"); });
+    (void)gate.RunBackgroundSlice(5.0, cancel, [&] {
+      throw std::runtime_error("background slice error");
+    });
   } catch (const std::runtime_error &) {
-    talker_caught = true;
+    bg_caught = true;
   }
-  Expect(talker_caught, "RunTalkerSlice should propagate exception");
-  { amphionlive::GpuTurnGate::ThinkerGuard guard(&gate); }
+  Expect(bg_caught, "RunBackgroundSlice should propagate exception");
+  { omni_common::GpuTurnGate::ForegroundGuard guard(&gate); }
+
+  // 3) SingleSessionSlot enforces exclusive admission and RAII release.
+  std::atomic<bool> active{false};
+  {
+    omni_server::SingleSessionSlot s1(&active);
+    omni_server::SingleSessionSlot s2(&active);
+    Expect(s1.TryAcquire(), "first session should acquire slot");
+    Expect(!s2.TryAcquire(), "second concurrent session must be rejected");
+  }
+  omni_server::SingleSessionSlot s3(&active);
+  Expect(s3.TryAcquire(), "slot must be reusable after RAII release");
+
+  // 4) OptionalStringField handles missing/null and rejects non-strings.
+  const nlohmann::json obj = {{"a", "ok"}, {"b", nullptr}, {"c", 123}};
+  Expect(omni_server::OptionalStringField(obj, "a", "d") == "ok", "present");
+  Expect(omni_server::OptionalStringField(obj, "b", "d") == "d", "null");
+  Expect(omni_server::OptionalStringField(obj, "missing", "d") == "d",
+         "missing");
+  bool bad_type = false;
+  try {
+    (void)omni_server::OptionalStringField(obj, "c", "d");
+  } catch (const std::invalid_argument &) {
+    bad_type = true;
+  }
+  Expect(bad_type, "non-string JSON value must throw invalid_argument");
   std::cout << "[PASS] TestGpuTurnGateSafety\n";
 }
 

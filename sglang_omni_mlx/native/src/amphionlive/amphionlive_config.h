@@ -5,6 +5,7 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -136,6 +137,10 @@ struct AmphionLiveConfig {
   // parity).
   std::string prompt_profile = "9b_reproduction";
   nlohmann::ordered_json frontend_contract;
+  // Optional per-checkpoint prompt overrides shipped beside amphionlive.json
+  // (serving_delegation_prompts_v5_1.json, system_prompts_zh.json).
+  std::map<std::string, std::string> delegation_prompts_v5_1;
+  std::map<std::string, std::string> chinese_system_prompts;
 
   // Loads from either an exported bundle (amphionlive.json) or a raw HF
   // AmphionLive Thinker directory (+ separate encoder_dir).

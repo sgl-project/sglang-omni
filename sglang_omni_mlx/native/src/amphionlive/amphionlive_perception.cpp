@@ -33,26 +33,13 @@ mx::Dtype ResolveComputeDtype(const std::string &name) {
   throw std::invalid_argument("Unsupported encoder_dtype: " + name);
 }
 
-// ReLU compiled activation
-std::vector<mx::array> ReluGraph(const std::vector<mx::array> &inputs) {
-  return {mx::maximum(inputs[0], mx::array(0.0f, inputs[0].dtype()))};
+mx::array Relu(const mx::array &x) {
+  return mx::maximum(x, omni_common::Scalar(0.0f, x));
 }
 
-mx::array FastRelu(const mx::array &x) {
-  static const auto compiled = mx::compile(ReluGraph, true);
-  return compiled({x})[0];
-}
-
-// GLU on last axis: split(x, 2, -1) -> a * sigmoid(b) (split outside shapeless
-// compile!)
-std::vector<mx::array> GluPairGraph(const std::vector<mx::array> &inputs) {
-  return {mx::multiply(inputs[0], mx::sigmoid(inputs[1]))};
-}
-
-mx::array FastGlu(const mx::array &x) {
-  static const auto compiled = mx::compile(GluPairGraph, true);
+mx::array Glu(const mx::array &x) {
   const auto halves = mx::split(x, 2, -1);
-  return compiled({halves[0], halves[1]})[0];
+  return mx::multiply(halves[0], mx::sigmoid(halves[1]));
 }
 
 struct ScopedLoadTimeQuantization {
@@ -313,7 +300,7 @@ mx::array PerceptionEngine::RunSubsampling(const mx::array &mel_chunk,
 
   // mel_chunk: [1, T, F] -> [1, T, F, 1]
   mx::array x = mx::expand_dims(mel_chunk, 3);
-  x = FastRelu(causal_conv2d(x, 0, "encoder.subsampling.conv_in", 1));
+  x = Relu(causal_conv2d(x, 0, "encoder.subsampling.conv_in", 1));
 
   const int num_stages = static_cast<int>(cache.subsampling_conv_states.size());
   for (int s = 1; s < num_stages; ++s) {
@@ -321,8 +308,7 @@ mx::array PerceptionEngine::RunSubsampling(const mx::array &mel_chunk,
         "encoder.subsampling.layers." + std::to_string(s - 1);
     x = causal_conv2d(x, s, layer_prefix + ".depthwise_conv",
                       subsampling_channels_);
-    x = FastRelu(
-        checkpoint_.Conv2d(x, layer_prefix + ".pointwise_conv", 1, 0, 1));
+    x = Relu(checkpoint_.Conv2d(x, layer_prefix + ".pointwise_conv", 1, 0, 1));
   }
 
   // [1, T_out, F_out, C] -> transpose to [1, T_out, C, F_out] -> flatten
@@ -438,7 +424,7 @@ mx::array PerceptionEngine::RunConformerLayer(
     const mx::array norm_in =
         checkpoint_.LayerNorm(hidden, prefix + ".norm_conv", kLayerNormEps);
     const mx::array gated =
-        FastGlu(checkpoint_.Linear(norm_in, conv_prefix + ".pointwise_conv1"));
+        Glu(checkpoint_.Linear(norm_in, conv_prefix + ".pointwise_conv1"));
     const int left_pad = conv_kernel_size_ - 1;
     const mx::array conv_in =
         mx::concatenate({cache.conv1d_states[layer], gated}, 1);
@@ -519,75 +505,41 @@ PerceptionEngine::BuildSilencePrime(int prime_frames) const {
     throw std::invalid_argument(
         "encoder_prime_frames must be a multiple of chunk_encoder_frames");
   }
-  EncoderCache cache = ZeroCache();
-  std::vector<float> audio_buffer(
+  PerceptionSessionState state;
+  state.encoder_cache = ZeroCache();
+  const std::vector<float> silence(
       static_cast<size_t>(prime_frames) * kFrameSamples, 0.0f);
-  int audio_base_samples = 0;
-  int mel_used_frames = 0;
-  int produced = 0;
-
-  while (true) {
-    const bool is_first = (mel_used_frames == 0);
-    const int end_mel = mel_used_frames +
-                        (is_first ? first_mel_frames_ : subsequent_mel_frames_);
-    const int req_samples = RequiredChunkSamples(end_mel);
-    const int total_samples =
-        audio_base_samples + static_cast<int>(audio_buffer.size());
-    if (total_samples < req_samples) {
-      break;
-    }
-    const int seg_start =
-        std::max(0, (mel_used_frames - kMelOverlapFrames) * hop_length_);
-    const int seg_first_mel = seg_start / hop_length_;
-    const int slice_start_mel = mel_used_frames - seg_first_mel;
-    const int slice_end_mel = end_mel - seg_first_mel;
-    const int seg_len = req_samples - seg_start;
-
-    const mx::array mel_full = ExtractMel(
-        audio_buffer.data() + (seg_start - audio_base_samples), seg_len);
-    const mx::array mel_slice =
-        mx::astype(mx::expand_dims(mx::slice(mel_full, {slice_start_mel, 0},
-                                             {slice_end_mel, num_mel_bins_}),
-                                   0),
-                   compute_dtype_);
-    const mx::array encoded = EncodeChunk(mel_slice, cache, is_first);
-    mx::eval(encoded);
-    produced += encoded.shape(1);
-
-    mel_used_frames = end_mel;
-    const int keep_from =
-        std::max(0, (mel_used_frames - kMelOverlapFrames) * hop_length_);
-    const int drop = keep_from - audio_base_samples;
-    if (drop > 0) {
-      audio_buffer.erase(audio_buffer.begin(), audio_buffer.begin() + drop);
-      audio_base_samples += drop;
-    }
-  }
-
+  (void)FeedAudioSubBlock(state, silence.data(),
+                          static_cast<int>(silence.size()));
+  const int produced = static_cast<int>(state.ready_frames.size());
   if (produced != prime_frames) {
     throw std::runtime_error("Silence prime expected " +
                              std::to_string(prime_frames) + " frames, got " +
                              std::to_string(produced));
   }
 
-  // Materialize all cache arrays once so per-session copy is instant &
+  // Materialize all cache arrays once so per-session copy is instant and
   // zero-graph.
   std::vector<mx::array> cache_arrays;
-  cache_arrays.insert(cache_arrays.end(), cache.subsampling_conv_states.begin(),
-                      cache.subsampling_conv_states.end());
-  cache_arrays.insert(cache_arrays.end(), cache.key_states.begin(),
-                      cache.key_states.end());
-  cache_arrays.insert(cache_arrays.end(), cache.value_states.begin(),
-                      cache.value_states.end());
-  cache_arrays.insert(cache_arrays.end(), cache.conv1d_states.begin(),
-                      cache.conv1d_states.end());
+  cache_arrays.insert(cache_arrays.end(),
+                      state.encoder_cache.subsampling_conv_states.begin(),
+                      state.encoder_cache.subsampling_conv_states.end());
+  cache_arrays.insert(cache_arrays.end(),
+                      state.encoder_cache.key_states.begin(),
+                      state.encoder_cache.key_states.end());
+  cache_arrays.insert(cache_arrays.end(),
+                      state.encoder_cache.value_states.begin(),
+                      state.encoder_cache.value_states.end());
+  cache_arrays.insert(cache_arrays.end(),
+                      state.encoder_cache.conv1d_states.begin(),
+                      state.encoder_cache.conv1d_states.end());
   mx::eval(cache_arrays);
 
   SilencePrimeSnapshot snap;
-  snap.encoder_cache = std::move(cache);
-  snap.audio_tail = std::move(audio_buffer);
-  snap.audio_base_samples = audio_base_samples;
-  snap.mel_used_frames = mel_used_frames;
+  snap.encoder_cache = std::move(state.encoder_cache);
+  snap.audio_tail = std::move(state.audio_buffer);
+  snap.audio_base_samples = state.audio_base_samples;
+  snap.mel_used_frames = state.mel_used_frames;
   return snap;
 }
 

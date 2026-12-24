@@ -200,6 +200,27 @@ AmphionLiveConfig::Load(const std::filesystem::path &model_dir,
         nlohmann::ordered_json::parse(kDefaultFrontendContractV5_1);
   }
 
+  auto load_string_map = [](const std::filesystem::path &path) {
+    std::map<std::string, std::string> mapping;
+    if (!std::filesystem::is_regular_file(path)) {
+      return mapping;
+    }
+    const nlohmann::json raw = omni_common::ReadJson(path);
+    if (!raw.is_object()) {
+      return mapping;
+    }
+    for (auto it = raw.begin(); it != raw.end(); ++it) {
+      if (it.value().is_string()) {
+        mapping[it.key()] = it.value().get<std::string>();
+      }
+    }
+    return mapping;
+  };
+  out.delegation_prompts_v5_1 =
+      load_string_map(out.model_dir / "serving_delegation_prompts_v5_1.json");
+  out.chinese_system_prompts =
+      load_string_map(out.model_dir / "system_prompts_zh.json");
+
   // Require exported or published MLX bundle manifest (amphionlive.json).
   const auto manifest_path = out.model_dir / "amphionlive.json";
   if (!std::filesystem::is_regular_file(manifest_path)) {
