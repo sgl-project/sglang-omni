@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/gpu_clock.h"
 
+#ifdef __APPLE__
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -174,3 +176,17 @@ GpuClockHold::~GpuClockHold() {
 void GpuClockHold::Touch() { TouchKeeper(false); }
 
 } // namespace omni_common
+
+#else
+
+namespace omni_common {
+
+// Note (Jiaxin Deng): the clock hold is a Metal workaround; other backends need
+// none.
+GpuClockHold::GpuClockHold() {}
+GpuClockHold::~GpuClockHold() {}
+void GpuClockHold::Touch() {}
+
+} // namespace omni_common
+
+#endif

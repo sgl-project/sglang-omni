@@ -425,6 +425,7 @@ def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) 
     [
         ("Left", [5, 5]),
         ("Shift+Left", [5, 6]),
+        ("shift + Left", [5, 6]),
         ("ArrowLeft", [5, 5]),
         ("Shift+ArrowLeft", [5, 6]),
         ("right", [7, 7]),
@@ -459,6 +460,7 @@ def test_browser_arrow_keys(
         ("return", ["Enter"]),
         ("ctrl+shift+home", ["Control", "Shift", "Home"]),
         ("Command+a", ["Meta" if sys.platform == "darwin" else "Control", "a"]),
+        ("ctrl + +", ["Control", "+"]),
     ],
 )
 def test_browser_accepts_the_key_names_of_the_desktop(

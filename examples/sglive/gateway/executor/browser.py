@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 
 import httpx
-from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     FOCUSED_FIELD_JS,
     MARK_JS,
@@ -66,13 +66,21 @@ CLICK_KEYS = {
 }
 
 
+def shortcut_key_names(shortcut: str) -> list[str]:
+    """Trim key names but keep a literal space as the final key in "Shift+ "."""
+    *prefix, key = shortcut.split("+")
+    names = [part.strip() for part in prefix]
+    names.append(key.strip() or key)
+    return names
+
+
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
     if desktop:
         return shortcut
     else:
         return "+".join(
-            BROWSER_KEYS.get(key_name.lower(), key_name)
-            for key_name in shortcut.split("+")
+            BROWSER_KEYS.get(name.lower(), name)
+            for name in shortcut_key_names(shortcut)
         )
 
 
@@ -365,7 +373,6 @@ class BrowserActions:
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
         elif kind == "select":
-            # Native dropdown popups are not part of a page screenshot, so the model cannot click an option.
             x, y = self.pixel(action)
             element = await self.innermost(x, y)
             select = (
@@ -383,7 +390,15 @@ class BrowserActions:
                 raise PlaywrightError(
                     f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
                 )
-            labels = await select.evaluate("e=>[...e.options].map(o=>o.label)")
+            # Note (Yuanfan Chen): Chromium can leave the native picker over the next controls even after select_option.
+            labels, picker_open = await select.evaluate(
+                "e=>[[...e.options].map(o=>o.label),"
+                "CSS.supports('selector(:open)')&&e.matches(':focus:open')]"
+            )
+            if picker_open:
+                await select.press("Escape")
+            else:
+                pass
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
             if match is None:
@@ -461,7 +476,7 @@ class BrowserActions:
 
     async def wait_still(self) -> None:
         """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""
-        if not DESKTOP:
+        if CLIENT or not DESKTOP:
             await asyncio.sleep(1.5)
             return
         await asyncio.sleep(0.5)
@@ -522,6 +537,7 @@ class BrowserActions:
         elif (
             note
             and DESKTOP
+            and not CLIENT
             and NOTES
             and self.metrics
             and self.metrics[-1].action["action"] == "click"

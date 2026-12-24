@@ -47,6 +47,7 @@ llm/llmtest llm
 local asr
 local llm
 local vad
+local omni
 meeting asr
 meeting compose
 meeting core

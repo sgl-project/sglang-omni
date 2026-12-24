@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from gateway.session.gateway import Gateway
+from gateway.session.gateway import Gateway, ModelClient
 from patching import patch_all
 
 PAUSE_S = 30
@@ -89,6 +89,71 @@ def test_request_on_a_connection_the_server_just_closed_is_sent_again(
 
     assert asyncio.run(run()) == "ok"
     assert connections == 2
+
+
+@pytest.mark.parametrize(
+    ("failures", "requests", "status"),
+    [
+        ([503], 2, 200),
+        ([503, 502], 3, 200),
+        ([httpx.ConnectError("refused"), httpx.ReadError("reset")], 3, 200),
+        ([503, 503, 503], 3, 503),
+        ([429], 1, 429),
+        ([400], 1, 400),
+    ],
+    ids=[
+        "busy once",
+        "busy twice",
+        "unreachable twice",
+        "down",
+        "rate limit",
+        "bad request",
+    ],
+)
+def test_request_the_server_failed_is_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+    failures: list[int | httpx.TransportError],
+    requests: int,
+    status: int,
+) -> None:
+    """One 503 in the middle of a task used to end the whole task."""
+    patch_all(monkeypatch, "session", "RETRY_PAUSES_S", (0, 0))
+    left, sent = list(failures), 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        failure = left.pop(0) if left else 200
+        if isinstance(failure, httpx.TransportError):
+            raise failure
+        return httpx.Response(failure, text="reply")
+
+    async def run() -> httpx.Response:
+        async with ModelClient(transport=httpx.MockTransport(answer)) as client:
+            async with client.stream("POST", "http://model/v1", json={}) as reply:
+                await reply.aread()
+                return reply
+
+    reply = asyncio.run(run())
+    assert (sent, reply.status_code, reply.text) == (requests, status, "reply")
+
+
+def test_slow_request_is_not_sent_again() -> None:
+    """The user has already waited the full 60 s."""
+    sent = 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        raise httpx.ReadTimeout("slow")
+
+    async def run() -> None:
+        async with ModelClient(transport=httpx.MockTransport(answer)) as client:
+            await client.post("http://model/v1")
+
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(run())
+    assert sent == 1
 
 
 @pytest.mark.parametrize(

@@ -52,7 +52,10 @@ class Questions:
                     "desktop": DESKTOP,
                 }
             )
-            return await self.pending_confirm
+            result = await self.pending_confirm
+            if not result:
+                self.confirm_declined = True
+            return result
         finally:
             self.pending_confirm = None
             if MACOS:

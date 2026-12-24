@@ -80,6 +80,17 @@ Card games that show a number key above each card in hand (Slay the Spire) are t
 plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
 are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
 can afford, key e ends the turn; then wait."""
+# TODO (Jiaxin Deng): the other actions, each once the client can do it.
+CLIENT_LINES = """You control a {computer} for a user who talks to you by voice.
+{rules}
+click #N             click control N of the Controls list
+wait                 the screen is busy (loading, an animation); you look again in a moment
+progress TEXT        give the user an important update, then continue
+question TEXT        ask for missing information, then wait for the reply
+done ANSWER          the request is finished; ANSWER is one short sentence for the user
+ignore               the user's words are not a request for the computer
+You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the
+request needs that and no click does the same, write done and tell the user what you could not do."""
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
 HELD_CLICK_RULE = """
 To select several items of a list together, hold a key during the click: click {key} X Y NAME adds one item to the selection, click Shift X Y NAME selects everything from the last clicked item to this one."""
@@ -123,7 +134,11 @@ BATCH_RULE = (
     "form), and end the step after anything that changes the screen a lot. "
 )
 SYSTEM_PROMPT = (
-    (DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES)
+    (
+        CLIENT_LINES
+        if CLIENT
+        else DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES
+    )
     .format(
         rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
             "{coords}", GRID_COORDS

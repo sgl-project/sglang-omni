@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 import platform
 import shutil
 import subprocess
@@ -474,3 +475,63 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
     assert 7_000 < levels["processed_microphone"]["peak"] < 10_000
     assert levels["reference_channels_only"]["peak"] == 0
     assert levels["raw_stereo_right"]["peak"] > 1_000
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("xcrun") is None,
+    reason="native_mic.swift requires the macOS Swift SDK",
+)
+def test_native_microphone_exits_cleanly_when_stderr_pipe_is_closed(
+    tmp_path: Path,
+) -> None:
+    """Writing status to a closed stderr pipe must exit cleanly instead of aborting."""
+    sglive = Path(__file__).resolve().parents[1]
+    executable = tmp_path / "sglive-native-mic"
+    subprocess.run(
+        [
+            "xcrun",
+            "swiftc",
+            "-target",
+            f"{platform.machine()}-apple-macosx14.0",
+            "-module-cache-path",
+            str(tmp_path / "swift-module-cache"),
+            str(sglive / "gateway" / "native_mic.swift"),
+            "-framework",
+            "AVFoundation",
+            "-o",
+            str(executable),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    open_stderr = subprocess.run(
+        [str(executable)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert open_stderr.returncode == 2
+    assert open_stderr.stderr == "ERROR microphone helper has no usage description\n"
+
+    read_descriptor, write_descriptor = os.pipe()
+    os.close(read_descriptor)
+    try:
+        process = subprocess.Popen(
+            [str(executable)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=write_descriptor,
+        )
+    finally:
+        os.close(write_descriptor)
+    try:
+        assert process.wait(timeout=10) == 2
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        else:
+            pass

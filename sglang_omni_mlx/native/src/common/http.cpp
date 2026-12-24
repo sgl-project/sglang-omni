@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/http.h"
 
+#ifndef _WIN32
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#endif
 
 #include <array>
 #include <cerrno>
@@ -114,6 +116,12 @@ bool IsPost(mg_connection *connection) {
 // The socket civetweb accepted for connection's client, found by the client's
 // address and port since civetweb does not expose it, or -1.
 int ClientSocket(const mg_connection *connection) {
+#ifdef _WIN32
+  // Note (Jiaxin Deng): Windows has no /dev/fd to find the socket by, so a
+  // request is served without watching its client.
+  (void)connection;
+  return -1;
+#else
   const mg_request_info *request_info = mg_get_request_info(connection);
   // Note (Minyi Tang): a listing that fails, as it does in a process out of
   // descriptors, ends the search, and the request is then served without
@@ -155,6 +163,7 @@ int ClientSocket(const mg_connection *connection) {
     }
   }
   return -1;
+#endif
 }
 
 // Whether the client of client_socket closed it, which its socket shows by
@@ -170,6 +179,9 @@ bool ClientLeft(int client_socket) {
     return false;
   } else {
   }
+#ifdef _WIN32
+  return false;
+#else
   std::array<char, 4096> unread{};
   size_t dropped_bytes = 0;
   while (dropped_bytes < kMaxUnreadBytesPerCheck) {
@@ -184,6 +196,7 @@ bool ClientLeft(int client_socket) {
     }
   }
   return false;
+#endif
 }
 
 std::optional<std::string>

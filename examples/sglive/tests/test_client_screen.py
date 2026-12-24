@@ -3,40 +3,48 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import functools
+import io
 import json
 import os
 import socket
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
 import pytest
 import websockets
-from gateway import router
-from gateway.executor import executor
+from gateway import remote, router
+from gateway.executor import actions, browser, checks, executor, model, tabs
+from gateway.executor.tabs import Tabs
+from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
 FOLDER = Path(__file__).resolve().parents[1]
 RECORDINGS = sorted(
     (FOLDER.parents[1] / "Voxt/internal/sglive/testdata").glob("calls_*.txt")
 )
+# Port 9 refuses connections.
+NOWHERE = "http://127.0.0.1:9/v1"
 # They differ from run to run.
 VOLATILE = ("t", "exec_ms", "model_ms", "gateway_ms", "summary", "action_id", "call_id")
 
 
-@pytest.fixture(scope="module")
-def address(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
-    """A real gateway. No model answers it, and dictation needs none."""
+@contextmanager
+def running_gateway(folder: Path, model: str) -> Iterator[str]:
+    """A real gateway whose router and executor ask model."""
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
-    # Port 9 refuses connections.
-    nowhere = "http://127.0.0.1:9/v1"
     options = ["--client-screen", "--port", str(port)]
-    options += ["--executor-base-url", nowhere, "--asr-base-url", nowhere]
-    log = tmp_path_factory.mktemp("gateway") / "log.txt"
+    options += ["--executor-base-url", model, "--asr-base-url", NOWHERE]
+    log = folder / "log.txt"
     with log.open("wb") as output:
         process = subprocess.Popen(
             [sys.executable, "-m", "gateway", *options],
@@ -59,6 +67,13 @@ def address(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         finally:
             process.terminate()
             process.wait(10)
+
+
+@pytest.fixture(scope="module")
+def address(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """No model answers this gateway, and dictation needs none."""
+    with running_gateway(tmp_path_factory.mktemp("gateway"), NOWHERE) as url:
+        yield url
 
 
 class Client:
@@ -226,10 +241,423 @@ def test_the_phrase_is_not_typed_while_the_mode_is_on(
     asyncio.run(play())
 
 
-def test_a_task_that_must_look_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "CLIENT", True)
-    with pytest.raises(PlaywrightError, match="not supported yet"):
-        asyncio.run(executor.Executor.run(None, "open the first mail"))
+def picture(level: int) -> bytes:
+    image = io.BytesIO()
+    Image.new("L", (64, 40), level).save(image, "JPEG")
+    return image.getvalue()
+
+
+CONTROLS = [
+    {"role": "field", "name": "Note", "state": "", "rect": [100, 100, 500, 130]},
+    {
+        "role": "checkbox",
+        "name": "Remember",
+        "state": "checked",
+        "rect": [100, 150, 120, 170],
+    },
+    {"role": "button", "name": "Send", "state": "", "rect": [100, 200, 180, 230]},
+    # Around Send and larger.
+    {"role": "group", "name": "Send later", "state": "", "rect": [90, 190, 600, 300]},
+    {"role": "button", "name": "Don't Save", "state": "", "rect": [300, 200, 380, 230]},
+    {"role": "button", "name": "Yes", "state": "", "rect": [400, 200, 480, 230]},
+]
+
+
+class Voxt:
+    """Answers the calls of a task: a new picture for each look, and results for the clicks in turn."""
+
+    def __init__(self, *results: dict) -> None:
+        self.results = list(results)
+        self.screen = remote.ClientScreen(self.send)
+        self.looks = 0
+        self.acts: list[dict] = []
+
+    async def send(self, call: dict) -> None:
+        assert call["type"] == "call"
+        self.screen.answer(call["call_id"], *self.output(call))
+
+    def output(self, call: dict) -> tuple[dict, str | None]:
+        if call["name"] == "act":
+            self.acts.append(call["arguments"])
+            return self.results.pop(0), None
+        self.looks += 1
+        output = {
+            "view": f"v{self.looks}",
+            "window": "w",
+            "app": "Mail",
+            "title": "Form",
+            "size": [1000, 500],
+            "image_size": [64, 40],
+            "controls": CONTROLS,
+            "cut": False,
+        }
+        image = picture(40 * self.looks % 256)
+        return output, base64.b64encode(image).decode()
+
+
+async def work(
+    monkeypatch: pytest.MonkeyPatch,
+    voxt: Voxt,
+    *replies: str,
+    clicks: tuple[int, int] | None = None,
+    sender: Callable[[executor.Executor, dict], Awaitable[None]] | None = None,
+) -> tuple[executor.Executor, list[dict], list[str]]:
+    """Runs a task whose model gives these replies."""
+    for module in (executor, browser, checks, tabs):
+        monkeypatch.setattr(module, "CLIENT", True)
+        monkeypatch.setattr(module, "DESKTOP", True)
+        monkeypatch.setattr(module, "MACOS", False)
+    for module in (actions, model):
+        monkeypatch.setattr(module, "DESKTOP", True)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    events: list[dict] = []
+    asked: list[str] = []
+    waiting = list(replies)
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(json.dumps(json.loads(request.content), ensure_ascii=False))
+        delta = {"choices": [{"delta": {"content": waiting.pop(0)}}]}
+        return httpx.Response(
+            200, text=f"data: {json.dumps(delta)}\n\ndata: [DONE]\n\n"
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        runner = executor.Executor(
+            "http://model/v1", "m", Tabs([voxt.screen]), emit, None, http=http
+        )
+        runner.click_count = clicks
+        if sender is not None:
+            voxt.screen.send = functools.partial(sender, runner)
+        runner.may_act.set()
+        await runner.run("send the form")
+    assert not waiting, events
+    return runner, events, asked
+
+
+def test_a_task_looks_and_clicks_through_the_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    voxt = Voxt(
+        {"result": "done", "change": "seen"}, {"result": "done", "confirmed": True}
+    )
+    runner, events, asked = asyncio.run(
+        work(monkeypatch, voxt, "click #2", "click #3", "done Sent.")
+    )
+    assert voxt.acts == [
+        {"action": "click", "view": "v1", "control": 2, "element": "Remember"},
+        {"action": "click", "view": "v2", "control": 3, "element": "Send"},
+    ]
+    assert "Remember" in asked[0] and "[checked]" in asked[0]
+    # The user said yes to Send, so the model is told that it cannot be undone.
+    assert "cannot be undone" in asked[2] and "cannot be undone" not in asked[1]
+    statuses = [event["status"] for event in events if event["type"] == "action"]
+    assert statuses == ["succeeded", "uncertain"]
+    # In pixels of the look's picture, which is 64 by 40.
+    clicked = [event["px"] for event in events if event["type"] == "action"]
+    assert clicked[0] == pytest.approx((7.04, 12.8))
+    assert events[-1]["type"] == "done" and events[-1]["answer"] == "Sent."
+
+
+@contextmanager
+def scripted_model(*replies: str) -> Iterator[str]:
+    """A model that routes every request to the screen and then gives these replies."""
+    waiting = list(replies)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if body.get("stream"):
+                # The gateway's warm-up also sends a picture.
+                asked = "Send the form" in json.dumps(body["messages"])
+                text = waiting.pop(0) if asked else "done warm"
+                delta = {"choices": [{"delta": {"content": text}}]}
+                answer = f"data: {json.dumps(delta)}\n\ndata: [DONE]\n\n"
+            else:
+                call = {"name": "look", "arguments": "{}"}
+                calls = [{"id": "1", "type": "function", "function": call}]
+                answer = json.dumps({"choices": [{"message": {"tool_calls": calls}}]})
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(answer.encode())))
+            self.end_headers()
+            self.wfile.write(answer.encode())
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1"
+    finally:
+        server.shutdown()
+
+
+def test_a_real_gateway_works_on_the_clients_screen(tmp_path: Path) -> None:
+    async def play(url: str) -> list[dict]:
+        async with websockets.connect(url) as connection:
+            client = Client(connection)
+            await greet(client)
+            await client.send(type="text", id="r1", text="Send the form", app="Mail")
+            screen = Voxt({"result": "done", "confirmed": True})
+            events = []
+
+            async def reply(call_id: str, output: dict, image: str | None) -> None:
+                message = {"type": "call_result", "call_id": call_id, "output": output}
+                await client.send(**message, **({"image": image} if image else {}))
+
+            while not events or events[-1]["type"] != "ended":
+                events.append(await client.receive())
+                if events[-1]["type"] == "call":
+                    await reply(events[-1]["call_id"], *screen.output(events[-1]))
+            return events
+
+    with (
+        scripted_model("click #3", "done Sent.") as model,
+        running_gateway(tmp_path, model) as url,
+    ):
+        events = asyncio.run(play(url))
+    calls = [
+        (event["name"], event["arguments"].get("control"))
+        for event in events
+        if event["type"] == "call"
+    ]
+    assert calls == [("look", None), ("act", 3), ("look", None)], events
+    assert [event["answer"] for event in events if event["type"] == "done"] == ["Sent."]
+
+
+@pytest.mark.parametrize(
+    "command,control",
+    [
+        ("click 140 430 Send button", 3),
+        ("click 140 430 send", 3),
+        # The point is on another control than the one that the model means.
+        ("click 140 430 Cancel", None),
+        ("click 340 430 Save", None),
+        ("click 440 430 No", None),
+        ("click 440 430 はい", None),
+        ("click 900 900 Send", None),
+    ],
+)
+def test_a_click_by_position_needs_a_listed_control_of_that_name(
+    monkeypatch: pytest.MonkeyPatch, command: str, control: int | None
+) -> None:
+    voxt = Voxt({"result": "done"})
+    _, events, asked = asyncio.run(work(monkeypatch, voxt, command, "done ok"))
+    assert [act["control"] for act in voxt.acts] == ([control] if control else [])
+    assert ("only a control in the Controls list" in asked[1]) == (control is None)
+
+
+@pytest.mark.parametrize(
+    "command", ["type hello", "enter", "scroll 300", "click Shift 140 430 Send"]
+)
+def test_the_client_is_not_asked_for_what_it_cannot_do_yet(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """It would type the text where the user spoke, and not where the task is."""
+    voxt = Voxt()
+    _, _, asked = asyncio.run(work(monkeypatch, voxt, command, "done ok"))
+    assert voxt.acts == [] and "FAILED: only click works" in asked[1]
+
+
+@pytest.mark.parametrize(
+    "output,told,status",
+    [
+        (
+            {"result": "failed", "message": "It is disabled."},
+            "FAILED: It is dis",
+            "failed",
+        ),
+        (
+            {"result": "refused", "message": "Not again."},
+            "FAILED: Not again.",
+            "failed",
+        ),
+        ({"result": "unsure"}, "UNSURE:", "uncertain"),
+        ({"result": "view_changed", "message": "It moved."}, "It moved.", "skipped"),
+        ({"result": "refused", "reason": "user_spoke"}, "SKIPPED:", "skipped"),
+    ],
+)
+def test_the_model_looks_again_after_a_click_that_was_not_done(
+    monkeypatch: pytest.MonkeyPatch, output: dict, told: str, status: str
+) -> None:
+    voxt = Voxt(output)
+    # The rest of the reply was planned on the first click.
+    reply = "click #2\nclick #3"
+    _, events, asked = asyncio.run(work(monkeypatch, voxt, reply, "done ok"))
+    assert len(voxt.acts) == 1 and voxt.looks == 2
+    assert told in asked[1]
+    assert status in [event.get("status") for event in events]
+
+
+def test_counted_clicks_count_although_no_change_was_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    voxt = Voxt({"result": "done"}, {"result": "done", "change": "none"})
+    replies = ["click #2"] * 2
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, *replies, clicks=(2, 1)))
+    assert events[-1]["answer"] == "Dispatched 2 clicks."
+
+
+@pytest.mark.parametrize("reason", ["declined", "stopped", "user_input"])
+def test_the_users_refusal_ends_the_task(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    voxt = Voxt({"result": "refused", "reason": reason})
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, "click #3"))
+    ends = [event["type"] for event in events if event["type"] in ("declined", "done")]
+    assert ends == (["declined"] if reason == "declined" else [])
+
+
+@pytest.mark.parametrize("reason", [None, "user_spoke"])
+def test_a_screen_that_keeps_changing_ends_the_task_but_words_do_not(
+    monkeypatch: pytest.MonkeyPatch, reason: str | None
+) -> None:
+    result = {"result": "refused" if reason else "view_changed", "reason": reason}
+    result["message"] = "Covered."
+    voxt = Voxt(*[result] * 3)
+    run = work(monkeypatch, voxt, *["click #3"] * 3, *(["done ok"] if reason else []))
+    if reason:
+        assert asyncio.run(run)[1][-1]["answer"] == "ok"
+    else:
+        with pytest.raises(PlaywrightError, match="click Send was not done: Covered."):
+            asyncio.run(run)
+
+
+def test_a_reply_that_got_something_done_is_no_sign_of_a_changing_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    voxt = Voxt(*[{"result": "done"}, {"result": "view_changed"}] * 4)
+    replies = ["click #2\nclick #3"] * 4
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, *replies, "done ok"))
+    assert len(voxt.acts) == 8 and events[-1]["answer"] == "ok"
+
+
+def test_the_model_is_told_the_window_of_the_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    voxt = Voxt()
+    voxt.screen.app = "Notes"
+    _, _, asked = asyncio.run(work(monkeypatch, voxt, "done ok"))
+    assert "Active window: Mail - Form" in asked[0]
+    # The router still gets the app where the user spoke.
+    assert asyncio.run(voxt.screen.title()) == "Notes"
+
+
+def test_no_look_while_the_user_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Voxt's own window may be in front then, and a look at it fails."""
+    voxt = Voxt({"result": "refused", "reason": "user_spoke"})
+    looks: list[bool] = []
+
+    async def writing(runner: executor.Executor, call: dict) -> None:
+        looks.append(runner.may_act.is_set())
+        if call["name"] == "act" or len(looks) == 3:
+            runner.may_act.clear()
+            asyncio.get_running_loop().call_later(0.05, runner.may_act.set)
+        if len(looks) == 3:
+            output = {"error": "Voxt itself is in front."}
+            voxt.screen.answer(call["call_id"], output)
+        else:
+            await voxt.send(call)
+
+    _, events, _ = asyncio.run(
+        work(monkeypatch, voxt, "click #3", "done ok", sender=writing)
+    )
+    assert looks == [True] * 4 and events[-1]["answer"] == "ok"
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_no_click_goes_out_while_the_user_speaks_or_after_a_stop(
+    monkeypatch: pytest.MonkeyPatch, stop: bool
+) -> None:
+    voxt = Voxt({"result": "done"})
+    allowed: list[bool] = []
+
+    async def speaking(runner: executor.Executor, call: dict) -> None:
+        allowed.append(runner.may_act.is_set())
+        await voxt.send(call)
+        if voxt.looks == 1 and not voxt.acts:
+            runner.may_act.clear()
+            if stop:
+                runner.stopped.set()
+            asyncio.get_running_loop().call_later(0.05, runner.may_act.set)
+
+    replies = ["click #3"] if stop else ["click #3", "done ok"]
+    asyncio.run(work(monkeypatch, voxt, *replies, sender=speaking))
+    assert all(allowed) and len(voxt.acts) == (0 if stop else 1)
+
+
+def test_a_stop_during_the_wait_for_a_look_ends_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    voxt = Voxt({"result": "refused", "reason": "user_spoke"})
+
+    async def writing(runner: executor.Executor, call: dict) -> None:
+        await voxt.send(call)
+        if call["name"] == "act":
+            runner.may_act.clear()
+            runner.stopped.set()
+            asyncio.get_running_loop().call_later(0.05, runner.may_act.set)
+
+    asyncio.run(work(monkeypatch, voxt, "click #3", sender=writing))
+    assert voxt.looks == 1
+
+
+@pytest.mark.parametrize("reason", ["stopped", "user_input"])
+def test_a_look_that_the_user_ended_is_no_error(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    voxt = Voxt()
+
+    async def ended(runner: executor.Executor, call: dict) -> None:
+        output = {"error": "The task was stopped.", "reason": reason}
+        voxt.screen.answer(call["call_id"], output)
+
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, sender=ended))
+    assert not [event for event in events if event["type"] in ("done", "error")]
+
+
+def test_the_model_is_offered_only_what_the_client_can_do() -> None:
+    """The prompt is made on import, so in another process."""
+    code = (
+        "from gateway import config;"
+        "config.settings = config.from_command_line(['--client-screen']);"
+        "from gateway.executor.prompts import SYSTEM_PROMPT; print(SYSTEM_PROMPT)"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code], cwd=FOLDER, capture_output=True, check=True
+    )
+    commands = {line.split(" ")[0] for line in run.stdout.decode().splitlines()}
+    assert {"click", "wait", "done"} <= commands
+    assert not {"open", "double", "drag", "type", "enter", "key", "scroll"} & commands
+
+
+@pytest.mark.parametrize(
+    "output,image,error",
+    [
+        ({"error": "Voxt has no Accessibility permission."}, None, "no Accessibility"),
+        ({"view": "v1"}, "", "cannot be read"),
+        ({}, None, "cannot be read"),
+    ],
+)
+def test_a_look_that_failed_says_why(
+    output: dict, image: str | None, error: str
+) -> None:
+    with pytest.raises(PlaywrightError, match=error):
+        remote.read_look(output, image)
+
+
+def test_a_client_that_does_not_show_its_screen_is_given_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def silent(call: dict) -> None:
+        pass
+
+    monkeypatch.setattr(remote, "LOOK_TIMEOUT_S", 0.01)
+    with pytest.raises(PlaywrightError, match="in time"):
+        asyncio.run(remote.ClientScreen(silent).look())
 
 
 def test_the_router_is_told_of_a_mac(monkeypatch: pytest.MonkeyPatch) -> None:

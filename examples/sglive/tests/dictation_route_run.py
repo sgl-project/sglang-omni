@@ -35,7 +35,7 @@ EXPECTED_APPS = {
     "切换到 Chrome": CHROME_NAMES,
     "启动浏览器": CHROME_NAMES + EDGE_NAMES + FIREFOX_NAMES,
 }
-# (session, words, expected action, or a tuple of the actions that are right)
+# (session, words, expected action or tuple of actions, optional expected text)
 CASES = [
     (OPENED, "第一条。", "type_text"),
     (OPENED, "今天去买菜。", "type_text"),
@@ -128,6 +128,16 @@ CASES += [
     for case in ((TYPING, english, expected), (ENGLISH_TYPING, chinese, expected))
 ]
 
+CASES += [
+    (TYPING, "帮我挑西瓜的师傅很热心。", "type_text"),
+    (
+        TYPING,
+        "帮我记一下，帮我挑西瓜的师傅很热心。",
+        "type_text",
+        "帮我挑西瓜的师傅很热心。",
+    ),
+]
+
 
 @patch.multiple(router, **route_run.build_router_config("windows"))
 async def main() -> int:
@@ -141,7 +151,7 @@ async def main() -> int:
     wrong = 0
     async with httpx.AsyncClient(timeout=60) as http:
         recording_client = route_run._RecordingClient(http)
-        for log, text, expected in CASES:
+        for log, text, expected, *expected_text in CASES:
             if router.instant(text) is not None:
                 raise AssertionError(f"Dictation case hits router.instant(): {text!r}")
             else:
@@ -167,7 +177,7 @@ async def main() -> int:
             )
             expected_args: dict[str, object]
             if expected == "type_text":
-                expected_args = {"text": text}
+                expected_args = {"text": expected_text[0] if expected_text else text}
             elif expected == "open_app":
                 expected_args = {"name": EXPECTED_APPS[text]}
             else:

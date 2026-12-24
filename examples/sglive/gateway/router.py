@@ -8,10 +8,12 @@ import string
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
+from gateway.executor.browser import shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.session.phrases import DICTATION_THANKS
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -49,6 +51,10 @@ def router_prompt(desktop: bool, macos: bool) -> str:
     return (
         INTRO
         + "\n"
+        + 'If the speaker addresses another person by name ("小周，帮我翻页", "Sam, open that tab"), call ignore '
+        "even for a screen command. SGLive and 小助手 refer to you, so route the request that follows "
+        "as if the speaker had left out your name. A name to search for, type or send a message to "
+        '("给小周发消息", "email Sam") is a request for you.\n'
         + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
         + "dictate: the user dictates text and it belongs where the cursor already is. "
         + SKIP_RULE
@@ -75,6 +81,15 @@ def router_prompt(desktop: bool, macos: bool) -> str:
         "app, click or find something, change or delete what is already written, save, send, play) or are plainly "
         "meant for someone in the room."
     )
+
+
+# Note (Yuanfan Chen): giving Qwen3.8-27B this reminder on every turn sent unrelated dictated questions to look.
+THANKS = re.compile(rf"\b(?:thanks|thank\s+you)\b|{DICTATION_THANKS}", re.IGNORECASE)
+MESSAGE_THANKS_RULE = (
+    "\nLook at the last type_text, even across a new line. After a greeting to a reader, thanks or "
+    'praise belong in the message. For example, "Dear Jo," followed by "Thanks, that works for me." '
+    'or "小张你好，" followed by "谢谢你帮我搬家。" calls for dictate.'
+)
 
 
 # Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
@@ -301,7 +316,7 @@ ENGLISH_NEWLINE = re.compile(
     r"^(?:please\s+)?(?:new\s+line|newline)$", re.IGNORECASE | re.ASCII
 )
 NEW_LINE = re.compile(
-    r"换行|[换起下]一行|\b(?:new|next)\s?line\b", re.IGNORECASE | re.ASCII
+    r"换行|[换起下]一行|\b(?:new|next)\s*line\b", re.IGNORECASE | re.ASCII
 )
 ENGLISH_UNDO = re.compile(r"^(?:please\s+)?undo$", re.IGNORECASE | re.ASCII)
 ENGLISH_SELECT_ALL = re.compile(
@@ -402,9 +417,10 @@ def instant(text: str) -> dict[str, str | int] | None:
 
 def is_dictating(log: list[str]) -> bool:
     """Whether the last request had its own words typed. Spoken new lines after it do not end the dictation."""
+    enter = "  you: press_key Enter"
     while (
         len(log) > 1
-        and log[-1].startswith("  you: press_key Enter")
+        and (log[-1] == enter or log[-1].startswith(enter + " "))
         # Any other Enter may have sent the words.
         and NEW_LINE.search(log[-2])
     ):
@@ -437,6 +453,7 @@ async def route_request(
     session = "\n".join(log) or "(nothing yet)"
     if is_same_window and is_dictating(log):
         prompt = dictation_prompt(DESKTOP)
+        prompt += MESSAGE_THANKS_RULE if THANKS.search(text) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
     body = {
@@ -564,4 +581,12 @@ async def route_request(
         rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.
         return {"action": "type_text", "text": rest or text}
-    return route
+    elif route["action"] == "press_key":
+        # note (CruxZhou): In the action log a space after Enter introduces the focused control's name.
+        shortcut = "+".join(shortcut_key_names(str(route["key"])))
+        return {
+            "action": "press_key",
+            "key": "Enter" if shortcut.lower() in ("enter", "return") else shortcut,
+        }
+    else:
+        return route

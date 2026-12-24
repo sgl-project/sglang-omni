@@ -15,6 +15,8 @@ final class ScreenPressTests: XCTestCase {
         var actions = PressActions.names([])
         var children: [String] = []
         var enabled = 1
+        var subrole = ""
+        var titled: String?
     }
 
     struct Tree: PressTree {
@@ -23,12 +25,14 @@ final class ScreenPressTests: XCTestCase {
         func string(_ e: String, _ attribute: String) -> String? {
             switch attribute {
             case "AXRole": return nodes[e]?.role
+            case "AXSubrole": return nodes[e]?.subrole
             case "AXTitle": return nodes[e]?.name
             default: return nil
             }
         }
         func number(_ e: String, _ attribute: String) -> Int? { attribute == "AXEnabled" ? nodes[e]?.enabled : nil }
         func elements(_ e: String, _ attribute: String) -> [String]? { attribute == "AXChildren" ? nodes[e]?.children : nil }
+        func element(_ e: String, _ attribute: String) -> String? { attribute == "AXTitleUIElement" ? nodes[e]?.titled : nil }
         func rect(_ e: String) -> CGRect? { nodes[e]?.rect }
         func parent(_ e: String) -> String? { nodes[e]?.parent }
         func same(_ a: String, _ b: String) -> Bool { a == b }
@@ -68,6 +72,15 @@ final class ScreenPressTests: XCTestCase {
                        .success(PressFound(labels: ["Send"], point: CGPoint(x: 120, y: 110), via: ScreenVia.ax)))
         XCTAssertEqual(try? find("send", hit: "text", in: page).get().labels, ["Send", "Send now"], "the text in it is judged too")
         XCTAssertEqual(try? find("send", hit: "row", in: page).get().via, ScreenVia.ax, "an app may answer with the group around it")
+    }
+
+    /// The switch is found again, and its name is judged, although only the text beside it has the name.
+    func testASwitchNamedByTheTextBesideIt() {
+        var nodes = edit("send") { ($0.name, $0.subrole, $0.titled) = (nil, "AXSwitch", "beside") }
+        nodes["beside"] = Node(role: "AXStaticText", name: "Hide the Dock", parent: "row")
+        XCTAssertEqual(try? find("send", role: "checkbox", name: "Hide the Dock", hit: "send", in: nodes).get().labels, ["Hide the Dock"])
+        nodes["beside"]?.name = "Erase the disk"
+        XCTAssertEqual(find("send", role: "checkbox", name: "Hide the Dock", hit: "send", in: nodes), .failure(.moved))
     }
 
     /// Chromium answers with what was there at an earlier hit test.
@@ -151,8 +164,8 @@ final class ScreenPressTests: XCTestCase {
     // MARK: The user's own input
 
     func testWhoseInputCounts() {
-        func counts(_ type: CGEventType, userData: Int64 = 0, key: UInt16 = 0, to target: Int = 5, ignore: Int = 9, over owner: Int? = 5) -> Bool {
-            PressRules.counts(type, userData: userData, keyCode: key, targetPid: target, ignore: ignore, owner: { owner })
+        func counts(_ type: CGEventType, userData: Int64 = 0, key: UInt16 = 0, to target: Int = 5, momentum: Int64 = 0, ignore: Int = 9, over owner: Int? = 5) -> Bool {
+            PressRules.counts(type, userData: userData, keyCode: key, targetPid: target, momentum: momentum, ignore: ignore, owner: { owner })
         }
         for type in [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel] {
             XCTAssertTrue(counts(type))
@@ -160,6 +173,8 @@ final class ScreenPressTests: XCTestCase {
             XCTAssertFalse(counts(type, over: 9), "on Voxt's window")
             XCTAssertFalse(counts(type, userData: InjectedEvent.marker), "the helper's own")
         }
+        XCTAssertFalse(counts(.scrollWheel, momentum: 2), "the rest of a flick from before")
+        XCTAssertTrue(counts(.leftMouseDown, momentum: 2), "another event has no such phase")
         XCTAssertTrue(counts(.keyDown))
         XCTAssertFalse(counts(.keyDown, to: 9), "typed into Voxt")
         XCTAssertFalse(counts(.keyDown, key: KeyCode.globe))

@@ -183,3 +183,28 @@ async def test_stale_stop_skips_response_cancel_after_newer_task_begins() -> Non
         "response.cancel",
         "conversation.item.create",
     ]
+
+
+@pytest.mark.asyncio
+async def test_delegated_task_done_uses_function_call_output_without_duplicate_front_inject() -> (
+    None
+):
+    from gateway.server import Gateway
+
+    gw = Gateway()
+    front = FakeFront()
+    gw.front = front
+    gw.front_supports_inject = True
+    gw.delegate_call_id = "call-1"
+    gw.broadcast = lambda event: asyncio.sleep(0)
+
+    await gw.on_executor_event({"type": "done", "answer": "Submitted."})
+
+    assert len(front.sent) == 1
+    assert front.sent[0]["type"] == "conversation.item.create"
+    assert front.sent[0]["item"] == {
+        "type": "function_call_output",
+        "call_id": "call-1",
+        "output": "Submitted.",
+    }
+    assert gw.delegate_call_id is None
