@@ -9,9 +9,13 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from bench.memory_replay import ClippedTail
 from gateway import server
-from gateway.executor import Executor, Tabs
-from gateway.memory import FOLD_EVENTS, EventKind, SessionMemory
-from gateway.server import Gateway
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway as session_gateway
+from gateway.session import routing
+from gateway.session.gateway import Gateway
+from gateway.session.memory import FOLD_EVENTS, EventKind, SessionMemory
+from patching import patch_all
 
 RAW_LINE = {
     EventKind.INSTRUCTION: 'User: "{}"',
@@ -168,6 +172,114 @@ def test_an_older_request_folds_to_its_instruction_and_outcome(
     ]
     lines = replay(request_events + newer_task, budget_characters=100_000).lines()
     assert lines[: len(folded_lines) + 1] == [*folded_lines, 'User: "newest request"']
+
+
+def test_clarification_straddles_a_fold_without_losing_or_repeating_the_question() -> (
+    None
+):
+    """The ninth event folds while the tenth is still in the router's window."""
+    history: History = [
+        (EventKind.INSTRUCTION, "Prepare a report"),
+        *[(EventKind.ACTION, "scroll") for _ in range(7)],
+        (EventKind.QUESTION, "Which day?"),
+        (EventKind.REPLY, "Friday"),
+        (EventKind.DIALOGUE, "Assistant: Checking"),
+        (EventKind.QUESTION, "Which city?"),
+        (EventKind.REPLY, "Paris"),
+        (EventKind.RESULT, "Ready"),
+        (EventKind.INSTRUCTION, "Fill the form"),
+        *[(EventKind.ACTION, "click") for _ in range(10)],
+    ]
+    memory = replay(history)
+    question = "  conversation: Question: Which day?"
+    reply = "  conversation: User reply: Friday"
+    assert memory.recent_lines()[0] == reply
+    assert memory.lines().count(question) == memory.lines().count(reply) == 1
+    for _ in range(FOLD_EVENTS + 1):
+        memory.record(EventKind.ACTION, "click")
+    assert memory.lines()[:7] == [
+        'User: "Prepare a report"',
+        question,
+        reply,
+        "  conversation: Question: Which city?",
+        "  conversation: User reply: Paris",
+        "  you: 7 actions, done Ready",
+        'User: "Fill the form"',
+    ]
+    assert memory.recent_lines() == ["  you: click"] * 16
+    memory.reset()
+    assert memory.lines() == []
+
+
+def test_an_unanswered_question_cannot_take_a_reply_from_a_later_request() -> None:
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "Prepare the report"),
+            (EventKind.QUESTION, "Which day?"),
+            (EventKind.INTERRUPTION, "voice"),
+            (EventKind.INSTRUCTION, "Book a table"),
+            (EventKind.QUESTION, "Which city?"),
+            (EventKind.DIALOGUE, "Assistant speech interrupted"),
+            (EventKind.REPLY, "Paris"),
+            *[(EventKind.ACTION, "scroll") for _ in range(30)],
+        ]
+    )
+    assert memory.lines()[:5] == [
+        'User: "Prepare the report"',
+        "  (interrupted: voice)",
+        'User: "Book a table"',
+        "  conversation: Question: Which city?",
+        "  conversation: User reply: Paris",
+    ]
+
+
+def test_budget_drops_a_clarification_as_a_pair_before_its_instruction() -> None:
+    """A reply without the report or its question could be mistaken for a new preference."""
+    history: History = [
+        (EventKind.INSTRUCTION, "Report"),
+        (EventKind.QUESTION, "Which day?"),
+        (EventKind.REPLY, "Friday"),
+        (EventKind.INTERRUPTION, "voice"),
+        (EventKind.INSTRUCTION, "Other"),
+        (EventKind.ACTION, "click"),
+    ]
+    memory = replay(history, budget_characters=110)
+    assert memory.lines() == [
+        'User: "Report"',
+        "  (interrupted: voice)",
+        'User: "Other"',
+        "  you: click",
+    ]
+
+
+@pytest.mark.parametrize(
+    "question,reply", [("Q" * 2000, "Friday"), ("Which day?", "A" * 2000)]
+)
+def test_an_oversized_clarification_keeps_the_instruction(
+    question: str, reply: str
+) -> None:
+    """Neither half of a clarification makes sense without the other."""
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "Report"),
+            (EventKind.QUESTION, question),
+            (EventKind.REPLY, reply),
+        ],
+        budget_characters=2000,
+    )
+    assert memory.lines() == ['User: "Report"']
+
+
+def test_clarification_does_not_outlive_an_oversized_request() -> None:
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "x" * 2000),
+            (EventKind.QUESTION, "Which day?"),
+            (EventKind.REPLY, "Friday"),
+        ],
+        budget_characters=2000,
+    )
+    assert memory.lines() == []
 
 
 def test_a_folded_instruction_keeps_its_full_text() -> None:
@@ -371,8 +483,8 @@ def test_the_memory_is_cleared_when_the_last_client_disconnects(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The browser session outlives its clients: what one visitor said must not reach the prompts of the next."""
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
-    monkeypatch.setattr(server, "FRONT_WS", "")
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+    patch_all(monkeypatch, "session", "FRONT_WS", "")
 
     async def run() -> tuple[list[str], list[str]]:
         gateway = Gateway()
@@ -401,9 +513,9 @@ def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
     """A request older than the recent events reaches the executor; the routing call, which every request waits for, stays as small as before."""
     route = AsyncMock(return_value={"action": "look"})
     execute = AsyncMock(return_value=None)
-    monkeypatch.setattr(server, "route_request", route)
+    monkeypatch.setattr(routing, "route_request", route)
     monkeypatch.setattr(Executor, "run", execute)
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
     async def run() -> Gateway:
         gateway = Gateway()

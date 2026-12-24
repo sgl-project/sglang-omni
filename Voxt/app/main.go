@@ -134,6 +134,7 @@ func main() {
 			a.sayAnswer = sayAloud // tasks_sglive_speak.go
 		}
 	}
+	a.recheckTaskTold() // settings_tasks_controller.go
 	mygo.BindAs("TranscriptPreview", transcriptPreviewBridge{a})
 	// A release without an update feed (2.0.x) checks GitHub's releases
 	// (updates_github.go); a development build has no updater: no Check

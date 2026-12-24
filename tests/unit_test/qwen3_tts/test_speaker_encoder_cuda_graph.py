@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from types import SimpleNamespace
 from typing import Literal
 
@@ -21,6 +22,7 @@ from sglang_omni.models.qwen3_tts.speaker_encoder_cuda_graph import (
     masked_mean,
     reflect_index,
 )
+from sglang_omni.platforms import current_platform
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 SAMPLE_RATE = 24000
@@ -259,21 +261,27 @@ def raise_out_of_memory() -> None:
     raise torch.OutOfMemoryError("device out of memory")
 
 
+def read_a_device_value_on_the_host(device: torch.device) -> None:
+    torch.ones(1, device=device).item()
+
+
 @pytest.mark.accelerator
 @pytest.mark.parametrize(
     "failing_call, failure_mode",
-    [(5, "out_of_memory"), (6, "synchronize")],
+    [(5, "out_of_memory"), (6, "unrecordable_call")],
     ids=["warmup_of_the_second_bucket", "inside_the_capture_of_the_second_bucket"],
 )
 def test_a_failed_capture_leaves_no_graphs_and_the_runner_eager(
     monkeypatch,
     caplog,
     failing_call: int,
-    failure_mode: Literal["out_of_memory", "synchronize"],
+    failure_mode: Literal["out_of_memory", "unrecordable_call"],
 ) -> None:
     device = require_device_streams()
     if failure_mode == "out_of_memory":
         fail = raise_out_of_memory
+    elif current_platform.is_xpu():
+        fail = functools.partial(read_a_device_value_on_the_host, device)
     else:
         # A synchronize inside a capture ends it, which is the other way a bucket
         # fails on real hardware.

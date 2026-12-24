@@ -13,17 +13,17 @@ import os
 import sys
 import time
 
-os.environ["DESKTOP"] = "1"
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import anthropic  # noqa: E402
 import httpx  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
-from gateway.executor import (  # noqa: E402
-    GRID_COORDS,
-    SYSTEM_PROMPT,
-    is_command,
-    parse_action,
-)
+from gateway import config  # noqa: E402
+
+config.settings = config.Settings(desktop=True)
+from gateway.executor.actions import is_command  # noqa: E402
+from gateway.executor.actions import parse_action  # noqa: E402
+from gateway.executor.prompts import GRID_COORDS  # noqa: E402
+from gateway.executor.prompts import SYSTEM_PROMPT  # noqa: E402
 from PIL import Image  # noqa: E402
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -84,7 +84,7 @@ def screenshot(name):
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nPrevious actions:\nnone"
+TEXT = f"Request: {REQUEST}\nActive window: Slay the Spire 2\nActions already done for what the user now says:\nnone"
 
 
 async def ask_claude(client, model, image):

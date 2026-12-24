@@ -9,7 +9,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-from gateway.memory import EventKind, SessionMemory
+from gateway.session.memory import EventKind, SessionMemory
 
 TAIL_LINES = 16
 # Retention is reported for instructions given up to 5, up to 20 and more than 20 requests back.

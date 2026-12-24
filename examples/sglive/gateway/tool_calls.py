@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from typing import Literal, TypedDict
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
+
+TAB_INDEX = TypeAdapter(int)
 
 
 class Parameters(TypedDict):
@@ -37,6 +39,21 @@ def tool_parameters(tools: list[ToolDefinition]) -> dict[str, dict[str, str]]:
     }
 
 
+def parse_tool_integer(
+    function_name: str, parameter_name: str, value: str | int | float
+) -> int:
+    """Only pixel values may have a fractional part."""
+    try:
+        if parameter_name == "index":
+            return TAB_INDEX.validate_python(value)
+        else:
+            return int(float(value))
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(
+            f"Invalid integer for {function_name}.{parameter_name}"
+        ) from exc
+
+
 def tool_action(name: str, arguments: dict[str, str | int]) -> dict[str, str | int]:
     if name == "answer":
         return {"action": "done", "answer": arguments.get("content", "")}
@@ -44,6 +61,32 @@ def tool_action(name: str, arguments: dict[str, str | int]) -> dict[str, str | i
         return {"action": "enter"}
     else:
         return {"action": name, **arguments}
+
+
+def validate_tool_call(
+    name: str,
+    arguments: object,
+    parameters: dict[str, dict[str, str]],
+) -> dict[str, str | int]:
+    """Reject unknown tools and invalid arguments before dispatch."""
+    if name not in parameters or not isinstance(arguments, dict):
+        raise ValueError(f"Invalid function call for {name}")
+    else:
+        fields = parameters[name]
+    # Desktop clicks may omit the target description, open_app an empty rest, and dictate an empty skip.
+    required = fields.keys() - {"element", "rest", "skip"}
+    if not required <= arguments.keys() <= fields.keys():
+        raise ValueError(f"Unexpected or missing arguments for {name}")
+    else:
+        validated: dict[str, str | int] = {}
+        for key, value in arguments.items():
+            if fields[key] == "integer" and type(value) in (int, float, str):
+                validated[key] = parse_tool_integer(name, key, value)
+            elif fields[key] == "string" and isinstance(value, str):
+                validated[key] = value
+            else:
+                raise ValueError(f"Invalid argument type for {name}.{key}")
+    return tool_action(name, validated)
 
 
 class FunctionCall(BaseModel):
@@ -64,28 +107,9 @@ class ToolCall(BaseModel):
 
     def action(self, parameters: dict[str, dict[str, str]]) -> dict[str, str | int]:
         """Reject unknown tools and invalid arguments before dispatch."""
-        name = self.function.name
-        arguments = json.loads(self.function.arguments)
-        if name not in parameters or not isinstance(arguments, dict):
-            raise ValueError(f"Invalid function call for {name}")
-        else:
-            fields = parameters[name]
-        # Desktop clicks may omit the target description, but never a coordinate.
-        required = fields.keys() - {"element"}
-        if not required <= arguments.keys() <= fields.keys():
-            raise ValueError(f"Unexpected or missing arguments for {name}")
-        else:
-            for key, value in arguments.items():
-                if fields[key] == "integer" and type(value) in (int, float, str):
-                    try:
-                        arguments[key] = int(float(value))
-                    except (ValueError, OverflowError) as exc:
-                        raise ValueError(f"Invalid integer for {name}.{key}") from exc
-                elif fields[key] == "string" and isinstance(value, str):
-                    continue
-                else:
-                    raise ValueError(f"Invalid argument type for {name}.{key}")
-        return tool_action(name, arguments)
+        return validate_tool_call(
+            self.function.name, json.loads(self.function.arguments), parameters
+        )
 
 
 class ToolCallDelta(BaseModel):

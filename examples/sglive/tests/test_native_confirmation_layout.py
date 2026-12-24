@@ -5,12 +5,12 @@ from __future__ import annotations
 import sys
 
 import pytest
-from gateway.bar import Bar, Phase
+from gateway.bar.state import Bar, Phase
 
 if sys.platform == "darwin":
     import AppKit
-    from gateway.bar_confirmation import ConfirmationContent
-    from gateway.bar_macos import confirmation_panel_frame
+    from gateway.bar.confirmation import ConfirmationContent
+    from gateway.bar.macos import confirmation_panel_frame
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
 LONG_TARGET = "Permanently delete this repository and all of its data"

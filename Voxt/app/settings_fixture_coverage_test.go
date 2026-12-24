@@ -58,7 +58,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	knownSections := map[string]bool{}
 	var expectedIDs, actualIDs []string
 	for _, section := range sections {
-		if section.id == "tasks" && sectionID != "tasks" && sectionID != "experimental" {
+		if section.id == "tasks" && sectionID != "tasks" && (sectionID != "experimental" || state.SGLiveAsk != "") {
 			continue
 		}
 		knownSections[section.id] = true
@@ -304,6 +304,15 @@ func checkSettingsExperimentalFixtures(t *testing.T, locale string, fixtures map
 	}
 	if next := experimental.Sessions[0]; next.Slot != 3 || next.Title != translator.T("Next session") || next.Recorder.DisplayedKeys != platformText("⌥Tab") {
 		t.Errorf("%s: next-session row is %+v", locale, next)
+	}
+	if experimental.SGLive != nil {
+		t.Errorf("%s: the SGLive section shows without a gateway", locale)
+	}
+	if on := requireSettingsDialogFixture(t, locale, fixtures, "settings-experimental-sglive"); on.Experimental.SGLive == nil || on.SGLiveAsk != "" {
+		t.Errorf("%s: the SGLive fixture lacks its section or asks", locale)
+	}
+	if ask := requireSettingsDialogFixture(t, locale, fixtures, "settings-experimental-sglive-question"); ask.Experimental.TasksOn || ask.SGLiveAsk == "" {
+		t.Errorf("%s: the SGLive question fixture has tasks on or does not ask", locale)
 	}
 }
 
