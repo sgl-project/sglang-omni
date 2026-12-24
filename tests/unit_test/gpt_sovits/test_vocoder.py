@@ -701,7 +701,7 @@ def test_ready_requests_keep_independent_budgets_and_seeded_rows(
         scheduler.enqueue(IncomingMessage(payload.request_id, "new_request", payload))
     results = {}
     with asyncio.Runner() as runner:
-        for expected in (["0", "2"], ["1"], ["3"], ["4"]):
+        for expected in (["0", "2", "4"], ["1"], ["3"]):
             batch = scheduler.collect_batch(scheduler.next_message())
             assert [message.request_id for message in batch] == expected
             scheduler.run_batch(batch, runner.get_loop())
@@ -823,10 +823,10 @@ def test_cuda_vocoder_groups_ready_rows_without_waiting_and_sorts_long_requests(
     assert [
         message.request_id
         for message in scheduler.collect_batch(scheduler.next_message())
-    ] == ["0", "1"]
+    ] == ["0", "3"]
+    assert scheduler.next_message().request_id == "1"
     long_request = scheduler.collect_batch(scheduler.next_message())
     assert [message.request_id for message in long_request] == ["2"]
-    assert scheduler.next_message().request_id == "3"
     result = scheduler.fn(long_request[0].data)
     model = synthesizers[1]
     assert model.batch_sizes == [1, 4]
@@ -923,11 +923,32 @@ def test_vocoder_keeps_incompatible_and_uncached_voices_in_arrival_order(
         scheduler.enqueue(IncomingMessage(payload.request_id, "new_request", payload))
     scheduler.abort("2")
     scheduler.enqueue(IncomingMessage("stop", "stop"))
-    for expected in (["0", "3"], ["1", "4"], ["5"], ["6"], ["7"], ["8"], ["9"]):
+    for expected in (["0", "3", "9"], ["1", "4"], ["5"], ["6"], ["7"], ["8"]):
         batch = scheduler.collect_batch(scheduler.next_message())
         assert [message.request_id for message in batch] == expected
     assert scheduler.next_message().type == "stop"
     assert not scheduler.is_aborted("2")
+
+
+def test_vocoder_batches_the_oldest_request_with_the_closest_lengths(
+    synthesizers: tuple[RecordingSynthesizer, RecordingV5Synthesizer],
+    tmp_path: Path,
+) -> None:
+    """A batch takes the closest lengths from a bounded part of the queue."""
+    scheduler = stages.create_vocoder_executor(
+        checkpoint_directory(tmp_path, "v2ProPlus"),
+        device="cpu",
+        **vocoder_factory_arguments("float32"),
+    )
+    scheduler.max_batch_size = 3
+    for index, length in enumerate((5, 90, 9, 40, 7, 60, 30, 5)):
+        payload = vocoder_payload([1] * length, "v2ProPlus")
+        payload.request_id = str(index)
+        payload.data.vocoder_reference_key = "voice"
+        scheduler.enqueue(IncomingMessage(payload.request_id, "new_request", payload))
+    for expected in (["0", "4", "2"], ["1", "5", "3"], ["6", "7"]):
+        batch = scheduler.collect_batch(scheduler.next_message())
+        assert [message.request_id for message in batch] == expected
 
 
 def test_vocoder_pipelines_non_streaming_batches_into_single_wav_result(

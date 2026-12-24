@@ -81,6 +81,13 @@ class GPTSoVITSState:
     stream_event: torch.cuda.Event | None = None
 
     @property
+    def longest_sentence_tokens(self) -> int:
+        return max(
+            0 if sentence.semantic_ids is None else sentence.semantic_ids.numel()
+            for sentence in self.sentences
+        )
+
+    @property
     def prompt_frames(self) -> int:
         """V5 has one prompt boundary per batch. V2 uses a fixed-size timbre vector."""
         if self.reference_mel is None:
