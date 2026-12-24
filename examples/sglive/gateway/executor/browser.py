@@ -396,6 +396,10 @@ class BrowserActions:
                 )
             await select.select_option(label=match)
         elif kind == "scroll":
+            if "x" in action:
+                if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
+                    raise PlaywrightError("Scroll outside the captured display")
+                self.page.mouse.move(*self.pixel(action))
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
             await press_shortcut(self.page, action["key"])

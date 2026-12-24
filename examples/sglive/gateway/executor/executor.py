@@ -920,7 +920,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         if MACOS:
-                            if action["action"] == "scroll":
+                            if action["action"] == "scroll" and "x" not in action:
                                 desktop_point = self.page.pointer_position(fence)
                             else:
                                 pass

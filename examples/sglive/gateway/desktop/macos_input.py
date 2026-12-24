@@ -241,6 +241,15 @@ async def drag(
         post(up_event)
 
 
+async def hover(x: float, y: float) -> None:
+    post(
+        Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft
+        )
+    )
+    await asyncio.sleep(HOVER_S)
+
+
 def scroll(pixels: int) -> None:
     event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
     # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.

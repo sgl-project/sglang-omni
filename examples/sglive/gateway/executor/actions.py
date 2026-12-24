@@ -123,6 +123,7 @@ DRAG_COORDINATES_LINE = re.compile(
     re.IGNORECASE,
 )
 DRAW_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\S.*)$")
+SCROLL_AT_LINE = re.compile(rf"^{DRAG_POINT}(?:\s*,\s*|\s+)([+-]?\d+)(?:\s+.*)?$")
 HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 CLICK_KEY = "|".join(CLICK_KEYS)
@@ -243,6 +244,10 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"no option: {line!r}")
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
+    elif kind == "scroll" and DESKTOP and (scroll_match := SCROLL_AT_LINE.match(rest)):
+        # Note (Jiaxin Deng): a name after it is dropped. A scroll presses nothing, so "Buy" must not ask to confirm it.
+        x, y, dy = map(int, scroll_match.groups())
+        return {"action": "scroll", "x": x, "y": y, "dy": dy}
     elif kind == "scroll":
         return {"action": "scroll", "dy": int(SCROLL_DY_PREFIX.sub("", rest))}
     elif kind == "tab":

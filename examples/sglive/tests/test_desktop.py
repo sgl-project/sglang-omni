@@ -13,6 +13,7 @@ import time
 from array import array
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
@@ -4768,6 +4769,170 @@ def test_an_action_waits_for_the_screen_to_follow(
     page, target, log = quartz_page
     asyncio.run(page.act(target, action))
     assert log[-1] == getattr(macos, settle)
+
+
+@pytest.mark.parametrize(
+    "line,point",
+    [
+        ("scroll 950 500 300", (950, 500)),
+        ("scroll 950,500 300", (950, 500)),
+        ("scroll 950, 500, 300 Buy tickets", (950, 500)),
+        ("scroll 300", None),
+        ("scroll 950 500", "unreadable"),
+    ],
+)
+def test_a_scroll_line_says_where(
+    monkeypatch: pytest.MonkeyPatch, line: str, point
+) -> None:
+    where = {"x": point[0], "y": point[1]} if isinstance(point, tuple) else {}
+    for desktop in (True, False):
+        patch_all(monkeypatch, "executor", "DESKTOP", desktop)
+        # The browser prompt has only the form without a place.
+        if point == "unreadable" or (where and not desktop):
+            with pytest.raises(ValueError):
+                executor_actions.parse_action(line)
+        else:
+            assert executor_actions.parse_action(line) == {
+                "action": "scroll",
+                **where,
+                "dy": 300,
+            }
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_scroll_moves_the_pointer_to_its_place_without_a_click(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, log = quartz_page
+    quartz, posted = macos_input.Q, []
+    post = quartz.CGEventPost
+
+    def record(tap, event) -> None:
+        posted.append(event)
+        post(tap, event)
+
+    monkeypatch.setattr(quartz, "CGEventPost", record)
+    action = {"action": "scroll", "x": 900, "y": 500, "dy": 300}
+    result = asyncio.run(page.act(target, action))
+    assert log == ["move", macos_input.HOVER_S, "wheel", macos.SETTLE_S]
+    assert tuple(quartz.CGEventGetLocation(posted[0])) == (90, 50)
+    assert result["desktop_point"] == (90, 50)
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback, monitor.generation = Mock(), 0
+    for event in posted:
+        monitor.receive(None, quartz.CGEventGetType(event), event, None)
+    monitor.callback.assert_not_called()
+    assert monitor.generation == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_input_during_the_hover_cancels_a_scroll(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, log = quartz_page
+
+    async def user_clicks(seconds: float) -> None:
+        page.monitor.generation += seconds == macos_input.HOVER_S
+
+    monkeypatch.setattr(asyncio, "sleep", user_clicks)
+    with pytest.raises(PlaywrightError, match="interrupted by user input"):
+        asyncio.run(
+            page.act(target, {"action": "scroll", "x": 900, "y": 500, "dy": 300})
+        )
+    assert log == ["move"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+def test_a_scroll_waits_for_the_panel_over_its_place(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, _ = quartz_page
+    page.pointer_bar = Mock(process=Mock(pid=42))
+    monkeypatch.setattr(
+        macos, "window_frames", lambda *args, **kwargs: [(80, 40, 100, 60)]
+    )
+    # The pointer itself is away from the panel.
+    monkeypatch.setattr(macos.Q, "CGEventGetLocation", lambda _: (5.0, 5.0))
+    scroll = {"action": "scroll", "x": 900, "y": 500, "dy": 300}
+    assert page.panel_overlaps(target, scroll)
+    assert not page.panel_overlaps(target, {**scroll, "x": 100})
+    assert not page.panel_overlaps(target, {"action": "scroll", "dy": 300})
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("x", [900, 1200])
+def test_a_scroll_never_asks_first(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, x: int
+) -> None:
+    """Neither for what is under its place nor for the name after it; a place off the display fails as it is done."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, log = quartz_page
+    page.pointer_bar = Mock(process=Mock(pid=42))
+    monkeypatch.setattr(macos, "window_frames", lambda *args, **kwargs: [])
+    monkeypatch.setattr(ax, "hit", lambda x, y: "Buy now")
+    monkeypatch.setattr(ax, "pressed_labels", lambda element: [element])
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+
+    runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+    runner.may_act.set()
+    action = runner.read_action(f"scroll {x} 500 300 Buy now")
+    assert asyncio.run(runner.allowed(action, target))
+    confirm.assert_not_awaited()
+    run = page.act(target, action, expected_hits=runner.approved_desktop_hits)
+    if x > 1000:
+        with pytest.raises(PlaywrightError, match="outside the captured display"):
+            asyncio.run(run)
+        assert not log
+    else:
+        asyncio.run(run)
+        assert "wheel" in log
+
+
+def test_only_the_desktop_scroll_tool_takes_a_place() -> None:
+    """The tool lists are made at import, so each mode is read in a process of its own."""
+    script = (
+        "import sys; from gateway import config; config.settings = config.from_command_line();"
+        "from gateway.executor import actions; from gateway.tool_calls import ToolCall;"
+        "call = ToolCall(function={'name': 'scroll', 'arguments': sys.stdin.read()});"
+        "print(call.action(actions.EXECUTOR_PARAMETERS))"
+    )
+    for mode, arguments in (
+        ("--desktop", {"x": 750, "y": 500, "dy": 300}),
+        ("--no-desktop", {"dy": 300}),
+    ):
+        reply = subprocess.run(
+            [sys.executable, "-c", script, mode],
+            input=json.dumps(arguments),
+            cwd=Path(gateway.__path__[0]).parent,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert reply.stdout.strip() == str({"action": "scroll", **arguments})
+
+
+def test_a_windows_scroll_moves_the_pointer_to_its_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    mouse = Mock(wheel=AsyncMock())
+    agent = Executor(
+        "", "deepseek-chat", Tabs([Mock(mouse=mouse)]), AsyncMock(), AsyncMock()
+    )
+    agent.image_size = (1280, 800)
+    asyncio.run(agent.execute(agent.read_action("scroll 960 200 300")))
+    assert [call[0] for call in mouse.mock_calls] == ["move", "wheel"]
+    mouse.move.assert_called_once_with(960, 200)
+    mouse.wheel.assert_awaited_once_with(0, 300)
+    mouse.reset_mock()
+    with pytest.raises(PlaywrightError, match="outside the captured display"):
+        asyncio.run(agent.execute(agent.read_action("scroll 1400 200 300")))
+    asyncio.run(agent.execute(agent.read_action("scroll 300")))
+    mouse.move.assert_not_called()
+    mouse.wheel.assert_awaited_once_with(0, 300)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

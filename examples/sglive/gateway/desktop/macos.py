@@ -23,6 +23,7 @@ from gateway.desktop.macos_input import (
     click,
     drag,
     hold,
+    hover,
     keypress,
     modifier_flags,
     scroll,
@@ -719,7 +720,7 @@ class DesktopPage:
         bar = self.pointer_bar
         if bar is None:
             return False
-        if action["action"] == "scroll":
+        if action["action"] == "scroll" and "x" not in action:
             point = self.pointer_location()
             if point is None:
                 return False
@@ -815,6 +816,9 @@ class DesktopPage:
     async def settled_action_hits(
         self, target: Target, action: dict
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
+        if action["action"] == "scroll":
+            # Note (Jiaxin Deng): it presses nothing, and a point off the grid fails in act, where the model sees the error.
+            return (None,)
         if action["action"] in ("click", "double_click", "drag") and not on_grid(
             action
         ):
@@ -1046,7 +1050,12 @@ class DesktopPage:
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
-                point = self.pointer_position(target)
+                if "x" in action:
+                    point = target.point(action["x"], action["y"])
+                    await hover(*point)
+                    await still_ours()
+                else:
+                    point = self.pointer_position(target)
                 scroll(action["dy"])
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer", "desktop_point": point}
