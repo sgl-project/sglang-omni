@@ -168,6 +168,9 @@ public enum ScreenReason {
     /// The user spoke in another app than the one in front. In the data of
     /// screen.look's error.
     public static let anotherApp = "another_app"
+    /// macOS asks the user something (SystemPrompts). In the data of the
+    /// error of screen.look.
+    public static let systemPrompt = "system_prompt"
 }
 
 public enum ScreenVia {

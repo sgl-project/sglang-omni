@@ -99,9 +99,12 @@ const (
 )
 
 // Why an act was refused. ScreenAnotherApp is in the data of the error of
-// screen.look: the user spoke in another app than the one in front.
+// screen.look: the user spoke in another app than the one in front. So is
+// ScreenSystemPrompt: macOS asks the user for a permission, a password or the
+// keychain in a dialog that only the user may answer.
 const (
-	ScreenAnotherApp = "another_app"
+	ScreenAnotherApp   = "another_app"
+	ScreenSystemPrompt = "system_prompt"
 
 	ScreenCancelled = "cancelled"  // job.cancel came first
 	ScreenUserInput = "user_input" // the user clicked, typed or scrolled since screen.watch
