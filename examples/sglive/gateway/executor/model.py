@@ -11,6 +11,7 @@ import anthropic
 import httpx
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
+    KIMI_CONTROL_CLICK,
     TOOL_CALL,
     ActionText,
     is_command,
@@ -301,6 +302,7 @@ class ModelCalls:
         # Before the request, so a step that is interrupted or fails is in the log too.
         self.dump_told(text)
         pending, yielded, done, leaked = "", 0, None, False
+        kimi_reply: list[str] | None = [] if "kimi" in self.model.lower() else None
         action_text = ActionText()
         # A type or append line and the lines of its text after it, until the next command.
         held: list[str] = []
@@ -335,7 +337,12 @@ class ModelCalls:
                 pass
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
-                    pending += action_text.feed(delta)
+                    content = action_text.feed(delta)
+                    if kimi_reply is not None and not yielded:
+                        kimi_reply.append(content)
+                    else:
+                        pass
+                    pending += content
                     while "</think>" in pending and not self.reasoning:
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
                         # unfinished work. As a stop string it would also end a model that thinks before it acts.
@@ -431,6 +438,14 @@ class ModelCalls:
             ).strip()
         elif is_command(pending) and yielded < MAX_LINES:
             yield self.read_line(pending)
+        elif not yielded and kimi_reply:
+            # note (caimingshuo): Kimi sometimes wraps a numbered click in a computer call. Only accept
+            # a single complete call, since separate coordinates have no established scale here.
+            match = KIMI_CONTROL_CLICK.fullmatch("".join(kimi_reply))
+            if match:
+                yield self.read_line(match.group(1))
+            else:
+                pass
 
     async def ask_for_action(
         self,
