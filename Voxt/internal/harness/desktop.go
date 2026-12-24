@@ -14,7 +14,7 @@ import (
 
 // The plugin calls private dsh APIs. Test each release before accepting it.
 const (
-	DesktopVersion = "0.3.0-rc.2"
+	DesktopVersion = "0.3.0-rc.5"
 	desktopName    = "DeepSeek Harness.app"
 	desktopCLI     = "/Contents/Resources/runtime/cli/bin/dsh"
 )
@@ -56,7 +56,8 @@ func desktopAt(root string) (string, error) {
 	case err != nil:
 		return "", ErrDesktopInvalid
 	case strings.HasPrefix(version, "0.1."), strings.HasPrefix(version, "0.2."),
-		strings.HasPrefix(version, "0.3.0-alpha."), strings.HasPrefix(version, "0.3.0-beta."), version == "0.3.0-rc.1":
+		strings.HasPrefix(version, "0.3.0-alpha."), strings.HasPrefix(version, "0.3.0-beta."),
+		version == "0.3.0-rc.1", version == "0.3.0-rc.2", version == "0.3.0-rc.3", version == "0.3.0-rc.4":
 		return bundle + desktopCLI, ErrDesktopOld
 	case version != DesktopVersion:
 		return "", ErrDesktopUnknown
