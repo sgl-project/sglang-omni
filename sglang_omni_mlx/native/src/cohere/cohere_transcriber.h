@@ -24,7 +24,8 @@ struct CohereOptions {
   std::string language = "en";
   // Punctuation and casing.
   bool use_punctuation = true;
-  // One budget shared by every chunk; zero is the decoder's context.
+  // One budget the chunks share in order; zero gives each chunk the decoder's
+  // context, so audio of any length is transcribed to its end.
   int max_new_tokens = 0;
   // Zero decodes greedily.
   float temperature = 0.0f;

@@ -115,9 +115,9 @@ CohereTranscriber::Transcribe(const std::vector<float> &samples,
     } else {
     }
   }
-  decode_options.max_new_tokens = options.max_new_tokens != 0
-                                      ? options.max_new_tokens
-                                      : model_.config().max_sequence_length;
+  decode_options.max_new_tokens =
+      options.max_new_tokens != 0 ? std::optional<int>(options.max_new_tokens)
+                                  : std::nullopt;
   decode_options.temperature = options.temperature;
   omni_common::TranscriptionResult result;
   // Note (khazic): the language actually decoded: an unknown one decodes as
