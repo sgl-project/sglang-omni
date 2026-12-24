@@ -21,7 +21,7 @@ from gateway.executor.actions import AIMED, ENDS_STEP, presses_focused, same_act
 from gateway.executor.browser import BrowserActions, WaitCapture, released_on_cancel
 from gateway.executor.checks import PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
-from gateway.executor.model import REQUEST, ModelCalls
+from gateway.executor.model import REQUEST, ModelCalls, wait_after
 from gateway.executor.options import (
     CLIENT,
     DESKTOP,
@@ -306,6 +306,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         ):
             needs_settle = False
             skipped_step, skips = None, 0
+            lost_replies = 0
             for step in range(MAX_STEPS):
                 if step and self.may_act.is_set():
                     await self.emit(
@@ -729,7 +730,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         decision_surface, sample, after_action=after_action
                     )
                     after_action = False
-                async with aclosing(response) as stream:
+                async with aclosing(self.until_lost(response)) as stream:
                     async for action, call in stream:
                         model_ms = (time.perf_counter() - started) * 1000
                         line = (
@@ -1357,6 +1358,22 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             for word in ("FAILED:", "UNSURE:")
                         ):
                             break
+                if self.lost_reply is None:
+                    lost_replies = 0
+                else:
+                    pause_s = wait_after(self.lost_reply, lost_replies)
+                    # Note (Jiaxin Deng): this run does not know what the draft did and would do it again; the gateway plans the rest anew.
+                    planned_without_draft = (
+                        self.drafted and not self.metrics and await self.drafted
+                    )
+                    if pause_s is None or planned_without_draft:
+                        raise self.lost_reply
+                    # Note (Jiaxin Deng): what ran before the break is in the history and the next step looks again, so nothing is done twice.
+                    logger.warning(
+                        f"Lost the model's reply, looking again in {pause_s} s: {self.lost_reply!r}"
+                    )
+                    lost_replies += 1
+                    await asyncio.sleep(pause_s)
                 if pending_question is not None:
                     # Note (Jinyan): release the model stream before a human may take minutes to answer.
                     await self.may_act.wait()
@@ -1411,6 +1428,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if not calls:
                     if self.stopped.is_set():
                         return None
+                    elif self.lost_reply is not None:
+                        continue
+                    else:
+                        pass
                     # Note (Jiaxin Deng): a reply with no command line used to loop silently until the step cap.
                     await self.emit(
                         {
