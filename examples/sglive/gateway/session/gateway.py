@@ -280,7 +280,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             description = " ".join(
                 str(value)
                 for name, value in event["action"].items()
-                if name not in ("x", "y", "to_x", "to_y")
+                if name not in ("x", "y", "to_x", "to_y", "path")
             )
             if event.get("status") == "failed":
                 description = f"FAILED: {event.get('message', '')}: {description}"
