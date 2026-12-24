@@ -7,7 +7,7 @@ import httpx
 import pytest
 from gateway.executor import browser as executor_browser
 from gateway.executor import options
-from gateway.executor.actions import is_checkout
+from gateway.executor.actions import is_checkout, is_command, parse_action
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
@@ -728,3 +728,60 @@ def test_the_next_step_of_a_checkout_is_not_called_a_repeat() -> None:
         assert len(asked) == 2 and not any("again" in action for action in asked)
 
     on_shop({SHOP: START.replace("Start", "Continue")}, check)
+
+
+@pytest.mark.parametrize(
+    "line,asks",
+    [
+        ("ask click 500 500 Subscribe", True),
+        ("ask enter", True),
+        ("click 500 500 Subscribe", False),
+        # Without the mark, the word list still counts.
+        ("click 500 500 Send", True),
+    ],
+)
+def test_the_mark_of_the_model_adds_a_question(
+    monkeypatch: pytest.MonkeyPatch, line: str, asks: bool
+) -> None:
+    replies = [f"{line}\n", "done"]
+    asked: list[dict] = []
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page) -> None:
+        async def refuse(action: dict) -> bool:
+            asked.append(action)
+            return False
+
+        await page.focus("button")
+        runner = Executor("", "local", Tabs([page]), no_events, refuse)
+        runner.may_act.set()
+        await runner.run("subscribe me")
+        assert bool(asked) == asks
+        # Refused, so not pressed.
+        assert await page.title() == ("" if asks else "pressed")
+
+    run_on_page(
+        "<button onclick=\"document.title='pressed'\" "
+        'style="position:fixed;inset:0">Subscribe</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("line", ["ask type hello", "ask done", "ask question Which?"])
+def test_a_mark_on_a_line_that_presses_nothing_is_refused(line: str) -> None:
+    # As a command that cannot be read, the model gets it back; as prose it would be dropped without a word.
+    assert is_command(line)
+    with pytest.raises(ValueError):
+        parse_action(line)
+
+
+def test_a_marked_action_ends_a_typed_text_but_a_sentence_does_not() -> None:
+    assert is_command("ask click 640 400 Send", in_text=True)
+    assert is_command("ask enter", in_text=True)
+    for line in ("ask key customers for feedback", "ask open questions first"):
+        assert not is_command(line, in_text=True)

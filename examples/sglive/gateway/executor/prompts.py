@@ -83,6 +83,9 @@ can afford, key e ends the turn; then wait."""
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
 HELD_CLICK_RULE = """
 To select several items of a list together, hold a key during the click: click {key} X Y NAME adds one item to the selection, click Shift X Y NAME selects everything from the last clicked item to this one."""
+# After every other line too, for the same reason.
+ASK_RULE = """
+Put ask in front of an action that itself spends money, sends or publishes something, or cannot be undone: ask click X Y Subscribe, or ask enter in a chat. The user is then asked before it runs. Do not put it in front of steps that only lead there, such as opening, typing, choosing, searching or adding to a cart."""
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
@@ -148,6 +151,7 @@ DRAW_PROMPT = (
 )
 if MACOS or not DESKTOP:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
+SYSTEM_PROMPT += ASK_RULE
 TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
