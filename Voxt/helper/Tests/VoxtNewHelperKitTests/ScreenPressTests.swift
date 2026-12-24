@@ -306,9 +306,9 @@ final class ScreenPressTests: XCTestCase {
         act.gate.deliver("a", done)
         XCTAssertTrue(act.gate.cancel("a"))
         XCTAssertEqual(act.answers, [done])
-        try act.begin("b")
+        try act.begin()
         XCTAssertNil(act.press())
-        XCTAssertTrue(act.gate.cancel("b"))
+        XCTAssertTrue(act.gate.cancel("a"))
         XCTAssertEqual(act.answers.last?.result, ScreenOutcome.unsure, "nothing is left of the act before")
     }
 
