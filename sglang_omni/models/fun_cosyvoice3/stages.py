@@ -1806,10 +1806,12 @@ def create_sglang_tts_engine_executor(
     server_args_overrides: Mapping[str, object] | None = None,
     onnx_intra_op_threads: int = 16,
     token_hop_len: int = TOKEN_HOP_LEN,
+    enable_async_decode: bool = True,
 ) -> OmniScheduler[CosyVoice3SGLangRequestData]:
     return FunCosyVoice3EngineBuilder(
         token_hop_len=token_hop_len,
         onnx_intra_op_threads=onnx_intra_op_threads,
+        enable_async_decode=enable_async_decode,
     ).build(
         model_path,
         device=device,

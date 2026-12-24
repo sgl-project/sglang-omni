@@ -10,7 +10,6 @@ from typing import Generic, TypeVar
 
 import numpy as np
 import torch
-from sglang.srt.utils import is_pin_memory_available
 
 from sglang_omni.models.fun_cosyvoice3.packed_dit import PackedDiT
 from sglang_omni.models.fun_cosyvoice3.prefix_cache import (
@@ -24,7 +23,10 @@ from sglang_omni.models.fun_cosyvoice3.prefix_cache import (
     run_prefix_solve,
 )
 from sglang_omni.models.fun_cosyvoice3.prefix_conditioning import PrefixConditioning
-from sglang_omni.models.fun_cosyvoice3.solve_graph_capture import SolveGraphCapture
+from sglang_omni.models.fun_cosyvoice3.solve_graph_capture import (
+    SolveGraphCapture,
+    StagedUploads,
+)
 from sglang_omni.platforms.device_graph import ReplayableGraph
 
 RowsT = TypeVar("RowsT")
@@ -35,36 +37,6 @@ class CapturedPrefixSolve:
     layout: PrefixStepLayout
     graph: ReplayableGraph
     output: torch.Tensor
-
-
-class StagedUploads:
-    """Host vectors filled in turn and copied to one device vector. A vector is reused
-    after its copy has run, which the stream does before the solve that reads it."""
-
-    # note (XXXXRT): inference tensors, as the prefix warmup's are; others would compile the solve again at its first capture.
-    @torch.inference_mode()
-    def __init__(self, size: int, device: torch.device) -> None:
-        self.device_vector = torch.zeros(size, dtype=torch.int64, device=device)
-        self.host_vectors = [
-            torch.empty(
-                size, dtype=torch.int64, pin_memory=is_pin_memory_available(device)
-            )
-            for _ in range(2)
-        ]
-        device_module = torch.get_device_module(device)
-        self.copy_done = [device_module.Event() for _ in self.host_vectors]
-        self.turn = 0
-
-    def next_host_vector(self) -> np.ndarray:
-        self.turn = 1 - self.turn
-        self.copy_done[self.turn].synchronize()
-        return self.host_vectors[self.turn].numpy()
-
-    def upload(self, size: int) -> None:
-        self.device_vector[:size].copy_(
-            self.host_vectors[self.turn][:size], non_blocking=True
-        )
-        self.copy_done[self.turn].record()
 
 
 class PrefixCudaGraphRunner(Generic[RowsT]):
