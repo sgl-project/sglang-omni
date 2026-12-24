@@ -367,7 +367,7 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 		}
 	}
 	switch s.Reason {
-	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveMoved, reasonSGLivePrompt, reasonSGLiveError:
+	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveUnseen, reasonSGLiveMoved, reasonSGLivePrompt, reasonSGLiveError:
 		problem := again(sgliveProblem(translator, s.Reason))
 		if s.Err != nil {
 			problem.Detail = s.Err.Error()

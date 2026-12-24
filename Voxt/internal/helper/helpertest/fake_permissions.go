@@ -25,7 +25,7 @@ func (f *fake) requestPermission(m proto.Message) {
 	case proto.PermissionAccessibility, proto.PermissionSystemAudio:
 	case proto.PermissionScreenRecording:
 		f.mu.Lock()
-		f.screen = true
+		f.screen = !f.has("deny-screen")
 		f.mu.Unlock()
 	case proto.PermissionSpeechRecognition:
 		f.mu.Lock()

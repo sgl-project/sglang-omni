@@ -171,6 +171,8 @@ func sgliveProblem(translator *i18n.Translator, reason harness.Reason) string {
 		return translator.T("SGLive could not reach its model. Check that the model server is running.")
 	case reasonSGLiveScreen:
 		return translator.T("SGLive could not read or use the screen.")
+	case reasonSGLiveUnseen:
+		return translator.T("SGLive did not start, because Voxt may not record the screen. Allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, then try again. If that does not help, quit and reopen Voxt.")
 	case reasonSGLiveMoved:
 		return translator.T("Another app or a system dialog is in front, so SGLive did nothing. Go back to the app where you spoke, then try again.")
 	case reasonSGLivePrompt:
