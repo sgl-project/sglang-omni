@@ -1541,6 +1541,7 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
     [
         ("voxt", "v", 0, 1),
         ("voxt", "return", 0, 1),
+        ("voxt", "escape", 1, 1),
         ("gateway", "v", 0, 0),
         ("none", "v", 1, 1),
         ("none", "escape", 1, 1),
@@ -1550,7 +1551,7 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
 def test_a_voxt_paste_makes_the_task_look_again_and_does_not_stop_it(
     mark: str, key: str, stops: int, generation: int
 ) -> None:
-    """A key that Voxt posts changes the screen. A key of the user, or of another app, still stops the task."""
+    """A dictation that Voxt pasted with Command+V stopped the running task. A key of the user, or of another app, still stops it."""
     q = macos_input.Q
     marks = {
         "voxt": 0x564F5854,
@@ -1558,29 +1559,18 @@ def test_a_voxt_paste_makes_the_task_look_again_and_does_not_stop_it(
         "none": 0,
         "other": 0x41555241,
     }
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback = Mock()
+    monitor.generation = 0
+    monitor.ignored_process_id = monitor.client_process_id = None
+    event = q.CGEventCreateKeyboardEvent(None, macos_input.KEYS[key], True)
+    q.CGEventSetFlags(event, q.kCGEventFlagMaskCommand if key == "v" else 0)
+    q.CGEventSetIntegerValueField(event, q.kCGEventSourceUserData, marks[mark])
 
-    async def run() -> int:
-        gateway = Gateway()
-        gateway.stop = AsyncMock()
-        gateway.task = asyncio.create_task(asyncio.sleep(60))
-        monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
-        monitor.callback = gateway.on_input
-        monitor.generation = 0
-        monitor.composing = False
-        monitor.ignored_process_id = monitor.client_process_id = None
-        event = q.CGEventCreateKeyboardEvent(None, macos_input.KEYS[key], True)
-        q.CGEventSetFlags(event, q.kCGEventFlagMaskCommand if key == "v" else 0)
-        q.CGEventSetIntegerValueField(event, q.kCGEventSourceUserData, marks[mark])
-        try:
-            monitor.receive(None, q.kCGEventKeyDown, event, None)
-            await asyncio.sleep(0)
-            assert gateway.stop.await_count == stops
-            assert not gateway.task.done()
-        finally:
-            gateway.task.cancel()
-        return monitor.generation
+    monitor.receive(None, q.kCGEventKeyDown, event, None)
 
-    assert asyncio.run(run()) == generation
+    assert monitor.callback.call_count == stops
+    assert monitor.generation == generation
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS physical input")

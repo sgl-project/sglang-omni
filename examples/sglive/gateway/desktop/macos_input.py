@@ -358,13 +358,8 @@ class InputMonitor:
             self.generation += 1
             self.callback(True)
         elif (
-            Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
-            == VOXT_MARKER
-        ):
-            # A Voxt paste changes the screen, so a planned action must look again,
-            # but the user did not take over, so the task goes on.
-            self.generation += 1
-        elif Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) != MARKER:
+            mark := Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
+        ) != MARKER:
             is_escape = (
                 kind == Q.kCGEventKeyDown
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
@@ -406,6 +401,9 @@ class InputMonitor:
             if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(
                 event, Q.kCGScrollWheelEventMomentumPhase
             ):
+                return
+            # A key that Voxt posts itself, such as the Command+V of a dictation, changes the screen, so a planned action must look again, but the user did not take over, so the task goes on.
+            if mark == VOXT_MARKER and not is_escape:
                 return
             self.callback(is_escape, is_bar_input)
 
