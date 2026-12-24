@@ -283,6 +283,35 @@ def split_cpu_placement(
                 pass
         else:
             topology_patches.add(patch)
+    for key, patch in winners.items():
+        parts = key.split(".")
+        if (
+            len(parts) != 3
+            or parts[0] != "stages"
+            or parts[2] != "tp_size"
+            or f"stages.{parts[1]}.gpu" in winners
+        ):
+            continue
+        else:
+            pass
+        name = parts[1]
+        stage = config.stage_named(name)
+        rank_count = patch.value
+        if rank_count == stage.tp_size:
+            continue
+        else:
+            pass
+        logical_ids = list(range(rank_count)) if rank_count > 1 else 0
+        topology_patches.add(
+            ConfigPatch.create(
+                f"stages.{name}.gpu",
+                logical_ids,
+                patch.source,
+                root=type(config),
+                layer=patch.layer,
+                specificity=patch.specificity,
+            )
+        )
     return topology_patches, stage_gpus
 
 

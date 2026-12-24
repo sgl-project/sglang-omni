@@ -2089,3 +2089,49 @@ def test_cpu_cli_nodes_do_not_change_shared_gpu_topology(
         assert len(groups) == 1 and groups[0].gpu_id == 0
     else:
         assert config.stage_named("thinker").gpu == [0, 1]
+
+
+@pytest.mark.parametrize("numa_map", [None, "thinker=0+1"], ids=["automatic", "mapped"])
+def test_cpu_cli_tp_size_without_gpu_flag_uses_logical_gpu_ids(
+    monkeypatch, nodes, numa_map
+) -> None:
+    manager = ConfigManager(Qwen3OmniSpeechPipelineConfig(model_path="test"))
+    monkeypatch.setattr(
+        ConfigManager, "from_model_path", lambda *args, **kwargs: manager
+    )
+    monkeypatch.setattr(serve, "current_platform", CPUOmniPlatform())
+    if numa_map is None:
+        monkeypatch.delenv(_MAP, raising=False)
+    else:
+        monkeypatch.setenv(_MAP, numa_map)
+    launch = Mock()
+    monkeypatch.setattr(serve, "launch_server", launch)
+
+    result = CliRunner().invoke(
+        app,
+        ["serve", "--model-path", "test", "--thinker.tp_size", "2"],
+    )
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    config = launch.call_args.args[0]
+    thinker = config.stage_named("thinker")
+    assert thinker.tp_size == 2
+    assert thinker.gpu == [0, 1]
+    assert cpu_numa.STAGE_NODES_ENV not in thinker.env
+    planner = cpu_numa.NumaPlacementPlan()
+    worker_env = {_MAP: numa_map} if numa_map is not None else {}
+    for rank in range(2):
+        planner.threads_bind_env(
+            process_name=f"thinker_tp{rank}",
+            stage_names=["thinker"],
+            tp_size=thinker.tp_size,
+            tp_rank=rank,
+            env=worker_env,
+        )
+    thinker_nodes = {
+        node for nodes in planner.nodes_by_process_name.values() for node in nodes
+    }
+    if numa_map is None:
+        assert len(thinker_nodes) == 2
+    else:
+        assert thinker_nodes == {0, 1}
