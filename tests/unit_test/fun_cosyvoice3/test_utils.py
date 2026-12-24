@@ -19,6 +19,8 @@ from sglang_omni.models.fun_cosyvoice3.sglang_model import (
     VOCAB_SIZE,
 )
 from sglang_omni.models.fun_cosyvoice3.utils import build_llm_prompt_embeddings
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 
 
 def speech_embed(ids: torch.Tensor) -> torch.Tensor:
@@ -126,6 +128,7 @@ def test_cosyvoice3_reference_encoders_pin_onnx_providers(
         InferenceSession=fake_session,
     )
     monkeypatch.setitem(sys.modules, "onnxruntime", fake_onnxruntime)
+    monkeypatch.setattr(utils, "current_platform", CUDAOmniPlatform())
 
     utils.SpeechTokenizerV3("speech_tokenizer_v3.onnx", device="cuda:0")
     utils.SpeechTokenizerV3("speech_tokenizer_v3.onnx", device="cpu")
@@ -140,3 +143,45 @@ def test_cosyvoice3_reference_encoders_pin_onnx_providers(
         ["CPUExecutionProvider"],
     ]
     assert session_configs == [{}, {}, {"session.intra_op.allow_spinning": "0"}]
+
+
+@pytest.mark.parametrize(
+    ("available_providers", "expected_providers"),
+    [
+        (["AzureExecutionProvider", "CPUExecutionProvider"], ["CPUExecutionProvider"]),
+        (
+            ["ROCMExecutionProvider", "CPUExecutionProvider"],
+            ["ROCMExecutionProvider", "CPUExecutionProvider"],
+        ),
+    ],
+)
+def test_cosyvoice3_speech_tokenizer_selects_rocm_compatible_onnx_providers(
+    monkeypatch: pytest.MonkeyPatch,
+    available_providers: list[str],
+    expected_providers: list[str],
+) -> None:
+    """ROCm uses the cuda device prefix without CUDAExecutionProvider, so providers follow available ROCm or CPU ORT providers."""
+    captured: list[list[str | tuple[str, dict[str, str]]]] = []
+
+    class SessionOptions:
+        pass
+
+    def fake_session(
+        model_path: str,
+        sess_options: SessionOptions,
+        providers: list[str | tuple[str, dict[str, str]]],
+    ) -> None:
+        captured.append(providers)
+
+    fake_onnxruntime = types.SimpleNamespace(
+        SessionOptions=SessionOptions,
+        GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_ALL=99),
+        InferenceSession=fake_session,
+        get_available_providers=lambda: available_providers,
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_onnxruntime)
+    monkeypatch.setattr(utils, "current_platform", ROCMOmniPlatform())
+
+    utils.SpeechTokenizerV3("speech_tokenizer_v3.onnx", device="cuda:0")
+
+    assert captured == [expected_providers]
