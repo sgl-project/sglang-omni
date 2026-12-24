@@ -1,0 +1,92 @@
+"""Finds the control that a click names, and tells whether it is still the same one."""
+
+from __future__ import annotations
+
+import io
+import re
+
+from gateway.executor.options import VIEWPORT
+from PIL import Image, ImageChops
+
+# Words a model uses for a control's kind rather than its label, and tags that contain every label on a page.
+GENERIC = set(
+    "the field input box button link text area textarea checkbox radio dropdown menu first result and".split()
+)
+# Note (Jiaxin Deng): a role word in a name says which kind of control is meant. Dropped as filler, "Call mom checkbox"
+# left "call mom", and a click on the box, which has no text of its own, was moved onto the link "Call mom" beside it.
+BOXES = "input[type=checkbox],input[type=radio],[role=checkbox],[role=radio]"
+KINDS = {
+    "checkbox": "input[type=checkbox],[role=checkbox]",
+    "radio": "input[type=radio],[role=radio]",
+    "link": "a,[role=link]",
+    "button": "button,[role=button],input[type=submit],input[type=button]",
+    "dropdown": "select,[role=combobox],[role=listbox]",
+}
+CONTAINERS = set("html body main form div ul ol li section nav table tbody tr".split())
+NAME_WORD = re.compile(r"[a-z0-9]{3,}|[\u4e00-\u9fff]+")
+
+
+def name_words(name: str) -> list[str]:
+    return [word for word in NAME_WORD.findall(name.lower()) if word not in GENERIC]
+
+
+def name_kind(name: str) -> str:
+    """The selector of the kind of control a name asks for, from its last role word; empty when it names none."""
+    words = NAME_WORD.findall(name.lower().replace("radio button", "radio"))
+    kinds = [KINDS[word] for word in words if word in KINDS]
+    return kinds[-1] if kinds else ""
+
+
+def hits_named(words: list[str], target: dict | None) -> bool:
+    if not words or target is None or not target["text"].strip():
+        # Nothing to compare: a canvas, an image or an unnamed click.
+        return True
+    text = target["text"].lower()
+    # Note (Jiaxin Deng): a click on a list or the page body "contains" every label on it; only a control or a short
+    # piece of text counts as hitting the named target.
+    if not target["control"] and (len(text) > 40 or target["tag"] in CONTAINERS):
+        return False
+    else:
+        return all(has_word(text, word) for word in words)
+
+
+def has_word(text: str, word: str) -> bool:
+    # Note (Jiaxin Deng): whole words, or "save" would match the id delete-unsaved-draft. Chinese has no spaces to split on.
+    return word in re.findall(r"[a-z0-9]+", text) if word.isascii() else word in text
+
+
+def changed_under(
+    before: bytes, after: bytes, point: tuple[float, float], box_px: float = 96
+) -> bool:
+    """Whether 1% of a box around point differs: in 96 px, a relabelled button in small type changes 4%, a caret 0.4%."""
+    old, new = (Image.open(io.BytesIO(shot)).convert("L") for shot in (before, after))
+    if old.size != new.size:
+        return True
+    scale = old.width / VIEWPORT["width"]
+    x, y = point[0] * scale, point[1] * scale
+    half = box_px / 2
+    box = tuple(round(v) for v in (x - half, y - half, x + half, y + half))
+    diff = ImageChops.difference(old.crop(box), new.crop(box)).tobytes()
+    return sum(value > 24 for value in diff) >= 0.01 * len(diff)
+
+
+def same_target(a: dict, b: dict) -> bool:
+    """Whether two actions press the same control: the same name, or clicks within 30 of each other on the 0-1000 grid."""
+    names = [
+        str(x.get("target") or x.get("element") or "").strip().lower() for x in (a, b)
+    ]
+    if all(names):
+        return names[0] == names[1]
+    elif "x" in a and "x" in b:
+        return abs(a["x"] - b["x"]) <= 30 and abs(a["y"] - b["y"]) <= 30
+    else:
+        return not any(names) and (a["action"], a.get("key")) == (
+            b["action"],
+            b.get("key"),
+        )
+
+
+def control_key(entry: dict) -> tuple:
+    """A table index or a live label can change after every press."""
+    handle = entry.get("element")
+    return entry["role"], handle, entry["rect"] if handle is None else None

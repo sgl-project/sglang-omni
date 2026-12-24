@@ -277,9 +277,9 @@ func meetingOvHeadW(state meetingOverlayViewState) int {
 		if label == "" {
 			continue
 		}
-		// shortcut: guessText's estimate and a fifth, measure in the view (ovText) if a name still clips.
+		// shortcut: guessText's estimate plus a fifth and one point for rounding, measure in the view (ovText) if a name still clips.
 		text, _ := guessText(capsuleText(label))
-		width += gap + min(1.2*text, layout.CardLangMaxW) + 2*10 + 6 + 10 // cardMenuCapsule's padding, gap and chevron
+		width += gap + min(1.2*text+1, layout.CardLangMaxW) + 2*10 + 6 + 10 // cardMenuCapsule's padding, gap and chevron
 	}
 	waves := float32(-8)
 	for _, shown := range []bool{state.ShowMicrophone, state.ShowSystem} {

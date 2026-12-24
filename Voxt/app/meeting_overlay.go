@@ -408,7 +408,7 @@ func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bo
 			}
 			readingFont(ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(readingWeight(font, layout.CardTextWeight)).TextColor(color), font)
 			if row.Translation != "" {
-				readingFont(ui.Text(c, row.Translation).FontSize(meetingOvTranslationSize).TextColor(ovText(c)), font)
+				readingFont(cardTranslation(c, row.Translation), font)
 			}
 		})
 	})
