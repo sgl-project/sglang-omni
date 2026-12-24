@@ -26,7 +26,7 @@ from gateway.desktop.macos_input import (
     type_characters,
     window_frames,
 )
-from gateway.executor.actions import RISKY
+from gateway.executor.actions import RISKY, split_shortcut
 from playwright.async_api import Error as PlaywrightError
 
 APP_IDS = {
@@ -43,7 +43,7 @@ IMAGE_WIDTH = 1280
 SETTLE_S = 0.4
 KEY_SETTLE_S = 0.12
 # Keys that can open or close something; any other single key (a game's number or arrow) settles fast.
-SLOW_KEYS = ("enter", "return", "tab", "escape", "esc")
+SLOW_KEYS = ("enter", "return", "numpadenter", "tab", "escape", "esc")
 # Note (Jiaxin Deng): Chromium shows text set through accessibility in its address bar but does not take it as
 # input, so Return opens nothing; a paste goes through its own editing path.
 # How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
@@ -159,6 +159,25 @@ def front_window(
         (candidate for candidate in candidates if candidate[1] == focused),
         candidates[0] if candidates else (0, (0, 0, 0, 0)),
     )
+
+
+def on_screen_windows() -> list[dict]:
+    return Q.CGWindowListCopyWindowInfo(
+        Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
+        Q.kCGNullWindowID,
+    )
+
+
+def active_displays() -> dict[int, ax.Rectangle]:
+    error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
+    if error or not ids:
+        raise PlaywrightError("No active display")
+    displays = {}
+    for display_id in ids:
+        rect = Q.CGDisplayBounds(display_id)
+        x, y = rect.origin
+        displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
+    return displays
 
 
 def screenshot(
@@ -303,20 +322,9 @@ class DesktopPage:
                 ax.ask_for_page(pid)
                 self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
-        error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
-        if error or not ids:
-            raise PlaywrightError("No active display")
-        displays = {}
-        for display_id in ids:
-            rect = Q.CGDisplayBounds(display_id)
-            x, y = rect.origin
-            displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
+        displays = active_displays()
         window_id, bounds = front_window(
-            Q.CGWindowListCopyWindowInfo(
-                Q.kCGWindowListOptionOnScreenOnly
-                | Q.kCGWindowListExcludeDesktopElements,
-                Q.kCGNullWindowID,
-            ),
+            on_screen_windows(),
             pid,
             ax.bounds(focused) if focused else None,
             displays.values(),
@@ -335,6 +343,34 @@ class DesktopPage:
         return Target(
             pid, window_id, bounds, display_id, displays[selected], generation
         )
+
+    def apps_on_other_screens(self) -> list[str]:
+        """The other applications with a window on a display that the screenshot does not show, front to back."""
+        displays = active_displays()
+        if len(displays) == 1:
+            return []
+        target = self.foreground()
+        names = []
+        for item in on_screen_windows():
+            pid, rect = item["kCGWindowOwnerPID"], item["kCGWindowBounds"]
+            x, y = rect["X"], rect["Y"]
+            bounds = (x, y, x + rect["Width"], y + rect["Height"])
+            if (
+                item["kCGWindowLayer"] == 0
+                and pid != target.pid
+                and display_for_window(bounds, displays) != target.display_id
+            ):
+                app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                    pid
+                )
+                # Helpers without a Dock icon also own windows, often invisible ones.
+                if (
+                    app
+                    and app.activationPolicy()
+                    == AppKit.NSApplicationActivationPolicyRegular
+                ):
+                    names.append(app.localizedName())
+        return list(dict.fromkeys(names))
 
     async def page_ready(self, target: Target) -> bool:
         """Waits once per browser for the page that foreground() asked for; until then it has no controls and no focus."""
@@ -383,6 +419,9 @@ class DesktopPage:
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
         return ax.focus(target.pid)
 
+    def is_text_field(self, element: AX.AXUIElementRef | None) -> bool:
+        return ax.is_text_field(element)
+
     @staticmethod
     def pointer_location() -> tuple[float, float] | None:
         event = Q.CGEventCreate(None)
@@ -416,10 +455,10 @@ class DesktopPage:
             if not on_grid(action):
                 return None
             element = ax.hit(*target.point(action["x"], action["y"]))
-        elif action["action"] == "enter" or action.get("key", "").lower() in (
-            "enter",
-            "return",
-            "space",
+        elif action["action"] == "enter" or (
+            action["action"] in ("key", "press_key")
+            and str(action.get("key") or "").strip().lower()
+            in ("enter", "return", "numpadenter", "space")
         ):
             element = ax.focus(target.pid)
         else:
@@ -636,6 +675,7 @@ class DesktopPage:
         may_act: asyncio.Event | None = None,
         stopped: asyncio.Event | None = None,
         expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
+        expected_text_focus: AX.AXUIElementRef | None = None,
     ) -> dict[str, str | tuple[float, float] | None] | None:
         kind = action["action"]
 
@@ -651,6 +691,12 @@ class DesktopPage:
                 hits = await self.settled_action_hits(target, action)
                 if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
+            if expected_text_focus is not None:
+                current_focus = ax.focus(target.pid)
+                if current_focus != expected_text_focus or not ax.is_text_field(
+                    current_focus
+                ):
+                    raise PlaywrightError("Keyboard focus changed; action cancelled")
             # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.
             await asyncio.sleep(READ_STOP_S)
             if (
@@ -669,11 +715,17 @@ class DesktopPage:
                 await self.type_text(target, action["text"])
                 await asyncio.sleep(KEY_SETTLE_S)
             elif kind in ("key", "press_key", "enter"):
-                ax.check_input(ax.focus(target.pid))
+                current_focus = ax.focus(target.pid)
+                ax.check_input(current_focus)
+                if (
+                    expected_text_focus is not None
+                    and current_focus != expected_text_focus
+                ):
+                    raise PlaywrightError("Keyboard focus changed; action cancelled")
                 key = "Enter" if kind == "enter" else action["key"]
                 keypress(key)
-                name = key.strip().lower()
-                fast = "+" not in name and name not in SLOW_KEYS
+                modifiers, name = split_shortcut(key)
+                fast = not modifiers and name not in SLOW_KEYS
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"

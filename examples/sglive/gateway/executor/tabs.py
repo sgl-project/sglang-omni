@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from gateway.executor.options import DESKTOP, VIEWPORT
+from gateway.executor.options import DESKTOP, MACOS, VIEWPORT
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Request
@@ -30,8 +30,11 @@ class Tabs:
     def watch(self, context: BrowserContext) -> None:
         context.on("page", self.add)
         context.on("request", self.expect)
-        context.on("requestfinished", self.opening.discard)
-        context.on("requestfailed", self.opening.discard)
+        context.on("requestfinished", self.finish_request)
+        context.on("requestfailed", self.finish_request)
+
+    def finish_request(self, request: Request) -> None:
+        self.opening.discard(request)
 
     def expect(self, request: Request) -> None:
         """Remembers a window from its first request on: Playwright reports the page only once the site answers."""
@@ -92,6 +95,12 @@ class Tabs:
 
     async def titles(self) -> list[str]:
         return [await page.title() or page.url for page in self.pages]
+
+    async def describe_for_executor(self) -> str:
+        # The screenshot shows one display. Without this line the model guesses application names or asks where a window is.
+        apps = self.page.apps_on_other_screens() if MACOS else []
+        there = f"\nOn another screen, not in the screenshot: {', '.join(apps)}"
+        return await self.describe() + (there if apps else "")
 
     async def describe(self) -> str:
         if DESKTOP:

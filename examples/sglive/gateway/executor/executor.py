@@ -21,7 +21,15 @@ from gateway.executor.browser import BrowserActions, released_on_cancel
 from gateway.executor.checks import PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls
-from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE, VIEWPORT
+from gateway.executor.options import (
+    DESKTOP,
+    DUMP_DIR,
+    MACOS,
+    NOTES,
+    STYLE,
+    VIEWPORT,
+    dump,
+)
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
 from gateway.executor.requests import data_url, line_body
@@ -30,6 +38,7 @@ from gateway.executor.screen import (
     STOPPED_NOTE,
     ScreenSample,
     history_parts,
+    screen_change,
 )
 from gateway.executor.tabs import Tabs
 from gateway.executor.targets import control_key
@@ -39,10 +48,6 @@ from playwright.async_api import JSHandle, Page, async_playwright
 MAX_STEPS = settings.max_steps
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
-# Debugging aid: every screenshot and the actions taken on it are written here.
-DUMP_DIR = settings.dump_dir
-if DUMP_DIR:
-    Path(DUMP_DIR).mkdir(parents=True, exist_ok=True)
 DUMP_COUNTER = itertools.count(1)
 IGNORED = "ignored"
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
@@ -130,6 +135,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
+    approved_desktop_text_focus: object | None = None
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     screen: ScreenPrefill | None = None
@@ -152,6 +158,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     thinking: str = ""
     # Whether the current step used the reply its prefill drafted; None when drafting is off.
     used_draft: bool | None = None
+    # The number of the last screenshot in --dump-dir; 0 outside a run, as in the warm-up.
+    dump_index: int = field(default=0, init=False)
     # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
     click_count: tuple[int, int] | None = None
     # Empty unless another complete group is requested and its first round has been observed.
@@ -328,6 +336,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
+                if DUMP_DIR:
+                    changed = (
+                        f"screen changed by {screen_change(sample, previous_shot):.2f}, under 0.5 counts as unchanged"
+                        if previous_shot is not None
+                        else "nothing to compare the screen with"
+                    )
+                    dump(f"{self.dump_index:04d} {time.strftime('%H:%M:%S')} {changed}")
                 # A refreshed accessibility table invalidates the screenshot, not the clicks already issued.
                 if fence != last_fence:
                     repetitions = 0
@@ -918,6 +933,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     may_act=self.may_act,
                                     stopped=self.stopped,
                                     expected_hits=self.approved_desktop_hits,
+                                    expected_text_focus=self.approved_desktop_text_focus,
                                 )
                                 if isinstance(observation, dict):
                                     execution_method = observation.get(
@@ -1125,13 +1141,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         continue
                 else:
                     review = None
-                if DUMP_DIR:
-                    with open(Path(DUMP_DIR, "log.txt"), "a", encoding="utf-8") as log:
-                        log.write(
-                            f"{self.dump_index:04d} {task[:30]!r}\n  "
-                            + "\n  ".join(results or calls or ["(no command)"])
-                            + "\n"
-                        )
+                dump("  did: " + "\n    ".join(results or calls or ["(no command)"]))
                 if not calls:
                     if self.stopped.is_set():
                         return None

@@ -839,3 +839,99 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
     assert "Summary [browser]: 1/2 passed" in output
     assert "p50" in output
     assert "Total: 1/2 passed" in output
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected"),
+    [
+        ({"finish_reason": "length", "message": None}, "length"),
+        ({"message": {"content": ""}}, "missing_tool_call"),
+        (
+            {"message": {"tool_calls": [{"function": {"name": "look"}}] * 2}},
+            "multiple_tool_calls",
+        ),
+        (
+            {"message": {"tool_calls": [{"function": {"name": "ignore"}}]}},
+            "missing_tool_call",
+        ),
+        ({"message": {"tool_calls": [{"function": {"name": "look"}}]}}, None),
+    ],
+)
+def test_fallback_reason_preserves_boolean_classification(choice, expected) -> None:
+    reply = {"choices": [choice]}
+    assert route_run.fallback_reason(reply) == expected
+    assert route_run.is_fallback_look(reply) is (expected is not None)
+
+
+def test_fallback_reasons_appear_in_rows_and_summary() -> None:
+    case = route_run.RouteCase(
+        (), "Tabs: [1] Mail (active)", "Scroll down to the table.", "look", {}
+    )
+    replies = iter(
+        [
+            {"choices": [{"finish_reason": "length", "message": {"content": ""}}]},
+            {"choices": [{"message": {"content": ""}}]},
+        ]
+    )
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=next(replies))
+            )
+        ) as client:
+            return await route_run.run_set("browser", [case, case], http=client)
+
+    passed, count, _, _, lines = asyncio.run(run())
+    assert (passed, count) == (0, 2)
+    assert "fallback look: length" in lines[1]
+    assert "fallback look: missing_tool_call" in lines[2]
+    assert "fallbacks 2" in lines[-1]
+    assert "'length': 1" in lines[-1]
+    assert "'missing_tool_call': 1" in lines[-1]
+
+
+def test_explicit_click_count_is_not_a_fallback(monkeypatch) -> None:
+    monkeypatch.setattr(router, "EXPLICIT_CLICK_COUNT", True)
+    case = route_run.RouteCase(
+        (), "Tabs: [1] Mail (active)", "Click the button three times.", "look", {}
+    )
+    reply = {
+        "choices": [
+            {
+                "message": {
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "repeat_click",
+                                "arguments": '{"total":"3"}',
+                            },
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=reply)
+            )
+        ) as client:
+            return await route_run.run_set("browser", [case], http=client)
+
+    passed, count, _, _, lines = asyncio.run(run())
+    assert (passed, count) == (1, 1)
+    assert "fallbacks 0" in lines[-1]
+
+
+def test_invalid_xml_argument_in_fallback_reason() -> None:
+    content = "<function=switch_tab><parameter=index>invalid</parameter></function>"
+    with pytest.raises(ValueError, match="Invalid integer"):
+        router.parse_tool_call(content)
+    assert route_run.fallback_reason(
+        {"choices": [{"message": {"content": content}}]}
+    ) == ("missing_tool_call")

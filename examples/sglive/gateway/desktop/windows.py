@@ -8,6 +8,7 @@ import io
 import time
 from ctypes import wintypes
 
+from gateway.executor.actions import split_shortcut
 from gateway.executor.options import VIEWPORT
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
@@ -15,7 +16,8 @@ from pynput import keyboard, mouse
 
 # Windows animates menus and window switches; a screenshot taken sooner shows the old state and the model repeats itself.
 SETTLE_S = 0.4
-KEYS = {
+VK_OEM_PLUS = 0xBB
+MODIFIERS = {
     "control": keyboard.Key.ctrl,
     "ctrl": keyboard.Key.ctrl,
     "shift": keyboard.Key.shift,
@@ -25,6 +27,9 @@ KEYS = {
     "meta": keyboard.Key.cmd,
     "super": keyboard.Key.cmd,
     "cmd": keyboard.Key.cmd,
+}
+KEYS = {
+    **MODIFIERS,
     "enter": keyboard.Key.enter,
     "return": keyboard.Key.enter,
     "escape": keyboard.Key.esc,
@@ -188,11 +193,21 @@ class DesktopKeyboard:
         self.controller = keyboard.Controller()
 
     async def press(self, combo: str) -> None:
-        names = [name.strip().lower() for name in combo.split("+")]
+        modifiers, key_name = split_shortcut(combo)
+        names = [*modifiers, key_name]
         unknown = [name for name in names if name not in KEYS and len(name) != 1]
         if unknown:
             raise PlaywrightError(f"unknown key {unknown[0]!r}")
-        keys = [KEYS.get(name, name) for name in names]
+        if modifiers and key_name == "+":
+            non_modifiers = [name for name in modifiers if name not in MODIFIERS]
+            if non_modifiers:
+                raise PlaywrightError(f"unknown modifier {non_modifiers[0]!r}")
+            keys = [MODIFIERS[name] for name in modifiers]
+            if keyboard.Key.shift not in keys:
+                keys.append(keyboard.Key.shift)
+            keys.append(keyboard.KeyCode.from_vk(VK_OEM_PLUS))
+        else:
+            keys = [KEYS.get(name, name) for name in names]
         pressed = []
         try:
             for key in keys:

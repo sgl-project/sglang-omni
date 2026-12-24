@@ -46,6 +46,13 @@ PRESSED_ROLES = (
     "AXMenuButton",
     "AXPopUpButton",
 )
+TEXT_ROLES = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
+EDITABLE_ATTRIBUTES = (AX.kAXIsEditableAttribute, "AXEditable")
+OPTIONAL_ATTRIBUTE_ERRORS = (
+    AX.kAXErrorAttributeUnsupported,
+    AX.kAXErrorNoValue,
+    AX.kAXErrorNotImplemented,
+)
 MAX_CONTROLS = 60
 CONTAINERS = {
     "AXWebArea",
@@ -353,6 +360,52 @@ def press_control(control: Control, x: float, y: float, double: bool) -> bool:
 
 def focus(pid: int) -> AXUIElementRef | None:
     return attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedUIElement")
+
+
+def is_settable(element: AXUIElementRef, name: str) -> bool | None:
+    error, writable = AX.AXUIElementIsAttributeSettable(element, name, None)
+    return bool(writable) if error == AX.kAXErrorSuccess else None
+
+
+def optional_attribute(element: AXUIElementRef, name: str) -> tuple[
+    bool,
+    str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None,
+]:
+    """Read an optional AX attribute, returning ok=False on unexpected errors such as timeouts."""
+    error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
+    if error == AX.kAXErrorSuccess:
+        return True, value
+    if error in OPTIONAL_ATTRIBUTE_ERRORS:
+        return True, None
+    return False, None
+
+
+def is_text_field(element: AXUIElementRef | None) -> bool:
+    """Whether the focused macOS element accepts text editing."""
+    if element is None:
+        return False
+    ok, enabled = optional_attribute(element, "AXEnabled")
+    if not ok or (enabled is not None and not enabled):
+        return False
+    ok, subrole = optional_attribute(element, "AXSubrole")
+    if not ok or subrole == "AXSecureTextField":
+        return False
+    explicit_editable = False
+    for name in EDITABLE_ATTRIBUTES:
+        ok, editable = optional_attribute(element, name)
+        if not ok or (editable is not None and not editable):
+            return False
+        if editable is not None:
+            explicit_editable = True
+    if explicit_editable:
+        return True
+    ok, role = optional_attribute(element, "AXRole")
+    if not ok or role not in TEXT_ROLES:
+        return False
+    return (
+        is_settable(element, "AXValue") is True
+        or is_settable(element, "AXSelectedText") is True
+    )
 
 
 def check_input(element: AXUIElementRef | None) -> None:
