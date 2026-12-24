@@ -223,8 +223,8 @@ class Microphone:
             self.has_sent.set()
             await asyncio.sleep(started + number * CHUNK_S - time.perf_counter())
 
-    async def play(self, parts: tuple[str | float, ...]) -> float:
-        """Plays recordings and pauses in a row. Returns when the last one ended, once the gateway has heard enough silence to know it."""
+    async def play(self, parts: tuple[str | float, ...], text: str = "") -> None:
+        """Plays recordings and pauses in a row, notes when the words of a request ended, and returns once the gateway has heard enough silence to know it."""
         async with self.is_free:
             for part in parts:
                 if isinstance(part, str):
@@ -233,10 +233,10 @@ class Microphone:
                 else:
                     self.sound += bytes(round(part * MIC_RATE) * 2)
             await self.sent(lambda: not self.sound)
-            ended = time.perf_counter()
+            if text:
+                self.client.note_said(text)
             await self.sent(lambda: self.silent_chunks >= SILENCE_CHUNKS)
             await self.client.is_heard.wait()
-        return ended
 
     async def sent(self, is_reached: Callable[[], bool]) -> None:
         while not is_reached():
@@ -278,6 +278,9 @@ class Client:
         self.inbox.put_nowait(
             {"type": "websocket.receive", "text": json.dumps(message)}
         )
+
+    def note_said(self, text: str) -> None:
+        self.events.append((time.perf_counter(), {"type": "said", "text": text}))
 
     def hear(self, sound: bytes) -> None:
         self.is_heard.clear()
@@ -356,14 +359,11 @@ async def converse(task: Task, server: ModuleType, client: Client) -> None:
         for wait in waits:
             wait.cancel()
         said_at = client.count_actions()
-        said = {"type": "said", "text": utterance.text}
         if utterance.recordings:
             # Every time counts from the end of the words, as the user feels it.
-            ended = await client.microphone.play(utterance.recordings)
-            client.events.append((ended, said))
-            client.events.sort(key=lambda entry: entry[0])
+            await client.microphone.play(utterance.recordings, utterance.text)
         else:
-            client.events.append((time.perf_counter(), said))
+            client.note_said(utterance.text)
             client.send({"type": "text", "text": utterance.text})
             await client.is_heard.wait()
     await idle(server)
@@ -467,6 +467,8 @@ def measured(
 ) -> dict:
     """The times and counts of one run; every time counts from the moment the first words were said."""
     said = [(at, event["text"]) for at, event in events if event["type"] == "said"]
+    # The time can run out while the first recording still plays.
+    said = said or [(ended, task.utterances[0].text)]
     start = said[0][0]
     acted = [at for at, event in events if is_act(event)]
     requests, gaps_ms = [], []

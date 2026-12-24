@@ -343,6 +343,20 @@ def test_spoken_tasks_are_heard_through_the_microphone(tmp_path: Path) -> None:
     assert by_task["voice.small_talk"]["ending"] == "ignored"
 
 
+def test_a_timeout_in_the_first_recording_keeps_the_run(tmp_path: Path) -> None:
+    server = ModelServer({})
+    (row,), finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        *("--tasks", "voice.english_signup", "--time-limit", "4"),
+        ASR_BASE_URL=server.url,
+    )
+    assert finished.returncode == 0, finished.stderr
+    assert row["error"] == row["ending"] == "timeout"
+    assert row["first_action_ms"] is None
+    assert "speech_started" in [event["type"] for event in row["events"]]
+
+
 def test_a_stop_is_judged_by_what_follows_it() -> None:
     """All of the form is filled in, before or after the user begins to say stop."""
     act = {"type": "action", "action": {"action": "click"}}
