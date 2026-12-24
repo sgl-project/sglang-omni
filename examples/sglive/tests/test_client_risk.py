@@ -26,9 +26,9 @@ def test_does_not_ask(label: str) -> None:
 
 @pytest.mark.parametrize("press", SETTINGS["asks"], ids=" ".join)
 def test_a_security_switch_asks(press: list[str]) -> None:
-    assert changes_security(*press)
+    assert changes_security(*press[:3], press[3:])
 
 
 @pytest.mark.parametrize("press", SETTINGS["does_not_ask"], ids=" ".join)
 def test_another_control_of_settings_does_not_ask(press: list[str]) -> None:
-    assert not changes_security(*press)
+    assert not changes_security(*press[:3], press[3:])

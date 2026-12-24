@@ -106,7 +106,8 @@ func (h *Hand) click(ctx context.Context, screen Screen, e Event) Result {
 		return Result{Result: Refused, Message: "An earlier click on this control may have worked. It is not repeated."}
 	}
 	question := askText(label, target.Labels)
-	if !Risky(target.Labels, e.Arguments.Element) {
+	final := Risky(target.Labels, e.Arguments.Element) // a switch can be turned back
+	if !final {
 		if !looked.changesSecurity(e.Arguments, target.Labels) {
 			return screen.Press(ctx, target.Target)
 		}
@@ -119,10 +120,10 @@ func (h *Hand) click(ctx context.Context, screen Screen, e Event) Result {
 	}
 	screen.Front(ctx)
 	if ctx.Err() != nil {
-		return Result{Result: Refused, Confirmed: true}
+		return Result{Result: Refused, Confirmed: final}
 	}
 	result := screen.Press(ctx, target.Target)
-	result.Confirmed = true
+	result.Confirmed = final
 	if result.Result == Unsure {
 		h.mu.Lock()
 		if _, on := h.screens[e.Request]; on {

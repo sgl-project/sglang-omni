@@ -28,7 +28,7 @@ func TestSettingsRisk(t *testing.T) {
 	}
 	for want, rows := range map[bool][][4]string{true: table.Asks, false: table.DoesNotAsk} {
 		for _, r := range rows {
-			if changesSecurity(r[0], r[1], r[2], r[3]) != want {
+			if changesSecurity(r[0], r[1], r[2], r[3:], "") != want {
 				t.Errorf("%q asks: %v, want %v", r, !want, want)
 			}
 		}
@@ -48,13 +48,14 @@ func (s *settingsScreen) Look(context.Context) (Look, error) {
 // The page and the kind of a control are from the look that the click was planned on.
 func TestHandAsksBeforeASecuritySwitch(t *testing.T) {
 	for name, tc := range map[string]struct{ title, role, label, element, ask string }{
-		"a switch":                    {"Network", "checkbox", "Firewall", "", "Firewall"},
-		"a switch named by its page":  {"Full Disk Access", "checkbox", "Terminal", "", "Terminal (Full Disk Access)"},
-		"a button in place of one":    {"Privacy & Security", "button", "Turn Off…", "", "Turn Off… (Privacy & Security)"},
-		"only the model names it":     {"Network", "checkbox", "Active", "the Firewall switch", "Active (Network)"},
-		"a row that opens the page":   {"Network", "row", "Firewall", "Firewall", ""},
-		"a switch of something else":  {"Displays", "checkbox", "True Tone", "", ""},
-		"a row that the model misses": {"Network", "row", "Wi-Fi", "the Firewall switch", ""},
+		"a switch":                          {"Network", "checkbox", "Firewall", "", "Firewall"},
+		"a switch named by its page":        {"Full Disk Access", "checkbox", "Terminal", "", "Terminal (Full Disk Access)"},
+		"a button in place of one":          {"Privacy & Security", "button", "Turn Off…", "", "Turn Off… (Privacy & Security)"},
+		"only the model names it":           {"Network", "checkbox", "Active", "the Firewall switch", "Active (Network)"},
+		"a row that opens the page":         {"Network", "row", "Firewall", "Firewall", ""},
+		"a switch of something else":        {"Displays", "checkbox", "True Tone", "", ""},
+		"a row that the model misses":       {"Network", "row", "Wi-Fi", "the Firewall switch", ""},
+		"a button that the model describes": {"Displays", "button", "Night Shift", "Turn On…", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var h Hand
@@ -62,11 +63,16 @@ func TestHandAsksBeforeASecuritySwitch(t *testing.T) {
 			h.Begin("a", screen)
 			outcome(&h, Event{Request: "a", Name: "look"})
 			got := outcome(&h, clicking("v1", tc.element))
-			if want := (Result{Result: Done, Confirmed: tc.ask != ""}); got != want {
+			// Confirmed tells the gateway that the act cannot be undone, and a switch can.
+			if want := (Result{Result: Done}); got != want {
 				t.Errorf("%+v, want %+v", got, want)
 			}
-			if tc.ask != "" && !slices.Contains(screen.steps, "confirm "+tc.ask) {
-				t.Errorf("steps %q, want the question %q", screen.steps, tc.ask)
+			steps := []string{"watch", "front", "target", "press t1"}
+			if tc.ask != "" {
+				steps = []string{"watch", "front", "target", "confirm " + tc.ask, "front", "press t1"}
+			}
+			if !slices.Equal(screen.steps[2:], steps) { // after the look
+				t.Errorf("steps %q, want %q", screen.steps, steps)
 			}
 		})
 	}

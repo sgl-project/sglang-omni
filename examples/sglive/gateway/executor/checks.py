@@ -265,11 +265,11 @@ class PageChecks:
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
+        switch = None
         if MACOS and not risky:
-            listed = self.table if entry is None else [entry]
-            switch = self.page.security_switch(target, action, hits, listed)
+            switch = self.page.security_switch(target, action, hits, self.table, entry)
             if switch:
-                risky, hit = True, switch
+                risky, hit = True, (None, switch)
         if MACOS and not risky and action["action"] != "drag":
             # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
             if entry is None:
@@ -326,7 +326,8 @@ class PageChecks:
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
         self.approved_desktop_text_focus = focus if exempted_line_delete else None
-        if sensitive and not checkout and not action.get("disabled"):
+        # A switch can be turned back, and pressing it again does the opposite.
+        if sensitive and not checkout and not switch and not action.get("disabled"):
             self.irreversible.append(action)
         return True
 

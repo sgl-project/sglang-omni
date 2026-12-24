@@ -155,15 +155,17 @@ def label(element: AXUIElementRef) -> str:
     name = explicit_label(element)
     if name:
         return name
-    # Note (Jiaxin Deng): the switches of System Settings have their name only in the text beside them.
-    beside = attribute(element, "AXTitleUIElement")
-    if beside is not None and attribute(beside, "AXRole") == "AXStaticText":
-        name = attribute(beside, "AXValue") or attribute(beside, "AXTitle")
-        if isinstance(name, str) and name.strip():
-            return " ".join(name.split())[:100]
     role = role_of(element)
     if role == "AXRow":
         return row_text(element)
+    if role in ("AXCheckBox", "AXRadioButton"):
+        # Note (Jiaxin Deng): the switches of System Settings have their name only in the text beside them. A menu
+        # or a field does not take it: "Format:" beside one would ask the user.
+        beside = attribute(element, "AXTitleUIElement")
+        if beside is not None and attribute(beside, "AXRole") == "AXStaticText":
+            name = attribute(beside, "AXValue") or attribute(beside, "AXTitle")
+            if isinstance(name, str) and name.strip():
+                return " ".join(name.split())[:100]
     if role == "AXCheckBox":
         # Note (Jiaxin Deng): a switch in a list has no title; the text beside it in the row says what it switches.
         for _ in range(3):
@@ -218,6 +220,18 @@ def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:
             break
         element = parent
     return "", element
+
+
+def holds_switch(element: AXUIElementRef) -> bool:
+    stack = [element]
+    for _ in range(MAX_ROW_VISITS):
+        if not stack:
+            break
+        element = stack.pop()
+        if role_of(element) in ("AXCheckBox", "AXRadioButton"):
+            return True
+        stack.extend(visible_children(element)[:MAX_ROW_VISITS])
+    return False
 
 
 def page_urls(element: AXUIElementRef) -> Iterator[str]:

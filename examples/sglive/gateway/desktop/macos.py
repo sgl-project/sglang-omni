@@ -42,11 +42,7 @@ from gateway.executor.actions import (
     split_shortcut,
 )
 from gateway.executor.browser import check_hold_time
-from gateway.executor.settings_risk import (
-    SECURITY,
-    SETTINGS_APP,
-    changes_security,
-)
+from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -632,45 +628,61 @@ class DesktopPage:
         action: dict,
         hits: tuple,
         controls: Sequence[ax.Control],
-    ) -> tuple[AX.AXUIElementRef | None, str] | None:
-        """What an action presses in System Settings that protects or shares the Mac, with its name for the question."""
-        if action["action"] not in (
-            "click",
-            "double_click",
-            "drag",
-        ) and not presses_focused(action):
+        entry: dict | None,
+    ) -> str | None:
+        """What an action presses in System Settings that protects or shares the Mac, as the question names it."""
+        points = action["action"] in ("click", "double_click", "drag")
+        if not points and not presses_focused(action):
             return None
         app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
             target.pid
         )
-        name = str(app.localizedName() or "") if app else ""
-        if not SETTINGS_APP.fullmatch(name):
+        app_name = str(app.localizedName() or "") if app else ""
+        if not SETTINGS_APP.fullmatch(app_name):
             return None
-        window = ax.attribute(
-            AX.AXUIElementCreateApplication(target.pid), "AXFocusedWindow"
+        root = AX.AXUIElementCreateApplication(target.pid)
+        windows = (
+            ax.attribute(root, name) for name in ("AXFocusedWindow", "AXMainWindow")
         )
-        title = str((window and ax.attribute(window, "AXTitle")) or "")
+        titles = (ax.attribute(window, "AXTitle") for window in windows if window)
+        title = str(next(filter(None, titles), ""))
         said = str(action.get("element") or "")
+        for role, names in self.pressed_kinds(target, action, hits, controls, entry):
+            if changes_security(app_name, title, role, names, said):
+                shown = next(filter(None, (*names, said)), "")
+                named = not title or SECURITY.search(shown)
+                return shown if named else f"{shown} ({title})"
+        return None
+
+    def pressed_kinds(
+        self,
+        target: Target,
+        action: dict,
+        hits: tuple,
+        controls: Sequence[ax.Control],
+        entry: dict | None,
+    ) -> list[tuple[str, list[str]]]:
+        """The kind and the names of each control that an action presses. The kind is "" where nobody can tell."""
+        # Note (Jiaxin Deng): a listed control that moved is found again and pressed, whatever is at its old place now.
+        if entry is not None:
+            return [(entry["role"], [entry["name"]])]
         # Note (Jiaxin Deng): the hit test can answer with the group around a listed switch, which is then still pressed.
         within = self.listed_within(
             target, action, hits, controls, tuple(ax.ROLES.values())
         )
-        found = [(control["role"], control["element"], "") for control in within]
+        found = [(control["role"], [control["name"]]) for control in within]
         for hit in hits:
-            role, element = ax.control_around(hit[0]) if hit else ("", None)
-            if role or not within:
-                found.append((role, element, hit[1] if hit else ""))
-        for role, element, label in found:
-            own = [ax.label(element) if role else "", label]
-            # A switch without a name of its own asks, whatever the model calls it.
-            nameless = role in ("checkbox", "radio") and not any(own)
-            names = own if nameless else [*own, said]
-            if changes_security(name, title, role, *names):
-                shown = next(filter(None, (*own, said)), "")
-                if title and not SECURITY.search(shown):
-                    shown = f"{shown} ({title})"
-                return element, shown
-        return None
+            if hit is None:
+                found.append(("", []))
+                continue
+            role, element = ax.control_around(hit[0])
+            if role == "row" and element != hit[0] and ax.holds_switch(hit[0]):
+                role = ""
+            if role:
+                found.append((role, [ax.label(element), hit[1]]))
+            elif not within and not self.is_page(hit):
+                found.append(("", [hit[1]]))
+        return found
 
     @classmethod
     def buttons_within(

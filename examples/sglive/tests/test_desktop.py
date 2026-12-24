@@ -66,7 +66,7 @@ class Desktop:
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
 
-    def security_switch(self, target, action: dict, hits: tuple, controls) -> None:
+    def security_switch(self, target, action, hits, controls, entry) -> None:
         return None
 
     def foreground(self) -> int:
@@ -3819,11 +3819,80 @@ SETTINGS_TREE = {
     "beside": ("AXStaticText", "Firewall", "group", None),
     "options": ("AXButton", "Options…", "group", None),
     "turn off": ("AXButton", "Turn Off…", "group", None),
+    "menu": ("AXPopUpButton", "", "group", "format"),
+    "format": ("AXStaticText", "Format:", "group", None),
     "group": ("AXGroup", "", "window", None),
     "text in the row": ("AXStaticText", "Firewall", "row", None),
     "row": ("AXRow", "Firewall", "group", None),
+    "cell": ("AXCell", "", "row of an app", None),
+    "row of an app": ("AXRow", "Terminal", "group", None),
+    "switch in the cell": ("AXCheckBox", "Terminal", "cell", None),
     "window": ("AXWindow", "Network", None, None),
 }
+
+
+@pytest.fixture
+def settings_page(quartz_page, monkeypatch: pytest.MonkeyPatch):
+    """Runs an action on SETTINGS_TREE, and returns the names that the user was asked about."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2, "AXTitleUIElement": 3}
+
+    def ask(
+        action: dict,
+        point: str | None,
+        listed: str | None = None,
+        by_number: bool = False,
+        app: str = "System Settings",
+        title: str = "Network",
+    ) -> list[str]:
+        def attribute(element: str, name: str):
+            if name == "AXFocusedWindow":
+                return "window"
+            elif name == "AXSubrole":
+                return "AXSwitch" if element == "new switch" else None
+            elif name == "AXChildren":
+                return [e for e, node in SETTINGS_TREE.items() if node[2] == element]
+            elif (element, name) == ("window", "AXTitle"):
+                return title
+            else:
+                return SETTINGS_TREE[element][keys[name]] if name in keys else None
+
+        running = Mock(localizedName=lambda: app, bundleIdentifier=lambda: "")
+        monkeypatch.setattr(
+            macos.AppKit,
+            "NSRunningApplication",
+            Mock(runningApplicationWithProcessIdentifier_=lambda pid: running),
+        )
+        monkeypatch.setattr(ax, "attribute", attribute)
+        monkeypatch.setattr(ax, "hit", lambda x, y: point)
+        monkeypatch.setattr(ax, "focus", lambda pid: point)
+        monkeypatch.setattr(page, "foreground", lambda: target)
+        confirm = AsyncMock(return_value=True)
+
+        async def run() -> None:
+            runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+            runner.may_act.set()
+            entry = None
+            if listed:
+                entry = {
+                    "role": ax.ROLES[ax.role_of(listed)],
+                    "name": ax.label(listed),
+                    "element": listed,
+                    "rect": (0, 0, 9, 9),
+                }
+                runner.table = [entry]
+            entry = entry if by_number else None
+            assert await runner.allowed(dict(action), target, point, entry)
+            # The model is not told that a switch cannot be undone.
+            assert not runner.irreversible
+
+        asyncio.run(run())
+        return [call.args[0]["target"] for call in confirm.await_args_list]
+
+    return ask
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
@@ -3838,69 +3907,59 @@ SETTINGS_TREE = {
         ("group", "Firewall", None, "Firewall"),  # nobody knows what is there
         (None, "Firewall", None, "Firewall"),
         ("options", "Firewall options", None, None),
+        ("menu", "", None, None),
         ("text in the row", "Firewall", None, None),  # it opens the page
         ("group", "Firewall", "row", None),
+        ("window", "Firewall", None, None),
         (None, "Wi-Fi", None, None),
     ],
 )
 @pytest.mark.parametrize("app", ["System Settings", "Notes"])
 def test_a_security_switch_of_system_settings_asks_first(
-    quartz_page,
-    monkeypatch: pytest.MonkeyPatch,
+    settings_page,
     point: str | None,
     said: str,
     listed: str | None,
     question: str | None,
     app: str,
 ) -> None:
-    question = question if app == "System Settings" else None
-    patch_all(monkeypatch, "executor", "DESKTOP", True)
-    patch_all(monkeypatch, "executor", "MACOS", True)
-    page, target, _ = quartz_page
-    page.pointer_bar = None
-    keys = {"AXRole": 0, "AXTitle": 1, "AXParent": 2, "AXTitleUIElement": 3}
-
-    def attribute(element: str, name: str) -> str | None:
-        if name == "AXFocusedWindow":
-            return "window"
-        elif name == "AXSubrole":
-            return "AXSwitch" if element == "new switch" else None
-        else:
-            return SETTINGS_TREE[element][keys[name]] if name in keys else None
-
-    running = Mock(localizedName=lambda: app, bundleIdentifier=lambda: "")
-    monkeypatch.setattr(
-        macos.AppKit,
-        "NSRunningApplication",
-        Mock(runningApplicationWithProcessIdentifier_=lambda pid: running),
-    )
-    monkeypatch.setattr(ax, "attribute", attribute)
-    monkeypatch.setattr(ax, "hit", lambda x, y: point)
-    monkeypatch.setattr(ax, "focus", lambda pid: point)
-    monkeypatch.setattr(page, "foreground", lambda: target)
-    confirm = AsyncMock(return_value=False)
-
-    async def run(action: dict) -> bool:
-        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
-        runner.may_act.set()
-        if listed:
-            role = ax.ROLES[SETTINGS_TREE[listed][0]]
-            runner.table = [
-                {"role": role, "name": "", "element": listed, "rect": (0, 0, 9, 9)}
-            ]
-        return await runner.allowed(action, target, point)
-
+    asked = [question] if question and app == "System Settings" else []
     click = {"action": "click", "element": said, "x": 50, "y": 50}
-    assert asyncio.run(run(click)) == (question is None)
-    assert confirm.await_count == (question is not None)
-    if question:
-        assert confirm.await_args.args[0]["target"] == question
-    # Space presses the switch that has the focus.
-    if point and not listed and point != "group":
-        asked = confirm.await_count
-        space = {"action": "key", "key": "Space", "element": said}
-        assert asyncio.run(run(space)) == (question is None)
-        assert confirm.await_count == asked + (question is not None)
+    assert settings_page(click, point, listed, app=app) == asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("point", ["text in the row", "options", None, "switch"])
+@pytest.mark.parametrize("listed,asked", [("switch", ["Firewall"]), ("row", [])])
+def test_a_listed_switch_asks_wherever_it_moved(
+    settings_page, point: str | None, listed: str, asked: list[str]
+) -> None:
+    click = {"action": "click", "element": "Firewall", "x": 50, "y": 50}
+    assert settings_page(click, point, listed, by_number=True) == asked
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "point,action,asked",
+    [
+        ("switch in the cell", "click", ["Terminal (Contacts)"]),
+        ("cell", "click", ["the Terminal switch (Contacts)"]),
+        (None, "click", ["the Terminal switch (Contacts)"]),
+        ("window", "click", []),
+        ("window", "drag", []),
+        ("switch in the cell", "key", ["Terminal (Contacts)"]),
+        ("switch in the cell", "scroll", []),
+    ],
+)
+def test_every_switch_of_a_security_page_asks_first(
+    settings_page, point: str | None, action: str, asked: list[str]
+) -> None:
+    move = {"action": action, "element": "the Terminal switch", "x": 50, "y": 50}
+    if action == "drag":
+        move |= {"to_x": 60, "to_y": 50}
+    elif action == "key":
+        move = {"action": "key", "key": "Space"}
+    assert settings_page(move, point, title="Contacts") == asked
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
