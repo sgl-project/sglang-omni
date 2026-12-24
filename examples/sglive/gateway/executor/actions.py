@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+from dataclasses import dataclass
+from typing import Literal
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
 from gateway.executor.options import DESKTOP, MACOS, NOTES
@@ -30,6 +32,41 @@ ENDS_STEP = (
 TOOL_CALL = re.compile(r"<function=(\w+)>(.*?)</function>", re.DOTALL)
 TOOL_PARAMETER = re.compile(r"<parameter=(\w+)>\n?(.*?)\n?</parameter>", re.DOTALL)
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
+
+
+@dataclass(kw_only=True)
+class ActionText:
+    """Skip leading think blocks before a line or XML call can be dispatched."""
+
+    state: Literal["prefix", "thinking", "actions"] = "prefix"
+    tail: str = ""
+
+    def feed(self, delta: str) -> str:
+        if self.state == "actions":
+            return delta
+        else:
+            text = self.tail + delta
+        while True:
+            if self.state == "thinking":
+                before, closing, text = text.partition("</think>")
+                if not closing:
+                    # Only a split closing tag can matter in the next delta.
+                    self.tail = before[-(len("</think>") - 1) :]
+                    return ""
+                else:
+                    self.state = "prefix"
+            else:
+                prefix = text.lstrip()
+                if prefix.startswith("<think>"):
+                    self.state = "thinking"
+                    text = prefix.removeprefix("<think>")
+                elif "<think>".startswith(prefix):
+                    self.tail = prefix
+                    return ""
+                else:
+                    self.state = "actions"
+                    self.tail = ""
+                    return text
 
 
 def parse_tool_call(content: str) -> dict:
@@ -72,6 +109,8 @@ LINE_COMMANDS = (
 COPIED_NAME = re.compile(
     r"^((?:click|double|drag|hold)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)"
 )
+# The model sometimes copies the placeholder DY in front of the scroll offset ("scroll DY -1000" or "scroll dy=500").
+SCROLL_DY_PREFIX = re.compile(r"^dy(?:\s*=\s*|\s+)(?=[+-]?\d)", re.IGNORECASE)
 # "1,000" may be one number with a thousands comma, so a drag never reads it as two.
 DRAG_NUMBER = r"(?!-?\d,\d{3}(?!\d))(-?\d+)"
 DRAG_POINT = rf"{DRAG_NUMBER}(?:\s*,\s*|\s+){DRAG_NUMBER}"
@@ -209,7 +248,7 @@ def parse_action(line: str) -> dict:
         x, y, dy = map(int, scroll_match.groups())
         return {"action": "scroll", "x": x, "y": y, "dy": dy}
     elif kind == "scroll":
-        return {"action": "scroll", "dy": int(rest)}
+        return {"action": "scroll", "dy": int(SCROLL_DY_PREFIX.sub("", rest))}
     elif kind == "tab":
         return {"action": "tab", "index": int(rest)}
     elif kind == "key":

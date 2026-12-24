@@ -110,6 +110,9 @@ class Settings(BaseModel):
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
     headed: bool = option(False, "screen", "show the browser window")
+    browser_profile: str | None = option(
+        None, "screen", "folder that keeps the browser's sign-ins between runs"
+    )
     start_url: str | None = option(
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
@@ -207,6 +210,16 @@ class Settings(BaseModel):
             raise ValueError(
                 "--native-client requires a loopback or wildcard --host "
                 "(127.0.0.1, localhost, ::1, 0.0.0.0, or ::)"
+            )
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_browser_profile(self) -> Settings:
+        # A script sends no Origin, so any machine that reaches the port could act with the saved sign-ins.
+        if self.browser_profile and self.host.lower() not in LOOPBACK_HOSTS:
+            raise ValueError(
+                "--browser-profile requires a loopback --host (127.0.0.1, localhost or ::1)"
             )
         else:
             return self

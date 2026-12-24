@@ -2152,11 +2152,15 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
         (["</think>\n\nclick 1 2 Next\n</think>\n\ndone"], ["click"]),
         (["The button is on the right.\n</think>\n\nclick 1 2 Next\n"], ["click"]),
         (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
+        (list(" \n<think>\nclick 1 2 Next\n</think>\ndone ready"), ["done"]),
+        (["<think>\nclick 1 2 Next\n"], []),
     ],
 )
 def test_a_reply_ends_at_think_tag_only_after_an_action(
     monkeypatch: pytest.MonkeyPatch, deltas: list[str], expected: list[str]
 ) -> None:
+    """A click inside a leading think block used to run before the closing tag arrived."""
+
     async def reply(*args: object) -> AsyncIterator[str]:
         for delta in deltas:
             yield delta
@@ -2172,11 +2176,15 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
     assert "think" not in str(actions)
 
 
+@pytest.mark.parametrize("prefix", ["", "<think>\nkey ArrowLeft\n</think>\n"])
 def test_a_reply_with_a_reasoning_effort_is_read_past_the_think_tag(
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> None:
+    """An explicit think block used to add a key press even with reasoning enabled."""
+
     async def reply(*args: object) -> AsyncIterator[str]:
-        yield "type a\n</think>\nclick 1 2 Next\n"
+        yield prefix + "type a\n</think>\nclick 1 2 Next\n"
 
     async def read() -> list[str]:
         actor = Executor(
@@ -2515,3 +2523,31 @@ def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
 
     replies = ["click 100 900 Nothing"] * 2 + ["done"]
     run_script(monkeypatch, replies, check, "<p>Still</p>")
+
+
+@pytest.mark.parametrize(
+    "line,expected_dy",
+    [
+        ("scroll 500", 500),
+        ("scroll -1000", -1000),
+        ("scroll DY 500", 500),
+        ("scroll DY -1000", -1000),
+        ("scroll dy=-250", -250),
+    ],
+)
+def test_parse_action_scroll_offset(line: str, expected_dy: int) -> None:
+    assert executor_actions.parse_action(line) == {
+        "action": "scroll",
+        "dy": expected_dy,
+    }
+
+
+@pytest.mark.parametrize("line", ["scroll", "scroll DY", "scroll down"])
+def test_parse_action_scroll_rejects_invalid(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor_actions.parse_action(line)
+
+
+def test_scroll_prompts_document_direction() -> None:
+    assert "positive down, negative up" in executor_prompts.BROWSER_LINES
+    assert "positive down, negative up" in executor_prompts.DESKTOP_LINES
