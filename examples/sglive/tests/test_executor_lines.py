@@ -937,7 +937,7 @@ def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
         # The first Send never happened, so the second one is not a repeat.
         assert len(prompts) == 2 and "again" not in prompts[1]
 
-    async def allowed(self, action: dict, target, focus=None) -> bool:
+    async def allowed(self, action: dict, target, focus=None, entry=None) -> bool:
         async def confirm(prompt: dict) -> bool:
             prompts.append(prompt)
             if len(prompts) == 1:
@@ -2439,8 +2439,7 @@ def test_long_json_fits_the_model_request_before_writing_document(
         )
 
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
-    monkeypatch.setattr(executor_browser, "PREFILL", False)
-    monkeypatch.setattr(model, "DRAFT", False)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def run() -> None:
         async with async_playwright() as playwright:

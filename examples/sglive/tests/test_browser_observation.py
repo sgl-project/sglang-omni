@@ -23,7 +23,6 @@ def offline(monkeypatch):
     monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     monkeypatch.setattr(executor, "LISTEN_AHEAD", False)
     monkeypatch.setattr(executor, "LISTEN_PREFILL", False)
-    monkeypatch.setattr(executor, "PREFILL", False)
     monkeypatch.setattr(executor, "DESKTOP", False)
     monkeypatch.setattr(executor, "STYLE", "line")
     monkeypatch.setattr(browser, "DESKTOP", False)
@@ -398,23 +397,21 @@ def test_releasing_frame_is_handed_to_next_decision_once(monkeypatch, invalidati
 
 
 @pytest.mark.parametrize(
-    "flag,prefill,desktop,style,listen,draft,listen_prefill",
+    "flag,desktop,style,listen,draft,listen_prefill",
     [
-        (True, False, False, "line", False, False, False),
-        (False, False, False, "line", False, False, False),
-        (True, True, False, "line", False, False, False),
-        (True, False, True, "line", False, False, False),
-        (True, False, False, "tools", False, False, False),
-        (True, False, False, "line", True, False, False),
-        (True, False, False, "line", False, True, False),
-        (True, False, False, "line", False, False, True),
+        (True, False, "line", False, False, False),
+        (False, False, "line", False, False, False),
+        (True, True, "line", False, False, False),
+        (True, False, "tools", False, False, False),
+        (True, False, "line", True, False, False),
+        (True, False, "line", False, True, False),
+        (True, False, "line", False, False, True),
     ],
 )
 def test_ineligible_modes_keep_original_prompt(
-    monkeypatch, flag, prefill, desktop, style, listen, draft, listen_prefill
+    monkeypatch, flag, desktop, style, listen, draft, listen_prefill
 ):
     monkeypatch.setattr(executor, "EVENT_DRIVEN", flag)
-    monkeypatch.setattr(executor, "PREFILL", prefill)
     monkeypatch.setattr(executor, "DESKTOP", desktop)
     monkeypatch.setattr(executor, "STYLE", style)
     monkeypatch.setattr(executor, "LISTEN_AHEAD", listen)
@@ -430,7 +427,7 @@ def test_ineligible_modes_keep_original_prompt(
 
         monkeypatch.setattr(Executor, "step_text", step_text)
         eligible = flag and not any(
-            (prefill, desktop, style != "line", listen, draft, listen_prefill)
+            (desktop, style != "line", listen, draft, listen_prefill)
         )
         for model_name in ("local", "claude-sonnet", "deepseek-v4-flash"):
             runner.model = model_name
@@ -447,6 +444,20 @@ def test_ineligible_modes_keep_original_prompt(
                 )
             else:
                 assert prompt == upstream_prompt
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_event_driven_wait_turns_off_step_drafts(monkeypatch, flag):
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", flag)
+    monkeypatch.setattr(browser, "DRAFT_STEPS", True)
+
+    async def run():
+        runner = runner_for(None)
+        runner.base_url = "http://127.0.0.1:1/v1"
+        async with httpx.AsyncClient() as client, runner.prefilling(client):
+            assert (runner.prefill is None) == flag
 
     asyncio.run(run())
 
