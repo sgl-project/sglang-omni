@@ -229,6 +229,13 @@ import Testing
         #expect(!VoxtErrorDisplay.message(for: #"llm.timeout provider="openai" seconds="20""#).contains("llm.timeout"))
         #expect(!VoxtErrorDisplay.message(for: #"llm.network provider="openai" detail="connection refused""#).contains("llm.network"))
         #expect(!VoxtErrorDisplay.message(for: #"llm.server provider="openai" status="500""#).contains("llm.server"))
+        #expect(!VoxtErrorDisplay.message(for: "asr mistral: auth (status 401): invalid api key").contains("asr mistral:"))
+        #expect(!VoxtErrorDisplay.message(for: "asr groq: quota (status 429): rate limit").contains("asr groq:"))
+        #expect(!VoxtErrorDisplay.message(for: "asr soniox: timeout: timed out").contains("asr soniox:"))
+        #expect(!VoxtErrorDisplay.message(for: "asr soniox: network: connection refused").contains("asr soniox:"))
+        #expect(!VoxtErrorDisplay.message(for: "asr openai: server (status 500): internal").contains("asr openai:"))
+        #expect(!VoxtErrorDisplay.message(for: "asr mistral: config (status 404): model not found").contains("asr mistral:"))
+        #expect(ProviderModelDiscovery.isModelNotFoundError(CoreError(code: CoreError.speech, message: "asr mistral: config (status 404): not found")))
     }
 
     @MainActor
@@ -437,5 +444,119 @@ import Testing
         let offlineFallback = try await model.discoverModelsForAccount(accountID: acct.id, forceRefresh: false, session: mockSession())
         #expect(networkCalls == 1)
         #expect(offlineFallback == ["gemini-3.5-flash-lite", "gemini-3.6-flash"])
+    }
+
+    private final class SpeechFallbackTestCore: CoreService, @unchecked Sendable {
+        var testedSpeechModels: [String] = []
+        var presetList: [Preset]
+        var speechPresetList: [SpeechPreset]
+        var failSpeechFor: (String) -> Error?
+        init(
+            presetList: [Preset] = [],
+            speechPresetList: [SpeechPreset] = [],
+            failSpeechFor: @escaping (String) -> Error? = { _ in nil }
+        ) {
+            self.presetList = presetList
+            self.speechPresetList = speechPresetList
+            self.failSpeechFor = failSpeechFor
+        }
+        func process(_ request: ProcessRequest) async throws -> ProcessResult { ProcessResult(text: request.text, latencyMillis: 1) }
+        func transcribe(_ request: SpeechRequest) async throws -> SpeechResult { SpeechResult(text: "ok") }
+        func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 10) }
+        func testSpeech(_ provider: SpeechProvider) async throws -> TestResult {
+            let m = provider.model ?? ""
+            testedSpeechModels.append(m)
+            if let err = failSpeechFor(m) { throw err }
+            return TestResult(latencyMillis: 33)
+        }
+        func presets() async throws -> [Preset] { presetList }
+        func speechPresets() async throws -> [SpeechPreset] { speechPresetList }
+        func languages() async throws -> [Language] { [] }
+    }
+
+    @MainActor
+    @Test func dualCapabilitySeparatesSpeechAndLanguageModelsAndSonioxDiscoversViaRestEndpoint() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-asr-disc-\(UUID().uuidString)")
+        let suite = "voxt.asrdisc.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+            MockModelsURLProtocol.handler = nil
+        }
+
+        let core = SpeechFallbackTestCore(
+            presetList: [
+                Preset(id: "openai", name: "OpenAI", baseURL: "https://api.openai.com/v1", models: ["gpt-5.4-mini"], defaultModel: "gpt-5.4-mini"),
+                Preset(id: "mistral", name: "Mistral", baseURL: "https://api.mistral.ai/v1", models: ["mistral-small-latest"], defaultModel: "mistral-small-latest"),
+            ],
+            speechPresetList: [
+                SpeechPreset(id: "openai", name: "OpenAI Transcribe", endpoint: "https://api.openai.com/v1/audio/transcriptions", models: ["gpt-4o-mini-transcribe"], defaultModel: "gpt-4o-mini-transcribe"),
+                SpeechPreset(id: "mistral", name: "Mistral", endpoint: "https://api.mistral.ai/v1/audio/transcriptions", models: ["voxtral-mini-transcribe-3-0"], defaultModel: "voxtral-mini-transcribe-3-0"),
+                SpeechPreset(id: "soniox", name: "Soniox", transport: "ws_soniox", endpoint: "wss://stt-rt.soniox.com/transcribe-websocket", restEndpoint: "https://api.soniox.com/v1", models: ["stt-rt-v6"], defaultModel: "stt-rt-v6"),
+            ],
+            failSpeechFor: { modelID in
+                if modelID == "voxtral-mini-latest" {
+                    return CoreError(code: CoreError.speech, message: "asr mistral: config (status 404): model does not exist")
+                }
+                return nil
+            }
+        )
+        let model = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, defaults: defaults, microphoneAllowed: { true })
+        await model.loadCatalogues()
+
+        // Dual-capability separation (OpenAI)
+        let oaEntry = try #require(AIProviderCatalog.allEntries().first(where: { $0.id == "openai" }))
+        let (oaAcct, _) = model.createProviderAccount(for: oaEntry, apiKey: "sk-oa")
+        MockModelsURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = #"{"data":[{"id":"gpt-5.4-mini"},{"id":"gpt-4o-mini-transcribe"},{"id":"whisper-1"},{"id":"voxtral-mini-transcribe-3-0"}]}"#.data(using: .utf8)!
+            return (resp, body)
+        }
+        _ = try await model.discoverModelsForAccount(accountID: oaAcct.id, session: mockSession())
+        let updatedOA = try #require(model.configuredProviderAccounts.first(where: { $0.id == oaAcct.id }))
+        let langModels = model.suggestedLanguageModels(for: updatedOA)
+        let speechModels = model.suggestedSpeechModels(for: updatedOA)
+        #expect(langModels.contains("gpt-5.4-mini"))
+        #expect(!langModels.contains("whisper-1"))
+        #expect(!langModels.contains("voxtral-mini-transcribe-3-0"))
+        #expect(speechModels.contains("whisper-1"))
+        #expect(speechModels.contains("gpt-4o-mini-transcribe"))
+        #expect(!speechModels.contains("gpt-5.4-mini"))
+
+        // Speech-only discovery via restEndpoint (Soniox)
+        let sxEntry = try #require(AIProviderCatalog.allEntries().first(where: { $0.id == "soniox" }))
+        let (sxAcct, _) = model.createProviderAccount(for: sxEntry, apiKey: "sx-key")
+        var sxURL: String?
+        MockModelsURLProtocol.handler = { req in
+            sxURL = req.url?.absoluteString
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = #"{"data":[{"id":"stt-rt-v6"},{"id":"stt-rt-v4"}]}"#.data(using: .utf8)!
+            return (resp, body)
+        }
+        let sxFound = try await model.discoverModelsForAccount(accountID: sxAcct.id, session: mockSession())
+        #expect(sxURL == "https://api.soniox.com/v1/models")
+        #expect(sxFound == ["stt-rt-v6", "stt-rt-v4"])
+
+        // Speech model_not_found fallback (Mistral)
+        MockModelsURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = #"{"data":[{"id":"mistral-small-latest"},{"id":"voxtral-mini-latest"},{"id":"voxtral-mini-transcribe-3-0"}]}"#.data(using: .utf8)!
+            return (resp, body)
+        }
+        model.settings.speech.preset = "mistral"
+        model.settings.speech.model = "voxtral-mini-latest"
+        let fb = try await model.testSpeechProviderWithModelFallback(
+            preset: "mistral",
+            endpoint: nil,
+            model: "voxtral-mini-latest",
+            key: "m-key",
+            appID: nil,
+            session: mockSession()
+        )
+        #expect(fb.switchedModel == "voxtral-mini-transcribe-3-0")
+        #expect(fb.result.latencyMillis == 33)
+        #expect(model.settings.speech.model == "voxtral-mini-transcribe-3-0")
+        #expect(core.testedSpeechModels == ["voxtral-mini-latest", "voxtral-mini-transcribe-3-0"])
     }
 }

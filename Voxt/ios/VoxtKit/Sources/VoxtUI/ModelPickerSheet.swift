@@ -220,7 +220,9 @@ struct ProviderModelCatalogView: View {
     }
 
     private func canRefreshLiveModels(_ account: ProviderAccount) -> Bool {
-        account.supportsLanguage && account.providerID != "codex"
+        (account.supportsLanguage || account.supportsSpeech)
+            && account.providerID != "codex"
+            && !model.discoveryBaseURL(for: account).isEmpty
     }
 
     private func refreshLiveModels(for accountID: String, forceRefresh: Bool = true, silent: Bool = false) async {

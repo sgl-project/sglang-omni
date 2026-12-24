@@ -364,6 +364,7 @@ public struct SpeechPreset: Codable, Equatable, Hashable, Identifiable, Sendable
     public var name: String
     public var transport: String?
     public var endpoint: String?
+    public var restEndpoint: String?
     public var models: [String]?
     public var defaultModel: String?
     public var keyOptional: Bool?
@@ -378,6 +379,7 @@ public struct SpeechPreset: Codable, Equatable, Hashable, Identifiable, Sendable
         name: String,
         transport: String? = nil,
         endpoint: String? = nil,
+        restEndpoint: String? = nil,
         models: [String]? = nil,
         defaultModel: String? = nil,
         keyOptional: Bool? = nil,
@@ -391,6 +393,7 @@ public struct SpeechPreset: Codable, Equatable, Hashable, Identifiable, Sendable
         self.name = name
         self.transport = transport
         self.endpoint = endpoint
+        self.restEndpoint = restEndpoint
         self.models = models
         self.defaultModel = defaultModel
         self.keyOptional = keyOptional

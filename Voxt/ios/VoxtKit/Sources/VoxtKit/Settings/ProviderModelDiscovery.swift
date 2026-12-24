@@ -88,6 +88,12 @@ public enum ProviderModelDiscovery {
         "veo",
         "aqa",
         "lyria",
+        "voxtral",
+        "stt-",
+        "sensevoice",
+        "paraformer",
+        "scribe",
+        "asr",
     ]
 
     private static let speechModelTokens = [
@@ -95,6 +101,13 @@ public enum ProviderModelDiscovery {
         "transcribe",
         "asr",
         "stt",
+        "voxtral",
+        "sensevoice",
+        "paraformer",
+        "scribe",
+        "nova-",
+        "stepaudio",
+        "audio-3",
     ]
 
     public static func modelsEndpointURL(from rawBaseURL: String) -> URL? {
@@ -119,7 +132,7 @@ public enum ProviderModelDiscovery {
         while path.hasSuffix("/") {
             path.removeLast()
         }
-        for suffix in ["/chat/completions", "/responses", "/audio/transcriptions", "/models"] {
+        for suffix in ["/chat/completions", "/responses", "/audio/transcriptions", "/speech_to_text", "/models"] {
             if path.lowercased().hasSuffix(suffix) {
                 path = String(path.dropLast(suffix.count))
                 while path.hasSuffix("/") {
@@ -202,30 +215,41 @@ public enum ProviderModelDiscovery {
         if combined.contains("llm.model_not_found")
             || combined.contains("model_not_found")
             || combined.contains("model not found")
-            || combined.contains("no longer available") {
+            || combined.contains("no longer available")
+            || (combined.contains("model") && (combined.contains("does not exist") || combined.contains("invalid model"))) {
             return true
         }
         if combined.contains("status=\"404\"") && combined.contains("model") {
             return true
         }
+        if combined.contains("(status 404)") && (combined.contains("asr ") || combined.contains("model")) {
+            return true
+        }
         return false
     }
 
+    public static func isLikelySpeechModel(_ id: String) -> Bool {
+        let lower = id.lowercased()
+        return speechModelTokens.contains(where: { lower.contains($0) })
+    }
+
+    public static func isLikelyLanguageModel(_ id: String) -> Bool {
+        let lower = id.lowercased()
+        return !nonLanguageModelTokens.contains(where: { lower.contains($0) })
+    }
+
     public static func pickDefaultLanguageModel(from models: [String]) -> String? {
-        if let preferred = models.first(where: { id in
-            let lower = id.lowercased()
-            return !nonLanguageModelTokens.contains(where: { lower.contains($0) })
-        }) {
+        if let preferred = models.first(where: { isLikelyLanguageModel($0) }) {
             return preferred
         }
         return models.first
     }
 
-    public static func pickDefaultSpeechModel(from models: [String]) -> String? {
-        models.first(where: { id in
-            let lower = id.lowercased()
-            return speechModelTokens.contains(where: { lower.contains($0) })
-        })
+    public static func pickDefaultSpeechModel(from models: [String], allowAnyFallback: Bool = false) -> String? {
+        if let preferred = models.first(where: { isLikelySpeechModel($0) }) {
+            return preferred
+        }
+        return allowAnyFallback ? models.first : nil
     }
 
     public static func fetchModels(

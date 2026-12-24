@@ -150,6 +150,7 @@ type SpeechPreset struct {
 	Name            string   `json:"name"`
 	Transport       string   `json:"transport,omitempty"`
 	Endpoint        string   `json:"endpoint,omitempty"`
+	RestEndpoint    string   `json:"restEndpoint,omitempty"`
 	Models          []string `json:"models,omitempty"`
 	DefaultModel    string   `json:"defaultModel,omitempty"`
 	KeyOptional     bool     `json:"keyOptional,omitempty"`

@@ -276,6 +276,27 @@ public enum VoxtErrorDisplay {
             }
             return L("The model service rejected this request. Check the model and settings in Settings → Providers.")
         }
+        if lower.hasPrefix("asr "), let colon = lower.range(of: ": ") {
+            let after = lower[colon.upperBound...]
+            if after.hasPrefix("auth") {
+                return L("API key was rejected. Check your key in Settings → Providers.")
+            }
+            if after.hasPrefix("quota") {
+                return L("Rate limit reached. Try again in a moment.")
+            }
+            if after.hasPrefix("timeout") {
+                return L("The model service timed out. Check your connection and try again.")
+            }
+            if after.hasPrefix("network") {
+                return L("Could not reach the model service. Check your connection and try again.")
+            }
+            if after.hasPrefix("server") {
+                return L("The model service returned a server error. Try again shortly.")
+            }
+            if after.hasPrefix("config"), after.contains("(status 404)") || after.contains("model") {
+                return L("This model is not available for your account. Choose another model in Settings → Providers.")
+            }
+        }
         if lower.contains("recording interrupted") && lower.contains("retry") {
             return L("Recording interrupted — audio is saved. Tap below to continue.")
         }

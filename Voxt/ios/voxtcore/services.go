@@ -64,7 +64,7 @@ func SpeechPresets() []SpeechPreset {
 	var out []SpeechPreset
 	for _, p := range providers.SpeechPresets() {
 		out = append(out, SpeechPreset{
-			ID: p.ID, Name: p.Name, Transport: p.Transport, Endpoint: p.Endpoint, Models: p.Models,
+			ID: p.ID, Name: p.Name, Transport: p.Transport, Endpoint: p.Endpoint, RestEndpoint: p.RESTEndpoint, Models: p.Models,
 			DefaultModel: p.Model, KeyOptional: p.KeyOptional, AppID: p.AppID, KeyURL: p.KeyURL,
 			SupportsContext: p.SupportsContext, BatchCodec: p.BatchCodec, MaxPromptBytes: p.MaxPromptBytes,
 		})

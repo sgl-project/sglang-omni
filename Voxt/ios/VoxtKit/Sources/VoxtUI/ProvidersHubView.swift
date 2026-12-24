@@ -1123,7 +1123,7 @@ struct ProviderAccountDetailView: View {
                     }
                     .accessibilityIdentifier("providers.manageModels")
 
-                    if !providersLocked && supportsLanguage && entry?.isSignIn != true && !effectiveLLMBaseURL(for: account).isEmpty {
+                    if !providersLocked && (supportsLanguage || supportsSpeech) && entry?.isSignIn != true && !effectiveDiscoveryBaseURL(for: account).isEmpty {
                         Button {
                             discoverModels(for: account.id)
                         } label: {
@@ -1355,25 +1355,26 @@ struct ProviderAccountDetailView: View {
         }
     }
 
-    private func effectiveLLMBaseURL(for account: ProviderAccount) -> String {
-        let draft = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !draft.isEmpty { return draft }
-        if !account.llmBaseURL.isEmpty { return account.llmBaseURL }
-        let canonical = model.llmSlotID(for: account).map(SavedProviderProfile.canonicalPreset(for:)) ?? account.providerID
-        return model.presets.first(where: { $0.id == canonical })?.baseURL ?? ""
+    private func effectiveDiscoveryBaseURL(for account: ProviderAccount) -> String {
+        let draftLLM = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draftSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let override = !draftLLM.isEmpty ? draftLLM : (!draftSpeech.isEmpty ? draftSpeech : nil)
+        return model.discoveryBaseURL(for: account, override: override)
     }
 
     private func discoverModels(for accountID: String) {
         discoveringModels = true
         statusMessage = nil
-        let cleanBase = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLLM = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let override = !cleanLLM.isEmpty ? cleanLLM : (!cleanSpeech.isEmpty ? cleanSpeech : nil)
         let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             defer { discoveringModels = false }
             do {
                 let found = try await model.discoverModelsForAccount(
                     accountID: accountID,
-                    baseURLOverride: cleanBase.isEmpty ? nil : cleanBase,
+                    baseURLOverride: override,
                     tokenOverride: cleanKey.isEmpty ? nil : cleanKey
                 )
                 statusIsError = false
@@ -1547,17 +1548,20 @@ struct ProviderAccountDetailView: View {
             } else if supportsSpeech, let speechSlot = model.speechSlotID(for: account) ?? (isCustom ? account.id : nil) {
                 let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
                 let testModel = model.resolvedTestSpeechModelID(for: account)
-                let res = try await model.core.testSpeech(
-                    SpeechProvider(
-                        preset: canonical,
-                        endpoint: cleanSpeechURL.isEmpty ? nil : cleanSpeechURL,
-                        model: testModel.isEmpty ? nil : testModel,
-                        key: key.isEmpty ? nil : key,
-                        appID: cleanAppID.isEmpty ? nil : cleanAppID
-                    )
+                let outcome = try await model.testSpeechProviderWithModelFallback(
+                    preset: canonical,
+                    endpoint: cleanSpeechURL.isEmpty ? nil : cleanSpeechURL,
+                    model: testModel.isEmpty ? nil : testModel,
+                    key: key.isEmpty ? nil : key,
+                    appID: cleanAppID.isEmpty ? nil : cleanAppID,
+                    accountID: account.id
                 )
                 statusIsError = false
-                statusMessage = L("Connected (%d ms)", res.latencyMillis)
+                if let switched = outcome.switchedModel {
+                    statusMessage = L("Connected with %@ (%d ms).", switched, outcome.result.latencyMillis)
+                } else {
+                    statusMessage = L("Connected (%d ms)", outcome.result.latencyMillis)
+                }
             }
         } catch {
             statusIsError = true
@@ -1857,12 +1861,14 @@ struct AddProviderAccountSheet: View {
             if supportsLanguage, !cleanModel.isEmpty {
                 model.setCustomPrimaryModelID(cleanModel, for: created.id)
             }
+            let createdID = created.id
+            Task { _ = try? await model.discoverModelsForAccount(accountID: createdID, forceRefresh: false) }
             dismiss()
             onSaved?()
             return
         }
         if let entry = selectedEntry {
-            let (_, err) = model.createProviderAccount(
+            let (created, err) = model.createProviderAccount(
                 for: entry,
                 label: label,
                 apiKey: apiKey,
@@ -1873,6 +1879,10 @@ struct AddProviderAccountSheet: View {
             if let err {
                 errorMessage = L("Couldn't save key (%d).", Int(err))
                 return
+            }
+            if entry.id != "codex" {
+                let createdID = created.id
+                Task { _ = try? await model.discoverModelsForAccount(accountID: createdID, forceRefresh: false) }
             }
             dismiss()
             onSaved?()

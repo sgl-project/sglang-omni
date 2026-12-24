@@ -91,6 +91,7 @@ import Testing
             "## Product-Need Chain",
             "## Merge Governance",
             "## Non-Negotiable iOS Product & Architecture Invariants",
+            "9. **Whole-system & sibling-surface completeness (no patch-by-push)**",
             "./Voxt/ios/scripts/ios-gate.sh",
             "pre-commit",
             "pre-push",
@@ -300,6 +301,10 @@ import Testing
 
         let providersText = try Self.read(Self.uiSourcesURL().appendingPathComponent("ProvidersHubView.swift"))
         #expect(providersText.contains("discoverModelsForAccount"), "Provider detail must support live model discovery for all remote providers")
+        #expect(providersText.contains("testSpeechProviderWithModelFallback"), "Provider detail must auto-recover speech models on model_not_found")
+
+        let appModelProvidersText = try Self.read(Self.uiSourcesURL().appendingPathComponent("AppModel+Providers.swift"))
+        #expect(appModelProvidersText.contains("func discoveryBaseURL("), "Speech and Language accounts must share discoveryBaseURL")
 
         let pickerText = try Self.read(Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"))
         #expect(pickerText.contains("discoverModelsForAccount"), "ProviderModelCatalogView must support live model refresh")

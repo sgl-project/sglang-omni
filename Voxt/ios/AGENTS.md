@@ -40,6 +40,10 @@ If any link is missing, **do not build it** and **do not leave legacy UI behind*
    - Every diagnostic/telemetry writer (`DiagnosticsLog`, `TakeLog`) must obey the single `DiagnosticsConfig.enabled` master switch and purge all local files/tables together on disable or clear.
    - Every feature and destructive/export action must have exactly one canonical UI entry point (never duplicate telemetry links, export ZIP buttons, or clear actions across Settings pages).
    - Any MDM policy that locks one or more scopes automatically locks and disables personal iCloud sync (`.iCloudSync`) and settings import/export (`.importExport`) unless explicitly exempted by the administrator.
+9. **Whole-system & sibling-surface completeness (no patch-by-push)**:
+   - Never patch only the single screenshot symptom when fixing a class of bug. Before writing code, sweep every sibling provider and surface across the same contract: both Language (LLM) and Speech (ASR) providers, both Main App and Keyboard extension, and Onboarding alongside Settings.
+   - Any live remote metadata fetch must account for mobile network failure modes from day one: persistent local SWR cache (never wiped by empty/failed responses), short request timeout (≤ 8s), non-blocking hydration/refresh, and offline fallback.
+   - Every user-facing error formatter must handle all sibling backend error formats (`llm.*` and `asr.*`) without dumping raw JSON or internal parameter dumps to the UI.
 
 ## Mandatory 4-Step Feature Workflow
 
