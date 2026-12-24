@@ -145,6 +145,30 @@ FOCUSED_FIELD_JS = (
     "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
 )
 
+# Note (Jiaxin Deng): each command of the path is sampled on its own, so its corners stay sharp.
+STROKES_JS = """d=>{const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+const at=length=>{const p=path.getPointAtLength(length);return [p.x,p.y]};const strokes=[];let data='',from=0;
+for(const part of d.match(/[a-df-z][^a-df-z]*/gi)||[]){data+=part;path.setAttribute('d',data);const to=path.getTotalLength();
+if(/m/i.test(part[0]))strokes.push([]);const stroke=strokes.at(-1);if(to>from){if(!stroke.length)stroke.push(at(from+.01));
+const steps=Math.ceil((to-from)/Math.max(4,Math.min(16,(to-from)/12)));
+for(let i=1;i<=steps;i++)stroke.push(at(from+(to-from)*i/steps));from=to}}return strokes.filter(s=>s.length)}"""
+
+# A canvas or svg with enough of it on the screen to draw on.
+BIG_JS = """const big=e=>{const r=e.getBoundingClientRect();
+return Math.min(r.right,innerWidth)-Math.max(r.left,0)>=200&&Math.min(r.bottom,innerHeight)-Math.max(r.top,0)>=150};"""
+# Whether every point is on such an area and not on a control. A clear layer over the area, as whiteboards have, is fine.
+ON_AREA_JS = (
+    f"points=>{{{BIG_JS}{PRESSED_JS}return points.every(p=>{{const e=({INNERMOST_JS})(p);"
+    "const area=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).find(n=>n&&big(n));"
+    f"return !!area&&!up(e,'{BUTTONS},input,select,textarea,label')&&(area.contains(e)||!made(e))}})}}"
+)
+# Which of draw and hold the page needs. The names of buttons that show only a picture count as its words.
+OFFERS_JS = (
+    f"hold=>{{{BIG_JS}return [[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
+    "RegExp(hold,'i').test(document.body?.innerText+' '+[...document.querySelectorAll('[aria-label],[title]')]"
+    ".map(e=>(e.ariaLabel||'')+' '+e.title).join(' '))&&'hold']}"
+)
+
 
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
 SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"

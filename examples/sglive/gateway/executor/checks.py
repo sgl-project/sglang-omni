@@ -129,7 +129,8 @@ class PageChecks:
         if DESKTOP and (MACOS or not activates):
             return named
         elif (
-            action["action"] not in ("click", "double_click", "drag") and not activates
+            action["action"] not in ("click", "double_click", "drag", "long_press")
+            and not activates
         ):
             return named
         try:

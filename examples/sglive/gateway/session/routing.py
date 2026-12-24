@@ -34,10 +34,10 @@ from gateway.session.options import (
 )
 from gateway.session.phrases import (
     DICTATION_OFF,
-    DICTATION_ON,
     QUESTION_FILLER,
     YES_WORDS,
     is_stop,
+    match_dictation_start,
 )
 from gateway.session.questions import question_replacement
 from playwright.async_api import Error as PlaywrightError
@@ -464,7 +464,7 @@ class Routing:
         partial: bool = False,
     ) -> bool:
         """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
-        entering = None if self.dictating else DICTATION_ON.match(text)
+        entering = None if self.dictating else match_dictation_start(text)
         if not self.dictating and not entering:
             return False
         await final.wait()
@@ -474,8 +474,8 @@ class Routing:
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
-            text = entering.group(1)
-        leaving = DICTATION_OFF.search(text)
+            text = text[entering.start(1) : entering.end(1)]
+        leaving = DICTATION_OFF.search(text.replace("\u00a0", " "))
         text = (text[: leaving.start()] if leaving else text).strip()
         if entering:
             await self.broadcast(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from gateway.executor.options import DESKTOP, MACOS, NOTES
+from gateway.executor.options import DESKTOP, MACOS, NOTES, VIEWPORT
 from gateway.tool_calls import ToolDefinition
 
 COMPUTER = "Mac" if MACOS else "Windows computer"
@@ -106,6 +106,15 @@ NOTE_RULE = (
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = 4
 MAX_HOLD_MS = 3000
+MAX_MOUSE_HOLD_MS = 10000
+# Note (Jiaxin Deng): offered only on a page that needs them. In every prompt they made DeepSeek, then on the 0-1000 grid,
+# fail on ordinary pages: four tasks fell from 59/64 to 42/64.
+DRAW_LINE_HELP = "draw X Y WHAT        draws, writes or traces with a pen, only where the page has a drawing area: X Y is the middle of that area, WHAT names the whole picture in a few words without numbers, for example a small tree on the left\n"
+MOUSE_HOLD_HELP = (
+    " Where a click is too short, such as a button to hold or a long press, write hold X Y MS NAME, which keeps the mouse "
+    f"button down on that control (milliseconds, at most {MAX_MOUSE_HOLD_MS}): hold X Y 1000 Record."
+)
+HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -127,6 +136,15 @@ SYSTEM_PROMPT = (
     )
     .format(calls=CALLS_PER_STEP)
     .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
+)
+# Note (Jiaxin Deng): a request of its own, in pixels for every model, as points on the 0-1000 grid made circles flat.
+DRAW_PROMPT = (
+    "You move a pen on the page in the screenshot. Reply with exactly two lines. Line 1: what to draw, with the middle "
+    "(x, y), width and height of each part, or for a line to trace the points where it starts, turns and ends. Line 2: "
+    "one SVG path, starting with M, without any tags. Coordinates are pixels of the screenshot: "
+    f"x 0-{VIEWPORT['width']}, y 0-{VIEWPORT['height']}. Each M starts a new stroke. Stay inside the drawing area. "
+    "A full circle is M left y A r r 0 1 0 right y A r r 0 1 0 left y; other lines are C curves. "
+    "A new wave has one C curve for each half period, from the middle line back to the middle line."
 )
 if MACOS or not DESKTOP:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
