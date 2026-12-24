@@ -59,6 +59,9 @@ class Desktop:
     def __init__(self) -> None:
         self.window, self.injected = 1, []
 
+    def leave_system_prompts(self) -> None:
+        pass
+
     def foreground(self) -> Target:
         return Target(self.window)
 

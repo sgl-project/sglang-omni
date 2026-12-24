@@ -73,6 +73,9 @@ class Desktop:
     def security_switch(self, target, action, hits, controls, entry) -> None:
         return None
 
+    def leave_system_prompts(self) -> None:
+        pass
+
     def foreground(self) -> int:
         return self.window
 
@@ -132,6 +135,15 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+
+
+@pytest.fixture(autouse=True)
+def no_system_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real dialog of the Mac that runs the tests must not change them; test_system_prompts.py has pretend ones."""
+    if sys.platform == "darwin":
+        monkeypatch.setattr(
+            macos.DesktopPage, "leave_system_prompts", lambda page: None
+        )
 
 
 @pytest.fixture(autouse=True)
