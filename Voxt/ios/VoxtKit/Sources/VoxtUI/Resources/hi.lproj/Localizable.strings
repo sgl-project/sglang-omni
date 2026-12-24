@@ -998,3 +998,4 @@
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, कस्टम गेटवे";
 "Apply configuration?" = "कॉन्फ़िगरेशन लागू करें?";
 "Apply" = "लागू करें";
+"Enter a model ID or add one in Manage models." = "मॉडल ID दर्ज करें या मॉडल प्रबंधित करें में जोड़ें।";

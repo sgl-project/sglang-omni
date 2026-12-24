@@ -998,3 +998,4 @@
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, 사용자 지정 게이트웨이";
 "Apply configuration?" = "설정을 적용할까요?";
 "Apply" = "적용";
+"Enter a model ID or add one in Manage models." = "모델 ID를 입력하거나 '모델 관리'에서 추가하세요.";

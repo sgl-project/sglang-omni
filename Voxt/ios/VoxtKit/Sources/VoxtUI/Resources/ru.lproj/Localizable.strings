@@ -998,3 +998,4 @@
 "OpenAI, Anthropic, custom gateway" = "OpenAI, Anthropic, свой шлюз";
 "Apply configuration?" = "Применить конфигурацию?";
 "Apply" = "Применить";
+"Enter a model ID or add one in Manage models." = "Введите ID модели или добавьте её в разделе «Управление моделями».";

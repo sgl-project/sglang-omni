@@ -709,6 +709,9 @@ struct ProviderAccountDetailView: View {
     @State private var llmBaseURL = ""
     @State private var speechEndpoint = ""
     @State private var appID = ""
+    @State private var defaultModelID = ""
+    @State private var initialSavedModelID = ""
+    @State private var hasHydrated = false
     @State private var selectedRegion: AIProviderRegion = .defaultRegion()
     @State private var supportsSpeech = false
     @State private var supportsLanguage = true
@@ -725,6 +728,10 @@ struct ProviderAccountDetailView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
+
+    static func preferredAccountForHydration(live: ProviderAccount?, existing: ProviderAccount?) -> ProviderAccount? {
+        live ?? existing
+    }
 
     private var isCustom: Bool {
         (existingAccount?.providerID ?? entry?.id ?? "custom") == "custom"
@@ -807,6 +814,12 @@ struct ProviderAccountDetailView: View {
                         .noAutoCap()
                         .autocorrectionDisabled()
                         .urlKeyboard()
+                    if supportsLanguage {
+                        TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $defaultModelID)
+                            .noAutoCap()
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("provider.detail.modelID")
+                    }
                     Toggle(L("Language models"), isOn: $supportsLanguage)
                     Toggle(L("Speech models"), isOn: $supportsSpeech)
                     if supportsSpeech {
@@ -997,34 +1010,52 @@ struct ProviderAccountDetailView: View {
         .hideTabBarOnPush()
         .onAppear {
             isHydrating = true
-            if let existing = existingAccount {
-                currentAccountID = existing.id
-                label = existing.label
-                llmBaseURL = existing.llmBaseURL
-                speechEndpoint = existing.speechEndpoint
-                appID = existing.appID
-                supportsSpeech = existing.supportsSpeech
-                supportsLanguage = existing.supportsLanguage
-                apiKey = model.accountKey(for: existing)
-                if AIProviderRegion.supportsDualRegion(providerID: existing.providerID) {
-                    selectedRegion = AIProviderRegion.inferredRegion(
-                        providerID: existing.providerID,
-                        llmBaseURL: existing.llmBaseURL,
-                        speechEndpoint: existing.speechEndpoint
-                    )
-                }
-            } else if let entry {
-                supportsSpeech = entry.speechPresetID != nil
-                supportsLanguage = entry.llmPresetID != nil
-                // Multi-account fix: only prefill the legacy default key when adding the FIRST account.
-                apiKey = model.isProviderConfigured(entry) ? "" : model.providerKey(for: entry)
-                if AIProviderRegion.supportsDualRegion(providerID: entry.id) {
-                    let region = AIProviderRegion.defaultRegion()
-                    selectedRegion = region
-                    if let ep = AIProviderRegion.endpoints(for: entry.id, region: region) {
-                        llmBaseURL = ep.llmBaseURL
-                        speechEndpoint = ep.speechEndpoint ?? ""
+            let sourceAccount = Self.preferredAccountForHydration(live: liveAccount, existing: existingAccount)
+            if !hasHydrated {
+                if let existing = sourceAccount {
+                    currentAccountID = existing.id
+                    label = existing.label
+                    llmBaseURL = existing.llmBaseURL
+                    speechEndpoint = existing.speechEndpoint
+                    appID = existing.appID
+                    supportsSpeech = existing.supportsSpeech
+                    supportsLanguage = existing.supportsLanguage
+                    apiKey = model.accountKey(for: existing)
+                    if existing.providerID == "custom" {
+                        let resolvedModel = model.resolvedTestLanguageModelID(for: existing)
+                        defaultModelID = resolvedModel
+                        initialSavedModelID = resolvedModel
                     }
+                    if AIProviderRegion.supportsDualRegion(providerID: existing.providerID) {
+                        selectedRegion = AIProviderRegion.inferredRegion(
+                            providerID: existing.providerID,
+                            llmBaseURL: existing.llmBaseURL,
+                            speechEndpoint: existing.speechEndpoint
+                        )
+                    }
+                } else if let entry {
+                    supportsSpeech = entry.speechPresetID != nil
+                    supportsLanguage = entry.llmPresetID != nil
+                    // Multi-account fix: only prefill the legacy default key when adding the FIRST account.
+                    apiKey = model.isProviderConfigured(entry) ? "" : model.providerKey(for: entry)
+                    if AIProviderRegion.supportsDualRegion(providerID: entry.id) {
+                        let region = AIProviderRegion.defaultRegion()
+                        selectedRegion = region
+                        if let ep = AIProviderRegion.endpoints(for: entry.id, region: region) {
+                            llmBaseURL = ep.llmBaseURL
+                            speechEndpoint = ep.speechEndpoint ?? ""
+                        }
+                    }
+                }
+                hasHydrated = true
+            } else if let fresh = liveAccount, fresh.providerID == "custom" {
+                // Returning from Manage models: refresh model only if draft is empty or no longer enabled,
+                // without clobbering unsaved edits to URL, label, or API key.
+                let draftModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if draftModel.isEmpty || (!fresh.enabledModels.isEmpty && !fresh.enabledModels.contains(draftModel)) {
+                    let resolvedModel = model.resolvedTestLanguageModelID(for: fresh)
+                    defaultModelID = resolvedModel
+                    initialSavedModelID = resolvedModel
                 }
             }
             Task { @MainActor in
@@ -1074,6 +1105,11 @@ struct ProviderAccountDetailView: View {
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
+                let cleanModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isCustom, supportsLanguage, !cleanModel.isEmpty {
+                    model.setCustomPrimaryModelID(cleanModel, for: existing.id, replacing: initialSavedModelID)
+                    initialSavedModelID = cleanModel
+                }
                 statusIsError = false
                 statusMessage = entry?.keyOptional == true ? L("Saved.") : L("Saved to Keychain.")
             }
@@ -1108,6 +1144,11 @@ struct ProviderAccountDetailView: View {
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
+                let cleanModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if supportsLanguage, !cleanModel.isEmpty {
+                    model.setCustomPrimaryModelID(cleanModel, for: created.id)
+                    initialSavedModelID = cleanModel
+                }
                 statusIsError = false
                 statusMessage = L("Saved to Keychain.")
             }
@@ -1183,31 +1224,42 @@ struct ProviderAccountDetailView: View {
         statusMessage = nil
         defer { testing = false }
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLLMURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSpeechURL = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAppID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            if account.supportsLanguage, let llmSlot = model.llmSlotID(for: account) {
+            if supportsLanguage, let llmSlot = model.llmSlotID(for: account) ?? (isCustom ? account.id : nil) {
                 let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
-                let savedModel = model.settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model ?? ""
+                let testModel = model.resolvedTestLanguageModelID(
+                    for: account,
+                    preferredModel: isCustom ? defaultModelID : nil
+                )
+                if isCustom && testModel.isEmpty {
+                    statusIsError = true
+                    statusMessage = L("Enter a model ID or add one in Manage models.")
+                    return
+                }
                 let res = try await model.core.testProvider(
                     CoreProvider(
                         preset: canonical,
-                        baseURL: llmBaseURL.isEmpty ? nil : llmBaseURL,
-                        model: savedModel.isEmpty ? nil : savedModel,
+                        baseURL: cleanLLMURL.isEmpty ? nil : cleanLLMURL,
+                        model: testModel.isEmpty ? nil : testModel,
                         key: key.isEmpty ? nil : key
                     )
                 )
                 model.persistRotatedLanguageModelKey(res.rotatedKey, preset: llmSlot)
                 statusIsError = false
                 statusMessage = L("Connected (%d ms)", res.latencyMillis)
-            } else if account.supportsSpeech, let speechSlot = model.speechSlotID(for: account) {
+            } else if supportsSpeech, let speechSlot = model.speechSlotID(for: account) ?? (isCustom ? account.id : nil) {
                 let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-                let savedModel = model.settings.savedSpeechServices.first(where: { $0.id == speechSlot })?.model ?? ""
+                let testModel = model.resolvedTestSpeechModelID(for: account)
                 let res = try await model.core.testSpeech(
                     SpeechProvider(
                         preset: canonical,
-                        endpoint: speechEndpoint.isEmpty ? nil : speechEndpoint,
-                        model: savedModel.isEmpty ? nil : savedModel,
+                        endpoint: cleanSpeechURL.isEmpty ? nil : cleanSpeechURL,
+                        model: testModel.isEmpty ? nil : testModel,
                         key: key.isEmpty ? nil : key,
-                        appID: appID.isEmpty ? nil : appID
+                        appID: cleanAppID.isEmpty ? nil : cleanAppID
                     )
                 )
                 statusIsError = false
@@ -1233,6 +1285,7 @@ struct AddProviderAccountSheet: View {
     @State private var baseURL = ""
     @State private var speechEndpoint = ""
     @State private var appID = ""
+    @State private var modelID = ""
     @State private var selectedRegion: AIProviderRegion = .defaultRegion()
     @State private var supportsLanguage = true
     @State private var supportsSpeech = false
@@ -1242,6 +1295,10 @@ struct AddProviderAccountSheet: View {
     @State private var manualCallback = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
+
+    static func preferredAccountForHydration(live: ProviderAccount?, existing: ProviderAccount?) -> ProviderAccount? {
+        live ?? existing
+    }
 
     private var isCustom: Bool { selectedProviderID == "custom" }
     private var isCodex: Bool { selectedProviderID == "codex" }
@@ -1302,6 +1359,11 @@ struct AddProviderAccountSheet: View {
                                 .urlKeyboard()
                         }
                         if isCustom {
+                            if supportsLanguage {
+                                TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $modelID)
+                                    .noAutoCap()
+                                    .autocorrectionDisabled()
+                            }
                             Toggle(L("Language models"), isOn: $supportsLanguage)
                             Toggle(L("Speech models"), isOn: $supportsSpeech)
                             if supportsSpeech {
@@ -1443,7 +1505,7 @@ struct AddProviderAccountSheet: View {
             return
         }
         if isCustom {
-            let (_, err) = model.createCustomOpenAICompatibleAccount(
+            let (created, err) = model.createCustomOpenAICompatibleAccount(
                 label: label,
                 llmBaseURL: baseURL,
                 speechEndpoint: speechEndpoint,
@@ -1454,6 +1516,10 @@ struct AddProviderAccountSheet: View {
             if let err {
                 errorMessage = L("Couldn't save key (%d).", Int(err))
                 return
+            }
+            let cleanModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if supportsLanguage, !cleanModel.isEmpty {
+                model.setCustomPrimaryModelID(cleanModel, for: created.id)
             }
             dismiss()
             onSaved?()

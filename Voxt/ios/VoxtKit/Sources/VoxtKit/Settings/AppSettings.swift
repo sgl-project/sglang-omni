@@ -1096,11 +1096,31 @@ public extension AppSettings {
             }
             if let llmSlot, let saved = savedLanguageModels.first(where: { $0.id == llmSlot }) {
                 providerAccounts[idx].llmBaseURL = saved.endpoint
+                let savedModel = saved.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !savedModel.isEmpty {
+                    if providerID == "custom", !providerAccounts[idx].customModelIDs.contains(savedModel) {
+                        providerAccounts[idx].customModelIDs.append(savedModel)
+                    }
+                    if !providerAccounts[idx].enabledModels.isEmpty,
+                       !providerAccounts[idx].enabledModels.contains(savedModel) {
+                        providerAccounts[idx].enabledModels.append(savedModel)
+                    }
+                }
             }
             if let speechSlot, let saved = savedSpeechServices.first(where: { $0.id == speechSlot }) {
                 providerAccounts[idx].speechEndpoint = saved.endpoint
                 if !saved.appID.isEmpty {
                     providerAccounts[idx].appID = saved.appID
+                }
+                let savedModel = saved.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !savedModel.isEmpty {
+                    if providerID == "custom", !providerAccounts[idx].customModelIDs.contains(savedModel) {
+                        providerAccounts[idx].customModelIDs.append(savedModel)
+                    }
+                    if !providerAccounts[idx].enabledModels.isEmpty,
+                       !providerAccounts[idx].enabledModels.contains(savedModel) {
+                        providerAccounts[idx].enabledModels.append(savedModel)
+                    }
                 }
             }
         }

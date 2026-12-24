@@ -1004,3 +1004,4 @@
 "OpenAI, Anthropic, custom gateway" = "OpenAI、Anthropic、自定义网关";
 "Apply configuration?" = "要应用此配置吗？";
 "Apply" = "应用";
+"Enter a model ID or add one in Manage models." = "请填写模型 ID，或在“管理模型”中添加。";

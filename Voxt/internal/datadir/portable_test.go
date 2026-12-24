@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -153,5 +154,115 @@ func TestWritePortableGivesSnippetsIDs(t *testing.T) {
 	}
 	if a, b := got.Snippets[0].ID, got.Snippets[1].ID; a == "" || b == "" || a == b {
 		t.Fatalf("ids %q %q", a, b)
+	}
+}
+
+func TestReadPortableHandlesNewerSchemaAndExtraTables(t *testing.T) {
+	ctx := context.Background()
+	mac := t.TempDir()
+	st, err := sqlitestore.Open(ctx, mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := settings.Open(ctx, st.Documents(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := set.Update(ctx, func(s *settings.Settings) {
+		s.General.MainLanguage = "zh"
+		s.Providers.LLM = []settings.Provider{{ID: "custom", Endpoint: "https://api.example.com/v1", Model: "kimi-k2.5"}}
+		s.Features.Transcribe.LLM = "custom"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := st.Dictionary().Put(ctx, store.Term{ID: "t1", Term: "Kimi", Aliases: []string{"Ki mi"}, Enabled: true, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := json.Marshal(snippet.List{Snippets: []snippet.Snippet{{ID: "s1", Trigger: "hi", Text: "hello"}}})
+	if err := st.Documents().Put(ctx, snippet.Key, doc); err != nil {
+		t.Fatal(err)
+	}
+	keysDoc, _ := json.Marshal(map[string]string{"llm.custom": "sk-future-123"})
+	if err := st.Documents().Put(ctx, KeysKey, keysDoc); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	// Simulate a future desktop version with an extra table and bumped user_version.
+	dbPath := filepath.Join(mac, sqlitestore.FileName)
+	rawDB, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Execute(ctx, `CREATE TABLE future_tasks (id TEXT PRIMARY KEY, payload TEXT)`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Execute(ctx, `PRAGMA user_version = 99`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	file := filepath.Join(t.TempDir(), "future.voxtlibrary")
+	if _, err := copyVerified(dbPath, file); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ReadPortable(ctx, file)
+	if err != nil {
+		t.Fatalf("ReadPortable rejected newer schema: %v", err)
+	}
+	if got.Settings.MainLanguage != "zh" || len(got.Settings.LLM) != 1 || got.Settings.LLM[0].Model != "kimi-k2.5" {
+		t.Fatalf("settings = %+v", got.Settings)
+	}
+	if len(got.Terms) != 1 || got.Terms[0].Term != "Kimi" || len(got.Snippets) != 1 || got.Keys["llm.custom"] != "sk-future-123" {
+		t.Fatalf("terms=%+v snippets=%+v keys=%v", got.Terms, got.Snippets, got.Keys)
+	}
+}
+
+func TestReadPortableSurvivesNonPortableSettingsFieldError(t *testing.T) {
+	ctx := context.Background()
+	mac := t.TempDir()
+	st, err := sqlitestore.Open(ctx, mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badDoc := []byte(`{
+		"version": 99,
+		"general": {"mainLanguage": "en", "otherLanguages": ["zh"]},
+		"appearance": {"scale": "large"},
+		"audio": {"devices": "not-an-array"},
+		"features": {
+			"transcribe": {"llm": "custom", "enhance": true, "cleanup": true, "prompt": "keep clean"},
+			"translate": {"target": "ja", "cleanup": true},
+			"rewrite": {"cleanup": true}
+		},
+		"providers": {
+			"llm": [{"id": "custom", "endpoint": "https://inference.example/v1", "model": "kimi-k2.5"}],
+			"asr": [{"id": "openai", "model": "gpt-4o-mini-transcribe"}]
+		},
+		"dictionary": {"enabled": true, "speechContext": "SGLang", "notes": "note"}
+	}`)
+	if err := st.Documents().Put(ctx, settings.Key, badDoc); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	file := filepath.Join(t.TempDir(), "newer-fields.voxtlibrary")
+	if _, err := copyVerified(filepath.Join(mac, sqlitestore.FileName), file); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ReadPortable(ctx, file)
+	if err != nil {
+		t.Fatalf("ReadPortable failed on unrelated desktop field mismatch: %v", err)
+	}
+	if got.Settings.MainLanguage != "en" || len(got.Settings.LLM) != 1 || got.Settings.LLM[0].Endpoint != "https://inference.example/v1" || got.Settings.LLM[0].Model != "kimi-k2.5" {
+		t.Fatalf("settings = %+v", got.Settings)
+	}
+	if got.Settings.Translate.Target != "ja" || got.Settings.Dictionary.SpeechContext != "SGLang" || len(got.Settings.ASR) != 1 {
+		t.Fatalf("settings = %+v", got.Settings)
 	}
 }
