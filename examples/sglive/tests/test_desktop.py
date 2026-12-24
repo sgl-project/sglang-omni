@@ -5124,6 +5124,32 @@ def test_a_moved_control_is_read_again_once(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("role,closing", [("menu", True), ("button", False)])
+@pytest.mark.parametrize("pressed", [True, False])
+def test_the_next_click_waits_until_a_chosen_menu_has_closed(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    closing: bool,
+    pressed: bool,
+) -> None:
+    page, target, _ = quartz_page
+    waits = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(ax, "press_control", Mock(return_value=pressed))
+    monkeypatch.setattr(macos, "click", AsyncMock())
+    monkeypatch.setattr(macos.asyncio, "sleep", sleep)
+    control = ax.Control(
+        element=1, role=role, name="Dark", rect=(10, 10, 20, 20), state=""
+    )
+    asyncio.run(page.act(target, {"action": "click", "x": 150, "y": 150}, control))
+    assert (sum(waits) >= 0.35) is closing
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
     "point,accepted", [("toolbar", True), ("popup", False), ("page", False)]
 )
