@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import sys
 
-from gateway.executor.browser import BROWSER_ARROWS, HOLD_NAMES
+from gateway.executor.browser import BROWSER_KEYS
 from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.tool_calls import parse_tool_integer, tool_action, tool_parameters
@@ -73,7 +73,7 @@ DRAG_COORDINATES_LINE = re.compile(
     rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
     re.IGNORECASE,
 )
-HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join([*BROWSER_ARROWS, *HOLD_NAMES])})|\S)"
+HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 
 

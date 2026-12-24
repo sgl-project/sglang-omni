@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from gateway.executor.options import DESKTOP, VIEWPORT
+from gateway.executor.options import DESKTOP, MACOS, VIEWPORT
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Request
@@ -95,6 +95,12 @@ class Tabs:
 
     async def titles(self) -> list[str]:
         return [await page.title() or page.url for page in self.pages]
+
+    async def describe_for_executor(self) -> str:
+        # The screenshot shows one display. Without this line the model guesses application names or asks where a window is.
+        apps = self.page.apps_on_other_screens() if MACOS else []
+        there = f"\nOn another screen, not in the screenshot: {', '.join(apps)}"
+        return await self.describe() + (there if apps else "")
 
     async def describe(self) -> str:
         if DESKTOP:

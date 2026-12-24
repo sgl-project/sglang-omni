@@ -163,6 +163,25 @@ def front_window(
     )
 
 
+def on_screen_windows() -> list[dict]:
+    return Q.CGWindowListCopyWindowInfo(
+        Q.kCGWindowListOptionOnScreenOnly | Q.kCGWindowListExcludeDesktopElements,
+        Q.kCGNullWindowID,
+    )
+
+
+def active_displays() -> dict[int, ax.Rectangle]:
+    error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
+    if error or not ids:
+        raise PlaywrightError("No active display")
+    displays = {}
+    for display_id in ids:
+        rect = Q.CGDisplayBounds(display_id)
+        x, y = rect.origin
+        displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
+    return displays
+
+
 def screenshot(
     target: Target, quality: int, *, hidden_process_id: int | None, timeout: float = 0
 ) -> bytes:
@@ -305,20 +324,9 @@ class DesktopPage:
                 ax.ask_for_page(pid)
                 self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
-        error, ids, _ = Q.CGGetActiveDisplayList(32, None, None)
-        if error or not ids:
-            raise PlaywrightError("No active display")
-        displays = {}
-        for display_id in ids:
-            rect = Q.CGDisplayBounds(display_id)
-            x, y = rect.origin
-            displays[display_id] = x, y, x + rect.size.width, y + rect.size.height
+        displays = active_displays()
         window_id, bounds = front_window(
-            Q.CGWindowListCopyWindowInfo(
-                Q.kCGWindowListOptionOnScreenOnly
-                | Q.kCGWindowListExcludeDesktopElements,
-                Q.kCGNullWindowID,
-            ),
+            on_screen_windows(),
             pid,
             ax.bounds(focused) if focused else None,
             displays.values(),
@@ -337,6 +345,34 @@ class DesktopPage:
         return Target(
             pid, window_id, bounds, display_id, displays[selected], generation
         )
+
+    def apps_on_other_screens(self) -> list[str]:
+        """The other applications with a window on a display that the screenshot does not show, front to back."""
+        displays = active_displays()
+        if len(displays) == 1:
+            return []
+        target = self.foreground()
+        names = []
+        for item in on_screen_windows():
+            pid, rect = item["kCGWindowOwnerPID"], item["kCGWindowBounds"]
+            x, y = rect["X"], rect["Y"]
+            bounds = (x, y, x + rect["Width"], y + rect["Height"])
+            if (
+                item["kCGWindowLayer"] == 0
+                and pid != target.pid
+                and display_for_window(bounds, displays) != target.display_id
+            ):
+                app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                    pid
+                )
+                # Helpers without a Dock icon also own windows, often invisible ones.
+                if (
+                    app
+                    and app.activationPolicy()
+                    == AppKit.NSApplicationActivationPolicyRegular
+                ):
+                    names.append(app.localizedName())
+        return list(dict.fromkeys(names))
 
     async def page_ready(self, target: Target) -> bool:
         """Waits once per browser for the page that foreground() asked for; until then it has no controls and no focus."""

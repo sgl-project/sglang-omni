@@ -103,6 +103,9 @@ class Desktop:
     ) -> None:
         self.actions.append(action["action"])
 
+    def apps_on_other_screens(self) -> list[str]:
+        return []
+
     async def title(self) -> str:
         return "Editor"
 
@@ -132,6 +135,23 @@ def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
         ("好的。", True),
         ("OK.", True),
         ("Yes, send it.", True),
+        ("Yes. Go ahead.", True),
+        ("Okay, yes, send it!", True),
+        ("好的，确认。", True),
+        ("是的是的", True),
+        ("Yes, but wait", False),
+        ("Yes. Go ahead. Wait.", False),
+        ("Yes, go ahead and cancel", False),
+        ("No, go ahead and cancel", False),
+        ("No. Yes.", False),
+        ("Yes? Go ahead?", False),
+        ("Yes, go ahead,", False),
+        ("Don't go ahead", False),
+        ("好的，等一下", False),
+        ("好的，确认一下收件人", False),
+        ("是的，不要发", False),
+        ("不，确定", False),
+        ("确定吗", False),
         ("OK, but change the subject", False),
         ("不确认", False),
         ("可以先别发吗", False),
@@ -860,6 +880,61 @@ def test_a_click_on_the_wallpaper_keeps_the_model_on_its_display(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
+@pytest.mark.parametrize(
+    ("displays", "expected"), [(DUAL, ["Chrome", "Mail"]), ({1: DUAL[1]}, [])]
+)
+def test_only_applications_on_a_display_out_of_view_are_named(
+    monkeypatch: pytest.MonkeyPatch, displays: dict, expected: list[str]
+) -> None:
+    def window(pid: int, x: int, layer: int = 0) -> dict:
+        bounds = {"X": x, "Y": 100, "Width": 500, "Height": 500}
+        return {
+            "kCGWindowOwnerPID": pid,
+            "kCGWindowLayer": layer,
+            "kCGWindowBounds": bounds,
+        }
+
+    # TextEdit (5) is in front on the main display. Its second window, Notes beside it, a menu bar item and a helper are left out.
+    windows = [
+        window(5, 100),
+        window(5, -900),
+        window(6, -900),
+        window(7, 700),
+        window(8, -900, layer=25),
+        window(9, -900),
+        window(10, -1500),
+        window(6, -1500),
+    ]
+    names = {
+        5: "TextEdit",
+        6: "Chrome",
+        7: "Notes",
+        8: "Clock",
+        9: "Helper",
+        10: "Mail",
+    }
+
+    def application(pid: int) -> Mock:
+        app = Mock()
+        app.localizedName.return_value = names[pid]
+        app.activationPolicy.return_value = (
+            macos.AppKit.NSApplicationActivationPolicyAccessory
+            if pid == 9
+            else macos.AppKit.NSApplicationActivationPolicyRegular
+        )
+        return app
+
+    running = Mock(runningApplicationWithProcessIdentifier_=application)
+    monkeypatch.setattr(macos.AppKit, "NSRunningApplication", running)
+    monkeypatch.setattr(macos, "active_displays", lambda: dict(displays))
+    monkeypatch.setattr(macos, "on_screen_windows", lambda: windows)
+    page = object.__new__(macos.DesktopPage)
+    target = macos.Target(5, 11, (100, 100, 600, 600), 1, DUAL[1], 0)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    assert page.apps_on_other_screens() == expected
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS display geometry")
 @pytest.mark.parametrize("off_display_reads", [2, 100])
 def test_a_step_waits_for_a_new_window_to_land_on_a_display(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch, off_display_reads: int
@@ -887,6 +962,9 @@ def test_a_step_waits_for_a_new_window_to_land_on_a_display(
             return False
 
         async def elements(self, target):
+            return []
+
+        def apps_on_other_screens(self) -> list[str]:
             return []
 
         async def title(self):
@@ -2227,6 +2305,9 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
                     await asyncio.wait_for(screenshot_entered.wait(), timeout=0.5)
                 return [{"role": "button", "name": "Save"}]
 
+            def apps_on_other_screens(self) -> list[str]:
+                return []
+
             async def title(self) -> str:
                 return "TextEdit"
 
@@ -2296,6 +2377,9 @@ def test_windows_desktop_overlaps_line_capture_checks_fence_and_skips_tools_uia(
                 win_elements_entered.set()
                 await asyncio.wait_for(win_screenshot_entered.wait(), timeout=0.5)
                 return [{"role": "button", "name": f"Call-{windows_elements_calls}"}]
+
+            def apps_on_other_screens(self) -> list[str]:
+                return []
 
             async def title(self) -> str:
                 return "Notepad"

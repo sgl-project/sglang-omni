@@ -27,34 +27,45 @@ from gateway.executor.screen import (
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
-BROWSER_ARROWS: dict[str, str] = {
+# Playwright knows these names only in this case, and the model writes them in lower case too.
+BROWSER_KEYS: dict[str, str] = {
+    key_name.lower(): key_name
+    for key_name in (
+        *"Alt Control Meta Shift Backspace Delete Enter Escape Space Tab".split(),
+        *"ArrowDown ArrowLeft ArrowRight ArrowUp End Home PageDown PageUp".split(),
+        *(f"F{number}" for number in range(1, 13)),
+    )
+} | {
+    "cmd": "ControlOrMeta",
+    "command": "ControlOrMeta",
+    "ctrl": "Control",
+    "down": "ArrowDown",
+    "esc": "Escape",
     "left": "ArrowLeft",
+    "return": "Enter",
     "right": "ArrowRight",
     "up": "ArrowUp",
-    "down": "ArrowDown",
 }
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
-
-# Playwright knows these names only in this case, and the model writes them in lower case too.
-HOLD_NAMES = {
-    name.lower(): name for name in ("Space", "Enter", "Shift", "Control", "Alt", "Tab")
-} | {"ctrl": "Control"}
 
 
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
     if desktop:
         return shortcut
     else:
-        modifiers, separator, key_name = shortcut.rpartition("+")
-        return modifiers + separator + BROWSER_ARROWS.get(key_name.lower(), key_name)
+        return "+".join(
+            BROWSER_KEYS.get(key_name.lower(), key_name)
+            for key_name in shortcut.split("+")
+        )
 
 
 async def press_shortcut(page: Page, shortcut: str) -> None:
     """Release keys Playwright pressed before it rejected an unknown key."""
+    shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
     try:
-        await page.keyboard.press(normalize_shortcut(shortcut, desktop=DESKTOP))
+        await page.keyboard.press(shortcut)
     except PlaywrightError:
         # Note (BreezyB1n): a leading + is a literal key. Key-up rejects the same unknown name, so stop there.
         while not DESKTOP and (separator_index := shortcut.find("+", 1)) != -1:
@@ -272,11 +283,8 @@ class BrowserActions:
         elif kind == "key":
             await press_shortcut(self.page, action["key"])
         elif kind == "hold":
-            keys = [
-                HOLD_NAMES.get(key.lower()) or normalize_shortcut(key, desktop=DESKTOP)
-                for key in action["key"].split("+")
-            ]
-            await self.hold(keys, action["ms"])
+            shortcut = normalize_shortcut(action["key"], desktop=DESKTOP)
+            await self.hold(shortcut.split("+"), action["ms"])
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app":

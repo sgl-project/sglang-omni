@@ -94,6 +94,7 @@ def test_the_page_sees_the_keys_down_together_for_the_time(
         ("space", [" "]),
         ("enter", ["Enter"]),
         ("ctrl+shift", ["Control", "Shift"]),
+        ("esc", ["Escape"]),
     ],
 )
 def test_other_ways_to_write_a_key_hold_it(
