@@ -37,6 +37,7 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import (
+    DICTATION_MENTION,
     DICTATION_OFF,
     QUESTION_FILLER,
     YES_WORDS,
@@ -49,6 +50,8 @@ from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
 CONNECT_TIMEOUT_S = 5
+# After this long, words said in dictation mode are typed without the router's answer.
+DICTATION_ROUTE_TIMEOUT_S = 3
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 # The words of Playwright and of the two desktop backends for a key they do not have.
@@ -675,6 +678,15 @@ class Routing:
                     self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
                     return
+                elif route["action"] == "start_dictation_mode":
+                    await self.dictate(
+                        text,
+                        since,
+                        final,
+                        opening=route["text"],
+                        from_text=from_text,
+                    )
+                    return
                 look = route["action"] == "look"
                 # A step planned on a window that is no longer in front would be cancelled; plan again instead.
                 if run and DESKTOP and self.tabs.page.foreground() != planned_on:
@@ -797,13 +809,24 @@ class Routing:
         final: asyncio.Event,
         *,
         partial: bool = False,
+        opening: str | None = None,
         from_text: bool = False,
     ) -> bool:
-        """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these."""
+        """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these.
+
+        opening is the text to type after a start command that the router recognized.
+        """
         # Note (Jiaxin Deng): each task of the client begins with the phrase, also while the mode is still on.
-        entering = match_dictation_start(text) if CLIENT or not self.dictating else None
+        if opening is None and (CLIENT or not self.dictating):
+            match = match_dictation_start(text)
+            opening = text[match.start(1) : match.end(1)] if match else None
+        else:
+            pass
+        entering = opening is not None
         if not self.dictating and not entering:
             return False
+        words = opening if entering else text
+        before_end = await self.before_dictation_end(words)
         await final.wait()
         await self.commit_transcript(text, partial)
         if self.pending is not asyncio.current_task():
@@ -813,9 +836,8 @@ class Routing:
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
-            text = text[entering.start(1) : entering.end(1)]
-        leaving = DICTATION_OFF.search(text.replace("\u00a0", " "))
-        text = (text[: leaving.start()] if leaving else text).strip()
+        leaving = before_end is not None
+        text = (before_end if leaving else words).strip()
         if entering:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
@@ -861,6 +883,34 @@ class Routing:
             else:
                 pass
         return True
+
+    async def before_dictation_end(self, text: str) -> str | None:
+        """The words to type before a command that ends dictation mode; None when there is no such command."""
+        if leaving := DICTATION_OFF.search(text.replace("\u00a0", " ")):
+            return text[: leaving.start()]
+        elif not DICTATION_MENTION.search(text):
+            return None
+        else:
+            pass
+        started = time.perf_counter()
+        try:
+            async with asyncio.timeout(DICTATION_ROUTE_TIMEOUT_S):
+                route = await route_request(
+                    self.http,
+                    EXECUTOR_URL,
+                    EXECUTOR_MODEL,
+                    text,
+                    self.memory.recent_lines(),
+                    "",
+                    VOCABULARY,
+                    EXECUTOR_REASONING,
+                    is_dictation_mode=True,
+                )
+        except (httpx.HTTPError, ValueError, TimeoutError):
+            # Without an answer the words are typed, as if they only mentioned dictation.
+            return None
+        self.record("route_ms", (time.perf_counter() - started) * 1000)
+        return route["text"] if route["action"] == "stop_dictation_mode" else None
 
     def is_typed_window(self) -> bool:
         """Whether this request is about the window or web page that the last dictated sentence was typed into."""
