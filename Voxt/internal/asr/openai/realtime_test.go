@@ -3,9 +3,11 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,6 +130,92 @@ func TestRealtimeTranscriptionStreamsPartialsAndFinishesFast(t *testing.T) {
 	}
 	if gotFinal != "Hello world. This is fast." {
 		t.Fatalf("unexpected final transcript: %q", gotFinal)
+	}
+}
+
+// heldConn delays the return of a write until the test lets it go; the bytes are already on their way.
+type heldConn struct {
+	net.Conn
+	hold *atomic.Pointer[chan struct{}]
+}
+
+func (c heldConn) Write(b []byte) (int, error) {
+	ch := c.hold.Load()
+	n, err := c.Conn.Write(b)
+	if ch != nil {
+		<-*ch
+	}
+	return n, err
+}
+
+// The server answers the commit before Finish's write returns: the final transcript still comes, at once.
+func TestRealtimeAnswerDuringTheCommitWriteEndsTheStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "ok")
+		for {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if strings.Contains(string(data), "input_audio_buffer.commit") {
+				_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"input_audio_buffer.committed","item_id":"item_1"}`))
+				_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","transcript":"This is fast."}`))
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	// Open's own client drops a custom DialContext, so the stream is built here.
+	var hold atomic.Pointer[chan struct{}]
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			return heldConn{c, &hold}, err
+		}}},
+	})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	stream := &realtimeStream{
+		conn:      conn,
+		inRate:    16000,
+		events:    make(chan asr.Event, 32),
+		done:      make(chan struct{}),
+		completed: make(map[string]string),
+		deltas:    make(map[string]string),
+	}
+	go stream.readLoop(ctx)
+	defer stream.Close()
+	if err := stream.Send(make([]byte, 16000*2/5)); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	release := make(chan struct{})
+	hold.Store(&release)
+	finished := make(chan error, 1)
+	go func() { finished <- stream.Finish() }()
+	var gotFinal string
+	for ev := range stream.Events() {
+		switch ev.Kind {
+		case asr.EventPiece: // the answer is in; only now does the commit's write return
+			hold.Store(nil)
+			close(release)
+		case asr.EventFinal:
+			gotFinal = ev.Result.Text
+		}
+	}
+	if err := <-finished; err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if gotFinal != "This is fast." {
+		t.Fatalf("final transcript: %q", gotFinal)
 	}
 }
 

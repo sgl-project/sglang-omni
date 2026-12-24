@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import os
 import plistlib
 import shutil
 import subprocess
@@ -23,7 +22,9 @@ from typing import Any
 
 
 def deterministic_uuid(name: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://voxt.app/shortcuts/{name}")).upper()
+    return str(
+        uuid.uuid5(uuid.NAMESPACE_URL, f"https://voxt.app/shortcuts/{name}")
+    ).upper()
 
 
 def voxt_action(
@@ -50,7 +51,11 @@ def voxt_action(
     }
 
 
-def action_output_token(output_uuid: str, output_name: str, aggrandizements: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def action_output_token(
+    output_uuid: str,
+    output_name: str,
+    aggrandizements: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     ref: dict[str, Any] = {
         "OutputName": output_name,
         "OutputUUID": output_uuid,
@@ -67,7 +72,11 @@ def action_output_token(output_uuid: str, output_name: str, aggrandizements: lis
     }
 
 
-def action_output_attachment(output_uuid: str, output_name: str, aggrandizements: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def action_output_attachment(
+    output_uuid: str,
+    output_name: str,
+    aggrandizements: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     val: dict[str, Any] = {
         "OutputName": output_name,
         "OutputUUID": output_uuid,
@@ -129,144 +138,156 @@ PROMPTS = {
 }
 
 
-def build_templates(bundle_id: str, team_id: str, lang: str) -> dict[str, dict[str, Any]]:
+def build_templates(
+    bundle_id: str, team_id: str, lang: str
+) -> dict[str, dict[str, Any]]:
     p = PROMPTS[lang]
 
     # 1. daily_digest: Summarize Today's Voxt Recordings -> Repeat with Each (Action Items) -> Add New Reminder
     dd_sum = deterministic_uuid(f"daily_digest.{lang}.sum")
     dd_group = deterministic_uuid(f"daily_digest.{lang}.loop")
     dd_rem = deterministic_uuid(f"daily_digest.{lang}.rem")
-    daily_digest = wrap_workflow([
-        voxt_action(bundle_id, team_id, "SummarizeTodayRecordingsIntent", dd_sum),
-        {
-            "WFWorkflowActionIdentifier": "is.workflow.actions.repeat.each",
-            "WFWorkflowActionParameters": {
-                "GroupingIdentifier": dd_group,
-                "WFControlFlowMode": 0,
-                "WFInput": action_output_attachment(
-                    dd_sum,
-                    "Voxt Summary",
-                    aggrandizements=[
-                        {
-                            "PropertyName": "Action Items",
-                            "PropertyUserInfo": "todos",
-                            "Type": "WFPropertyVariableAggrandizement",
-                        }
-                    ],
-                ),
+    daily_digest = wrap_workflow(
+        [
+            voxt_action(bundle_id, team_id, "SummarizeTodayRecordingsIntent", dd_sum),
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.repeat.each",
+                "WFWorkflowActionParameters": {
+                    "GroupingIdentifier": dd_group,
+                    "WFControlFlowMode": 0,
+                    "WFInput": action_output_attachment(
+                        dd_sum,
+                        "Voxt Summary",
+                        aggrandizements=[
+                            {
+                                "PropertyName": "Action Items",
+                                "PropertyUserInfo": "todos",
+                                "Type": "WFPropertyVariableAggrandizement",
+                            }
+                        ],
+                    ),
+                },
             },
-        },
-        {
-            "WFWorkflowActionIdentifier": "is.workflow.actions.addnewreminder",
-            "WFWorkflowActionParameters": {
-                "UUID": dd_rem,
-                "WFCalendarItemTitle": repeat_var_token("Repeat Item"),
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.addnewreminder",
+                "WFWorkflowActionParameters": {
+                    "UUID": dd_rem,
+                    "WFCalendarItemTitle": repeat_var_token("Repeat Item"),
+                },
             },
-        },
-        {
-            "WFWorkflowActionIdentifier": "is.workflow.actions.repeat.each",
-            "WFWorkflowActionParameters": {
-                "GroupingIdentifier": dd_group,
-                "WFControlFlowMode": 2,
-                "UUID": deterministic_uuid(f"daily_digest.{lang}.endloop"),
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.repeat.each",
+                "WFWorkflowActionParameters": {
+                    "GroupingIdentifier": dd_group,
+                    "WFControlFlowMode": 2,
+                    "UUID": deterministic_uuid(f"daily_digest.{lang}.endloop"),
+                },
             },
-        },
-    ])
+        ]
+    )
 
     # 2. morning_memory_brief: Ask Recent Voxt Voice Memory -> Speak Text
     mb_ask = deterministic_uuid(f"morning_memory_brief.{lang}.ask")
-    morning_memory_brief = wrap_workflow([
-        voxt_action(
-            bundle_id,
-            team_id,
-            "AskRecentVoiceMemoryIntent",
-            mb_ask,
+    morning_memory_brief = wrap_workflow(
+        [
+            voxt_action(
+                bundle_id,
+                team_id,
+                "AskRecentVoiceMemoryIntent",
+                mb_ask,
+                {
+                    "window": "last24Hours",
+                    "question": p["morning_question"],
+                },
+            ),
             {
-                "window": "last24Hours",
-                "question": p["morning_question"],
+                "WFWorkflowActionIdentifier": "is.workflow.actions.speaktext",
+                "WFWorkflowActionParameters": {
+                    "WFText": action_output_token(mb_ask, "Answer"),
+                },
             },
-        ),
-        {
-            "WFWorkflowActionIdentifier": "is.workflow.actions.speaktext",
-            "WFWorkflowActionParameters": {
-                "WFText": action_output_token(mb_ask, "Answer"),
-            },
-        },
-    ])
+        ]
+    )
 
     # 3. weekly_mcp_rollup: Find Voxt Summaries (This Week) -> Combine Voxt Summaries -> Send Summary to Voxt Connector
     wr_find = deterministic_uuid(f"weekly_mcp_rollup.{lang}.find")
     wr_comb = deterministic_uuid(f"weekly_mcp_rollup.{lang}.combine")
     wr_send = deterministic_uuid(f"weekly_mcp_rollup.{lang}.send")
-    weekly_mcp_rollup = wrap_workflow([
-        voxt_action(
-            bundle_id,
-            team_id,
-            "FindVoxtSummariesIntent",
-            wr_find,
-            {
-                "window": "last7Days",
-                "limit": 20,
-            },
-        ),
-        voxt_action(
-            bundle_id,
-            team_id,
-            "CombineVoxtSummariesIntent",
-            wr_comb,
-            {
-                "summaries": action_output_attachment(wr_find, "Voxt Summaries"),
-                "instruction": p["weekly_instruction"],
-            },
-        ),
-        voxt_action(
-            bundle_id,
-            team_id,
-            "SendSummaryToVoxtConnectorIntent",
-            wr_send,
-            {
-                "summary": action_output_attachment(wr_comb, "Combined Summary"),
-            },
-        ),
-    ])
+    weekly_mcp_rollup = wrap_workflow(
+        [
+            voxt_action(
+                bundle_id,
+                team_id,
+                "FindVoxtSummariesIntent",
+                wr_find,
+                {
+                    "window": "last7Days",
+                    "limit": 20,
+                },
+            ),
+            voxt_action(
+                bundle_id,
+                team_id,
+                "CombineVoxtSummariesIntent",
+                wr_comb,
+                {
+                    "summaries": action_output_attachment(wr_find, "Voxt Summaries"),
+                    "instruction": p["weekly_instruction"],
+                },
+            ),
+            voxt_action(
+                bundle_id,
+                team_id,
+                "SendSummaryToVoxtConnectorIntent",
+                wr_send,
+                {
+                    "summary": action_output_attachment(wr_comb, "Combined Summary"),
+                },
+            ),
+        ]
+    )
 
     # 4. voice_to_custom_mcp: Get Latest Transcript -> Process Text with Voxt -> Copy to Clipboard -> Show Result
     vm_get = deterministic_uuid(f"voice_to_custom_mcp.{lang}.get")
     vm_proc = deterministic_uuid(f"voice_to_custom_mcp.{lang}.proc")
     vm_clip = deterministic_uuid(f"voice_to_custom_mcp.{lang}.clip")
-    voice_to_custom_mcp = wrap_workflow([
-        voxt_action(bundle_id, team_id, "GetLatestTranscriptIntent", vm_get),
-        voxt_action(
-            bundle_id,
-            team_id,
-            "ProcessTextWithVoxtIntent",
-            vm_proc,
+    voice_to_custom_mcp = wrap_workflow(
+        [
+            voxt_action(bundle_id, team_id, "GetLatestTranscriptIntent", vm_get),
+            voxt_action(
+                bundle_id,
+                team_id,
+                "ProcessTextWithVoxtIntent",
+                vm_proc,
+                {
+                    "text": action_output_token(vm_get, "Transcript"),
+                    "mode": "custom",
+                    "instruction": p["voice_instruction"],
+                },
+            ),
             {
-                "text": action_output_token(vm_get, "Transcript"),
-                "mode": "custom",
-                "instruction": p["voice_instruction"],
+                "WFWorkflowActionIdentifier": "is.workflow.actions.setclipboard",
+                "WFWorkflowActionParameters": {
+                    "UUID": vm_clip,
+                    "WFInput": action_output_attachment(vm_proc, "Processed Text"),
+                },
             },
-        ),
-        {
-            "WFWorkflowActionIdentifier": "is.workflow.actions.setclipboard",
-            "WFWorkflowActionParameters": {
-                "UUID": vm_clip,
-                "WFInput": action_output_attachment(vm_proc, "Processed Text"),
+            {
+                "WFWorkflowActionIdentifier": "is.workflow.actions.showresult",
+                "WFWorkflowActionParameters": {
+                    "Text": action_output_token(vm_proc, "Processed Text"),
+                },
             },
-        },
-        {
-            "WFWorkflowActionIdentifier": "is.workflow.actions.showresult",
-            "WFWorkflowActionParameters": {
-                "Text": action_output_token(vm_proc, "Processed Text"),
-            },
-        },
-    ])
+        ]
+    )
 
     # 5. meeting_focus_autopilot: Toggle Voxt Recording (bindable to Meeting Focus / Action Button / Back Tap)
     mf_toggle = deterministic_uuid(f"meeting_focus_autopilot.{lang}.toggle")
-    meeting_focus_autopilot = wrap_workflow([
-        voxt_action(bundle_id, team_id, "ToggleVoxtRecordingIntent", mf_toggle),
-    ])
+    meeting_focus_autopilot = wrap_workflow(
+        [
+            voxt_action(bundle_id, team_id, "ToggleVoxtRecordingIntent", mf_toggle),
+        ]
+    )
 
     return {
         "daily_digest": daily_digest,
@@ -278,7 +299,9 @@ def build_templates(bundle_id: str, team_id: str, lang: str) -> dict[str, dict[s
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate and sign Voxt Apple Shortcuts templates.")
+    parser = argparse.ArgumentParser(
+        description="Generate and sign Voxt Apple Shortcuts templates."
+    )
     parser.add_argument("--bundle-id", required=True)
     parser.add_argument("--team-id", required=True)
     parser.add_argument("--output-dir", required=True)
@@ -309,7 +332,9 @@ def main() -> int:
 
     if stamp_file.exists() and stamp_file.read_text(encoding="utf-8") == stamp_value:
         if all(p.exists() and p.read_bytes()[:4] == b"AEA1" for p in expected_files):
-            print(f"[generate-shortcuts] up-to-date ({len(expected_files)} signed templates for {bundle_id} / {team_id})")
+            print(
+                f"[generate-shortcuts] up-to-date ({len(expected_files)} signed templates for {bundle_id} / {team_id})"
+            )
             return 0
 
     shortcuts_bin = shutil.which("shortcuts")
@@ -332,7 +357,16 @@ def main() -> int:
                 with raw_path.open("wb") as f:
                     plistlib.dump(payload, f, fmt=plistlib.FMT_BINARY)
                 proc = subprocess.run(
-                    [shortcuts_bin, "sign", "--mode", "anyone", "--input", str(raw_path), "--output", str(tmp_signed_path)],
+                    [
+                        shortcuts_bin,
+                        "sign",
+                        "--mode",
+                        "anyone",
+                        "--input",
+                        str(raw_path),
+                        "--output",
+                        str(tmp_signed_path),
+                    ],
                     capture_output=True,
                     text=True,
                     timeout=60,
@@ -356,7 +390,9 @@ def main() -> int:
                 shutil.copy2(tmp_signed_path, signed_path)
 
     stamp_file.write_text(stamp_value, encoding="utf-8")
-    print(f"[generate-shortcuts] generated and signed {len(expected_files)} templates in {out_dir}")
+    print(
+        f"[generate-shortcuts] generated and signed {len(expected_files)} templates in {out_dir}"
+    )
     return 0
 
 

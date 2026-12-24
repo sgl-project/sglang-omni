@@ -248,6 +248,8 @@ public struct LocalOutcome: Codable, Equatable, Sendable {
     public var skip: CleanupSkip? = nil
     /// Diagnostics: the 4B's state when a chosen clean-up did not run (LocalReadiness.Model.logKey); nil otherwise.
     public var cleanup: String? = nil
+    /// Diagnostics: the rule or error of each part that was not cleaned, without the words it names.
+    public var why: String? = nil
 }
 
 /// H4: why a local Dictation kept (some of) the recognised text instead of the clean-up.
@@ -289,11 +291,11 @@ extension CleanupSkip.Guard {
     /// typed reason in LocalAnswer if those strings start to drift.
     public init?(reason: String) {
         func has(_ s: String...) -> Bool { s.contains { reason.contains($0) } }
-        if has("digits changed", "number nobody said", "value changed", "unit changed") { self = .number }
+        if has("digits changed", "number nobody said", "value changed", "unit changed", "code prefix dropped") { self = .number }
         else if has("translated") { self = .language }
         else if has("term changed") { self = .term }
         else if has("name dropped") { self = .name }
-        else if has("correction reversed", "taken-back") { self = .correction }
+        else if has("correction reversed", "correction dropped", "correction repeats", "taken-back") { self = .correction }
         else if has("question dropped", "uncertainty dropped", "negation dropped", "negation added", "exclusion dropped", "designator dropped", "hedge dropped", "person flipped") { self = .meaning }
         else if has("too short", "sentence dropped") { self = .omission }
         else { return nil }

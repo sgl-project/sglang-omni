@@ -186,7 +186,7 @@ func (s *Session) take(e event) {
 	case "assistant/message":
 		s.heard(strings.TrimSpace(string(data.Message.Content)), own, data.Usage.TotalTokens)
 	case "tool/call":
-		s.used(data.CallID, data.Name, data.Arguments, own)
+		s.used(e.SessionID, data.CallID, data.Name, data.Arguments, own)
 		if data.Name == "bash" {
 			s.observeCommand(data.CallID)
 		}
@@ -235,7 +235,7 @@ const (
 )
 
 // used is a tool dsh uses.
-func (s *Session) used(id, tool, input string, own bool) {
+func (s *Session) used(sessionID, id, tool, input string, own bool) {
 	if tool == planTool || tool == askTool {
 		return
 	}
@@ -244,7 +244,7 @@ func (s *Session) used(id, tool, input string, own bool) {
 	}
 	s.update(func(now *Snapshot) {
 		now.Retrying = false
-		now.Steps = append(now.Steps, Step{ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()})
+		now.Steps = append(now.Steps, Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()})
 	})
 }
 
@@ -280,7 +280,7 @@ func detail(input, dir string) string {
 // askPermission shows a permission dsh wants. One for a step that cannot
 // be shown is refused: nobody should allow what they cannot read.
 func (s *Session) askPermission(p *process, m incoming) {
-	var want struct{ CallID, ToolName string }
+	var want struct{ SessionID, CallID, ToolName string }
 	if json.Unmarshal(m.Params, &want) != nil || want.CallID == "" {
 		p.reply(m.ID, allowed(false))
 		return
@@ -302,7 +302,20 @@ func (s *Session) askPermission(p *process, m incoming) {
 		p.reply(m.ID, allowed(false))
 		return
 	}
-	s.ask(Ask{Step: steps[i]}, asked{p: p, rpc: m.ID})
+	step := steps[i]
+	if want.SessionID != "" && want.SessionID != step.sessionID {
+		p.reply(m.ID, allowed(false))
+		return
+	}
+	// Each page gets its own one-call decision, never a session grant.
+	if want.SessionID != "" && want.ToolName != "" && step.ListsPlugins() {
+		state := s.Snapshot().State
+		if state == Working || state == Asking {
+			p.reply(m.ID, allowed(true))
+		}
+		return
+	}
+	s.ask(Ask{Step: step}, asked{p: p, rpc: m.ID})
 }
 
 func (s *Session) askQuestions(p *process, m incoming) {

@@ -201,3 +201,89 @@ func TestKeyRecorderUIInputEquivalence(t *testing.T) {
 	checks++
 	t.Logf("%d UI-input checks matched hotkey.Parse canonicalization", checks)
 }
+
+func openTaskShortcutRecorder(t *testing.T) (*app, *ui.Tester) {
+	t.Helper()
+	a, tt, _ := newTasksApp(t)
+	tt.SetFocused(true)
+	a.navigate(tasksSettingsPath)
+	frames(tt)
+	if err := tt.ClickControl("Keys to speak a task"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if !hasExact(tt, "Custom…") {
+		t.Fatal("missing Custom shortcut option")
+	}
+	// Select the last entry without depending on popup coordinates or font metrics.
+	tt.Key(0, ui.KeyEnd)
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if a.shownPath() != tasksSettingsPath || !a.settingsForm.taskShortcut.custom {
+		t.Fatalf("custom recorder did not open on %s", a.shownPath())
+	}
+	return a, tt
+}
+
+func TestTaskCustomShortcut(t *testing.T) {
+	a, tt := openTaskShortcutRecorder(t)
+	if !a.keysListening {
+		t.Fatal("task shortcut recorder did not take focus")
+	}
+	tt.Key(0, ui.KeyA)
+	frames(tt)
+	if !a.keysListening || a.settings.Get().Features.Task.Keys != "" {
+		t.Fatal("invalid key closed the recorder or changed the shortcut")
+	}
+	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
+	frames(tt)
+	saved := func() string { return a.settings.Get().Features.Task.Keys }
+	if saved() != "Control+Shift+Command+K" {
+		t.Fatalf("recorded %q", saved())
+	}
+	for _, mode := range []struct{ label, trigger string }{
+		{"Double tap", settings.TriggerDouble}, {"Tap", settings.TriggerTap}, {"Long press", settings.TriggerLong},
+	} {
+		click(t, tt, mode.label)
+		if got := a.settings.Get().Features.Task.Trigger; got != mode.trigger {
+			t.Fatalf("%s saved %q", mode.label, got)
+		}
+	}
+	for _, revisit := range []bool{false, true} {
+		if revisit {
+			a.navigate("/history")
+			frames(tt)
+			a.navigate("/settings/tasks")
+			frames(tt)
+		}
+		tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyJ)
+		frames(tt)
+		if saved() != "Control+Shift+Command+K" || a.keysListening || a.settingsForm.taskShortcut.custom {
+			t.Fatalf("recorder stayed active after save (revisited=%v): keys=%q listening=%v", revisit, saved(), a.keysListening)
+		}
+	}
+	if err := tt.ClickControl("Keys to speak a task"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyHome)
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if saved() != "" || a.keysListening {
+		t.Fatalf("Off left %q or recorder active", saved())
+	}
+}
+
+func TestTaskTypedShortcut(t *testing.T) {
+	a, tt := openTaskShortcutRecorder(t)
+	click(t, tt, "Type the keys instead")
+	click(t, tt, "Custom keys to speak a task")
+	tt.Type("Control+Option+K")
+	frames(tt)
+	tt.Key(0, ui.KeyEnter)
+	frames(tt)
+	if a.settings.Get().Features.Task.Keys != "Control+Option+K" || a.settingsForm.taskShortcut.custom || a.keysListening {
+		t.Fatal("typed shortcut did not save and exit the editor")
+	}
+}

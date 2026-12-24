@@ -36,6 +36,10 @@ struct VoiceView: View {
         ZStack(alignment: .bottom) {
             ScrollView {
                 VStack(spacing: VoxtSpacing.sp4) {
+                    if !session.isBusy, model.voiceSetup != nil {
+                        LocalSetupCard(model: model)
+                    }
+
                     if session.feature != .transcribe {
                         composerSection
                     }
@@ -114,7 +118,7 @@ struct VoiceView: View {
                     if shouldShowLatestCard {
                         if let latest = model.recentHistory.first {
                             latestNoteCard(latest)
-                        } else {
+                        } else if model.voiceSetup == nil || model.localReadiness.asr == .ready {
                             minimalIdleCanvas
                         }
                     }
@@ -219,12 +223,7 @@ struct VoiceView: View {
     }
 
     private var compactPipelineBar: some View {
-        let langShort: String = {
-            if !model.settings.transcribe.cleanup { return L("Raw") }
-            let raw = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            return raw.isEmpty ? model.llmDisplayName : raw
-        }()
-        return HStack(spacing: 4) {
+        HStack(spacing: 4) {
             Button {
                 VoxtHaptics.selection()
                 showingSpeechPicker = true
@@ -245,7 +244,7 @@ struct VoiceView: View {
                 VoxtHaptics.selection()
                 showingLanguagePicker = true
             } label: {
-                Text(langShort)
+                Text(model.pipelineLanguageName(session.feature))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(theme.colors.textSecondary.color)
                     .lineLimit(1)
@@ -1033,7 +1032,7 @@ struct ResultCard: View {
                         }
                     }
                     if let problem = session.warningProblem {
-                        VoxtNotice(tone: .warning, message: L("Kept as recognised: %@", problem.message))
+                        VoxtNotice(tone: .warning, message: problem.keptMessage)
                     }
                     if !shouldShowMeetingDualTab {
                         if let receipts = session.meetingSummary?.sentReceipts, !receipts.isEmpty {

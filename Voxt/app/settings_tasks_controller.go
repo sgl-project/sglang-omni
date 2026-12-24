@@ -53,6 +53,12 @@ func (a *app) closeIdleTaskRuns() {
 
 func (a *app) tasksSettingsModel() settingsTasksViewState {
 	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+	keys := a.prefs.Features.Task.Keys
+	if row := a.settingsForm.taskShortcut; row.custom {
+		keys = row.text
+	}
+	state.Recorder = buildKeyRecorderViewState(i18n.CurrentTranslator(), a.helperRecordsKeys(), keys)
+	state.Recorder.RawKeys = a.prefs.Features.Task.Keys
 	state.Busy = a.tasksBusy()
 	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
 	state.Address = a.prefs.Features.TaskModel.BaseURL
@@ -80,6 +86,11 @@ func (a *app) setTaskAsk(on bool) {
 
 func (a *app) taskBackupDir() string { return filepath.Join(a.harnessDir(), "Backups") }
 
+func (a *app) setTaskCapsule(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskCapsule = on })
+	a.syncTaskPanel()
+}
+
 func (a *app) setTaskBackup(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskBackup = on })
 }
@@ -103,7 +114,23 @@ func (a *app) showTaskBackups(versions bool) {
 }
 
 func (a *app) setTaskKeys(keys string) {
+	// Both recording and typing commit here. Drop AutoFocus so the next
+	// chord goes to global shortcuts, even after reopening Settings.
+	a.settingsForm.taskShortcut = keyRow{}
 	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Task = settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
+		if keys == "" {
+			s.Features.Task = settings.Hotkey{}
+			return
+		}
+		s.Features.Task.Keys = keys
+	})
+}
+
+func (a *app) setTaskTrigger(trigger int) {
+	if trigger < 0 || trigger >= len(triggers) || a.prefs.Features.Task.Keys == "" {
+		return
+	}
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Task.Trigger = triggers[trigger]
 	})
 }

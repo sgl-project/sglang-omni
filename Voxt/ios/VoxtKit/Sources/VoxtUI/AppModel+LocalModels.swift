@@ -17,6 +17,33 @@ extension AppModel {
 
     var dictating: Bool { session.isBusy || retrying.isBusy || dictation?.isBusy == true }
 
+    /// A suspended app's idle timers stand still, so its models would stay in memory. The keyboard has to open the app
+    /// for its next take anyway, and that loads them again.
+    func releaseModelsBeforeSuspension() {
+        guard VoxtProcessLifecycle.shared.isBackground, !dictating else { return }
+        LocalEngines.makeRoom()
+        aneModelManager.unloadWeightsNow()
+    }
+
+    /// The keyboard came on screen: the models a release let go load now, so the press that follows overlaps the load.
+    /// Not right after a memory warning: the press loads them then, if one comes. A 4B inside its short memory backoff
+    /// is asked for once more when that ends, since the keyboard may stay up with no other trigger.
+    func keyboardAppeared(retry: Bool = false) {
+        keyboardRestore?.cancel()
+        keyboardRestore = nil
+        guard !dictating, !LocalEngines.asrReleasedForMemoryLately else { return }
+        prewarmANEModelIfActive()
+        guard let load = LocalEngines.preload(preparedSpeech), !retry else { return }
+        keyboardRestore = Task { [weak self] in
+            _ = try? await load.value
+            let r = LocalEngines.readiness
+            guard r.cleanup == .released(.memory), let at = r.cleanupRetryAt, at.timeIntervalSinceNow <= 30 else { return }
+            try? await Task.sleep(for: .seconds(max(0, at.timeIntervalSinceNow)))
+            guard !Task.isCancelled, let self, self.dictation?.active == true else { return }
+            self.keyboardAppeared(retry: true)
+        }
+    }
+
     /// The settings page's prepare, repair and try-again entry for the local models. A file gone from Models since
     /// launch, or since this run downloaded it, is downloaded again (the files still there are cloned, not fetched), and
     /// so is one the loader found damaged with its size intact (its SHA-256): only its bad chunks are fetched.
@@ -41,6 +68,7 @@ extension AppModel {
         guard self.downloader == nil else { return }  // the launch task may run again
         self.downloader = downloader
         self.models = models
+        downloader.choose(settings.speech.localCleanupModel)
         modelsInstalled = downloader.catalog.isInstalled(in: models)
         download = downloader.state
         Task { [weak self] in
@@ -48,6 +76,8 @@ extension AppModel {
                 guard let self else { return }
                 let arrived = state.readyParts != self.download?.readyParts
                 self.download = state
+                // a locked screen would move it to the slower background session
+                self.screenAwakeCoordinator.setDownloading([.downloading, .verifying].contains(state.phase))
                 // P0 LOAD: a part that arrived installs now, the ASR first; a load waits for the take in progress
                 if arrived { LocalEngines.preload(self.preparedSpeech, busy: self.dictating) }
             }
@@ -59,6 +89,35 @@ extension AppModel {
         guard downloader.wasStarted, !modelsInstalled else { return }
         // a paused download opens too, so the card can say how far it got and offer Resume
         downloader.start()
+    }
+
+    /// nil: recognition only; the model chosen before stays chosen for when cleanup is turned on again.
+    func chooseLocalCleanup(_ choice: LocalCleanupChoice?) {
+        var speech = settings.speech
+        speech.localCleanup = choice != nil
+        if let choice { speech.localCleanupModel = choice }
+        settings.speech = speech
+    }
+
+    /// The language model picker's on-device rows: they also turn cleanup on again after Off.
+    func cleanUpDictation(with choice: LocalCleanupChoice) {
+        settings.transcribe.cleanup = true
+        chooseLocalCleanup(choice)
+        saveNow()
+    }
+
+    /// The on-device model that cleans up dictation now, nil when none does.
+    var activeLocalCleanup: LocalCleanupChoice? {
+        let speech = settings.speech
+        return speech.engine == .local && settings.transcribe.cleanup && speech.localCleanup ? speech.localCleanupModel : nil
+    }
+
+    /// Another clean-up model was chosen: a download the user accepted before goes on, a new one waits for their tap.
+    func cleanupModelChanged() {
+        guard let downloader, let models else { return }
+        downloader.choose(settings.speech.localCleanupModel)
+        modelsInstalled = downloader.catalog.isInstalled(in: models)
+        if downloader.wasStarted, !modelsInstalled { downloader.start() }
     }
 
     /// "Use Voxt on this iPhone": downloaded and prepared without another tap; the engine in use stays until the local
@@ -76,7 +135,7 @@ extension AppModel {
         settings.speech.engine = .local
     }
 
-    /// What the Voice screen's "Use Voxt on this iPhone" card shows; nil: nothing (or no local models in this build).
+    /// What the "Use Voxt on this iPhone" card shows; nil: nothing (or no local models in this build).
     var localSetup: LocalSetup? {
         guard LocalEngines.available else { return nil }
         var speech = preparedSpeech
@@ -86,7 +145,13 @@ extension AppModel {
                                acknowledged: setupAcknowledged)
     }
 
-    /// The 4B's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.
+    /// The same on the Voice screen, for a user who chose the local models or began their download; the others find the
+    /// offer in Settings.
+    var voiceSetup: LocalSetup? {
+        preparedSpeech.engine == .local || downloader?.wasStarted == true ? localSetup : nil
+    }
+
+    /// The clean-up's offer in Speech models, whichever cleanup is chosen: declining it once is not for good.
     var cleanupOffer: LocalSetup? {
         guard settings.speech.engine == .local, let download else { return nil }
         return LocalSetup.cleanupOffer(download, installed: modelsInstalled, readiness: localReadiness)
@@ -95,7 +160,7 @@ extension AppModel {
     func perform(_ action: LocalSetup.Action) {
         switch action {
         case .prepare:
-            // the 4B's own offer (LocalSetup.make) comes after recognition; a first tap accepted recognition alone
+            // the clean-up's own offer (LocalSetup.make) comes after recognition; a first tap accepted recognition alone
             if modelsInstalled || download?.phase == .ready, downloader?.addCleanup() == true { modelsInstalled = false }
             useLocalModels()
         case .pause: downloader?.pause()

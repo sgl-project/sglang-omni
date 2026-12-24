@@ -306,6 +306,15 @@ struct ActiveSpeechPickerSheet: View {
         return onSelect == nil && model.settings.speech.engine == .localANE
     }
 
+    /// Voxt's own recognition (LocalEngines); its model is prepared in Settings, On-device.
+    private var isVoxtActive: Bool {
+        if allowInheritDefault && isInheritedSelected { return false }
+        if let selectedSelection { return selectedSelection == .local(.local) }
+        return onSelect == nil && model.settings.speech.engine == .local
+    }
+
+    private var offersVoxt: Bool { model.localReadiness.asr == .ready || model.settings.speech.engine == .local }
+
     private var activeSlotID: String {
         model.settings.speech.preset
     }
@@ -383,11 +392,11 @@ struct ActiveSpeechPickerSheet: View {
 
                 // On-Device engines (collapsible just like cloud provider sections)
                 let onDeviceMatches = query.isEmpty
-                    || ["apple speech", "on-device", "offline", "qwen3-asr 1.7b", "qwen3", "本机", "离线", "苹果"]
+                    || ["apple speech", "on-device", "offline", "qwen3-asr 1.7b", "qwen3-asr 0.6b", "qwen3", "本机", "离线", "苹果"]
                         .contains(where: { $0.contains(query) || query.contains($0) })
                 if onDeviceMatches {
                     let hasQwen = model.isQwenANEReady || model.settings.speech.engine == .localANE
-                    let onDeviceCount = hasQwen ? 2 : 1
+                    let onDeviceCount = 1 + (hasQwen ? 1 : 0) + (offersVoxt ? 1 : 0)
                     let isOnDeviceCollapsed = query.isEmpty && collapsedAccountIDs.contains(Self.onDeviceSectionID)
                     Section {
                         if query.isEmpty {
@@ -423,6 +432,9 @@ struct ActiveSpeechPickerSheet: View {
                                 engine: .onDevice,
                                 selected: isAppleActive
                             )
+                            if offersVoxt {
+                                localRow(title: model.settings.speech.localRecognition.name, subtitle: L("Offline multilingual"), choice: model.settings.speech.localRecognition, engine: .local, selected: isVoxtActive)
+                            }
                             if hasQwen {
                                 localRow(
                                     title: L("Qwen3-ASR 1.7B"),
@@ -597,7 +609,8 @@ struct ActiveSpeechPickerSheet: View {
             }
             .sheet(isPresented: $showingLongRolePicker) {
                 let currentLong: SpeechModelSelection? = model.settings.speechLongOverride.map { ov in
-                    if ov.engine == .onDevice || ov.engine == .localANE {
+                    if ov.engine == .local { return .local(.local) }
+                    if ov.engine != .remote {
                         return .local(ov.engine == .localANE ? .localANE : ov.localModel == .qwen3ASR17BANE ? .localANE : .onDevice)
                     }
                     return .remote(accountID: ov.accountID, modelID: ov.model)
@@ -629,7 +642,7 @@ struct ActiveSpeechPickerSheet: View {
                     let selectedIsLocal: Bool = {
                         if allowInheritDefault && isInheritedSelected { return false }
                         if case .local = selectedSelection { return true }
-                        return selectedSelection == nil && (isAppleActive || isQwenActive)
+                        return selectedSelection == nil && (isAppleActive || isQwenActive || isVoxtActive)
                     }()
                     if !selectedIsLocal {
                         collapsedAccountIDs.insert(Self.onDeviceSectionID)
@@ -663,6 +676,7 @@ struct ActiveSpeechPickerSheet: View {
         return refs.filter { ref in
             if ref == "local::onDevice" { return true }
             if ref == "local::localANE" { return model.isQwenANEReady }
+            if ref == "local::local" { return offersVoxt }
             guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
             return model.configuredSpeechAccounts.contains(where: { $0.id == parsed.accountID })
         }
@@ -672,6 +686,8 @@ struct ActiveSpeechPickerSheet: View {
     private func quickAccessRow(_ ref: String) -> some View {
         if ref == "local::onDevice" {
             localRow(title: L("Apple Speech"), subtitle: L("On-device"), engine: .onDevice, selected: isAppleActive)
+        } else if ref == "local::local" {
+            localRow(title: model.settings.speech.localRecognition.name, subtitle: L("On-device"), engine: .local, selected: isVoxtActive)
         } else if ref == "local::localANE" {
             localRow(title: L("Qwen3-ASR 1.7B"), subtitle: L("On-device"), engine: .localANE, selected: isQwenActive)
         } else if let parsed = AppModel.parseModelRefKey(ref),
@@ -681,7 +697,7 @@ struct ActiveSpeechPickerSheet: View {
         }
     }
 
-    private func localRow(title: String, subtitle: String, engine: SpeechEngineKind, selected: Bool) -> some View {
+    private func localRow(title: String, subtitle: String, choice: LocalRecognitionChoice? = nil, engine: SpeechEngineKind, selected: Bool) -> some View {
         Button {
             VoxtHaptics.selection()
             if let onSelect {
@@ -697,9 +713,15 @@ struct ActiveSpeechPickerSheet: View {
                     Text(title)
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
-                    Text(subtitle)
-                        .voxtText(.caption)
-                        .foregroundStyle(theme.colors.textSecondary.color)
+                    Group {
+                        if let choice {
+                            LocalFactsText(facts: choice.facts, note: LocalModelStatus.note(choice))
+                        } else {
+                            Text(subtitle)
+                        }
+                    }
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
                 }
                 Spacer()
                 if selected {
@@ -910,6 +932,22 @@ struct ActiveLanguagePickerSheet: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                    }
+                }
+
+                // dictation recognised by Voxt's own model is cleaned up on the iPhone only; the cloud rows are for the rest
+                if onSelect == nil && !allowInheritDefault && LocalEngines.available && model.settings.speech.engine == .local {
+                    let choices = LocalCleanupChoice.allCases.filter { query.isEmpty || $0.name.lowercased().contains(query) }
+                    if !choices.isEmpty {
+                        Section {
+                            ForEach(choices, id: \.self) { localCleanupRow($0) }
+                        } header: {
+                            VoxtSectionHeader(L("On-device"))
+                                .textCase(nil)
+                        } footer: {
+                            Text(LocalModelStatus.preparation + "\n"
+                                + L("Dictation uses the on-device model. Everything else uses the cloud model below."))
+                        }
                     }
                 }
 
@@ -1160,6 +1198,39 @@ struct ActiveLanguagePickerSheet: View {
             guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
             return model.configuredLanguageAccounts.contains(where: { $0.id == parsed.accountID })
         }
+    }
+
+    private func localCleanupRow(_ choice: LocalCleanupChoice) -> some View {
+        Button {
+            VoxtHaptics.selection()
+            model.cleanUpDictation(with: choice)
+            dismiss()
+        } label: {
+            HStack(spacing: VoxtSpacing.sp3) {
+                VoxtIconBadge("iphone", size: 26, cornerRadius: 6, bordered: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: choice.name)
+                        .voxtText(.body)
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Group {
+                        LocalFactsText(facts: choice.facts, note: LocalModelStatus.note(choice))
+                        if !choice.runs() { Text(L("Not supported on this iPhone")) }
+                    }
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                }
+                Spacer()
+                if model.activeLocalCleanup == choice {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.colors.ink.color)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!choice.runs())
+        .accessibilityIdentifier("picker.language.\(choice.rawValue)")
     }
 
     private func remoteLanguageRow(account: ProviderAccount, slotID: String, modelID: String, showAccountSubtitle: Bool = false) -> some View {

@@ -393,16 +393,52 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
-        /// Engine .local: the local 4B cleans up the text once it is ready; off types what was recognised.
+        /// Engine .local: the local model cleans up the text once it is ready; off types what was recognised.
         public var localCleanup = true
+        /// Engine .local: which model recognises.
+        public var localRecognition = LocalRecognitionChoice.qwen3_06B
+        /// Which local model does it.
+        public var localCleanupModel = LocalCleanupChoice.qwen3_4B
+        /// Whether recognition and clean-up stay in memory together; nil: not chosen, so Voxt's recommendation.
+        public var localMemory: LocalMemoryMode?
+        /// The mode in use.
+        public var memoryMode: LocalMemoryMode { localMemory ?? recommendedMemory }
+        /// The 1.7B with the 4B takes turns even where both fit: loaded together they brought a memory warning on a 12 GB
+        /// iPhone, and changing over takes 0.4 s.
+        public var recommendedMemory: LocalMemoryMode {
+            localCleanup && uses17B && localCleanupModel == .qwen3_4B ? .turns : LocalEngines.recommendedMemory
+        }
+        /// Both stay loaded because the user said so, not because Voxt recommends it.
+        public var keepsBothModels: Bool { engine == .local && localMemory == .together }
+
+        /// A backup from another iPhone may choose models this one cannot run: the defaults run on every one.
+        public mutating func dropUnsupportedLocalModels(on device: Qwen3ASRANEDeviceCapability = Qwen3ASRANEModelStore.deviceCapability()) {
+            if !localRecognition.runs(on: device) { localRecognition = .qwen3_06B }
+            if !localCleanupModel.runs(on: device) { localCleanupModel = .qwen3_4B }
+        }
+
+        /// The on-device model that cleans up this feature's text, nil when the chosen language model does (LocalSwitchCore).
+        func localCleanupName(for feature: Feature) -> String? {
+            engine == .local && feature == .transcribe ? (localCleanup ? localCleanupModel.name : "none") : nil
+        }
 
         /// Effective local model even if an in-memory caller still sets legacy `engine = .localANE`.
         public var effectiveLocalModel: LocalSpeechModelID {
             engine == .localANE ? .qwen3ASR17BANE : localModel
         }
 
+        /// The 1.7B recognises, whatever cleans up after it.
+        public var uses17B: Bool {
+            switch engine {
+            case .localANE: true
+            case .onDevice: localModel == .qwen3ASR17BANE
+            case .local: localRecognition == .qwen3_17B
+            case .remote: false
+            }
+        }
+
         enum CodingKeys: String, CodingKey {
-            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup
+            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, localRecognition, localCleanupModel, localMemory
         }
 
         public init(from decoder: Decoder) throws {
@@ -423,6 +459,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
             self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
             self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
             self.localCleanup = try c.decodeIfPresent(Bool.self, forKey: .localCleanup) ?? true
+            // a model this build does not know (settings synced from a newer one) reads as the default
+            self.localRecognition = try c.decodeIfPresent(String.self, forKey: .localRecognition).flatMap(LocalRecognitionChoice.init) ?? .qwen3_06B
+            self.localCleanupModel = try c.decodeIfPresent(String.self, forKey: .localCleanupModel).flatMap(LocalCleanupChoice.init) ?? .qwen3_4B
+            self.localMemory = try c.decodeIfPresent(String.self, forKey: .localMemory).flatMap(LocalMemoryMode.init)
         }
     }
 
@@ -1014,7 +1054,7 @@ public extension AppSettings {
         guard let override = speechLongOverride else { return speech }
         var resolved = speech
         resolved.engine = override.engine
-        if override.engine == .onDevice || override.engine == .localANE {
+        if override.engine != .remote {
             resolved.localModel = override.engine == .localANE ? .qwen3ASR17BANE : override.localModel
             return resolved
         }

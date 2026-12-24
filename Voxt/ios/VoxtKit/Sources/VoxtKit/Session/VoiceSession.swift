@@ -123,6 +123,8 @@ public enum SessionProblem: Codable, Equatable, Sendable {
     case other(String)
     /// The local models cannot load, and what to do about it (the raw reason is in the trace).
     case localModels(PackageProblem)
+    /// A local model could not be prepared: its name and the storage (bytes) it lacks.
+    case noStorage(String, Int64)
     /// H4: a warning beside a local result: why it is not the full clean-up.
     case cleanupSkipped(CleanupSkip)
 }
@@ -297,6 +299,7 @@ public struct SessionEnvironment: Sendable {
             case .localANE:
                 return makeANEEngine()
             case .local:
+                if settings.speech.uses17B { Self.attachANEChunkCleaner(core: core) }
                 return LocalEngines.speech(settings.speech)
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
@@ -340,6 +343,7 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var state = SessionState.idle {
         didSet {
             // M2: a memory warning held back during the take lets go of the models once it ends, on every path.
+            TakeLog.shared?.moved(to: state, speech: settings().speech, feature: feature, seconds: latestRecordingSeconds, outcome: local)
             if Self.busy(oldValue) && !isBusy { LocalEngines.takeEnded() }
             let awake = (state == .recording || state == .recognizing || state == .composing)
             if awake != screenAwakeActive {
@@ -1803,7 +1807,9 @@ public final class VoiceSession: ObservableObject {
               let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
             return
         }
-        if feature == .transcribe && snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled {
+        // The local clean-up runs one call to its end: a guess that misses would hold back the final one, and taking turns
+        // it would push the recognition out while the user speaks.
+        if feature == .transcribe && snapshot.speech.engine != .local && snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled {
             let keys = env.keys
             let llmPreset = snapshot.languageModel.preset
             speculative = SpeculativeCleaner(core: env.core) { rotated in
@@ -2090,7 +2096,7 @@ public final class VoiceSession: ObservableObject {
                     chineseSpacing: settings.transcribe.chineseSpacing
                 )
                 answer = ProcessResult(text: formatted.isEmpty ? text : formatted, latencyMillis: 0)
-            } else if feature == .transcribe, settings.transcribe.cleanup, text.count > 450 {
+            } else if feature == .transcribe, settings.speech.engine != .local, settings.transcribe.cleanup, text.count > 450 {  // the local core cuts a long text into parts itself
                 speculative?.cancelAll()
                 let core = env.core
                 let keys = env.keys
@@ -2167,17 +2173,19 @@ public final class VoiceSession: ObservableObject {
             } else {
                 stopToDoneMs = (dspMs ?? 0) + (asrMs ?? 0) + llmMs
             }
-            let aneRun: Qwen3ASRANERunSummary? = (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
+            let aneRun: Qwen3ASRANERunSummary? = settings.speech.uses17B
                 ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
                 : nil
             let speechLabel: String = {
                 if settings.speech.engine == .onDevice {
                     return settings.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
                 }
+                if settings.speech.engine == .local { return settings.speech.localRecognition.name }
                 let label = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 return label.isEmpty ? settings.speech.preset : label
             }()
             let llmLabel: String = {
+                if let model = settings.speech.localCleanupName(for: feature) { return model }
                 let label = settings.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 return label.isEmpty ? settings.languageModel.preset : label
             }()
@@ -2706,13 +2714,17 @@ public final class VoiceSession: ObservableObject {
         case SpeechError.unavailable(let locale): return .speech(locale)
         case let e as CoreError where e.code == CoreError.config: return .speechConfig(e.message)
         case let e as CoreError: return .speech(e.message)
-        case LocalEngineError.unavailable(let why): return .localModels(PackageProblem(why))
+        case LocalEngineError.unavailable(let why): return problem(local: why)
         default: return .speech(error.localizedDescription)
         }
     }
 
+    private nonisolated static func problem(local why: String) -> SessionProblem {
+        PackageProblem.shortage(why).map { .noStorage($0.model, $0.bytes) } ?? .localModels(PackageProblem(why))
+    }
+
     nonisolated static func problem(core error: Error) -> SessionProblem {
-        if case LocalEngineError.unavailable(let why) = error { return .localModels(PackageProblem(why)) }
+        if case LocalEngineError.unavailable(let why) = error { return problem(local: why) }
         guard let e = error as? CoreError else {
             return .other(error.localizedDescription)
         }

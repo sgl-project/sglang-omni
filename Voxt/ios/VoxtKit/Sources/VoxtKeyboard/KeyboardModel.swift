@@ -106,6 +106,8 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    /// The local model the take being processed waits for, in the app's language; "" when none.
+    @Published public private(set) var waitingMessage = ""
     /// A completed transcript that arrived after the user moved to a different text field,
     /// offered as a one-tap Copy pill so it is never lost or typed into the wrong app.
     @Published public private(set) var recoveryText: String?
@@ -291,6 +293,7 @@ public final class KeyboardModel: ObservableObject {
     public func appear() {
         onScreen = true
         let now = Date()
+        try? channel?.keyboardAppeared(at: now)
         if usingInKeyboardBackend && inKeyboardProcessing {
             show(.processing(translating: choice == .translate))
         } else if input.isReadyForInput, let pending = consumePendingInKeyboardResult() {
@@ -1468,7 +1471,16 @@ public final class KeyboardModel: ObservableObject {
         if let replaced = insertion.replaced { input.insertText(replaced) }
     }
 
-    private func insert(_ text: String, at now: Field, allowRetryAndRecovery: Bool = true) {
+    /// An English answer after English text ("failing." then "Can you") gets one space; Chinese, and English after
+    /// Chinese, go in as they are.
+    static func spaced(_ text: String, after before: String?) -> String {
+        func latin(_ c: Character?) -> Bool { c.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false }
+        guard let last = before?.last, latin(text.first), latin(last) || ".,!?;:".contains(last) else { return text }
+        return " " + text
+    }
+
+    private func insert(_ answer: String, at now: Field, allowRetryAndRecovery: Bool = true) {
+        let text = Self.spaced(answer, after: now.before)
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         input.insertText(text)
@@ -1536,7 +1548,9 @@ public final class KeyboardModel: ObservableObject {
     private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil) -> Int? {
         guard let channel else { return nil }
         let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
-        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take))) != nil else { return nil }
+        // The app's heartbeat lasts 10 s: a start it reads later is one this keyboard already dropped.
+        let deadline = action == .start ? Date().addingTimeInterval(10) : nil
+        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take, deadline: deadline))) != nil else { return nil }
         return id
     }
 
@@ -1583,6 +1597,8 @@ public final class KeyboardModel: ObservableObject {
                 language = preferredLanguage
             }
         }
+        let waiting = state.map { $0.phase == .processing && $0.isAlive(at: now) ? $0.message : "" } ?? ""
+        if waitingMessage != waiting { waitingMessage = waiting }
         guard let state else {
             if saved != nil { saved = nil }
             show(inKeyboardBackend?.isAvailable == true ? .ready : .off)
@@ -1630,7 +1646,7 @@ public final class KeyboardModel: ObservableObject {
             started = state.command
         }
         if stage != nil {
-            let ended = state.command >= started && [.processing, .done, .failed].contains(state.phase)
+            let ended = state.command >= started && [.processing, .done, .failed, .ready].contains(state.phase)
             if !ended {
                 // The app may not have started yet: the recording shows from the press.
                 if state.phase == .recording {

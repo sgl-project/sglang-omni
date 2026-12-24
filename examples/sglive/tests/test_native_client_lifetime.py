@@ -313,7 +313,7 @@ def test_native_session_rejects_inaudible_realtime_audio_before_startup(
         async with server.lifespan(server.app):
             pytest.fail("Unsupported native playback was accepted")
 
-    with pytest.raises(RuntimeError, match="FRONT_WS=off"):
+    with pytest.raises(RuntimeError, match="--front-ws off"):
         asyncio.run(start())
 
 

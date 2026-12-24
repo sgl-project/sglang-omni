@@ -32,7 +32,6 @@
 "1 snippet" = "1 snippet";
 "1 term" = "1 term";
 "1:1" = "1:1";
-"2 models" = "2 models";
 "AI model ready" = "AI model ready";
 "API key" = "API key";
 "API key (optional)" = "API key (optional)";
@@ -589,7 +588,7 @@
 "Repeat with each item in Action Items and save to your Reminders inbox." = "Repeat with each item in Action Items and save to your Reminders inbox.";
 "Replay setup guide" = "Replay setup guide";
 "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording." = "Requires a remote speech service. With an on-device speech model, Voxt uses the background mic instead. Closing the keyboard or locking the screen stops in-keyboard recording.";
-"Requires at least 4.5 GB free storage to download and compile this model." = "Requires at least 4.5 GB free storage to download and compile this model.";
+"Requires at least %@ free storage to download and compile this model." = "Requires at least %@ free storage to download and compile this model.";
 "Requires iOS 27+" = "Requires iOS 27+";
 "Reset all data…" = "Reset all data…";
 "Reset all voice data and milestones?" = "Reset all voice data and milestones?";
@@ -900,6 +899,8 @@
 "copy incomplete" = "copy incomplete";
 "another version" = "another version";
 "Not enough free storage to prepare the speech model. Free up space, then try again." = "Not enough free storage to prepare the speech model. Free up space, then try again.";
+"Not enough free storage to prepare %@. Free up %@ more, then try again." = "Not enough free storage to prepare %@. Free up %@ more, then try again.";
+"Preparing the model again" = "Preparing the model again";
 "not enough storage" = "not enough storage";
 "failed to load" = "failed to load";
 
@@ -920,12 +921,12 @@
 /* The local models' readiness on the speech settings page */
 "Qwen3-4B removes fillers and fixes punctuation, keeping what you said." = "Qwen3-4B removes fillers and fixes punctuation, keeping what you said.";
 "Not ready: %@" = "Not ready: %@";
-"You can dictate; recordings are typed as recognised until the 4B cleanup is ready." = "You can dictate; recordings are typed as recognised until the 4B cleanup is ready.";
+"You can dictate; recordings are typed as recognised until the cleanup is ready." = "You can dictate; recordings are typed as recognised until the cleanup is ready.";
 "Step %d of 4: %@" = "Step %d of 4: %@";
 "Step %d of 4: %@, while the download continues" = "Step %d of 4: %@, while the download continues";
 "Checking the model files" = "Checking the model files";
 "Preparing recognition" = "Preparing recognition";
-"Preparing the 4B cleanup" = "Preparing the 4B cleanup";
+"Preparing the cleanup" = "Preparing the cleanup";
 "Ready to use" = "Ready to use";
 "Not installed" = "Not installed";
 "Installing… %@" = "Installing… %@";
@@ -946,12 +947,11 @@
 "Recognition only: the cleanup was still coming back." = "Recognition only: the cleanup was still coming back.";
 
 /* P0 UI: "Use Voxt on this iPhone", the local models' download on the Voice screen */
-"Voxt on this iPhone" = "Voxt on this iPhone";
 "Use Voxt on this iPhone" = "Use Voxt on this iPhone";
 "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@." = "Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.";
 "Voxt's speech recognition runs on this iPhone, with no API key. Download: %@." = "Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.";
-"You can add the 4B cleanup. Download: %@." = "You can add the 4B cleanup. Download: %@.";
-"This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs." = "This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.";
+"You can add cleanup with %@. Download: %@." = "You can add cleanup with %@. Download: %@.";
+"This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs." = "This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs.";
 "Not enough space: free up %@ more." = "Not enough space: free up %@ more.";
 "Enough free space." = "Enough free space.";
 "Use cellular data" = "Use cellular data";
@@ -965,7 +965,7 @@
 "%@ of %@" = "%@ of %@";
 "Progress" = "Progress";
 "Ready: use the Voxt keyboard in any app." = "Ready: use the Voxt keyboard in any app.";
-"The 4B cleanup has not started installing." = "The 4B cleanup has not started installing.";
+"The cleanup has not started installing." = "The cleanup has not started installing.";
 "Recognition" = "Recognition";
 "Cleanup" = "Cleanup";
 "%@ could not be prepared: %@" = "%@ could not be prepared: %@";
@@ -974,3 +974,26 @@
 "Part of the download kept arriving damaged. Try again." = "Part of the download kept arriving damaged. Try again.";
 "The download does not match this build's model list. Try again later." = "The download does not match this build's model list. Try again later.";
 "The download could not be saved: %@" = "The download could not be saved: %@";
+"Cleanup: %@" = "Cleanup: %@";
+"Dictation uses the on-device model. Everything else uses the cloud model below." = "Dictation uses the on-device model. Everything else uses the cloud model below.";
+"Recognition only" = "Recognition only";
+"Recognition: %@" = "Recognition: %@";
+"Keep both loaded (not enough memory)" = "Keep both loaded (not enough memory)";
+"Voxt's models on this iPhone (experimental)" = "Voxt's models on this iPhone (experimental)";
+"Memory" = "Memory";
+"Keep both loaded" = "Keep both loaded";
+"Load in turns" = "Load in turns";
+"Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt." = "Both loaded: cleanup starts sooner, but uses more memory and iOS may close Voxt.";
+"In turns: uses less memory, but cleanup starts later." = "In turns: uses less memory, but cleanup starts later.";
+"Recommended: %@." = "Recommended: %@.";
+"Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@." = "Recommended: %@. iOS gives Voxt %@ of memory here; both models together need about %@.";
+"Fast" = "Fast";
+"Space-saving" = "Space-saving";
+"Most accurate" = "Most accurate";
+"Most thorough" = "Most thorough";
+"Light and quick, for everyday dictation." = "Light and quick, for everyday dictation.";
+"Catches more of your words, for text that matters." = "Catches more of your words, for text that matters.";
+"Quick, light cleanup for everyday messages." = "Quick, light cleanup for everyday messages.";
+"Detailed cleanup that follows your corrections as you speak." = "Detailed cleanup that follows your corrections as you speak.";
+"Download: %@" = "Download: %@";
+"The first setup takes about a minute per model." = "The first setup takes about a minute per model.";

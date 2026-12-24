@@ -55,7 +55,7 @@ confirmation, spoken change of plan and spoken stop, Wikipedia with a follow-up,
 
 ## Holo4-27B as the executor (one H200, gateway and browser on the node)
 
-`EXECUTOR_STYLE=tools` drives Hcompany/Holo4-27B (a GUI fine-tune of Qwen3.8-27B, weights CC BY-NC 4.0) the way its
+`--executor-style tools` drives Hcompany/Holo4-27B (a GUI fine-tune of Qwen3.8-27B, weights CC BY-NC 4.0) the way its
 documentation asks: function calling, screenshots in `<observation>` tags, a multi-turn history. Two deliberate
 deviations for speed: thinking is off (with thinking one step took 12 s) and one screenshot is kept instead of three.
 
@@ -185,7 +185,7 @@ Neither model batches calls in the function-call format, whatever the prompt say
 Same sequence, line format: a spoken revision while the send confirmation is pending declines the send and switches
 tab in 0.6 s; "换成只用右和上" mid-game changes the moves; "在正文后面再写一句谢谢" appends; "把主题改成月报" replaces.
 
-Real Windows desktop (DESKTOP=1), text requests, checked on a screenshot afterwards:
+Real Windows desktop (`--desktop`), text requests, checked on a screenshot afterwards:
 
 | request | path | time to action |
 |---|---|---|
@@ -238,7 +238,7 @@ Three things went wrong or differently from the plan:
 
 ## Slay the Spire 2 with a Claude screenshot executor (2026-12-16)
 
-Routing stays on the self-served Qwen3.8-27B; only the screenshot executor changes (`VISION_MODEL`).
+Routing stays on the self-served Qwen3.8-27B; only the screenshot executor changes (`--vision-model`).
 
 Next-action bench (`bench/sts_steps.py`, 7 game states x 2 runs: play a card, 0 energy so end turn, enemy turn so
 wait, enemy just died, event choice, map node):

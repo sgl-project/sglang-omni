@@ -634,14 +634,17 @@ extension AppModel {
         objectWillChange.send()
     }
 
+    /// It can be chosen: one that an update left uncompiled compiles once chosen.
     public var isQwenANEReady: Bool {
-        if case .ready = aneModelManager.phase { return true }
-        return false
+        switch aneModelManager.phase {
+        case .ready, .downloaded, .compiling: true
+        default: false
+        }
     }
 
     public func activateLocalSpeech(_ engine: SpeechEngineKind) {
         settings.speech.engine = engine
-        let key = engine == .localANE ? "local::localANE" : "local::onDevice"
+        let key = "local::\(engine.rawValue)"
         recordRecentSpeechModel(key)
         saveNow()
         syncExperimentalKeyboardMicConfig()
@@ -732,7 +735,8 @@ extension AppModel {
         guard let override = settings.speechLongOverride else {
             return L("Same as default")
         }
-        if override.engine == .onDevice || override.engine == .localANE {
+        if override.engine == .local { return settings.speech.localRecognition.name }
+        if override.engine != .remote {
             let local = override.engine == .localANE ? LocalSpeechModelID.qwen3ASR17BANE : override.localModel
             return local == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B") : L("Apple Speech")
         }

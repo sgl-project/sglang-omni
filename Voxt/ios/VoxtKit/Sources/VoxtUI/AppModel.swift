@@ -8,9 +8,12 @@ import VoxtDesign
 import VoxtKit
 
 @MainActor
-private final class ScreenAwakeCoordinator {
+final class ScreenAwakeCoordinator {
     private var sessionAwake = false
     private var aneBusy = false
+    private var preparingModels = false
+    private var downloading = false
+    private(set) var isAwake = false
 
     func setSessionAwake(_ awake: Bool) {
         sessionAwake = awake
@@ -22,9 +25,20 @@ private final class ScreenAwakeCoordinator {
         apply()
     }
 
+    func setPreparingModels(_ preparing: Bool) {
+        preparingModels = preparing
+        apply()
+    }
+
+    func setDownloading(_ on: Bool) {
+        downloading = on
+        apply()
+    }
+
     private func apply() {
+        isAwake = sessionAwake || aneBusy || preparingModels || downloading
         #if os(iOS)
-        UIApplication.shared.isIdleTimerDisabled = sessionAwake || aneBusy
+        UIApplication.shared.isIdleTimerDisabled = isAwake
         #endif
     }
 }
@@ -83,6 +97,7 @@ public final class AppModel: ObservableObject {
                     downloader?.pause()
                 }
             }
+            if settings.speech.localCleanupModel != oldValue.speech.localCleanupModel { cleanupModelChanged() }
             if settings.speech != oldValue.speech { LocalEngines.preload(preparedSpeech, busy: dictating) }
             if settings.general.language != oldValue.general.language {
                 try? channel?.setLanguage(settings.general.language)
@@ -127,7 +142,8 @@ public final class AppModel: ObservableObject {
                 || (oldValue.speech.engine == .onDevice && oldValue.speech.effectiveLocalModel == .qwen3ASR17BANE)
             let isANE = settings.speech.engine == .localANE
                 || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
-            if wasANE && !isANE {
+            LocalEngines.keepsBoth = settings.speech.keepsBothModels
+            if wasANE && !settings.speech.uses17B {
                 aneModelManager.unloadWeightsNow()
             } else if !wasANE && isANE {
                 aneModelManager.prewarmIfCompiled()
@@ -322,7 +338,8 @@ public final class AppModel: ObservableObject {
     private var didCleanupLiveActivityOrphans = false
     private var backgroundANEUnloadTask: Task<Void, Never>?
     var backgroundANEUnloadDelay: Duration = .seconds(12)
-    private let screenAwakeCoordinator = ScreenAwakeCoordinator()
+    let screenAwakeCoordinator = ScreenAwakeCoordinator()
+    var keepsScreenAwake: Bool { screenAwakeCoordinator.isAwake }
     private let codexRotationBridge = CodexRotationBridge()
     private var isApplyingCloudUpdate = false
     private var deletedTermTombstones: [String: Date] = [:]
@@ -442,12 +459,14 @@ public final class AppModel: ObservableObject {
             loaded.speech.localModel = .appleSpeech
             _ = try? settingsStore.save(loaded)
         }
+        loaded.speech.dropUnsupportedLocalModels()
         settings = loaded
+        LocalEngines.keepsBoth = loaded.speech.keepsBothModels
         let snapshot = SettingsSnapshot(loaded)
         self.snapshot = snapshot
         // Dictation runs on the local models only while the settings choose them (engine .local).
         let routed: CoreService = (wiredCore as? CoreService & LocalProcessing)
-            .map { LocalSwitchCore(base: $0, settings: { snapshot.current }) } ?? core
+            .map { LocalSwitchCore(base: $0, settings: { snapshot.current }) } ?? wiredCore
         let existingKey = keys.key(KeyAccount.languageModel(loaded.languageModel.preset)) ?? ""
         if syncOn && !existingKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             restoredCloud = true
@@ -508,11 +527,25 @@ public final class AppModel: ObservableObject {
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         codexRotationBridge.bind(model: self, preset: loaded.languageModel.preset)
+        // models in memory leave too little room for another: with no dictation they go at once, and the compile runs then
+        self.aneModelManager.busy = { [weak self] in
+            let r = LocalEngines.readiness
+            if self?.dictating == true || r.preparing { return true }
+            guard r.asr == .ready || r.cleanup == .ready else { return false }
+            LocalEngines.makeRoom()
+            return true
+        }
         self.aneModelManager.$phase
-            .sink { [weak awakeCoordinator] phase in
+            .sink { [weak self, weak awakeCoordinator] phase in
+                // the 1.7B is compiled: the clean-up model chosen with it is next
+                if case .ready(_?) = phase, let self, self.settings.speech.uses17B {
+                    LocalEngines.preload(self.preparedSpeech, busy: self.dictating)
+                }
                 let busy: Bool
                 switch phase {
-                case .downloading, .compiling:
+                case .downloading(let state):
+                    busy = [.downloading, .verifying].contains(state.phase)  // not while it waits for a network
+                case .compiling:
                     busy = true
                 default:
                     busy = false
@@ -535,10 +568,17 @@ public final class AppModel: ObservableObject {
             }
             .store(in: &liveActivityCancellables)
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
+        dictation?.waitingMessage = { [weak self] in
+            self.map { LocalModelStatus.waiting(LocalEngines.readiness, $0.settings.speech) } ?? ""
+        }
+        dictation?.onIdleEnd = { [weak self] in self?.releaseModelsBeforeSuspension() }
+        dictation?.onKeyboardAppeared = { [weak self] in self?.keyboardAppeared() }
         // the latest state, read on the main actor: hops from several loader threads may arrive out of order
         LocalEngines.readinessChanged = { [weak self] _ in
             Task { @MainActor in
                 self?.localReadiness = LocalEngines.readiness
+                self?.screenAwakeCoordinator.setPreparingModels(LocalEngines.readiness.preparing)
+                self?.dictation?.localReadinessChanged()
                 self?.switchWhenReady()
             }
         }
@@ -588,7 +628,7 @@ public final class AppModel: ObservableObject {
         ) { [weak self] _ in
             DiagnosticsLog.shared.record(.app, "app.memory_warning")
             Task { @MainActor [weak self] in
-                self?.aneModelManager.unloadWeightsNow()
+                if !LocalEngines.keepsBoth { self?.aneModelManager.unloadWeightsNow() }
                 self?.memoryWarning()
             }
         }
@@ -743,7 +783,7 @@ public final class AppModel: ObservableObject {
         prewarmANEModelIfActive()
     }
 
-    private func prewarmANEModelIfActive() {
+    func prewarmANEModelIfActive() {
         let isANE = settings.speech.engine == .localANE
             || (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
         if isANE {
@@ -2612,6 +2652,7 @@ public final class AppModel: ObservableObject {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
             }
+            if snapshot.speech.engine == .local { return snapshot.speech.localRecognition.name }
             let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? snapshot.speech.preset : label
         }()
@@ -2870,6 +2911,7 @@ public final class AppModel: ObservableObject {
             if snapshot.speech.engine == .onDevice {
                 return snapshot.speech.effectiveLocalModel == .qwen3ASR17BANE ? L("Qwen3-ASR 1.7B (ANE)") : L("Apple Speech")
             }
+            if snapshot.speech.engine == .local { return snapshot.speech.localRecognition.name }
             let label = snapshot.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? snapshot.speech.preset : label
         }()
@@ -3421,6 +3463,8 @@ public final class AppModel: ObservableObject {
     }
 
     private var keyboardMicSyncTask: Task<Void, Never>?
+    /// The load a keyboard appearance asked for, and its one retry.
+    var keyboardRestore: Task<Void, Never>?
 
     /// Syncs the non-secret Developer Option snapshot (including pre-rendered Go
     /// `internal/compose` system prompts) for optional experimental in-keyboard capture.
@@ -3572,6 +3616,19 @@ public final class AppModel: ObservableObject {
         return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// The model that turns the recognised text into the result. On-device dictation sends nothing to the chosen
+    /// language model (LocalSwitchCore), so it is not named there.
+    func pipelineLanguageName(_ feature: Feature) -> String {
+        if feature == .transcribe {
+            if !settings.transcribe.cleanup { return L("Raw") }
+            if settings.speech.engine == .local {
+                return settings.speech.localCleanup ? settings.speech.localCleanupModel.name : L("Raw")
+            }
+        }
+        let id = settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? llmDisplayName : id
+    }
+
     /// Short display label for the currently selected speech recognition engine.
     var speechDisplayName: String {
         switch settings.speech.engine {
@@ -3585,7 +3642,7 @@ public final class AppModel: ObservableObject {
         case .localANE:
             return L("Qwen3-ASR 1.7B (ANE)")
         case .local:
-            return L("Voxt on this iPhone")
+            return settings.speech.localRecognition.name
         case .remote:
             let activeLabel = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if !activeLabel.isEmpty { return activeLabel }

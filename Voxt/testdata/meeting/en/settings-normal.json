@@ -232,6 +232,11 @@
           "shown": true
         },
         {
+          "id": "tasks",
+          "title": "Tasks",
+          "shown": false
+        },
+        {
           "id": "meetings",
           "title": "Meetings",
           "shown": true
