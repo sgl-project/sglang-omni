@@ -91,7 +91,6 @@ class Zonos3VocoderFactoryArgs(FactoryArgs):
     # note (zhaochenyang20): A stream's first decode carries 13 frames and its last one the rest, about 60 frames on SeedTTS EN; one H100 pass costs about 8.5 ms plus 0.04 ms per frame of each row.
     pass_frame_buckets: tuple[int, ...] = (16, 32, 48, 64, 96, 128)
     use_shared_device_graph: bool = False
-    use_shared_codec_state: bool = False
 
 
 class Zonos3VocoderStageConfig(StageConfig):
@@ -163,7 +162,6 @@ class Zonos3PipelineConfig(PipelineConfig):
             vocoder_stage.factory.pass_frame_buckets = CHAT_PASS_FRAME_BUCKETS
             vocoder_stage.factory.initial_chunk_frames = CHAT_INITIAL_CHUNK_FRAMES
             vocoder_stage.factory.use_shared_device_graph = True
-            vocoder_stage.factory.use_shared_codec_state = True
             first_device_memory_bytes = get_gpu_device_info(0).total_memory_bytes
             if (
                 weight_bytes is not None

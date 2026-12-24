@@ -170,7 +170,6 @@ def create_vocoder_executor(
     max_stream_frames: int,
     max_running_requests: int,
     use_shared_device_graph: bool,
-    use_shared_codec_state: bool,
     stream_slots: int | None = None,
 ) -> Zonos3StreamingVocoderScheduler:
     """One codec handles whole requests and streaming prefixes at 44.1 kHz, at the registry's headroom.
@@ -196,7 +195,6 @@ def create_vocoder_executor(
         slots = Zonos3DecoderSlots(
             decoder,
             stream_slots=stream_slot_count,
-            use_shared_codec_state=use_shared_codec_state,
             row_buckets=tuple(
                 sorted(
                     {

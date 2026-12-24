@@ -41,7 +41,6 @@ def build_scheduler(
         stream_slots=8,
         row_buckets=(1, 2, 4),
         pass_frame_buckets=(16, 32, 48, 64),
-        use_shared_codec_state=False,
     )
     slots.acquire.side_effect = lambda: Zonos3DecoderStream(
         slot=slots.schedule.acquire()

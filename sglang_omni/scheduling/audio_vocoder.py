@@ -40,7 +40,7 @@ class CodecPassPlan:
 class CodecSlotSchedule:
     """Own the stream slots and partition ragged codec inputs into fixed-shape passes.
 
-    The scratch slot absorbs unused rows and is never handed to a stream. Stateless padding of shared histories is enabled only for codecs that opt into shared state.
+    The scratch slot absorbs unused rows and is never handed to a stream.
     """
 
     def __init__(
@@ -49,7 +49,6 @@ class CodecSlotSchedule:
         stream_slots: int,
         row_buckets: tuple[int, ...],
         pass_frame_buckets: tuple[int, ...],
-        use_shared_codec_state: bool,
     ) -> None:
         for buckets in (row_buckets, pass_frame_buckets):
             if not buckets or buckets[0] < 1 or tuple(sorted(buckets)) != buckets:
@@ -61,9 +60,6 @@ class CodecSlotSchedule:
         self.row_buckets: tuple[int, ...] = row_buckets
         self.pass_frame_buckets: tuple[int, ...] = pass_frame_buckets
         self.scratch_slot: int = stream_slots
-        self.history_pad_slot: int | None = (
-            self.scratch_slot if use_shared_codec_state else None
-        )
         self.free_slots: list[int] = list(reversed(range(stream_slots)))
         self.free_slots_lock: threading.Lock = threading.Lock()
 

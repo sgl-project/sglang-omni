@@ -16,12 +16,13 @@ from sglang_omni.models.zonos3.components.codec import (
     STAGE_PATCH_SIZE,
     Zonos3CodecDecoder,
 )
-from sglang_omni.models.zonos3.components.codec_kernels import write_rotary_ring
-from sglang_omni.models.zonos3.components.codec_layers import (
-    ConvNeXtBlock,
-    convnext_with_history,
-    patch_up,
+from sglang_omni.models.zonos3.components.codec_decoder_kernels import (
+    add_fused_layer_branches,
+    convnext_stack_with_history,
+    fused_layers,
 )
+from sglang_omni.models.zonos3.components.codec_kernels import write_rotary_ring
+from sglang_omni.models.zonos3.components.codec_layers import ConvNeXtBlock, patch_up
 from sglang_omni.models.zonos3.components.codec_transformer import rotary_tables
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph
@@ -97,7 +98,6 @@ class Zonos3DecoderSlots:
         row_buckets: tuple[int, ...],
         pass_frame_buckets: tuple[int, ...],
         max_stream_frames: int,
-        use_shared_codec_state: bool,
     ) -> None:
         self.decoder = decoder
         self.max_stream_frames = max_stream_frames
@@ -106,7 +106,6 @@ class Zonos3DecoderSlots:
             stream_slots=stream_slots,
             row_buckets=row_buckets,
             pass_frame_buckets=pass_frame_buckets,
-            use_shared_codec_state=use_shared_codec_state,
         )
         buffer_count = stream_slots + 1
         self.quantizer_blocks: list[ConvNeXtBlock] = convnext_blocks(
@@ -122,16 +121,16 @@ class Zonos3DecoderSlots:
             self.quantizer_histories = torch.zeros(
                 CONVNEXT_DEPTH,
                 buffer_count,
-                semantic_block.dwconv.in_channels,
                 semantic_block.dwconv.left_padding,
+                semantic_block.dwconv.in_channels,
                 dtype=semantic_block.dwconv.weight.dtype,
                 device=self.device,
             )
             self.head_histories = torch.zeros(
                 len(self.head_blocks),
                 buffer_count,
-                head_block.dwconv.in_channels,
                 head_block.dwconv.left_padding,
+                head_block.dwconv.in_channels,
                 dtype=head_block.dwconv.weight.dtype,
                 device=self.device,
             )
@@ -256,15 +255,17 @@ class Zonos3DecoderSlots:
         quantizer = self.decoder.quantizer
         codes, row_slots, valid_frame_counts = pass_input_views(slot_pass.inputs)
         hidden_states = quantizer.semantic_quantizer.decode(codes[:, 0])
-        hidden_states = convnext_with_history(
+        hidden_states = convnext_stack_with_history(
             self.quantizer_blocks,
             hidden_states,
             self.quantizer_histories,
             row_slots,
             valid_frame_counts,
-            history_pad_slot=self.schedule.history_pad_slot,
+            pad_slot=self.schedule.scratch_slot,
         )
-        hidden_states = quantizer.semantic_head[CONVNEXT_DEPTH](hidden_states)
+        hidden_states = quantizer.semantic_head[CONVNEXT_DEPTH](
+            hidden_states.transpose(1, 2)
+        )
         for codebook_index, residual_quantizer in enumerate(
             quantizer.residual_quantizers
         ):
@@ -277,7 +278,9 @@ class Zonos3DecoderSlots:
                 hidden_states = hidden_states.to(stage.input_proj.weight.dtype)
             else:
                 hidden_states = patch_up(hidden_states, STAGE_PATCH_SIZE)
-            hidden_states = stage.input_proj(hidden_states.transpose(1, 2))
+            hidden_states = stage.input_proj(
+                hidden_states.transpose(1, 2)
+            ).contiguous()
             row_count, frame_count, model_dimension = hidden_states.shape
             first_positions = seen_frame_counts * STAGE_PATCH_SIZE**stage_index
             positions = first_positions[:, None] + torch.arange(
@@ -293,11 +296,12 @@ class Zonos3DecoderSlots:
             ring_frames = pages * RING_PAGE_FRAMES + positions % RING_PAGE_FRAMES
             ring_frames.masked_fill_(valid_frame_counts[:, None] == 0, -1)
             cache_lengths = (first_positions + frame_count).int()
-            for layer_index, layer in enumerate(stage.layers):
+            normalized_states = stage.layers[0].norm1(hidden_states)
+            for layer_index, (layer, next_norm) in enumerate(fused_layers(stage)):
                 ring_keys = self.ring_keys[stage_index][layer_index]
                 ring_values = self.ring_values[stage_index][layer_index]
                 query = write_rotary_ring(
-                    layer.qkv(layer.norm1(hidden_states)),
+                    layer.qkv(normalized_states),
                     rotary_cos,
                     rotary_signed_sin,
                     ring_frames,
@@ -313,9 +317,11 @@ class Zonos3DecoderSlots:
                     causal=True,
                     window_size=(self.window_frames[stage_index], 0),
                 )
-                hidden_states = layer.add_attention(
+                hidden_states, normalized_states = add_fused_layer_branches(
+                    layer,
                     hidden_states,
                     attention.reshape(row_count, frame_count, model_dimension),
+                    next_norm,
                 )
             if stage.output_proj is None:
                 pass
@@ -324,16 +330,16 @@ class Zonos3DecoderSlots:
             hidden_states = hidden_states.transpose(1, 2)
         head = self.decoder.head
         head_valid_frame_counts = valid_frame_counts * HEAD_FRAMES_PER_CODE_FRAME
-        hidden_states = convnext_with_history(
+        hidden_states = convnext_stack_with_history(
             self.head_blocks,
             hidden_states,
             self.head_histories,
             row_slots,
             head_valid_frame_counts,
-            history_pad_slot=self.schedule.history_pad_slot,
+            pad_slot=self.schedule.scratch_slot,
         )
         self.seen_frame_counts.index_add_(0, row_slots, valid_frame_counts)
-        return head.spectra(hidden_states.transpose(1, 2))
+        return head.spectra(hidden_states)
 
     @torch.inference_mode()
     def advance(

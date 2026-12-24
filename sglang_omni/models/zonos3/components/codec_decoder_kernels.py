@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 
 import torch
 import torch.nn.functional as F
@@ -12,6 +13,7 @@ import triton.language as tl
 from torch import nn
 from triton.language.extra import libdevice
 
+from sglang_omni.kernels.codec_state import exchange_padded_history
 from sglang_omni.models.zonos3.components.codec_kernels import (
     scaled_residual,
     write_rotary_states,
@@ -19,6 +21,7 @@ from sglang_omni.models.zonos3.components.codec_kernels import (
 from sglang_omni.models.zonos3.components.codec_layers import ConvNeXtBlock
 from sglang_omni.models.zonos3.components.codec_transformer import (
     ProjectedTransformer,
+    ProjectedTransformerLayer,
     rotary_tables,
 )
 from sglang_omni.platforms import current_platform
@@ -110,7 +113,7 @@ def scaled_residual_norm(
     return output, normalized
 
 
-@triton.jit(do_not_specialize=["frame_count"])
+@triton.jit(do_not_specialize=["frame_count", "history_frames"])
 def depthwise_norm_kernel(
     hidden_states_pointer,
     convolution_weight_pointer,
@@ -119,19 +122,25 @@ def depthwise_norm_kernel(
     norm_bias_pointer,
     normalized_pointer,
     frame_count,
+    history_frames,
     epsilon,
     CHANNELS: tl.constexpr,
     KERNEL_SIZE: tl.constexpr,
     BLOCK_CHANNELS: tl.constexpr,
     BLOCK_FRAMES: tl.constexpr,
 ):
-    """Causal depthwise convolution of BLOCK_FRAMES frames of (B, T, C) states, rounded to their dtype, then layer norm over C."""
+    """Causal depthwise convolution of BLOCK_FRAMES frames of (B, T, C) states, rounded to their dtype, then layer norm over C.
+
+    The states of a row start with history_frames earlier frames, which feed the convolution and give no output.
+    """
     batch_index = tl.program_id(0).to(tl.int64)
     frame_positions = tl.program_id(1) * BLOCK_FRAMES + tl.arange(0, BLOCK_FRAMES)
     channels = tl.arange(0, BLOCK_CHANNELS)
     is_channel = channels < CHANNELS
     is_frame = frame_positions < frame_count
-    batch_pointer = hidden_states_pointer + batch_index * frame_count * CHANNELS
+    batch_pointer = (
+        hidden_states_pointer + batch_index * (history_frames + frame_count) * CHANNELS
+    )
     convolved = (
         tl.zeros((BLOCK_FRAMES, BLOCK_CHANNELS), dtype=tl.float32)
         + tl.load(convolution_bias_pointer + channels, mask=is_channel, other=0.0).to(
@@ -139,7 +148,7 @@ def depthwise_norm_kernel(
         )[None, :]
     )
     for tap in tl.static_range(KERNEL_SIZE):
-        source_frames = frame_positions + (tap - (KERNEL_SIZE - 1))
+        source_frames = history_frames + frame_positions + (tap - (KERNEL_SIZE - 1))
         samples = tl.load(
             batch_pointer + source_frames[:, None] * CHANNELS + channels[None, :],
             mask=((source_frames >= 0) & is_frame)[:, None] & is_channel[None, :],
@@ -177,6 +186,33 @@ def depthwise_norm_kernel(
     )
 
 
+def add_convnext_branch(
+    block: ConvNeXtBlock,
+    hidden_states: torch.Tensor,
+    extended_states: torch.Tensor,
+) -> torch.Tensor:
+    """hidden_states (B, T, C) plus the block's branch, convolved from extended_states, the same frames after any number of earlier ones."""
+    batch_size, frame_count, channel_count = hidden_states.shape
+    normalized = torch.empty_like(hidden_states)
+    depthwise_norm_kernel[(batch_size, triton.cdiv(frame_count, CONVNEXT_BLOCK_FRAMES))](
+        extended_states,
+        block.dwconv.weight,
+        block.dwconv.bias,
+        block.norm.weight,
+        block.norm.bias,
+        normalized,
+        frame_count,
+        extended_states.shape[1] - frame_count,
+        block.norm.eps,
+        CHANNELS=channel_count,
+        KERNEL_SIZE=block.dwconv.kernel_size[0],
+        BLOCK_CHANNELS=triton.next_power_of_2(channel_count),
+        BLOCK_FRAMES=CONVNEXT_BLOCK_FRAMES,
+        num_warps=CONVNEXT_WARPS,
+    )
+    return hidden_states + block.pwconv2(F.gelu(block.pwconv1(normalized)))
+
+
 def convnext_stack(
     blocks: nn.Sequential | nn.ModuleList, hidden_states: torch.Tensor
 ) -> torch.Tensor:
@@ -186,35 +222,47 @@ def convnext_stack(
     """
     if current_platform.is_cuda() and hidden_states.is_cuda:
         frame_major_states = hidden_states.transpose(1, 2).contiguous()
-        batch_size, frame_count, channel_count = frame_major_states.shape
         for block in blocks:
             assert isinstance(block, ConvNeXtBlock)
-            normalized = torch.empty_like(frame_major_states)
-            depthwise_norm_kernel[
-                (batch_size, triton.cdiv(frame_count, CONVNEXT_BLOCK_FRAMES))
-            ](
-                frame_major_states,
-                block.dwconv.weight,
-                block.dwconv.bias,
-                block.norm.weight,
-                block.norm.bias,
-                normalized,
-                frame_count,
-                block.norm.eps,
-                CHANNELS=channel_count,
-                KERNEL_SIZE=block.dwconv.kernel_size[0],
-                BLOCK_CHANNELS=triton.next_power_of_2(channel_count),
-                BLOCK_FRAMES=CONVNEXT_BLOCK_FRAMES,
-                num_warps=CONVNEXT_WARPS,
-            )
-            frame_major_states = frame_major_states + block.pwconv2(
-                F.gelu(block.pwconv1(normalized))
+            frame_major_states = add_convnext_branch(
+                block, frame_major_states, frame_major_states
             )
         return frame_major_states
     else:
         for block in blocks:
             hidden_states = block(hidden_states)
         return hidden_states.transpose(1, 2)
+
+
+def convnext_stack_with_history(
+    blocks: list[ConvNeXtBlock],
+    hidden_states: torch.Tensor,
+    histories: torch.Tensor,
+    row_slots: torch.Tensor,
+    valid_frame_counts: torch.Tensor,
+    *,
+    pad_slot: int,
+) -> torch.Tensor:
+    """convnext_stack of the next frames of streams whose earlier inputs lie in each block's (slots, history frames, C) histories, advanced by the rows' real frames; rows of pad_slot start from silence and leave it unwritten."""
+    hidden_states = hidden_states.transpose(1, 2).contiguous()
+    batch_size, frame_count, channel_count = hidden_states.shape
+    history_frames = histories.shape[2]
+    for block, history in zip(blocks, histories, strict=True):
+        extended_states = hidden_states.new_empty(
+            (batch_size, history_frames + frame_count, channel_count)
+        )
+        extended_states[:, history_frames:] = hidden_states
+        exchange_padded_history(
+            extended_states,
+            history,
+            row_slots,
+            new_samples=frame_count,
+            is_cold=False,
+            pad_slot=pad_slot,
+            valid_sample_counts=valid_frame_counts,
+        )
+        hidden_states = add_convnext_branch(block, hidden_states, extended_states)
+    return hidden_states
 
 
 # note (zhaochenyang20): the strided convolution ran as a 0.44 ms TF32 cuDNN implicit GEMM per 5 s decode on one H100; the float32 window matmul takes 0.02 ms.
@@ -233,6 +281,37 @@ def polyphase_resample(
     ).unfold(-1, tap_count, input_ratio)
     resampled = torch.matmul(windows, kernel[:, 0].t()).reshape(batch_size, -1)
     return resampled[:, : math.ceil(output_ratio * sample_count / input_ratio)]
+
+
+def fused_layers(
+    stage: ProjectedTransformer,
+) -> Iterator[tuple[ProjectedTransformerLayer, nn.LayerNorm | None]]:
+    """Each layer with the input norm of the layer after it, None for the last."""
+    layers: list[ProjectedTransformerLayer] = list(stage.layers)
+    return zip(layers, [*(layer.norm1 for layer in layers[1:]), None], strict=True)
+
+
+def add_fused_layer_branches(
+    layer: ProjectedTransformerLayer,
+    hidden_states: torch.Tensor,
+    attention_output: torch.Tensor,
+    next_norm: nn.LayerNorm | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Add a layer's attention output (B, T, D) and feedforward branch to its states; returns them and their next_norm, or them twice after the last layer."""
+    hidden_states, normalized_states = scaled_residual_norm(
+        hidden_states,
+        layer.attention_out(attention_output),
+        layer.attention_scale,
+        layer.norm2,
+    )
+    feedforward = layer.ffn_output(F.gelu(layer.ffn_input(normalized_states)))
+    if next_norm is None:
+        hidden_states = scaled_residual(hidden_states, feedforward, layer.ffn_scale)
+        return hidden_states, hidden_states
+    else:
+        return scaled_residual_norm(
+            hidden_states, feedforward, layer.ffn_scale, next_norm
+        )
 
 
 def fused_transformer_forward(
@@ -262,7 +341,7 @@ def fused_transformer_forward(
     # Key frames (query - context, query] are visible: FA3's left window excludes the query's own frame.
     window_size = (stage.spec.context_frames - 1, 0)
     normalized_states = stage.layers[0].norm1(hidden_states)
-    for layer_index, layer in enumerate(stage.layers):
+    for layer, next_norm in fused_layers(stage):
         query_key_value = layer.qkv(normalized_states)
         query_key_value_states = query_key_value.new_empty(
             (3, batch_size, head_count, frame_count, head_dimension)
@@ -288,24 +367,12 @@ def fused_transformer_forward(
             window_size=window_size,
             num_splits=1,
         )
-        hidden_states, normalized_states = scaled_residual_norm(
+        hidden_states, normalized_states = add_fused_layer_branches(
+            layer,
             hidden_states,
-            layer.attention_out(
-                attention_output.reshape(batch_size, frame_count, model_dimension)
-            ),
-            layer.attention_scale,
-            layer.norm2,
+            attention_output.reshape(batch_size, frame_count, model_dimension),
+            next_norm,
         )
-        feedforward = layer.ffn_output(F.gelu(layer.ffn_input(normalized_states)))
-        if layer_index + 1 < len(stage.layers):
-            hidden_states, normalized_states = scaled_residual_norm(
-                hidden_states,
-                feedforward,
-                layer.ffn_scale,
-                stage.layers[layer_index + 1].norm1,
-            )
-        else:
-            hidden_states = scaled_residual(hidden_states, feedforward, layer.ffn_scale)
     if stage.output_proj is None:
         pass
     else:
