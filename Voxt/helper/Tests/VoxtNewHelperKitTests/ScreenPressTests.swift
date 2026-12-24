@@ -70,6 +70,21 @@ final class ScreenPressTests: XCTestCase {
         XCTAssertEqual(try? find("send", hit: "row", in: page).get().via, ScreenVia.ax, "an app may answer with the group around it")
     }
 
+    /// Chromium answers with what was there at an earlier hit test.
+    func testAnOldAnswerOfChromiumIsNotPressed() {
+        func settled(_ answers: String?...) -> String? {
+            var left = answers
+            return PressRules.settled(in: Tree(nodes: page), hit: { left.removeFirst() }, wait: { !left.isEmpty })
+        }
+        XCTAssertEqual(settled("send", "other", "other"), "other", "a dialog covers the button now")
+        XCTAssertEqual(settled("send", "send", "other", "other"), "other", "the page answered late")
+        XCTAssertEqual(settled("send", "send", "send"), "send")
+        XCTAssertEqual(settled("send", "web", "web", "send", "send"), "send", "the whole page is no answer yet")
+        XCTAssertNil(settled("send", "web", "web", "web"))
+        XCTAssertNil(settled("send", "send", "other", "send", nil), "it keeps changing")
+        XCTAssertNil(settled("send", "send"), "one answer is not enough")
+    }
+
     func testAllOfALongNameIsJudged() {
         let start = String(repeating: "a", count: ScreenRules.maxName), long = start + " Delete"
         XCTAssertEqual(try? find("send", name: start, hit: "send", in: edit("send") { $0.name = long }).get().labels, [long])
