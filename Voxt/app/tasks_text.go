@@ -85,6 +85,10 @@ func taskStepText(translator *i18n.Translator, step harness.Step, dir, home stri
 	}
 	named := detail != "" && !strings.HasPrefix(detail, "{") // not the whole input for want of a main argument
 	switch {
+	case step.ListsPlugins():
+		return translator.T("Checks the plugin list")
+	case step.Tool == "plugin_manager":
+		return translator.T("Uses the plugin manager")
 	case step.Tool == "subagent" || step.Tool == "subagent_fork":
 		if named {
 			return translator.T("Starts a helper: %s", detail)
@@ -99,6 +103,8 @@ func taskStepText(translator *i18n.Translator, step harness.Step, dir, home stri
 	case step.Tool == "job_list":
 		return translator.T("Looks at the running commands")
 	case !named:
+	case step.Tool == screenTool:
+		return detail
 	case step.Tool == "bash":
 		return translator.T("Runs %s", detail)
 	case step.Tool == "read" || step.Tool == "read_image":
@@ -118,8 +124,8 @@ func taskStepText(translator *i18n.Translator, step harness.Step, dir, home stri
 	case step.Tool == "skill":
 		return translator.T("Uses the skill %s", detail)
 	}
-	if detail == "{}" {
-		detail = "" // no arguments: nothing to show
+	if !named {
+		detail = "" // Keep raw arguments in request details only.
 	}
 	return strings.TrimSpace(step.Tool + "  " + detail)
 }

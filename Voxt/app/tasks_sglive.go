@@ -1,0 +1,409 @@
+package main
+
+// An experiment, off by default: with VOXTNEW_SGLIVE set to the address of an
+// SGLive gateway (docs/sglive.md), a task is a request to that gateway
+// instead of a DeepSeek Harness conversation. Speech, the draft, the card,
+// the confirmation and Stop stay those of any task.
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
+)
+
+const (
+	sgliveEnv = "VOXTNEW_SGLIVE"
+	// screenTool is the harness.Step.Tool of an action on the screen.
+	screenTool = "screen"
+	// sgliveStopWait is how long the gateway has to confirm a stop.
+	sgliveStopWait = 5 * time.Second
+	// sgliveDraftHold is how long a draft holds the task after its last change.
+	sgliveDraftHold = 30 * time.Second
+
+	// sgliveNoAnswer is the reply to a question that the user does not answer.
+	// The model reads it.
+	sgliveNoAnswer = "I do not want to answer that. Do what you can without it."
+
+	reasonSGLiveAway   harness.Reason = "sglive-away"   // no connection, or it broke
+	reasonSGLiveOld    harness.Reason = "sglive-old"    // the gateway is older than Voxt needs
+	reasonSGLiveInUse  harness.Reason = "sglive-in-use" // another client has its desktop
+	reasonSGLiveModel  harness.Reason = "sglive-model"  // the gateway did not reach its model
+	reasonSGLiveScreen harness.Reason = "sglive-screen" // it could not read or use the screen
+	reasonSGLiveError  harness.Reason = "sglive-error"  // any other error of the gateway
+)
+
+// errSGLiveConfirming refuses words while an action waits for a yes or no: they
+// would decline it unasked.
+var errSGLiveConfirming = errors.New("sglive: answer the confirmation first")
+
+type sgliveState struct {
+	// tellComposing tells the gateway whether the user speaks or writes to a
+	// task; nil without a gateway.
+	tellComposing func(on bool)
+	heldDraft     string    // the draft at its last change
+	draftChanged  time.Time // zero after the user left the draft
+}
+
+func (a *app) useSGLive(endpoint string) {
+	link := &sgliveLink{endpoint: endpoint, turned: func(snap harness.Snapshot) {
+		a.post(func() { a.speakAnswer(snap) })
+	}}
+	a.onSession = append(a.onSession, a.silenceForRecording)
+	a.afterSession = append(a.afterSession, func(_, _ session.Snapshot) { a.syncTaskComposing() })
+	a.tasks.sglive, a.tellComposing = true, link.compose
+	a.findHarness = func() (string, error) { return "sglive", nil }
+	a.newTaskRun = func(cfg harness.Config) taskRun {
+		return &sgliveRun{link: link, changes: make(chan struct{}, 1), snap: harness.Snapshot{ID: cfg.ID, State: harness.Waiting}}
+	}
+}
+
+// taskComposing reports whether the user speaks or writes to a task: from the
+// start of the recording until the draft is sent, thrown away or left alone.
+func (a *app) taskComposing() bool {
+	return a.sess.Task && a.sess.State.Live() ||
+		strings.TrimSpace(a.tasksUI.draft) != "" && a.now().Sub(a.draftChanged) < sgliveDraftHold
+}
+
+// taskPaused reports whether the gateway holds item's task for the user's words.
+func (a *app) taskPaused(item *taskItem) bool {
+	return a.tellComposing != nil && item.snap.State == harness.Working && a.taskComposing()
+}
+
+// syncTaskComposing runs after each change of the draft or the recording.
+func (a *app) syncTaskComposing() {
+	if a.tellComposing == nil {
+		return
+	}
+	if a.tasksUI.draft != a.heldDraft {
+		a.heldDraft, a.draftChanged = a.tasksUI.draft, a.now()
+		a.later(sgliveDraftHold, a.syncTaskComposing)
+	}
+	a.tellComposing(a.taskComposing())
+}
+
+// leaveTaskDraft lets the task go on when the keyboard leaves the draft, which
+// stays. The next change holds the task again.
+func (a *app) leaveTaskDraft() {
+	a.draftChanged = time.Time{}
+	a.syncTaskComposing()
+}
+
+// sgliveLink is the one connection all tasks share: the gateway accepts one
+// client on the desktop, works on one request, and forgets the conversation
+// when the client leaves.
+type sgliveLink struct {
+	endpoint string
+	turned   func(harness.Snapshot) // a task took words, or ended; called with mu held
+	wire     sync.Mutex             // keeps dialing and messages in order; taken before mu
+
+	mu        sync.Mutex // guards the rest, and every run
+	client    *sglive.Client
+	run       *sgliveRun // the task that spoke last
+	composing bool       // the user speaks or writes
+	told      bool       // what the gateway knows of composing
+	queued    int        // texts and stops on their way to the gateway
+}
+
+// sgliveRun is one task's view of the gateway: a taskRun.
+type sgliveRun struct {
+	link    *sgliveLink
+	changes chan struct{}
+	snap    harness.Snapshot
+	turn    sglive.Turn
+}
+
+func (r *sgliveRun) Start()                               {}
+func (r *sgliveRun) InUse() bool                          { return false }
+func (r *sgliveRun) Services() ([]harness.Service, error) { return nil, nil }
+func (r *sgliveRun) StopService(harness.Service) error    { return nil }
+func (r *sgliveRun) Changes() <-chan struct{}             { return r.changes }
+
+func (r *sgliveRun) Snapshot() harness.Snapshot {
+	r.link.mu.Lock()
+	defer r.link.mu.Unlock()
+	return r.snap
+}
+
+// SayWithBackup sends words as a request, which replaces the running one. The
+// selected text stays here: the gateway sees the screen, and would obey a
+// stop word in it.
+func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
+	l := r.link
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r.snap.State == harness.Stopping {
+		return harness.ErrStopping
+	}
+	other := l.run
+	if other != nil && other.snap.State == harness.Asking && other.turn.Ask.Confirms() {
+		return errSGLiveConfirming
+	}
+	replaces := other != nil && other != r && other.snap.State.Busy()
+	if replaces {
+		other.finish(harness.Stopped)
+	}
+	if r.snap.State.Busy() {
+		r.snap.Words = append(slices.Clip(r.snap.Words), words)
+	} else {
+		r.snap = harness.Snapshot{ID: r.snap.ID, State: harness.Working, Words: []string{words}, Started: time.Now()}
+		r.turn = sglive.Turn{}
+	}
+	id := rand.Text()
+	r.turn.Sent(id)
+	l.run = r
+	l.queued++
+	l.turned(r.snap)
+	r.touch()
+	go l.send(r, id, words, replaces)
+	return nil
+}
+
+// send sends r's words. replaces: another card, which says that it stopped, may
+// still have a task, so that one stops first, whatever comes of the words.
+func (l *sgliveLink) send(r *sgliveRun, id, words string, replaces bool) {
+	l.wire.Lock()
+	defer l.wire.Unlock()
+	defer l.sent()
+	client, err := l.connect()
+	l.mu.Lock()
+	wanted := l.run == r && r.snap.State.Busy() && r.snap.State != harness.Stopping && r.turn.Live(id)
+	if wanted && err != nil {
+		r.fail(sgliveDialReason(err), err)
+	}
+	l.mu.Unlock()
+	if err != nil {
+		return
+	}
+	if replaces {
+		err = client.Stop(context.Background())
+	}
+	if wanted && err == nil {
+		err = client.SendText(context.Background(), id, words)
+	}
+	if err != nil {
+		l.drop(client, reasonSGLiveAway, err)
+	} else if !wanted { // stopped or replaced before it was sent
+		l.take(client, sglive.Event{Type: "ended", Request: id})
+	}
+}
+
+// sent follows a text or a stop. It needs wire.
+func (l *sgliveLink) sent() {
+	l.mu.Lock()
+	l.queued--
+	l.mu.Unlock()
+	l.syncComposing()
+}
+
+// compose tells the gateway whether the user speaks or writes. The running task
+// does nothing meanwhile.
+func (l *sgliveLink) compose(on bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.composing == on {
+		return
+	}
+	l.composing = on
+	go func() {
+		l.wire.Lock()
+		defer l.wire.Unlock()
+		l.syncComposing()
+	}()
+}
+
+// syncComposing needs wire. The end of composing waits for the words and the
+// stop on their way: before them, the old task would act once more.
+func (l *sgliveLink) syncComposing() {
+	l.mu.Lock()
+	client, on := l.client, l.composing
+	if client == nil || l.told == on || !on && l.queued > 0 {
+		l.mu.Unlock()
+		return
+	}
+	l.told = on
+	l.mu.Unlock()
+	if err := client.Composing(context.Background(), on); err != nil {
+		l.drop(client, reasonSGLiveAway, err)
+	}
+}
+
+// connect needs wire.
+func (l *sgliveLink) connect() (*sglive.Client, error) {
+	l.mu.Lock()
+	client := l.client
+	l.mu.Unlock()
+	if client != nil {
+		return client, nil
+	}
+	client, err := sglive.Dial(context.Background(), l.endpoint)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.client, l.told = client, false
+	l.mu.Unlock()
+	go l.read(client)
+	return client, nil
+}
+
+func (l *sgliveLink) read(client *sglive.Client) {
+	for e := range client.Events() {
+		l.take(client, e)
+	}
+	l.drop(client, reasonSGLiveAway, client.Err())
+}
+
+func (l *sgliveLink) take(client *sglive.Client, e sglive.Event) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.client == client && l.run != nil && l.run.snap.State.Busy() {
+		l.run.take(e)
+	}
+}
+
+// drop ends a connection; the task that still works then failed.
+func (l *sgliveLink) drop(client *sglive.Client, reason harness.Reason, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.client != client {
+		return
+	}
+	l.client = nil
+	_ = client.Close() // the reason is err
+	if l.run != nil && l.run.snap.State.Busy() {
+		l.run.fail(reason, err)
+	}
+}
+
+func (r *sgliveRun) Stop() {
+	l := r.link
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.run != r || !r.snap.State.Busy() || r.snap.State == harness.Stopping {
+		return
+	}
+	if l.client == nil { // nothing was sent
+		r.finish(harness.Stopped)
+		return
+	}
+	r.snap.State, r.snap.Asks = harness.Stopping, nil
+	r.touch()
+	client, started := l.client, r.snap.Started
+	l.queued++
+	go func() {
+		l.wire.Lock()
+		err := client.Stop(context.Background())
+		l.sent()
+		l.wire.Unlock()
+		if err != nil {
+			l.drop(client, harness.ReasonStop, err)
+			return
+		}
+		time.Sleep(sgliveStopWait)
+		l.mu.Lock()
+		waits := l.run == r && r.snap.State == harness.Stopping && r.snap.Started.Equal(started)
+		l.mu.Unlock()
+		if waits { // a gateway on the desktop stops when its client leaves
+			l.drop(client, harness.ReasonStop, errors.New("the gateway did not confirm the stop"))
+		}
+	}()
+}
+
+// Allow answers the open confirmation, once.
+func (r *sgliveRun) Allow(ask string, yes bool) error {
+	l := r.link
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !r.asks(ask) || !r.turn.Ask.Confirms() {
+		return harness.ErrNoAsk
+	}
+	id := r.turn.Ask.ID
+	r.turn.Ask = sglive.Ask{}
+	r.showAsk()
+	r.touch()
+	go l.reply(l.client, func(client *sglive.Client) error { return client.Confirm(context.Background(), id, yes) })
+	return nil
+}
+
+// Answer answers the open question. It stays on the card until the gateway says
+// that it has the answer.
+func (r *sgliveRun) Answer(ask string, answers map[string]string) error {
+	l := r.link
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !r.asks(ask) || !r.turn.Ask.Question {
+		return harness.ErrNoAsk
+	}
+	id, text := r.turn.Ask.ID, sgliveNoAnswer
+	if answers != nil {
+		if text = answers[ask]; text == "" {
+			return harness.ErrNoAsk
+		}
+	}
+	go l.reply(l.client, func(client *sglive.Client) error { return client.Answer(context.Background(), id, text) })
+	return nil
+}
+
+// asks reports whether ask is what the card shows now. It needs link.mu.
+func (r *sgliveRun) asks(ask string) bool {
+	return r.link.run == r && r.link.client != nil && len(r.snap.Asks) > 0 && r.snap.Asks[0].ID == ask
+}
+
+func (l *sgliveLink) reply(client *sglive.Client, send func(*sglive.Client) error) {
+	l.wire.Lock()
+	defer l.wire.Unlock()
+	if err := send(client); err != nil {
+		l.drop(client, reasonSGLiveAway, err)
+	}
+}
+
+// Close stops the task and leaves the gateway, when no later task took over.
+func (r *sgliveRun) Close() {
+	l := r.link
+	l.wire.Lock()
+	defer l.wire.Unlock()
+	l.mu.Lock()
+	client, busy := l.client, r.snap.State.Busy()
+	if l.run != r {
+		l.mu.Unlock()
+		return
+	}
+	l.run, l.client = nil, nil
+	if busy {
+		r.finish(harness.Stopped)
+	}
+	l.mu.Unlock()
+	if client == nil {
+		return
+	}
+	if busy { // a gateway in its own browser would work on
+		_ = client.Stop(context.Background()) // the connection ends either way
+	}
+	_ = client.Close()
+}
+
+func (r *sgliveRun) fail(reason harness.Reason, err error) {
+	r.snap.Reason, r.snap.Err = reason, err
+	r.finish(harness.Failed)
+}
+
+func (r *sgliveRun) finish(state harness.State) {
+	r.snap.State, r.snap.Asks, r.snap.Ended = state, nil, time.Now()
+	r.link.turned(r.snap)
+	r.touch()
+}
+
+func (r *sgliveRun) touch() {
+	select {
+	case r.changes <- struct{}{}:
+	default: // the reader takes the newest Snapshot
+	}
+}

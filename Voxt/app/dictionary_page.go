@@ -132,7 +132,7 @@ func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions diction
 		infoTip(c.Key("dict-controls-info"), strings.Join([]string{
 			i18n.T("Terms go to the speech model as words to expect."),
 			i18n.T("The language model writes terms as spelled here. With more than %d terms, it uses only those in the text, up to %d.", state.GlossaryAllUpTo, state.MaxGlossaryTerms),
-			i18n.T("For %d seconds after inserting, Voxt reads the text around it. If you correct a word, it suggests your spelling. Nothing it reads is saved or sent.", state.LearnWatchSeconds),
+			i18n.T("For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. By default it suggests your spelling for review.", state.LearnWatchSeconds),
 		}, "\n"))
 		if primaryIconButton(c.Key("dict-add"), icons.Add, i18n.T("Add term")).Clicked() {
 			actions.openDictionaryTerm("")

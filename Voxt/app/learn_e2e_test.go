@@ -40,12 +40,12 @@ func learnField(text string) helpertest.Field {
 // learnApp starts a Transcribe session over the fake helper's field: the
 // first read is the baseline, the next ones the script; set changes the
 // settings on top of the learning switch.
-func learnApp(t *testing.T, on bool, set func(*settings.Settings), fields ...helpertest.Field) (*sessionApp, string) {
+func learnApp(t *testing.T, on bool, set func(*settings.Settings), spoken string, fields ...helpertest.Field) (*sessionApp, string) {
 	t.Helper()
 	dir := t.TempDir()
 	readFile, readLog := filepath.Join(dir, "read.jsonl"), filepath.Join(dir, "read-log.jsonl")
 	var lines []string
-	for _, f := range fields {
+	for _, f := range append([]helpertest.Field{learnField(spoken)}, fields...) {
 		line, _ := json.Marshal(f)
 		lines = append(lines, string(line))
 	}
@@ -61,7 +61,7 @@ func learnApp(t *testing.T, on bool, set func(*settings.Settings), fields ...hel
 		if set != nil {
 			set(s)
 		}
-	}, &fakeLocal{ASRP: fakeStreamer{final: learnSpoken}})
+	}, &fakeLocal{ASRP: fakeStreamer{final: spoken}})
 	return a, readLog
 }
 
@@ -94,7 +94,7 @@ func sessionDone(a *sessionApp) {
 }
 
 func TestLearnFromCorrection(t *testing.T) {
-	a, log := learnApp(t, true, nil, learnField(learnSpoken), learnField(learnEdited))
+	a, log := learnApp(t, true, nil, learnSpoken, learnField(learnEdited))
 	a.learner.Sleep = runWatch
 	sessionDone(a)
 	a.pump("the suggestion", func() bool { return len(a.suggestions) == 1 })
@@ -147,7 +147,7 @@ func TestLearnOffNeverReads(t *testing.T) {
 		{"the dictionary off", true, func(s *settings.Settings) { s.Dictionary.Enabled = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a, log := learnApp(t, tc.on, tc.set, learnField(learnSpoken), learnField(learnEdited))
+			a, log := learnApp(t, tc.on, tc.set, learnSpoken, learnField(learnEdited))
 			a.learner.Sleep = runWatch
 			sessionDone(a)
 			a.pump("the history", func() bool { return len(a.history()) == 1 })
@@ -199,7 +199,7 @@ func TestLearnOnlyWatchesTranscribe(t *testing.T) {
 }
 
 func TestLearnHelperWithoutRead(t *testing.T) {
-	a, log := learnApp(t, true, nil, learnField(learnSpoken))
+	a, log := learnApp(t, true, nil, learnSpoken)
 	a.learner.Sleep = runWatch
 	hello := *a.hstatus.Hello
 	hello.Methods = slices.DeleteFunc(slices.Clone(hello.Methods), func(m string) bool { return m == proto.MethodTextRead })
@@ -238,7 +238,7 @@ func TestLearnTurnedOffMidWatch(t *testing.T) {
 		{"the dictionary switch", func(s *settings.Settings) { s.Dictionary.Enabled = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a, log := learnApp(t, true, nil, learnField(learnSpoken), learnField(learnEdited))
+			a, log := learnApp(t, true, nil, learnSpoken, learnField(learnEdited))
 			sleep, reached, ended := watchHeld(3) // settling, poll 1, then held in poll 2's wait
 			a.learner.Sleep = sleep
 			sessionDone(a)
@@ -261,7 +261,7 @@ func TestLearnTurnedOffMidWatch(t *testing.T) {
 }
 
 func TestLearnNeverLogsTheEdit(t *testing.T) {
-	a, _ := learnApp(t, true, func(s *settings.Settings) { s.Privacy.LogText = true }, learnField(learnSpoken), learnField(learnEdited))
+	a, _ := learnApp(t, true, func(s *settings.Settings) { s.Privacy.LogText = true }, learnSpoken, learnField(learnEdited))
 	a.learner.Sleep = runWatch
 	sessionDone(a)
 	a.pump("the suggestion", func() bool { return len(a.suggestions) == 1 })
@@ -302,7 +302,7 @@ func TestLearnSwitch(t *testing.T) {
 				if _, ok := tt.Find(name); !ok {
 					t.Fatalf("no switch: %q", tt.AccessLabels())
 				}
-				want := i18n.T("For %d seconds after inserting, Voxt reads the text around it. If you correct a word, it suggests your spelling. Nothing it reads is saved or sent.", learn.WatchSeconds)
+				want := i18n.T("For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. By default it suggests your spelling for review.", learn.WatchSeconds)
 				r, ok := tt.Find(want)
 				if !ok || !strings.Contains(want, fmt.Sprintf("For %d seconds", learn.WatchSeconds)) {
 					t.Fatalf("no ⓘ %q in %q", want, tt.AccessLabels())
@@ -314,6 +314,10 @@ func TestLearnSwitch(t *testing.T) {
 				if !hasExact(tt, want) {
 					t.Fatalf("no tip %q in %q", want, firstTexts(tt))
 				}
+				clickControl(t, tt, "Auto-add clear corrections")
+				if !a.settings.Get().Dictionary.AutoAdd {
+					t.Fatal("auto-add not saved")
+				}
 				clickControl(t, tt, name)
 			}
 			if a.prefs.Dictionary.Learn || a.settings.Get().Dictionary.Learn {
@@ -324,7 +328,7 @@ func TestLearnSwitch(t *testing.T) {
 }
 
 func TestLearnQuitStopsTheWatch(t *testing.T) {
-	a, log := learnApp(t, true, nil, learnField(learnSpoken), learnField(learnEdited))
+	a, log := learnApp(t, true, nil, learnSpoken, learnField(learnEdited))
 	sleep, reached, ended := watchHeld(3)
 	a.learner.Sleep = sleep
 	sessionDone(a)
@@ -340,7 +344,7 @@ func TestLearnQuitStopsTheWatch(t *testing.T) {
 }
 
 func TestLearnFinishOnNextSession(t *testing.T) {
-	a, _ := learnApp(t, true, nil, learnField(learnSpoken), learnField(learnEdited))
+	a, _ := learnApp(t, true, nil, learnSpoken, learnField(learnEdited))
 	sleep, reached, _ := watchHeld(3)
 	a.learner.Sleep = sleep
 	sessionDone(a)
@@ -351,5 +355,16 @@ func TestLearnFinishOnNextSession(t *testing.T) {
 	a.pump("the judged edit", func() bool { return len(a.suggestions) == 1 })
 	if a.suggestions[0].Term != "Ghostty" {
 		t.Fatalf("suggestion %+v", a.suggestions[0])
+	}
+}
+
+func TestLearnAutomaticAlias(t *testing.T) {
+	a, _ := learnApp(t, true, func(s *settings.Settings) { s.Dictionary.AutoAdd = true }, "open Wechart now", learnField("open WeChat now"))
+	a.learner.Sleep = runWatch
+	sessionDone(a)
+	a.pump("automatic dictionary refresh", func() bool { return len(a.dv.list) == 1 })
+	term := a.dv.list[0]
+	if term.Term != "WeChat" || !slices.Equal(term.Aliases, []string{"Wechart"}) || !term.Enabled || term.Note == "" || len(a.suggestions) != 0 {
+		t.Fatalf("unexpected automatic term %+v", term)
 	}
 }
