@@ -24,6 +24,8 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 ## Executor
 
+* The default line-style reply budget is 4096 tokens, before reasoning allowances. Literal `type_json` and `append_json` commands must fit as complete JSON strings; split longer text into short complete chunks.
+
 * Set `EXPLICIT_CLICK_COUNT=1` to let the router request an explicit total of identical clicks or ordered click groups (off by default). Totals and group widths range from 2 to `--max-steps`. The executor matches ordered coordinates and model-provided names in the same tab or desktop window. For desktop `click #N`, it matches the role and native handle within the window, even when the label or button size changes. Without a handle it matches role and bounds, so resizing can reset the count and a replacement in the same place can look identical. Changes to the URL within a tab or to the page's live button text do not reset the count. Only successfully dispatched clicks advance it. Skipped inputs do not count. Failed or uncertain dispatches cancel the count. Reaching the total stops the request even if the application ignored a click. It never generates clicks. Only repeated single clicks can defer the no-effect stop. A wrong count may cut a task short or delay loop detection.
   With `LISTEN_AHEAD=1`, an accepted draft bypasses the router result, so the executor gets no `click_count` and cannot enforce the requested total for that utterance.
 

@@ -12,8 +12,10 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 import websockets
+from gateway import router
 from gateway.executor import executor
 from playwright.async_api import Error as PlaywrightError
 
@@ -228,3 +230,27 @@ def test_a_task_that_must_look_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(executor, "CLIENT", True)
     with pytest.raises(PlaywrightError, match="not supported yet"):
         asyncio.run(executor.Executor.run(None, "open the first mail"))
+
+
+def test_the_router_is_told_of_a_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also on a computer that is not a Mac, and although the gateway itself touches none."""
+    monkeypatch.setattr(router, "CLIENT", True)
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "MACOS", False)
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.content.decode())
+        call = {"function": {"name": "look", "arguments": "{}"}}
+        message = {"tool_calls": [{"id": "1", "type": "function", **call}]}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+            await router.route_request(
+                http, "http://model/v1", "m", "find the mail", [], "", ""
+            )
+
+    asyncio.run(run())
+    assert "Command+s" in asked[0] and "controls a Mac" in asked[0]
+    assert "Windows" not in asked[0] and "Alt+F4" not in asked[0]

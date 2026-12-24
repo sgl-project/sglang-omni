@@ -7,11 +7,10 @@ import hashlib
 import json
 import os
 
-from gateway.executor.options import NOTES
 from gateway.executor.prompts import SYSTEM_PROMPT
 
-# The notes on a dense page and the switch after them do not fit in 300.
-LINE_MAX_TOKENS = 600 if NOTES else 300
+# Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
+LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
 
 

@@ -10,9 +10,9 @@ import httpx
 from gateway.executor.actions import parse_tool_call
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
-from gateway.executor.prompts import COMPUTER, tool
+from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
-from gateway.tool_calls import ToolCall, tool_parameters
+from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
 # dropped the rest of the request.
@@ -21,15 +21,20 @@ OPEN_APP_RULE = (
     "be done in it (search, type, calculate, play, go to a page), as in 打开记事本，写一句你好, call look: open_app would "
     "drop the rest. A game named with its launcher (在 Steam 打开 X) is opened by its own name.\n"
 )
+SWITCH_TAB_RULE = (
+    "switch_tab: only when the user asks just to switch or go to another open tab and nothing else. "
+    "Asking to play, search, type, click or read, even on a page or game that is in another tab, needs the screen: "
+    "call look, because switch_tab only brings the tab to the front and does nothing in it.\n"
+)
 
 
 # Note (Jiaxin Deng): dictation and opening an app need no look at the screen, and a call without an image is about
 # three times faster than a screenshot step; it also cannot be distracted by what is on the screen.
-def router_prompt(desktop: bool) -> str:
+def router_prompt(desktop: bool, macos: bool) -> str:
     return (
         "You route the spoken words of a user who controls a {target} by voice. The words are a speech transcript, so "
         "names can be misheard (for example {vocabulary}) and noise can turn into stray words. Call exactly one tool.\n"
-        + (OPEN_APP_RULE if desktop else "")
+        + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
         + "dictate: the user dictates text and it belongs where the cursor already is. The transcript itself is typed; "
         "pass in skip the instruction words at its start that are not part of the text (for example 帮我打字， or 再写一句), "
         "copied exactly, or an empty string.\n"
@@ -38,7 +43,7 @@ def router_prompt(desktop: bool) -> str:
         "look: "
         + (
             ""
-            if desktop
+            if desktop and not macos
             else "a key to be kept down rather than pressed once (hold the up arrow, 按住上键), "
         )
         + "a change to how an ongoing task should be done (for example which moves to use in a game), a card or "
@@ -55,7 +60,7 @@ def router_prompt(desktop: bool) -> str:
     )
 
 
-def router_tools(desktop: bool, macos: bool) -> list[dict]:
+def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
     shortcuts = "Command+s, Command+w" if macos else "Control+s, Alt+F4"
     tools = [
         tool(
@@ -106,7 +111,7 @@ def router_tools(desktop: bool, macos: bool) -> list[dict]:
     return tools
 
 
-ROUTER_PROMPT = router_prompt(DESKTOP)
+ROUTER_PROMPT = router_prompt(DESKTOP, MACOS or CLIENT)
 ROUTER_TOOLS = router_tools(DESKTOP, MACOS or CLIENT)
 
 EXPLICIT_CLICK_COUNT = os.environ.get("EXPLICIT_CLICK_COUNT") == "1"
@@ -339,15 +344,17 @@ async def route_request(
 ) -> dict:
     if (route := instant(text)) is not None:
         return route
+    tools = router_tools(DESKTOP, MACOS or CLIENT)
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
     session = "\n".join(log) or "(nothing yet)"
     body = {
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
         "tools": (
-            ROUTER_TOOLS + [CLICK_COUNT_TOOL, SEQUENCE_TOOL]
-            if EXPLICIT_CLICK_COUNT
-            else ROUTER_TOOLS
+            tools + [CLICK_COUNT_TOOL, SEQUENCE_TOOL] if EXPLICIT_CLICK_COUNT else tools
         ),
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
@@ -356,8 +363,8 @@ async def route_request(
         "messages": [
             {
                 "role": "system",
-                "content": ROUTER_PROMPT.format(
-                    target=COMPUTER if DESKTOP else "web browser",
+                "content": router_prompt(DESKTOP, MACOS or CLIENT).format(
+                    target=target,
                     page="the screen" if DESKTOP else "a page",
                     vocabulary=vocabulary,
                 ),
@@ -403,7 +410,7 @@ async def route_request(
             except ValueError:
                 return {"action": "look"}
         else:
-            route = call.action(ROUTER_PARAMETERS)
+            route = call.action(tool_parameters(tools))
     if route["action"] in CLICK_COUNT_PARAMETERS:
         fields = CLICK_COUNT_PARAMETERS[route["action"]]
         if (
