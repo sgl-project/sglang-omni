@@ -358,20 +358,22 @@ def press_control(
         raise ControlMoved(f"Control is covered by {cover}; look again")
     # In a fresh Chromium page AXPress can return success without sending a DOM click.
     # Choose the pointer before pressing. Retrying an uncertain press could submit twice.
-    if (
-        chromium
-        and direct
-        and control.get("in_page")
-        and control["role"] == "button"
-        and (
-            not chain
-            or (
-                len(chain) == 1
-                and attribute(chain[0], "AXRole") in ("AXStaticText", "AXImage")
-            )
-        )
-    ):
-        return False
+    if chromium and direct and control.get("in_page") and control["role"] == "button":
+        if not chain:
+            return False
+        hit_role = attribute(chain[0], "AXRole")
+        if len(chain) == 1 and hit_role in ("AXStaticText", "AXImage"):
+            return False
+        # A text span can have its own group inside the button. Avoid clicking
+        # through a nested control or a group whose actions we cannot read.
+        if (
+            len(chain) == 2
+            and hit_role == "AXStaticText"
+            and attribute(chain[1], "AXRole") == "AXGroup"
+        ):
+            error, actions = AX.AXUIElementCopyActionNames(chain[1], None)
+            if not error and actions is not None and "AXPress" not in actions:
+                return False
     if held and not double:
         # An accessibility press cannot carry a held key. A click on the label of a web control does.
         return False
