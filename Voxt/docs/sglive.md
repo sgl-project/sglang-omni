@@ -80,7 +80,7 @@ A `text` with an id never approves an action, also if it says "yes" and if the c
 
 ### What an act came to
 
-`output` is `{"result":…,"reason":…,"message":…,"change":…,"checked":…,"confirmed":…}`. `confirmed` is true if the user allowed the act on the card. `message` is one English sentence and never has the user's text.
+`output` is `{"result":…,"reason":…,"message":…,"change":…,"checked":…,"confirmed":…}`. `confirmed` is true if the user allowed an act that cannot be undone. It is absent for a switch of System Settings, which can be turned back. `message` is one English sentence and never has the user's text.
 
 | `result` | Meaning | What the gateway does | Recording |
 |---|---|---|---|

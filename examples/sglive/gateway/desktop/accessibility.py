@@ -151,6 +151,17 @@ def row_text(row: AXUIElementRef) -> str:
     return ""
 
 
+def switch_name(element: AXUIElementRef) -> str:
+    """The text beside a switch that names it, as in System Settings. label() does not read it: other apps would ask
+    about more of their switches.
+    """
+    beside = attribute(element, "AXTitleUIElement")
+    if beside is None or attribute(beside, "AXRole") != "AXStaticText":
+        return ""
+    name = attribute(beside, "AXValue") or attribute(beside, "AXTitle")
+    return " ".join(name.split())[:100] if isinstance(name, str) else ""
+
+
 def label(element: AXUIElementRef) -> str:
     name = explicit_label(element)
     if name:
@@ -158,14 +169,6 @@ def label(element: AXUIElementRef) -> str:
     role = role_of(element)
     if role == "AXRow":
         return row_text(element)
-    if role in ("AXCheckBox", "AXRadioButton"):
-        # Note (Jiaxin Deng): the switches of System Settings have their name only in the text beside them. A menu
-        # or a field does not take it: "Format:" beside one would ask the user.
-        beside = attribute(element, "AXTitleUIElement")
-        if beside is not None and attribute(beside, "AXRole") == "AXStaticText":
-            name = attribute(beside, "AXValue") or attribute(beside, "AXTitle")
-            if isinstance(name, str) and name.strip():
-                return " ".join(name.split())[:100]
     if role == "AXCheckBox":
         # Note (Jiaxin Deng): a switch in a list has no title; the text beside it in the row says what it switches.
         for _ in range(3):

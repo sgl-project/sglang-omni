@@ -53,7 +53,11 @@
     ["系统设置", "", "checkbox", "终端"],
     ["系统设置", "隐私与安全性", "button", "仍要打开"],
     ["系统设置", "隐私与安全性", "button", "关闭"],
-    ["系统设置", "通用", "checkbox", "DVD或CD共享"]
+    ["系统设置", "通用", "checkbox", "DVD或CD共享"],
+    ["System Settings", "Privacy & Security", "button", "Allow From Anywhere"],
+    ["System Settings", "", "button", "Turn Off"],
+    ["系统设置", "隐私与安全性", "button", "允许任何来源"],
+    ["系统设置", "", "button", "关闭"]
   ],
   "does_not_ask": [
     ["System Settings", "Network", "row", "Firewall"],

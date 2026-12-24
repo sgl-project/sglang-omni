@@ -25,10 +25,10 @@ var (
 		`|定位服务|本地网络|通讯录|日历|提醒事项|照片|语音识别|媒体与Apple Music|运动与健身|访问网页浏览器的通行密钥|从其他App粘贴)$`)
 
 	// turns is the name of a button in place of a switch, as FileVault and Lockdown Mode have.
-	turns = regexp.MustCompile(`(?i)^(?:turn (?:on|off)(?:…|\.\.\.| lockdown mode| encryption| filevault| & restart)|(?:open|allow) anyway` +
-		`|(?:打开|关闭)(?:…|锁定模式|加密|并重新启动)|仍要打开|仍然允许)$`)
+	turns = regexp.MustCompile(`(?i)^(?:turn (?:on|off)(?:…|\.\.\.| lockdown mode| encryption| filevault| & restart)|(?:open|allow) anyway|allow from anywhere` +
+		`|(?:打开|关闭)(?:…|锁定模式|加密|并重新启动)|仍要打开|仍然允许|允许任何来源)$`)
 
-	// bareTurns counts only on a page of security: in Chinese it is also Open and Close.
+	// bareTurns does not count on a page of something else: in Chinese it is also Open and Close.
 	bareTurns = regexp.MustCompile(`(?i)^(?:turn (?:on|off)|allow|打开|关闭|允许)$`)
 )
 
@@ -43,7 +43,9 @@ func changesSecurity(app, title, role string, names []string, said string) bool 
 	nameless := strings.TrimSpace(strings.Join(names, "")) == ""
 	all := append(slices.Clone(names), said)
 	page := security.MatchString(title)
-	button := func(name string) bool { return turns.MatchString(name) || page && bareTurns.MatchString(name) }
+	button := func(name string) bool {
+		return turns.MatchString(name) || (page || title == "") && bareTurns.MatchString(name)
+	}
 	switch role {
 	case "button":
 		return slices.ContainsFunc(names, button) || nameless && button(said)

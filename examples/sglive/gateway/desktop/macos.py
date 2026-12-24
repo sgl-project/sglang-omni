@@ -38,6 +38,7 @@ from gateway.executor.actions import (
     LEAVES,
     RISKY,
     is_checkout,
+    presses_enter,
     presses_focused,
     split_shortcut,
 )
@@ -641,15 +642,20 @@ class DesktopPage:
         if not SETTINGS_APP.fullmatch(app_name):
             return None
         root = AX.AXUIElementCreateApplication(target.pid)
-        windows = (
-            ax.attribute(root, name) for name in ("AXFocusedWindow", "AXMainWindow")
-        )
-        titles = (ax.attribute(window, "AXTitle") for window in windows if window)
-        title = str(next(filter(None, titles), ""))
+        window = ax.attribute(root, "AXFocusedWindow")
+        windows = filter(None, (window, ax.attribute(root, "AXMainWindow")))
+        titles = (ax.attribute(shown, "AXTitle") for shown in windows)
+        title = " ".join(str(next(filter(None, titles), "")).split())
         said = str(action.get("element") or "")
-        for role, names in self.pressed_kinds(target, action, hits, controls, entry):
+        pressed = self.pressed_kinds(target, action, hits, controls, entry)
+        # Note (Jiaxin Deng): in a sheet, Return presses the default button wherever the focus is.
+        if window and presses_enter(action):
+            default = ax.attribute(window, "AXDefaultButton")
+            if default is not None:
+                pressed.append(("button", [ax.label(default)]))
+        for role, names in pressed:
             if changes_security(app_name, title, role, names, said):
-                shown = next(filter(None, (*names, said)), "")
+                shown = next(filter(None, (*names, said)), "a switch without a name")
                 named = not title or SECURITY.search(shown)
                 return shown if named else f"{shown} ({title})"
         return None
@@ -665,22 +671,28 @@ class DesktopPage:
         """The kind and the names of each control that an action presses. The kind is "" where nobody can tell."""
         # Note (Jiaxin Deng): a listed control that moved is found again and pressed, whatever is at its old place now.
         if entry is not None:
-            return [(entry["role"], [entry["name"]])]
-        # Note (Jiaxin Deng): the hit test can answer with the group around a listed switch, which is then still pressed.
-        within = self.listed_within(
-            target, action, hits, controls, tuple(ax.ROLES.values())
-        )
-        found = [(control["role"], [control["name"]]) for control in within]
+            within = [entry]
+        else:
+            # Note (Jiaxin Deng): the hit test can answer with the group around a listed switch, which is still pressed.
+            within = self.listed_within(
+                target, action, hits, controls, tuple(ax.ROLES.values())
+            )
+        found = [
+            (control["role"], [ax.switch_name(control["element"]), control["name"]])
+            for control in within
+        ]
+        if entry is not None:
+            return found
         for hit in hits:
             if hit is None:
                 found.append(("", []))
                 continue
             role, element = ax.control_around(hit[0])
-            if role == "row" and element != hit[0] and ax.holds_switch(hit[0]):
+            if role == "row" and ax.holds_switch(hit[0]):
                 role = ""
             if role:
-                found.append((role, [ax.label(element), hit[1]]))
-            elif not within and not self.is_page(hit):
+                found.append((role, [ax.switch_name(element), ax.label(element), hit[1]]))
+            elif not within and (presses_focused(action) or not self.is_page(hit)):
                 found.append(("", [hit[1]]))
         return found
 

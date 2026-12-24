@@ -25,11 +25,11 @@ SECURITY = re.compile(
 )
 # A button in place of a switch, as FileVault and Lockdown Mode have.
 TURNS = re.compile(
-    r"^(?:turn (?:on|off)(?:…|\.\.\.| lockdown mode| encryption| filevault| & restart)|(?:open|allow) anyway"
-    r"|(?:打开|关闭)(?:…|锁定模式|加密|并重新启动)|仍要打开|仍然允许)$",
+    r"^(?:turn (?:on|off)(?:…|\.\.\.| lockdown mode| encryption| filevault| & restart)|(?:open|allow) anyway|allow from anywhere"
+    r"|(?:打开|关闭)(?:…|锁定模式|加密|并重新启动)|仍要打开|仍然允许|允许任何来源)$",
     re.IGNORECASE,
 )
-# Only on a page of security: in Chinese it is also Open and Close.
+# Not on a page of something else: in Chinese it is also Open and Close.
 BARE_TURNS = re.compile(r"^(?:turn (?:on|off)|allow|打开|关闭|允许)$", re.IGNORECASE)
 
 
@@ -46,7 +46,8 @@ def changes_security(
     page = bool(SECURITY.search(title))
 
     def is_button(name: str) -> bool:
-        return bool(TURNS.search(name) or page and BARE_TURNS.search(name))
+        bare = (page or not title) and BARE_TURNS.search(name)
+        return bool(bare or TURNS.search(name))
 
     if role == "button":
         return any(map(is_button, names)) or nameless and is_button(said)
