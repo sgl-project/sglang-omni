@@ -691,7 +691,9 @@ class DesktopPage:
             if role == "row" and ax.holds_switch(hit[0]):
                 role = ""
             if role:
-                found.append((role, [ax.switch_name(element), ax.label(element), hit[1]]))
+                found.append(
+                    (role, [ax.switch_name(element), ax.label(element), hit[1]])
+                )
             elif not within and (presses_focused(action) or not self.is_page(hit)):
                 found.append(("", [hit[1]]))
         return found
