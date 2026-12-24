@@ -3565,7 +3565,11 @@ def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
 def app_control(monkeypatch: pytest.MonkeyPatch):
     """One listed control of an app that acts on AXPress and then gives the answer a test sets."""
     tree = {
-        "control": {"AXRole": "AXButton", "AXParent": "window"},
+        "outer": {"AXRole": "AXGroup", "AXParent": "window"},
+        "control": {"AXRole": "AXButton", "AXParent": "outer"},
+        "label": {"AXRole": "AXGroup", "AXParent": "control"},
+        "nested": {"AXRole": "AXStaticText", "AXParent": "label"},
+        "close_text": {"AXRole": "AXStaticText", "AXParent": "close"},
         "text": {"AXRole": "AXStaticText", "AXParent": "control"},
         "close": {"AXRole": "AXButton", "AXParent": "control"},
         "window": {"AXRole": "AXWindow"},
@@ -3628,6 +3632,50 @@ def test_chromium_page_button_uses_one_pointer_click(
             control if by_id else None,
             listed_controls=[control],
         )
+    )
+    assert result["execution_method"] == method
+    assert app_control["presses"] == (method == "accessibility")
+    assert log.count("down") == log.count("up") == (method == "pointer")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "at,chromium,in_page,group_error,group_actions,method",
+    [
+        ("nested", True, True, 0, ["AXShowMenu", "AXScrollToVisible"], "pointer"),
+        ("nested", True, True, 0, ["AXPress"], "accessibility"),
+        ("nested", True, True, 1, None, "accessibility"),
+        ("outer", True, True, 0, [], "accessibility"),
+        ("close_text", True, True, 0, [], "accessibility"),
+        ("nested", False, True, 0, [], "accessibility"),
+        ("nested", True, False, 0, [], "accessibility"),
+    ],
+)
+def test_numbered_button_distinguishes_nested_text_from_other_hits(
+    quartz_page,
+    app_control,
+    monkeypatch: pytest.MonkeyPatch,
+    at: str,
+    chromium: bool,
+    in_page: bool,
+    group_error: int,
+    group_actions: list[str] | None,
+    method: str,
+) -> None:
+    page, target, log = quartz_page
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyActionNames",
+        lambda element, out: (
+            (group_error, group_actions) if element == "label" else (0, ["AXPress"])
+        ),
+    )
+    app_control.update(name="Green", at=at)
+    control = app_entry("button", "Green")
+    control["in_page"] = in_page
+    result = asyncio.run(
+        page.act(target, {"action": "click", "x": 500, "y": 500}, control)
     )
     assert result["execution_method"] == method
     assert app_control["presses"] == (method == "accessibility")

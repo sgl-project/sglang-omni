@@ -43,8 +43,9 @@ HTML = """
 <script>
   window.clicks = [];
   document.addEventListener("click", event => {
-    clicks.push(event.target.id);
-    if (event.target.id === "green") document.querySelector("#count").textContent++;
+    const target = event.target.closest("button") || event.target;
+    clicks.push(target.id);
+    if (target.id === "green") document.querySelector("#count").textContent++;
   });
 </script>
 """
@@ -238,6 +239,13 @@ async def run(executable: str | None, by_id: bool) -> None:
                     ),
                 )
                 await tab.goto("https://sglive.test/")
+                if by_id:
+                    await tab.locator("#green").evaluate(
+                        """button => {
+                            button.setAttribute("aria-label", "Green");
+                            button.innerHTML = '<span role="group" aria-label="Caption">Green</span>';
+                        }"""
+                    )
                 await tab.bring_to_front()
                 async with asyncio.timeout(8):
                     while title not in await page.title():
