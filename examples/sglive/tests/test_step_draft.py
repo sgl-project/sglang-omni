@@ -7,8 +7,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, FramePrefill, Tabs
+from gateway.executor import browser, prompts
+from gateway.executor import requests as executor_requests
+from gateway.executor.executor import Executor
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from test_frame_prefill import jpeg
 
 DONE = b"data: [DONE]\n\n"
@@ -141,14 +145,17 @@ class Run:
 
 @pytest.fixture(autouse=True)
 def flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "PREFILL", True)
-    monkeypatch.setattr(executor, "DRAFT", True)
+    monkeypatch.setattr(browser, "PREFILL", True)
+    patch_all(monkeypatch, "executor", "DRAFT", True)
 
 
 def test_same_request_uses_the_draft() -> None:
     run = Run([FIRST, "done drafted"])
     assert asyncio.run(run.answer()) == "drafted"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 300]
+    assert [body["max_tokens"] for body in run.bodies] == [
+        executor_requests.LINE_MAX_TOKENS,
+        executor_requests.LINE_MAX_TOKENS,
+    ]
     assert [event["drafted"] for event in run.events("done")] == [True]
 
 
@@ -176,7 +183,7 @@ def test_draft_without_an_action_is_asked_again() -> None:
     assert asyncio.run(run.answer()) == "fresh"
     drafted, again = (body["messages"][-1]["content"] for body in run.bodies[1:])
     assert again[0] == drafted[0]
-    assert again[1]["text"] == drafted[1]["text"] + executor.NO_ACTION_NOTE
+    assert again[1]["text"] == drafted[1]["text"] + prompts.NO_ACTION_NOTE
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
@@ -288,10 +295,14 @@ def test_title_change_after_the_claim_drops_the_draft(
 
 
 def test_off_only_prefills(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "DRAFT", False)
+    patch_all(monkeypatch, "executor", "DRAFT", False)
     run = Run([FIRST, "x", "done ok"])
     assert asyncio.run(run.answer()) == "ok"
-    assert [body["max_tokens"] for body in run.bodies] == [300, 1, 300]
+    assert [body["max_tokens"] for body in run.bodies] == [
+        executor_requests.LINE_MAX_TOKENS,
+        1,
+        executor_requests.LINE_MAX_TOKENS,
+    ]
     assert "drafted" not in run.actions[0]
     assert run.events("done") == [
         {"type": "done", "status": "completed", "answer": "ok"}
@@ -299,10 +310,10 @@ def test_off_only_prefills(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_draft_without_prefill_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(executor, "PREFILL", False)
+    monkeypatch.setattr(browser, "PREFILL", False)
     runs = []
     for draft in (True, False):
-        monkeypatch.setattr(executor, "DRAFT", draft)
+        patch_all(monkeypatch, "executor", "DRAFT", draft)
         runs.append(Run([FIRST, "done ok"]))
         assert asyncio.run(runs[-1].answer()) == "ok"
     assert len(runs[0].bodies) == 2

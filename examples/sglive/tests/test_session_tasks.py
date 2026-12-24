@@ -12,14 +12,22 @@ from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import websockets
-from gateway import executor, router, server
-from gateway.executor import Executor, Tabs
-from gateway.server import Gateway
+from gateway import router
+from gateway.executor import browser as executor_browser
+from gateway.executor import options as executor_options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import gateway as session_gateway
+from gateway.session import options, phrases, routing, speech
+from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind, SessionMemory
+from patching import patch_all
 from playwright.async_api import Page, async_playwright
 
 BOTH = pytest.mark.parametrize("is_wrong", [False, True], ids=["right", "wrong"])
@@ -76,8 +84,8 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
-    monkeypatch.setattr(server, "SESSION_LOG", tmp_path / "session.jsonl")
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
 
 @asynccontextmanager
@@ -89,7 +97,7 @@ async def session(
             browser = await playwright.chromium.launch()
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
-        page = await browser.new_page(viewport=executor.VIEWPORT)
+        page = await browser.new_page(viewport=executor_options.VIEWPORT)
         await page.set_content(content)
         gateway = Gateway()
         gateway.tabs = Tabs([page])
@@ -119,7 +127,7 @@ def script_models(
         return {"action": (routes or {}).get(text, "look")}
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(server, "route_request", route_request)
+    monkeypatch.setattr(routing, "route_request", route_request)
 
 
 async def ask(gateway: Gateway, text: str) -> None:
@@ -129,9 +137,9 @@ async def ask(gateway: Gateway, text: str) -> None:
 
 async def hear(gateway: Gateway) -> None:
     """One loud chunk of speech, then silence until the gateway takes the utterance as finished."""
-    size = server.MIC_RATE // 10
+    size = speech.MIC_RATE // 10
     await gateway.on_mic(array("h", [20000] * size).tobytes())
-    for _ in range(int(server.VAD_SILENCE_S * 10) + 1):
+    for _ in range(int(speech.VAD_SILENCE_S * 10) + 1):
         await gateway.on_mic(array("h", [0] * size).tobytes())
 
 
@@ -150,7 +158,7 @@ async def front_server(
 
     async with websockets.serve(serve, "127.0.0.1", 0) as front:
         port = front.sockets[0].getsockname()[1]
-        monkeypatch.setattr(server, "FRONT_WS", f"ws://127.0.0.1:{port}")
+        patch_all(monkeypatch, "session", "FRONT_WS", f"ws://127.0.0.1:{port}")
         gateway.front_task = asyncio.create_task(gateway.front_loop())
         current = await asyncio.wait_for(fronts.get(), timeout=5)
 
@@ -329,7 +337,7 @@ def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) 
 
     if fast:
         route = AsyncMock(return_value={"action": "press_key", "key": shortcut})
-        monkeypatch.setattr(server, "route_request", route)
+        monkeypatch.setattr(routing, "route_request", route)
     else:
         script_models(monkeypatch, reply)
 
@@ -366,11 +374,37 @@ def test_browser_arrow_keys(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "pressed"),
+    [
+        ("Esc", ["Escape"]),
+        ("return", ["Enter"]),
+        ("ctrl+shift+home", ["Control", "Shift", "Home"]),
+        ("Command+a", ["Meta" if sys.platform == "darwin" else "Control", "a"]),
+    ],
+)
+def test_browser_accepts_the_key_names_of_the_desktop(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, pressed: list[str]
+) -> None:
+    """These names work on the desktop, but in the browser the key was not pressed."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = "<script>pressed=[];onkeydown=e=>pressed.push(e.key)</script>"
+        async with session(content) as (gateway, _, page):
+            await ask(gateway, f"Press {shortcut}")
+            assert await page.evaluate("pressed") == pressed
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("fast", "shortcut", "unknown_key"),
     [
         pytest.param(True, "Shift+ArrowLef", "ArrowLef", id="router"),
         pytest.param(False, "Shift+ArrowLef", "ArrowLef", id="executor"),
+        pytest.param(True, "shift+ArrowLef", "ArrowLef", id="lower-case"),
         pytest.param(True, "Shift+BadKey+Alt+Left", "BadKey", id="middle"),
         pytest.param(False, "Control+++Shift+ArrowLef", "ArrowLef", id="literal-plus"),
     ],
@@ -411,7 +445,7 @@ onkeyup=e=>released.push(e.key);
 def test_session_logs_go_to_the_folder_that_was_set(
     tmp_path: Path, is_set: bool
 ) -> None:
-    folder = server.ROOT / "results" / "sessions"
+    folder = options.ROOT / "results" / "sessions"
     chosen = {}
     if is_set:
         folder = tmp_path / "logs"
@@ -419,12 +453,12 @@ def test_session_logs_go_to_the_folder_that_was_set(
     code = (
         "from gateway import config\n"
         f"config.settings = config.Settings(**{chosen!r})\n"
-        "from gateway import server\n"
-        "print(server.SESSION_LOG.parent)"
+        "from gateway.session import gateway\n"
+        "print(gateway.SESSION_LOG.parent)"
     )
     shown = subprocess.run(
         [sys.executable, "-c", code],
-        cwd=server.ROOT,
+        cwd=options.ROOT,
         capture_output=True,
         text=True,
         check=True,
@@ -459,6 +493,18 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
     [
         ("开始听写", ""),
         ("开始听写：.gitignore", ".gitignore"),
+        ("开始听写吧", ""),
+        ("开始听写吧，今天下午三点开会", "今天下午三点开会"),
+        ("请开始听写啊。", ""),
+        ("开始记笔记啦！", ""),
+        ("进入听写模式呗。", ""),
+        ("开始听写，谢谢。", ""),
+        ("开始听写。谢谢，我收到了。", "谢谢，我收到了。"),
+        ("开始听写，谢谢。我收到了。", "谢谢。我收到了。"),
+        ("开始听写，谢谢啦", ""),
+        ("开始听写谢谢", ""),
+        ("开始听写，谢谢大家。", "谢谢大家。"),
+        ("开始听写吧台这个词", "吧台这个词"),
         ("请开始听写，今天下午三点开会", "今天下午三点开会"),
         ("，开始听写：“你好。”", "“你好。”"),
         ("「开始听写」是按钮名称。", None),
@@ -523,7 +569,7 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
 def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
     text: str, rest: str | None
 ) -> None:
-    entering = server.DICTATION_ON.match(text)
+    entering = phrases.DICTATION_ON.match(text)
     assert (entering.group(1) if entering else None) == rest
 
 
@@ -532,7 +578,39 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
     [
         ("就到这里。结束听写。", "就到这里。"),
         ("就到这里，听写完毕！", "就到这里，"),
+        ("请结束听写。", ""),
+        ("请你结束听写。", ""),
+        ("麻烦结束听写", ""),
+        ("那就结束听写。", ""),
+        ("好，结束听写。", ""),
+        ("嗯，结束听写。", ""),
+        ("好。结束听写。", "好。"),
+        ("就到这里。请结束听写。", "就到这里。"),
+        ("就到这里，帮我退出听写模式！", "就到这里，"),
+        ("买牛奶、买鸡蛋、结束听写。", "买牛奶、买鸡蛋、"),
+        ("他说：“好。”结束听写。", "他说：“好。”"),
+        ("就到这里 结束听写", "就到这里"),
+        ("就到这里……结束听写。", "就到这里……"),
+        ("我们今天不要结束听写。", None),
+        ("这个按钮用来关闭听写模式。", None),
+        ("结束听写？", None),
+        ("现在结束听写？", None),
+        ('按钮上写着"结束听写"。', None),
         ("按钮上写着『听写结束』。", None),
+        ("结束听写吧", ""),
+        ("就到这里。结束听写吧。", "就到这里。"),
+        ("我们先不要结束听写吧。", None),
+        ("明天再结束听写，谢谢。", None),
+        ("结束听写吧？", None),
+        ("停止听写啦。", ""),
+        ("退出听写模式呗！", ""),
+        ("听写完毕啦。", ""),
+        ("结束听写，谢谢。", ""),
+        ("就到这里，退出听写，多谢。", "就到这里，"),
+        ("结束听写谢谢啦", ""),
+        ("结束听写，谢谢大家。", None),
+        ("结束听写吧台这个词", None),
+        ("按钮上写着“结束听写吧”。", None),
         ("Stop dictation.", ""),
         ("Stop dictation, thanks.", ""),
         ("Stop dictation. Thanks.", ""),
@@ -548,6 +626,16 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("All done.\nStop dictation.", "All done."),
         ("Stop dictation, thank  you for the reminder.", None),
         ("Okay. Stop dictation.", "Okay."),
+        ("Can you stop dictation.", ""),
+        ("Could you stop dictating.", ""),
+        ("Let's stop dictation.", ""),
+        ("Let’s end dictation mode, please.", ""),
+        ("Okay. Could you please stop dictation, thanks.", "Okay."),
+        ("Meeting at three. Can you stop dictation.", "Meeting at three."),
+        ("Can you stop dictation?", None),
+        ("Can you stop dictation is what the button says.", None),
+        ("Could you stop dictating is the last step.", None),
+        ("Meeting at three. Can you stop dictation?", None),
         ("Meeting at three. Stop dictation.", "Meeting at three."),
         ("Meeting at three, please end dictation mode", "Meeting at three,"),
         ("Is that all? Okay, stop dictating now.", "Is that all?"),
@@ -571,7 +659,7 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
 def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
     text: str, kept: str | None
 ) -> None:
-    leaving = server.DICTATION_OFF.search(text)
+    leaving = phrases.DICTATION_OFF.search(text)
     assert (text[: leaving.start()] if leaving else None) == kept
 
 
@@ -580,6 +668,7 @@ def test_dictation_ends_on_a_phrase_and_not_on_a_mention(
     [
         ("Start dictation.", "Stop dictation."),
         ("Hey, start dictation.", "Stop dictation, thank\tyou."),
+        ("Can you start dictation.", "Let's stop dictation, please."),
     ],
 )
 def test_english_dictation_types_what_comes_between_the_two_phrases(
@@ -597,6 +686,31 @@ def test_english_dictation_types_what_comes_between_the_two_phrases(
                 await page.locator("input").input_value()
                 == "Press stop dictation to end, then rest."
             )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("start", "stop"),
+    [
+        ("开始听写吧。", "结束听写，谢谢。"),
+        ("请开始记笔记啦！", "退出听写模式吧。"),
+    ],
+)
+def test_chinese_dictation_strips_particles_and_thanks(start: str, stop: str) -> None:
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"{start} 今天下午三点开会")
+            assert gateway.dictating
+            assert await page.locator("input").input_value() == "今天下午三点开会"
+            await ask(gateway, f"就到这里。{stop}")
+            assert not gateway.dictating
+            assert (
+                await page.locator("input").input_value()
+                == "今天下午三点开会就到这里。"
+            )
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
 
     asyncio.run(run())
 
@@ -669,6 +783,50 @@ def test_quoted_chinese_stop_command_keeps_dictation_active() -> None:
     asyncio.run(run())
 
 
+def test_chinese_dictation_keeps_mid_sentence_mention_and_strips_polite_stop() -> None:
+    """Mid-sentence Chinese stop words stay dictated text, and polite prefixes are not typed."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        typed: list[str] = []
+        events: list[dict] = []
+
+        async def noop(*args, **kwargs) -> None:
+            return None
+
+        async def record_broadcast(event: dict) -> None:
+            events.append(event)
+
+        async def record_fast(action: dict, route_ms: float) -> None:
+            if action["action"] == "type_text":
+                typed.append(action["text"])
+
+        gateway.commit_transcript = noop  # type: ignore[method-assign]
+        gateway.begin_task = noop  # type: ignore[method-assign]
+        gateway.broadcast = record_broadcast  # type: ignore[method-assign]
+        gateway.fast = record_fast  # type: ignore[method-assign]
+        try:
+            for utterance in (
+                "开始听写",
+                "我们今天不要结束听写。",
+                "请结束听写。",
+            ):
+                final = asyncio.Event()
+                final.set()
+                task = asyncio.create_task(gateway.dictate(utterance, 0.0, final))
+                gateway.pending = task
+                assert await task
+            assert not gateway.dictating
+            assert typed == ["我们今天不要结束听写。"]
+            assert [
+                event["on"] for event in events if event.get("type") == "dictation"
+            ] == [True, False]
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "text", ["“Start dictation,” is the button label.", "“开始听写”是按钮名称。"]
 )
@@ -677,7 +835,7 @@ def test_quoted_dictation_command_does_not_type(
 ) -> None:
     """A quoted command leaves dictation off and the focused input empty."""
     route_request = AsyncMock(return_value={"action": "ignore"})
-    monkeypatch.setattr(server, "route_request", route_request)
+    monkeypatch.setattr(routing, "route_request", route_request)
 
     async def run() -> None:
         async with session("<input>") as (gateway, client, page):
@@ -721,6 +879,29 @@ def test_quoted_dictation_command_does_not_type(
 def test_instant_matches_exact_chinese_and_english_editing_commands(
     text: str, expected: str | None
 ) -> None:
+    assert router.instant(text) == (
+        {"action": "press_key", "key": expected} if expected is not None else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("下", "ArrowDown"),
+        ("往下一步", "ArrowDown"),
+        ("向上一步。", "ArrowUp"),
+        ("左一步", "ArrowLeft"),
+        ("再右一格", "ArrowRight"),
+        ("下一步", None),
+        ("下一步。", None),
+        ("上一步", None),
+        ("再下一步", None),
+    ],
+)
+def test_instant_leaves_next_and_previous_step_to_the_router(
+    text: str, expected: str | None
+) -> None:
+    """ "下一步" pressed ArrowDown on a form whose Next button is labelled 下一步."""
     assert router.instant(text) == (
         {"action": "press_key", "key": expected} if expected is not None else None
     )
@@ -800,3 +981,140 @@ def test_english_dictation_preserves_opening_words_and_skips_courtesies() -> Non
             )
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("macos", "desktop", "undo_key", "select_all_key"),
+    [
+        (True, True, "Command+z", "Command+a"),
+        (False, True, "Control+z", "Control+a"),
+        (False, False, "ControlOrMeta+z", "ControlOrMeta+a"),
+    ],
+)
+def test_dictation_editing_keys_record_instructions_and_follow_platform_shortcuts(
+    monkeypatch: pytest.MonkeyPatch,
+    macos: bool,
+    desktop: bool,
+    undo_key: str,
+    select_all_key: str,
+) -> None:
+    monkeypatch.setattr(router, "MACOS", macos)
+    monkeypatch.setattr(router, "DESKTOP", desktop)
+    monkeypatch.setattr(executor_browser, "DESKTOP", desktop)
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.memory = SessionMemory(recent_events=2, budget_characters=2000)
+        actions: list[tuple[str, str]] = []
+
+        async def record_type(value: str) -> None:
+            actions.append(("type_text", value))
+
+        async def record_press(value: str) -> None:
+            actions.append(("press_key", value))
+
+        page = SimpleNamespace(
+            keyboard=SimpleNamespace(
+                type=AsyncMock(side_effect=record_type),
+                press=AsyncMock(side_effect=record_press),
+                up=AsyncMock(),
+            ),
+            evaluate=AsyncMock(return_value=["", False, False]),
+        )
+        gateway.tabs = Tabs([page])
+        try:
+            await ask(gateway, "Start dictation.")
+            await ask(gateway, "Hello world")
+            await ask(gateway, "Undo.")
+            await ask(gateway, "撤销")
+            await ask(gateway, "撤销一下")
+            await ask(gateway, "全选")
+            await ask(gateway, "Select all.")
+            await ask(gateway, "New line.")
+            await ask(gateway, "换行")
+            await ask(gateway, "Stop dictation.")
+
+            assert actions == [
+                ("type_text", "Hello world"),
+                ("press_key", undo_key),
+                ("press_key", undo_key),
+                ("press_key", undo_key),
+                ("press_key", select_all_key),
+                ("press_key", select_all_key),
+                ("press_key", "Enter"),
+                ("press_key", "Enter"),
+            ]
+            assert gateway.memory.lines() == [
+                'User dictated: "Hello world"',
+                'User: "Undo."',
+                "  you: 1 action",
+                'User: "撤销"',
+                "  you: 1 action",
+                'User: "撤销一下"',
+                "  you: 1 action",
+                'User: "全选"',
+                f"  you: press_key {select_all_key}",
+                'User: "Select all."',
+                f"  you: press_key {select_all_key}",
+                'User dictated: "New line."',
+                "  you: press_key Enter",
+                'User dictated: "换行"',
+                "  you: press_key Enter",
+            ]
+        finally:
+            await gateway.stop("shutdown")
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("newline_phrase", ["New line.", "换行"])
+def test_dictation_newlines_fold_without_evicting_initial_request(
+    newline_phrase: str,
+) -> None:
+    request = "Open my mail and write to Bob about the July budget"
+
+    async def run() -> None:
+        gateway = Gateway()
+        page = SimpleNamespace(
+            keyboard=SimpleNamespace(
+                type=AsyncMock(),
+                press=AsyncMock(),
+                up=AsyncMock(),
+            ),
+            evaluate=AsyncMock(return_value=["", False, False]),
+        )
+        gateway.tabs = Tabs([page])
+        try:
+            gateway.memory.record(EventKind.INSTRUCTION, request)
+            await ask(gateway, "Start dictation.")
+            for index in range(80):
+                await ask(gateway, f"Sentence {index + 1} about the July budget.")
+                await ask(gateway, newline_phrase)
+            await ask(gateway, "Stop dictation.")
+
+            assert f'User: "{request}"' in gateway.memory.lines()
+        finally:
+            await gateway.stop("shutdown")
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("dump", [False, True])
+def test_a_desktop_session_is_logged_only_with_dump_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dump: bool
+) -> None:
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    monkeypatch.setattr(session_gateway, "DUMP_DIR", str(tmp_path) if dump else None)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+
+    async def run() -> None:
+        gateway = Gateway()
+        await gateway.broadcast({"type": "task", "text": "白天模式"})
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+    log = tmp_path / "session.jsonl"
+    assert log.exists() == dump
+    assert not dump or "白天模式" in log.read_text(encoding="utf-8")

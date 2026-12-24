@@ -11,7 +11,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from gateway import server
-from gateway.executor import Executor, Tabs
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from patching import patch_all
 
 TYPE = {"action": "type", "text": "hello"}
 STOP = {"type": "stop"}
@@ -68,7 +71,7 @@ class Session:
     """The real gateway behind a socket, with scripted routes and tasks. The task work acts once for each allowed step."""
 
     def __init__(self) -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         self.socket = Socket()
         self.steps = asyncio.Semaphore(0)
         self.acted: list[str] = []
@@ -103,7 +106,9 @@ async def connected(
     gateway, socket = session.gateway, session.socket
     gateway.tabs = Tabs([AsyncMock()])
 
-    async def is_risky(agent: Executor, action: dict) -> bool:
+    async def is_risky(
+        agent: Executor, action: dict, focus: object | None = None
+    ) -> bool:
         return action.get("risky", False)
 
     for name, value in {
@@ -116,7 +121,7 @@ async def connected(
         "SESSION_LOG": tmp_path / "session.jsonl",
         "route_request": session.route,
     }.items():
-        monkeypatch.setattr(server, name, value)
+        patch_all(monkeypatch, "session", name, value)
     monkeypatch.setattr(Executor, "run", lambda agent, task: session.run(agent, task))
     monkeypatch.setattr(Executor, "is_risky", is_risky)
     serving = asyncio.create_task(server.client_socket(socket))
@@ -387,7 +392,7 @@ def test_ready_is_the_first_message_on_the_desktop(
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
-            monkeypatch.setattr(server, "DESKTOP", True)
+            patch_all(monkeypatch, "session", "DESKTOP", True)
             monkeypatch.setattr(server, "local_client", lambda socket: True)
             await until(lambda: socket.of("mic_state"))
             assert socket.events[0] == {"type": "ready", "screen": "desktop"}
