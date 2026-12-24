@@ -1027,6 +1027,45 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await gateway.http.aclose()
 
+    async def test_only_a_slow_mac_app_ends_a_fast_action_without_an_error(
+        self,
+    ) -> None:
+        for action, is_error in (
+            ({"action": "open_app", "name": "Big Game"}, False),
+            ({"action": "type_text", "text": "hello"}, True),
+        ):
+            with self.subTest(action=action["action"]):
+                gateway = Gateway()
+                page = AsyncMock()
+                page.act.side_effect = checks.Unanswered("still busy")
+                gateway.tabs = Tabs([page])
+                gateway.task_target = (None, object())
+                gateway.executor = MagicMock()
+                gateway.executor.allowed = AsyncMock(return_value=True)
+                gateway.executor.stopped.is_set.return_value = False
+                gateway.on_executor_event = AsyncMock()
+                gateway.broadcast = AsyncMock()
+                try:
+                    with (
+                        patched("session", "MACOS", True),
+                        patched("session", "CLIENT", False),
+                    ):
+                        if is_error:
+                            with self.assertRaises(checks.Unanswered):
+                                await gateway.fast(action, 0)
+                        else:
+                            await gateway.fast(action, 0)
+                    last = gateway.broadcast.await_args.args[0]
+                    if is_error:
+                        self.assertEqual(last["status"], "failed")
+                    else:
+                        event = gateway.on_executor_event.await_args.args[0]
+                        self.assertEqual(event["status"], "uncertain")
+                        self.assertEqual(last["type"], "done")
+                    page.act.assert_awaited_once()
+                finally:
+                    await gateway.http.aclose()
+
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
         self,
     ) -> None:
