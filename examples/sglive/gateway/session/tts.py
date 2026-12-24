@@ -316,8 +316,11 @@ class SpeechSynthesizer:
                 f"TTS request failed for speech_id={state.speech_id}: {error}"
             )
             if self.active_state is state:
-                self.active_state = None
-                self.active_task = None
+                await self.cancel(
+                    "stream_error",
+                    emit_stop=state.streamed_seconds > 0,
+                    record_interruption=False,
+                )
             else:
                 pass
 
