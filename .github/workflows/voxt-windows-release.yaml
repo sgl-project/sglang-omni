@@ -1,8 +1,9 @@
 name: Voxt Windows Release
 
 # Builds the unsigned Windows x64 NSIS installer (Voxt-<version>-windows-amd64-setup.exe
-# and its SHA-256) with Voxt/scripts/build-windows.sh and verifies silent install/uninstall
-# on windows-latest. Intentionally decoupled from macOS releases and main-branch pushes:
+# and its SHA-256) with Voxt/scripts/build-windows.sh, the speech runtime in it with
+# Voxt/scripts/build-omni-windows.sh (MLX's CUDA backend; the CUDA Toolkit and the MLX
+# build are cached), and verifies silent install/uninstall on windows-2025. Intentionally decoupled from macOS releases and main-branch pushes:
 #
 # - Push a voxt-win-vX.Y.Z tag: checks that X.Y.Z is newer than every existing
 #   voxt-win-vX.Y.Z tag, builds the installer, and creates a draft release on
@@ -35,8 +36,9 @@ permissions: {}
 jobs:
   package:
     name: Build Windows installer
-    runs-on: windows-latest
-    timeout-minutes: 25
+    runs-on: windows-2025
+    # A cold MLX CUDA build takes most of it; a cached one leaves about 20 minutes.
+    timeout-minutes: 180
     permissions:
       contents: read # checkout repository sources to build the Windows installer
     concurrency:
@@ -105,6 +107,33 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8NoBOM -Append
           Write-Host "Resolved Windows installer version: $version (tag release: $($env:IS_TAG_RELEASE))"
 
+      - name: Cache the CUDA Toolkit
+        id: cuda-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cuda
+          key: voxt-windows-cuda-${{ hashFiles('sglang_omni_mlx/native/scripts/fetch_cuda_windows.ps1') }}
+
+      - name: Fetch the CUDA Toolkit
+        if: steps.cuda-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ../sglang_omni_mlx/native/scripts/fetch_cuda_windows.ps1 -Destination "$env:RUNNER_TEMP/cuda"
+
+      # The build's MLX prefix is keyed by the MLX commit, its patches, CUDA, cuDNN and
+      # the GPU architectures (build_runtime_windows.ps1), so a restored one is reused only
+      # when they match.
+      - name: Cache the MLX build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/omni-work/work/mlx
+          key: voxt-windows-mlx-${{ hashFiles('sglang_omni_mlx/native/scripts/build_runtime_windows.ps1', 'sglang_omni_mlx/native/scripts/fetch_cuda_windows.ps1', 'sglang_omni_mlx/native/scripts/mlx-patches/**', 'sglang_omni_mlx/native/scripts/mlx-patches-windows/**', 'sglang_omni_mlx/native/scripts/build_runtime.sh') }}
+
+      - name: Build the speech runtime
+        shell: bash
+        run: |
+          export CUDA_PATH="$RUNNER_TEMP/cuda"
+          OMNI_WORK="$RUNNER_TEMP/omni-work" bash scripts/build-omni-windows.sh
+
       - name: Build NSIS installer
         shell: bash
         run: bash scripts/build-windows.sh
@@ -127,9 +156,17 @@ jobs:
           if ($install.ExitCode -ne 0) {
             throw "NSIS install failed with exit code $($install.ExitCode)."
           }
-          foreach ($file in 'Voxt.exe', 'voxtnew-helper.exe', 'Uninstall.exe') {
+          foreach ($file in 'Voxt.exe', 'voxtnew-helper.exe', 'Uninstall.exe', 'omni/bin/qwen3_asr_server.exe', 'omni/bin/silero_vad_server.exe') {
             Get-Item -LiteralPath (Join-Path $installDirectory $file) -ErrorAction Stop | Out-Null
           }
+          # The installed server starts (its DLLs resolve) without a GPU: it refuses the kind.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $probe = & (Join-Path $installDirectory 'omni/bin/qwen3_asr_server.exe') --model-kind none 2>&1 | Out-String
+          if ($probe -notmatch '--model-kind must be') {
+            throw "The installed speech server does not start: $probe"
+          }
+          $global:LASTEXITCODE = 0
+          $PSNativeCommandUseErrorActionPreference = $true
 
           $uninstallerPath = Join-Path $installDirectory 'Uninstall.exe'
           $uninstall = Start-Process -FilePath $uninstallerPath -ArgumentList '/S' -Wait -PassThru

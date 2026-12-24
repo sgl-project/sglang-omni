@@ -156,7 +156,7 @@ func (a *ASR) Hold(ctx context.Context) (func(), error) {
 // prompt.
 func (a *ASR) Caps() asr.Caps {
 	context := a.spec.ASR.ContextTerms > 0
-	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context}
+	return asr.Caps{Stream: true, File: true, Prompt: context, Hints: context, Start: a.rt.cfg.StartTimeout}
 }
 
 // keepingSilence is a copy for a caller that explicitly disabled voice
