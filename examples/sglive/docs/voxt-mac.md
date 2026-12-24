@@ -34,8 +34,8 @@ SGLive sends the fields `chat_template_kwargs`, `priority`, `temperature` and `m
 
    The script asks for the key and does not show it. You can also set `SGLIVE_API_KEY`, `SGLIVE_MODEL` and `SGLIVE_BASE_URL`. The key is never written to a file, a log or a command line.
 4. The first time, the script stops and names the permissions that are missing. Give them **to the app you ran it in**, such as Terminal, and not to Voxt: in System Settings → Privacy & Security, under Accessibility, Screen & System Audio Recording, and Input Monitoring. Then quit that app completely, open it again and repeat step 3. Every program you run in that app has these permissions too, so turn them off when you no longer need them.
-5. Voxt opens. In its settings, turn on Tasks and read the notice.
-6. Bring the app you want to work in to the front, press the task shortcut, say what to do and choose **Send**.
+5. Voxt opens. In Settings → Experimental, turn on Tasks and read the notice. Tasks have no shortcut at first: choose one in Settings → Tasks. Without a shortcut, you can type a task on the Tasks page.
+6. Bring the app you want to work in to the front, press the task shortcut, say what to do and choose **Send**. Or type it on the Tasks page.
 
 **While Voxt is open this way, every task goes to SGLive**, and you cannot start a task of DeepSeek Harness, such as one that writes code. Open Voxt as usual to have those back. Dictation works as always.
 

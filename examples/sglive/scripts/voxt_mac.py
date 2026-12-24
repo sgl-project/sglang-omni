@@ -353,9 +353,10 @@ def run(app: Path, python: Path, launch: list[str], environment: dict[str, str])
             raise Refused(f"macOS could not open {app}; see above.")
         print(
             f"Voxt is open with SGLive ({address}).\n"
-            "Turn on Tasks in the settings of Voxt, bring the app to work in to the front, "
-            "press the task shortcut and speak. All tasks go to SGLive until you quit "
-            "Voxt and open it as usual.\n"
+            "Turn on Tasks in Settings → Experimental of Voxt, and choose a shortcut in "
+            "Settings → Tasks: there is none at first. Bring the app to work in to the front, "
+            "press the shortcut and speak, or type the task on the Tasks page. All tasks go "
+            "to SGLive until you quit Voxt and open it as usual.\n"
             "A click, a key or scrolling of yours stops a task. Control-C here stops SGLive.\n"
             f"Its log is {log}."
         )
