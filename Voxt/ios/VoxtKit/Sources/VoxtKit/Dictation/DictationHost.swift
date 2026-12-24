@@ -40,6 +40,8 @@ public final class DictationHost: ObservableObject {
     private var explicitMainAppRecording = false
     /// The app's words for the local model a take waits for, "" when it waits for none.
     public var waitingMessage: () -> String = { "" }
+    /// The microphone was let go after idleTimeout: iOS suspends an app in the background soon after.
+    public var onIdleEnd: () -> Void = {}
     /// How often the app tells the keyboard it is there, how long each beat
     /// counts, how long an idle held session stays open, and how long an
     /// unacknowledged answer stays on disk.
@@ -471,6 +473,7 @@ public final class DictationHost: ObservableObject {
                     seenCommand = self.lastCommand
                 } else if idleSince.duration(to: clock.now) >= idleTimeout {
                     self.end()
+                    self.onIdleEnd()
                     return
                 }
                 if !self.state.result.isEmpty {

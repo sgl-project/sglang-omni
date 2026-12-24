@@ -104,6 +104,24 @@ import VoxtBridge
         m.dictation?.end()
     }
 
+    /// iOS suspends the app once the keyboard's microphone is let go, and a suspended app's idle timers stand still.
+    @Test(arguments: [true, false]) func theModelsGoWithTheKeyboardsMicrophoneInTheBackground(background: Bool) async throws {
+        let wasBackground = VoxtProcessLifecycle.shared.isBackground, unload = LocalEngines.unloadIdle
+        let released = Counter()
+        LocalEngines.unloadIdle = { still in if still() { released.add() }; return true }
+        defer { VoxtProcessLifecycle.shared.isBackground = wasBackground; LocalEngines.unloadIdle = unload }
+        let m = model(scratchDirectory(), channel: testChannel()), host = try #require(m.dictation)
+        host.beat = .milliseconds(10)
+        host.idleTimeout = .milliseconds(45)
+        VoxtProcessLifecycle.shared.isBackground = background
+        await host.activate()
+        await waitUntil(seconds: 2) { !host.active }
+        #expect(!host.active)
+        await waitUntil(seconds: background ? 2 : 0.2) { released.value == 1 }
+        #expect(released.value == (background ? 1 : 0))
+        #expect(m.aneModelManager.unloadRequestCount == (background ? 1 : 0))
+    }
+
     @Test(arguments: [false, true]) func handlingAKeyboardTakeInHistoryClearsItFromTheChannel(retry: Bool) async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

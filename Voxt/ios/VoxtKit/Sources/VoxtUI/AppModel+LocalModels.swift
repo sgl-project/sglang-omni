@@ -17,6 +17,14 @@ extension AppModel {
 
     var dictating: Bool { session.isBusy || retrying.isBusy || dictation?.isBusy == true }
 
+    /// A suspended app's idle timers stand still, so its models would stay in memory. The keyboard has to open the app
+    /// for its next take anyway, and that loads them again.
+    func releaseModelsBeforeSuspension() {
+        guard VoxtProcessLifecycle.shared.isBackground, !dictating else { return }
+        LocalEngines.makeRoom()
+        aneModelManager.unloadWeightsNow()
+    }
+
     /// The settings page's prepare, repair and try-again entry for the local models. A file gone from Models since
     /// launch, or since this run downloaded it, is downloaded again (the files still there are cloned, not fetched), and
     /// so is one the loader found damaged with its size intact (its SHA-256): only its bad chunks are fetched.
