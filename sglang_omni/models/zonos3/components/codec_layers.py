@@ -144,6 +144,25 @@ class CausalConv1d(nn.Conv1d):
         )
 
 
+class TensorCoreLinear(nn.Linear):
+    """nn.Linear on (B, T, C) states whose float32 weights run on CUDA's tensor cores."""
+
+    def forward(self, states: torch.Tensor) -> torch.Tensor:
+        if states.is_cuda and self.weight.dtype == torch.float32:
+            # note (XXXXRT666): torch's float32 matmul stays off the tensor cores unless a process-wide switch allows TF32, while cuDNN convolutions use it by default. As 1 x 1 convolutions in channels-last memory the iSTFT head's projections of four 5.3 s clips took 0.27 ms instead of 0.78 ms on one H100, 71 dB from float32.
+            return (
+                F.conv2d(
+                    states.transpose(1, 2).unsqueeze(2),
+                    self.weight[:, :, None, None],
+                    self.bias,
+                )
+                .squeeze(2)
+                .transpose(1, 2)
+            )
+        else:
+            return super().forward(states)
+
+
 class ConvNeXtBlock(nn.Module):
     """Causal ConvNeXt block on (B, C, T) without layer scale."""
 
@@ -153,8 +172,8 @@ class ConvNeXtBlock(nn.Module):
             channels, channels, CONVNEXT_KERNEL_SIZE, groups=channels
         )
         self.norm = nn.LayerNorm(channels, eps=CONVNEXT_LAYER_NORM_EPSILON)
-        self.pwconv1 = nn.Linear(channels, hidden_channels)
-        self.pwconv2 = nn.Linear(hidden_channels, channels)
+        self.pwconv1 = TensorCoreLinear(channels, hidden_channels)
+        self.pwconv2 = TensorCoreLinear(hidden_channels, channels)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         return self.add_pointwise(hidden_states, self.dwconv(hidden_states))

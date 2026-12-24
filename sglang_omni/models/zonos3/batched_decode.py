@@ -12,6 +12,7 @@ import torch
 
 from sglang_omni.models.zonos3.components.codec import (
     EXTERNAL_RESAMPLE_RATIO,
+    FULL_DECODE_BATCH_SIZES,
     HEAD_FRAMES_PER_CODE_FRAME,
     INTERNAL_RESAMPLE_RATIO,
     TO_EXTERNAL_KERNEL_TAPS,
@@ -221,9 +222,16 @@ class Zonos3BatchedDecode:
                     padded_frame_count=max(frame_counts[index] for index in group),
                 )
                 row_count = codes.shape[0]
-                padded_row_count = 1 << (row_count - 1).bit_length()
+                padded_row_count = next(
+                    (
+                        batch_size
+                        for batch_size in FULL_DECODE_BATCH_SIZES
+                        if batch_size >= row_count
+                    ),
+                    row_count,
+                )
                 if padded_row_count > row_count:
-                    # Batches pad to a power of two rows so batched graphs stay within the decoder's graph budget; each row decodes alone, so the copies of the first row change no real row.
+                    # Batches pad to a captured row count so batched graphs stay within the decoder's graph budget; each row decodes alone, so the copies of the first row change no real row.
                     codes = torch.cat(
                         [codes, codes[:1].expand(padded_row_count - row_count, -1, -1)]
                     )

@@ -225,7 +225,7 @@ class WorkerLaneStream(threading.local):
         self.stream: torch.cuda.Stream | None = None
 
 
-@dataclass(kw_only=True)
+@dataclass(kw_only=True, eq=False)
 class PendingReferenceEncode:
     """One reference's lanes, prepared on lane_stream, waiting for a batched encode; host codes or an error once is_done."""
 
@@ -234,6 +234,10 @@ class PendingReferenceEncode:
     codes: torch.Tensor | None = None
     error: Exception | None = None
     is_done: bool = False
+
+    @property
+    def longest_lane_samples(self) -> int:
+        return max(lane.internal_waveform.shape[1] for lane in self.lanes)
 
 
 class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
@@ -310,16 +314,21 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
             return pending.codes
 
     def next_batch(self) -> list[PendingReferenceEncode]:
-        """Take the oldest queued reference and those after it while their lanes fit one replay."""
+        """Take the oldest queued reference and the queued ones nearest it in length whose lanes fit the same replay, which pads every lane to the longest."""
         batch = [self.pending_encodes.popleft()]
         lane_count = len(batch[0].lanes)
-        while (
-            self.pending_encodes
-            and lane_count + len(self.pending_encodes[0].lanes)
-            <= self.encoder.max_encode_rows
+        for pending in sorted(
+            self.pending_encodes,
+            key=lambda pending: abs(
+                pending.longest_lane_samples - batch[0].longest_lane_samples
+            ),
         ):
-            batch.append(self.pending_encodes.popleft())
-            lane_count += len(batch[-1].lanes)
+            if lane_count + len(pending.lanes) <= self.encoder.max_encode_rows:
+                batch.append(pending)
+                lane_count += len(pending.lanes)
+                self.pending_encodes.remove(pending)
+            else:
+                pass
         return batch
 
     def encode_batch_on_device(

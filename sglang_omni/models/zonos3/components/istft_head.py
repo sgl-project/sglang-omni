@@ -7,7 +7,10 @@ import torch
 from torch import nn
 
 from sglang_omni.models.zonos3.components.codec_decoder_kernels import convnext_stack
-from sglang_omni.models.zonos3.components.codec_layers import ConvNeXtBlock
+from sglang_omni.models.zonos3.components.codec_layers import (
+    ConvNeXtBlock,
+    TensorCoreLinear,
+)
 
 ISTFT_HEAD_DEPTH = 8
 ISTFT_HEAD_WIDTH = 768
@@ -29,7 +32,8 @@ class IstftHead(nn.Module):
         )
         self.norm = nn.LayerNorm(ISTFT_HEAD_WIDTH, eps=ISTFT_HEAD_LAYER_NORM_EPSILON)
         self.outs = nn.ModuleList(
-            nn.Linear(ISTFT_HEAD_WIDTH, fft_size + 2) for fft_size in ISTFT_FFT_SIZES
+            TensorCoreLinear(ISTFT_HEAD_WIDTH, fft_size + 2)
+            for fft_size in ISTFT_FFT_SIZES
         )
         # note (zhaochenyang20): The shared single-output convolution clamps the mixed signal before resampling, which changes the waveform.
         self.mixer = nn.Conv1d(
