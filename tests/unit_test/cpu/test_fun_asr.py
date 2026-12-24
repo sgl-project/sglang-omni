@@ -32,7 +32,12 @@ from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
-from sglang_omni.scheduling import bootstrap, omni_scheduler, sglang_backend
+from sglang_omni.scheduling import (
+    bootstrap,
+    omni_scheduler,
+    sglang_backend,
+    stage_kv_budget,
+)
 from sglang_omni.scheduling.engine_factory import AsrEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
@@ -253,7 +258,7 @@ def test_cpu_kv_pool_cap_defers_to_a_declared_kv_byte_budget(
 ) -> None:
     builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
     monkeypatch.setattr(
-        engine_builder, "peek_stage_kv_cache_bytes", lambda: 2 * 1024**3
+        stage_kv_budget, "peek_stage_kv_cache_bytes", lambda: 2 * 1024**3
     )
     overrides: dict[str, object] = {
         "max_running_requests": builder.max_running_requests
@@ -278,7 +283,7 @@ def test_cpu_kv_pool_cap_refuses_an_invalid_page_size(
 ) -> None:
     builder = default_builder(monkeypatch, CPUOmniPlatform(), "cpu")
     monkeypatch.setattr(
-        engine_builder, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
+        stage_kv_budget, "peek_stage_kv_cache_bytes", lambda: kv_cache_bytes
     )
     overrides: dict[str, object] = {
         "max_running_requests": builder.max_running_requests,

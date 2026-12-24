@@ -33,7 +33,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
     normalize_positive_int,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
 
@@ -97,15 +96,13 @@ class VoxtralTtsEngineBuilder(TtsEngineBuilder[VoxtralSGLangRequestData]):
         }
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
-        if (
-            self.uses_cpu()
-            and overrides.get("max_total_tokens") is None
-            and peek_stage_kv_cache_bytes() is None
-        ):
+        if self.uses_cpu():
             max_running_requests = normalize_positive_int(
                 "max_running_requests", overrides["max_running_requests"]
             )
-            overrides["max_total_tokens"] = max_running_requests * self.context_length
+            self.cap_cpu_kv_pool_tokens(
+                overrides, max_running_requests=max_running_requests
+            )
         else:
             pass
 

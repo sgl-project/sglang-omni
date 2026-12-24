@@ -22,6 +22,7 @@ from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic.config
     FishQwen3AudioDecoderConfig,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.scheduling import stage_kv_budget
 
 NUM_CODEBOOKS = 4
 CODEBOOK_SIZE = 32
@@ -113,7 +114,7 @@ def test_cpu_overrides_defer_to_a_declared_kv_byte_budget(
 ) -> None:
     builder = cpu_builder(monkeypatch)
     monkeypatch.setattr(
-        engine_builder_module, "peek_stage_kv_cache_bytes", lambda: 2 * 1024**3
+        stage_kv_budget, "peek_stage_kv_cache_bytes", lambda: 2 * 1024**3
     )
     overrides: dict[str, object] = {}
 

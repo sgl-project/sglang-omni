@@ -45,7 +45,6 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_default_prefill_cuda_graph_bs,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
-from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 
 if TYPE_CHECKING:
@@ -180,20 +179,16 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
                 )
             else:
                 pass
-            if (
-                overrides.get("max_total_tokens") is None
-                and peek_stage_kv_cache_bytes() is None
+            pages_per_request = -(-self.context_length // page_size)
+            # Two extra pages cover the admission page and reserve for each request.
+            tokens_per_request = (pages_per_request + 2) * page_size
+            if self.cap_cpu_kv_pool_tokens(
+                overrides, tokens_per_request=tokens_per_request
             ):
                 # The CPU KV pool would otherwise be sized from free host RAM.
                 # Pin the page size so the resolved size can be checked before allocation.
                 overrides["page_size"] = page_size
                 self.cpu_kv_pool_page_size = page_size
-                pages_per_request = -(-self.context_length // page_size)
-                # Two extra pages cover the admission page and reserve for each request.
-                tokens_per_request = (pages_per_request + 2) * page_size
-                overrides["max_total_tokens"] = (
-                    overrides["max_running_requests"] * tokens_per_request
-                )
             else:
                 pass
         else:
