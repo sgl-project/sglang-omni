@@ -115,14 +115,15 @@ func Serve(t *testing.T, lines []string) string {
 				}
 			}
 			either = false
-			if b["type"] == "text" {
-				sent, _ := a["id"].(string)
-				recorded, _ := b["id"].(string)
+			key := map[any]string{"text": "id", "question_response": "request"}[b["type"]]
+			if key != "" && a["type"] == b["type"] {
+				sent, _ := a[key].(string)
+				recorded, _ := b[key].(string)
 				if sent == "" || slices.Contains(pairs, `"request": "`+sent+`"`) {
 					t.Errorf("client sent %s, want an id of its own", got)
 				}
 				pairs = append(pairs, `"request": "`+recorded+`"`, `"request": "`+sent+`"`)
-				ids, b["id"] = strings.NewReplacer(pairs...), sent
+				ids, b[key] = strings.NewReplacer(pairs...), sent
 			}
 			if _, ok := b["pid"]; ok {
 				b["pid"] = float64(os.Getpid()) // the recording has another process's
