@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from queue import Empty, Queue, SimpleQueue
@@ -35,9 +35,6 @@ from sglang.srt.managers.req import Req, ReqKvInfo
 from sglang.srt.managers.req_types import FINISH_LENGTH, MM_PAD_SHIFT_VALUE
 from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
-from sglang.srt.managers.scheduler_components.batch_result_processor import (
-    SchedulerBatchResultProcessor,
-)
 from sglang.srt.managers.scheduler_components.inflight_steps import (
     InflightStep,
     InflightSteps,
@@ -108,6 +105,9 @@ from sglang_omni.scheduling.omni_scheduler import (
 )
 from sglang_omni.scheduling.pd_scheduler import OmniPrefillScheduler
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+from sglang_omni.scheduling.sglang_backend.batch_result_processor import (
+    OmniBatchResultProcessor,
+)
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -6705,7 +6705,7 @@ def spec_prefill_scheduler(
     scheduler.token_to_kv_pool_allocator = Mock()
     scheduler.tree_cache = MagicMock()
     scheduler.output_streamer = Mock()
-    scheduler.batch_result_processor = SchedulerBatchResultProcessor(
+    scheduler.batch_result_processor = OmniBatchResultProcessor(
         is_generation=True,
         model_config=SimpleNamespace(
             think_end_ids=None, self_opened_think_start_ids=None
@@ -6825,6 +6825,55 @@ def test_spec_overlap_final_prefill_chunk_releases_multimodal_inputs(
     assert (
         request._omni_mm_positions is None
     )  # noqa: leading-underscore  # model positions
+
+
+@pytest.mark.parametrize("forward_mode", [ForwardMode.EXTEND, ForwardMode.DECODE])
+def test_a_step_releases_a_finished_request_before_it_sends(
+    spec_prefill_scheduler: OmniScheduler, forward_mode: ForwardMode
+) -> None:
+    """A send wakes the stage thread, and a release after it would wait for the interpreter lock while the card is idle."""
+    events: list[tuple[str, list[str]]] = []
+    processor = replace(
+        spec_prefill_scheduler.batch_result_processor,
+        request_retirer=SimpleNamespace(
+            release=lambda request, checkpoint: events.append(
+                ("release", [request.rid])
+            )
+        ),
+        output_streamer=SimpleNamespace(
+            stream_output=lambda requests, return_logprob, skip_request=None: (
+                events.append(("send", [request.rid for request in requests]))
+            )
+        ),
+        metrics_reporter=SimpleNamespace(
+            num_generated_tokens=0,
+            forward_ct_decode=0,
+            report_decode_stats=lambda *args, **kwargs: None,
+        ),
+    )
+    finishing = multimodal_prefill_request("finishing", [1])
+    finishing.sampling_params.max_new_tokens = 1
+    running = multimodal_prefill_request("running", [1])
+    batch = ScheduleBatch(
+        reqs=[finishing, running],
+        forward_mode=forward_mode,
+        spec_algorithm=SpeculativeAlgorithm.NONE,
+    )
+    process_batch_result = (
+        processor.process_batch_result_prefill
+        if forward_mode == ForwardMode.EXTEND
+        else processor.process_batch_result_decode
+    )
+
+    process_batch_result(
+        batch, GenerationBatchResult(next_token_ids=torch.tensor([7, 7]))
+    )
+
+    assert finishing.finished() and not running.finished()
+    assert events == [
+        ("release", ["finishing"]),
+        ("send", ["finishing", "running"]),
+    ]
 
 
 def test_legacy_overlap_loop_refuses_direct_calls() -> None:

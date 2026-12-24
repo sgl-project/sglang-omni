@@ -1329,9 +1329,6 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def init_upstream_scheduler_components(self) -> None:
         """Install the scheduler components required by upstream hot paths."""
-        from sglang.srt.managers.scheduler_components.batch_result_processor import (
-            SchedulerBatchResultProcessor,
-        )
         from sglang.srt.managers.scheduler_components.dp_attn import (
             SchedulerDPAttnAdapter,
         )
@@ -1343,6 +1340,10 @@ class OmniScheduler(Generic[RequestDataT]):
         )
         from sglang.srt.managers.scheduler_components.pool_stats_observer import (
             SchedulerPoolStatsObserver,
+        )
+
+        from sglang_omni.scheduling.sglang_backend.batch_result_processor import (
+            OmniBatchResultProcessor,
         )
 
         self.profiler_manager = SchedulerProfilerManager(
@@ -1468,7 +1469,7 @@ class OmniScheduler(Generic[RequestDataT]):
                 make_abort_req(req, finished_reason=finished_reason), req
             ),
         )
-        self.batch_result_processor = SchedulerBatchResultProcessor(
+        self.batch_result_processor = OmniBatchResultProcessor(
             is_generation=self.is_generation,
             model_config=self.model_config,
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,

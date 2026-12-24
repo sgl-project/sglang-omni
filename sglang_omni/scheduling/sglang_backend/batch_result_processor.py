@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Result processing for a scheduler whose outputs are read by a thread of its own process."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.request_retirer import run_release_ops
+
+from sglang_omni.vendor.sglang.batch_result_processor import (
+    SchedulerBatchResultProcessor,
+)
+
+
+class OmniBatchResultProcessor(SchedulerBatchResultProcessor):
+    """Releases a prefill's cache rows before its outputs are sent, for the reason the vendored stream_then_release does."""
+
+    def _flush_prefill(  # noqa: leading-underscore  # upstream spelling
+        self,
+        batch: ScheduleBatch,
+        stream_reqs: list[Req],
+        kv_ops: list[Callable[[], None]],
+        skip_stream_req: Req | None,
+    ) -> None:
+        run_release_ops(kv_ops)
+        self.token_to_kv_pool_allocator.free_group_end()
+        self.output_streamer.stream_output(
+            stream_reqs, batch.return_logprob, skip_stream_req
+        )
