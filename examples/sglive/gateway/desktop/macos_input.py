@@ -73,6 +73,8 @@ EVENT_MASK = sum(
     )
 )
 MARKER = int.from_bytes(b"SGLive", "big")
+# The mark on the keys Voxt posts itself, such as the Command+V of a paste. Voxt/helper names it InjectedEvent.marker.
+VOXT_MARKER = int.from_bytes(b"VOXT", "big")
 # The same pace as the Windows backend.
 HOVER_S = 0.15
 HOLD_S = 0.08
@@ -355,6 +357,13 @@ class InputMonitor:
         if kind in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
             self.generation += 1
             self.callback(True)
+        elif (
+            Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
+            == VOXT_MARKER
+        ):
+            # A Voxt paste changes the screen, so a planned action must look again,
+            # but the user did not take over, so the task goes on.
+            self.generation += 1
         elif Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) != MARKER:
             is_escape = (
                 kind == Q.kCGEventKeyDown
