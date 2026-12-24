@@ -10,6 +10,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 
@@ -26,13 +27,13 @@ from sglang_omni.models.fun_cosyvoice3.prefix_cache import (
     BLOCK_FRAMES,
     PrefixCacheRow,
     PrefixKVPool,
-    PrefixRowAttention,
     PrefixStepLayout,
     compile_forward_prefix,
     grow_rows,
     release_rows,
     rows_after_prompt,
     solve_flow_euler_prefix,
+    upload_row_attention,
 )
 from sglang_omni.models.fun_cosyvoice3.prefix_cuda_graph import PrefixCudaGraphRunner
 from sglang_omni.models.fun_cosyvoice3.solve_graph_capture import SolveGraphCapture
@@ -123,6 +124,75 @@ def assert_within_baseline(
         assert error <= ratio * baseline_error, (label, error, baseline_error)
     else:
         assert torch.equal(actual, expected), label
+
+
+class TensorConditioning:
+    """Takes a step's conditioning as the device tensors an eager solve takes."""
+
+    def __init__(self, max_frames: int, max_rows: int, dtype: torch.dtype) -> None:
+        self.frames = {
+            key: torch.zeros(1, max_frames, CHANNELS, device="cuda")
+            for key in ("noise", "mu", "mel_conditioning")
+        }
+        self.speakers = torch.zeros(max_rows, CHANNELS, device="cuda", dtype=dtype)
+
+    def size(self, layout: PrefixStepLayout) -> int:
+        return 0
+
+    def load(
+        self,
+        staged: np.ndarray,
+        layout: PrefixStepLayout,
+        rows: list[dict[str, torch.Tensor]],
+    ) -> int:
+        for inputs in rows:
+            for key, buffer in self.frames.items():
+                buffer[:, : inputs[key].shape[1]] = inputs[key]
+            speakers = inputs["speaker_embeddings"]
+            self.speakers[: len(speakers)] = speakers
+        return 0
+
+    def __call__(
+        self, staged: torch.Tensor, layout: PrefixStepLayout, positions: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        noise, mu, mel_conditioning = (
+            buffer[:, : layout.half_frames] for buffer in self.frames.values()
+        )
+        return noise, mu, self.speakers[: layout.row_slots], mel_conditioning
+
+
+def make_prefix_runner(
+    estimator: PackedDiT,
+    pool: PrefixKVPool,
+    time_span: torch.Tensor,
+    *,
+    graphs: SolveGraphCapture | None = None,
+    max_rows: int = 4,
+    hop_frames: int = 2 * CHUNK,
+    extra_tier_frames: tuple[int, ...] = (),
+) -> PrefixCudaGraphRunner[dict[str, torch.Tensor]]:
+    device = torch.device("cuda", torch.cuda.current_device())
+    if graphs is None:
+        backend = current_platform.get_device_graph_backend(device)
+        assert backend is not None
+        graphs = SolveGraphCapture(
+            backend, device=device, autocast_dtype=torch.bfloat16
+        )
+    else:
+        pass
+    return PrefixCudaGraphRunner(
+        estimator,
+        pool,
+        graphs=graphs,
+        conditioning=TensorConditioning(2048, max_rows, torch.bfloat16),
+        time_span=time_span,
+        cfg_rate=0.7,
+        max_rows=max_rows,
+        hop_frames=hop_frames,
+        min_hop_frames=CHUNK,
+        max_frames=1024,
+        extra_tier_frames=extra_tier_frames,
+    )
 
 
 class RecordingAttention:
@@ -540,13 +610,8 @@ def test_prefix_layouts_upload_from_pinned_memory_without_blocking(
         return moved
 
     monkeypatch.setattr(torch.Tensor, "to", recording_to)
-    PrefixRowAttention(
-        rows=rows,
-        new_frames=[2048, 2048],
-        layout=layout,
-        padding_block=pool.padding_block,
-        chunk_size=CHUNK,
-        device=device,
+    upload_row_attention(
+        rows=rows, new_frames=[2048], layout=layout, pool=pool, chunk_size=CHUNK
     )
     assert uploads
     assert all(pinned and non_blocking for pinned, non_blocking in uploads)
@@ -644,20 +709,7 @@ def test_prefix_graph_replays_equal_the_eager_solve(compile_prefix: bool) -> Non
     backend = current_platform.get_device_graph_backend(device)
     assert backend is not None
     graphs = SolveGraphCapture(backend, device=device, autocast_dtype=dtype)
-    runner = PrefixCudaGraphRunner(
-        estimator,
-        graph_pool,
-        graphs=graphs,
-        frame_dtype=torch.float32,
-        speaker_dtype=dtype,
-        cfg_rate=0.7,
-        mel_channels=CHANNELS,
-        speaker_channels=CHANNELS,
-        max_rows=4,
-        hop_frames=2 * CHUNK,
-        min_hop_frames=CHUNK,
-        max_frames=1024,
-    )
+    runner = make_prefix_runner(estimator, graph_pool, time_span, graphs=graphs)
     whole_history = WholeHistoryCudaGraphRunner(
         estimator,
         graphs=graphs,
@@ -740,11 +792,11 @@ def test_prefix_graph_replays_equal_the_eager_solve(compile_prefix: bool) -> Non
                 )
                 if pool is graph_pool and sum(new_frames) <= runner.tier_frames[-1]:
                     generated = runner.run(
-                        **inputs, new_frames=new_frames, caches=pairs
+                        [inputs], new_frames=new_frames, caches=pairs
                     )
                 elif pool is graph_pool:
                     assert (
-                        runner.run(**inputs, new_frames=new_frames, caches=pairs)
+                        runner.run([inputs], new_frames=new_frames, caches=pairs)
                         is None
                     )
                     generated = solve_flow_euler_prefix(
@@ -813,11 +865,15 @@ def test_prefix_graph_replays_equal_the_eager_solve(compile_prefix: bool) -> Non
                     bf16_conv = bf16_states.conv_inputs[:, window]
                     float32_conv = float32_conv.view(10, 2, CONV_CONTEXT_FRAMES, -1)
                     bf16_conv = bf16_conv.view(10, 2, CONV_CONTEXT_FRAMES, -1)
-                    for pool_index, row in enumerate((graph_row, eager_row)):
+                    contexts = [
+                        pool.contexts[row.context_slot]
+                        for pool, row in zip(pools, (graph_row, eager_row))
+                    ]
+                    for pool_index, context in enumerate(contexts):
                         assert_within_baseline(
                             f"replay_conv {pool_index}",
-                            row.conv_context,
-                            eager_row.conv_context,
+                            context,
+                            contexts[1],
                             float32_conv,
                             bf16_conv,
                             CONV_ERROR_RATIO,
@@ -891,21 +947,8 @@ def test_streams_past_a_shared_prompt_equal_streams_with_their_own(
         estimator.build_modulations(time_span, dtype)
         references = WholeHistoryReference(time_span)
     if is_replayed:
-        backend = current_platform.get_device_graph_backend(device)
-        assert backend is not None
-        runner = PrefixCudaGraphRunner(
-            estimator,
-            pool,
-            graphs=SolveGraphCapture(backend, device=device, autocast_dtype=dtype),
-            frame_dtype=torch.float32,
-            speaker_dtype=dtype,
-            cfg_rate=0.7,
-            mel_channels=CHANNELS,
-            speaker_channels=CHANNELS,
-            max_rows=6,
-            hop_frames=4 * CHUNK,
-            min_hop_frames=CHUNK,
-            max_frames=1024,
+        runner = make_prefix_runner(
+            estimator, pool, time_span, max_rows=6, hop_frames=4 * CHUNK
         )
         runner.capture()
     else:
@@ -939,16 +982,20 @@ def test_streams_past_a_shared_prompt_equal_streams_with_their_own(
                 [streams[name]["speaker_embeddings"] for name, *_ in rows]
             ),
             time_span=time_span,
+        )
+        step = dict(
             new_frames=[end - start for _, start, end, _, _ in rows],
             caches=[pair for *_, pair, _ in rows],
             context_rows=[context_row for *_, context_row in rows],
         )
         if is_replayed:
-            output = runner.run(**inputs)
+            output = runner.run([inputs], **step)
             assert output is not None
             return output
         else:
-            return solve_flow_euler_prefix(estimator, pool, **inputs, cfg_rate=0.7)
+            return solve_flow_euler_prefix(
+                estimator, pool, **inputs, **step, cfg_rate=0.7
+            )
 
     def own_pair(total: int) -> tuple[PrefixCacheRow, PrefixCacheRow]:
         pair = (PrefixCacheRow(), PrefixCacheRow())
@@ -1005,7 +1052,7 @@ def test_streams_past_a_shared_prompt_equal_streams_with_their_own(
             [("d", 0, 200, own_d, None), ("a", 200, 300, own_a, None)]
         )[0]
         late = rows_after_prompt(pool, b"a", 100, 200)
-        assert late[0].conv_context is not None
+        assert late[0].context_slot == prompts[b"a"].pair[0].context_slot
         assert grow_rows(pool, list(shared["a"]), [300, 300])
         later = solve([("d", 100, 200, late, None), ("a", 200, 300, shared["a"], None)])
         check("d", 100, 200, later[0, :100], later_expected[100:200])
@@ -1073,41 +1120,20 @@ def test_prefix_graph_tiers_capture_over_one_set_of_input_buffers() -> None:
     time_span = (1 - torch.cos(unit * 0.5 * torch.pi)).float()
     with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
         estimator.build_modulations(time_span, dtype)
-    backend = current_platform.get_device_graph_backend(device)
-    assert backend is not None
-    runner = PrefixCudaGraphRunner(
+    runner = make_prefix_runner(
         estimator,
         pool,
-        graphs=SolveGraphCapture(backend, device=device, autocast_dtype=dtype),
-        frame_dtype=torch.float32,
-        speaker_dtype=dtype,
-        cfg_rate=0.7,
-        mel_channels=CHANNELS,
-        speaker_channels=CHANNELS,
-        max_rows=4,
-        hop_frames=2 * CHUNK,
-        min_hop_frames=CHUNK,
-        max_frames=1024,
+        time_span,
         extra_tier_frames=(12 * CHUNK, 6 * CHUNK, 10 * CHUNK, 10 * CHUNK),
     )
     assert runner.tier_frames == [i * CHUNK for i in (*range(1, 9), 10, 12)]
     assert runner.layouts[-1].row_slots == 4
     runner.capture()
-    assert len({captured.layout.row_slots for captured in runner.captured}) > 1
-    for field in (
-        "noise",
-        "mu",
-        "mel_conditioning",
-        "speaker_embeddings",
-        "time_span",
-        "context",
-        "next_context",
-    ):
-        storages = {
-            getattr(captured, field).untyped_storage().data_ptr()
-            for captured in runner.captured
-        }
-        assert len(storages) == 1, field
+    assert [captured.layout for captured in runner.captured] == runner.layouts
+    assert len({layout.row_slots for layout in runner.layouts}) > 1
+    assert len(runner.uploads.device_vector) == max(
+        sum(layout.index_sizes) for layout in runner.layouts
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -1243,8 +1269,8 @@ def test_final_attention_with_and_without_a_cached_prefix(
             len(totals), CHANNELS, device=device, dtype=dtype
         ),
         mel_conditioning=torch.randn(1, frames, CHANNELS, device=device),
-        new_frames=list(totals),
     )
+    new_frames = list(totals)
 
     def fresh_caches() -> list[tuple[PrefixCacheRow, PrefixCacheRow]]:
         caches = [(PrefixCacheRow(), PrefixCacheRow()) for _ in totals]
@@ -1271,32 +1297,26 @@ def test_final_attention_with_and_without_a_cached_prefix(
             estimator,
             pool,
             **inputs,
+            new_frames=new_frames,
             caches=fresh_caches(),
             cfg_rate=0.7,
             is_final=[True] * len(totals),
         )
         causal = solve_flow_euler_prefix(
-            estimator, pool, **inputs, caches=fresh_caches(), cfg_rate=0.7
-        )
-        backend = current_platform.get_device_graph_backend(device)
-        assert backend is not None
-        runner = PrefixCudaGraphRunner(
             estimator,
             pool,
-            graphs=SolveGraphCapture(backend, device=device, autocast_dtype=dtype),
-            frame_dtype=torch.float32,
-            speaker_dtype=dtype,
+            **inputs,
+            new_frames=new_frames,
+            caches=fresh_caches(),
             cfg_rate=0.7,
-            mel_channels=CHANNELS,
-            speaker_channels=CHANNELS,
-            max_rows=4,
-            hop_frames=2 * CHUNK,
-            min_hop_frames=CHUNK,
-            max_frames=1024,
         )
+        runner = make_prefix_runner(estimator, pool, inputs["time_span"])
         runner.capture()
         replayed = runner.run(
-            **inputs, caches=fresh_caches(), is_final=[True] * len(totals)
+            [inputs],
+            new_frames=new_frames,
+            caches=fresh_caches(),
+            is_final=[True] * len(totals),
         )
     assert replayed is not None
     final_error = (eager - expected).abs().mean()
@@ -1310,12 +1330,14 @@ def test_final_attention_with_and_without_a_cached_prefix(
     @torch.inference_mode()
     def follow_up(is_final: list[bool]) -> torch.Tensor:
         caches = fresh_caches()
-        assert runner.run(**inputs, caches=caches) is not None
+        assert runner.run([inputs], new_frames=new_frames, caches=caches) is not None
         for pair, total in zip(caches, totals, strict=True):
             assert pair[0].committed_frames > 0
             end = pair[0].committed_frames + total
             assert grow_rows(pool, list(pair), [end, end])
-        result = runner.run(**inputs, caches=caches, is_final=is_final)
+        result = runner.run(
+            [inputs], new_frames=new_frames, caches=caches, is_final=is_final
+        )
         assert result is not None
         for pair in caches:
             release_rows(pool, list(pair))
