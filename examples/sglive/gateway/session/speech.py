@@ -269,6 +269,7 @@ class Speech:
                 if starting:
                     self.listen_ahead.reset()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
+            utterance = self.speech
             if starting:
                 # Note (Sh-Gao): close only the unstarted text request, before the client starts tracking the new speech.
                 if interrupted_text is not None:
@@ -280,34 +281,32 @@ class Speech:
                     if self.pending_request is not None:
                         event["request"] = self.pending_request
                     await self.broadcast(event)
-                    if not self.speech:
-                        return
-                if (
-                    TTS_BARGE_IN
-                    and TTS_BARGE_IN_MIN_SECONDS <= 0
-                    and self.tts is not None
-                ):
-                    self.is_tts_interrupted_by_voice = True
-                    await self.tts.cancel("speech_started")
-                    if not self.speech:
+                    if not utterance or self.speech is not utterance:
                         return
                     else:
                         pass
                 else:
                     pass
-                await self.broadcast({"type": "speech_started"})
-            if TTS_BARGE_IN and TTS_BARGE_IN_MIN_SECONDS > 0:
+            else:
+                pass
+            if (
+                TTS_BARGE_IN
+                and self.tts is not None
+                and not self.is_tts_interrupted_by_voice
+            ):
                 self.tts_barge_in_speech_seconds += seconds
-                if (
-                    self.tts is not None
-                    and not self.is_tts_interrupted_by_voice
-                    and self.tts.active_state is not None
-                    and self.tts_barge_in_speech_seconds >= TTS_BARGE_IN_MIN_SECONDS
-                ):
+                if self.tts_barge_in_speech_seconds >= TTS_BARGE_IN_MIN_SECONDS:
+                    # Note (sglive): cancel also blocks a replacement reply while the previous stream closes.
                     self.is_tts_interrupted_by_voice = True
                     await self.tts.cancel("speech_started")
                 else:
                     pass
+            else:
+                pass
+            if not utterance or self.speech is not utterance:
+                return
+            elif starting:
+                await self.broadcast({"type": "speech_started"})
             else:
                 pass
         elif not self.speech:
