@@ -126,11 +126,17 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
             if chinese
             else kind.replace("_", " ")
         )
+        if held := action.get("modifiers"):
+            verb = f"按住 {held} {verb}" if chinese else f"{held}-{verb}"
         description = f"{verb} {target or ('屏幕目标' if chinese else 'on screen')}"
     elif kind in ("type", "type_text"):
         description = f"{'输入' if chinese else 'type'} {action.get('text', '')}"
     elif kind in ("key", "press_key", "enter"):
         description = f"{'按下' if chinese else 'press'} {action.get('key', 'Enter')}"
+    elif kind == "hold":
+        description = (
+            f"{'按住' if chinese else 'hold'} {action['key']} {action['ms']} ms"
+        )
     elif kind == "open_app":
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
@@ -304,6 +310,7 @@ class Bar:
                 self.cursor_point = desktop_action_point(event.get("desktop_point"))
             if not self.connected:
                 self.cursor_point = None
+                self.pointer_lock_id = None
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
                 self.heard = ""
@@ -343,6 +350,7 @@ class Bar:
             if (
                 label
                 and self.phase is not Phase.CONFIRMING
+                and self.question_id is None
                 and (not self.is_looking or phase in ("observing", "verifying"))
             ):
                 self.phase, self.status = Phase.WORKING, label
@@ -416,10 +424,13 @@ class Bar:
                 self.status = f"{label} · {answer}" if answer else label
             elif answer or not completed_by_action:
                 self.status = f"✓ {answer or ('已完成' if chinese else 'Done')}"
-        elif (
-            kind == "ignored"
-            and (not self.is_looking or event.get("terminal"))
-            and self.phase is not Phase.CONFIRMING
+        elif kind == "ignored" and (
+            (
+                not self.is_looking
+                and self.phase is not Phase.CONFIRMING
+                and self.question_id is None
+            )
+            or event.get("terminal")
         ):
             # Note (Yanchuan Tang): words the router ignores do not stop a screen task that is running, so they do not change what the bar says of it.
             self.is_looking = False
@@ -447,8 +458,17 @@ class Bar:
             (self.phase is not Phase.CONFIRMING and self.question_id is None)
             or event.get("terminal")
         ):
-            # Note (Yanchuan Tang): an error does not always end the screen task, for example when words said meanwhile fail to transcribe, and no event tells the two apart. The next step or the next request settles it.
-            self.phase, self.status = Phase.FAILED, event["message"]
+            terminal = event.get("terminal")
+            if terminal:
+                self.is_looking = False
+            # Non-terminal errors leave an active task running, so the bar keeps its working stop state until a terminal event ends it.
+            self.phase = (
+                Phase.WORKING
+                if terminal is False
+                and (self.is_looking or self.phase is Phase.WORKING)
+                else Phase.FAILED
+            )
+            self.status = event["message"]
             self.assistant_text, self.assistant_kind = "", None
         # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
         if self.phase is not Phase.CONFIRMING:
@@ -456,7 +476,7 @@ class Bar:
         if (
             kind in ("task", "stopped", "done")
             or (kind == "session_state" and not self.connected)
-            or (kind == "error" and event.get("terminal"))
+            or (kind in ("error", "ignored") and event.get("terminal"))
         ):
             self.assistant_text, self.assistant_kind, self.question_id = "", None, None
             answer = (

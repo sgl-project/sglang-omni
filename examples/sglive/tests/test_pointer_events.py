@@ -6,8 +6,10 @@ import sys
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -15,11 +17,11 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer 
 
 
 def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> None:
-    from gateway import macos
+    from gateway.desktop import macos
 
-    monkeypatch.setattr(executor, "MACOS", True)
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
     target = macos.Target(5, 6, (100, 200, 1100, 1000), 1, (100, 200, 1100, 1000), 0)
 
     async def run() -> None:
@@ -86,7 +88,7 @@ def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> N
 def test_actual_pointer_and_accessibility_click(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from gateway import macos
+    from gateway.desktop import macos
 
     target = macos.Target(5, 6, (-1000, 0, 0, 800), 1, (-1000, 0, 0, 800), 0)
     page = macos.DesktopPage.__new__(macos.DesktopPage)

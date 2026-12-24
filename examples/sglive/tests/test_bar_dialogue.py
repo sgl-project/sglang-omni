@@ -5,7 +5,7 @@ import json
 from unittest.mock import Mock
 
 import pytest
-from gateway.bar import Bar, BarProcess, Phase
+from gateway.bar.state import Bar, BarProcess, Phase
 
 
 def test_question_survives_noise_and_ignores_progress_and_stale_answers() -> None:

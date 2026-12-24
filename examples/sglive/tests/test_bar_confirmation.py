@@ -3,10 +3,10 @@
 import sys
 
 import pytest
-from gateway.bar import LINE_CHARACTERS, Bar, Phase
+from gateway.bar.state import LINE_CHARACTERS, Bar, Phase
 
 if sys.platform == "darwin":
-    from gateway import bar_macos
+    from gateway.bar import macos as bar_macos
 
 
 @pytest.mark.parametrize(
