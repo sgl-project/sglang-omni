@@ -22,6 +22,8 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
 
+* `--tts-base-url`, `--tts-model`, `--tts-voice`, `--tts-ref-audio`, `--tts-ref-text`, `TTS_API_KEY`: optional streaming voice replies through any OpenAI-compatible `/v1/audio/speech` server that streams 16-bit PCM (off by default; pass `--tts-base-url off` to disable a YAML value). The browser plays progress updates, questions, confirmation prompts and successful answers at the server's `X-Sample-Rate`, stops immediately when you speak or press Stop, and records an estimate of what you heard in session memory. Pass `--tts-ref-audio` (and optionally `--tts-ref-text`) for voice-cloning checkpoints such as Qwen3-TTS Base, CosyVoice3 or Drama 3. Leave it unset with `--native-client`, which has no audio playback, and use headphones or browser echo cancellation when the microphone is open.
+
 ## Executor
 
 * The default line-style reply budget is 4096 tokens, before reasoning allowances. Literal `type_json` and `append_json` commands must fit as complete JSON strings; split longer text into short complete chunks.

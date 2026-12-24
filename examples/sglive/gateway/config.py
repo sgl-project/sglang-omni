@@ -71,6 +71,17 @@ class Settings(BaseModel):
         "http://127.0.0.1:28902/v1", "models", "speech recognition endpoint"
     )
     asr_model: str = option("Qwen/Qwen3-ASR-1.7B", "models", "speech recognition model")
+    tts_base_url: str = option("", "models", "speech synthesis endpoint (default: off)")
+    tts_model: str = option(
+        "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "models", "speech synthesis model"
+    )
+    tts_voice: str = option("default", "models", "speech synthesis voice")
+    tts_ref_audio: str | None = option(
+        None, "models", "reference audio path or URL for voice cloning"
+    )
+    tts_ref_text: str | None = option(
+        None, "models", "transcript of the reference audio"
+    )
     front_ws: str = option(
         "", "models", "full-duplex front WebSocket URL (default: off)"
     )
@@ -132,14 +143,16 @@ class Settings(BaseModel):
         le=65535,
     )
 
-    @field_validator("executor_base_url", "vision_base_url", "asr_base_url")
+    @field_validator(
+        "executor_base_url", "vision_base_url", "asr_base_url", "tts_base_url"
+    )
     @classmethod
     def strip_trailing_slashes(cls, value: str) -> str:
         return value.rstrip("/")
 
-    @field_validator("front_ws", mode="before")
+    @field_validator("front_ws", "tts_base_url", mode="before")
     @classmethod
-    def front_off(cls, value: object) -> object:
+    def endpoint_off(cls, value: object) -> object:
         # YAML reads a bare off as false.
         if value is False or (
             isinstance(value, str) and value.strip().casefold() == "off"
@@ -169,9 +182,20 @@ class Settings(BaseModel):
             return value
 
     @model_validator(mode="after")
+    def validate_tts(self) -> Settings:
+        if self.tts_ref_text and not self.tts_ref_audio:
+            raise ValueError("--tts-ref-text requires --tts-ref-audio")
+        else:
+            return self
+
+    @model_validator(mode="after")
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
+        elif self.tts_base_url:
+            raise ValueError(
+                "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
+            )
         elif not self.desktop:
             raise ValueError("--native-client requires --desktop")
         elif not self.status_bar:
