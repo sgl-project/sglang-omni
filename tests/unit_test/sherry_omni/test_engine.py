@@ -13,6 +13,31 @@ from sglang_omni.proto.request import OmniRequest, StagePayload
 
 
 class EngineTest(unittest.TestCase):
+    def test_native_sampling_and_stops(self):
+        engine = SherryEngine()
+        build, _ = engine.make_adapters(None)
+        params = {
+            "temperature": 0.6,
+            "top_p": 0.8,
+            "top_k": 17,
+            "min_p": 0.05,
+            "repetition_penalty": 1.1,
+            "presence_penalty": 0.3,
+            "seed": 37,
+            "stop_token_ids": [71, 248044],
+        }
+        payload = StagePayload(
+            "sampling", OmniRequest(None, params=params), {"input_ids": [2]}
+        )
+        sampling = build(payload).req.sampling_params
+        self.assertEqual(sampling.top_p, 0.8)
+        self.assertEqual(sampling.top_k, 17)
+        self.assertEqual(sampling.min_p, 0.05)
+        self.assertEqual(sampling.repetition_penalty, 1.1)
+        self.assertEqual(sampling.presence_penalty, 0.3)
+        self.assertEqual(sampling.sampling_seed, 37)
+        self.assertEqual(sampling.stop_token_ids, {71, 248044, 248046})
+
     def test_hybrid_state_is_not_reused_as_attention_only(self):
         defaults = SherryEngine().generation_defaults(dtype="bfloat16")
         self.assertTrue(defaults["disable_radix_cache"])

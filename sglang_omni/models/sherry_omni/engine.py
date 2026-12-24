@@ -10,6 +10,7 @@ from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.models.qwen3_omni.request_builders import resolve_seed
 from sglang_omni.models.sherry_omni.thinker import (
     SherryThinker,
     build_request,
@@ -104,18 +105,28 @@ class SherryEngine(SGLangGenerationEngineBuilder[SGLangARRequestData]):
     def make_adapters(self, model):
         def build(payload: StagePayload):
             params = payload.request.params
+            tokenizer = getattr(self, "tokenizer", None)
             sampling = SamplingParams(
                 temperature=float(params.get("temperature", 0.0)),
                 max_new_tokens=int(params.get("max_new_tokens", 832)),
-                stop_token_ids=[248044, 248046],
+                top_p=params.get("top_p", 1.0),
+                top_k=params.get("top_k", -1),
+                min_p=params.get("min_p", 0.0),
+                repetition_penalty=params.get("repetition_penalty", 1.0),
+                presence_penalty=params.get("presence_penalty", 0.0),
+                sampling_seed=resolve_seed(params),
+                stop=params.get("stop"),
+                stop_token_ids={248044, 248046, *(params.get("stop_token_ids") or [])},
             )
-            sampling.normalize(tokenizer=None)
+            sampling.normalize(tokenizer)
+            sampling.verify(248320)
             request = build_request(
                 payload.request_id,
                 payload.data["input_ids"],
                 payload.data.get("clips", []),
                 sampling,
             )
+            request.tokenizer = tokenizer
             return SGLangARRequestData(
                 input_ids=torch.tensor(
                     list(request.origin_input_ids), dtype=torch.long

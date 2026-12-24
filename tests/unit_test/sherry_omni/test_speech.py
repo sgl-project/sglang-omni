@@ -57,6 +57,12 @@ class SpeechTest(unittest.TestCase):
             data = build(payload)
             self.assertEqual(data.req.sampling_params.max_new_tokens, expected)
             self.assertEqual(data.max_new_tokens, expected)
+            self.assertEqual(
+                data.req.sampling_params.repetition_penalty,
+                1.15 if length <= 2 else 1.05,
+            )
+        payload.request.params["talker_repetition_penalty"] = 1.2
+        self.assertEqual(build(payload).req.sampling_params.repetition_penalty, 1.2)
         for invalid in [0, -1, 2049]:
             payload.request.params["talker_max_new_tokens"] = invalid
             with self.assertRaises(ValueError):

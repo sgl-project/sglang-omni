@@ -71,11 +71,19 @@ One speech token therefore gets at most 32 frames (2.56 seconds at
 prediction. It can cut off speech before the model emits its stop token.
 Set `talker_max_new_tokens` to an explicit frame count from 1 to 2,048
 to override it. Speech quality has not been evaluated by listeners.
+One- and two-token answers use a codec repetition penalty of 1.15 instead
+of 1.05. Set `talker_repetition_penalty` to override it. Isolated letters
+and digits can still be pronounced inconsistently.
 
 ## Chat Completions
 
-With the pipeline running behind the OpenAI-compatible server, send the
-same inline WAV part to `/v1/chat/completions`. For example:
+Start the OpenAI-compatible server with the local snapshot:
+
+```shell
+sgl-omni serve --model-path "$SHERRY_MODEL" --host 127.0.0.1 --port 8000
+```
+
+Send the same inline WAV part to `/v1/chat/completions`:
 
 ```python
 import base64
@@ -88,9 +96,14 @@ import httpx
 wav = base64.b64encode(Path(os.environ["SHERRY_WAV"]).read_bytes()).decode()
 request = {
     "model": "SherryOmni 1.0",
-    "messages": [{"role": "user", "content": [
-        {"type": "input_audio", "input_audio": {"data": wav, "format": "wav"}}
-    ]}],
+    "messages": [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_audio", "input_audio": {"data": wav, "format": "wav"}}
+            ],
+        }
+    ],
     "modalities": ["text", "audio"],
     "audio": {"voice": "dave", "format": "pcm"},
     "reasoning_effort": "low",
@@ -98,7 +111,9 @@ request = {
     "max_tokens": 832,
     "stream": True,
 }
-with httpx.stream("POST", os.environ["CHAT_URL"], json=request, timeout=180) as response:
+with httpx.stream(
+    "POST", os.environ["CHAT_URL"], json=request, timeout=180
+) as response:
     response.raise_for_status()
     for line in response.iter_lines():
         if line == "data: [DONE]":
@@ -118,6 +133,10 @@ decision, followed by audio blocks. With `stream: false`, read
 and no audio. Return the assistant call and a `role: "tool"` message with
 the matching `tool_call_id`, then use `tool_choice: "none"` for the reply.
 Only one call per turn is supported.
+
+The Thinker applies the supplied sampling controls and stop strings in
+the native scheduler. A matched stop string is excluded from both the
+visible reply and the Talker input.
 
 ## Thinker only
 

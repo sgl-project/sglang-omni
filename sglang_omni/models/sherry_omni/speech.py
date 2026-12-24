@@ -233,7 +233,8 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
                 )
             # At 12.5 frames/s a single label otherwise has a 164-second
             # decode allowance. Bound generation before streaming, not after.
-            frame_limit = payload.request.params.get(
+            params = payload.request.params
+            frame_limit = params.get(
                 "talker_max_new_tokens", min(2048, 24 + 8 * len(answer))
             )
             if not isinstance(frame_limit, int) or not 1 <= frame_limit <= 2048:
@@ -241,9 +242,11 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
             else:
                 pass
             audio_config = payload.request.metadata.get("audio_config") or {}
-            voice = payload.request.params.get(
-                "voice", audio_config.get("voice", "dave")
-            ).lower()
+            voice = params.get("voice", audio_config.get("voice", "dave")).lower()
+            # note (JoseCarlosGarcia95): A higher penalty reduces repetitive codec runs on labels with little text conditioning.
+            repetition_penalty = params.get(
+                "talker_repetition_penalty", 1.15 if len(answer) <= 2 else 1.05
+            )
             speaker = talker["speaker_id"][voice]
             special = [
                 talker["codec_nothink_id"],
@@ -270,6 +273,7 @@ class SherrySpeech(SGLangGenerationEngineBuilder[SGLangARRequestData]):
                 tokenizer=None,
                 codec_vocab_size=vocab,
                 temperature=0.9,
+                repetition_penalty=repetition_penalty,
                 max_new_tokens=frame_limit,
                 request_id=payload.request_id,
                 codec_bos_id=talker["codec_bos_id"],

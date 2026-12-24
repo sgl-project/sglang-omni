@@ -10,7 +10,9 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 import torch
-from transformers import AutoTokenizer, CohereAsrFeatureExtractor
+from sglang.srt.hf_transformers import get_tokenizer
+from sglang.srt.managers.schedule_batch import FINISH_MATCHED_STR, FINISH_MATCHED_TOKEN
+from transformers import CohereAsrFeatureExtractor
 
 from sglang_omni.models.sherry_omni.audio import SherryAudioEncoder
 from sglang_omni.models.sherry_omni.decision import finish_turn, render_turn
@@ -66,7 +68,7 @@ class SpeechInputEngine(SherryEngine):
         self.encoder = SherryAudioEncoder.from_snapshot(
             root, torch.device("cuda", gpu_id)
         )
-        self.tokenizer = AutoTokenizer.from_pretrained(root, local_files_only=True)
+        self.tokenizer = get_tokenizer(str(root), local_files_only=True)
         settings = json.loads((root / "processor_config.json").read_text())
         self.extract = CohereAsrFeatureExtractor(**settings["feature_extractor"])
 
@@ -103,9 +105,19 @@ class SpeechInputEngine(SherryEngine):
         def decode(data):
             payload = finish(data)
             params = payload.request.params
-            raw = self.tokenizer.decode(
-                payload.data["output_ids"], skip_special_tokens=False
-            )
+            output_ids = payload.data["output_ids"]
+            finish_reason = data.req.finished_reason
+            if isinstance(finish_reason, FINISH_MATCHED_TOKEN) and (
+                output_ids and output_ids[-1] in (params.get("stop_token_ids") or [])
+            ):
+                output_ids = output_ids[:-1]
+            else:
+                pass
+            raw = self.tokenizer.decode(output_ids, skip_special_tokens=False)
+            if isinstance(finish_reason, FINISH_MATCHED_STR):
+                raw = raw.partition(finish_reason.matched)[0]
+            else:
+                pass
             tools = (
                 [] if params.get("tool_choice") == "none" else params.get("tools", [])
             )
