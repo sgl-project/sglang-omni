@@ -87,8 +87,8 @@ class ToolCall(BaseModel):
             raise ValueError(f"Invalid function call for {name}")
         else:
             fields = parameters[name]
-        # Desktop clicks may omit the target description, but never a coordinate.
-        required = fields.keys() - {"element"}
+        # Desktop clicks may omit the target description, but never a coordinate. open_app may omit an empty rest.
+        required = fields.keys() - {"element", "rest"}
         if not required <= arguments.keys() <= fields.keys():
             raise ValueError(f"Unexpected or missing arguments for {name}")
         else:
