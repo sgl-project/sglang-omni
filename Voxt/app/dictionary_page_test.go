@@ -150,7 +150,7 @@ func TestDictionarySettingsTips(t *testing.T) {
 	tips("Terms go to the speech model as words to expect.",
 		fmt.Sprintf("With more than %d terms", compose.GlossaryAllUpTo),
 		fmt.Sprintf("only those in the text, up to %d.", compose.MaxGlossaryTerms),
-		"If you correct a word, it suggests your spelling.")
+		"By default it suggests your spelling for review.")
 	i18n.SetLocale("zh-Hans")
 	defer i18n.SetLocale("en")
 	frames(tt)
@@ -163,12 +163,12 @@ func TestDictionaryControlExplanations(t *testing.T) {
 	english := []string{
 		"Terms go to the speech model as words to expect.",
 		fmt.Sprintf("The language model writes terms as spelled here. With more than %d terms, it uses only those in the text, up to %d.", compose.GlossaryAllUpTo, compose.MaxGlossaryTerms),
-		fmt.Sprintf("For %d seconds after inserting, Voxt reads the text around it. If you correct a word, it suggests your spelling. Nothing it reads is saved or sent.", learn.WatchSeconds),
+		fmt.Sprintf("For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. By default it suggests your spelling for review.", learn.WatchSeconds),
 	}
 	chinese := []string{
 		"让语音识别更容易认出这些词。",
 		fmt.Sprintf("语言模型会按这里的写法输出词条。词条超过 %d 个时，只用文中出现的，最多 %d 个。", compose.GlossaryAllUpTo, compose.MaxGlossaryTerms),
-		fmt.Sprintf("插入后的 %d 秒内，Voxt 会读取插入处附近的文字。你改了某个词，它会建议加入词典。读到的内容不保存，也不发送。", learn.WatchSeconds),
+		fmt.Sprintf("插入后的 %d 秒内，Voxt 在本地检查改正，不保存或发送周围文字。默认会将你的写法列为建议，供你确认。", learn.WatchSeconds),
 	}
 	for _, test := range []struct {
 		name          string
