@@ -16,14 +16,15 @@ import (
 
 // take moves the task on by one event of its requests. It needs link.mu.
 func (r *sgliveRun) take(e sglive.Event) {
-	if e.Type == "user_text" && r.turn.Begins(e) {
+	if r.turn.Begins(e) {
 		// Note (Jiaxin Deng): Try again sends these words, and without the new ones it would do the replaced task.
-		r.snap.Words = append(slices.Clip(r.snap.Words), e.Text)
 		screen := r.replied
 		screen.run, screen.request = r, e.Request
-		screen.did, screen.said, screen.own = &sgliveDid{}, []string{e.Text}, false
+		screen.did, screen.own = &sgliveDid{}, false
+		r.snap.Words = append(slices.Clip(r.snap.Words), screen.said...)
 		r.sent[e.Request], r.left = &screen, false
-		if r.snap.State != harness.Stopping { // it can begin after the user pressed Stop
+		// A stop can end the request before the gateway says anything else of it.
+		if e.Type == "user_text" && r.snap.State != harness.Stopping { // it can begin after the user pressed Stop
 			r.link.hand.Begin(e.Request, &screen)
 		}
 	}

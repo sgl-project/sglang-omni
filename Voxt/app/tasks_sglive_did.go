@@ -78,8 +78,9 @@ func (r *sgliveRun) asked() (asked sgliveAsked) {
 	defer r.link.mu.Unlock()
 	for i, id := range r.turn.Resumes() {
 		screen := r.sent[id]
-		if i == 0 {
-			asked = sgliveAsked{did: screen.did, target: screen.target, field: screen.field}
+		// Resume goes by the newest one that did something: a follow-up can type while the words before it did not.
+		if i == 0 || screen.did.acted() || screen.did.typed.Load() > 0 {
+			asked.did, asked.target, asked.field = screen.did, screen.target, screen.field
 		}
 		asked.said = append(asked.said, screen.said...)
 	}

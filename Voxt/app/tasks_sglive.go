@@ -148,7 +148,7 @@ type sgliveRun struct {
 	screen  sgliveScreen             // where the next words were said
 	left    bool                     // the user is in another app than the one they spoke in
 	press   *sglivePress             // the click that waits for the user's yes
-	replied sgliveScreen             // where the user was at the last answer; needs link.mu
+	replied sgliveScreen             // the last answer, and where the user was; needs link.mu
 }
 
 func (r *sgliveRun) Start()                               {}
@@ -477,6 +477,7 @@ func (r *sgliveRun) Answer(ask string, answers map[string]string) error {
 	request := rand.Text()
 	r.turn.Answered(request)
 	r.replied = r.screen
+	r.replied.said = []string{text}
 	go l.reply(l.client, func(client *sglive.Client) error {
 		return client.Answer(context.Background(), id, request, text)
 	})

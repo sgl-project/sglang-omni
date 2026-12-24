@@ -4,6 +4,7 @@ package main
 // for an action, and Voxt does it. Looks and clicks are in tasks_sglive_press.go.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -26,6 +27,7 @@ type sgliveScreen struct {
 	target proto.App
 	field  string
 	did    *sgliveDid
+	again  int      // the process of did.home, if the app was restarted before Resume; else 0
 	said   []string // the user's words that the request is for
 	own    bool     // Voxt wrote the words of the request
 	looked bool     // a look of the request worked
@@ -49,7 +51,7 @@ func (s *sgliveScreen) home() int {
 	if s.looked || s.did.acted() {
 		return 0
 	}
-	return s.did.home.PID
+	return cmp.Or(s.again, s.did.home.PID)
 }
 
 // spoken is the app where the user said the request, or began the task if they

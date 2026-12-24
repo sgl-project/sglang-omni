@@ -2,9 +2,12 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
@@ -69,6 +72,7 @@ func TestSGLiveResumesWhatAnAnswerBegan(t *testing.T) {
 	}{
 		"a new task":         {words, []string{`< {"request": "r2", "type": "user_text", "text": "` + words + `"}`, `< {"type": "ended", "request": "r1"}`}, false, words},
 		"after an act":       {words, []string{`< {"request": "r2", "type": "user_text", "text": "` + words + `"}`, `< {"type": "ended", "request": "r1"}`}, true, "Look at the screen and do only what is left of this request: " + words},
+		"over at once":       {words, []string{`< {"type": "ended", "request": "r2"}`}, false, words},
 		"not a new task":     {"Friday", []string{`< {"type": "question_answered", "id": 2}`}, false, sendThe},
 		"nobody heard of it": {words, nil, false, sendThe},
 	} {
@@ -152,9 +156,48 @@ func TestSGLiveCardMicrophoneBeginsInTheAppInFront(t *testing.T) {
 	a.speak()
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 	a.pump("the draft", func() bool { return strings.TrimSpace(a.tasksUI.draft) != "" && !a.sess.State.Live() })
+	front, activate := frontmostPID, activateTarget
+	t.Cleanup(func() { frontmostPID, activateTarget = front, activate })
+	var back atomic.Int64
+	frontmostPID = os.Getpid // the click on Send left Voxt in front
+	activateTarget = func(pid int) (bool, time.Duration) { back.Store(int64(pid)); return true, 0 }
 	a.sendTask()
 	a.pump("the second request", func() bool { return item.snap.Result == "Again." })
 	if item.did.home != textEdit || item.target != spoke || spoke.PID == textEdit.PID {
 		t.Errorf("it begins in %+v, and its text goes to %+v", item.did.home, item.target)
+	}
+	if back.Load() != int64(textEdit.PID) {
+		t.Errorf("brought back %d, want TextEdit", back.Load())
+	}
+}
+
+// The app can be restarted before the user resumes. It is still where they spoke.
+func TestSGLiveResumesInARestartedApp(t *testing.T) {
+	again := append(lookAndCall(t, 2), cameTo(`{"result":"done"}`)...)
+	a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(again[:3], []string{sglivetest.Broken}, again)), sendThe)
+	a.pump("the failure", func() bool { return !a.tasks.sending && item.snap.State == harness.Failed })
+	a.pump("the app in front", func() bool { return a.front == item.did.home })
+	item.did.home.PID = 99999
+	a.continueTask(item.id)
+	a.pump("the end", func() bool { return !a.tasks.sending && !item.snap.State.Busy() })
+	if item.snap.Result != "Over." {
+		t.Errorf("state %s, %v", item.snap.State, item.snap.Err)
+	}
+}
+
+// After a restart of Voxt nobody knows what was done, also before a gateway is
+// connected and when the card shows no step.
+func TestSGLiveResumesAfterARestart(t *testing.T) {
+	left := append(lookAndCall(t, 2), cameTo(`{"result":"done"}`)...)
+	left[2] = sendLeft
+	a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(left[:2], []string{sendWhole, sglivetest.Broken}, left)), sendThe)
+	a.pump("the failure", func() bool { return !a.tasks.sending && item.snap.State == harness.Failed })
+	a.leaveTaskRun(item)
+	item.did = nil
+	a.sgliveTypes = func() bool { return false }
+	a.continueTask(item.id)
+	a.pump("the end", func() bool { return !a.tasks.sending && !item.snap.State.Busy() })
+	if item.snap.Result != "Over." {
+		t.Errorf("state %s, %v", item.snap.State, item.snap.Err)
 	}
 }

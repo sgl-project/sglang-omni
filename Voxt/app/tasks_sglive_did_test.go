@@ -108,6 +108,26 @@ func TestSGLiveNeverRepeatsADictation(t *testing.T) {
 	}
 }
 
+// In dictation mode a follow-up can be typed although the words before it were
+// not, and the gateway has not said so yet when the task breaks off.
+func TestSGLiveNeverRepeatsATypedFollowUp(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.sgliveTypes = func() bool { return true }
+	r := sgliveRunning("a", "b")
+	first, second := &sgliveDid{}, &sgliveDid{}
+	r.sent["a"] = &sgliveScreen{did: first, field: "field", said: []string{"Start dictation. A"}}
+	r.sent["b"] = &sgliveScreen{did: second, field: "field", said: []string{"B"}}
+	r.link.take(nil, sglive.Event{Request: "a", Type: "dictation", On: true, Typing: true})
+	item := &taskItem{sglive: true, run: r, did: second}
+	if a.sgliveNoRepeat(item) {
+		t.Error("nothing was typed, and the card does not offer Resume")
+	}
+	second.typed.Store(1)
+	if !a.sgliveNoRepeat(item) {
+		t.Error("the card offers to type the follow-up again")
+	}
+}
+
 // Another card can have left the dictation mode on. It would type Voxt's words.
 func TestSGLiveResumeEndsTheDictationMode(t *testing.T) {
 	click := lookAndCall(t, 2)

@@ -144,7 +144,12 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 	bound := a.task(item.id) != nil
 	sleeping := item.sleeping
 	// The gateway acts in the app in front, and the click on Send left VoxtNew there.
-	front := item.sglive && target.PID != 0 && target.PID != os.Getpid() && frontmostPID() == os.Getpid()
+	// The first look goes only to the app where the user spoke, which need not be the one that takes the text.
+	back := home
+	if back.PID == 0 || isSelf(back) {
+		back = target
+	}
+	front := item.sglive && a.tasks.sendingDraft != "" && back.PID != 0 && !isSelf(back) && frontmostPID() == os.Getpid()
 	a.async(func() {
 		// Idle cleanup may already be checking for services. Let it finish
 		// before starting a new turn on that conversation.
@@ -171,7 +176,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 			run.Close() // a conversation is in one process at a time
 		}
 		if err == nil && front {
-			_, _ = activateTarget(target.PID) // before the words go out: the gateway looks at once
+			_, _ = activateTarget(back.PID) // before the words go out: the gateway looks at once
 		}
 		a.post(func() {
 			draft := a.tasks.sendingDraft
@@ -208,7 +213,11 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 				} else if asked.did == nil {
 					asked.did = sgliveUnknown()
 				}
-				a.aimSGLive(item, sgliveScreen{target: asked.target, field: asked.field, said: asked.said, did: asked.did, own: own})
+				again := 0
+				if app := a.previewApp(); draft == "" && app.BundleID != "" && app.BundleID == asked.did.home.BundleID {
+					again = app.PID // the app can have been restarted since the user spoke
+				}
+				a.aimSGLive(item, sgliveScreen{target: asked.target, field: asked.field, said: asked.said, did: asked.did, again: again, own: own})
 				err = item.run.SayWithBackup(words, context, backupDir)
 			}
 			if err != nil {
@@ -310,7 +319,8 @@ func (a *app) continueTask(id string) {
 	}
 	words, context, said := i18n.T("Go on from where you stopped."), "", item.lastSaid()
 	asked := item.asked()
-	left := a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0)
+	left := a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0 ||
+		asked.did == nil) // an earlier run of Voxt may have acted
 	here := a.sgliveTypes != nil && a.sgliveTypes()
 	if here {
 		if len(asked.said) == 0 {
