@@ -201,6 +201,7 @@ class PrefixCudaGraphRunner:
         new_frames: list[int],
         caches: list[tuple[PrefixCacheRow, PrefixCacheRow]],
         is_final: Sequence[bool] = (),
+        context_rows: Sequence[int | None] = (),
     ) -> torch.Tensor | None:
         """The solve replayed from the smallest tier holding the step's new frames and
         rows; None above the largest tier."""
@@ -246,6 +247,7 @@ class PrefixCudaGraphRunner:
             chunk_size=chunk_size,
             device=self.device,
             is_final=[*is_final, *is_final],
+            context_rows=context_rows,
         )
         contexts: list[torch.Tensor] = []
         for row in twin_caches:

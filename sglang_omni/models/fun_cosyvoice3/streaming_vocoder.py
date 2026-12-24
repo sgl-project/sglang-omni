@@ -12,6 +12,7 @@ the next step (or the stream-done flush) is when they become audio.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections.abc import Callable
@@ -23,7 +24,11 @@ from sglang.srt.utils import is_pin_memory_available
 
 from sglang_omni.models.fun_cosyvoice3.packed_dit import PackedDiT
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
-from sglang_omni.models.fun_cosyvoice3.prefix_cache import BLOCK_FRAMES, PrefixCacheRow
+from sglang_omni.models.fun_cosyvoice3.prefix_cache import (
+    BLOCK_FRAMES,
+    PrefixCacheRow,
+    prompt_prefix_frames,
+)
 from sglang_omni.models.fun_cosyvoice3.stages import (
     CosyVoice3Vocoder,
     FlowBatchInput,
@@ -71,6 +76,15 @@ def upload_prompt(
     return host.to(device, non_blocking=True)
 
 
+def prompt_digest(*tensors: torch.Tensor) -> bytes:
+    """The key under which streams with equal host prompt tensors share cached frames."""
+    digest = hashlib.blake2b(digest_size=16)
+    for tensor in tensors:
+        digest.update(str((tensor.dtype, tuple(tensor.shape))).encode())
+        digest.update(tensor.detach().cpu().contiguous().numpy().data)
+    return digest.digest()
+
+
 def solved_frames(item: FlowBatchInput, *, is_final: bool, token_mel_ratio: int) -> int:
     """Mel frames a hop or a last chunk over item solves, prompt included."""
     token_count = int(item.prompt_token.shape[1]) + int(item.token.shape[1])
@@ -88,6 +102,7 @@ class CosyVoice3StreamState:
     prompt_token: torch.Tensor | None = None
     prompt_feat: torch.Tensor | None = None
     embedding: torch.Tensor | None = None
+    prompt_key: bytes | None = None
     hift_mel: torch.Tensor | None = None
     speech_offset: int = 0
     flow_cache: tuple[PrefixCacheRow, PrefixCacheRow] | None = None
@@ -543,6 +558,10 @@ class FunCosyVoice3StreamingVocoderScheduler(
                 state.prompt_token = upload_prompt(token, device, torch.int32)
                 state.prompt_feat = upload_prompt(feat, device, dtype)
                 state.embedding = upload_prompt(speaker_embedding, device, dtype)
+            if self.vocoder.flow.prefix_pool is None:
+                pass
+            else:
+                state.prompt_key = prompt_digest(token, feat, speaker_embedding)
         elif (
             tuple(token.shape) != tuple(state.prompt_token.shape)
             or tuple(feat.shape) != tuple(state.prompt_feat.shape)
@@ -843,6 +862,21 @@ class FunCosyVoice3StreamingVocoderScheduler(
             )
         return []
 
+    def shared_prompt_frames(self, state: CosyVoice3StreamState, is_final: bool) -> int:
+        """The frames of the stream's prompt it can take from another stream, 0 for
+        none."""
+        # note (XXXXRT): a first chunk that is also the last attends both ways over its whole prompt.
+        if state.prompt_key is None or is_final:
+            return 0
+        else:
+            flow = self.vocoder.flow
+            return prompt_prefix_frames(
+                int(state.prompt_token.shape[1]),
+                lookahead=PRE_LOOKAHEAD_LEN,
+                token_mel_ratio=flow.token_mel_ratio,
+                chunk_size=flow.packed_estimator.chunk_size,
+            )
+
     def flow_step(
         self,
         participants: list[tuple[str, CosyVoice3StreamState]],
@@ -857,6 +891,7 @@ class FunCosyVoice3StreamingVocoderScheduler(
         plain_hops: list[int] = []
         plain_finals: list[int] = []
         flow = self.vocoder.flow
+        spare_rows = self.max_batch_size - len(participants)
         for index, ((_, state), item, final) in enumerate(
             zip(participants, items, is_final, strict=True)
         ):
@@ -867,7 +902,19 @@ class FunCosyVoice3StreamingVocoderScheduler(
             if flow.prefix_pool is None:
                 cache = None
             elif cache is None:
-                cache = self.vocoder.prefix_cache_rows(total_frames)
+                prompt_frames = self.shared_prompt_frames(state, final)
+                is_new_prompt = (
+                    prompt_frames > 0
+                    and state.prompt_key not in flow.prefix_pool.prompts
+                )
+                # note (XXXXRT): a new prompt is a row of the step beside its stream's.
+                if prompt_frames == 0 or (is_new_prompt and spare_rows == 0):
+                    cache = self.vocoder.prefix_cache_rows(total_frames)
+                else:
+                    cache = self.vocoder.prefix_cache_rows_after_prompt(
+                        state.prompt_key, prompt_frames, total_frames
+                    )
+                    spare_rows -= int(is_new_prompt)
             elif not self.vocoder.grow_prefix_cache(cache, total_frames):
                 # Note (Jiaxin Deng): a row the pool cannot hold runs over its
                 # whole history this hop and may re-enter the pool on a later one.

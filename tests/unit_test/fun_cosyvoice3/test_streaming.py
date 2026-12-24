@@ -1087,6 +1087,7 @@ def test_a_last_chunk_and_a_hop_share_a_step_with_the_prefix_pool(
         # No row finds room, so the last chunk and the hop each keep their own Flow call.
         scheduler.vocoder.flow.prefix_pool = object()
         scheduler.vocoder.prefix_cache_rows = lambda total_frames: None
+        scheduler.shared_prompt_frames = lambda state, is_final: 0
     else:
         assert scheduler.vocoder.flow.prefix_pool is None
     scheduler.handle_streaming_new_request("req-b", stream_payload("req-b"))

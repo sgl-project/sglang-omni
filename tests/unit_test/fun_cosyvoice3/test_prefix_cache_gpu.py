@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import gc
+from collections import OrderedDict
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -30,6 +31,7 @@ from sglang_omni.models.fun_cosyvoice3.prefix_cache import (
     compile_forward_prefix,
     grow_rows,
     release_rows,
+    rows_after_prompt,
     solve_flow_euler_prefix,
 )
 from sglang_omni.models.fun_cosyvoice3.prefix_cuda_graph import PrefixCudaGraphRunner
@@ -553,6 +555,7 @@ def test_prefix_layouts_upload_from_pinned_memory_without_blocking(
 def test_grow_rows_takes_nothing_on_a_shortfall() -> None:
     pool = PrefixKVPool.__new__(PrefixKVPool)
     pool.free_blocks = [0, 1, 2]
+    pool.prompts = OrderedDict()
     rows = [PrefixCacheRow(), PrefixCacheRow()]
     assert not grow_rows(pool, rows, [BLOCK_FRAMES * 2, BLOCK_FRAMES * 2])
     assert pool.free_blocks == [0, 1, 2] and rows[0].blocks == []
@@ -861,6 +864,195 @@ def test_prefix_graph_replays_equal_the_eager_solve(compile_prefix: bool) -> Non
         for pool, pair in zip(pools, pair_per_pool):
             release_rows(pool, list(pair))
     assert all(len(pool.free_blocks) == 64 for pool in pools)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("is_replayed", [False, True], ids=["eager", "graphs"])
+def test_streams_past_a_shared_prompt_equal_streams_with_their_own(
+    is_replayed: bool,
+) -> None:
+    """The step that adds a prompt to the pool, for two streams at once, and a later
+    stream over the solved prompt."""
+    estimator = make_estimator()
+    device = torch.device("cuda", torch.cuda.current_device())
+    dtype = torch.bfloat16
+    pool = PrefixKVPool(
+        layer_num=LAYERS,
+        euler_steps=10,
+        head_num=HEADS,
+        head_dim=HEAD_DIM,
+        capacity_frames=96 * BLOCK_FRAMES,
+        device=device,
+        dtype=dtype,
+    )
+    unit = torch.linspace(0, 1, 11, device=device, dtype=dtype)
+    time_span = (1 - torch.cos(unit * 0.5 * torch.pi)).float()
+    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+        estimator.build_modulations(time_span, dtype)
+        references = WholeHistoryReference(time_span)
+    if is_replayed:
+        backend = current_platform.get_device_graph_backend(device)
+        assert backend is not None
+        runner = PrefixCudaGraphRunner(
+            estimator,
+            pool,
+            graphs=SolveGraphCapture(backend, device=device, autocast_dtype=dtype),
+            frame_dtype=torch.float32,
+            speaker_dtype=dtype,
+            cfg_rate=0.7,
+            mel_channels=CHANNELS,
+            speaker_channels=CHANNELS,
+            max_rows=6,
+            hop_frames=4 * CHUNK,
+            min_hop_frames=CHUNK,
+            max_frames=1024,
+        )
+        runner.capture()
+    else:
+        pass
+    torch.manual_seed(3)
+    prompt_frames = {"a": 100, "b": 100, "c": 50, "d": 100}
+    streams = {
+        name: {
+            key: torch.randn(CHANNELS, 300, device=device)
+            for key in ("noise", "mu", "mel_conditioning")
+        }
+        | {"speaker_embeddings": torch.randn(CHANNELS, device=device, dtype=dtype)}
+        for name in prompt_frames
+    }
+    for name in ("b", "d"):
+        streams[name]["speaker_embeddings"] = streams["a"]["speaker_embeddings"]
+        for key in ("noise", "mu", "mel_conditioning"):
+            streams[name][key][:, :100] = streams["a"][key][:, :100]
+
+    def solve(rows: list[tuple[str, int, int, tuple, int | None]]) -> torch.Tensor:
+        inputs = {
+            key: torch.cat(
+                [
+                    streams[name][key][:, start:end].transpose(0, 1)
+                    for name, start, end, _, _ in rows
+                ]
+            ).unsqueeze(0)
+            for key in ("noise", "mu", "mel_conditioning")
+        } | dict(
+            speaker_embeddings=torch.stack(
+                [streams[name]["speaker_embeddings"] for name, *_ in rows]
+            ),
+            time_span=time_span,
+            new_frames=[end - start for _, start, end, _, _ in rows],
+            caches=[pair for *_, pair, _ in rows],
+            context_rows=[context_row for *_, context_row in rows],
+        )
+        if is_replayed:
+            output = runner.run(**inputs)
+            assert output is not None
+            return output
+        else:
+            return solve_flow_euler_prefix(estimator, pool, **inputs, cfg_rate=0.7)
+
+    def own_pair(total: int) -> tuple[PrefixCacheRow, PrefixCacheRow]:
+        pair = (PrefixCacheRow(), PrefixCacheRow())
+        assert grow_rows(pool, list(pair), [total, total])
+        return pair
+
+    def check(name: str, start: int, end: int, actual, expected) -> None:
+        frames = [
+            streams[name][key][:, :end].transpose(0, 1).unsqueeze(0).float()
+            for key in ("noise", "mu", "mel_conditioning")
+        ]
+        speaker = streams[name]["speaker_embeddings"].unsqueeze(0)
+        whole = [
+            references.run(kind, frames[0], frames[1], speaker, frames[2], [end]).solve[
+                0, start:end
+            ]
+            for kind in (torch.float32, dtype)
+        ]
+        assert_within_baseline(name, actual, expected, *whole, SOLVE_ERROR_RATIO)
+
+    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+        totals = {"a": 200, "b": 250, "c": 150}
+        own = {name: own_pair(total) for name, total in totals.items()}
+        expected = solve(
+            [(name, 0, total, own[name], None) for name, total in totals.items()]
+        )[0].split(list(totals.values()))
+        for pair in own.values():
+            release_rows(pool, list(pair))
+        shared = {
+            name: rows_after_prompt(
+                pool, name[0].replace("b", "a").encode(), prompt_frames[name], total
+            )
+            for name, total in totals.items()
+        }
+        assert shared["a"][0].blocks[:2] == shared["b"][0].blocks[:2]
+        prompts = pool.prompts
+        assert not prompts[b"a"].is_solved
+        actual = solve(
+            [
+                ("a", 0, 100, prompts[b"a"].pair, None),
+                ("a", 100, 200, shared["a"], 0),
+                ("b", 100, 250, shared["b"], 0),
+                ("c", 0, 50, prompts[b"c"].pair, None),
+                ("c", 50, 150, shared["c"], 3),
+            ]
+        )[0].split([100, 100, 150, 50, 100])
+        assert prompts[b"a"].is_solved and prompts[b"c"].is_solved
+        for name, part, whole in zip("abc", (1, 2, 4), expected):
+            start = prompt_frames[name]
+            check(name, start, totals[name], actual[part], whole[start:])
+        own_d, own_a = own_pair(200), own_pair(300)
+        solve([("a", 0, 200, own_a, None)])
+        later_expected = solve(
+            [("d", 0, 200, own_d, None), ("a", 200, 300, own_a, None)]
+        )[0]
+        late = rows_after_prompt(pool, b"a", 100, 200)
+        assert late[0].conv_context is not None
+        assert grow_rows(pool, list(shared["a"]), [300, 300])
+        later = solve([("d", 100, 200, late, None), ("a", 200, 300, shared["a"], None)])
+        check("d", 100, 200, later[0, :100], later_expected[100:200])
+        check("a", 200, 300, later[0, 100:], later_expected[200:])
+    for pair in (own_d, own_a, late, *shared.values()):
+        release_rows(pool, list(pair))
+    assert [prompt.reader_count for prompt in prompts.values()] == [0, 0]
+    assert len(pool.free_blocks) == 96 - 2 * (2 + 1)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_prompts_give_up_their_blocks_when_unread_least_recently_used_first() -> None:
+    pool = PrefixKVPool(
+        layer_num=1,
+        euler_steps=1,
+        head_num=1,
+        head_dim=8,
+        capacity_frames=8 * BLOCK_FRAMES,
+        device=torch.device("cuda"),
+        dtype=torch.bfloat16,
+    )
+
+    def stream(key: bytes) -> tuple[PrefixCacheRow, PrefixCacheRow] | None:
+        return rows_after_prompt(pool, key, BLOCK_FRAMES, 2 * BLOCK_FRAMES)
+
+    def solved(key: bytes) -> None:
+        for row in pool.prompts[key].pair:
+            row.committed_frames = BLOCK_FRAMES
+
+    first, second = stream(b"1"), stream(b"2")
+    assert first is not None and second is not None and pool.free_blocks == []
+    assert stream(b"3") is None and list(pool.prompts) == [b"1", b"2"]
+    solved(b"1")
+    solved(b"2")
+    release_rows(pool, list(first))
+    release_rows(pool, list(second))
+    reader = stream(b"1")
+    assert reader is not None and list(pool.prompts) == [b"2", b"1"]
+    # The unread prompt goes first; the one with a reader stays.
+    assert stream(b"3") is not None and list(pool.prompts) == [b"1", b"3"]
+    assert stream(b"4") is None
+    release_rows(pool, list(reader))
+    # A step that failed before it solved its prompt leaves no prompt behind.
+    failed = stream(b"4")
+    assert failed is not None and list(pool.prompts) == [b"3", b"4"]
+    release_rows(pool, list(failed))
+    assert list(pool.prompts) == [b"3"]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
