@@ -45,6 +45,11 @@ ALLOWED_FAILED_DEPENDENCIES: Mapping[tuple[str, str], frozenset[str]] = {
         {"pr-test", "asr-ci", "tts-ci", "mps-ci", "qwen3-omni-ci", "duplex-ci"}
     ),
 }
+# note (0xtoward): PR-only failure hint jobs intentionally skip on non-PR events
+# and only run on pull_request_target when an upstream test job fails.
+PR_ONLY_FAILURE_HINT_JOBS: frozenset[tuple[str, str]] = frozenset(
+    {("omni-ci.yaml", "stale-branch-hint")}
+)
 
 TOKEN_PATTERN = re.compile(
     r"""
@@ -493,6 +498,30 @@ def find_secbot_non_pr_regressions(
             base_results = {gate: "skipped" for gate in gate_jobs}
             for dep in non_gate_deps:
                 base_results[dep] = "success"
+
+            if (filename, job_name) in PR_ONLY_FAILURE_HINT_JOBS:
+                for event in non_pr_events:
+                    if (
+                        evaluate_condition(
+                            condition,
+                            ConditionContext(event, base_results, False, False, False),
+                        )
+                        is not False
+                    ):
+                        issues.append(f"{job_name} must skip on non-PR event {event}")
+                if (
+                    evaluate_condition(
+                        condition,
+                        ConditionContext(
+                            "pull_request_target", base_results, False, True, True
+                        ),
+                    )
+                    is not False
+                ):
+                    issues.append(
+                        f"{job_name} runs while cancelled on pull_request_target"
+                    )
+                continue
 
             for event in non_pr_events:
                 value = evaluate_condition(
