@@ -34,11 +34,19 @@ def sample_top_k_top_p(
     stream_id: int,
     *,
     keep_top_p_crossing_token: bool = False,
+    max_top_k: int | None = None,
+    presorted_logits: torch.Tensor | None = None,
+    presorted_token_ids: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Sample one token per row in fp32.
 
     Acoustic heads exclude the top-p crossing token. Semantic draws retain it;
-    both policies respect top-k and always keep rank 0.
+    both policies respect top-k and always keep rank 0. When provided,
+    ``max_top_k`` must be a static upper bound ``>= top_k.max()`` so slicing
+    after the full-vocabulary softmax never truncates active candidates and
+    avoids host synchronization inside CUDA graphs. ``presorted_logits`` and
+    ``presorted_token_ids`` must come from a descending ``stable=True`` sort of
+    unscaled logits.
     """
     if sampler is not None:
         return sample_codebook_head(
@@ -53,14 +61,25 @@ def sample_top_k_top_p(
         )
     else:
         pass
-    scaled_logits = logits.float() / temperature.float().clamp(
-        min=MINIMUM_TEMPERATURE
-    ).unsqueeze(-1)
-    sorted_logits, sorted_token_ids = torch.sort(scaled_logits, dim=-1, descending=True)
-    cumulative_probabilities = torch.cumsum(
-        torch.softmax(sorted_logits, dim=-1), dim=-1
+    clamped_temperature = (
+        temperature.float().clamp(min=MINIMUM_TEMPERATURE).unsqueeze(-1)
     )
-    ranks = torch.arange(sorted_logits.shape[-1], device=logits.device).unsqueeze(0)
+    if presorted_logits is not None and presorted_token_ids is not None:
+        sorted_logits = presorted_logits / clamped_temperature
+        sorted_token_ids = presorted_token_ids
+    else:
+        scaled_logits = logits.float() / clamped_temperature
+        sorted_logits, sorted_token_ids = torch.sort(
+            scaled_logits, dim=-1, descending=True, stable=True
+        )
+    probabilities = torch.softmax(sorted_logits, dim=-1)
+    if max_top_k is not None and max_top_k < probabilities.shape[-1]:
+        probabilities = probabilities[:, :max_top_k]
+        sorted_token_ids = sorted_token_ids[:, :max_top_k]
+    else:
+        pass
+    cumulative_probabilities = torch.cumsum(probabilities, dim=-1)
+    ranks = torch.arange(probabilities.shape[-1], device=logits.device).unsqueeze(0)
     is_dropped = cumulative_probabilities > top_p.float().unsqueeze(-1)
     if keep_top_p_crossing_token:
         is_dropped[:, 1:] = is_dropped[:, :-1].clone()
@@ -68,13 +87,11 @@ def sample_top_k_top_p(
         pass
     is_dropped |= ranks >= top_k.unsqueeze(-1)
     is_dropped[:, 0] = False
-    probabilities = torch.softmax(
-        sorted_logits.masked_fill(is_dropped, float("-inf")), dim=-1
-    )
+    # Exponential race sampling is invariant to scaling kept probabilities by a
+    # positive per-row constant, so a second softmax over the kept set is redundant.
     exponential_noise = torch.empty_like(probabilities).exponential_(1)
-    sorted_choice = torch.argmax(
-        probabilities / exponential_noise, dim=-1, keepdim=True
-    )
+    scores = (probabilities / exponential_noise).masked_fill_(is_dropped, -1.0)
+    sorted_choice = torch.argmax(scores, dim=-1, keepdim=True)
     return torch.gather(sorted_token_ids, -1, sorted_choice).squeeze(-1)
 
 
@@ -123,6 +140,11 @@ def sample_semantic_with_ras(
     else:
         pass
     candidate_logits = semantic_logits.float()
+    # Positive temperature scaling preserves descending order, so sort once and
+    # reuse the sorted candidates for both the request draw and the RAS draw.
+    sorted_candidate_logits, sorted_candidate_ids = torch.sort(
+        candidate_logits, dim=-1, descending=True, stable=True
+    )
     first_draw = candidate_token_ids[
         sample_top_k_top_p(
             candidate_logits,
@@ -132,6 +154,8 @@ def sample_semantic_with_ras(
             None,
             FIRST_DRAW_STREAM,
             keep_top_p_crossing_token=True,
+            presorted_logits=sorted_candidate_logits,
+            presorted_token_ids=sorted_candidate_ids,
         )
     ]
     row_count = candidate_logits.shape[0]
@@ -147,6 +171,9 @@ def sample_semantic_with_ras(
             None,
             RAS_DRAW_STREAM,
             keep_top_p_crossing_token=True,
+            max_top_k=RAS_TOP_K,
+            presorted_logits=sorted_candidate_logits,
+            presorted_token_ids=sorted_candidate_ids,
         )
     ]
     is_repeat = (previous_main_tokens == first_draw.unsqueeze(-1)).any(dim=-1)
