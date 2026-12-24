@@ -897,7 +897,7 @@ def test_streaming_decoder_respects_prompt_history(
     assert torch.equal(waveform.flatten(), torch.tensor(expected))
 
 
-@pytest.mark.parametrize("prefix_length", [1, 2, 4])
+@pytest.mark.parametrize("prefix_length", [1, 2, 5])
 def test_window_decoder_matches_patchwise_requests_and_release(
     prefix_length: int,
 ) -> None:
@@ -915,16 +915,21 @@ def test_window_decoder_matches_patchwise_requests_and_release(
         window = torch.cat((history, patch), dim=-1)
         expected.append(vae.decode(window)[..., -1:])
         history = window
-    actual = decoder.decode_chunks(
-        patches,
-        ["request"],
-        [context],
-        patch_size=1,
-        prefix_lengths=[prefix_length],
-        audio_samples_per_latent=1,
-    )
-    assert torch.equal(actual, torch.cat(expected, dim=-1))
-    assert decoder.window_history["request"].shape[-1] <= prefix_length - 1
+    actual = [
+        decoder.decode_chunks(
+            chunk,
+            ["request"],
+            [context],
+            patch_size=1,
+            prefix_lengths=[prefix_length],
+            audio_samples_per_latent=1,
+        )
+        for chunk in patches.split([1, 2], dim=-1)
+    ]
+    assert torch.equal(torch.cat(actual, dim=-1), torch.cat(expected, dim=-1))
+    history = decoder.window_history["request"]
+    assert history.shape[-1] <= prefix_length - 1
+    assert history.untyped_storage().nbytes() == history.nbytes
     decoder.release("request")
     assert "request" not in decoder.window_history
     restarted = decoder.decode_chunks(
@@ -940,48 +945,52 @@ def test_window_decoder_matches_patchwise_requests_and_release(
 
 
 @pytest.mark.parametrize(
-    ("max_batch_frames", "call_frames"),
+    ("max_batch_frames", "prefix_lengths", "chunk_frames", "call_frames"),
     [
-        (streaming_vae.MAX_BATCH_FRAMES, [4, 6, 6, 8, 8, 10, 12]),
-        (5, [2, 4, 4, 4, 4, 6, 6, 6, 8, 10]),
+        (streaming_vae.MAX_BATCH_FRAMES, [3] * 4, [2, 2, 2, 8], [4, 8, 12, 12, 24, 96]),
+        # note (abinzzz): The 12-frame limit splits five 6-frame windows into groups of 2, 2 and 1. Each 14-frame window needs its own call.
+        (
+            12,
+            [3, 5, 7, 6],
+            [8, 2, 4],
+            [4, 6, 6] + [8] * 4 + [10] * 7 + [12] * 6 + [14] * 3,
+        ),
     ],
 )
 def test_batched_window_decode(
-    monkeypatch: pytest.MonkeyPatch, max_batch_frames: int, call_frames: list[int]
+    monkeypatch: pytest.MonkeyPatch,
+    max_batch_frames: int,
+    prefix_lengths: list[int],
+    chunk_frames: list[int],
+    call_frames: list[int],
 ) -> None:
     """Every concurrent VoxCPM 1.x stream paid for its own AudioVAE call on each patch."""
     monkeypatch.setattr(streaming_vae, "MAX_BATCH_FRAMES", max_batch_frames)
     vae = TinyDecoder()
-    vae.decode = Mock(
-        side_effect=lambda windows: windows.cumsum(-1).mT.flatten(1).unsqueeze(1)
-    )
+    vae.decoder = CausalTransposeConv1d(3, 1, 25, stride=5, padding=10, bias=False)
+    vae.decoder.weight.data = torch.arange(75.0).view(3, 1, 25)
+    # note (abinzzz): 16-bit floats lose the offset of 1 / 32 in the larger latents, so a history stored in one of them would change the audio.
+    latents = torch.arange(-108 + 1 / 32, 108).view(4, 3, 18)
+    latents[[0, 3], :, :4] = 0
+    # note (abinzzz): Each sample needs at most four earlier latent frames. This decoder has no bias, so zeros can stand for missing prompts.
+    expected = vae.decode(latents)[:, :, 20:]
+    vae.decode = Mock(wraps=vae.decode)
     decoder = BatchedStreamingVAEDecoder(vae, CausalConv1d, CausalTransposeConv1d)
     decoder.decode_policy = "window"
-    # note (abinzzz): Every frame has a decimal place of its own, so the audio shows which frames its window held.
-    digits = torch.tensor([[1, -1], [2, -2], [3, -3]], dtype=torch.float64)
-    latents = digits[:, :, None] * 10 ** torch.arange(10)
-    contexts, *chunks = latents.split([2, 4, 4], dim=-1)
-    audio = torch.cat(
-        [
-            decoder.decode_chunks(
-                chunk,
-                ["cloned", "new", "cloned-too"],
-                [contexts[:1], None, contexts[2:]],
-                patch_size=2,
-                prefix_lengths=[5, 3, 1],
-                audio_samples_per_latent=2,
-            )
-            for chunk in chunks
-        ],
-        dim=-1,
-    )
-    assert torch.equal(audio[:, :, 1::2], -audio[:, :, ::2])
-    assert audio[:, 0, ::2].tolist() == [
-        [111, 1111, 11111, 111111, 1111111, 11111111, 111111111, 1111111111],
-        [200, 2200, 22200, 222200, 2222200, 22222200, 222220000, 2222220000],
-        [300, 3300, 30000, 330000, 3000000, 33000000, 300000000, 3300000000],
+    contexts, *chunks = latents.split([4, *chunk_frames], dim=-1)
+    audio = [
+        decoder.decode_chunks(
+            chunk,
+            ["new", "cloned", "cloned-too", "new-too"],
+            [None, contexts[1:2], contexts[2:3], None],
+            patch_size=2,
+            prefix_lengths=prefix_lengths,
+            audio_samples_per_latent=5,
+        )
+        for chunk in chunks
     ]
-    # note (abinzzz): The first chunk has three windows of 2 frames: one call with 6 frames, or 4 + 2 with a limit of 5.
+    assert torch.equal(torch.cat(audio, dim=-1), expected)
+    assert torch.equal(decoder.window_history["new"], latents[:1, :, -4:])
     assert (
         sorted(call.args[0][:, 0].numel() for call in vae.decode.call_args_list)
         == call_frames
@@ -1033,9 +1042,10 @@ def test_window_decoder_rolls_back_prior_rows_after_failure(monkeypatch) -> None
     vae = TinyDecoder()
     decoder = BatchedStreamingVAEDecoder(vae, CausalConv1d, CausalTransposeConv1d)
     decoder.decode_policy = "window"
-    metadata = {"patch_size": 1, "prefix_lengths": [2], "audio_samples_per_latent": 1}
-    decoder.decode_chunks(torch.ones(1, 1, 1), ["old"], **metadata)
-    before = decoder.window_history["old"].clone()
+    metadata = {"patch_size": 1, "prefix_lengths": [3], "audio_samples_per_latent": 1}
+    before = torch.tensor([[[3.0, 4.0]]])
+    decoder.decode_chunks(before, ["old"], **metadata)
+    decoder.decode_chunks(torch.ones(1, 1, 1), ["waiting"], **metadata)
     original = vae.decode
 
     def fail_late(latents):
@@ -1050,12 +1060,12 @@ def test_window_decoder_rolls_back_prior_rows_after_failure(monkeypatch) -> None
             torch.tensor([[[2.0]], [[9.0]]]),
             ["old", "new"],
             patch_size=1,
-            prefix_lengths=[2, 2],
+            prefix_lengths=[3, 3],
             audio_samples_per_latent=1,
         )
     assert torch.equal(decoder.window_history["old"], before)
-    assert "new" not in decoder.window_history
-    assert decoder.initialized_stream_ids == {"old"}
+    assert decoder.window_history.keys() == {"old", "waiting"}
+    assert decoder.initialized_stream_ids == {"old", "waiting"}
     assert decoder.active_stream_ids is None
 
 
@@ -1130,7 +1140,7 @@ def test_streaming_vae_history_survives_reused_input_and_batch_reordering(
     control.decode_policy = decode_policy
     metadata = {
         "patch_size": 1,
-        "prefix_lengths": [4, 4],
+        "prefix_lengths": [3, 3],
         "audio_samples_per_latent": 2,
     }
     reusable = torch.tensor([[[1.0, 2.0]], [[3.0, 4.0]]])
@@ -1142,17 +1152,20 @@ def test_streaming_vae_history_survives_reused_input_and_batch_reordering(
         first.fill_(-200)
     continuation = torch.tensor([[[5.0]], [[6.0]]])
     actual = decoder.decode_chunks(continuation, ["b", "a"], **metadata)
-    expected = control.decode_chunks(continuation.clone(), ["b", "a"], **metadata)
-    assert torch.equal(actual, expected)
+    # note (abinzzz): The control uses another order and never reuses a name. Otherwise, a history tied to its row or left over from a released stream would go unnoticed.
+    expected = control.decode_chunks(continuation.flip(0), ["a", "b"], **metadata)
+    assert torch.equal(actual, expected.flip(0))
     assert torch.isfinite(expected_first).all()
     decoder.release("a")
-    control.release("a")
     restarted = torch.tensor([[[7.0]]])
-    single_metadata = {**metadata, "prefix_lengths": [4]}
+    single_metadata = {**metadata, "prefix_lengths": [3]}
     assert torch.equal(
         decoder.decode_chunks(restarted, ["a"], **single_metadata),
-        control.decode_chunks(restarted.clone(), ["a"], **single_metadata),
+        control.decode_chunks(restarted, ["c"], **single_metadata),
     )
+    actual = decoder.decode_chunks(continuation, ["b", "a"], **metadata)
+    expected = control.decode_chunks(continuation.flip(0), ["c", "b"], **metadata)
+    assert torch.equal(actual, expected.flip(0))
 
 
 def test_v2_stream_history_survives_reordering_and_offline_decode() -> None:
