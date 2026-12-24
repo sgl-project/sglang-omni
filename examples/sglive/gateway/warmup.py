@@ -40,7 +40,9 @@ async def is_warmable(server: Executor) -> bool:
     if server.claude or not is_own_server(server.base_url):
         return False
     else:
-        prefill = FramePrefill(server.base_url, server.http, server.key_variable)
+        prefill = FramePrefill(
+            server.base_url, server.http, server.emit, server.key_variable
+        )
     try:
         return not await prefill.busy()
     except httpx.TransportError:

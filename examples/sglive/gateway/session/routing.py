@@ -344,7 +344,9 @@ class Routing:
                 adopted = asyncio.Event()
 
                 async def emit(event: dict) -> None:
-                    await adopted.wait()
+                    # The screenshot of a run that is discarded later has been sent all the same.
+                    if event["type"] != "screen_upload":
+                        await adopted.wait()
                     await self.on_executor_event(event)
 
                 executor = self.make_executor(True, emit)
