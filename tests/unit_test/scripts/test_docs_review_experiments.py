@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
@@ -837,3 +838,205 @@ def test_missing_run_ids_cannot_prove_a_manifest_matches(tmp_path):
             "held_out",
             THRESHOLDS,
         )
+
+
+# Cases the view excludes in one arm or both
+
+
+def mark_unknown(run: Path, sample_id: str) -> None:
+    """Give the last finding of this case's saved report a marker neither part of the reviewer writes."""
+    path = run / sample_id / "report.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["findings"][-1]["change_relation"] = "worsened"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+
+def test_a_case_excluded_in_the_candidate_only_is_left_out_of_both_arms(
+    tmp_path: Path,
+) -> None:
+    """The candidate's own unattributable case once counted against neither arm's pairing: the candidate would have dropped a case the baseline missed and gained recall from it."""
+    cases = [make_case("a"), make_case("b")]
+    base_run = arm_run(tmp_path / "base", cases, {"a"}, {})
+    cand_run = arm_run(tmp_path / "cand", cases, {"a", "b"}, {})
+    mark_unknown(cand_run, "b")
+
+    comparison = compare_arms(
+        cases,
+        base_run,
+        cand_run,
+        manifest(base_run, cases, "base"),
+        manifest(cand_run, cases, "cand"),
+        "held_out",
+        THRESHOLDS,
+    )
+
+    assert comparison.excluded_cases == {
+        "baseline": {},
+        "candidate": {"b": "unknown source: 1 findings could not be attributed"},
+    }
+    assert comparison.unpaired_cases == {"baseline": [], "candidate": ["b"]}
+    for arm in (comparison.baseline, comparison.candidate):
+        assert arm.paired_case_count == 1
+        assert (
+            arm.true_positive_count,
+            arm.false_positive_count,
+            arm.false_negative_count,
+        ) == (1, 0, 0)
+        assert arm.recall == 1.0
+    assert (
+        comparison.baseline.excluded_case_count,
+        comparison.candidate.excluded_case_count,
+    ) == (0, 1)
+    assert comparison.candidate.excluded_by_reason == {"unknown source": 1}
+    assert comparison.baseline.excluded_by_reason == {}
+    # The model review completed: the exclusion is not a failure.
+    assert comparison.candidate.completion_rate == 1.0
+    assert comparison.candidate.failure_reasons == {}
+    assert comparison.case_deltas == []
+    assert comparison.cases_with_more_caught == 0
+    assert any(
+        "candidate arm only, so left out of both arms: b" in note
+        for note in comparison.notes
+    )
+    assert "| excluded_case_count | 0 | 1 |" in render_comparison(comparison)
+
+
+def test_a_case_excluded_in_both_arms_or_absent_from_both_runs_is_not_paired(
+    tmp_path: Path,
+) -> None:
+    cases = [make_case("a"), make_case("b"), make_case("absent")]
+    base_run = arm_run(tmp_path / "base", cases[:2], {"a", "b"}, {})
+    cand_run = arm_run(tmp_path / "cand", cases[:2], {"a"}, {"a": 1})
+    mark_unknown(base_run, "b")
+    mark_unknown(cand_run, "b")
+
+    comparison = compare_arms(
+        cases,
+        base_run,
+        cand_run,
+        manifest(base_run, cases, "base"),
+        manifest(cand_run, cases, "cand"),
+        "held_out",
+        THRESHOLDS,
+    )
+
+    reason = "unknown source: 1 findings could not be attributed"
+    assert comparison.excluded_cases == {
+        "baseline": {"b": reason},
+        "candidate": {"b": reason},
+    }
+    assert comparison.unpaired_cases == {
+        "baseline": ["b", "absent"],
+        "candidate": ["b", "absent"],
+    }
+    for arm in (comparison.baseline, comparison.candidate):
+        assert (arm.case_count, arm.paired_case_count, arm.excluded_case_count) == (
+            3,
+            1,
+            1,
+        )
+        assert arm.failure_reasons == {"no output": 1}
+    assert comparison.candidate.false_positive_count == 1
+    assert not any("arm only" in note for note in comparison.notes)
+
+
+# Per case and arm: whether the review completed, an unknown finding, a hit, a false positive.
+ARM_STATES = (
+    "hit",
+    "miss_with_false_positive",
+    "unknown_hit",
+    "unknown_miss",
+    "failed",
+)
+
+
+def arm_of_states(root: Path, cases: list[ReplayCase], states: list[str]) -> Path:
+    run = arm_run(
+        root,
+        cases,
+        {c.sample_id for c, s in zip(cases, states) if s in ("hit", "unknown_hit")},
+        {
+            c.sample_id: 1
+            for c, s in zip(cases, states)
+            if s == "miss_with_false_positive"
+        },
+        failed={c.sample_id for c, s in zip(cases, states) if s == "failed"},
+    )
+    for case, state in zip(cases, states):
+        if state.startswith("unknown"):
+            mark_unknown(run, case.sample_id)
+        else:
+            pass
+    return run
+
+
+def reference_arms(
+    pairs: list[tuple[str, str]],
+) -> dict[str, dict[str, object]]:
+    """Counted from the states alone, without the scoring code: pair only cases valid in both arms."""
+    valid = {"hit", "miss_with_false_positive"}
+    paired = [i for i, (b, c) in enumerate(pairs) if b in valid and c in valid]
+    expected = {}
+    for role, position in (("baseline", 0), ("candidate", 1)):
+        states = [pair[position] for pair in pairs]
+        tp = sum(states[i] == "hit" for i in paired)
+        expected[role] = {
+            "counts": (
+                tp,
+                sum(states[i] == "miss_with_false_positive" for i in paired),
+                len(paired) - tp,
+            ),
+            "paired": len(paired),
+            "excluded": sorted(
+                f"c{i}" for i, s in enumerate(states) if s.startswith("unknown")
+            ),
+            "unpaired": [f"c{i}" for i, s in enumerate(states) if s not in valid],
+            "failed": sum(s == "failed" for s in states),
+        }
+    return expected
+
+
+@pytest.mark.parametrize(
+    "pairs",
+    [
+        *([pair] for pair in itertools.product(ARM_STATES, repeat=2)),
+        list(itertools.product(ARM_STATES, repeat=2)),
+    ],
+    ids=[
+        *(f"{b}-{c}" for b, c in itertools.product(ARM_STATES, repeat=2)),
+        "every pair at once",
+    ],
+)
+def test_each_arm_is_scored_only_on_the_cases_valid_in_both(
+    tmp_path: Path, pairs: list[tuple[str, str]]
+) -> None:
+    """Every per-case combination of the two arms, alone and all together: no arm's figures include a case excluded or failed in either arm."""
+    cases = [make_case(f"c{i}") for i in range(len(pairs))]
+    base_run = arm_of_states(tmp_path / "base", cases, [b for b, _ in pairs])
+    cand_run = arm_of_states(tmp_path / "cand", cases, [c for _, c in pairs])
+
+    comparison = compare_arms(
+        cases,
+        base_run,
+        cand_run,
+        manifest(base_run, cases, "base"),
+        manifest(cand_run, cases, "cand"),
+        "held_out",
+        THRESHOLDS,
+    )
+
+    expected = reference_arms(pairs)
+    for role, arm in (
+        ("baseline", comparison.baseline),
+        ("candidate", comparison.candidate),
+    ):
+        assert (
+            arm.true_positive_count,
+            arm.false_positive_count,
+            arm.false_negative_count,
+        ) == expected[role]["counts"]
+        assert arm.paired_case_count == expected[role]["paired"]
+        assert sorted(comparison.excluded_cases[role]) == expected[role]["excluded"]
+        assert arm.excluded_case_count == len(expected[role]["excluded"])  # type: ignore[arg-type]
+        assert comparison.unpaired_cases[role] == expected[role]["unpaired"]
+        assert sum(arm.failure_reasons.values()) == expected[role]["failed"]

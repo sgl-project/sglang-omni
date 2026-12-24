@@ -5,7 +5,9 @@
   counted them, kept to reproduce them. It must equal rescore on the same
   labels and protocol.
 - model_only: the findings of the model reviewer, on the technical labels:
-  the reviewer itself, and the view of an ablation.
+  the reviewer itself, and the view of an ablation. A case with any
+  finding of unknown source leaves this view as a whole, labels and
+  findings, and is counted as excluded for that reason.
 - audit_only: the findings of the deterministic audit (audit.py), on labels
   of the audit's own rules. Without such labels it reports counts only and
   marks every metric not computable.
@@ -99,6 +101,9 @@ HEAD_MISMATCH = "head mismatch"
 FRESH_REPLAY = "needs a fresh replay"
 INPUT_UNVERIFIED = "input unverified"
 INCOMPLETE_REVIEW = "incomplete review"
+# A complete case model_only leaves out: a finding it cannot attribute could be
+# the model's, so neither its labels nor its findings can be scored fairly.
+UNKNOWN_SOURCE = "unknown source"
 
 
 @dataclass(kw_only=True)
@@ -250,12 +255,17 @@ class CommonSampleFigures(BaseModel):
 
 @dataclass(kw_only=True)
 class ViewCase:
-    """How one case scores in one view."""
+    """How one case scores in one view.
+
+    complete is the model review's own state, the same in every view;
+    excluded is why this view leaves a complete case out, and then result is None.
+    """
 
     sample_id: str
     split: Split
     complete: bool
     result: CaseResult | None
+    excluded: str = ""
     out_of_scope: list[str] = field(default_factory=list)
     pending_scope: list[str] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
@@ -381,6 +391,12 @@ def score_view_case(
             pass
     if not view_case.complete:
         return view_case
+    elif view == "model_only" and view_case.unknown:
+        view_case.excluded = (
+            f"{UNKNOWN_SOURCE}: {len(view_case.unknown)} findings could not be "
+            "attributed"
+        )
+        return view_case
     else:
         pass
     filtered = report.model_copy(update={"findings": kept})
@@ -465,28 +481,37 @@ def figures_of(
 
     statuses gives every dataset case of the split and whether it was scored
     ("complete") or why not; without it the declared cases are the ones the
-    view saw.
+    view saw. A complete case this view excludes counts under its own reason.
     """
-    complete = [c for c in cases if c.complete and c.result is not None]
+    complete = [c for c in cases if c.complete]
+    effective = [c for c in complete if c.result is not None]
     if statuses is None:
         statuses = {
             (c.sample_id, c.head_commit_sha): (
-                "complete" if c.complete and c.result is not None else INCOMPLETE_REVIEW
+                "complete" if c.complete else INCOMPLETE_REVIEW
             )
             for c in cases
         }
     else:
         pass
-    declared = len(statuses)
+    view_statuses = dict(statuses)
+    for c in complete:
+        if c.result is None:
+            view_statuses[(c.sample_id, c.head_commit_sha)] = c.excluded.split(":", 1)[
+                0
+            ]
+        else:
+            pass
+    declared = len(view_statuses)
     excluded_by_reason = dict(
-        sorted(Counter(s for s in statuses.values() if s != "complete").items())
+        sorted(Counter(s for s in view_statuses.values() if s != "complete").items())
     )
     technical_coverage = dict(
         declared_case_count=declared,
-        effective_case_count=len(complete),
-        excluded_case_count=declared - len(complete),
+        effective_case_count=len(effective),
+        excluded_case_count=declared - len(effective),
         excluded_by_reason=excluded_by_reason,
-        effective_coverage=metric(len(complete), declared, "declared cases"),
+        effective_coverage=metric(len(effective), declared, "declared cases"),
     )
     by_source: dict[str, int] = {}
     for c in cases:
@@ -494,12 +519,18 @@ def figures_of(
             by_source[source] = by_source.get(source, 0) + count
     scored_findings = sum(
         len(c.result.report.findings) - len(c.result.ignored)
-        for c in complete
+        for c in effective
         if c.result is not None
     )
     warnings: list[str] = []
     unknown_count = sum(len(c.unknown) for c in cases)
-    if unknown_count and view in ("model_only", "audit_only"):
+    unknown_cases = sum(1 for c in complete if c.result is None)
+    if unknown_count and view == "model_only":
+        warnings.append(
+            f"{unknown_count} findings of unknown source are left out of this view, "
+            f"and with them {unknown_cases} complete cases as a whole"
+        )
+    elif unknown_count and view == "audit_only":
         warnings.append(
             f"{unknown_count} findings of unknown source are left out of this view"
         )
@@ -516,7 +547,7 @@ def figures_of(
         pending_scope_finding_count=sum(len(c.pending_scope) for c in cases),
         unknown_source_finding_count=unknown_count,
         undecided_finding_count=sum(
-            len(c.result.undecided) for c in complete if c.result is not None
+            len(c.result.undecided) for c in effective if c.result is not None
         ),
         merged_duplicate_count=sum(len(c.merged) for c in cases),
         finding_count_by_source=by_source,
@@ -625,7 +656,7 @@ def figures_of(
     else:
         pass
     evaluation: EvaluationReport = evaluate_samples(
-        [c.result.sample for c in complete if c.result is not None], thresholds
+        [c.result.sample for c in effective if c.result is not None], thresholds
     )
     tp = evaluation.true_positive_count
     fp = evaluation.false_positive_count
@@ -640,7 +671,7 @@ def figures_of(
         precision=precision,
         recall=recall,
         f1=f1_of(precision, recall),
-        false_positives_per_case=metric(fp, len(complete), "complete cases"),
+        false_positives_per_case=metric(fp, len(effective), "effective cases"),
         warnings=warnings,
         **technical_coverage,  # type: ignore[arg-type]
     )
@@ -929,7 +960,14 @@ def score_views(
                     "merged_duplicates": view_case.merged,
                 }
                 if view_case.result is not None
-                else {"incomplete": True}
+                else (
+                    {
+                        "excluded": view_case.excluded,
+                        "unknown_source": view_case.unknown,
+                    }
+                    if view_case.complete
+                    else {"incomplete": True}
+                )
             )
         case_rows.append(row)
     figures: list[ViewFigures] = []
@@ -1030,14 +1068,10 @@ def score_views(
 
 
 def case_key_sets(cases: list[ViewCase]) -> tuple[frozenset, frozenset]:
-    """The (sample id, head) of every case a view saw, and of those it scored."""
+    """The (sample id, head) of every case a view saw, and of those whose model review completed."""
     return (
         frozenset((c.sample_id, c.head_commit_sha) for c in cases),
-        frozenset(
-            (c.sample_id, c.head_commit_sha)
-            for c in cases
-            if c.complete and c.result is not None
-        ),
+        frozenset((c.sample_id, c.head_commit_sha) for c in cases if c.complete),
     )
 
 
@@ -1051,7 +1085,8 @@ def check_same_denominators(
     the (sample id, head) of the cases seen and of those complete) so must
     the cases themselves: equal counts of other cases, or of the same cases
     at other heads, are not the same denominator. A view's own effective
-    sample (ViewFigures.effective_case_count) may differ and is reported.
+    sample (ViewFigures.effective_case_count) may differ, by the cases it
+    excludes, and is reported with the reasons.
     """
     by_split: dict[str, set[tuple[int, int]]] = {}
     for figure in figures:
@@ -1206,7 +1241,7 @@ def render_views(result: ViewsResult) -> str:
             "",
             "## Effective samples",
             "",
-            "Declared: the dataset's cases. Effective: the cases a view's figures count.",
+            "Declared: the dataset's cases. Effective: the cases a view's figures count. Coverage: effective over declared.",
             "",
             "| view | split | effective/declared | coverage | excluded |",
             "| --- | --- | --- | --- | --- |",
@@ -1308,7 +1343,8 @@ def render_views(result: ViewsResult) -> str:
     lines.append(
         "n/c: not computable; `views.json` gives the reason. legacy repeats the "
         "published scoring; model_only scores the model reviewer on the technical "
-        "labels; audit_only needs labels of the audit's rules. There is no "
+        "labels and leaves out every case with a finding of unknown source; "
+        "audit_only needs labels of the audit's rules. There is no "
         "end-to-end view yet: it waits for final audit labels."
     )
     warnings = sorted(

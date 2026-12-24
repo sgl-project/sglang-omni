@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import zlib
 from dataclasses import replace
@@ -258,18 +259,25 @@ def test_a_native_source_field_wins_and_evidence_does_not_change_it(
     ]
 
 
-def write_with_natives(
-    tmp_path: Path, findings: list[Finding], natives: list[str | None]
-) -> Path:
+def raw_report(
+    findings: list[Finding], natives: list[str | None], complete: bool = True
+) -> dict[str, object]:
     """A saved report whose findings carry these finding_source fields; None leaves one out."""
-    raw = json.loads(make_report(findings).model_dump_json())
+    raw = json.loads(make_report(findings, complete=complete).model_dump_json())
     for item, native in zip(raw["findings"], natives, strict=True):
         if native is not None:
             item["finding_source"] = native
         else:
             pass
+    return raw
+
+
+def write_with_natives(
+    tmp_path: Path, findings: list[Finding], natives: list[str | None]
+) -> Path:
+    """A saved report whose findings carry these finding_source fields; None leaves one out."""
     path = tmp_path / "report.json"
-    path.write_text(json.dumps(raw), encoding="utf-8")
+    path.write_text(json.dumps(raw_report(findings, natives)), encoding="utf-8")
     return path
 
 
@@ -481,11 +489,18 @@ def test_a_case_missing_from_the_source_records_is_unknown_not_guessed(
         [case], run, THRESHOLDS, LINES_V1, source_records=SourceRecords()
     )
 
-    assert (
-        figure(result.figures, "model_only", "held_out").unknown_source_finding_count
-        == 1
+    model_only = figure(result.figures, "model_only", "held_out")
+    assert model_only.unknown_source_finding_count == 1
+    # The case leaves model_only as a whole: its label is no miss of the model.
+    assert counts(model_only) == (0, 0, 0)
+    assert (model_only.effective_case_count, model_only.excluded_by_reason) == (
+        0,
+        {"unknown source": 1},
     )
-    assert counts(figure(result.figures, "model_only", "held_out")) == (0, 0, 1)
+    assert result.cases[0]["views"]["model_only"] == {  # type: ignore[index]
+        "excluded": "unknown source: 1 findings could not be attributed",
+        "unknown_source": [finding_key(model("DOCS_MATCH_CODE", 5, PORT_CLAIM))],
+    }
     # legacy scores every finding whatever its source, as the published figures did.
     assert counts(figure(result.figures, "legacy", "held_out")) == (1, 0, 0)
 
@@ -1278,6 +1293,425 @@ def test_the_common_sample_repeats_the_views_when_they_scored_the_same_cases(
             common["false_positive_count"],
             common["false_negative_count"],
         ) == counts(f)
+
+
+# A case model_only cannot attribute leaves the view as a whole
+
+UNRELATED_CLAIM = "Unrelated wording about caching layers."
+
+
+def test_model_only_excludes_the_entire_unknown_case(tmp_path: Path) -> None:
+    """model_only used to count the label of a case whose findings it could not attribute as a miss of the model."""
+    known, unknown = make_case("known"), make_case("unknown")
+    run = write_run(
+        tmp_path / "run",
+        [
+            (known, make_report([model("DOCS_MATCH_CODE", 5, PORT_CLAIM)])),
+            (unknown, make_report([audit_pe()])),
+        ],
+    )
+    sources = recover_run_sources(run, ["known"])
+    result = score_views(
+        [known, unknown], run, THRESHOLDS, LINES_V1, source_records=sources
+    )
+    assert counts(figure(result.figures, "legacy", "held_out")) == (1, 1, 1)
+    assert counts(figure(result.figures, "model_only", "held_out")) == (1, 0, 0)
+
+
+def test_model_only_reports_the_excluded_unknown_case(tmp_path: Path) -> None:
+    """The excluded case is counted with its reason, the views do not refuse the run, and the common sample shrinks to the case both views score."""
+    known, unknown = make_case("known"), make_case("unknown")
+    run = write_run(
+        tmp_path / "run",
+        [
+            (known, make_report([model("DOCS_MATCH_CODE", 5, PORT_CLAIM)])),
+            (unknown, make_report([audit_pe()])),
+        ],
+    )
+    result = score_views(
+        [known, unknown],
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=recover_run_sources(run, ["known"]),
+    )
+
+    model_only = figure(result.figures, "model_only", "held_out")
+    # The run-level denominators stay the same in every view.
+    assert (model_only.case_count, model_only.complete_case_count) == (2, 2)
+    # The view's own effective sample leaves the unknown case out, with its reason.
+    assert (model_only.declared_case_count, model_only.effective_case_count) == (2, 1)
+    assert model_only.excluded_case_count == 1
+    assert model_only.excluded_by_reason == {"unknown source": 1}
+    assert model_only.effective_coverage.value == 0.5
+    # Its labels and findings are in no figure, and one case divides the false positives.
+    assert model_only.false_positives_per_case.value == 0.0
+    assert model_only.scored_finding_count == 1
+    # legacy scores unknown findings, so it keeps both cases.
+    legacy = figure(result.figures, "legacy", "held_out")
+    assert (legacy.effective_case_count, legacy.excluded_by_reason) == (2, {})
+    # Compared on common cases, the technical views share only the known case.
+    [held_out] = [c for c in result.common_sample if c.split == "held_out"]
+    assert held_out.common_case_count == 1
+    assert held_out.coverage.value == 0.5
+    assert held_out.figures["legacy"]["true_positive_count"] == 1
+    assert held_out.figures["legacy"]["false_negative_count"] == 0
+    assert held_out.figures["legacy"]["effective_case_count"] == 2
+
+
+@pytest.mark.parametrize(
+    "findings, natives, rerun, model_only_counts, excluded, legacy_counts",
+    [
+        (
+            [audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            [None, None],
+            None,
+            (1, 0, 0),
+            {},
+            (1, 1, 0),
+        ),
+        (
+            [
+                model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
+                model("OTHER", 40, UNRELATED_CLAIM),
+            ],
+            [None, "someone"],
+            None,
+            (0, 0, 0),
+            {"unknown source": 1},
+            (1, 1, 0),
+        ),
+        (
+            [model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            ["someone"],
+            None,
+            (0, 0, 0),
+            {"unknown source": 1},
+            (1, 0, 0),
+        ),
+        (
+            [audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            ["deterministic_audit", None],
+            None,
+            (1, 0, 0),
+            {},
+            (1, 1, 0),
+        ),
+        (
+            [model("DOCS_MATCH_CODE", 5, PORT_CLAIM), audit_pe()],
+            ["model_reviewer", None],
+            None,
+            (0, 0, 0),
+            {"unknown source": 1},
+            (1, 1, 0),
+        ),
+        (
+            [audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            [None, None],
+            [],
+            (0, 0, 0),
+            {"unknown source": 1},
+            (1, 1, 0),
+        ),
+        ([], [], [], (0, 0, 1), {}, (0, 0, 1)),
+    ],
+    ids=[
+        "all known",
+        "mixed known and unknown",
+        "all unknown",
+        "partial native sources that the marker completes",
+        "partial native sources the marker cannot complete",
+        "the audit re-run does not reproduce the report",
+        "an empty report whose audit re-run is verified",
+    ],
+)
+def test_a_case_leaves_model_only_exactly_when_a_finding_has_no_known_source(
+    tmp_path: Path,
+    findings: list[Finding],
+    natives: list[str | None],
+    rerun: list[Finding] | None,
+    model_only_counts: tuple[int, int, int],
+    excluded: dict[str, int],
+    legacy_counts: tuple[int, int, int],
+) -> None:
+    """model_only once scored the attributable findings of such a case and counted its labels as misses; legacy must stay as it was."""
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, raw_report(findings, natives))])
+    sources = recover_run_sources(
+        run,
+        ["s"],
+        audit_rerun_for=(
+            None
+            if rerun is None
+            else lambda sample_id: lambda report: AuditRerun(
+                findings=rerun, input_hash_check="matched"
+            )
+        ),
+    )
+
+    result = score_views([case], run, THRESHOLDS, LINES_V1, source_records=sources)
+
+    model_only = figure(result.figures, "model_only", "held_out")
+    assert counts(model_only) == model_only_counts
+    assert model_only.excluded_by_reason == excluded
+    assert model_only.effective_case_count == (0 if excluded else 1)
+    assert (model_only.case_count, model_only.complete_case_count) == (1, 1)
+    row = result.cases[0]["views"]["model_only"]  # type: ignore[index]
+    assert ("excluded" in row) is bool(excluded)
+    assert ("matched" in row) is not bool(excluded)
+    assert counts(figure(result.figures, "legacy", "held_out")) == legacy_counts
+    if not findings:
+        # An empty report proves nothing alone; the verified re-run does, and it is scored.
+        assert result.audit_execution == {"executed_without_findings": 1}
+    else:
+        pass
+
+
+def test_no_effective_case_leaves_model_only_not_computable_over_the_whole_split(
+    tmp_path: Path,
+) -> None:
+    """With every case of a split excluded, failed or without a report, model_only must report nothing it cannot support and keep every dataset case declared."""
+    unknown, failed, absent = (
+        make_case("unknown"),
+        make_case("failed"),
+        make_case("absent"),
+    )
+    run = write_run(
+        tmp_path / "run",
+        [
+            (unknown, raw_report([model("DOCS_MATCH_CODE", 5, PORT_CLAIM)], ["x"])),
+            (failed, make_report([], complete=False)),
+        ],
+    )
+    cases = [unknown, failed, absent]
+
+    result = score_views(
+        cases,
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=recover_run_sources(run, ["unknown", "failed"]),
+    )
+
+    model_only = figure(result.figures, "model_only", "held_out")
+    assert counts(model_only) == (0, 0, 0)
+    assert (model_only.declared_case_count, model_only.effective_case_count) == (3, 0)
+    assert model_only.excluded_by_reason == {
+        "incomplete review": 1,
+        "no report": 1,
+        "unknown source": 1,
+    }
+    assert model_only.effective_coverage.value == 0.0
+    for value in (
+        model_only.precision,
+        model_only.recall,
+        model_only.f1,
+        model_only.false_positives_per_case,
+    ):
+        assert value.value == "not_computable" and value.reason
+    assert model_only.false_positives_per_case.reason == "no effective cases"
+    legacy = figure(result.figures, "legacy", "held_out")
+    assert (legacy.declared_case_count, legacy.effective_case_count) == (3, 1)
+    assert legacy.excluded_by_reason == {"incomplete review": 1, "no report": 1}
+    assert counts(legacy) == (1, 0, 0)
+    [held_out] = [c for c in result.common_sample if c.split == "held_out"]
+    assert (held_out.declared_case_count, held_out.common_case_count) == (3, 0)
+    assert held_out.figures["model_only"]["true_positive_count"] is None
+    text = render_views(result)
+    assert (
+        "| model_only | held_out | 0/3 | 0.00 | incomplete review 1, no report 1, "
+        "unknown source 1 |" in text
+    )
+    assert (
+        "1 findings of unknown source are left out of this view, and with them 1 complete cases as a whole"
+        in text
+    )
+
+
+def test_views_json_and_views_md_name_the_excluded_case(tmp_path: Path) -> None:
+    """views.json and views.md must say which case model_only left out and why, against the whole split."""
+    known, unknown = make_case("known"), make_case("unknown")
+    run = write_run(
+        tmp_path / "run",
+        [
+            (known, make_report([model("DOCS_MATCH_CODE", 5, PORT_CLAIM)])),
+            (unknown, raw_report([model("DOCS_MATCH_CODE", 5, PORT_CLAIM)], ["x"])),
+        ],
+    )
+    sources = tmp_path / "finding_sources.json"
+    sources.write_text(
+        recover_run_sources(run, ["known", "unknown"]).model_dump_json(),
+        encoding="utf-8",
+    )
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([c.model_dump(mode="json") for c in (known, unknown)]),
+        encoding="utf-8",
+    )
+
+    assert (
+        main(
+            [
+                "views",
+                "--cases",
+                str(cases_file),
+                "--run",
+                str(run),
+                "--sources",
+                str(sources),
+                "--output-directory",
+                str(tmp_path / "views"),
+            ]
+        )
+        == 0
+    )
+
+    saved = json.loads((tmp_path / "views" / "views.json").read_text(encoding="utf-8"))
+    model_only = next(
+        f
+        for f in saved["figures"]
+        if (f["view"], f["split"]) == ("model_only", "held_out")
+    )
+    assert {
+        name: model_only[name]
+        for name in (
+            "declared_case_count",
+            "effective_case_count",
+            "excluded_case_count",
+            "excluded_by_reason",
+        )
+    } == {
+        "declared_case_count": 2,
+        "effective_case_count": 1,
+        "excluded_case_count": 1,
+        "excluded_by_reason": {"unknown source": 1},
+    }
+    assert model_only["effective_coverage"]["value"] == 0.5
+    rows = {row["sample_id"]: row["views"]["model_only"] for row in saved["cases"]}
+    assert rows["unknown"]["excluded"].startswith("unknown source: 1 findings")
+    assert "excluded" not in rows["known"]
+    text = (tmp_path / "views" / "views.md").read_text(encoding="utf-8")
+    assert "| model_only | held_out | 1/2 | 0.50 | unknown source 1 |" in text
+    assert "| legacy | held_out | 2/2 | 1.00 | none |" in text
+    assert "| held_out | 1/2 | 0.50 |" in text
+
+
+# Each case of the property test: (labeled, hit, false positive, unknown finding, complete).
+CASE_STATES = list(itertools.product((False, True), repeat=5))
+
+
+def state_report(state: tuple[bool, bool, bool, bool, bool]) -> dict[str, object]:
+    labeled, hit, false_positive, unknown, complete = state
+    findings: list[Finding] = []
+    natives: list[str | None] = []
+    if hit:
+        findings.append(model("DOCS_MATCH_CODE", 5, PORT_CLAIM))
+        natives.append(None)
+    else:
+        pass
+    if false_positive:
+        findings.append(model("OTHER", 40, UNRELATED_CLAIM))
+        natives.append(None)
+    else:
+        pass
+    if unknown:
+        findings.append(model("OTHER", 60, "Another unrelated remark on logging."))
+        natives.append("someone")
+    else:
+        pass
+    return raw_report(findings, natives, complete=complete)
+
+
+def reference_figures(
+    states: list[tuple[bool, bool, bool, bool, bool]], view: str
+) -> dict[str, object]:
+    """Counted from the states alone, without the scoring code."""
+    tp = fp = fn = effective = 0
+    reasons: dict[str, int] = {}
+    for labeled, hit, false_positive, unknown, complete in states:
+        if not complete:
+            reasons["incomplete review"] = reasons.get("incomplete review", 0) + 1
+            continue
+        elif view == "model_only" and unknown:
+            reasons["unknown source"] = reasons.get("unknown source", 0) + 1
+            continue
+        else:
+            effective += 1
+        tp += labeled and hit
+        fn += labeled and not hit
+        fp += false_positive + (hit and not labeled) + (view == "legacy" and unknown)
+    return {
+        "counts": (tp, fp, fn),
+        "effective": effective,
+        "reasons": dict(sorted(reasons.items())),
+        "false_positives_per_case": (
+            round(fp / effective, 6) if effective else "not_computable"
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    list(itertools.combinations_with_replacement(CASE_STATES, 2)),
+)
+def test_excluded_cases_never_reach_a_figure_on_every_pair_of_small_cases(
+    tmp_path: Path,
+    first: tuple[bool, bool, bool, bool, bool],
+    second: tuple[bool, bool, bool, bool, bool],
+) -> None:
+    """Every pair of cases from a small domain: model_only counts exactly the complete cases without an unknown finding, legacy every complete case."""
+    states = [first, second]
+    cases = [
+        make_case(name, labels=[port_label()] if state[0] else [])
+        for name, state in zip(("one", "two"), states)
+    ]
+    run = write_run(
+        tmp_path / "run",
+        [(case, state_report(state)) for case, state in zip(cases, states)],
+    )
+
+    result = score_views(
+        cases,
+        run,
+        THRESHOLDS,
+        LINES_V1,
+        source_records=recover_run_sources(run, ["one", "two"]),
+    )
+
+    effective_by_view = {}
+    for view in ("legacy", "model_only"):
+        expected = reference_figures(states, view)
+        f = figure(result.figures, view, "held_out")
+        assert counts(f) == expected["counts"]
+        assert f.effective_case_count == expected["effective"]
+        assert f.excluded_by_reason == expected["reasons"]
+        assert f.false_positives_per_case.value == expected["false_positives_per_case"]
+        assert (f.case_count, f.complete_case_count) == (2, sum(s[4] for s in states))
+        effective_by_view[view] = {
+            name
+            for name, (*_, unknown, complete) in zip(("one", "two"), states)
+            if complete and (view == "legacy" or not unknown)
+        }
+    for row, state in zip(result.cases, states):
+        scored = row["views"]["model_only"]  # type: ignore[index]
+        if state[4] and state[3]:
+            # An excluded case lists no matched, missed or false positive finding.
+            assert set(scored) == {"excluded", "unknown_source"}
+        else:
+            pass
+    [held_out] = [c for c in result.common_sample if c.split == "held_out"]
+    common = effective_by_view["legacy"] & effective_by_view["model_only"]
+    assert held_out.common_case_count == len(common)
+    common_states = [s for name, s in zip(("one", "two"), states) if name in common]
+    if common:
+        legacy_common = held_out.figures["legacy"]
+        assert (
+            legacy_common["true_positive_count"],
+            legacy_common["false_positive_count"],
+            legacy_common["false_negative_count"],
+        ) == reference_figures(common_states, "legacy")["counts"]
+    else:
+        assert held_out.figures["legacy"]["true_positive_count"] is None
 
 
 # The scoring protocol of a saved run

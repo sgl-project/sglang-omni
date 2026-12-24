@@ -10,11 +10,13 @@ one changed. An arm declares the fields it means to change; any other
 difference is reported as a confound, so an arm that also edited the base
 prompt does not pass for a single-variable change.
 
-Two arms are compared only on the cases both completed, with the same
-labels, protocol and view, and the duplicate groups views would apply, so
-each arm's figures are those views gives on the paired cases. Figures a run
-did not record (tool calls, tokens) are reported as not recorded, never
-estimated.
+Two arms are compared only on the cases both completed and the view
+scored in both, with the same labels, protocol and view, and the duplicate
+groups views would apply, so each arm's figures are those views gives on
+the paired cases. A case the view excludes in one arm (model_only: a
+finding of unknown source) is left out of both and listed for that arm.
+Figures a run did not record (tool calls, tokens) are reported as not
+recorded, never estimated.
 
 Leakage checks: memory built from held-out pull requests, and evidence
 read after a case's cutoff or from another revision.
@@ -27,6 +29,7 @@ import json
 import re
 import statistics
 import subprocess
+from collections import Counter
 from pathlib import Path
 from typing import Literal
 
@@ -363,6 +366,9 @@ class ArmFigures(BaseModel):
     false_positives_per_case: float | Literal["not_computable"]
     # Findings a confirmed duplicate group already counts, left out as views leaves them out.
     merged_duplicate_count: int = 0
+    # Complete cases of the split this arm's view excludes, by reason; none is paired.
+    excluded_case_count: int = 0
+    excluded_by_reason: dict[str, int] = Field(default_factory=dict)
     median_latency_seconds: float | NotRecorded
     total_latency_seconds: float | NotRecorded
     model_requests: int | NotRecorded
@@ -393,6 +399,8 @@ class AblationComparison(BaseModel):
     manifest_differences: list[ManifestDifference]
     confounds: list[str]
     unpaired_cases: dict[str, list[str]]
+    # Per arm, the complete cases its view excludes and why; also in unpaired_cases.
+    excluded_cases: dict[str, dict[str, str]] = Field(default_factory=dict)
     case_deltas: list[CaseDelta]
     # Paired counts of cases that moved; no significance is claimed here.
     cases_with_more_caught: int
@@ -426,8 +434,9 @@ def arm_figures(
     paired: list[str],
     split_cases: list[str],
     call_cost_cents: object,
+    excluded: dict[str, str],
 ) -> ArmFigures:
-    """One arm on the paired cases; completion and failures over every case of the split."""
+    """One arm on the paired cases; completion, failures and exclusions over every case of the split."""
     summary: object = json.loads(
         (run_directory / "cases.json").read_text(encoding="utf-8")
     )
@@ -487,6 +496,10 @@ def arm_figures(
         false_positives_per_case=ratio(fp, len(paired)),
         merged_duplicate_count=sum(
             len(view_cases[s]["merged_duplicates"]) for s in paired  # type: ignore[arg-type]
+        ),
+        excluded_case_count=len(excluded),
+        excluded_by_reason=dict(
+            sorted(Counter(r.split(":", 1)[0] for r in excluded.values()).items())
         ),
         median_latency_seconds=(
             round(float(statistics.median(latencies)), 3)  # type: ignore[arg-type]
@@ -665,11 +678,19 @@ def compare_arms(
 
     def done(name: str, sample_id: str) -> bool:
         row = scored[name].get(sample_id)
-        return row is not None and not row.get("incomplete")
+        return row is not None and not row.get("incomplete") and "excluded" not in row
 
     paired = [s for s in split_cases if done("baseline", s) and done("candidate", s)]
     unpaired = {
         name: [s for s in split_cases if not done(name, s)]
+        for name in ("baseline", "candidate")
+    }
+    excluded = {
+        name: {
+            s: str(scored[name][s]["excluded"])
+            for s in split_cases
+            if "excluded" in scored[name].get(s, {})
+        }
         for name in ("baseline", "candidate")
     }
     deltas: list[CaseDelta] = []
@@ -691,11 +712,20 @@ def compare_arms(
             record.get("call_cost_cents") if isinstance(record, dict) else None
         )
     notes = [
-        "Paired on the cases both arms completed; completion and failures are over "
-        "every case of the split.",
+        "Paired on the cases both arms completed and the view scored in both; "
+        "completion, failures and exclusions are over every case of the split.",
         "No significance is claimed: repeat each arm to estimate run-to-run noise "
         "before reading a difference as an effect.",
     ]
+    for name, other in (("baseline", "candidate"), ("candidate", "baseline")):
+        only_here = sorted(set(excluded[name]) - set(excluded[other]))
+        if only_here:
+            notes.append(
+                f"Excluded by the view in the {name} arm only, so left out of both "
+                f"arms: {', '.join(only_here)}"
+            )
+        else:
+            pass
     confounds = [d.field for d in differences if not d.declared]
     if confounds:
         notes.append(
@@ -760,6 +790,7 @@ def compare_arms(
             paired,
             split_cases,
             costs["baseline"],
+            excluded["baseline"],
         ),
         candidate=arm_figures(
             candidate_manifest.arm,
@@ -768,10 +799,12 @@ def compare_arms(
             paired,
             split_cases,
             costs["candidate"],
+            excluded["candidate"],
         ),
         manifest_differences=differences,
         confounds=confounds,
         unpaired_cases=unpaired,
+        excluded_cases=excluded,
         case_deltas=[
             d
             for d in deltas
@@ -816,6 +849,7 @@ def render_comparison(comparison: AblationComparison) -> str:
         "f1",
         "false_positives_per_case",
         "merged_duplicate_count",
+        "excluded_case_count",
         "median_latency_seconds",
         "total_latency_seconds",
         "model_requests",
