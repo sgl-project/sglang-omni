@@ -354,7 +354,12 @@ class InputMonitor:
             raise RuntimeError("Could not start the input monitor")
 
     def receive(self, proxy, kind: int, event: Q.CGEventRef, context) -> None:
-        if kind in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
+        if kind == Q.kCGEventTapDisabledByTimeout:
+            # Note (Zihao Wang): macOS disables a tap whose callback ran slowly and expects the callback to re-enable it.
+            Q.CGEventTapEnable(self.tap, True)
+            self.generation += 1
+            self.callback(True)
+        elif kind == Q.kCGEventTapDisabledByUserInput:
             self.generation += 1
             self.callback(True)
         elif (

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, VIEWPORT
 from gateway.tool_calls import ToolDefinition
 
@@ -72,14 +75,10 @@ progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
-Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
+Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
-until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait.
-Card games that show a number key above each card in hand (Slay the Spire) are the exception to looking after each card:
-plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
-are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
-can afford, key e ends the turn; then wait."""
+until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait."""
 # TODO (Jiaxin Deng): the other actions, each once the client can do it.
 CLIENT_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
@@ -102,6 +101,12 @@ type TEXT, then ask enter, where enter sends a message
 Never put ask in front of anything else. Saving, moving, replacing and filling a cart are ordinary actions:
 click X Y Save
 click X Y Add to cart $20"""
+# What helps in one application only: app_notes/some-name.txt joins the prompt while a window with "some name" in its title
+# is in front, so no other task carries it.
+APP_NOTES = {
+    path.stem.replace("-", " "): "\n" + path.read_text(encoding="utf-8").strip()
+    for path in sorted((Path(__file__).parent / "app_notes").glob("*.txt"))
+}
 NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
@@ -320,6 +325,15 @@ TOOLS.extend(
         ("question", "Ask the user for missing information and wait for the answer"),
     )
 )
+
+
+def app_note(active_window: str) -> str:
+    """The notes on the application whose name is in the description of the front window, or nothing."""
+    return "".join(
+        note
+        for name, note in APP_NOTES.items()
+        if re.search(rf"\b{re.escape(name)}\b", active_window, re.IGNORECASE)
+    )
 
 
 def pixel_coords_sentence(image_size: tuple[int, int]) -> str:

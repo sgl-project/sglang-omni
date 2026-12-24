@@ -17,6 +17,7 @@ final class ScreenPressTests: XCTestCase {
         var enabled = 1
         var subrole = ""
         var titled: String?
+        var url: String?
     }
 
     struct Tree: PressTree {
@@ -37,6 +38,7 @@ final class ScreenPressTests: XCTestCase {
         func parent(_ e: String) -> String? { nodes[e]?.parent }
         func same(_ a: String, _ b: String) -> Bool { a == b }
         func actions(_ e: String) -> PressActions { nodes[e]?.actions ?? .unreadable }
+        func url(_ e: String) -> String? { nodes[e]?.url }
     }
 
     private let display = CGRect(x: 0, y: 0, width: 800, height: 600)

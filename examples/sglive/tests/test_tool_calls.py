@@ -23,6 +23,7 @@ from gateway.model_profiles import model_profile
 from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
+from gateway.tool_calls import tool_action
 from patching import patched
 from PIL import Image
 from pydantic import JsonValue
@@ -767,6 +768,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(actions, [{"action": "key", "key": "ArrowRight"}])
 
+    def test_key_enter_in_any_case_is_the_enter_action(self) -> None:
+        for key in ("Enter", "enter", "ENTER"):
+            with self.subTest(key=key):
+                self.assertEqual(tool_action("key", {"key": key}), {"action": "enter"})
+        self.assertEqual(
+            tool_action("key", {"key": "Escape"}), {"action": "key", "key": "Escape"}
+        )
+
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
         xml = "<function=key><parameter=key>Enter</parameter></function>"
@@ -1018,6 +1027,45 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 pages[1].bring_to_front.assert_awaited_once()
         finally:
             await gateway.http.aclose()
+
+    async def test_only_a_slow_mac_app_ends_a_fast_action_without_an_error(
+        self,
+    ) -> None:
+        for action, is_error in (
+            ({"action": "open_app", "name": "Big Game"}, False),
+            ({"action": "type_text", "text": "hello"}, True),
+        ):
+            with self.subTest(action=action["action"]):
+                gateway = Gateway()
+                page = AsyncMock()
+                page.act.side_effect = checks.Unanswered("still busy")
+                gateway.tabs = Tabs([page])
+                gateway.task_target = (None, object())
+                gateway.executor = MagicMock()
+                gateway.executor.allowed = AsyncMock(return_value=True)
+                gateway.executor.stopped.is_set.return_value = False
+                gateway.on_executor_event = AsyncMock()
+                gateway.broadcast = AsyncMock()
+                try:
+                    with (
+                        patched("session", "MACOS", True),
+                        patched("session", "CLIENT", False),
+                    ):
+                        if is_error:
+                            with self.assertRaises(checks.Unanswered):
+                                await gateway.fast(action, 0)
+                        else:
+                            await gateway.fast(action, 0)
+                    last = gateway.broadcast.await_args.args[0]
+                    if is_error:
+                        self.assertEqual(last["status"], "failed")
+                    else:
+                        event = gateway.on_executor_event.await_args.args[0]
+                        self.assertEqual(event["status"], "uncertain")
+                        self.assertEqual(last["type"], "done")
+                    page.act.assert_awaited_once()
+                finally:
+                    await gateway.http.aclose()
 
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
         self,

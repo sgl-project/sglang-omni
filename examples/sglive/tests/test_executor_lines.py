@@ -100,6 +100,18 @@ def test_malformed_line_is_a_failed_step(
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
 
 
+def test_an_open_line_in_the_browser_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The browser prompt has no open, yet the line was accepted, and the error it ran into ended the task."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "fixed"
+        assert "open Gmail   FAILED: there is no open in the browser" in texts[1]
+
+    run_script(monkeypatch, ["open Gmail\n", "done fixed"], check)
+
+
 def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert answer == "first line\nsecond line"
@@ -817,7 +829,7 @@ def test_key_with_the_full_stop_of_a_sentence(
     run_script(monkeypatch, [f"key {key}\n", "done"], check, content)
 
 
-@pytest.mark.parametrize("key", [".", "Control+.", "Enter"])
+@pytest.mark.parametrize("key", [".", "Control+.", "Escape"])
 def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
     assert executor_actions.parse_action(f"key {key}") == {"action": "key", "key": key}
 
@@ -852,6 +864,11 @@ def test_done_keeps_the_full_stop_of_its_answer() -> None:
 def test_a_command_with_an_unreadable_number_is_not_an_action(line: str) -> None:
     with pytest.raises(ValueError):
         executor_actions.parse_action(line)
+
+
+@pytest.mark.parametrize("key", ["Enter", "enter", "Return", "NumpadEnter", "Enter."])
+def test_key_enter_is_the_enter_command(key: str) -> None:
+    assert executor_actions.parse_action(f"key {key}") == {"action": "enter"}
 
 
 SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
@@ -1103,7 +1120,10 @@ def test_other_actions_on_a_page_that_changed_under_them_are_skipped(
     async def check(page, runner, answer, texts) -> None:
         if changed:
             assert await page.evaluate(effect) == untouched
-            assert f"changed before {reply.split()[0]}" in texts[1]
+            assert (
+                f"changed before {executor_actions.parse_action(reply)['action']}"
+                in texts[1]
+            )
             assert "write done" in texts[1]  # the way out when the target is gone
             # A small model copies an old line from the history, so its old place must not be there.
             assert reply == "enter" or reply not in texts[1]
@@ -2125,6 +2145,29 @@ def test_a_dead_click_followed_by_a_wait_is_stuck(
     run_script(monkeypatch, [turn] * 6 + ["done"], check, html, events=events)
 
 
+def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = """<p style="position:absolute;left:40%;top:36%">Add</p><b id=clock style="position:absolute;top:3000px">0</b>
+    <script>window.clicks = 0; onclick = () => clicks++
+    let n = 0; setInterval(() => clock.textContent = ++n, 50)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("clicks") == 3
+        assert "NEW ON THE PAGE" in texts[-1]
+        assert events[-1]["status"] == "stuck"
+
+    events: list[dict] = []
+    run_script(
+        monkeypatch,
+        ["click 420 420 Add"] * 9 + ["done"],
+        check,
+        html,
+        events=events,
+        reply_s=0.1,
+    )
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
@@ -2255,6 +2298,31 @@ def test_enter_settles_before_the_next_screenshot(
     monkeypatch.setattr(Executor, "settle", settle)
     monkeypatch.setattr(Executor, "screenshot", capture)
     reply = "click 500 625 Name\ntype Ada\nenter\n"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+@pytest.mark.parametrize("press", ["enter", "key Enter"])
+def test_key_enter_ends_the_step_and_settles_like_enter(
+    monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """The lines after Enter were planned on a screenshot the key press may have replaced."""
+    settle = AsyncMock()
+    screenshot = Executor.screenshot
+    frames: list[tuple[int, int]] = []
+
+    async def capture(self: Executor) -> bytes:
+        frames.append((await self.page.evaluate("window.enters"), settle.await_count))
+        return await screenshot(self)
+
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert (values[0], values[2], values[3]) == ("", "Ada", 1)
+        assert [frame for frame in frames if frame[0]] == [(1, 1)]
+        assert "click 500 125 Body" not in texts[1]
+
+    monkeypatch.setattr(Executor, "settle", settle)
+    monkeypatch.setattr(Executor, "screenshot", capture)
+    reply = f"click 500 625 Name\ntype Ada\n{press}\nclick 500 125 Body\ntype Late\n"
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
 
 
@@ -2782,6 +2850,48 @@ def test_select_drops_the_text_of_a_label_around_the_dropdown(
     x, y = 170, 310
     line = f"select {round(x / 1.28)} {round(y / 0.8)} Meal: Vegan\n"
     run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+@pytest.mark.parametrize(
+    "before,option,chosen",
+    [
+        ("Size ", "Size 32 inch", "32 inch"),
+        ("<b>Size:</b> <span>", "size: 32 inch.", "32 inch"),
+        ("<table><tr><td>Size</td><td>", "Size 32 inch", "32 inch"),
+        ("Size ", "Size 32", "All"),
+        ("Size ", "Not 32 inch", "All"),
+        ("尺寸", "尺寸32 inch", "32 inch"),
+        ("1 ", "132 inch", "All"),
+        ("1 ", "1 32 inch", "32 inch"),
+        ("1. ", "1.32 inch", "All"),
+        ("- ", "-32 inch", "All"),
+        ("1. ", "1. 32 inch", "32 inch"),
+    ],
+    ids=[
+        "text",
+        "element",
+        "table cell",
+        "part of an option",
+        "other words",
+        "no space in Chinese",
+        "row number is part of the number",
+        "row number",
+        "row number with a period is part of the number",
+        "dash is a minus sign",
+        "row number with a period",
+    ],
+)
+def test_select_drops_the_plain_text_before_the_dropdown(
+    monkeypatch: pytest.MonkeyPatch, before: str, option: str, chosen: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('select').value") == chosen
+        assert ("the options are" in texts[1]) == (chosen == "All")
+
+    place = "style='position:absolute;left:100px;top:100px;width:200px;height:30px'"
+    line = f"select {round(200 / 1.28)} {round(115 / 0.8)} {option}\n"
+    page = f"<body>{before}<select {place}><option>All<option>32 inch</select></body>"
+    run_script(monkeypatch, [line, "done"], check, page)
 
 
 @pytest.mark.parametrize(

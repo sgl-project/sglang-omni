@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -150,6 +151,51 @@ def test_repeat_is_judged_by_the_control_pressed() -> None:
         assert [action.get("again", False) for action in asked] == [False, True, False]
 
     run_on_page(MAIL + "<button id=delete>Delete</button>", check)
+
+
+@pytest.mark.parametrize(
+    "fields,asked",
+    [
+        ("<input value='nora@example.com'>", "Send (nora@example.com)"),
+        ("<input value='Nora <a@x.org>, b@x.org'>", "Send (a@x.org, b@x.org)"),
+        ("<input value='a@x b@x c@x d@x e@x'>", "Send (a@x, b@x, c@x +2)"),
+        ("<input value=Nora>", "Send"),
+        ("<input type=password value=me@x.org><input>", "Send"),
+    ],
+    ids=["one", "with a name", "many", "no address", "password"],
+)
+def test_the_question_before_send_shows_the_address(fields: str, asked: str) -> None:
+    async def check(page) -> None:
+        questions: list[dict] = []
+
+        async def confirm(question: dict) -> bool:
+            questions.append(question)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40, "element": "Send"}
+        assert await runner.allowed(action, None)
+        assert [question["target"] for question in questions] == [asked]
+        assert action["target"] == "Send"
+
+    run_on_page(
+        f'<main>{fields}<div><button style="{PLACE}">Send</button></div></main>'
+        "<footer><input value=other@x.org></footer>",
+        check,
+    )
+
+
+def test_a_risky_key_that_presses_no_button_still_asks() -> None:
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "press_key", "key": "Command+w"}
+        assert not await runner.allowed(action, None)
+        assert confirm.await_args.args[0].get("target") is None
+
+    run_on_page("<input value=me@x.org autofocus>", check)
 
 
 def test_send_then_bare_done_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:

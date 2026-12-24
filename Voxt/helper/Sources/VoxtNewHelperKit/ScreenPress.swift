@@ -12,6 +12,8 @@ public protocol PressTree: ScreenTree {
     func parent(_ element: Element) -> Element?
     func same(_ a: Element, _ b: Element) -> Bool
     func actions(_ element: Element) -> PressActions
+    /// The address of a web page.
+    func url(_ element: Element) -> String?
 }
 
 public enum PressActions: Equatable, Sendable {
@@ -44,6 +46,7 @@ public struct PressFound: Equatable, Sendable {
     public var point: CGPoint
     /// ScreenVia.
     public var via: String
+    public var presses: [ScreenPressed] = []
 }
 
 public enum PressRules {
@@ -84,11 +87,11 @@ public enum PressRules {
         for text in [fullLabel(element, in: tree)] + pressedLabels(found, in: tree) where !text.isEmpty && !labels.contains(text) {
             labels.append(text)
         }
-        return .success(PressFound(labels: labels, point: point, via: via))
+        return .success(PressFound(labels: labels, point: point, via: via, presses: PageRules.pressed([element, found], in: tree)))
     }
 
-    /// Whether every label found now was among those the app judged.
-    public static func judged(_ now: [String], by then: [String]) -> Bool { Set(now).isSubset(of: then) }
+    /// Whether every label, or press in a page, found now was among those the app judged.
+    public static func judged<Found: Hashable>(_ now: [Found], by then: [Found]) -> Bool { Set(now).isSubset(of: then) }
 
     /// What is at a point of a Chromium window, or nil while the answers
     /// change. wait lets some time pass, and is false when it is over.
@@ -180,7 +183,7 @@ public enum PressRules {
 
     // Note (Jiaxin Deng): the app judges the risk from these, and a word like
     // "Delete" can stand after what a look shows of a long name.
-    private static func fullLabel<T: ScreenTree>(_ element: T.Element, in tree: T) -> String {
+    static func fullLabel<T: ScreenTree>(_ element: T.Element, in tree: T) -> String {
         ScreenRules.label(element, role: role(element, in: tree), subrole: tree.string(element, "AXSubrole") ?? "", in: tree, limit: .max)
     }
 

@@ -18,6 +18,7 @@ from gateway.executor.actions import (
 )
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.page_scripts import (
+    ADDRESSES_JS,
     BUTTONS,
     DESCRIBE_JS,
     IN_PLACE_JS,
@@ -250,6 +251,19 @@ class PageChecks:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
+    async def addresses(self, action: dict) -> list[str]:
+        """The email addresses typed next to the button that a browser action presses, if it presses one."""
+        # Note (Wilson Zheng): fields only. A mail site that turns a recipient into a chip shows no address here.
+        if DESKTOP or not ("x" in action or presses_focused(action)):
+            return []
+        else:
+            try:
+                point = self.pixel(action) if "x" in action else ()
+                # Without an element, read_pressed answers with an empty label.
+                return [a for a in await self.read_pressed(ADDRESSES_JS, *point) if a]
+            except PlaywrightError:
+                return []
+
     async def allowed(
         self,
         action: dict,
@@ -293,6 +307,14 @@ class PageChecks:
         )
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
+            if addresses := await self.addresses(action):
+                # Note (Wilson Zheng): Qwen made up an address and pressed Send, and the question only said "Send".
+                shown = ", ".join(addresses[:3])
+                more = f" +{len(addresses) - 3}" if len(addresses) > 3 else ""
+                name = action.get("target") or action.get("element") or ""
+                prompt = {**prompt, "target": f"{name} ({shown}{more})".strip()}
+            else:
+                pass
             if any(same_target(done, action) for done in self.irreversible):
                 prompt = {**prompt, "again": True}
             if not await self.confirm(prompt):
@@ -325,7 +347,10 @@ class PageChecks:
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
-        self.approved_desktop_text_focus = focus if exempted_line_delete else None
+        is_typing = MACOS and action["action"] in ("type", "type_text")
+        self.approved_desktop_text_focus = (
+            focus if is_typing or exempted_line_delete else None
+        )
         if sensitive and not checkout and not action.get("disabled"):
             self.irreversible.append(action)
         return True

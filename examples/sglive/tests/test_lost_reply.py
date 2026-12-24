@@ -1,0 +1,119 @@
+"""One lost model reply in the middle of a task does not end the task."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+from gateway.executor.model import ModelCalls, wait_after
+from patching import patch_all
+from test_executor_dialogue import line_executor
+
+REQUEST = httpx.Request("POST", "http://model/v1")
+DROPPED = httpx.RemoteProtocolError("closed without a complete message")
+
+
+def sse(text: str) -> bytes:
+    event = {"choices": [{"index": 0, "delta": {"content": text}}]}
+    return f"data: {json.dumps(event)}\n\n".encode()
+
+
+class CutOff(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield sse("key ArrowRight\nkey Arr")
+        raise DROPPED
+
+
+def reply(text: str) -> httpx.Response:
+    return httpx.Response(200, content=sse(text))
+
+
+def run_task(
+    monkeypatch: pytest.MonkeyPatch, replies: list[httpx.Response | Exception]
+) -> tuple[str | Exception | None, list[str], int]:
+    """How the task ended, the text of its requests and how many keys it pressed."""
+    agent, _, _ = line_executor(monkeypatch, [])
+    monkeypatch.setattr(agent, "deltas", ModelCalls.deltas.__get__(agent))
+    patch_all(monkeypatch, "executor", "LOST_REPLY_WAITS_S", (0, 0, 0))
+    agent.may_act.set()
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content.decode())
+        result = replies[len(sent) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def run() -> str | Exception | None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            agent.http = client
+            try:
+                return await agent.run("Open the report")
+            except httpx.HTTPError as error:
+                return error
+
+    return asyncio.run(run()), sent, agent.execute.await_count
+
+
+@pytest.mark.parametrize(
+    "lost",
+    [httpx.Response(429), httpx.Response(503), DROPPED],
+    ids=["rate limit", "server error", "dropped"],
+)
+def test_task_goes_on_after_a_lost_reply(
+    monkeypatch: pytest.MonkeyPatch, lost: httpx.Response | Exception
+) -> None:
+    ended, sent, keys = run_task(
+        monkeypatch, [reply("key ArrowRight\n"), lost, reply("done Finished\n")]
+    )
+    assert (ended, len(sent), keys) == ("Finished", 3, 1)
+    assert "key ArrowRight" in sent[2]
+
+
+def test_action_before_the_break_is_done_once_and_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broken = httpx.Response(200, stream=CutOff())
+    ended, sent, keys = run_task(monkeypatch, [broken, reply("done Finished\n")])
+    assert (ended, keys) == ("Finished", 1)
+    assert "key ArrowRight" not in sent[0] and "key ArrowRight" in sent[1]
+
+
+def test_only_lost_replies_in_a_row_end_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    busy = [httpx.Response(503) for _ in range(3)]
+    ended, sent, _ = run_task(
+        monkeypatch, [*busy, reply("key ArrowRight\n"), *busy, httpx.Response(503)]
+    )
+    assert isinstance(ended, httpx.HTTPStatusError) and len(sent) == 8
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "lost_replies", "wait_s"),
+    [
+        (503, {}, 0, 1),
+        (429, {}, 2, 20),
+        (429, {}, 3, None),
+        (429, {"retry-after": "12"}, 0, 12),
+        (429, {"retry-after": "Fri, 25 Dec 2026 00:00:00 GMT"}, 1, 5),
+        # The user would think that it hangs.
+        (429, {"retry-after": "3600"}, 0, None),
+        (400, {}, 0, None),
+        # The proxy has already waited long.
+        (504, {}, 0, None),
+    ],
+)
+def test_wait_follows_the_server(
+    status: int, headers: dict[str, str], lost_replies: int, wait_s: float | None
+) -> None:
+    response = httpx.Response(status, headers=headers, request=REQUEST)
+    error = httpx.HTTPStatusError("", request=REQUEST, response=response)
+    assert wait_after(error, lost_replies) == wait_s
+
+
+def test_slow_reply_is_not_asked_for_again() -> None:
+    """The user has already waited the full 60 s."""
+    assert wait_after(httpx.ReadTimeout("slow"), 0) is None
