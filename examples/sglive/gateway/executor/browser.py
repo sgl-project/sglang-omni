@@ -6,7 +6,7 @@ import asyncio
 import os
 import time
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from gateway.executor.options import DESKTOP, MACOS, NOTES, STYLE
@@ -27,20 +27,29 @@ from gateway.executor.screen import (
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
-BROWSER_ARROWS: dict[str, str] = {
+# Playwright knows these names only in this case, and the model writes them in lower case too.
+BROWSER_KEYS: dict[str, str] = {
+    key_name.lower(): key_name
+    for key_name in (
+        *"Alt Control Meta Shift Backspace Delete Enter Escape Space Tab".split(),
+        *"ArrowDown ArrowLeft ArrowRight ArrowUp End Home PageDown PageUp".split(),
+        *(f"F{number}" for number in range(1, 13)),
+    )
+} | {
+    "cmd": "ControlOrMeta",
+    "command": "ControlOrMeta",
+    "ctrl": "Control",
+    "down": "ArrowDown",
+    "esc": "Escape",
     "left": "ArrowLeft",
+    "return": "Enter",
     "right": "ArrowRight",
     "up": "ArrowUp",
-    "down": "ArrowDown",
 }
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
 
-# Playwright knows these names only in this case, and the model writes them in lower case too.
-HOLD_NAMES = {
-    name.lower(): name for name in ("Space", "Enter", "Shift", "Control", "Alt", "Tab")
-} | {"ctrl": "Control"}
 # The key a page expects for "add this one": on a Mac, Playwright's Control would be a right click.
 CLICK_KEYS = {
     **dict.fromkeys(("control", "ctrl", "command", "cmd", "meta"), "ControlOrMeta"),
@@ -53,14 +62,17 @@ def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
     if desktop:
         return shortcut
     else:
-        modifiers, separator, key_name = shortcut.rpartition("+")
-        return modifiers + separator + BROWSER_ARROWS.get(key_name.lower(), key_name)
+        return "+".join(
+            BROWSER_KEYS.get(key_name.lower(), key_name)
+            for key_name in shortcut.split("+")
+        )
 
 
 async def press_shortcut(page: Page, shortcut: str) -> None:
     """Release keys Playwright pressed before it rejected an unknown key."""
+    shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
     try:
-        await page.keyboard.press(normalize_shortcut(shortcut, desktop=DESKTOP))
+        await page.keyboard.press(shortcut)
     except PlaywrightError:
         # Note (BreezyB1n): a leading + is a literal key. Key-up rejects the same unknown name, so stop there.
         while not DESKTOP and (separator_index := shortcut.find("+", 1)) != -1:
@@ -86,6 +98,63 @@ async def released_on_cancel(page: Page) -> AsyncIterator[None]:
             # A page busy in a script must not hold up the stop; the keys are released when it answers.
             await asyncio.wait([releases], timeout=0.25)
         raise
+
+
+class WaitCapture:
+    """A single-attempt capture, with navigation tracked until handoff."""
+
+    def __init__(self, page: Page, tab_generation: int, permission: int):
+        self.page = page
+        self.tab_generation = tab_generation
+        self.permission = permission
+        self.revision = 0
+        self.capture_revision = -1
+        self.started_at = 0.0
+
+    @contextmanager
+    def track(self):
+        def navigated(frame):
+            if frame == self.page.main_frame:
+                self.revision += 1
+
+        self.page.on("framenavigated", navigated)
+        try:
+            yield
+        finally:
+            self.page.remove_listener("framenavigated", navigated)
+
+    async def capture(self, deadline: float) -> ScreenSample | None:
+        revision = self.revision
+        remaining_ms = (deadline - time.monotonic()) * 1000
+        if remaining_ms <= 0:
+            return None
+        try:
+            await self.page.wait_for_load_state(
+                "domcontentloaded", timeout=remaining_ms
+            )
+            started_at = time.monotonic()
+            remaining_ms = (deadline - started_at) * 1000
+            if remaining_ms <= 0 or self.revision != revision:
+                return None
+            jpeg = await self.page.screenshot(
+                type="jpeg", quality=70, timeout=remaining_ms
+            )
+        except PlaywrightError:
+            return None
+        if self.revision != revision:
+            return None
+        self.started_at, self.capture_revision = started_at, revision
+        return ScreenSample(jpeg)
+
+    def reusable(self, page: Page, tab_generation: int, permission: int) -> bool:
+        return (
+            page is self.page
+            and not page.is_closed()
+            and self.tab_generation == tab_generation
+            and self.permission == permission
+            and self.revision == self.capture_revision
+            and 0 <= time.monotonic() - self.started_at <= 0.1
+        )
 
 
 class BrowserActions:
@@ -278,11 +347,8 @@ class BrowserActions:
         elif kind == "key":
             await press_shortcut(self.page, action["key"])
         elif kind == "hold":
-            keys = [
-                HOLD_NAMES.get(key.lower()) or normalize_shortcut(key, desktop=DESKTOP)
-                for key in action["key"].split("+")
-            ]
-            await self.hold(keys, action["ms"])
+            shortcut = normalize_shortcut(action["key"], desktop=DESKTOP)
+            await self.hold(shortcut.split("+"), action["ms"])
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app":
@@ -292,7 +358,7 @@ class BrowserActions:
                 raise PlaywrightError(
                     f"no tab {action['index']}; {await self.tabs.describe()}"
                 )
-            self.tabs.index = action["index"] - 1
+            self.tabs.select(action["index"] - 1)
             await self.page.bring_to_front()
         else:
             raise ValueError(f"unknown action {kind}")
@@ -356,6 +422,8 @@ class BrowserActions:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]],
         repetitions: int,
+        *,
+        observed_wait: bool = False,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
         if self.load_stopped and history:
@@ -363,6 +431,8 @@ class BrowserActions:
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
+        if observed_wait and note == "NOTHING HAPPENED: it is your move":
+            note = ""
         if (
             note
             and clicked_at
