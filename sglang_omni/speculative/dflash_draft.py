@@ -27,6 +27,7 @@ from sglang_omni.speculative.draft_checkpoint import (
     resolve_draft_directory,
     write_draft_checkpoint,
 )
+from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
 
 DRAFT_ARCHITECTURE = "ReducedVocabularyDFlashDraftModel"
 SELECTOR_DRAFT_ARCHITECTURE = "DFlash2DraftModel"
@@ -232,7 +233,7 @@ class DraftBlockSampler:
         )
 
 
-class ReducedVocabularyDFlashWorker(DFlashWorkerV2):
+class ReducedVocabularyDFlashWorker(MinPDFlashWorker):
     """Propose from the draft's trained head on both the captured and the eager path."""
 
     def _maybe_build_draft_sampler(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
