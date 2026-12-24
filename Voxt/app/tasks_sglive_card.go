@@ -18,6 +18,10 @@ func (r *sgliveRun) take(e sglive.Event) {
 	if e.Type == "user_text" && r.turn.Begins(e) {
 		// Note (Jiaxin Deng): Try again sends these words, and without the new ones it would do the replaced task.
 		r.snap.Words = append(slices.Clip(r.snap.Words), e.Text)
+		if r.snap.State != harness.Stopping { // it can begin after the user pressed Stop
+			screen := r.replied
+			r.link.hand.Begin(e.Request, &screen)
+		}
 	}
 	refused := r.turn.Refuses(e)
 	if !r.turn.Apply(e) {

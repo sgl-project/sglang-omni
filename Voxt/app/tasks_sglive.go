@@ -125,6 +125,7 @@ type sgliveRun struct {
 	snap    harness.Snapshot
 	turn    sglive.Turn
 	screen  sgliveScreen // where the next words were said
+	replied sgliveScreen // where the user was at the last answer; needs link.mu
 }
 
 func (r *sgliveRun) Start()                               {}
@@ -391,6 +392,7 @@ func (r *sgliveRun) Answer(ask string, answers map[string]string) error {
 	}
 	request := rand.Text()
 	r.turn.Answered(request)
+	r.replied = r.screen
 	go l.reply(l.client, func(client *sglive.Client) error {
 		return client.Answer(context.Background(), id, request, text)
 	})
