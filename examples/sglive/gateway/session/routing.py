@@ -142,7 +142,6 @@ class Routing:
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
-        self.hooks.on_task(text, since)
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.pending_text = None
@@ -194,15 +193,10 @@ class Routing:
                 if self.pending is not asyncio.current_task():
                     return
                 await final.wait()
-            message = f"{type(exc).__name__}: {exc}"
-            if self.task is asyncio.current_task():
-                await self.hooks.on_task_error(message)
-            else:
-                pass
             await self.broadcast(
                 {
                     "type": "error",
-                    "message": message,
+                    "message": f"{type(exc).__name__}: {exc}",
                     "terminal": (
                         self.task is asyncio.current_task()
                         or self.task is None
@@ -573,11 +567,11 @@ class Routing:
             }
         )
         # Fast actions already record their result in memory as an action.
-        done = {
-            "type": "done",
-            "status": "completed",
-            "answer": "",
-            "dictation": self.dictating,
-        }
-        await self.hooks.on_executor_event(done)
-        await self.broadcast(done)
+        await self.broadcast(
+            {
+                "type": "done",
+                "status": "completed",
+                "answer": "",
+                "dictation": self.dictating,
+            }
+        )
