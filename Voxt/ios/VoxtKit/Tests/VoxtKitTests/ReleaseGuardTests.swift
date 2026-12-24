@@ -166,5 +166,27 @@ struct ReleaseGuardTests {
         let (negation, asked, _) = try Self.ask("这个不是我们要的版本，先不要发。", ["这个是我们要的版本，发吧。"])
         #expect(negation.error != nil && asked.count == 1, "a reminder does not bring a negation back")
     }
+
+    /// A number longer than an Int holds ended the process; it must be compared as written instead.
+    @Test(arguments: [
+        ("The tracking number is 99662171850493260183 for the order.", "The tracking number is 99662171850493260183 for the order."),
+        ("卡号是99662171850493260183，嗯，请查一下。", "卡号是99662171850493260183，请查一下。"),
+        ("卡号是9966217185049327，嗯，请查一下。", "卡号是9966217185049327，请查一下。"),
+        ("大概三万万万万万万万个，嗯，就这样。", "大概三万万万万万万万个，就这样。"),
+        ("It is thousand thousand thousand thousand thousand thousand thousand thousand, um, done.",
+         "It is thousand thousand thousand thousand thousand thousand thousand thousand, done."),
+        ("房间是３０５，嗯，请查一下。", "房间是３０５，请查一下。"),
+    ]) func longNumbersAreKept(input: String, answer: String) {
+        #expect(Dictation.insertText("<output>\(answer)</output>", input: input, keepMeaning: true).0 == answer)
+    }
+
+    /// Past 2^53 a Double rounds: the last digit of a card number has to count.
+    @Test func aWrongDigitInALongNumberIsSeen() {
+        for n in ["9966217185049327", "99662171850493260183"] {
+            let wrong = String(n.dropLast()) + "6"
+            #expect(AddedNumbers.added(input: "卡号是\(n)", answer: "卡号是\(n)").isEmpty)
+            #expect(AddedNumbers.added(input: "卡号是\(n)", answer: "卡号是\(wrong)") == [wrong])
+        }
+    }
 }
 #endif
