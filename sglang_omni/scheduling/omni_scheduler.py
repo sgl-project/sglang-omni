@@ -43,7 +43,6 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
 from sglang.srt.managers.io_struct import AbortReq
 from sglang.srt.managers.overlap_utils import resolve_forward_inputs
-from sglang.srt.managers.req import Req
 from sglang.srt.managers.req_types import FINISH_ABORT
 from sglang.srt.managers.schedule_batch import (
     NextBatchPlan,
@@ -193,6 +192,7 @@ from sglang_omni.scheduling.types import (
 from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils.process import terminate_gpu_worker
 from sglang_omni.vendor.sglang.environ import keep_flag_values
+from sglang_omni.vendor.sglang.req import Req
 from sglang_omni.vendor.sglang.schedule_batch import ScheduleBatch
 
 logger = logging.getLogger(__name__)

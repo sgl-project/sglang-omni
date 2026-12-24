@@ -32,7 +32,12 @@ from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.environ import envs
 from sglang.srt.managers.io_struct import AbortReq
 from sglang.srt.managers.req import Req, ReqKvInfo
-from sglang.srt.managers.req_types import FINISH_LENGTH, MM_PAD_SHIFT_VALUE
+from sglang.srt.managers.req_types import (
+    FINISH_LENGTH,
+    MM_PAD_SHIFT_VALUE,
+    MultimodalDataItem,
+    MultimodalInputs,
+)
 from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.managers.scheduler_components.inflight_steps import (
@@ -63,6 +68,7 @@ from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components import ComponentType
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.observability.metrics_collector import QueueCount, SchedulerStats
 from sglang.srt.runtime_context import get_context, get_parallel
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
@@ -3656,6 +3662,10 @@ def test_requests_with_and_without_media_share_one_cache_namespace(
         )
         for request_id, last_token_id in (("text", 3), ("media", MM_PAD_SHIFT_VALUE))
     )
+    item = MultimodalDataItem(modality=Modality.AUDIO)
+    item.set_identity(bytes(32))
+    media_request.multimodal_inputs = MultimodalInputs(mm_items=[item])
+    media_request.bind_multimodal_cache_namespace()
     assert media_request.cache_salt != text_request.cache_salt
 
     for request in (text_request, media_request):
