@@ -37,8 +37,9 @@ final class ScreenAct: @unchecked Sendable {
 
     /// All checks of a request together; one Accessibility call may take AXTree.timeout more.
     static let checkMs = 5000.0
-    /// Chromium's hit test settles within 35 ms.
-    static let settleMs = 50.0
+    /// Chromium's hit test settles within 35 ms, and two answers this far apart must agree.
+    static let settleMs = 200.0
+    static let settleStep: UInt32 = 20_000
     /// An app may answer a press only after the menu it opened closes.
     static let pressTimeout: Float = 2
     // Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one.
@@ -194,13 +195,12 @@ final class ScreenAct: @unchecked Sendable {
         let tree = AXTree(read: { reader.attribute($0, $1) })
         let settles = chromium(pid_t(seen.target.pid))
         let found = PressRules.find(seen.listed[index], in: tree, display: seen.target.display, hit: { point in
-            var hit = Self.hit(point)
+            guard settles else { return Self.hit(point) }
             let deadline = monotonicMs() + Self.settleMs
-            while settles, let page = hit, PressRules.isPage(page, in: tree), monotonicMs() < deadline {
-                usleep(10_000)
-                hit = Self.hit(point)
-            }
-            return hit
+            return PressRules.settled(in: tree, hit: { Self.hit(point) }, wait: {
+                usleep(Self.settleStep)
+                return monotonicMs() < deadline
+            })
         })
         // What was not read can neither be trusted nor judged by the app.
         return reader.unanswered ? .failure(.unanswered) : found
