@@ -49,6 +49,10 @@ def router_prompt(desktop: bool, macos: bool) -> str:
     return (
         INTRO
         + "\n"
+        + 'If the speaker addresses another person by name ("小周，帮我翻页", "Sam, open that tab"), call ignore '
+        "even for a screen command. SGLive and 小助手 refer to you, so route the request that follows "
+        "as if the speaker had left out your name. A name to search for, type or send a message to "
+        '("给小周发消息", "email Sam") is a request for you.\n'
         + (OPEN_APP_RULE if desktop else SWITCH_TAB_RULE)
         + "dictate: the user dictates text and it belongs where the cursor already is. "
         + SKIP_RULE
