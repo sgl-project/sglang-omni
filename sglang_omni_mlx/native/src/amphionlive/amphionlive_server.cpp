@@ -6,7 +6,8 @@
 //       [--talker-backend none|qwen3_tts|http] [--talker-model-path DIR]
 //       [--speaker NAME] [--output-sample-rate 24000|48000] [--mode
 //       qa|delegation]
-//       [--language en|zh] [--full-precision] [--host H] [--port P]
+//       [--language en|zh] [--idle-pause 0|1] [--full-precision] [--host H]
+//       [--port P]
 //   amphionlive_server --supervised --model-kind amphionlive
 //       --model-directory DIR [--host H] [--port P]
 #include <cstdlib>
