@@ -20,6 +20,7 @@ from gateway import server
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import EVENT_HIGH_WATER, BrowserSender
 from gateway.session import gateway as gateway_module
+from gateway.session import speech as speech_module
 from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
 from gateway.session.tts import (
@@ -293,6 +294,49 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             "  you: done Hello world.",
             '  conversation: Assistant speech interrupted after 0.5s (heard: "Hello...")',
         ]
+
+    async def test_short_sound_does_not_interrupt_tts_before_the_minimum(self) -> None:
+        """A notification sound must not cut off a reply before it lasts long enough."""
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 1.0):
+            for _ in range(5):
+                await self.gateway.on_mic(loud)
+            assert all(event["type"] != "tts_stop" for event in self.events)
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+        assert self.events[-1] == {
+            "type": "tts_stop",
+            "speech_id": 1,
+            "reason": "speech_started",
+        }
+
+    async def test_quiet_chunk_resets_the_barge_in_minimum(self) -> None:
+        """A pause inside an utterance must break the continuous-speech minimum."""
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        quiet = array("h", [0] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN_MIN_SECONDS", 1.0):
+            for _ in range(5):
+                await self.gateway.on_mic(loud)
+            await self.gateway.on_mic(quiet)
+            for _ in range(3):
+                await self.gateway.on_mic(loud)
+        assert all(event["type"] != "tts_stop" for event in self.events)
+
+    async def test_disabled_barge_in_keeps_tts_playing(self) -> None:
+        await self.gateway.on_executor_event({"type": "done", "answer": "Hello world."})
+        await self.finish_stream()
+        self.elapsed_seconds = 0.5
+        loud = array("h", [2000] * 2048).tobytes()
+        with patch.object(speech_module, "TTS_BARGE_IN", False):
+            for _ in range(10):
+                await self.gateway.on_mic(loud)
+        assert all(event["type"] != "tts_stop" for event in self.events)
 
     async def test_in_flight_interruption_is_limited_to_delivered_pcm(self) -> None:
         stream = PcmStream(bytes(24000), pause=True)
