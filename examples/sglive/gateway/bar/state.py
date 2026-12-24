@@ -126,6 +126,8 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
             if chinese
             else kind.replace("_", " ")
         )
+        if held := action.get("modifiers"):
+            verb = f"按住 {held} {verb}" if chinese else f"{held}-{verb}"
         description = f"{verb} {target or ('屏幕目标' if chinese else 'on screen')}"
     elif kind in ("type", "type_text"):
         description = f"{'输入' if chinese else 'type'} {action.get('text', '')}"

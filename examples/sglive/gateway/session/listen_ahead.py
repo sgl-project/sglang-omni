@@ -276,7 +276,7 @@ class ListenAhead:
         from gateway.session import options
 
         action = draft.action
-        if action["action"] not in SAFE_KINDS:
+        if action["action"] not in SAFE_KINDS or "modifiers" in action:
             return False, f"kind {action['action']}"
         if action["action"] == "type" and literal(action["text"]) not in literal(text):
             return False, "typed text not in the final transcript"

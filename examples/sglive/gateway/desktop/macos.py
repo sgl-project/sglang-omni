@@ -23,6 +23,7 @@ from gateway.desktop.macos_input import (
     drag,
     hold,
     keypress,
+    modifier_flags,
     scroll,
     type_characters,
     window_frames,
@@ -599,12 +600,13 @@ class DesktopPage:
         action: dict,
         control: ax.Control,
         double: bool,
+        held: bool,
         still_ours: Callable[[], Awaitable[None]],
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
         try:
             return ax.press_control(
-                control, *target.point(action["x"], action["y"]), double
+                control, *target.point(action["x"], action["y"]), double, held
             )
         except ax.ControlMoved:
             found = await asyncio.to_thread(ax.controls, target.pid, target.display)
@@ -626,7 +628,7 @@ class DesktopPage:
             y=round((top + bottom) / 2 / height * 1000),
         )
         return ax.press_control(
-            same[0], *target.point(action["x"], action["y"]), double
+            same[0], *target.point(action["x"], action["y"]), double, held
         )
 
     def panel_overlaps(
@@ -818,6 +820,12 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S)
             elif kind in ("click", "double_click"):
                 double = kind == "double_click"
+                # Control means "add this one" as in the browser: a real Control-click is a right click on a Mac.
+                held = [
+                    "command" if key in ("control", "ctrl") else key
+                    for key in action.get("modifiers", "").lower().split("+")
+                    if key
+                ]
                 if control is None and listed_controls:
                     matches = matching_controls(
                         action.get("element", ""), listed_controls
@@ -910,13 +918,16 @@ class DesktopPage:
                 else:
                     pass
                 if control is None or not await self.press_listed(
-                    target, action, control, double, still_ours
+                    target, action, control, double, bool(held), still_ours
                 ):
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
                     await still_ours()
                     await click(
-                        *target.point(action["x"], action["y"]), double, still_ours
+                        *target.point(action["x"], action["y"]),
+                        double,
+                        still_ours,
+                        modifier_flags(held),
                     )
                     execution_method = "pointer"
                 else:

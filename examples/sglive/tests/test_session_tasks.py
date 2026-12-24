@@ -493,6 +493,18 @@ def test_starting_dictation_says_whether_text_follows(text: str, typing: bool) -
     [
         ("开始听写", ""),
         ("开始听写：.gitignore", ".gitignore"),
+        ("开始听写吧", ""),
+        ("开始听写吧，今天下午三点开会", "今天下午三点开会"),
+        ("请开始听写啊。", ""),
+        ("开始记笔记啦！", ""),
+        ("进入听写模式呗。", ""),
+        ("开始听写，谢谢。", ""),
+        ("开始听写。谢谢，我收到了。", "谢谢，我收到了。"),
+        ("开始听写，谢谢。我收到了。", "谢谢。我收到了。"),
+        ("开始听写，谢谢啦", ""),
+        ("开始听写谢谢", ""),
+        ("开始听写，谢谢大家。", "谢谢大家。"),
+        ("开始听写吧台这个词", "吧台这个词"),
         ("请开始听写，今天下午三点开会", "今天下午三点开会"),
         ("，开始听写：“你好。”", "“你好。”"),
         ("「开始听写」是按钮名称。", None),
@@ -585,6 +597,20 @@ def test_dictation_starts_on_a_phrase_and_not_on_a_mention(
         ("现在结束听写？", None),
         ('按钮上写着"结束听写"。', None),
         ("按钮上写着『听写结束』。", None),
+        ("结束听写吧", ""),
+        ("就到这里。结束听写吧。", "就到这里。"),
+        ("我们先不要结束听写吧。", None),
+        ("明天再结束听写，谢谢。", None),
+        ("结束听写吧？", None),
+        ("停止听写啦。", ""),
+        ("退出听写模式呗！", ""),
+        ("听写完毕啦。", ""),
+        ("结束听写，谢谢。", ""),
+        ("就到这里，退出听写，多谢。", "就到这里，"),
+        ("结束听写谢谢啦", ""),
+        ("结束听写，谢谢大家。", None),
+        ("结束听写吧台这个词", None),
+        ("按钮上写着“结束听写吧”。", None),
         ("Stop dictation.", ""),
         ("Stop dictation, thanks.", ""),
         ("Stop dictation. Thanks.", ""),
@@ -660,6 +686,31 @@ def test_english_dictation_types_what_comes_between_the_two_phrases(
                 await page.locator("input").input_value()
                 == "Press stop dictation to end, then rest."
             )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("start", "stop"),
+    [
+        ("开始听写吧。", "结束听写，谢谢。"),
+        ("请开始记笔记啦！", "退出听写模式吧。"),
+    ],
+)
+def test_chinese_dictation_strips_particles_and_thanks(start: str, stop: str) -> None:
+    async def run() -> None:
+        async with session("<input>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"{start} 今天下午三点开会")
+            assert gateway.dictating
+            assert await page.locator("input").input_value() == "今天下午三点开会"
+            await ask(gateway, f"就到这里。{stop}")
+            assert not gateway.dictating
+            assert (
+                await page.locator("input").input_value()
+                == "今天下午三点开会就到这里。"
+            )
+            assert [event["on"] for event in client.of("dictation")] == [True, False]
 
     asyncio.run(run())
 
