@@ -98,6 +98,8 @@ class BarControl:
             and self.owns_question(self.question_id, self.pending_question)
         ):
             return
+        # The user may have sent the dictated words, or put the cursor elsewhere.
+        self.typed_target = None
         if (
             is_escape
             or self.pending
@@ -158,9 +160,7 @@ class BarControl:
                     "",
                     kind="dictation",
                 )
-            self.speech.clear()
-            self.utterance_loud_chunks = 0
-            self.notify_speech_change()
+            self.drop_speech()
             self.preroll.clear()
             self.carried = self.pending_audio = b""
             self.carried_bytes = 0
@@ -181,6 +181,8 @@ class BarControl:
             self.release()
             if had_speech:
                 await self.broadcast({"type": "speech_stopped"})
+            # A sentence that is still being routed does not start the dictation again.
+            self.request_target = self.typed_target = None
             if self.dictating:
                 self.dictating = False
                 await self.broadcast({"type": "dictation", "on": False})

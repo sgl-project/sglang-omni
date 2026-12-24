@@ -207,8 +207,8 @@ func readURL(ctx context.Context, sup interface {
 
 // syncTrees tells the helper which browsers need Chromium's accessibility
 // tree turned on (app.configure): the Chromium ones while app
-// enhancement is on, so browser.url finds the tab's web area; none while
-// it is off (a tree costs the browser memory and time).
+// enhancement is on, so browser.url finds the tab's web area, or while SGLive
+// looks at the screen; else none (a tree costs the browser memory and time).
 func (a *app) syncTrees() { a.sendTrees(nil) }
 
 // sendTrees is syncTrees, and then runs once the helper has the list (at
@@ -227,7 +227,7 @@ func (a *app) sendTrees(then func()) {
 		return
 	}
 	var ids []string
-	if a.prefs.AppEnhancement.Enabled && !a.prefs.Features.IsHidden(settings.HideAppEnhancement) {
+	if a.sgliveTrees || a.prefs.AppEnhancement.Enabled && !a.prefs.Features.IsHidden(settings.HideAppEnhancement) {
 		ids = appctx.TreeOnDemand(a.prefs.AppEnhancement.Browsers)
 	} else if a.tree != "" {
 		ids = []string{a.tree}

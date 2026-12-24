@@ -206,28 +206,114 @@ markers = [
 [tool.ruff.lint]
 exclude = ["tests/**"]
 select = [
-    "ANN401",
+    "ANN401",   # Disallow Any in function annotations
     "B006",     # Mutable argument defaults
     "B009",     # Constant-name getattr without a default
     "B010",     # Constant-name setattr
+    "B011",     # Do not assert False
+    "B012",     # No return/break/continue inside finally
+    "B015",     # No useless comparisons
+    "B024",     # Abstract base classes must have an abstract method
+    "B033",     # No duplicate items in set literals
+    "B904",     # Chain exceptions with raise ... from err or from None
     "E402",     # Module-level imports at top of file
+    "E711",     # Compare with None using is / is not
+    "E713",     # Use x not in y
+    "E714",     # Use x is not y
+    "E721",     # Use isinstance instead of type comparison
     "E722",     # No bare except
+    "F401",     # No unused imports
     "F403",     # No wildcard imports
+    "F405",     # No undefined names from star imports
+    "F811",     # No redefined unused names
+    "F823",     # No undefined local variables
     "F841",     # Unused local variable
+    "G001",     # No .format() in logging calls
+    "G002",     # No % formatting operator in logging calls
+    "G003",     # No + string concatenation in logging calls
+    "LOG001",   # Use logging.getLogger instead of logging.Logger
+    "LOG002",   # Use __name__ in logging.getLogger
+    "LOG007",   # Do not pass exc_info=False to logger.exception
+    "LOG009",   # Do not use undocumented logging.WARN
+    "LOG015",   # Use module logger instead of root logging functions
     "N801",     # Class names
+    "N813",     # CamelCase imported as lowercase
+    "N814",     # CamelCase imported as constant
     "N815",     # Class-scope variable names
     "N816",     # Module-scope variable names
+    "N817",     # CamelCase imported as acronym
+    "PERF102",  # Avoid unused key/value in dict.items()
+    "PGH003",   # No blanket type: ignore
     "PGH004",   # No blanket noqa
+    "PIE794",   # No duplicate class field definitions
+    "PIE804",   # No unnecessary dict kwargs
+    "PLW0127",  # No self-assigning variables
+    "PLW0128",  # No redeclared assigned names
+    "PLW0129",  # No assert on string literal
+    "PLW0602",  # No unassigned global variable
+    "PLW1508",  # Invalid os.environ default type
+    "PYI061",   # No redundant Literal[None]
     "RUF008",   # Mutable dataclass defaults
     "RUF013",   # PEP 484 prohibits implicit Optional (use T | None)
+    "RUF015",   # Avoid allocating a full iterable for the first element
+    "RUF019",   # Avoid unnecessary key-in-dict check before get
+    "S110",     # No silent try-except-pass on broad exceptions
+    "S112",     # No silent try-except-continue on broad exceptions
     "SIM115",   # Context managers for files (not sockets/CUDA streams)
+    "T203",     # No pprint calls in library code
+    "TID251",   # Banned imports (see banned-api table below)
+    "TID252",   # No parent-relative imports (use full package paths)
     "UP006",    # Use PEP 585 built-in generic types (list[int], dict[str, int])
-    "UP007",    # Use PEP 604 union syntax (X | Y, X | None)
+    "UP007",    # Use PEP 604 union syntax (X | Y)
+    "UP031",    # Use f-strings instead of % string formatting
+    "UP032",    # Use f-strings instead of str.format
+    "UP045",    # Use PEP 604 X | None instead of Optional[X]
+    "W605",     # No invalid escape sequences
 ]
 
+[tool.ruff.lint.flake8-bandit]
+check-typed-exception = false
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.cast".msg = "Avoid typing.cast; narrow types directly or fix the signature. Read AGENTS.md before fixing."
+"typing_extensions.cast".msg = "Avoid typing_extensions.cast; narrow types directly or fix the signature. Read AGENTS.md before fixing."
+"typing.AnyStr".msg = "Avoid typing.AnyStr; use concrete types (str or bytes). Read AGENTS.md before fixing."
+"typing_extensions.AnyStr".msg = "Avoid typing_extensions.AnyStr; use concrete types (str or bytes). Read AGENTS.md before fixing."
+"typing.Concatenate".msg = "Avoid typing.Concatenate; define a Protocol with named parameters. Read AGENTS.md before fixing."
+"typing_extensions.Concatenate".msg = "Avoid typing_extensions.Concatenate; define a Protocol with named parameters. Read AGENTS.md before fixing."
+"loguru".msg = "Use stdlib logging.getLogger(__name__); do not introduce a second logging library."
+"structlog".msg = "Use stdlib logging.getLogger(__name__); do not introduce a second logging library."
+
 [tool.ruff.lint.per-file-ignores]
-"!sglang_omni/**" = ["ANN401", "E402", "F841", "RUF013", "UP006", "UP007"]
-"sglang_omni/vendor/**" = ["E402", "F841", "RUF013", "UP006", "UP007"]
+"!sglang_omni/**" = [
+    "ANN401", "B011", "B012", "B015", "B024", "B033", "B904",
+    "E402", "E711", "E713", "E714", "E721",
+    "F401", "F405", "F811", "F823", "F841",
+    "G001", "G002", "G003",
+    "LOG001", "LOG002", "LOG007", "LOG009", "LOG015",
+    "N813", "N814", "N817",
+    "PERF102", "PGH003", "PIE794", "PIE804",
+    "PLW0127", "PLW0128", "PLW0129", "PLW0602", "PLW1508",
+    "PYI061", "RUF013", "RUF015", "RUF019",
+    "S110", "S112", "T203", "TID251", "TID252",
+    "UP006", "UP007", "UP031", "UP032", "UP045", "W605",
+]
+"sglang_omni/vendor/**" = [
+    "B011", "B012", "B015", "B024", "B033", "B904",
+    "E402", "E711", "E713", "E714", "E721",
+    "F401", "F405", "F811", "F823", "F841",
+    "G001", "G002", "G003",
+    "LOG001", "LOG002", "LOG007", "LOG009", "LOG015",
+    "N813", "N814", "N817",
+    "PERF102", "PGH003", "PIE794", "PIE804",
+    "PLW0127", "PLW0128", "PLW0129", "PLW0602", "PLW1508",
+    "PYI061", "RUF013", "RUF015", "RUF019",
+    "S110", "S112", "T203", "TID251", "TID252",
+    "UP006", "UP007", "UP031", "UP032", "UP045", "W605",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

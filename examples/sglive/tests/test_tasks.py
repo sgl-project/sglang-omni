@@ -149,6 +149,12 @@ class ScriptedMac:
         name = self.control(action["x"], action["y"]) if "x" in action else ""
         return (name, name) if name else None
 
+    def presses_checkout(self, hit: tuple[str, str], enter: bool = False) -> bool:
+        return False
+
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
+
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after
 

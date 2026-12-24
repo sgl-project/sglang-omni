@@ -162,7 +162,7 @@ class ListenAhead:
         gateway = self.gateway
         return not (
             gateway.dictating
-            or phrases.DICTATION_ON.match(text)
+            or phrases.match_dictation_start(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
             or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS
@@ -204,7 +204,7 @@ class ListenAhead:
     async def plan(self, draft: Draft) -> None:
         """The executor's first step for the words so far, with the same prompt as the real request; nothing runs."""
         gateway = self.gateway
-        planner = gateway.make_executor(True, no_events, never)
+        planner = gateway.make_executor(True, gateway.broadcast, never)
         started = time.perf_counter()
         try:
             draft.shot = await planner.screenshot()
@@ -276,7 +276,7 @@ class ListenAhead:
         from gateway.session import options
 
         action = draft.action
-        if action["action"] not in SAFE_KINDS:
+        if action["action"] not in SAFE_KINDS or "modifiers" in action:
             return False, f"kind {action['action']}"
         if action["action"] == "type" and literal(action["text"]) not in literal(text):
             return False, "typed text not in the final transcript"
