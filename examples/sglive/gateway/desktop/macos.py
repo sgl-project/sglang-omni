@@ -430,6 +430,8 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
     while time.monotonic() < deadline:
         if front_app().processIdentifier() == app.processIdentifier():
             return
+        if app.isTerminated():
+            raise PlaywrightError(f"{name} quit right after it was opened")
         await asyncio.sleep(0.05)
     # Note (Jiaxin Deng): an app can register with macOS at once and then load for long before it comes to the front.
     raise Unanswered(f"{name} is open but has not come to the front yet")
