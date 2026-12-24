@@ -32,6 +32,7 @@ from gateway.executor.page_scripts import (
     SUBMITS,
     TEXT_INPUTS,
 )
+from gateway.executor.screen import ScreenSample, VisualChange, classify_wait_change
 from gateway.executor.targets import (
     changed_under,
     control_key,
@@ -552,10 +553,21 @@ class PageChecks:
         return bool(self.page.in_place(target, control, action))
 
     async def moved_on(
-        self, shot: bytes, action: dict, target, focused, layout, aim, again, acted
+        self,
+        shot: bytes,
+        action: dict,
+        target,
+        focused,
+        layout,
+        aim,
+        again,
+        acted,
+        *,
+        check_context: bool = False,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
+        check_context also checks for a strong change elsewhere using the dispatch screenshot.
         """
         points = [self.pixel(action)] if "x" in action else []
         if action["action"] == "drag":
@@ -584,6 +596,13 @@ class PageChecks:
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
                 moved = place is False or (changed and not (again and place))
+                if check_context and not moved:
+                    moved = (
+                        classify_wait_change(ScreenSample(shot), ScreenSample(fresh))
+                        is VisualChange.STRONG
+                    )
+                else:
+                    pass
             if self.may_act.is_set():
                 return moved
             # The user began to speak during the check: hold the action, then look at the page as it is by now.

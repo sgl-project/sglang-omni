@@ -7,13 +7,26 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum, auto
 from functools import cached_property
+from math import ceil, floor
 
 from gateway.executor.options import STYLE
 from PIL import Image, ImageChops, ImageStat
 
 REPEATED_BATCHES = 3
 MOUSE_HOLD_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\d+)(?:\s*ms\b)?(?:\s+(.*))?$")
+PACING_THUMBNAIL_SIZE = (128, 80)
+STRONG_RGB_CHANGE = 0.5
+MIN_ACTION_CHANGE = 2.0
+ACTION_TO_BACKGROUND_RATIO = 2.0
+NormalizedRegion = tuple[float, float, float, float]
+
+
+class VisualChange(Enum):
+    UNCHANGED = auto()
+    WEAK = auto()
+    STRONG = auto()
 
 
 @dataclass
@@ -28,6 +41,14 @@ class ScreenSample:
     @cached_property
     def thumbnail(self) -> Image.Image:
         return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
+
+    @cached_property
+    def pacing_thumbnail(self) -> Image.Image:
+        return (
+            Image.open(io.BytesIO(self.data))
+            .convert("RGB")
+            .resize(PACING_THUMBNAIL_SIZE)
+        )
 
 
 # On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
@@ -68,6 +89,52 @@ def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> s
         f"{left * 1000 // width} {top * 1000 // height} to "
         f"{right * 1000 // width} {bottom * 1000 // height}"
     )
+
+
+def rgb_mean_difference(difference: Image.Image) -> float:
+    return sum(ImageStat.Stat(difference).mean) / 3
+
+
+def classify_wait_change(before: ScreenSample, after: ScreenSample) -> VisualChange:
+    if before.data == after.data:
+        return VisualChange.UNCHANGED
+    elif (
+        not looks_same(before, after)
+        or rgb_mean_difference(
+            ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
+        )
+        >= STRONG_RGB_CHANGE
+    ):
+        return VisualChange.STRONG
+    elif small_change(before, after):
+        return VisualChange.WEAK
+    else:
+        return VisualChange.UNCHANGED
+
+
+def action_visual_effect(
+    before: ScreenSample, after: ScreenSample, region: NormalizedRegion | None
+) -> bool:
+    if region is None or before.data == after.data:
+        return False
+    else:
+        left, top, right, bottom = region
+        difference = ImageChops.difference(
+            before.pacing_thumbnail, after.pacing_thumbnail
+        )
+        width, height = difference.size
+        local = difference.crop(
+            (
+                floor(left * width),
+                floor(top * height),
+                ceil(right * width),
+                ceil(bottom * height),
+            )
+        )
+        return rgb_mean_difference(local) >= max(
+            MIN_ACTION_CHANGE,
+            ACTION_TO_BACKGROUND_RATIO * rgb_mean_difference(difference),
+        )
 
 
 def sequence_feedback(

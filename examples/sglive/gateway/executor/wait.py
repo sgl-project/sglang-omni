@@ -3,23 +3,31 @@
 from __future__ import annotations
 
 from asyncio import sleep, timeout
-from collections.abc import Awaitable, Callable, Hashable
+from collections.abc import Hashable
 from dataclasses import dataclass
 from time import monotonic
+from typing import Protocol
 
-from gateway.executor.screen import ScreenSample, looks_same, small_change
+from gateway.executor.screen import (
+    NormalizedRegion,
+    ScreenSample,
+    VisualChange,
+    action_visual_effect,
+    classify_wait_change,
+)
 
 WAIT_TIMEOUT_S = 1.5
 WAIT_FIRST_WAKE_S = 0.12
 WAIT_POLL_S = 0.2
+MIXED_WEAK_COALESCE_S = WAIT_FIRST_WAKE_S + 2 * WAIT_POLL_S
 MAX_WAIT_COMPENSATION_S = 0.5
 MAX_WAIT_PRESSURE = 4
+MAX_SAVED_WAIT_S = 4.0
+CREDIT_TOLERANCE_S = 1e-9
 
 
-def changed(before: ScreenSample, after: ScreenSample) -> bool:
-    return before.data != after.data and (
-        not looks_same(before, after) or bool(small_change(before, after))
-    )
+class CaptureSample(Protocol):
+    async def __call__(self, deadline: float, /) -> ScreenSample | None: ...
 
 
 @dataclass
@@ -28,54 +36,229 @@ class WaitPace:
     baseline: ScreenSample | None = None
     pressure: int = 0
     saved_wait_s: float = 0.0
+    action_pending: bool = False
+    episode_saved_wait_s: float = 0.0
+    remaining_steps: int = 0
+    action_origin: ScreenSample | None = None
+    action_region: NormalizedRegion | None = None
+    action_effect_sample: ScreenSample | None = None
+    progress_credit: bool = False
+    last_wake_change: VisualChange | None = None
+
+    def action_attempted(self) -> None:
+        self._clear_action()
+
+    def action_succeeded(self, region: NormalizedRegion | None = None) -> None:
+        self._clear_action()
+        self.action_pending = True
+        self.action_origin = self.baseline
+        self.action_region = region
 
     def decision(
-        self, surface: Hashable, sample: ScreenSample, *, after_action: bool
+        self, surface: Hashable, sample: ScreenSample, *, remaining_steps: int
     ) -> None:
-        if surface != self.surface or (
-            after_action
-            and self.baseline is not None
-            and (self.pressure or self.saved_wait_s)
-            and changed(self.baseline, sample)
+        self.remaining_steps = remaining_steps
+        self._observe(surface, sample, final=True)
+
+    @property
+    def episode_credit_limit_s(self) -> float:
+        repayment_capacity_s = (
+            max(0, self.remaining_steps - 2) * MAX_WAIT_COMPENSATION_S / 2
+        )
+        return min(MAX_SAVED_WAIT_S, repayment_capacity_s)
+
+    def _clear_action(self) -> None:
+        self.action_pending = False
+        self.action_origin = None
+        self.action_region = None
+        self.action_effect_sample = None
+
+    def _start_episode(self) -> None:
+        self.episode_saved_wait_s = 0.0
+        self.saved_wait_s = 0.0
+        self.pressure = 0
+        self.progress_credit = True
+        self._clear_action()
+
+    def _observe_action_effect(self, sample: ScreenSample) -> None:
+        if (
+            self.action_effect_sample is None
+            and self.action_origin is not None
+            and action_visual_effect(self.action_origin, sample, self.action_region)
         ):
-            self.pressure = 0
-            self.saved_wait_s = 0.0
+            self.action_effect_sample = sample
+        else:
+            pass
+
+    def _observe(self, surface: Hashable, sample: ScreenSample, *, final: bool) -> None:
+        if self.surface is not None and surface != self.surface:
+            self._start_episode()
+        elif surface == self.surface:
+            self._observe_action_effect(sample)
+        else:
+            pass
+        if final and (self.action_pending or self.action_effect_sample is not None):
+            # A Pure WAIT or a follow-up to a weak wake can still confirm this effect.
+            self.action_pending = False
+        elif final:
+            self._clear_action()
+        else:
+            pass
         self.surface, self.baseline = surface, sample
 
+    def _compensation_s(self, episode_limit_s: float) -> float:
+        repayment_due_s = max(0.0, self.episode_saved_wait_s - episode_limit_s)
+        return min(max(self.saved_wait_s, repayment_due_s), MAX_WAIT_COMPENSATION_S)
+
     async def wait(
-        self, capture: Callable[[float], Awaitable[ScreenSample | None]]
+        self, capture: CaptureSample, *, post_action_surface: Hashable | None = None
     ) -> ScreenSample | None:
         baseline = self.baseline
         assert baseline is not None
+        previous_wake_change = self.last_wake_change
+        self.last_wake_change = None
         entered = monotonic()
         ordinary_deadline = entered + WAIT_TIMEOUT_S
-        deadline = ordinary_deadline + min(self.saved_wait_s, MAX_WAIT_COMPENSATION_S)
-        next_poll = (
-            deadline
-            if self.pressure >= MAX_WAIT_PRESSURE
-            else entered + WAIT_FIRST_WAKE_S * 2**self.pressure
+        weak_not_before = entered + MIXED_WEAK_COALESCE_S
+        hard_limit_s = self.episode_credit_limit_s
+        weak_limit_s = max(0.0, hard_limit_s - WAIT_TIMEOUT_S)
+        deadline = ordinary_deadline + self._compensation_s(hard_limit_s)
+        can_probe = True
+        if post_action_surface is not None:
+            try:
+                async with timeout(deadline - monotonic()):
+                    anchor = await capture(deadline)
+            except TimeoutError:
+                anchor = None
+            if anchor is None or monotonic() >= deadline:
+                can_probe = False
+            else:
+                # The anchor absorbs immediate action effects before probing for changes.
+                self._observe(post_action_surface, anchor, final=False)
+                baseline = anchor
+                deadline = ordinary_deadline + self._compensation_s(hard_limit_s)
+        else:
+            pass
+        pending_effect = (
+            self.action_origin is not None and self.action_region is not None
         )
+        first_delay_s = WAIT_FIRST_WAKE_S * 2 ** (
+            0 if pending_effect else self.pressure
+        )
+        regular_first_poll = entered + first_delay_s
+        next_poll = (
+            regular_first_poll
+            if can_probe and (pending_effect or self.pressure < MAX_WAIT_PRESSURE)
+            else deadline
+        )
+        # A weak wake does not establish that strong progress is slow.
+        fast_probe_pending = (
+            can_probe
+            and post_action_surface is None
+            and not pending_effect
+            and self.pressure == 1
+            and previous_wake_change is VisualChange.WEAK
+        )
+        if fast_probe_pending:
+            next_poll = entered + WAIT_FIRST_WAKE_S
+        else:
+            pass
         released = None
+        used_progress_credit = False
         while True:
             await sleep(max(0, min(next_poll, deadline) - monotonic()))
             remaining = deadline - monotonic()
             if remaining <= 0 or next_poll >= deadline:
                 break
+            probe_started = monotonic()
+            strong_only = (
+                fast_probe_pending
+                and probe_started + CREDIT_TOLERANCE_S < regular_first_poll
+            )
+            fast_probe_pending = False
             try:
                 async with timeout(remaining):
                     sample = await capture(deadline)
             except TimeoutError:
                 break
-            if sample is not None and changed(baseline, sample):
-                now = monotonic()
-                if now < deadline:
-                    if now < ordinary_deadline:
-                        self.pressure += 1
-                    released = sample
+            if monotonic() >= deadline:
                 break
-            next_poll = monotonic() + WAIT_POLL_S
+            elif sample is None:
+                next_poll = (
+                    regular_first_poll if strong_only else monotonic() + WAIT_POLL_S
+                )
+                continue
+            else:
+                evidence = self.action_effect_sample
+                self._observe_action_effect(sample)
+                change = classify_wait_change(baseline, sample)
+                confirms_progress = (
+                    change is VisualChange.STRONG
+                    and evidence is not None
+                    and (
+                        evidence is baseline
+                        or classify_wait_change(evidence, sample) is VisualChange.STRONG
+                    )
+                )
+            now = monotonic()
+            next_poll = regular_first_poll if strong_only else now + WAIT_POLL_S
+            if now >= deadline:
+                break
+            elif change is VisualChange.UNCHANGED or (
+                strong_only and change is VisualChange.WEAK
+            ):
+                continue
+            elif confirms_progress:
+                self._start_episode()
+            else:
+                pass
+
+            use_progress_credit = self.progress_credit and change is VisualChange.STRONG
+            limit_s = hard_limit_s if change is VisualChange.STRONG else weak_limit_s
+            credit_available_at = ordinary_deadline + (
+                self.episode_saved_wait_s - limit_s
+            )
+            # Keep probing for strong progress while coalescing early weak changes.
+            coalesce_weak = (
+                change is VisualChange.WEAK
+                and post_action_surface is not None
+                and self.action_effect_sample is not None
+            )
+            release_at = (
+                max(credit_available_at, weak_not_before)
+                if coalesce_weak
+                else credit_available_at
+            )
+            if use_progress_credit or (
+                now + CREDIT_TOLERANCE_S >= release_at
+                and (
+                    not coalesce_weak
+                    or probe_started + CREDIT_TOLERANCE_S >= weak_not_before
+                )
+            ):
+                if now < ordinary_deadline:
+                    self.pressure = min(MAX_WAIT_PRESSURE, self.pressure + 1)
+                else:
+                    pass
+                released = sample
+                self.last_wake_change = change
+                used_progress_credit = use_progress_credit
+                break
+            elif not strong_only:
+                next_poll = min(next_poll, max(now, release_at))
+            else:
+                pass
 
         # Only time spent in WAIT repays the time saved by earlier visual releases.
-        elapsed = monotonic() - entered
-        self.saved_wait_s = max(0.0, self.saved_wait_s + WAIT_TIMEOUT_S - elapsed)
+        delta_s = WAIT_TIMEOUT_S - (monotonic() - entered)
+        self.saved_wait_s = max(0.0, self.saved_wait_s + delta_s)
+        episode_delta_s = min(0.0, delta_s) if used_progress_credit else delta_s
+        self.episode_saved_wait_s = max(
+            0.0, self.episode_saved_wait_s + episode_delta_s
+        )
+        self.progress_credit = False
+        if self.last_wake_change is VisualChange.WEAK:
+            self.action_pending = False
+        else:
+            self._clear_action()
         return released
