@@ -25,6 +25,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import Callable
 
+import httpx
 import torch
 from sglang.srt.managers.schedule_batch import (
     Modality,
@@ -36,10 +37,15 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase, WhisperFeatureExtractor
 
 from sglang_omni.models.qwen3_asr.encoder_service import Qwen3ASRPreLMEncoderService
-from sglang_omni.preprocessing.transcription import prepare_audio
+from sglang_omni.preprocessing.resource_connector import media_http_error
+from sglang_omni.preprocessing.text import TemplateMessage, split_content_parts
+from sglang_omni.preprocessing.transcription import PreparedAudio, prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
-from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
+from sglang_omni.scheduling.sglang_backend.request_data import (
+    FINISH_LENGTH_KIND,
+    SGLangARRequestData,
+)
 from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
@@ -48,6 +54,7 @@ from sglang_omni.utils.audio import AudioDecodeError, audio_item_identity
 
 from . import mrope_fast_path
 from .audio_lengths import (
+    QWEN3_ASR_MAX_INPUT_SECONDS,
     QWEN3_ASR_OUTPUT_TOKENS_PER_SECOND,
     qwen3_asr_num_audio_tokens,
 )
@@ -98,6 +105,73 @@ _ASR_TEXT = "<asr_text>"
 # Note(Audrey): the checkpoint's chat template emits this system turn even when
 # empty; caller biasing text goes inside it.
 _SYSTEM_PROMPT = "<|im_start|>system\n<|im_end|>\n"
+
+
+def is_chat_input(inputs: object) -> bool:
+    return isinstance(inputs, list) or (
+        isinstance(inputs, dict) and "messages" in inputs
+    )
+
+
+def chat_bias_context(messages: list[TemplateMessage]) -> str | None:
+    system_text: list[str] = []
+    for message in messages:
+        content = message["content"]
+        if message["role"] != "system":
+            continue
+        elif isinstance(content, str):
+            system_text.append(content)
+        else:
+            system_text.extend(
+                part["text"] for part in content if part["type"] == "text"
+            )
+    # Strip like the transcription prompt, and keep each system message or text
+    # part on its own line so hints do not run together.
+    context = "\n".join(text.strip() for text in system_text if text.strip())
+    if _AUDIO_PAD in context:
+        raise ValueError(
+            f"Qwen3-ASR system text contains a disallowed special token: {_AUDIO_PAD}"
+        )
+    else:
+        return context or None
+
+
+def prepare_asr_input(
+    payload: StagePayload, max_chat_audio_s: float
+) -> tuple[PreparedAudio, str | None]:
+    """Resolve a transcription upload or a single chat clip and its biasing text."""
+    inputs = payload.request.inputs
+    if not is_chat_input(inputs):
+        context = (payload.request.params or {}).get("prompt")
+        audio = prepare_audio(
+            payload, source_name="Qwen3-ASR", target_sample_rate=_SAMPLE_RATE
+        )
+        bias_context = str(context).strip() if context else None
+        return audio, bias_context or None
+    elif isinstance(inputs, dict):
+        messages, media = split_content_parts(inputs["messages"])
+        media.audios.extend(inputs.get("audios", []))
+        media.images.extend(inputs.get("images", []))
+        media.videos.extend(inputs.get("videos", []))
+    else:
+        messages, media = split_content_parts(inputs)
+
+    if media.images or media.videos:
+        raise ValueError("Qwen3-ASR does not support image or video chat content parts")
+    elif len(media.audios) != 1 or not media.audios[0]:
+        raise ValueError(
+            "Qwen3-ASR requires exactly one audio clip in chat content parts or audios"
+        )
+    else:
+        bias_context = chat_bias_context(messages)
+        audio = prepare_audio(
+            payload,
+            source_name="Qwen3-ASR",
+            target_sample_rate=_SAMPLE_RATE,
+            source_resolver=lambda _: media.audios[0],
+            max_duration_s=max_chat_audio_s,
+        )
+        return audio, bias_context
 
 
 def system_turn(context: str | None) -> str:
@@ -191,7 +265,9 @@ def make_qwen3_asr_scheduler_adapters(
     audio_encoder_service: Qwen3ASRPreLMEncoderService | None = None,
     should_wait_for_encode: Callable[[], bool] | None = None,
     greedy_only: bool = False,
+    supports_presence_penalty: bool = True,
     split_refresh_windows: bool = True,
+    max_chat_audio_s: float = QWEN3_ASR_MAX_INPUT_SECONDS,
 ) -> tuple[
     Callable[
         [StagePayload], Qwen3ASRRequestData | DeferredAdmission[Qwen3ASRRequestData]
@@ -296,19 +372,44 @@ def make_qwen3_asr_scheduler_adapters(
             )
         else:
             pass
+        is_chat = is_chat_input(payload.request.inputs)
+        chat_params = params if is_chat else {}
+        explicit_max_new_tokens = params.get("max_new_tokens")
+        sampling_params = SamplingParams(
+            max_new_tokens=explicit_max_new_tokens,
+            temperature=temperature,
+            top_p=chat_params.get("top_p", 1.0),
+            top_k=chat_params.get("top_k", -1),
+            min_p=chat_params.get("min_p", 0.0),
+            presence_penalty=chat_params.get("presence_penalty", 0.0),
+            repetition_penalty=float(params.get("repetition_penalty", 1.0)),
+            sampling_seed=chat_params.get("seed"),
+            stop_token_ids=[eos_token_id],
+        )
+        sampling_params.normalize(tokenizer=None)
+        if not supports_presence_penalty and sampling_params.presence_penalty != 0.0:
+            raise ValueError(
+                "Invalid Qwen3-ASR chat sampling parameters: "
+                "Torch MPS does not support presence_penalty"
+            )
+        elif is_chat:
+            try:
+                sampling_params.verify(vocab_size)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid Qwen3-ASR chat sampling parameters: {exc}"
+                ) from exc
+        else:
+            pass
         language = params.get("language")
         requested_language = None if language is None else str(language)
         forced_language = (
             None if requested_language is None else resolve_language(requested_language)
         )
-        # Note(Audrey): the checkpoint reads biasing text from the system turn.
-        raw_context = params.get("prompt")
-        bias_context = str(raw_context).strip() if raw_context else None
-        bias_context = bias_context or None
         try:
-            prepared = prepare_audio(
-                payload, source_name="Qwen3-ASR", target_sample_rate=_SAMPLE_RATE
-            )
+            prepared, bias_context = prepare_asr_input(payload, max_chat_audio_s)
+        except httpx.HTTPStatusError as exc:
+            raise media_http_error(exc, str(exc.request.url)) from exc
         except AudioDecodeError as exc:
             raise ValueError(
                 "Qwen3-ASR could not decode the uploaded audio; provide a valid "
@@ -318,7 +419,6 @@ def make_qwen3_asr_scheduler_adapters(
         audio_duration_s = prepared.duration_s
         fingerprint = prepared.fingerprint
 
-        explicit_max_new_tokens = params.get("max_new_tokens")
         if explicit_max_new_tokens is not None:
             request_max_new_tokens = int(explicit_max_new_tokens)
         else:
@@ -382,6 +482,7 @@ def make_qwen3_asr_scheduler_adapters(
         else:
             pass
 
+        sampling_params.max_new_tokens = request_max_new_tokens
         if cached_embedding is None:
             # note (Jeffro Qu): unlike Whisper's default 30s window, here we pad the mel to the clip's true length.
             # WhisperFeatureExtractor defaults to padding="max_length", padding every clip to nb_max_frames=3000 (~30s),
@@ -524,15 +625,6 @@ def make_qwen3_asr_scheduler_adapters(
             f"[qwen3-asr] sampling temp={temperature} "
             f"max_new_tokens={request_max_new_tokens} params={dict(params)}"
         )
-        sampling_params = SamplingParams(
-            max_new_tokens=request_max_new_tokens,
-            temperature=temperature,
-            top_p=1.0,
-            stop_token_ids=[eos_token_id],
-            repetition_penalty=float(params.get("repetition_penalty", 1.0)),
-        )
-        sampling_params.normalize(tokenizer=None)
-
         if audio_encoder_service is not None and cached_embedding is not None:
             audio_encoder_service.attach_embedding(audio_items[0], cached_embedding)
         else:
@@ -636,10 +728,28 @@ def make_qwen3_asr_scheduler_adapters(
         continuation = decode_token_ids(
             tokenizer, transcript_ids, skip_special_tokens=True
         )
-        transcript = f"{data.streaming_prefix_text}{continuation}"
+        is_chat = is_chat_input(payload.request.inputs)
+        # note (Wes): max_tokens can cut off the prefix before <asr_text>. After it, "language" may be transcript text.
+        if (
+            is_chat
+            and data.language is None
+            and asr_text_idx is None
+            and data.finish_reason == FINISH_LENGTH_KIND
+            and continuation.partition(" ")[0].casefold() == "language"
+        ):
+            transcript = ""
+        else:
+            transcript = f"{data.streaming_prefix_text}{continuation}"
         engine_time_s = (
             time.perf_counter() - data.engine_start_s if data.engine_start_s else 0.0
         )
+        usage: dict[str, float | int] = {"engine_time_s": engine_time_s}
+        if is_chat:
+            assert data.prompt_token_ids is not None
+            usage["prompt_tokens"] = len(data.prompt_token_ids)
+            usage["completion_tokens"] = len(output_ids)
+        else:
+            pass
         resolved_language = data.language or detected_language
         return StagePayload(
             request_id=payload.request_id,
@@ -650,7 +760,7 @@ def make_qwen3_asr_scheduler_adapters(
                 "duration_s": data.audio_duration_s,
                 "asr_latency_s": engine_time_s,
                 "finish_reason": data.finish_reason,
-                "usage": {"engine_time_s": engine_time_s},
+                "usage": usage,
                 "spec_tokens_details": data.spec_tokens_details,
                 "modality": "text",
             },

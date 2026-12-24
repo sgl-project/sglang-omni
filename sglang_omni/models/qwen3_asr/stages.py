@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from sglang_omni.models.qwen3_asr.audio_lengths import QWEN3_ASR_MAX_INPUT_SECONDS
 from sglang_omni.models.qwen3_asr.engine_builder import Qwen3ASREngineBuilder
 from sglang_omni.models.qwen3_asr.request_builders import Qwen3ASRRequestData
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -41,6 +42,7 @@ def create_sglang_qwen3_asr_executor(
     pre_lm_max_batch_wait_ms: int = 0,
     enable_encoder_cuda_graph: bool = True,
     max_audio_clip_s: float | None = None,
+    max_chat_audio_s: float = QWEN3_ASR_MAX_INPUT_SECONDS,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[Qwen3ASRRequestData]:
     builder = Qwen3ASREngineBuilder(
@@ -73,6 +75,7 @@ def create_sglang_qwen3_asr_executor(
         pre_lm_max_batch_wait_ms=pre_lm_max_batch_wait_ms,
         enable_encoder_cuda_graph=enable_encoder_cuda_graph,
         max_audio_clip_s=max_audio_clip_s,
+        max_chat_audio_s=max_chat_audio_s,
     )
     try:
         return builder.build(
