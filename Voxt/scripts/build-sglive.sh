@@ -9,7 +9,8 @@
 #
 # Python is a pinned python-build-standalone, the packages are the wheels of
 # scripts/sglive/requirements.txt; both are checked against their SHA-256,
-# and no package is built or runs code while it is installed. The gateway is
+# and no package is built or runs code while it is installed. The microphone
+# program of --native-client is compiled here with swiftc. The gateway is
 # the repository's, or the copy that scripts/mac.sh syncs beside the project
 # (.sglive-gateway). mygo build signs the code with the app.
 set -euo pipefail
@@ -84,6 +85,14 @@ done < <(find "$stage" -type f \( -name '*.so' -o -name '*.dylib' \) -print0)
 
 cp -R "$GATEWAY" "$packages/gateway"
 rm -f "$packages"/gateway/native_mic.*
+# On the user's Mac there is no Swift compiler, and this copy is signed with the app (scripts/sglive/microphone.entitlements).
+microphone="$packages/gateway/sglive-native-mic"
+minimum="$(sed -n 's/^ *"minimumSystemVersion": *"\([^"]*\)".*/\1/p' "$ROOT/mygo.json")"
+swiftc -O "$GATEWAY/native_mic.swift" -target "arm64-apple-macosx${minimum:?}" -module-cache-path "$WORK/modules" \
+  -framework AVFoundation -o "$microphone" \
+  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$GATEWAY/native_mic.plist"
+strip -x "$microphone" 2>/dev/null
+codesign --force --sign - --entitlements "$ROOT/scripts/sglive/microphone.entitlements" "$microphone" 2>/dev/null
 cp -R "$ROOT/LICENSES/sglive" "$stage/licenses"
 find "$stage" \( -name __pycache__ -o -name .empty -o -name .keep -o -name .agents \) -prune -exec rm -rf {} +
 # Compiled now, because a file written later would break the app's signature; by hash, because a copy has another time.
