@@ -294,9 +294,7 @@ A run is reproducible from what it records:
   findings. Figures of different protocols are not comparable.
 - **Judge.** Judged figures, when a judge ran, are reported next to the
   strict ones and never replace them.
-- **Comparing versions.** `gate` is experimental and decides nothing yet. It waits
-  for an independently calibrated judge, an A/A estimate of run-to-run
-  noise, and paired runs on the same holdout cases.
+- **Comparing versions.** `gate` compares versions in `model_only`, on the strict figures; it is experimental and advisory until an A/A estimate of run-to-run noise, an independently calibrated judge and thresholds the team confirms exist. See "Eval gate" below.
 
 ## Undecided matches
 
@@ -364,71 +362,64 @@ Nothing is deleted. Every verdict a run saved stays in `cases.json` through ever
 
 ## Eval gate (experimental)
 
-Do not use the gate for a formal evaluation yet. It needs an A/A test on the
-frozen dataset, an independently calibrated judge, and thresholds the team
-has confirmed. Two of those are open: a fixed limit on the rise in false
-positives, and a guard against falling precision. "Within the noise" alone
-lets a real rise through too often.
+Do not use the gate for a formal evaluation yet. It needs an A/A test on the frozen dataset, an independently calibrated judge, and thresholds the team has confirmed; none of them exists yet, and no threshold is set. One open question is a guard against falling precision: "within the noise" alone lets a real rise in false positives through too often, so the team is expected to set a fixed limit on it as well.
 
-The 95% intervals say how well a few dozen defects estimate a rate. They
-are too wide to compare two versions, and they ignore that both versions
-ran on the same cases. The gate measures the noise instead:
+The 95% intervals say how well a few dozen defects estimate a rate. They are too wide to compare two versions, and they ignore that both versions ran on the same cases. The gate measures the noise instead:
 
 ```
-python -m scripts.review_docs gate --baseline-run a1 --baseline-run a2 \
-  --candidate-run b1 --cases scripts/docs_review/replay_cases \
+python -m scripts.review_docs views --cases scripts/docs_review/replay_cases \
+  --run a1 --output-directory a1-views [--sources ...] [--match-decisions ...] [--duplicates ...]
+python -m scripts.review_docs gate --baseline-run a1-views --baseline-run a2-views \
+  --candidate-run b1-views --cases scripts/docs_review/replay_cases \
   --output-directory gate-out
 ```
 
-- **A/A test.** The baseline runs are at least two independent runs of the
-  current version, each with its own empty `--ledger`. How each pull
-  request's counts move between them gives the noise. Every paired case
-  contributes, so two runs already give a usable estimate, and revisions
-  of one pull request are grouped because they tend to move together.
-- **Paired comparison.** Only cases that every run completed are counted,
-  for both versions.
-- **Pass.** The mean number of caught defects rises by more than the
-  noise, and the mean number of false positives does not. The noise is
-  1.645 standard deviations of the difference between the means, and never
-  less than one finding. A pass also needs a frozen dataset version and a
-  candidate that completed every case the current version completes.
-- **Needs a person.** Anything else, with each reason listed.
-- **Incomplete.** Every run completed a smaller share of the dataset's cases in the split than the configuration's `minimum_paired_coverage`. Never a pass. The share is measured against the cases given with `--cases`, not only those the runs list: a rescored run leaves the cases it could not score out of its `cases.json`, so a case absent from every run would otherwise not count. The cases must be the ones the runs were scored on: every run must record the fingerprint of `--cases`, and list each case at the pull request, commits and split `--cases` gives it. Without `--cases`, or with runs that record no fingerprint, the coverage is not computable and a configured minimum is refused.
+### What each view is for
 
-`--config` takes an `eval-gate-config/1` file; a misspelled setting is
-refused, and the noise multiplier is set in the file, not with
-`--noise-multiplier`. Its default, and the mode
-without a file, is `dry_run`: the verdict is advisory and the command exits
-with 0 unless there is an error (1). `enforce` exits with 3 for anything but
-a pass, and is refused until `thresholds_confirmed_by` and
-`thresholds_confirmed_on` name who confirmed the thresholds, which waits for
-an independently calibrated judge, an A/A test on the frozen dataset and the
-team. Every fixed threshold is unset by default: `minimum_recall_gain` (recall
-points), `maximum_false_positive_rise_per_case`, `minimum_paired_coverage`.
-`required_scoring_protocol`, `required_dataset_version` and
-`required_cases_sha256` refuse runs scored otherwise, and runs scored with
-different protocols are always refused. The gate reads each run's
-`cases.json`, the `legacy` view; a configuration that requires another view
-is refused until the gate reads `views.json`. `gate.json` records the mode,
-whether the verdict was binding, the configuration, the coverage and the
-number of the dataset's cases in the split it was measured against.
+| view and figures | role |
+| --- | --- |
+| `model_only`, strict | the formal gate for a change of the model reviewer: its prompt, memory or tools |
+| `model_only`, judged | supplementary analysis; never the gate |
+| `audit_only` | the accuracy of the deterministic audit on its own labels; never the gate |
+| end-to-end | the whole report, once the audit labels are final; not implemented |
+| `legacy` | reproduces the published figures and earlier gate reports |
 
-The gate refuses runs scored on other labels, commits or matching rules,
-repeats with other settings, and runs that are copies of each other: a
-second run served from the first one's ledger would make the noise look
-like zero, and then any change would pass.
+The gate reads `model_only` by default (`--view model_only`): each run is given as the output directory of `views`, and the gate reads its `views.json`. `views.json` gives every case its identity (sample id, pull request, base and head commit, split) and labels, and, for each view, the labels the findings caught, the false positives, the undecided findings, the caught and false-positive counts if every undecided match were credited, and a hash of the findings scored; `run_configuration` records what produced the figures. A case the view excludes (a finding of unknown source) carries only its reason and no counts. `--view legacy` reads a rescored run's `cases.json` instead and gives the gate report that the gate gave before it read `model_only`, apart from the fields added since (`scenarios`, `excluded_by_view`, `fingerprints`). It differs only where the runs have undecided matches and the rule on the two scenarios below, which applies in both views, gives another reason or verdict, and where the runs are of a kind the gate now refuses (below). A configuration's `required_view` refuses runs read in another view, and `audit_only` is never a gate view.
 
-`gate.md` also shows how large a gain has to be with one, two, three or
-five runs of each version, which says whether repeating is worth its
-cost. `--split calibration` runs the same check on dev; use it while
-developing and keep the holdout for the decision.
+### What the runs must share
 
-The gate works on the strict figures, where an undecided match earns no
-credit. When a pass would not hold with every undecided match credited, it
-goes to a person, who decides the matches first. A change that finds real defects
-nobody labeled therefore shows more false positives and goes to a person.
-It says whether a change is larger than the model's randomness on these
-cases, not how the reviewer does on other pull requests.
+Before any verdict the gate refuses, as an error, runs that differ in any of these:
+
+- the view they were read in;
+- the dataset (`cases_sha256`, and with `--cases` the fingerprint of those cases) and every case's pull request, commits, split and labels;
+- the labels (`labels_sha256`, recorded by `rescore`, `replay` and `views`); runs that record none can be compared only with runs that record none;
+- the scoring protocol and the matching rules;
+- the match decisions: the fingerprint of every decision given (`match_decisions_sha256`), over all the cases the files cover. One decision file may hold the decisions on the findings of several runs, so what must be the same is that input, not the decisions on each run's own findings; decisions given to some runs only are refused;
+- the confirmed duplicate groups (`duplicate_groups_sha256`, `views` only): the same groups input for every run, or none for any. `legacy` merges no duplicates.
+
+The baseline runs must also be repeats of one version (same prompt, policy and model settings) and no two runs may be copies of each other: a second run served from the first one's ledger would make the noise look like zero, and then any change would pass.
+
+### Cases and coverage
+
+The gate counts only the cases every run scored: complete in every run and, in `model_only`, not excluded in any. A case is its sample id at one head; a run that lists a sample id at another head, pull request or split than another run is refused rather than paired. A case missing from a baseline run, or excluded there, leaves the pairing. A case the candidate did not complete, or that its own view excluded while the current version scored it, makes the result go to a person: a candidate cannot gain from a case excluded only in its own run. `excluded_by_view` and the notes list every excluded case with its reason. When no case that every run scored has a labeled defect, the gate gives no verdict and stops with an error.
+
+The coverage is the share of the dataset's cases in the split that every run scored: cases absent from every run, incomplete or excluded still count in its denominator. It is measured against the cases given with `--cases`, which must be those the runs were scored on: every run must record the fingerprint of `--cases` and list each case at the pull request, commits and split `--cases` gives it. Without `--cases`, or with runs that record no fingerprint, it is not computable and a configured `minimum_paired_coverage` is refused.
+
+### The verdict
+
+- **A/A test.** The baseline runs are at least two independent runs of the current version, each with its own empty `--ledger`. How each pull request's counts move between them gives the noise. Every paired case contributes, so two runs already give a usable estimate, and revisions of one pull request are grouped because they tend to move together.
+- **Two scenarios.** The strict scenario counts every undecided match as a false positive; the credited scenario gives every undecided match its credit, one to one, through the credited counts of each case, in every run alike (a finding whose decision went stale is undecided too). In each, the mean number of caught defects must rise by more than the noise, the mean number of false positives must not, and, when they are configured, `minimum_recall_gain` (recall points) and `maximum_false_positive_rise_per_case` must hold. The noise is 1.645 standard deviations of the difference between the means, and never less than one finding.
+- **Pass.** Both scenarios pass, the dataset is a frozen version, and the candidate completed every case the current version completes.
+- **Needs a person.** Anything else, with each reason listed. When one scenario passes and the other does not, the result depends on matches nobody has decided yet, and the reasons say so: decide them and rescore the runs. `scenarios` in `gate.json` and the scenario table of `gate.md` show both.
+- **Incomplete.** The coverage is below the configuration's `minimum_paired_coverage`. Never a pass.
+
+The gate says whether a change is larger than the model's randomness on these cases, not how the reviewer does on other pull requests. A change that finds real defects nobody labeled shows more false positives and goes to a person.
+
+### Dry run and what is missing
+
+`--config` takes an `eval-gate-config/1` file; a misspelled setting is refused, and the noise multiplier is set in the file, not with `--noise-multiplier`. Its default, and the mode without a file, is `dry_run`: the verdict is advisory, blocks nothing, and the command exits with 0 unless there is an error (1). `enforce` exits with 3 for anything but a pass, and is refused until `thresholds_confirmed_by` and `thresholds_confirmed_on` name who confirmed the thresholds. No A/A test on the frozen dataset and no independent calibration of the judge has been run, and the team has chosen no threshold, so every fixed threshold is unset by default (`minimum_recall_gain`, `maximum_false_positive_rise_per_case`, `minimum_paired_coverage`) and a pass today is an advisory pass on the noise alone. `required_scoring_protocol`, `required_dataset_version`, `required_cases_sha256` and `required_view` refuse runs scored otherwise. `gate.json` records the mode, whether the verdict was binding, the configuration, the view, the fingerprints the runs share, both scenarios, the coverage and the number of the dataset's cases in the split it was measured against.
+
+`gate.md` also shows how large a gain has to be with one, two, three or five runs of each version, which says whether repeating is worth its cost. `--split calibration` runs the same check on dev; use it while developing and keep the holdout for the decision.
 
 ## Running
 
@@ -630,7 +621,7 @@ scores the run three ways on the same cases and writes `views.json` and `views.m
 | view | findings scored | labels | for |
 | --- | --- | --- | --- |
 | `legacy` | every finding, as the published figures counted them; equals `rescore` | technical | reproducing the published figures |
-| `model_only` | the model's, on cases whose every finding has a known source | technical | the formal view of the reviewer itself, and of ablations |
+| `model_only` | the model's, on cases whose every finding has a known source | technical | the formal view of the reviewer itself, of ablations and of the gate |
 | `audit_only` | the audit's | audit labels; without them, counts only | the deterministic rules |
 
 The audit's findings are pull request process checks and are out of scope in `model_only`. A case with any finding of unknown source leaves `model_only` as a whole: a finding that cannot be attributed may be the model's, so neither its labels nor its findings can be scored fairly. Its labels and findings count in neither the true positives, false positives and false negatives nor the denominator of false positives per case, and the case is counted as excluded with the reason `unknown source`. Its model review still counts as complete. `audit_only` treats such a case as missing its labels, as before, and only `legacy` scores unknown findings, exactly as the published figures did. The model's `CONTRIBUTOR_CHECKLIST` findings are listed as pending scope and count neither way, as `ignored_rule_ids` already treats them, until a person says whether any describes a documentation defect. A metric without a denominator, and every `audit_only` metric until audit labels exist, is `not_computable` with the reason; false positives per case divide by the view's effective cases.
