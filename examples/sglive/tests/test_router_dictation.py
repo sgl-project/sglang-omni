@@ -125,6 +125,27 @@ TYPED = [
 LONG = "Buy milk. " * 30
 
 
+def test_stop_is_offered_only_while_a_task_runs() -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        names = tool_parameters(body["tools"])
+        assert ("\nstop:" in body["messages"][0]["content"]) == ("stop" in names)
+        call = {"function": {"name": "stop", "arguments": "{}"}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", "剩下的我自己来", [], "", ""
+            route = await router.route_request(*request, allow_stop=True)
+            assert route == {"action": "stop"}
+            with pytest.raises(ValueError, match="Invalid function call for stop"):
+                await router.route_request(*request)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("words", "xml"), [("还要多久才能弄好？", False), ("Are you done yet?", True)]
 )
