@@ -121,6 +121,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.track_progress = False
         self.pending: asyncio.Task | None = None
         self.checking_stop = False
+        self.pending_asr: asyncio.Task[None] | None = None
         self.pending_text_received = 0.0
         self.pending_text: str | None = None
         self.pending_request: str | None = None
