@@ -30,7 +30,7 @@ from pydantic import JsonValue
 
 def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
     choice = {"index": 0, "delta": delta, "finish_reason": finish}
-    return "data: " + json.dumps({"choices": [choice]}) + "\n\n"
+    return "data: " + json.dumps({"choices": [choice]}, ensure_ascii=False) + "\n\n"
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
@@ -774,6 +774,16 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             tool_action("key", {"key": "Escape"}), {"action": "key", "key": "Escape"}
         )
+
+    async def test_unicode_separator_in_streamed_tool_arguments(self) -> None:
+        """A paragraph separator in the text to type used to cut the JSON event short."""
+        text = "one\u2029two"
+        arguments = json.dumps({"text": text}, ensure_ascii=False)
+        function = {"name": "type", "arguments": arguments}
+        call = {"index": 0, "id": "a", "function": function}
+        stream = event({"tool_calls": [call]}, "tool_calls").rstrip("\n")
+        actions = await self.stream_actions(stream)
+        self.assertEqual(actions, [{"action": "type", "text": text}])
 
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
