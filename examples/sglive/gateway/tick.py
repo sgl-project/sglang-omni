@@ -444,7 +444,8 @@ class TickEpisode:
     stopped is set.
 
     clock gives the task time (default: seconds since the start); gate, when given, is asked before each action, and
-    False ends the episode without it; on_action hears each action that ran, with its request's record.
+    False ends the episode without it; while may_act is cleared nothing is asked or done; on_action hears each action
+    that ran, with its request's record.
     """
 
     def __init__(
@@ -458,6 +459,7 @@ class TickEpisode:
         limit_s: float = math.inf,
         stopped: asyncio.Event | None = None,
         gate: Gate | None = None,
+        may_act: asyncio.Event | None = None,
         on_action: OnAction | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
@@ -470,6 +472,7 @@ class TickEpisode:
             gate,
             on_action,
         )
+        self.may_act = may_act
         self.client = client
         self.cast = Screencast(page, policy.config.frame_box)
         self.log: list[str] = []
@@ -483,6 +486,9 @@ class TickEpisode:
 
     async def elapsed(self) -> float:
         return time.monotonic() - self.t0
+
+    def is_paused(self) -> bool:
+        return self.may_act is not None and not self.may_act.is_set()
 
     async def play(self) -> None:
         config = self.policy.config
@@ -518,12 +524,14 @@ class TickEpisode:
                     or (self.stopped is not None and self.stopped.is_set())
                 ):
                     break
-                if inflight is None:
+                if inflight is not None:
+                    self.skipped += 1
+                elif self.is_paused():
+                    pass
+                else:
                     inflight = asyncio.create_task(
                         self.decide(self.ticks - 1, list(window), list(walls), now)
                     )
-                else:
-                    self.skipped += 1
             if inflight is not None and not (self.stopped and self.stopped.is_set()):
                 self.completed = await inflight or self.completed
                 inflight = None
@@ -562,11 +570,14 @@ class TickEpisode:
         def found(answer: str) -> str:
             rec["answer_s"] = time.monotonic() - sent
             rec["kind"], action = decision(answer)
-            if rec["kind"] == "act":
+            if rec["kind"] != "act":
+                pass
+            elif self.is_paused():
+                # note (XXXXRT666): by the time the episode goes on, the screen it was decided on is old; the policy looks again.
+                rec["kind"] = "dropped"
+            else:
                 rec["action"] = action_line(action)
                 self.acting = asyncio.create_task(self.execute(action, rec))
-            else:
-                pass
             return rec["kind"]
 
         async with self.client.stream(
@@ -606,7 +617,7 @@ class TickEpisode:
         if self.acting is not None:
             await self.acting
         memo = MEMO_RE.search(text)
-        if memo and memo.group(1).strip():
+        if kind != "dropped" and memo and memo.group(1).strip():
             t = rec["t_sent_action"] if "t_sent_action" in rec else await self.clock()
             self.log.append(f"t={t:.1f}s 备忘：{memo.group(1).strip()}")
         rec["t_done"] = await self.clock()
@@ -679,7 +690,7 @@ def summary(requests: list[dict], ticks: int, skipped: int) -> dict:
         "decode_ms_per_token": quantiles(decode),
         "kinds": {
             k: sum(r["kind"] == k for r in requests)
-            for k in ("wait", "act", "done", "invalid")
+            for k in ("wait", "act", "done", "dropped", "invalid")
         },
     }
 

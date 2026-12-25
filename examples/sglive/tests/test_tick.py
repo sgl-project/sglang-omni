@@ -125,7 +125,7 @@ class MessagesTest(unittest.TestCase):
 
 
 class StreamTest(unittest.IsolatedAsyncioTestCase):
-    async def play(self, reply: str, gate=None):
+    async def play(self, reply: str, gate=None, may_act=None):
         policy = TickPolicy("https://example.org/v1", "test")
         client = httpx.AsyncClient(
             transport=httpx.MockTransport(
@@ -140,6 +140,7 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
             phone=phone,
             clock=AsyncMock(side_effect=lambda: next(times)),
             gate=gate,
+            may_act=may_act,
             client=client,
         )
         done = await episode.decide(5, [(1.0, "data:image/jpeg;base64,")], [None], 1.0)
@@ -185,6 +186,13 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
         phone.run.assert_not_awaited()
         self.assertEqual(episode.log, [])
         self.assertTrue(episode.requests[0]["held"])
+
+    async def test_a_decision_made_while_the_user_speaks_is_dropped(self):
+        _, episode, phone = await self.play(
+            stream(f"{CLICK}<MEMO>接了电话</MEMO>"), may_act=asyncio.Event()
+        )
+        phone.run.assert_not_awaited()
+        self.assertEqual(episode.log, [])
 
 
 CLICK = '<ANSWER>{"action": "CLICK", "point": [500, 300]}</ANSWER>'
@@ -237,9 +245,9 @@ def tick_style(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 @asynccontextmanager
 async def session(
-    replies: list[str], label: str = ""
+    replies: list[str], label: str = "", route: str | None = None
 ) -> AsyncIterator[tuple[Gateway, Client, AsyncMock]]:
-    """A gateway whose policy gives these replies, then WAIT, on a page where every control has this label. A reply that ends with <MEMO> never finishes."""
+    """A gateway whose policy gives these replies, then WAIT, on a page where every control has this label. A reply that ends with <MEMO> never finishes. The router answers with route, or is down without one."""
     page = AsyncMock(
         frames=[], url="http://phone.test/", viewport_size={"width": 360, "height": 800}
     )
@@ -257,8 +265,14 @@ async def session(
             yield b"data: [DONE]\n\n"
 
     def answer(request: httpx.Request) -> httpx.Response:
-        reply = replies.pop(0) if replies else "<ANSWER>WAIT</ANSWER>"
-        return httpx.Response(200, content=written(reply))
+        if json.loads(request.content).get("stream"):
+            reply = replies.pop(0) if replies else "<ANSWER>WAIT</ANSWER>"
+            return httpx.Response(200, content=written(reply))
+        elif route is None:
+            raise httpx.ConnectError("no router")
+        else:
+            message = {"content": f"<function={route}></function>"}
+            return httpx.Response(200, json={"choices": [{"message": message}]})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
         gateway.http, gateway.tabs = http, Tabs([page])
@@ -301,6 +315,41 @@ def test_a_declined_action_ends_the_task() -> None:
             await finished(gateway)
         assert len(client.of("confirm_request")) == 1
         page.touchscreen.tap.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words, route, tasks",
+    [
+        ("嗯", None, ["Answer the call"]),
+        ("I will be with you in a minute", "ignore", ["Answer the call"]),
+        ("Hang up", "look", ["Answer the call", "Hang up"]),
+        (
+            "Press Enter",
+            "press_key><parameter=key>Enter</parameter",
+            ["Answer the call", "Press Enter"],
+        ),
+        ("Hang up", None, ["Answer the call", "Hang up"]),
+    ],
+)
+def test_only_a_request_replaces_the_running_task(
+    words: str, route: str | None, tasks: list[str]
+) -> None:
+    """Any words during a task, a hum included, used to end it and become the next one."""
+
+    async def run() -> None:
+        async with session([], route=route) as (gateway, client, page):
+            gateway.start_text("Answer the call", 0.0)
+            while gateway.task is None:
+                await asyncio.sleep(0)
+            gateway.start_text(words, 0.0)
+            heard = gateway.pending
+            while not heard.done() and gateway.task is not heard:
+                await asyncio.sleep(0)
+            assert not gateway.task.done() and gateway.executor.may_act.is_set()
+            assert [event["text"] for event in client.of("task")] == tasks
+            await gateway.stop("button")
 
     asyncio.run(run())
 

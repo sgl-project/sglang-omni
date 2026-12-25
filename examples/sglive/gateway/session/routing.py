@@ -72,9 +72,13 @@ SPECULATE = settings.speculate and STYLE != "tick"
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 
-async def straight_to_the_policy() -> dict[str, str]:
-    """The route of every request in tick style, which needs no router."""
-    return {"action": "look"}
+# In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request.
+NO_REQUEST = ("ignore", "stop", "progress")
+
+
+async def known_route(action: str) -> dict[str, str]:
+    """A route that needs no router."""
+    return {"action": action}
 
 
 class Routing:
@@ -805,8 +809,10 @@ class Routing:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 run = asyncio.create_task(executor.run(self.look_task(text)))
             try:
-                if STYLE == "tick":
-                    routing = straight_to_the_policy()
+                if STYLE == "tick" and QUESTION_FILLER.fullmatch(in_simplified(text)):
+                    routing = known_route("ignore")
+                elif STYLE == "tick" and not is_busy:
+                    routing = known_route("look")
                 else:
                     routing = route_request(
                         self.http,
@@ -828,10 +834,23 @@ class Routing:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
+                except httpx.HTTPError as exc:
+                    if STYLE != "tick":
+                        raise
+                    else:
+                        # note (XXXXRT666): the tick style also runs without a router; words during a task are then a new request.
+                        logger.warning(
+                            f"No router to judge words during a task: {exc!r}"
+                        )
+                        route = {"action": "look"}
                 except ValueError:
                     # A reply that cannot be read is a reply too.
                     await self.model_answered("router")
                     raise
+                if STYLE == "tick" and route["action"] not in NO_REQUEST:
+                    route = {"action": "look"}
+                else:
+                    pass
                 # Note (Zihao Wang): sending models_ready or a transcript may block until the next utterance starts.
                 if (
                     route["action"] == "progress"

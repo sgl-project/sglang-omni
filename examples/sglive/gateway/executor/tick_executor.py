@@ -73,6 +73,7 @@ class TickExecutor(Executor):
             limit_s=TICK_LIMIT_S,
             stopped=self.stopped,
             gate=gate,
+            may_act=self.may_act,
             on_action=on_action,
             client=self.http,
         )
