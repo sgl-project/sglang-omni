@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,9 +19,19 @@ from scripts.docs_review.gate import (
     decide_gate,
     evaluate_gate,
     load_scored_run,
+    load_view_run,
     render_gate,
 )
-from scripts.docs_review.replay import ReplayCase, dataset_fingerprint
+from scripts.docs_review.matching import ReplayDefect
+from scripts.docs_review.mine import write_cases
+from scripts.docs_review.models import Finding, Report
+from scripts.docs_review.replay import (
+    ReplayCase,
+    dataset_fingerprint,
+    freeze_dataset,
+    labels_fingerprint,
+    load_cases,
+)
 from scripts.review_docs import NEEDS_HUMAN_EXIT_CODE, main
 
 CASE_COUNT = 20
@@ -258,6 +270,8 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
                 str(tmp_path / candidate),
                 "--output-directory",
                 str(tmp_path / f"gate-{candidate}"),
+                "--view",
+                "legacy",
                 *config,
             ]
         )
@@ -388,11 +402,12 @@ def test_fixed_limits_apply_on_top_of_the_noise(tmp_path: Path) -> None:
     "config, message",
     [
         (GateConfig(required_scoring_protocol="evidence-v2"), "requires scoring"),
-        (GateConfig(required_view="model_only"), "not supported yet"),
+        (GateConfig(required_view="model_only"), "requires the model_only view"),
+        (GateConfig(required_view="audit_only"), "not a gate view"),
         (GateConfig(required_dataset_version="v1.3"), "requires dataset"),
         (GateConfig(required_cases_sha256="other"), "required cases"),
     ],
-    ids=["protocol", "view", "dataset version", "cases and labels"],
+    ids=["protocol", "view", "audit view", "dataset version", "cases and labels"],
 )
 def test_the_configuration_refuses_runs_it_cannot_compare(
     tmp_path: Path, config: GateConfig, message: str
@@ -440,6 +455,8 @@ def test_the_gate_command_takes_the_noise_multiplier_from_one_place(
                 str(tmp_path / "c"),
                 "--output-directory",
                 str(tmp_path / name),
+                "--view",
+                "legacy",
                 *extra,
             ]
         )
@@ -663,6 +680,8 @@ def test_the_gate_command_measures_coverage_against_cases(tmp_path: Path) -> Non
                 str(tmp_path / name),
                 "--config",
                 str(config),
+                "--view",
+                "legacy",
                 *extra,
             ]
         )
@@ -674,3 +693,915 @@ def test_the_gate_command_measures_coverage_against_cases(tmp_path: Path) -> Non
     saved = json.loads((tmp_path / "with" / "gate.json").read_text(encoding="utf-8"))
     assert (saved["verdict"], saved["paired_coverage"]) == ("incomplete", 0.5)
     assert saved["dataset_split_case_count"] == 20
+
+
+# The formal gate: model_only, strict and with every undecided match credited.
+
+VIEW_DATASET = {
+    "version": "v1.2",
+    "cases_sha256": "dataset-a",
+    "labels_sha256": "labels-a",
+}
+EXCLUSION = "unknown source: 1 findings could not be attributed"
+
+
+def write_view_run(
+    directory: Path,
+    caught: set[int],
+    false_positives: dict[int, int] | None = None,
+    incomplete: set[int] | None = None,
+    excluded: set[int] | None = None,
+    undecided: set[int] | None = None,
+    absent: set[int] | None = None,
+    prompt: str = "prompt-a",
+    count: int = CASE_COUNT,
+    **recorded: object,
+) -> Path:
+    """One run's views.json as views writes it, over write_run's cases; recorded replaces fields of its run_configuration.
+
+    An undecided case has one false positive that would catch the case's defect if it were credited.
+    """
+    rows = []
+    for i in range(count):
+        extra = (false_positives or {}).get(i, 0)
+        is_undecided = i in (undecided or set())
+        assert extra >= is_undecided, "an undecided match is one of the false positives"
+        if i in (absent or set()):
+            continue
+        elif i in (excluded or set()):
+            scored: dict[str, object] = {
+                "excluded": EXCLUSION,
+                "unknown_source": [f"finding-{i}"],
+            }
+        elif i in (incomplete or set()):
+            scored = {"incomplete": True}
+        else:
+            scored = {
+                "matched": [f"defect-{i}"] if i in caught else [],
+                "missed": [] if i in caught else [f"defect-{i}"],
+                "false_positive_ids": [f"extra-{i}-{j}" for j in range(extra)],
+                "undecided_ids": [f"extra-{i}-0"] if is_undecided else [],
+                "matched_if_credited_count": int(i in caught or is_undecided),
+                "extra_if_credited_count": extra - is_undecided,
+                "findings_sha256": f"{directory.name}-{i}",
+                "out_of_scope": [],
+                "pending_scope": [],
+                "merged_duplicates": {},
+            }
+        rows.append(
+            {
+                "sample_id": f"case-{i:02d}",
+                "pull_request_number": 100 + i,
+                "base_commit_sha": "a" * 40,
+                "head_commit_sha": f"{i:040d}",
+                "split": "held_out",
+                "execution": (
+                    "incomplete" if i in (incomplete or set()) else "complete"
+                ),
+                "labeled": [f"defect-{i}"],
+                "views": {"model_only": scored},
+            }
+        )
+    configuration = {
+        "prompt_versions": [prompt],
+        "policy_versions": ["policy"],
+        "model_config_sha256": "model",
+        "reviewer_commit_sha": "commit",
+        "matching": "evidence-v2: file, lines and wording, one to one",
+        "dataset": VIEW_DATASET,
+        "scoring_protocol": "evidence-v2",
+        "match_decisions_sha256": None,
+        "duplicate_groups_sha256": None,
+        **recorded,
+    }
+    directory.mkdir(parents=True)
+    (directory / "views.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "evaluation-views/1",
+                "run_configuration": configuration,
+                "cases": rows,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return directory
+
+
+def view_runs(
+    root: Path,
+    candidate_caught: set[int],
+    shared: dict[str, object] | None = None,
+    baseline: dict[str, object] | None = None,
+    **candidate: object,
+) -> tuple[list[ScoredRun], list[ScoredRun]]:
+    """baseline_pair and one candidate, as views.json rows read by the formal gate; shared applies to every run."""
+    directories = [
+        write_view_run(root / "a1", {0, 1, 2, 3, 4}, **(shared or {}), **(baseline or {})),  # type: ignore[arg-type]
+        write_view_run(root / "a2", {0, 1, 2, 5, 6}, **(shared or {}), **(baseline or {})),  # type: ignore[arg-type]
+        write_view_run(root / "c", candidate_caught, **{"prompt": "b", **(shared or {}), **candidate}),  # type: ignore[arg-type]
+    ]
+    runs = [load_view_run(directory) for directory in directories]
+    return runs[:2], runs[2:]
+
+
+def fingerprinted(cases: list[ReplayCase]) -> dict[str, object]:
+    """The dataset record of runs scored on these cases."""
+    return {"dataset": {**VIEW_DATASET, "cases_sha256": dataset_fingerprint(cases)}}
+
+
+def test_the_gate_command_reads_model_only_by_default(tmp_path: Path) -> None:
+    """The gate command used to read only each run's cases.json, the legacy view, and refused to gate on model_only."""
+    view_runs(tmp_path / "views", set(range(10)))
+    (tmp_path / "rescored").mkdir()
+    baseline_pair(tmp_path / "rescored")
+
+    def gate(root: str, *extra: str) -> int:
+        return main(
+            [
+                "gate",
+                "--baseline-run",
+                str(tmp_path / root / "a1"),
+                "--baseline-run",
+                str(tmp_path / root / "a2"),
+                "--candidate-run",
+                str(tmp_path / root / ("c" if root == "views" else "a2")),
+                "--output-directory",
+                str(tmp_path / f"gate-{root}"),
+                *extra,
+            ]
+        )
+
+    assert gate("views") == 0
+    saved = json.loads((tmp_path / "gate-views" / "gate.json").read_text("utf-8"))
+    assert (saved["evaluation_view"], saved["verdict"]) == ("model_only", "pass")
+    assert saved["fingerprints"] == {
+        "cases_sha256": "dataset-a",
+        "labels_sha256": "labels-a",
+        "match_decisions_sha256": None,
+        "duplicate_groups_sha256": None,
+    }
+    # A rescored run is read only when legacy is asked for.
+    assert gate("rescored") == 1
+    assert not (tmp_path / "gate-rescored").exists()
+    with pytest.raises(ValueError, match="no views.json"):
+        load_view_run(tmp_path / "rescored" / "a1")
+
+
+def test_identical_versions_never_pass_and_a_copied_run_is_refused(
+    tmp_path: Path,
+) -> None:
+    baseline, candidate = view_runs(
+        tmp_path / "repeat", {0, 1, 2, 3, 5}, prompt="prompt-a"
+    )
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+    assert report.caught_defects.change == 0
+    assert report.verdict == "needs_human"
+    assert report.reasons == ["Recall did not rise by more than the noise."]
+    shutil.copytree(tmp_path / "repeat" / "a1", tmp_path / "copy")
+    with pytest.raises(ValueError, match="not independent runs"):
+        evaluate_gate(
+            GateConfig(), baseline, [load_view_run(tmp_path / "copy")], "held_out"
+        )
+
+
+@pytest.mark.parametrize(
+    ("candidate_caught", "false_positives", "verdict", "reasons"),
+    [
+        (
+            set(range(7)),
+            {},
+            "needs_human",
+            ["Recall did not rise by more than the noise."],
+        ),
+        (set(range(10)), {}, "pass", []),
+        (
+            set(range(10)),
+            {i: 1 for i in range(10)},
+            "needs_human",
+            [
+                "False positives rose by more than the noise.",
+                "False positives per case rose by +0.500, more than the allowed 0.250.",
+            ],
+        ),
+    ],
+    ids=[
+        "gain below the noise",
+        "gain above the noise",
+        "too many new false positives",
+    ],
+)
+def test_model_only_gains_are_judged_against_the_noise_and_the_limits(
+    tmp_path: Path,
+    candidate_caught: set[int],
+    false_positives: dict[int, int],
+    verdict: str,
+    reasons: list[str],
+) -> None:
+    baseline, candidate = view_runs(
+        tmp_path, candidate_caught, false_positives=false_positives
+    )
+
+    report = evaluate_gate(
+        GateConfig(maximum_false_positive_rise_per_case=0.25),
+        baseline,
+        candidate,
+        "held_out",
+    )
+
+    assert (report.verdict, report.reasons) == (verdict, reasons)
+    assert report.evaluation_view == "model_only"
+    assert (report.mode, report.binding) == ("dry_run", False)
+
+
+@pytest.mark.parametrize(
+    ("baseline_records", "candidate_records", "refusal"),
+    [
+        (
+            {},
+            {"dataset": {**VIEW_DATASET, "cases_sha256": "dataset-b"}},
+            "different cases or labels",
+        ),
+        (
+            {},
+            {"dataset": {**VIEW_DATASET, "labels_sha256": "labels-b"}},
+            "different labels",
+        ),
+        (
+            {},
+            {"dataset": {**VIEW_DATASET, "labels_sha256": None}},
+            "some record no fingerprint of their labels",
+        ),
+        ({}, {"scoring_protocol": "lines-v1"}, "different protocols"),
+        ({}, {"matching": "file and lines"}, "different matching rules"),
+        (
+            {"match_decisions_sha256": "decisions-a"},
+            {"match_decisions_sha256": "decisions-b"},
+            "different match decisions",
+        ),
+        ({"match_decisions_sha256": "decisions-a"}, {}, "given to some runs only"),
+        (
+            {"duplicate_groups_sha256": "groups-a"},
+            {"duplicate_groups_sha256": "groups-b"},
+            "different confirmed duplicate groups",
+        ),
+        ({}, {"duplicate_groups_sha256": "groups-a"}, "groups given to some runs only"),
+    ],
+    ids=[
+        "dataset",
+        "labels",
+        "labels recorded by some runs only",
+        "protocol",
+        "matching rules",
+        "match decisions",
+        "match decisions given to some runs only",
+        "duplicate groups",
+        "duplicate groups given to some runs only",
+    ],
+)
+def test_runs_that_differ_in_an_input_are_refused_before_any_verdict(
+    tmp_path: Path,
+    baseline_records: dict[str, object],
+    candidate_records: dict[str, object],
+    refusal: str,
+) -> None:
+    """The gate compared runs scored with different labels, decisions or duplicate groups as if they were repeats, because it checked only the dataset, the protocol and the matching rules."""
+    baseline, candidate = view_runs(
+        tmp_path, set(range(10)), baseline=baseline_records, **candidate_records
+    )
+
+    with pytest.raises(ValueError, match=refusal):
+        evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+
+def test_runs_read_in_different_views_or_placing_a_case_differently_are_refused(
+    tmp_path: Path,
+) -> None:
+    """A case listed in another pull request or split by one run was paired with the others by its sample id."""
+    baseline, candidate = view_runs(tmp_path / "views", set(range(10)))
+    legacy = dataclasses.replace(candidate[0], view="legacy")
+
+    with pytest.raises(ValueError, match="different views"):
+        decide_gate(baseline, [legacy], "held_out")
+    for field, value in (("pull_request_number", 999), ("split", "calibration")):
+        directory = tmp_path / field
+        shutil.copytree(tmp_path / "views" / "c", directory)
+        saved = json.loads((directory / "views.json").read_text(encoding="utf-8"))
+        saved["cases"][3][field] = value
+        (directory / "views.json").write_text(json.dumps(saved), encoding="utf-8")
+        with pytest.raises(ValueError, match="case-03.*another pull request or split"):
+            decide_gate(baseline, [load_view_run(directory)], "held_out")
+
+
+@pytest.mark.parametrize("how", ["absent", "incomplete", "excluded"])
+@pytest.mark.parametrize("where", ["baseline", "candidate", "every run"])
+def test_a_case_some_run_did_not_complete_leaves_the_pairing_and_stays_in_the_coverage(
+    tmp_path: Path, where: str, how: str
+) -> None:
+    """A case is jointly valid only when every run scored it; absent, incomplete and excluded are the same to the gate."""
+    cases = dataset_cases()
+    missing = {how: {7}}
+    baseline, candidate = view_runs(
+        tmp_path,
+        set(range(10)),
+        shared=fingerprinted(cases),
+        baseline=missing if where != "candidate" else None,
+        **(missing if where != "baseline" else {}),  # type: ignore[arg-type]
+    )
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out", cases)
+    strict = evaluate_gate(
+        GateConfig(minimum_paired_coverage=0.96), baseline, candidate, "held_out", cases
+    )
+
+    assert (report.paired_case_count, report.dataset_split_case_count) == (19, 20)
+    assert report.paired_coverage == 0.95
+    # A case absent from every run is listed by none, but it still counts in the coverage.
+    listed = how != "absent" or where != "every run"
+    assert report.excluded_cases == (["case-07"] if listed else [])
+    lost = [r for r in report.reasons if "did not complete" in r]
+    if where == "candidate":
+        assert report.verdict == "needs_human"
+        assert lost == [
+            "The candidate did not complete 1 cases that the current version "
+            "completes: case-07."
+        ]
+    else:
+        assert (report.verdict, lost) == ("pass", [])
+    assert strict.verdict == "incomplete"
+    assert "Only 19 of 20 cases" in " ".join(strict.reasons)
+
+
+def test_a_case_the_view_excludes_in_the_candidate_only_counts_as_not_completed(
+    tmp_path: Path,
+) -> None:
+    """A candidate must not gain from a case only its own run could not attribute: it is a case the candidate did not complete."""
+    cases = dataset_cases()
+    baseline, candidate = view_runs(
+        tmp_path, set(range(10)), shared=fingerprinted(cases), excluded={0}
+    )
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out", cases)
+
+    assert report.verdict == "needs_human"
+    assert report.reasons == [
+        "The candidate did not complete 1 cases that the current version completes: "
+        "case-00."
+    ]
+    assert report.excluded_by_view == {"c": {"case-00": EXCLUSION}}
+    assert any(
+        note.startswith("The model_only view excludes 1 cases of c")
+        and f"case-00 ({EXCLUSION})" in note
+        for note in report.notes
+    )
+    assert (report.paired_case_count, report.dataset_split_case_count) == (19, 20)
+    # Its defect leaves both sides: the baseline's catch of case-00 is not counted either.
+    assert report.caught_defects.baseline_counts == [4, 4]
+
+
+@pytest.mark.parametrize("how", ["incomplete", "excluded"])
+def test_no_common_valid_case_is_refused(tmp_path: Path, how: str) -> None:
+    baseline, candidate = view_runs(
+        tmp_path, set(range(10)), **{how: set(range(CASE_COUNT))}  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(ValueError, match="no labeled defect in the held_out cases"):
+        evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+
+def test_enforce_without_confirmed_thresholds_is_refused_by_the_command(
+    tmp_path: Path,
+) -> None:
+    view_runs(tmp_path, set(range(10)))
+    config = tmp_path / "enforce.json"
+    config.write_text(
+        json.dumps({"mode": "enforce", "minimum_recall_gain": 0.1}), encoding="utf-8"
+    )
+
+    exit_code = main(
+        [
+            "gate",
+            "--baseline-run",
+            str(tmp_path / "a1"),
+            "--baseline-run",
+            str(tmp_path / "a2"),
+            "--candidate-run",
+            str(tmp_path / "c"),
+            "--config",
+            str(config),
+            "--output-directory",
+            str(tmp_path / "gate"),
+        ]
+    )
+
+    assert exit_code == 1
+    assert not (tmp_path / "gate").exists()
+
+
+# gate.json as the gate wrote it before it read model_only, for the scenario below.
+EARLIER_LEGACY_REPORT = {
+    "verdict": "incomplete",
+    "reasons": [
+        "False positives rose by more than the noise.",
+        "The candidate did not complete 2 cases that the current version completes: case-14, case-15.",
+        "Only 14 of 20 cases of the dataset's held_out split were completed by every run (70%); the configuration asks for 90%.",
+        "Recall rose by +0.357, less than the required 0.500.",
+        "False positives per case rose by +0.286, more than the allowed 0.100.",
+    ],
+    "notes": [
+        "Dry run: this verdict is advisory and does not block anything. The thresholds wait for an independent judge check, an A/A test and the team's confirmation."
+    ],
+    "split": "held_out",
+    "dataset_version": "v1.2",
+    "noise_multiplier": 1.645,
+    "baseline_runs": ["a1", "a2"],
+    "candidate_runs": ["c"],
+    "paired_case_count": 14,
+    "paired_pull_request_count": 14,
+    "labeled_defect_count": 14,
+    "undecided_count": 0,
+    "caught_defects": {
+        "baseline_counts": [5, 5],
+        "candidate_counts": [10],
+        "change": 5.0,
+        "noise": 2.849223578450803,
+    },
+    "false_positives": {
+        "baseline_counts": [0, 0],
+        "candidate_counts": [4],
+        "change": 4.0,
+        "noise": 1.0,
+    },
+    "excluded_cases": ["case-14", "case-15"],
+    "smallest_passing_gain_by_run_count": {
+        "1": 3.29,
+        "2": 2.3263813101037414,
+        "3": 1.8994823856338687,
+        "5": 1.4713327291948617,
+    },
+    "schema_version": "eval-gate/1",
+    "mode": "dry_run",
+    "binding": False,
+    "evaluation_view": "legacy",
+    "scoring_protocol": None,
+    "paired_coverage": 0.7,
+    "dataset_split_case_count": 20,
+    "config": {
+        "schema_version": "eval-gate-config/1",
+        "mode": "dry_run",
+        "thresholds_confirmed_by": "",
+        "thresholds_confirmed_on": "",
+        "noise_multiplier": 1.645,
+        "minimum_recall_gain": 0.5,
+        "maximum_false_positive_rise_per_case": 0.1,
+        "minimum_paired_coverage": 0.9,
+        "required_dataset_version": None,
+        "required_cases_sha256": None,
+        "required_scoring_protocol": None,
+        "required_view": None,
+    },
+}
+
+
+def test_the_legacy_gate_reproduces_an_earlier_report(tmp_path: Path) -> None:
+    """A legacy gate.json equals the one the gate wrote before it read model_only, apart from the fields added since."""
+    cases = dataset_cases()
+    gate_runs_on(
+        tmp_path,
+        cases,
+        set(range(10)),
+        listed=16,
+        incomplete={14, 15},
+        false_positives={0: 2, 1: 2},
+    )
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([case.model_dump(mode="json") for case in cases]), encoding="utf-8"
+    )
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "minimum_paired_coverage": 0.9,
+                "minimum_recall_gain": 0.5,
+                "maximum_false_positive_rise_per_case": 0.1,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        main(
+            [
+                "gate",
+                "--baseline-run",
+                str(tmp_path / "a1"),
+                "--baseline-run",
+                str(tmp_path / "a2"),
+                "--candidate-run",
+                str(tmp_path / "c"),
+                "--view",
+                "legacy",
+                "--cases",
+                str(cases_file),
+                "--config",
+                str(config),
+                "--output-directory",
+                str(tmp_path / "gate"),
+            ]
+        )
+        == 0
+    )
+
+    saved = json.loads((tmp_path / "gate" / "gate.json").read_text(encoding="utf-8"))
+    added = {"excluded_by_view", "fingerprints"}
+    assert {name: value for name, value in saved.items() if name not in added} == (
+        EARLIER_LEGACY_REPORT
+    )
+
+
+# From saved runs through rescore and views to the gate.
+
+GUIDE = "docs/cookbook/guide.md"
+PERFORMANCE_LABEL = ReplayDefect(
+    defect_id="perf",
+    rule_id="PERFORMANCE_EVIDENCE",
+    file_path=GUIDE,
+    line_start=1,
+    line_end=1,
+    kind="defect",
+    note="The 2x speedup has no comparable benchmark.",
+)
+PORT_LABEL = ReplayDefect(
+    defect_id="port",
+    rule_id="DOCS_MATCH_CODE",
+    file_path=GUIDE,
+    line_start=5,
+    line_end=5,
+    kind="defect",
+    note="The launch command documents port 8000, but the server listens on 8080.",
+)
+
+
+def replay_cases(root: Path, count: int = CASE_COUNT) -> Path:
+    """Frozen cases with a performance and a port defect each, as a cases directory with its manifest."""
+    cases = [
+        ReplayCase(
+            sample_id=f"case-{i:02d}",
+            pull_request_number=200 + i,
+            base_commit_sha="a" * 40,
+            head_commit_sha="b" * 40,
+            review_cutoff_time=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            labeled_defects=[PERFORMANCE_LABEL, PORT_LABEL],
+            ignored_rule_ids=["CONTRIBUTOR_CHECKLIST"],
+        )
+        for i in range(count)
+    ]
+    path = root / "replay_cases"
+    write_cases(path, cases)
+    freeze_dataset(path, "synthetic-1", datetime(2026, 12, 2, tzinfo=timezone.utc))
+    return path
+
+
+def review_finding(
+    rule_id: str, line: int, claim: str, relation: str = "undetermined"
+) -> Finding:
+    return Finding(
+        rule_id=rule_id,
+        file_path=GUIDE,
+        line_start=line,
+        line_end=line,
+        quote="quoted text",
+        claim=claim,
+        evidence_file_path=GUIDE,
+        evidence_line_start=line,
+        evidence_line_end=line,
+        evidence_quote="quoted text",
+        impact="Readers cannot follow the step.",
+        suggested_fix="Fix it.",
+        change_relation=relation,  # type: ignore[arg-type]
+        certainty="supported",
+    )
+
+
+def write_replay_run(
+    root: Path,
+    name: str,
+    prompt: str,
+    audit: set[int],
+    model_performance: set[int],
+    model_port: set[int],
+    unattributed: set[int] | None = None,
+) -> Path:
+    """A saved replay run: the audit's performance finding leads (marked introduced), the model's findings follow and name the run."""
+    cases_path = root / "replay_cases"
+    run = root / name
+    rows = []
+    for case in load_cases(cases_path):
+        i = int(case.sample_id.removeprefix("case-"))
+        findings = [
+            *(
+                [
+                    review_finding(
+                        "PERFORMANCE_EVIDENCE",
+                        1,
+                        "The documentation claims a speedup without comparable evidence.",
+                        relation="introduced",
+                    )
+                ]
+                if i in audit
+                else []
+            ),
+            *(
+                [
+                    review_finding(
+                        "PERFORMANCE_EVIDENCE",
+                        1,
+                        f"No benchmark backs the 2x claim ({name}).",
+                    )
+                ]
+                if i in model_performance
+                else []
+            ),
+            *(
+                [
+                    review_finding(
+                        "DOCS_MATCH_CODE",
+                        5,
+                        f"The guide says port 8000, the server uses 8080 ({name}).",
+                    )
+                ]
+                if i in model_port
+                else []
+            ),
+            *(
+                [
+                    review_finding(
+                        "DOCS_MATCH_CODE",
+                        9,
+                        f"An unattributed finding ({name}).",
+                        relation="worsened",
+                    )
+                ]
+                if i in (unattributed or set())
+                else []
+            ),
+        ]
+        report = Report(
+            advisory=True,
+            execution="complete",
+            outcome="findings" if findings else "no_findings",
+            review_input_sha256="input",
+            policy_version="2026-12-14.1",
+            prompt_version=prompt,
+            repository_identity="repo",
+            base_commit_sha=case.base_commit_sha,
+            head_commit_sha=case.head_commit_sha,
+            merge_base_commit_sha=case.base_commit_sha,
+            reviewed_paths=[GUIDE],
+            findings=findings,
+            check_results=[],
+            author_confirmation="",
+            usage_cost_cents=0,
+            incomplete_reason="",
+        )
+        (run / case.sample_id).mkdir(parents=True)
+        (run / case.sample_id / "report.json").write_text(
+            report.model_dump_json(indent=2), encoding="utf-8"
+        )
+        rows.append(
+            {
+                "sample_id": case.sample_id,
+                "execution": "complete",
+                "input_sha256": case.input_sha256,
+                "latency_seconds": 1.0,
+                "request_count": 1,
+            }
+        )
+    (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
+    (run / "baseline.json").write_text(
+        json.dumps(
+            {
+                "matching": "file and lines",
+                "scoring_protocol": "lines-v1",
+                "run_id": name,
+                "prompt_versions": [prompt],
+                "policy_versions": ["2026-12-14.1"],
+                "model_config_sha256": "model",
+                "reviewer_commit_sha": "commit",
+            }
+        ),
+        encoding="utf-8",
+    )
+    return run
+
+
+def score_and_gate(
+    root: Path, runs: list[str], view: str, *extra: str
+) -> dict[str, object]:
+    """Rescore or views every run, then gate the first two against the rest; returns gate.json."""
+    command = "views" if view == "model_only" else "rescore"
+    for name in runs:
+        assert (
+            main(
+                [
+                    command,
+                    "--cases",
+                    str(root / "replay_cases"),
+                    "--run",
+                    str(root / name),
+                    "--scoring",
+                    "lines-v1",
+                    "--output-directory",
+                    str(root / f"{name}-{view}"),
+                    *extra,
+                ]
+            )
+            == 0
+        )
+    arguments = ["gate", "--view", view, "--cases", str(root / "replay_cases")]
+    for role, name in zip(("baseline", "baseline", *["candidate"] * len(runs)), runs):
+        arguments += [f"--{role}-run", str(root / f"{name}-{view}")]
+    assert main([*arguments, "--output-directory", str(root / f"gate-{view}")]) == 0
+    return json.loads((root / f"gate-{view}" / "gate.json").read_text(encoding="utf-8"))
+
+
+def test_the_formal_gate_sees_a_reviewer_regression_the_audit_hides(
+    tmp_path: Path,
+) -> None:
+    """Read from cases.json, the gate counted the audit's findings as the reviewer's: a candidate that stopped finding ten defects the audit also reports passed."""
+    replay_cases(tmp_path)
+    audit = set(range(10))
+    write_replay_run(tmp_path, "a1", "p-a", audit, set(range(15)), set(range(8)))
+    write_replay_run(
+        tmp_path, "a2", "p-a", audit, set(range(15)), set(range(6)) | {8, 9}
+    )
+    # The candidate finds six more port defects and stops reporting the performance defects of the first ten cases.
+    write_replay_run(tmp_path, "c1", "p-b", audit, set(range(10, 15)), set(range(14)))
+
+    legacy = score_and_gate(tmp_path, ["a1", "a2", "c1"], "legacy")
+    model_only = score_and_gate(tmp_path, ["a1", "a2", "c1"], "model_only")
+
+    assert legacy["caught_defects"]["baseline_counts"] == [23, 23]  # type: ignore[index]
+    assert legacy["caught_defects"]["candidate_counts"] == [29]  # type: ignore[index]
+    assert legacy["verdict"] == "pass"
+    assert model_only["caught_defects"]["candidate_counts"] == [19]  # type: ignore[index]
+    assert (model_only["verdict"], model_only["reasons"]) == (
+        "needs_human",
+        ["Recall fell by more than the noise."],
+    )
+    assert (model_only["paired_coverage"], model_only["dataset_split_case_count"]) == (
+        1.0,
+        20,
+    )
+    # Both views of a run were scored on the same recorded cases and labels.
+    assert model_only["fingerprints"] == legacy["fingerprints"]
+
+
+def test_views_and_rescore_record_what_the_gate_compares(tmp_path: Path) -> None:
+    """Runs scored with different decisions or duplicate groups could not be told apart, and views.json carried no counts the gate could read."""
+    cases_path = replay_cases(tmp_path)
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        write_replay_run(
+            tmp_path,
+            name,
+            prompt,
+            set(),
+            set(range(15)),
+            set(range(8)),
+            unattributed={3} if name == "c1" else None,
+        )
+    decisions = tmp_path / "decisions.json"
+    decisions.write_text(
+        json.dumps(
+            [
+                {
+                    "sample_id": "case-00",
+                    "head_commit_sha": "b" * 40,
+                    "finding_id": "f-1",
+                    "rule_id": "DOCS_MATCH_CODE",
+                    "file_path": GUIDE,
+                    "line_start": 5,
+                    "line_end": 5,
+                    "quote": "quoted text",
+                    "claim": "A claim.",
+                    "ambiguity": "lines_only",
+                    "labels": [],
+                    "decision": "port",
+                    "decided_by": "annotator-a",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    groups = tmp_path / "groups.json"
+    groups.write_text(
+        json.dumps(
+            [
+                {
+                    "group_id": "g1",
+                    "sample_id": "case-01",
+                    "head_commit_sha": "b" * 40,
+                    "finding_ids": ["f-2", "f-3"],
+                    "status": "confirmed",
+                    "decided_by": "maintainer",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    def views(name: str, *extra: str) -> Path:
+        output = tmp_path / f"{name}-views{len(extra)}"
+        arguments = ["views", "--cases", str(cases_path), "--run", str(tmp_path / name)]
+        assert (
+            main(
+                [
+                    *arguments,
+                    "--scoring",
+                    "evidence-v2",
+                    *extra,
+                    "--output-directory",
+                    str(output),
+                ]
+            )
+            == 0
+        )
+        return output
+
+    inputs = ("--match-decisions", str(decisions), "--duplicates", str(groups))
+    scored = [views(name, *inputs) for name in ("a1", "a2", "c1")]
+    assert (
+        main(
+            [
+                "rescore",
+                "--cases",
+                str(cases_path),
+                "--run",
+                str(tmp_path / "a1"),
+                "--scoring",
+                "evidence-v2",
+                "--match-decisions",
+                str(decisions),
+                "--output-directory",
+                str(tmp_path / "rescored"),
+            ]
+        )
+        == 0
+    )
+
+    recorded = json.loads((scored[0] / "views.json").read_text(encoding="utf-8"))[
+        "run_configuration"
+    ]
+    rescored = json.loads(
+        (tmp_path / "rescored" / "baseline.json").read_text(encoding="utf-8")
+    )
+    cases = load_cases(cases_path)
+    assert (
+        recorded["dataset"]
+        == rescored["dataset"]
+        == {
+            "version": "synthetic-1",
+            "cases_sha256": dataset_fingerprint(cases),
+            "labels_sha256": labels_fingerprint(cases),
+        }
+    )
+    # One decision file gives every run scored with it the same fingerprint, in views and in rescore.
+    assert (
+        recorded["match_decisions_sha256"]
+        == rescored["match_decisions_sha256"]
+        is not None
+    )
+    assert recorded["duplicate_groups_sha256"] is not None
+    assert (recorded["scoring_protocol"], recorded["prompt_versions"]) == (
+        "evidence-v2",
+        ["p-a"],
+    )
+
+    candidate = load_view_run(scored[2])
+    assert candidate.cases["case-03"].execution == "excluded"
+    assert candidate.cases["case-03"].excluded_reason.startswith("unknown source")
+    assert (candidate.cases["case-00"].matched, candidate.cases["case-00"].labeled) == (
+        ["perf", "port"],
+        ["perf", "port"],
+    )
+    report = evaluate_gate(
+        GateConfig(),
+        [load_view_run(scored[0]), load_view_run(scored[1])],
+        [candidate],
+        "held_out",
+    )
+    assert "case-03" in report.excluded_cases
+    assert list(report.excluded_by_view) == [scored[2].name]
+    # The same runs scored without the decisions, or without the groups, are not comparable with these.
+    for extra in (("--duplicates", str(groups)), ("--match-decisions", str(decisions))):
+        other = load_view_run(views("c1", *extra))
+        with pytest.raises(ValueError, match="given to some runs only"):
+            evaluate_gate(
+                GateConfig(),
+                [load_view_run(scored[0]), load_view_run(scored[1])],
+                [other],
+                "held_out",
+            )

@@ -52,11 +52,14 @@ from scripts.docs_review.experiments import (
     render_comparison,
 )
 from scripts.docs_review.gate import (
+    DEFAULT_GATE_VIEW,
     DEFAULT_NOISE_MULTIPLIER,
     EXPERIMENTAL_NOTICE,
+    GATE_VIEWS,
     GateConfig,
     evaluate_gate,
     load_scored_run,
+    load_view_run,
     render_gate,
 )
 from scripts.docs_review.matching import EVIDENCE_V2, LINES_V1, resolve_match_decisions
@@ -702,17 +705,26 @@ def add_gate_arguments(gate_parser: argparse.ArgumentParser) -> None:
         action="append",
         required=True,
         type=Path,
-        help="Output directory of one run of the current version; give at least two "
-        "independent runs, which measure the noise.",
+        help="One run of the current version: its views output directory (model_only) "
+        "or its rescored output directory (legacy); give at least two independent "
+        "runs, which measure the noise.",
     )
     gate_parser.add_argument(
         "--candidate-run",
         action="append",
         required=True,
         type=Path,
-        help="Output directory of one run of the changed version; repeat for more.",
+        help="One run of the changed version, as --baseline-run; repeat for more.",
     )
     gate_parser.add_argument("--split", choices=SPLITS, default="held_out")
+    gate_parser.add_argument(
+        "--view",
+        choices=GATE_VIEWS,
+        default=DEFAULT_GATE_VIEW,
+        help="model_only (default), the formal gate: read each run's views.json; "
+        "legacy: read each run's rescored cases.json, to reproduce earlier gate "
+        "reports.",
+    )
     gate_parser.add_argument(
         "--noise-multiplier",
         type=float,
@@ -757,10 +769,11 @@ def run_gate_command(parsed: argparse.Namespace) -> int:
                 else DEFAULT_NOISE_MULTIPLIER
             )
         )
+    load = load_view_run if parsed.view == "model_only" else load_scored_run
     report = evaluate_gate(
         config,
-        [load_scored_run(directory) for directory in parsed.baseline_run],
-        [load_scored_run(directory) for directory in parsed.candidate_run],
+        [load(directory) for directory in parsed.baseline_run],
+        [load(directory) for directory in parsed.candidate_run],
         parsed.split,
         dataset=load_cases(parsed.cases) if parsed.cases is not None else None,
     )

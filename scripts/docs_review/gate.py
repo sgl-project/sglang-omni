@@ -2,6 +2,8 @@
 """Experimental: decide whether a reviewer change beats run-to-run noise on the same cases.
 
 Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when its recall rises by more than that and its false positives do not.
+
+The formal gate reads the model_only view that views writes; the legacy view, read from a rescored run's cases.json, reproduces earlier gate reports.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from pydantic import (
 )
 
 from scripts.docs_review.replay import ReplayCase, Split, dataset_fingerprint
+from scripts.docs_review.views import VIEWS_SCHEMA
 
 # One-sided 5%: how often noise alone would look like a gain if it is normally distributed.
 DEFAULT_NOISE_MULTIPLIER = 1.645
@@ -34,8 +37,10 @@ GateVerdict = Literal["pass", "needs_human", "incomplete"]
 GateMode = Literal["dry_run", "enforce"]
 GATE_SCHEMA = "eval-gate/1"
 GATE_CONFIG_SCHEMA = "eval-gate-config/1"
-# The gate reads each run's cases.json, which scores every finding of a report.
-GATE_VIEW = "legacy"
+# model_only is read from views.json, legacy from a rescored run's cases.json.
+GateView = Literal["model_only", "legacy"]
+GATE_VIEWS: tuple[GateView, ...] = ("model_only", "legacy")
+DEFAULT_GATE_VIEW: GateView = "model_only"
 Metric = Literal["caught", "false_positives"]
 EXPERIMENTAL_NOTICE = (
     "Experimental. Do not use this verdict for a formal evaluation until an A/A test "
@@ -44,14 +49,15 @@ EXPERIMENTAL_NOTICE = (
 
 
 class ScoredCase(BaseModel):
-    """One row of a run's cases.json."""
+    """One case of a run as the gate reads it: a row of cases.json, or of views.json in one view."""
 
     sample_id: str
     pull_request_number: int
     base_commit_sha: str
     head_commit_sha: str
     split: Split
-    execution: Literal["complete", "incomplete"]
+    # excluded: the view left the case out, so the run did not complete it there.
+    execution: Literal["complete", "incomplete", "excluded"]
     labeled: list[str]
     matched: list[str]
     extra_count: int
@@ -59,15 +65,18 @@ class ScoredCase(BaseModel):
     matched_if_credited_count: int
     extra_if_credited_count: int
     findings_sha256: str | None
+    excluded_reason: str = ""
 
 
 class DatasetRecord(BaseModel):
     version: str
     cases_sha256: str
+    # Not recorded by runs scored before the labels had a fingerprint of their own.
+    labels_sha256: str | None = None
 
 
 class RunConfiguration(BaseModel):
-    """What a run's baseline.json says produced it."""
+    """What a run's baseline.json, or the run_configuration of its views.json, says produced it."""
 
     prompt_versions: list[str]
     policy_versions: list[str]
@@ -76,11 +85,15 @@ class RunConfiguration(BaseModel):
     matching: str
     dataset: DatasetRecord
     scoring_protocol: str | None = None
+    # None: scored without match decisions, or without confirmed duplicate groups.
+    match_decisions_sha256: str | None = None
+    duplicate_groups_sha256: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class ScoredRun:
     name: str
+    view: GateView
     configuration: RunConfiguration
     cases: dict[str, ScoredCase]
 
@@ -156,15 +169,42 @@ class GateReport(BaseModel):
     mode: GateMode = "dry_run"
     # True only when the team confirmed the thresholds and the mode is enforce.
     binding: bool = False
-    evaluation_view: str = GATE_VIEW
+    evaluation_view: GateView = "legacy"
     scoring_protocol: str | None = None
     # Paired cases over the dataset's cases in the split; not computable without the dataset.
     paired_coverage: float | Literal["not_computable"] | None = None
     dataset_split_case_count: int | None = None
     config: dict[str, object] = Field(default_factory=dict)
+    # Per run, the cases of the split its view excluded, with the reason.
+    excluded_by_view: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # The inputs every run was checked to share before any verdict.
+    fingerprints: dict[str, str | None] = Field(default_factory=dict)
+
+
+def scored_run(
+    directory: Path,
+    view: GateView,
+    configuration: RunConfiguration,
+    rows: list[ScoredCase],
+) -> ScoredRun:
+    repeated = [
+        sample_id
+        for sample_id, count in Counter(row.sample_id for row in rows).items()
+        if count > 1
+    ]
+    if repeated:
+        raise ValueError(f"{directory}: repeated cases {sorted(repeated)}")
+    else:
+        return ScoredRun(
+            name=directory.name,
+            view=view,
+            configuration=configuration,
+            cases={row.sample_id: row for row in rows},
+        )
 
 
 def load_scored_run(directory: Path) -> ScoredRun:
+    """A rescored run's cases.json, which scores every finding of a report: the legacy view."""
     try:
         configuration = RunConfiguration.model_validate_json(
             (directory / "baseline.json").read_text(encoding="utf-8")
@@ -177,32 +217,126 @@ def load_scored_run(directory: Path) -> ScoredRun:
             f"{directory}: not a run this gate can read; rescore it with the current "
             f"tool first ({error.error_count()} fields missing or invalid)"
         ) from error
-    repeated = [
-        sample_id
-        for sample_id, count in Counter(row.sample_id for row in rows).items()
-        if count > 1
-    ]
-    if repeated:
-        raise ValueError(f"{directory}: repeated cases {sorted(repeated)}")
-    else:
-        return ScoredRun(
-            name=directory.name,
-            configuration=configuration,
-            cases={row.sample_id: row for row in rows},
+    return scored_run(directory, "legacy", configuration, rows)
+
+
+def load_view_run(directory: Path) -> ScoredRun:
+    """A run as views scored it, in the model_only view: what the formal gate reads.
+
+    A case the view excludes counts as a case the run did not complete; its row carries no counts.
+    """
+    if not (directory / "views.json").exists():
+        raise ValueError(
+            f"{directory}: no views.json; give the output directory of views for this "
+            "run, or --view legacy for a rescored run"
         )
+    else:
+        views: object = json.loads(
+            (directory / "views.json").read_text(encoding="utf-8")
+        )
+    if (
+        not isinstance(views, dict)
+        or views.get("schema_version") != VIEWS_SCHEMA
+        or not views.get("run_configuration")
+        or not isinstance(views.get("cases"), list)
+    ):
+        raise ValueError(
+            f"{directory}: not a views output this gate can read; run views with the "
+            "current tool first"
+        )
+    else:
+        rows: list[dict[str, object]] = []
+    try:
+        for row in views["cases"]:
+            scored = row["views"]["model_only"]
+            identity = {
+                name: row[name]
+                for name in (
+                    "sample_id",
+                    "pull_request_number",
+                    "base_commit_sha",
+                    "head_commit_sha",
+                    "split",
+                    "labeled",
+                )
+            }
+            if "excluded" in scored:
+                state: dict[str, object] = {
+                    "execution": "excluded",
+                    "excluded_reason": scored["excluded"],
+                }
+            elif scored.get("incomplete"):
+                state = {"execution": "incomplete"}
+            else:
+                state = {
+                    "execution": "complete",
+                    "matched": scored["matched"],
+                    "extra_count": len(scored["false_positive_ids"]),
+                    "undecided_count": len(scored["undecided_ids"]),
+                    "matched_if_credited_count": scored["matched_if_credited_count"],
+                    "extra_if_credited_count": scored["extra_if_credited_count"],
+                    "findings_sha256": scored["findings_sha256"],
+                }
+            # A case the view did not score has no counts; the gate never reads them.
+            rows.append(
+                {
+                    "matched": [],
+                    "extra_count": 0,
+                    "undecided_count": 0,
+                    "matched_if_credited_count": 0,
+                    "extra_if_credited_count": 0,
+                    "findings_sha256": None,
+                    **identity,
+                    **state,
+                }
+            )
+        configuration = RunConfiguration.model_validate(views["run_configuration"])
+        cases = TypeAdapter(list[ScoredCase]).validate_python(rows)
+    except (AttributeError, KeyError, TypeError, ValidationError) as error:
+        raise ValueError(
+            f"{directory}: not a views output this gate can read; run views with the "
+            f"current tool first ({error!r})"
+        ) from error
+    return scored_run(directory, "model_only", configuration, cases)
 
 
 def check_comparable(baseline: list[ScoredRun], candidate: list[ScoredRun]) -> None:
     """Refuse runs whose counts cannot be compared, instead of reporting a number."""
     runs = [*baseline, *candidate]
+    views = {run.view for run in runs}
+    protocols = {run.configuration.scoring_protocol for run in runs}
     if len(baseline) < 2:
         raise ValueError("the noise needs at least two runs of the current version")
     elif not candidate:
         raise ValueError("no candidate run")
+    elif len(views) > 1:
+        raise ValueError(
+            f"the runs were read in different views: {sorted(views)}; give every run "
+            "in one view"
+        )
     elif len({run.configuration.dataset.cases_sha256 for run in runs}) > 1:
         raise ValueError("the runs were scored on different cases or labels")
+    elif len({run.configuration.dataset.labels_sha256 for run in runs}) > 1:
+        raise ValueError(
+            "the runs were scored on different labels, or some record no fingerprint "
+            "of their labels; score every run on the same cases with the current tool"
+        )
+    elif len(protocols) > 1:
+        raise ValueError(f"the runs were scored with different protocols: {protocols}")
     elif len({run.configuration.matching for run in runs}) > 1:
         raise ValueError("the runs were scored with different matching rules")
+    elif len({run.configuration.match_decisions_sha256 for run in runs}) > 1:
+        # One decision file may cover the findings of several runs: what must be the same is the input.
+        raise ValueError(
+            "the runs were scored with different match decisions, or with decisions "
+            "given to some runs only; score every run with the same --match-decisions "
+            "files"
+        )
+    elif len({run.configuration.duplicate_groups_sha256 for run in runs}) > 1:
+        raise ValueError(
+            "the runs merged different confirmed duplicate groups, or groups given to "
+            "some runs only; score every run with the same --duplicates file"
+        )
     else:
         pass
     for role, group in (("baseline", baseline), ("candidate", candidate)):
@@ -234,14 +368,23 @@ def check_independent_repeats(first: ScoredRun, second: ScoredRun) -> None:
     identical_count = 0
     for sample_id in shared:
         one, other = first.cases[sample_id], second.cases[sample_id]
-        if (one.base_commit_sha, one.head_commit_sha, one.labeled) != (
+        # A case is its sample id at one head: the same id at another head is another case, never paired.
+        if (
+            one.base_commit_sha,
+            one.head_commit_sha,
+            one.labeled,
+            one.pull_request_number,
+            one.split,
+        ) != (
             other.base_commit_sha,
             other.head_commit_sha,
             other.labeled,
+            other.pull_request_number,
+            other.split,
         ):
             raise ValueError(
                 f"{sample_id}: {first.name} and {second.name} pin different commits "
-                "or labels"
+                "or labels, or put the case in another pull request or split"
             )
         elif one.findings_sha256 is None and other.findings_sha256 is None:
             continue
@@ -420,6 +563,24 @@ def decide_gate(
         for role, group in (("baseline", baseline), ("candidate", candidate))
         if len({run.configuration.reviewer_commit_sha for run in group}) > 1
     ]
+    excluded_by_view: dict[str, dict[str, str]] = {}
+    for run in runs:
+        by_case = {
+            case.sample_id: case.excluded_reason
+            for case in run.cases.values()
+            if case.split == split and case.execution == "excluded"
+        }
+        if by_case:
+            excluded_by_view[run.name] = by_case
+            notes.append(
+                f"The {run.view} view excludes {len(by_case)} cases of {run.name}, "
+                "which count as cases that run did not complete: "
+                + "; ".join(f"{i} ({reason})" for i, reason in sorted(by_case.items()))
+                + "."
+            )
+        else:
+            pass
+    configuration = baseline[0].configuration
     return GateReport(
         verdict="needs_human" if reasons else "pass",
         reasons=reasons,
@@ -437,6 +598,14 @@ def decide_gate(
         false_positives=false_positives,
         excluded_cases=excluded,
         smallest_passing_gain_by_run_count=smallest_passing_gain,
+        evaluation_view=runs[0].view,
+        excluded_by_view=excluded_by_view,
+        fingerprints={
+            "cases_sha256": configuration.dataset.cases_sha256,
+            "labels_sha256": configuration.dataset.labels_sha256,
+            "match_decisions_sha256": configuration.match_decisions_sha256,
+            "duplicate_groups_sha256": configuration.duplicate_groups_sha256,
+        },
     )
 
 
@@ -544,19 +713,23 @@ def render_gate(report: GateReport) -> str:
 def check_config(config: GateConfig, runs: list[ScoredRun]) -> None:
     """Refuse runs the configuration does not allow to be compared."""
     protocols = {run.configuration.scoring_protocol for run in runs}
-    if len(protocols) > 1:
-        raise ValueError(f"the runs were scored with different protocols: {protocols}")
-    elif config.required_scoring_protocol is not None and protocols != {
+    views = {run.view for run in runs}
+    if config.required_scoring_protocol is not None and protocols != {
         config.required_scoring_protocol
     }:
         raise ValueError(
             f"the gate requires scoring {config.required_scoring_protocol}, the runs "
             f"used {sorted(str(p) for p in protocols)}"
         )
-    elif config.required_view is not None and config.required_view != GATE_VIEW:
+    elif config.required_view == "audit_only":
         raise ValueError(
-            f"the gate reads each run's cases.json, which is the {GATE_VIEW} view; "
-            f"{config.required_view} is not supported yet"
+            "audit_only is not a gate view: it measures the audit on its own labels, "
+            "not a reviewer change"
+        )
+    elif config.required_view is not None and views != {config.required_view}:
+        raise ValueError(
+            f"the gate requires the {config.required_view} view, the runs were read "
+            f"in {sorted(views)}"
         )
     elif config.required_dataset_version is not None and any(
         run.configuration.dataset.version != config.required_dataset_version
@@ -639,7 +812,7 @@ def evaluate_gate(
 ) -> GateReport:
     """decide_gate under a configuration: consistency, coverage and the team's fixed limits on top of the noise test.
 
-    Coverage is the share of the dataset's cases in the split that every run completed. A rescored run leaves cases it could not score out of cases.json, so the runs alone would overstate it. Without the dataset, or with runs that record no fingerprint of the cases they were scored on, it is not computable, and a configured minimum is refused.
+    Coverage is the share of the dataset's cases in the split that every run completed. A rescored run leaves cases it could not score out of cases.json, and views.json lists no row for them, so the runs alone would overstate it. Without the dataset, or with runs that record no fingerprint of the cases they were scored on, it is not computable, and a configured minimum is refused.
     """
     runs = [*baseline, *candidate]
     check_config(config, runs)

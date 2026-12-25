@@ -606,11 +606,16 @@ def freeze_dataset(
 def dataset_version(
     cases_path: Path | None, cases: list[ReplayCase]
 ) -> dict[str, object]:
-    """Which frozen version these cases are, or that they differ from it."""
+    """Which frozen version these cases are, or that they differ from it, with the fingerprints of the cases and of their labels."""
     fingerprint = dataset_fingerprint(cases)
+    labels = labels_fingerprint(cases)
     manifest_file = manifest_path(cases_path) if cases_path else None
     if manifest_file is None or not manifest_file.exists():
-        return {"version": "unversioned", "cases_sha256": fingerprint}
+        return {
+            "version": "unversioned",
+            "cases_sha256": fingerprint,
+            "labels_sha256": labels,
+        }
     else:
         pass
     manifest: object = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -620,7 +625,7 @@ def dataset_version(
         version = str(manifest["version"])
     else:
         version = f"{manifest['version']}+modified"
-    return {"version": version, "cases_sha256": fingerprint}
+    return {"version": version, "cases_sha256": fingerprint, "labels_sha256": labels}
 
 
 def commit_is_present(repository: Path, commit_sha: str) -> bool:
@@ -953,6 +958,34 @@ def run_replay(
     )
 
 
+def matching_description(scoring: ScoringProtocol, require_rule: bool) -> str:
+    """The matching rules a run was scored with, as baseline.json records them."""
+    if scoring == EVIDENCE_V2:
+        return "evidence-v2: file, lines and wording, one to one"
+    elif require_rule:
+        return LINES_AND_RULE_MATCHING
+    else:
+        return "file and lines"
+
+
+def match_decisions_fingerprint(
+    decisions: dict[tuple[str, str], dict[str, str]] | None,
+) -> str | None:
+    """A hash of every decision given, over all the cases the files cover; None without decisions."""
+    if decisions:
+        return hashlib.sha256(
+            json.dumps(
+                sorted(
+                    [*case, *entry]
+                    for case, by_finding in decisions.items()
+                    for entry in by_finding.items()
+                )
+            ).encode()
+        ).hexdigest()
+    else:
+        return None
+
+
 def finish_run(
     results: list[CaseResult],
     output_directory: Path,
@@ -1031,12 +1064,7 @@ def finish_run(
     )
     write_match_files(complete, output_directory)
     baseline = describe_baseline(results, settings)
-    if scoring == EVIDENCE_V2:
-        baseline["matching"] = "evidence-v2: file, lines and wording, one to one"
-    elif require_rule:
-        baseline["matching"] = LINES_AND_RULE_MATCHING
-    else:
-        baseline["matching"] = "file and lines"
+    baseline["matching"] = matching_description(scoring, require_rule)
     baseline["undecided_count"] = sum(len(r.undecided) for r in complete)
     baseline["match_decisions_sha256"] = match_decisions_sha256
     baseline["scoring_code_sha256"] = scoring_code_sha256()
@@ -1292,19 +1320,7 @@ def rescore_run(
             if isinstance(dirty_files, list)
             else None
         ),
-        match_decisions_sha256=(
-            hashlib.sha256(
-                json.dumps(
-                    sorted(
-                        [*case, *entry]
-                        for case, by_finding in decisions.items()
-                        for entry in by_finding.items()
-                    )
-                ).encode()
-            ).hexdigest()
-            if decisions
-            else None
-        ),
+        match_decisions_sha256=match_decisions_fingerprint(decisions),
     )
     known = {case.sample_id for case in cases}
     coverage = {

@@ -31,6 +31,8 @@ views are also scored on their common effective sample, the cases scored in
 every one of them (by sample id and head), so they can be compared on the
 same cases. audit_only is scored on the declared audit sample instead.
 
+Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads; run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
+
 audit_only scores a sampled case only when the run proves that the audit
 ran on it: findings attributed to the audit (by a native field, the marker
 or a re-run of the audit), or, with none, a re-run of the audit on the same
@@ -41,6 +43,7 @@ deterministic and its findings are in the report either way.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
 from dataclasses import dataclass, field
@@ -68,6 +71,9 @@ from scripts.docs_review.replay import (
     CaseResult,
     ReplayCase,
     Split,
+    dataset_version,
+    match_decisions_fingerprint,
+    matching_description,
     resolve_scoring_protocol,
     score_report,
 )
@@ -712,6 +718,10 @@ class ViewsResult(BaseModel):
     # Decisions that name a label the case no longer scores, as rescore lists
     # them; their findings count as false positives until a person decides again.
     stale_match_decisions: list[dict[str, object]] = Field(default_factory=list)
+    # What produced these figures, as the gate reads it: the run's prompt,
+    # policy, model and reviewer commit, and the dataset, labels, protocol,
+    # match decisions and confirmed duplicate groups this scoring used.
+    run_configuration: dict[str, object] = Field(default_factory=dict)
     source_records: dict[str, object]
     duplicate_groups: dict[str, int]
     figures: list[ViewFigures]
@@ -740,6 +750,19 @@ def load_duplicate_groups(path: Path | None) -> list[DuplicateGroup]:
         else:
             pass
     return groups
+
+
+def duplicate_groups_fingerprint(groups: list[DuplicateGroup]) -> str | None:
+    """A hash of the confirmed groups, the only ones that merge findings; None when there are none."""
+    confirmed = sorted(
+        [group.sample_id, group.head_commit_sha, sorted(group.finding_ids)]
+        for group in groups
+        if group.status == "confirmed"
+    )
+    if confirmed:
+        return hashlib.sha256(json.dumps(confirmed).encode()).hexdigest()
+    else:
+        return None
 
 
 def duplicate_candidates(
@@ -937,8 +960,12 @@ def score_views(
         ]
         row: dict[str, object] = {
             "sample_id": case.sample_id,
+            "pull_request_number": case.pull_request_number,
+            "base_commit_sha": case.base_commit_sha,
+            "head_commit_sha": case.head_commit_sha,
             "split": case.split,
             "execution": report.execution,
+            "labeled": [defect.defect_id for defect in case.defects],
             "findings": [
                 {
                     "finding_id": record.finding_id,
@@ -979,6 +1006,14 @@ def score_views(
                     "false_positive_ids": [
                         finding_key(f) for f in view_case.result.extra
                     ],
+                    "undecided_ids": [
+                        finding_key(f) for f in view_case.result.undecided
+                    ],
+                    "matched_if_credited_count": (
+                        view_case.result.matched_if_credited_count
+                    ),
+                    "extra_if_credited_count": view_case.result.extra_if_credited_count,
+                    "findings_sha256": view_case.result.findings_sha256,
                     "out_of_scope": view_case.out_of_scope,
                     "pending_scope": view_case.pending_scope,
                     "merged_duplicates": view_case.merged,
@@ -1070,6 +1105,17 @@ def score_views(
         common_sample=common_sample,
         match_decisions_count=sum(len(v) for v in (decisions or {}).values()),
         stale_match_decisions=stale_decisions,
+        run_configuration={
+            "prompt_versions": baseline.get("prompt_versions"),
+            "policy_versions": baseline.get("policy_versions"),
+            "model_config_sha256": baseline.get("model_config_sha256"),
+            "reviewer_commit_sha": baseline.get("reviewer_commit_sha"),
+            "matching": matching_description(protocol, require_rule),
+            "dataset": dataset or dataset_version(None, cases),
+            "scoring_protocol": protocol,
+            "match_decisions_sha256": match_decisions_fingerprint(decisions),
+            "duplicate_groups_sha256": duplicate_groups_fingerprint(groups),
+        },
         source_records=(
             {
                 "provided": True,
