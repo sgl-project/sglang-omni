@@ -45,6 +45,8 @@ CHAT_STREAM_SLOTS = 12
 # note (XXXXRT666): Small leaves the codec a few GiB of each H100, so it encodes and decodes whole clips one at a time; with Mini's batches the vocoder ran out of memory on a long clip at concurrency 64.
 CHAT_MAX_ENCODE_BATCH = 1
 CHAT_MAX_FULL_DECODE_BATCH = 1
+# note (XXXXRT666): Streams without a slot decode their prefixes in groups of two to four rows. On one H100 four rows of 64 frames take 8.5 ms as a graph and about 32 ms eagerly; the graphs within this budget take 0.7 GiB.
+CHAT_MAX_CAPTURED_BATCH_FRAMES = 512
 # note (zhaochenyang20): Each chat vocoder ring reserves its attention window plus the longest pass. A 96-frame cap saves 503.75 MiB across 12 live slots and scratch.
 CHAT_PASS_FRAME_BUCKETS = (16, 32, 48, 64, 96)
 # note (zhaochenyang20): The original chat stream sent 16 frames in its first pass, including one held back for the next synthesis boundary.
@@ -97,6 +99,8 @@ class Zonos3VocoderFactoryArgs(FactoryArgs):
     use_shared_device_graph: bool = False
     # Whole clips of non-streaming requests decoded together, on CUDA only.
     max_full_decode_batch: int = Field(default=8, ge=1, le=8)
+    # Rows times frames of the largest whole-prefix or whole-clip decode captured before serving on CUDA, where larger ones run eager; the default captures eight rows of 256 frames.
+    max_captured_batch_frames: int = Field(default=2048, ge=256)
 
 
 class Zonos3VocoderStageConfig(StageConfig):
@@ -167,6 +171,9 @@ class Zonos3PipelineConfig(PipelineConfig):
             assert isinstance(vocoder_stage, Zonos3VocoderStageConfig)
             preprocessing_stage.factory.max_encode_batch = CHAT_MAX_ENCODE_BATCH
             vocoder_stage.factory.max_full_decode_batch = CHAT_MAX_FULL_DECODE_BATCH
+            vocoder_stage.factory.max_captured_batch_frames = (
+                CHAT_MAX_CAPTURED_BATCH_FRAMES
+            )
             vocoder_stage.factory.stream_slots = CHAT_STREAM_SLOTS
             vocoder_stage.factory.pass_frame_buckets = CHAT_PASS_FRAME_BUCKETS
             vocoder_stage.factory.initial_chunk_frames = CHAT_INITIAL_CHUNK_FRAMES

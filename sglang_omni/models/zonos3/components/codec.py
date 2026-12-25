@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 from dataclasses import dataclass, replace
@@ -400,24 +401,29 @@ class Zonos3CodecDecoder(nn.Module):
         return decode_graph
 
     @torch.inference_mode()
-    def capture_decode_graphs(self, max_row_count: int) -> None:
-        """Before serving, capture the decode of every graph length at each batch size of up to max_row_count rows, or only of single rows off CUDA.
+    def capture_decode_graphs(self, max_row_count: int, max_batch_frames: int) -> None:
+        """Before serving, capture the decode of every graph length at each batch size up to the one that holds max_row_count rows, while rows times frames stay within max_batch_frames, or only of single rows off CUDA.
 
         Batch sizes and trunk lengths go largest first so the shared pool grows once.
         """
         device = self.to_external_kernel.device
-        batch_sizes = [
-            batch_size
-            for batch_size in FULL_DECODE_BATCH_SIZES
-            if batch_size <= (max_row_count if current_platform.is_cuda() else 1)
-        ]
-        for batch_size in reversed(batch_sizes):
-            for trunk_frame_count in range(
-                MAX_DECODER_GRAPH_FRAMES, 0, -DECODER_GRAPH_FRAME_MULTIPLE
-            ):
+        if current_platform.is_cuda():
+            size_count = bisect.bisect_left(FULL_DECODE_BATCH_SIZES, max_row_count) + 1
+        else:
+            size_count = 1
+        for batch_size in reversed(FULL_DECODE_BATCH_SIZES[:size_count]):
+            length_count = (
+                min(MAX_DECODER_GRAPH_FRAMES, max_batch_frames // batch_size)
+                // DECODER_GRAPH_FRAME_MULTIPLE
+            )
+            for length_index in range(length_count, 0, -1):
                 self.capture_decode_graph(
                     torch.zeros(
-                        (batch_size, CODEBOOK_COUNT, trunk_frame_count),
+                        (
+                            batch_size,
+                            CODEBOOK_COUNT,
+                            length_index * DECODER_GRAPH_FRAME_MULTIPLE,
+                        ),
                         dtype=torch.long,
                         device=device,
                     )
@@ -454,7 +460,7 @@ class Zonos3CodecDecoder(nn.Module):
             and 0 < trunk_frame_count <= MAX_DECODER_GRAPH_FRAMES
         )
         decode_graph = self.decode_graphs.get(trunk_shape) if is_graph_shape else None
-        # note (XXXXRT666): On CUDA only the graphs captured before serving replay. Captures of 2 to 4 rows made while serving held 3.4 GiB more, which ZONOS3-Small has no room for.
+        # note (XXXXRT666): On CUDA only the graphs captured before serving replay. An eager decode takes back memory its process has cached, a capture without reclaim_memory cannot: on ZONOS3-Small, captures made while serving ran out of memory after one clip of 136 s, with over 4 GiB cached.
         if (
             is_graph_shape
             and decode_graph is None

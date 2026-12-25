@@ -182,6 +182,37 @@ def test_convnext_history_continues_each_stream_of_a_padded_batch() -> None:
 
 
 @pytest.mark.parametrize(
+    ("is_cuda", "max_row_count", "max_batch_frames", "longest_frames"),
+    [
+        (True, 5, 2048, {1: 256, 2: 256, 3: 256, 4: 256, 6: 256}),
+        (True, 4, 512, {1: 256, 2: 256, 3: 168, 4: 128}),
+        (False, 8, 2048, {1: 256}),
+    ],
+)
+def test_startup_captures_every_size_a_batch_pads_to(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cuda: bool,
+    max_row_count: int,
+    max_batch_frames: int,
+    longest_frames: dict[int, int],
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.models.zonos3.components.codec.current_platform",
+        Mock(is_cuda=lambda: is_cuda),
+    )
+    monkeypatch.setattr(torch, "get_device_module", Mock())
+    decoder = Mock(spec=Zonos3CodecDecoder, to_external_kernel=torch.empty(0))
+    Zonos3CodecDecoder.capture_decode_graphs(decoder, max_row_count, max_batch_frames)
+    captured = [
+        call.args[0].shape for call in decoder.capture_decode_graph.call_args_list
+    ]
+    for row_count, frame_count in longest_frames.items():
+        lengths = [length for rows, _, length in captured if rows == row_count]
+        assert lengths == list(range(frame_count, 0, -8))
+    assert {rows for rows, _, _ in captured} == set(longest_frames)
+
+
+@pytest.mark.parametrize(
     ("is_cuda", "captures_synthesis"), [(True, True), (False, True), (False, False)]
 )
 def test_repeated_shapes_are_captured_while_serving_only_off_cuda(

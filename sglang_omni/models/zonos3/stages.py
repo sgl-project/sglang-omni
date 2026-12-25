@@ -177,6 +177,7 @@ def create_vocoder_executor(
     max_running_requests: int,
     use_shared_device_graph: bool,
     max_full_decode_batch: int,
+    max_captured_batch_frames: int,
     stream_slots: int | None = None,
 ) -> Zonos3StreamingVocoderScheduler:
     """One codec handles whole requests and streaming prefixes at 44.1 kHz, at the registry's headroom.
@@ -189,7 +190,9 @@ def create_vocoder_executor(
     )
     # note (zhaochenyang20): A fresh server otherwise captures or eagerly decodes about 40 single-request trunk lengths and builds a synthesis plan per new length while serving SeedTTS EN non-streaming; capturing them first served 3.5% more requests per second on one H100 (4 ABBA pairs, streaming unchanged) for about 2.5 s more startup and 0.25 GB.
     if decoder.graph_backend is not None:
-        decoder.capture_decode_graphs(max_full_decode_batch)
+        decoder.capture_decode_graphs(
+            max(max_full_decode_batch, max_step_streams), max_captured_batch_frames
+        )
     else:
         pass
     stream_slot_count = max_running_requests if stream_slots is None else stream_slots
