@@ -63,6 +63,39 @@ def test_key_on_focused_send_asks_first(action: dict) -> None:
     run_on_page(MAIL, check)
 
 
+@pytest.mark.parametrize(
+    "selector, asks",
+    [
+        ("#row", True),
+        ("body", True),
+        ("#check", True),
+        ("#line", False),
+        ("#area", False),
+        ("#rich", False),
+        ("#shadow", False),
+        ("iframe", False),
+    ],
+)
+def test_backspace_asks_unless_it_edits_a_text(selector: str, asks: bool) -> None:
+    content = """<div id=row tabindex=0>A message</div><input type=checkbox id=check>
+    <input id=line><textarea id=area></textarea><div id=rich contenteditable>x</div><div id=shadow></div>
+    <iframe srcdoc="<body contenteditable>x</body>"></iframe>
+    <script>shadow.attachShadow({mode:'open',delegatesFocus:true}).innerHTML='<input>'</script>"""
+
+    async def check(page) -> None:
+        if selector == "iframe":
+            await page.frame_locator("iframe").locator("body").focus()
+        elif selector != "body":
+            await page.focus(selector)
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed({"action": "key", "key": "Backspace"}, None)
+        assert (allowed, confirm.await_count) == (not asks, int(asks))
+
+    run_on_page(content, check)
+
+
 def test_enter_after_clicking_send_is_flagged() -> None:
     async def check(page) -> None:
         asked: list[dict] = []

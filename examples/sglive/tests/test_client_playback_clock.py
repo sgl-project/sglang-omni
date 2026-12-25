@@ -1,4 +1,4 @@
-"""Regression tests for SGLive client playback, task status, microphone cleanup and the choice of devices."""
+"""Regression tests for SGLive client playback, task status, languages, microphone cleanup and the choice of devices."""
 
 import json
 import re
@@ -111,6 +111,7 @@ class FakeAudioContext {
     this.currentTime = 0;
     this.closed = 0;
     this.starts = [];
+    this.stops = [];
     this.buffers = [];
     this.disconnected = 0;
     this.destination = {};
@@ -138,7 +139,11 @@ class FakeAudioContext {
       buffer: null,
       connect() {},
       start(when) {
+        this.startTime = when;
         ctx.starts.push(when);
+      },
+      stop() {
+        ctx.stops.push(this.startTime);
       },
     };
   }
@@ -156,9 +161,16 @@ class FakeAudioWorkletNode {
 
 const sandbox = {
   document: {
+    documentElement: {},
     getElementById: getElement,
-    createElement: (tag) => makeElement(tag),
+    createElement: (tag) => {
+      const element = makeElement(tag);
+      elements.set(element, element);
+      return element;
+    },
+    querySelectorAll: (selector) => selector === "*" ? elements.values() : [],
   },
+  navigator: { language: "zh-CN" },
   location: { host: "localhost:8000" },
   localStorage: {},
   WebSocket: FakeWebSocket,
@@ -309,6 +321,42 @@ sendAudio(0.5);
 emit({ type: "speech_started" });
 assert.equal(contexts[1].closed, 0);
 assert.deepEqual(contexts[1].starts, [0, 0.25]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_MIXED_BARGE_IN_JS = (
+    TTS_SETUP_JS
+    + r"""
+const interrupt = speechId => emit({ type: "tts_stop", speech_id: speechId, reason: "speech_started" });
+sendAudio(1);
+speak(1);
+speak(1);
+emit({ type: "tts_done", speech_id: 1 });
+const ctx = contexts[0];
+ctx.currentTime = 0.55;
+interrupt(1);
+assert.equal(ctx.closed, 0);
+assert.deepEqual(ctx.stops, [1, 1.25]);
+sendAudio(0.25);
+assert.equal(ctx.starts.at(-1), 1);
+
+ctx.currentTime = 1.25;
+speak(2);
+sendAudio(0.5);
+interrupt(1);
+assert.deepEqual(ctx.stops, [1, 1.25]);
+interrupt(2);
+assert.equal(ctx.closed, 0);
+assert.deepEqual(ctx.stops, [1, 1.25, 1.25]);
+sendAudio(0.25);
+assert.equal(ctx.starts.at(-1), 2);
+
+ctx.currentTime = 2.25;
+speak(3);
+ctx.currentTime = 2.5;
+interrupt(3);
+assert.equal(ctx.closed, 0);
 console.log(JSON.stringify({ passed: true }));
 """
 )
@@ -695,6 +743,75 @@ emitAt(70.2, { type: "task", text: "关闭", route: "look" });
 emitAt(75, { type: "done", status: "stuck", answer: "Stuck: no effect" });
 assert.equal(shown(), "遇到阻碍");
 console.log(JSON.stringify({ passed: true }));
+"""
+
+
+TEXTS_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const tables = vm.runInContext("TEXTS", sandbox);
+const names = (table) => Object.entries(table).flatMap(([name, text]) =>
+  typeof text === "object" ? names(text).map(inner => `${name}.${inner}`) : `${name}: ${typeof text}`);
+assert.deepEqual(names(tables.en), names(tables.zh));
+const used = [...html.matchAll(/\btexts\.(\w+)/g), ...html.matchAll(/ data-(?:text|title|alt|aria-label)="(\w+)"/g)];
+assert.deepEqual([...new Set(used.map(match => match[1]))].sort(), Object.keys(tables.en).sort());
+// Words outside the tables, or set without showText, would stay in one language.
+const code = html.slice(html.indexOf("let texts;"));
+assert.doesNotMatch(code, /[\u4e00-\u9fff]/);
+assert.doesNotMatch(code, /\.textContent = [^;]*(?:texts\.|describe\()/);
+console.log(JSON.stringify({ passed: true }));
+"""
+
+
+LANGUAGE_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emitAt = (seconds, event) => {
+  frameTime = seconds * 1000;
+  activeWs.onmessage({ data: JSON.stringify(event) });
+};
+const choose = (lang) => getElement("languages").onclick({ target: { lang } });
+const shown = (id) => getElement(id).textContent;
+const row = () => getElement("activity").children[0].children.map(part => part.textContent);
+const click = { action: "click", element: "Open" };
+activeWs.onopen();
+emitAt(1, { type: "user_text", text: "打开文档", partial: false });
+emitAt(1.5, { type: "task", text: "打开文档", route: "look" });
+emitAt(2, { type: "action_started", action_id: 1, action: click });
+emitAt(3, { type: "confirm_request", id: 7, action: click });
+const sentBefore = sent.length;
+choose("en");
+assert.deepEqual([shown("taskState"), shown("confirmText"), shown("mic")], ["Waiting for your confirmation", "Allow this action: Click “Open”?", "🎤 Start talking"]);
+assert.deepEqual(row().slice(0, 2), ["Click “Open”", "Waiting for confirmation"]);
+assert.deepEqual([shown("task"), shown("heard"), getElement("captions").children.at(-1).textContent], ["打开文档", "打开文档", "You: 打开文档"]);
+assert.deepEqual([sent.length, activeWs.readyState, sandbox.localStorage.language], [sentBefore, 1, "en"]);
+
+// The task that was running before the change goes on, and its earlier texts can change back.
+getElement("yes").onclick();
+assert.deepEqual(sent.at(-1), { type: "confirm", id: 7, ok: true });
+emitAt(4, { type: "action", action_id: 1, action: click, status: "succeeded" });
+emitAt(9, { type: "done", status: "completed", answer: "" });
+assert.equal(shown("taskState"), "Done · 1 step · 8.0 s");
+choose("zh");
+assert.equal(shown("taskState"), "任务完成 · 1 步 · 8.0 秒");
+assert.deepEqual(row().slice(0, 2), ["点击「Open」", "已执行"]);
+
+// The draft of an answer stays when the language changes.
+emitAt(20, { type: "task", text: "发邮件", route: "look" });
+emitAt(21, { type: "assistant_message", kind: "question", id: 1, text: "发给谁？" });
+getElement("text").value = "张三";
+getElement("text").oninput();
+choose("en");
+assert.deepEqual([getElement("text").placeholder, getElement("text").value, shown("subtitleText")], ["Type your answer", "张三", "发给谁？"]);
+assert.equal(shown("subtitleLabel"), "Waiting for your answer · Speak or type");
+
+// The gateway sends the page's own microphone message back to the header of the desktop mode.
+emitAt(30, { type: "session_state", connected: true, native_controls: true });
+getElement("mic").onclick().then(() => {
+  emitAt(31, sent.filter(event => event.type === "mic_state").at(-1));
+  assert.match(shown("desktopSummary"), /could not be opened/);
+  choose("zh");
+  assert.match(shown("desktopSummary"), /无法打开麦克风/);
+  console.log(JSON.stringify({ passed: true }));
+}).catch(error => { console.error(error); process.exitCode = 1; });
 """
 
 
@@ -1202,9 +1319,53 @@ class ClientPlaybackClockTest(unittest.TestCase):
             {"passed": True},
         )
 
+    def test_both_languages_have_every_text_the_page_uses(self) -> None:
+        self.assertEqual(self.run_client_harness(TEXTS_SCENARIO_JS), {"passed": True})
+
+    def test_the_language_changes_in_the_middle_of_a_task(self) -> None:
+        """Reloading the page for another language would end the session, so shown texts change in place."""
+        self.assertEqual(
+            self.run_client_harness(LANGUAGE_SCENARIO_JS), {"passed": True}
+        )
+
     def test_model_subtitles_and_question_bound_replies(self) -> None:
         self.assertEqual(
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
+        )
+
+    def test_only_requested_progress_finishes_the_voice_query(self) -> None:
+        """The page kept saying it was processing the question after showing the answer."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const voice = () => getElement("voiceState").textContent;
+emit({ type: "task", text: "整理报告", route: "look" });
+emit({ type: "action_started", action_id: 1, action: { action: "click", element: "Open" } });
+emit({ type: "speech_started" });
+emit({ type: "assistant_message", kind: "progress", text: "正在查找报告。" });
+emit({ type: "speech_stopped" });
+assert.equal(voice(), "正在识别语音…");
+emit({ type: "user_text", text: "进度怎么样？", partial: false });
+emit({ type: "assistant_message", kind: "progress", requested: true, text: "正在打开报告。" });
+assert.equal(voice(), "等待指令");
+assert.equal(getElement("subtitleText").textContent, "正在打开报告。");
+assert.equal(getElement("task").textContent, "整理报告");
+assert.equal(getElement("taskState").dataset.state, "working");
+assert.equal(getElement("activity").children[0].children[1].dataset.status, "pending");
+emit({ type: "done", status: "completed", answer: "报告已整理。" });
+emit({ type: "user_text", text: "进度怎么样？", partial: false });
+emit({ type: "ignored", reason: "stale_progress" });
+assert.equal(getElement("taskState").dataset.state, "completed");
+assert.equal(getElement("subtitleText").textContent, "报告已整理。");
+emit({ type: "mic_state", active: false, pending: false });
+getElement("languages").onclick({ target: { lang: "en" } });
+assert.equal(voice(), "Waiting for a command");
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
         )
 
     def test_tts_stereo_frames_and_front_audio_use_their_own_rates(self) -> None:
@@ -1215,6 +1376,12 @@ class ClientPlaybackClockTest(unittest.TestCase):
 
     def test_speech_started_does_not_stop_tts_by_itself(self) -> None:
         self.assertEqual(self.run_client_harness(TTS_BARGE_IN_JS), {"passed": True})
+
+    def test_barge_in_keeps_front_audio_on_the_same_playback_clock(self) -> None:
+        """An interruption stopped the front or missed TTS depending on which arrived last."""
+        self.assertEqual(
+            self.run_client_harness(TTS_MIXED_BARGE_IN_JS), {"passed": True}
+        )
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
         result = self.run_client_harness(PLAYBACK_SCENARIO_JS + LOCAL_STOP_JS)
