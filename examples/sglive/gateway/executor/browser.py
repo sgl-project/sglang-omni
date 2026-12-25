@@ -461,6 +461,8 @@ class BrowserActions:
             )
             if picker_open:
                 await select.press("Escape")
+                # On macOS the picker stays open after Escape, and closes when the dropdown loses focus.
+                await select.evaluate("e=>{if(e.matches(':open')){e.blur();e.focus()}}")
             else:
                 pass
             wanted = action["option"].lower()
