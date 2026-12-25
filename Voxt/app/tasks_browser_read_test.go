@@ -113,3 +113,62 @@ func TestTaskExtensionOptIn(t *testing.T) {
 		t.Fatal("browser modes overlap")
 	}
 }
+
+func TestTaskOpenAndReadPage(t *testing.T) {
+	const origin = "https://example.org"
+	const page = origin + "/report"
+	for _, mode := range []string{"same", "other path", "unverified", "revoked", "open only", "next turn", "click"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newPanelRig(t)
+			item := r.begin("read the report")
+			run := item.run.(*fakeTask)
+			show := func(ask harness.Ask) {
+				r.change(item, func(s *harness.Snapshot) { s.State, s.Asks = harness.Asking, []harness.Ask{ask} })
+			}
+			show(harness.Ask{ID: "open", Matched: true, BrowserPage: page, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"open","url":"` + page + `"}`}})
+			if mode == "open only" {
+				click(t, r.tt, "Open only")
+			} else {
+				click(t, r.tt, "Open and read")
+			}
+			if !slices.Contains(run.did, "allow open") {
+				t.Fatal(run.did)
+			}
+			read := harness.Ask{ID: "read", Matched: true, BrowserOrigin: origin, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"read","url":"` + page + `"}`}}
+			next := read
+			switch mode {
+			case "other path":
+				next.Step.Input = `{"action":"read","url":"https://example.org/other"}`
+			case "unverified":
+				next.BrowserOrigin = ""
+			case "click":
+				next.BrowserOrigin = ""
+				next.Step.Input = `{"action":"click","url":"` + page + `"}`
+			case "revoked":
+				r.a.revokeTaskPermissions()
+			case "next turn":
+				r.change(item, func(s *harness.Snapshot) {
+					s.Started = s.Started.Add(time.Second)
+					s.State = harness.Working
+					s.Asks = nil
+				})
+			}
+			r.a.panelFold()
+			show(next)
+			if slices.Contains(run.did, "allow read") != (mode == "same") || mode == "same" && r.a.panel.open {
+				t.Fatal(mode, run.did)
+			}
+			read.ID = "again"
+			show(read)
+			if slices.Contains(run.did, "allow again") != (mode == "same") {
+				t.Fatal("only verified reads of the same page should continue", run.did)
+			}
+			r.a.revokeTaskPermissions()
+			read.ID = "end"
+			show(read)
+			if slices.Contains(run.did, "allow end") {
+				t.Fatal("read after revocation")
+			}
+		})
+	}
+}

@@ -12,6 +12,7 @@ import (
 type taskPermissions struct {
 	mode            string
 	browser         string
+	page            string
 	browserAnswered string
 	grants          map[documentGrant]bool
 	denied          map[string]bool
@@ -85,18 +86,31 @@ func (item *taskItem) checkBrowserRead() {
 		return
 	}
 	if len(s.Asks) != 1 {
-		p.browser = ""
+		p.browser, p.page = "", ""
 		return
 	}
 	ask := s.Asks[0]
 	if ask.Step.Tool != "voxt_browser" {
 		return
 	}
-	if ask.BrowserOrigin == "" || ask.BrowserOrigin != p.browser {
-		p.browser = ""
+	if p.browserAnswered == ask.ID {
 		return
 	}
-	if p.browserAnswered != ask.ID && item.run.Allow(ask.ID, true) == nil {
+	if p.page != "" {
+		if ask.BrowserOrigin == "" || stepArgs(ask.Step).URL != p.page {
+			p.page = ""
+			return
+		}
+		if item.run.Allow(ask.ID, true) == nil {
+			p.browserAnswered = ask.ID
+		}
+		return
+	}
+	if ask.BrowserOrigin == "" || ask.BrowserOrigin != p.browser {
+		p.browser, p.page = "", ""
+		return
+	}
+	if item.run.Allow(ask.ID, true) == nil {
 		p.browserAnswered = ask.ID
 	}
 }
@@ -107,10 +121,10 @@ func (a *app) allowTaskReads(id, ask string) {
 		return
 	}
 	pending := item.snap.Asks[0]
-	if pending.ID != ask || pending.Step.Tool != "voxt_browser" || pending.BrowserOrigin == "" || item.permissions.browserAnswered == ask || item.run.Allow(ask, true) != nil {
+	if pending.ID != ask || pending.Step.Tool != "voxt_browser" || (pending.BrowserOrigin == "" && pending.BrowserPage == "") || item.permissions.browserAnswered == ask || item.run.Allow(ask, true) != nil {
 		return
 	}
-	item.permissions.browser = pending.BrowserOrigin
+	item.permissions.browser, item.permissions.page = pending.BrowserOrigin, pending.BrowserPage
 	item.permissions.browserAnswered = ask
 	a.panelAnswered()
 }
@@ -120,7 +134,7 @@ func (a *app) allowTaskReads(id, ask string) {
 func (a *app) replyTask(id, ask string, allow bool) {
 	if item := a.task(id); item != nil && item.run != nil && (!allow || item.needsTaskReply(ask)) && item.run.Allow(ask, allow) == nil {
 		if !allow {
-			item.permissions.browser = ""
+			item.permissions.browser, item.permissions.page = "", ""
 		}
 		if check := item.pathChecks[ask]; check != nil {
 			check.answered = true

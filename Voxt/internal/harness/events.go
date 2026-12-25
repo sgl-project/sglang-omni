@@ -382,17 +382,25 @@ func (s *Session) askPermission(p *process, m incoming) {
 	ask := Ask{Step: step, Matched: want.SessionID != "" && want.SessionID == now.ID && want.ToolName != ""}
 	if step.Tool == "voxt_browser" {
 		var reason string
-		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil || !ask.browserReason(reason) {
+		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil {
 			p.reply(m.ID, allowed(false))
 			return
 		}
-		// Only the isolated navigation itself. A subsequent read shares page
-		// contents with the model and still needs a separate decision.
-		if ask.Extension != (s.cfg.BrowserLabels["extension"] == "true") {
+		if s.cfg.BrowserLabels["extension"] == "true" {
+			// Only route to the extension. Chrome must approve the task in its
+			// popup before opening a tab or reading its pinned document.
+			action, u := ask.browserTarget()
+			route := reason == "voxt-extension-action" && ask.Matched && now.State == Working && len(now.Asks) == 0 &&
+				(action == "open" || action == "read") && u.Scheme == "https" && u.Port() == "" && u.RawQuery == "" && !u.ForceQuery &&
+				(u.Fragment == "" || u.Fragment == "inbox")
+			p.reply(m.ID, allowed(route))
+			return
+		}
+		if !ask.browserReason(reason) {
 			p.reply(m.ID, allowed(false))
 			return
 		}
-		if !ask.Extension && requestedBrowserOpen(now, step) {
+		if requestedBrowserOpen(now, step) {
 			p.reply(m.ID, allowed(true))
 			return
 		}

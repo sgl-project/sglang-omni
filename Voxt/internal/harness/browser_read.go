@@ -9,36 +9,44 @@ import (
 
 const browserReadPrefix = "voxt-browser-read:"
 
-// The plugin supplies the origin independently of the tool input. Require
-// an exact read, never infer one from a label or the model's description.
-func (a *Ask) browserRead(origin string) bool {
+// Parse the actual call without trusting descriptions, extra keys or duplicate fields.
+func (a *Ask) browserTarget() (string, *url.URL) {
 	if !json.Valid([]byte(a.Step.Input)) {
-		return false
+		return "", nil
 	}
 	d := json.NewDecoder(strings.NewReader(a.Step.Input))
 	if token, _ := d.Token(); token != json.Delim('{') {
-		return false
+		return "", nil
 	}
 	fields := map[string]string{}
 	for d.More() {
 		key, _ := d.Token()
 		k, ok := key.(string)
 		if !ok || (k != "action" && k != "url" && k != "description") {
-			return false
+			return "", nil
 		}
 		if _, dup := fields[k]; dup {
-			return false
+			return "", nil
 		}
 		value, _ := d.Token()
 		s, ok := value.(string)
 		if !ok {
-			return false
+			return "", nil
 		}
 		fields[k] = s
 	}
 	raw := fields["url"]
 	u, err := url.Parse(raw)
-	if err != nil || fields["action"] != "read" || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || strings.ContainsAny(raw, "\\\r\n\t") {
+	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || strings.ContainsAny(raw, "\\\r\n\t") {
+		return "", nil
+	}
+	return fields["action"], u
+}
+
+// The plugin supplies the origin independently of the tool input.
+func (a *Ask) browserRead(origin string) bool {
+	action, u := a.browserTarget()
+	if action != "read" {
 		return false
 	}
 	host := strings.ToLower(u.Host)

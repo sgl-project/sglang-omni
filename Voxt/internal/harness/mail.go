@@ -17,6 +17,9 @@ func (a *Ask) browserReason(reason string) bool {
 		return a.browserRead(origin)
 	}
 	if reason == "voxt-browser-action" {
+		if action, u := a.browserTarget(); a.Matched && action == "open" && reusableBrowserURL(*u) && u.RawQuery == "" && u.Fragment == "" {
+			a.BrowserPage = u.String()
+		}
 		return true
 	}
 	var op struct{ Action, URL string }
@@ -24,10 +27,6 @@ func (a *Ask) browserReason(reason string) bool {
 		return false
 	}
 	switch reason {
-	case "voxt-extension-action":
-		u, err := url.Parse(op.URL)
-		a.Extension = a.Matched && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && (op.Action == "open" || op.Action == "read")
-		return a.Extension
 	case "voxt-mail-login", "voxt-mail-resume":
 		u, err := url.Parse(op.URL)
 		if err != nil || op.Action != "read" || u.Scheme != "https" || u.User != nil {

@@ -63,7 +63,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 	if state.Computer {
 		ext := i18n.T("Read pages in my Chrome (extension)")
-		settingRowNote(c, "tasks-extension", ext, i18n.T("Requires the Voxt extension and its native host. Approve each new tab in Chrome. Only page reads are supported. Turn this off to return to the separate browser."), func() {
+		settingRowNote(c, "tasks-extension", ext, i18n.T("Requires the extension and native host. Approve opening and sharing one page with the task model in Chrome. Use the extension to pause or stop."), func() {
 			if ui.Switch(c.Key("extension"), &state.Extension).Label(ext).Disabled(state.Busy).Changed() && !state.Busy {
 				actions.setTaskExtension(state.Extension)
 			}

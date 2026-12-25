@@ -38,6 +38,7 @@ type taskAskViewState struct {
 	ToolDetails bool               `json:"toolDetails,omitempty"`
 	Checking    bool               `json:"checking,omitempty"`
 	ShowCommand bool               `json:"showCommand,omitempty"`
+	OpenPage    bool               `json:"-"`
 	ReadOrigin  string             `json:"-"`
 	ForFolder   bool               `json:"-"`
 	Reusable    bool               `json:"reusable,omitempty"`
@@ -134,11 +135,10 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	case step.Tool == "voxt_browser":
 		view.describeBrowser(translator, step, args)
 		view.describeMailBrowser(translator, ask)
-		if ask.Extension {
-			view.Sentence = translator.T("Share text from this Chrome tab with your task model?")
-			if args.Action == "open" {
-				view.Sentence = translator.T("Open this page in a new tab in your connected Chrome profile?")
-			}
+		if ask.BrowserPage != "" && len(in.Snapshot.Asks) <= 1 {
+			view.OpenPage = true
+			view.Confirm = translator.T("Open only")
+			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.")
 		}
 		if ask.BrowserOrigin != "" && len(in.Snapshot.Asks) <= 1 {
 			view.ReadOrigin = ask.BrowserOrigin
