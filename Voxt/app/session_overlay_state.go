@@ -8,6 +8,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -107,6 +108,7 @@ type sessionPillViewState struct {
 	// LockedText is the live text as the recording ended, which stays in
 	// place while the session works on it (Overlay.LiveLines).
 	LockedText    string                `json:"locked_text,omitempty"`
+	Frame         settings.CardFrame    `json:"frame,omitzero"` // the size the user dragged the lines to
 	ElapsedText   string                `json:"elapsed_text"`
 	ThinkingLabel string                `json:"thinking_label,omitempty"`
 	Levels        [session.Bars]float64 `json:"levels"`
@@ -537,6 +539,7 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 				a.post(a.overlaySync)
 			}
 		}
+		next.Pill.Frame = a.cardFrame(recordingSizeKey)
 		copySessionLevels(&next.Pill.Levels, a.sess.Levels)
 	} else {
 		next.Pill = sessionPillViewState{}

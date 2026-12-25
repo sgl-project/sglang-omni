@@ -196,7 +196,7 @@ func (a *app) panelFace() (int, int) {
 			}
 		}
 		minW, minH := card.minFace()
-		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		return layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:

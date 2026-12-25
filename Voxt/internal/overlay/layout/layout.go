@@ -365,6 +365,19 @@ func CardFillW(wa mygo.Rectangle, margin float64) int {
 	return max(AnswerW, availableWidth, min(CardSizes[len(CardSizes)-2].W, fitWidth))
 }
 
+// FitFace is a saved face size, w by h, kept to what the card allows on the
+// work area: at least its least size (a smaller card shares Rewrite's size),
+// at most the fill width and the area's height (a size saved on a larger
+// display). An unknown area bounds only the least size.
+func FitFace(w, h, minW, minH int, area mygo.Rectangle, margin float64) (int, int) {
+	w, h = max(w, minW), max(h, minH)
+	if area.Width > 0 && area.Height > 0 {
+		w = min(w, CardFillW(area, margin))
+		h = min(h, max(area.Height-int(math.Round(margin))-Pad, minH))
+	}
+	return w, h
+}
+
 // Width is the size's width in the work area: the fixed one, or
 // CardFillW for fill.
 func (s CardSize) Width(wa mygo.Rectangle, margin float64) int {

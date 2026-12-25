@@ -65,6 +65,17 @@ type pillLook struct {
 	phase  float64
 	wave   func(time.Time) layout.Wave
 	w      int
+	// linesW and linesH are the room of the live text in lines.
+	linesW, linesH float32
+}
+
+// linesRoom is that room in a face of w by h: ten lines, or what the size
+// the user dragged the bar to leaves.
+func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
+	if pill.Frame.W == 0 {
+		return layout.LinesTextW, layout.LinesMax * layout.LineH
+	}
+	return float32(w - 2*layout.LivePadX), float32(h - layout.LinesHeight(0) + layout.LineH)
 }
 
 // overlayPill is the capture bar: one
@@ -120,7 +131,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 		})
 		switch {
 		case text != "" && look.lines:
-			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, dim, look.font)
+			liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, text, dim, look)
 		case text != "":
 			liveLine(c.Key("ov-live-"+state.SessionID), text, float32(max(look.w, layout.PillW))-2*padX, look.motion, dim, look.font)
 		}
@@ -165,7 +176,7 @@ func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, look pillLo
 				pillControls(c, false, pill.CancelTip, actions)
 			}
 		})
-		liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, pill.LockedText, true, look.font)
+		liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, pill.LockedText, true, look)
 	})
 }
 
@@ -192,13 +203,13 @@ type linesScroll struct {
 	follow bool
 }
 
-// liveLines is session id's live text wrapped at layout.LinesTextW, as a
+// liveLines is session id's live text wrapped at look.linesW, as a
 // text box types it (Overlay.LiveLines): as high as its lines up to
-// layout.LinesMax of them, then it scrolls (l, nil for none kept),
+// look.linesH, then it scrolls (l, nil for none kept),
 // following the newest words unless the wheel took it up to read what
 // came before, until it is back at the end (#3644: the lines before the
 // last ten were out of reach).
-func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, font string) {
+func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, look pillLook) {
 	if l == nil {
 		l = &linesScroll{}
 	}
@@ -209,12 +220,12 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, fon
 	if l.follow {
 		l.st.Y = math.MaxFloat32 // the end, wherever the new words put it
 	}
-	ui.Scroll(c).Width(layout.LinesTextW).MaxHeight(layout.LinesMax * layout.LineH).Shrink(0).TrackScroll(&l.st).Label(text).Children(func() {
+	ui.Scroll(c).Width(look.linesW).MaxHeight(look.linesH).Shrink(0).TrackScroll(&l.st).Label(text).Children(func() {
 		color := ovInk(c, ovLiveAlpha)
 		if preview {
 			color = ovInk(c, ovPreviewAlpha)
 		}
-		readingFont(ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(readingWeight(font, layout.LiveWeight)).TextColor(color).Shrink(0), font)
+		readingFont(ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(readingWeight(look.font, layout.LiveWeight)).TextColor(color).Shrink(0), look.font)
 	})
 }
 

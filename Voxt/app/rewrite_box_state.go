@@ -365,7 +365,7 @@ func (a *app) boxFace() (int, int) {
 	w := a.boxSizeW()
 	if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 && frame.H > 0 {
 		minW, minH := rewriteCardWindow{a}.minFace()
-		w, _ = fitFace(frame, minW, minH, a.box.area, a.prefs.Overlay.Margin)
+		w, _ = layout.FitFace(frame.W, frame.H, minW, minH, a.box.area, a.prefs.Overlay.Margin)
 	}
 	return w, a.boxFitHeight()
 }

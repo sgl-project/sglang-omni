@@ -207,6 +207,7 @@ func (a *app) overlaySync() {
 	if mode == ovHidden {
 		a.ov.mode, a.ov.shown = mode, false
 		a.ov.live.id, a.ov.live.w = "", 0
+		a.ov.resize = cardResize{} // nor a resize it cut short
 		if was {
 			a.releaseVoice()
 			a.overlayFadeOut()
@@ -292,7 +293,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 
 func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame := a.voiceFrame(a.ov.area, width, height)
-	if mode == ovAnswer && a.ov.resize.edges != 0 {
+	if r := a.ov.resize; r.edges != 0 && r.key == (answerCardWindow{a}).sizeKey() {
 		return a.ov.resize.resizedFrame(frame) // on the screen once let go
 	}
 	return frame

@@ -38,7 +38,7 @@ type sessionOverlayLocalUI struct {
 	face          sheetFace // the card's, on its way to its size
 	cardThumbs    []*ui.Bitmap
 	cardPreviews  []answerInputPreview
-	cardResizing  bool // a resize handle of the answer card is held
+	cardResizing  bool // a resize handle of the answer card or the recording bar is held
 	langScroll    ui.ScrollState
 	// mdCard and mdBubble are how the card's and its bubbles' Markdown
 	// renders (overlay_card_markdown.go).
@@ -131,6 +131,7 @@ func sessionOverlayView(
 	}
 	look := pillLook{lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
+	look.linesW, look.linesH = linesRoom(&state.Pill, layoutState.Width, layoutState.Height)
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
 		switch state.Mode {
 		case ovAnswer:
@@ -149,6 +150,9 @@ func sessionOverlayView(
 			local.Overlay.face.pillFor = state.SessionID // the card that comes next rises from here (sheetFace)
 			voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace)).Children(func() {
 				overlayPill(context, state, look, actions)
+				if layoutState.LiveLines && (layoutState.Height > layout.PillH || local.Overlay.cardResizing) { // the row alone has no lines to make room for
+					cardResizeEdges(context, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
+				}
 			})
 		}
 	})
