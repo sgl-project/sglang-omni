@@ -6,8 +6,8 @@ import time
 
 from gateway.executor.browser import released_on_cancel
 from gateway.executor.executor import Executor, StepMetric
-from gateway.executor.requests import executor_headers, screen_upload
-from gateway.tick import TickPolicy
+from gateway.executor.requests import data_url, executor_headers, screen_upload
+from gateway.tick import TickPolicy, messages
 
 # note (luojiaxuan): a tick task stops after this many seconds on its clock if the policy has not completed it.
 TICK_LIMIT_S = 120.0
@@ -38,12 +38,27 @@ def gated(action: dict) -> dict:
 class TickExecutor(Executor):
     """The executor of --executor-style tick, which shares only the browser, the confirmation and the events with the others."""
 
+    def policy(self) -> TickPolicy:
+        return TickPolicy(
+            self.base_url, self.model, headers=executor_headers(self.key_variable)
+        )
+
+    async def warm(self, task: str, frame: bytes) -> None:
+        """Sends one request of the policy whose frames all show the same screen, and leaves its reply unread."""
+        policy = self.policy()
+        times = [tick * policy.config.tick_s for tick in range(policy.config.frames)]
+        window = [(seconds, data_url(frame)) for seconds in times]
+        chat = messages(policy.system, task, [], window, times[-1])
+        reply = await self.http.post(
+            f"{policy.base_url}/chat/completions",
+            json=policy.body(chat),
+            headers=policy.headers,
+        )
+        reply.raise_for_status()
+
     async def run(self, task: str) -> str | None:
         """Plays task until the policy completes it, TICK_LIMIT_S passes, or the caller cancels this coroutine."""
         self.tabs.follow()
-        policy = TickPolicy(
-            self.base_url, self.model, headers=executor_headers(self.key_variable)
-        )
 
         judged: dict = {}
 
@@ -83,7 +98,7 @@ class TickExecutor(Executor):
                 }
             )
 
-        episode = policy.episode(
+        episode = self.policy().episode(
             self.page,
             task,
             limit_s=TICK_LIMIT_S,

@@ -16,6 +16,7 @@ from gateway.executor.requests import is_own_server
 from gateway.executor.tabs import Tabs
 from gateway.router import route_request
 from gateway.session.listen_ahead import never, no_events
+from gateway.tick import TickConfig
 from PIL import Image
 
 # Note (Jiaxin Deng): a hybrid model's cache keeps a state only where two prompts part, so the two of a pair part right after what every request shares: the router's at the session, the executor's at the screenshot.
@@ -60,11 +61,7 @@ async def warm_models(gateway, vocabulary: str) -> str:
     vision = gateway.make_executor(True, no_events, never)
     vision.tabs = NoScreen([])
     # Note (Jiaxin Deng): asked before the first request, which would count as load on a server that does both.
-    if STYLE == "tick":
-        # The first request of the tick policy is unlike those below, and it needs no router.
-        routes = looks = False
-    else:
-        routes, looks = await is_warmable(router), await is_warmable(vision)
+    routes, looks = await is_warmable(router), await is_warmable(vision)
     await gateway.models_loading(("router",) * routes + ("executor",) * looks)
     router_report = executor_report = "skipped"
     # Note (Jiaxin Deng): a server that has replied is warm, even if its reply cannot be read as an action.
@@ -95,14 +92,18 @@ async def warm_models(gateway, vocabulary: str) -> str:
         try:
             for request, shade in zip(REQUESTS, ("black", "white")):
                 shot = io.BytesIO()
-                size = VIEWPORT["width"], VIEWPORT["height"]
-                Image.new("RGB", size, shade).save(shot, "JPEG")
-                vision.messages.clear()
-                with suppress(ValueError):
-                    async for _ in vision.ask_model(
-                        gateway.http, request, [], "", shot.getvalue()
-                    ):
-                        pass
+                if STYLE == "tick":
+                    Image.new("RGB", TickConfig().frame_box, shade).save(shot, "JPEG")
+                    await vision.warm(request, shot.getvalue())
+                else:
+                    size = VIEWPORT["width"], VIEWPORT["height"]
+                    Image.new("RGB", size, shade).save(shot, "JPEG")
+                    vision.messages.clear()
+                    with suppress(ValueError):
+                        async for _ in vision.ask_model(
+                            gateway.http, request, [], "", shot.getvalue()
+                        ):
+                            pass
         except httpx.HTTPError as exc:
             executor_report = f"failed with {exc!r}"
             await gateway.model_answered("executor")
