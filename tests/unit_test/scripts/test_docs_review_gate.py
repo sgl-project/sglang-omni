@@ -1186,6 +1186,38 @@ def test_a_case_some_run_did_not_complete_leaves_the_pairing_and_stays_in_the_co
     assert "Only 19 of 20 cases" in " ".join(strict.reasons)
 
 
+@pytest.mark.parametrize("where", ["baseline", "candidate"])
+def test_what_waits_on_a_case_some_run_did_not_complete_holds_no_verdict_back(
+    tmp_path: Path, where: str
+) -> None:
+    """Only the cases every run scored are compared, so a finding that waits for a person on a case another run did not complete leaves the pairing with that case and keeps no verdict back."""
+    cases = dataset_cases()
+    waits = {"undecided": {7}, "false_positives": {7: 1}}
+    gone = {"incomplete": {7}}
+    baseline, candidate = view_runs(
+        tmp_path,
+        set(range(10)),
+        shared=fingerprinted(cases),
+        baseline=waits if where == "baseline" else gone,
+        **(gone if where == "baseline" else waits),  # type: ignore[arg-type]
+    )
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out", cases)
+
+    assert report.pending_adjudication == {"baseline": 0, "candidate": 0}
+    assert report.paired_case_count == 19
+    if where == "baseline":
+        assert (report.verdict, report.reasons) == (
+            "needs_human",
+            [
+                "The candidate did not complete 1 cases that the current version "
+                "completes: case-07."
+            ],
+        )
+    else:
+        assert (report.verdict, report.reasons) == ("pass", [])
+
+
 def test_a_case_the_view_excludes_in_the_candidate_only_counts_as_not_completed(
     tmp_path: Path,
 ) -> None:
@@ -1274,6 +1306,69 @@ def test_a_strict_failure_that_credit_would_lift_is_left_to_a_person(
     assert "every undecided match credited | +5.0" in render_gate(report)
 
 
+def test_cases_that_are_not_a_frozen_version_are_named_while_findings_wait(
+    tmp_path: Path,
+) -> None:
+    """Cases that are not a frozen version keep a result from passing whatever a person decides, so that reason stands beside the findings that wait."""
+    undecided = {"undecided": {7}, "false_positives": {7: 1}}
+    runs = [
+        load_scored_run(
+            write_run(
+                tmp_path / name,
+                caught,
+                prompt=prompt,
+                version="v1.2+modified",
+                **extra,  # type: ignore[arg-type]
+            )
+        )
+        for name, caught, prompt, extra in (
+            ("a1", {0, 1}, "a", undecided),
+            ("a2", {0, 2}, "a", undecided),
+            ("b", set(range(12)), "b", {}),
+        )
+    ]
+
+    report = decide_gate(runs[:2], runs[2:], "held_out")
+
+    assert (report.verdict, report.reasons) == (
+        "needs_human",
+        [
+            waiting_reason(2, 0, AGAIN_WITH_RESCORE),
+            "The cases are not a frozen version (v1.2+modified).",
+        ],
+    )
+
+
+def test_a_coverage_below_the_minimum_is_incomplete_while_findings_wait(
+    tmp_path: Path,
+) -> None:
+    """A coverage below the configured minimum makes the result incomplete whatever a person decides, so it does so while findings wait as well."""
+    cases = dataset_cases()
+    baseline, candidate = view_runs(
+        tmp_path,
+        set(range(10)),
+        shared=fingerprinted(cases),
+        absent={18, 19},
+        undecided={9},
+        false_positives={9: 1},
+    )
+
+    report = evaluate_gate(
+        GateConfig(minimum_paired_coverage=0.95), baseline, candidate, "held_out", cases
+    )
+
+    assert (report.verdict, report.reasons) == (
+        "incomplete",
+        [
+            waiting_reason(0, 1),
+            "The candidate did not complete 2 cases that the current version "
+            "completes: case-18, case-19.",
+            "Only 18 of 20 cases of the dataset's held_out split were completed by "
+            "every run (90%); the configuration asks for 95%.",
+        ],
+    )
+
+
 def test_each_scenario_row_of_gate_md_shows_its_own_counts(tmp_path: Path) -> None:
     """gate.md names each scenario beside its own counts: the row that credits the current version's undecided matches holds the least favourable change for the candidate, the row that credits the candidate's the most favourable."""
     baseline, candidate = view_runs(
@@ -1295,6 +1390,13 @@ def test_each_scenario_row_of_gate_md_shows_its_own_counts(tmp_path: Path) -> No
         ("only the candidate's undecided matches credited", "+4.0"),
     ):
         assert any(line.startswith(f"| {label} | {change} (") for line in lines), label
+    # Each side's own count of what waits, and no scenario offered as the verdict.
+    text = render_gate(report)
+    assert (
+        "4 findings still wait for a person in the current version's runs and 1 in "
+        "the candidate's"
+    ) in text
+    assert "to show what that bound gives; none of them is the verdict." in text
 
 
 def test_a_fixed_limit_alone_keeps_every_scenario_from_passing(tmp_path: Path) -> None:
@@ -1787,6 +1889,8 @@ def test_enforce_binds_only_on_the_split_and_the_protocol_it_pins(
         ("minimum_paired_coverage", "1.5"),
         ("noise_multiplier", "Infinity"),
         ("noise_multiplier", "NaN"),
+        ("noise_multiplier", "0"),
+        ("noise_multiplier", "-1"),
     ],
 )
 def test_a_threshold_that_is_not_a_usable_number_is_refused(
@@ -1807,6 +1911,44 @@ def test_a_threshold_that_is_not_a_usable_number_is_refused(
         GateConfig.model_validate_json(text)
     assert enforced_gate(tmp_path, text) == 1
     assert not (tmp_path / "gate").exists()
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "exit_code"),
+    [
+        ("minimum_recall_gain", 0, 0),
+        ("minimum_recall_gain", 1, NEEDS_HUMAN_EXIT_CODE),
+        ("maximum_false_positive_rise_per_case", 0, 0),
+        ("minimum_paired_coverage", 1, 0),
+    ],
+)
+def test_a_threshold_at_the_edge_of_its_range_is_accepted_and_applied(
+    tmp_path: Path, setting: str, value: float, exit_code: int
+) -> None:
+    """Every range includes its edges: a recall gain of 0 or of 1, no rise in false positives at all, and every case of the split; each binds as set."""
+    settings = {
+        **ENFORCE_CONFIRMED,
+        **ENFORCE_THRESHOLDS,
+        "required_cases_sha256": dataset_fingerprint(dataset_cases()),
+        setting: value,
+    }
+
+    assert enforced_gate(tmp_path, json.dumps(settings)) == exit_code
+    saved = json.loads((tmp_path / "gate" / "gate.json").read_text(encoding="utf-8"))
+    assert (saved["binding"], saved["config"][setting]) == (True, value)
+
+
+@pytest.mark.parametrize(
+    "setting", ["thresholds_confirmed_by", "thresholds_confirmed_on"]
+)
+def test_a_blank_confirmation_of_the_thresholds_is_no_confirmation(
+    setting: str,
+) -> None:
+    """Under enforce, a name or a date of nothing but spaces says nobody confirmed the thresholds."""
+    with pytest.raises(ValidationError, match=f"enforce needs {setting};"):
+        GateConfig.model_validate(
+            {**ENFORCE_CONFIRMED, **ENFORCE_THRESHOLDS, setting: "   "}
+        )
 
 
 def test_the_noise_multiplier_on_the_command_line_must_be_finite(

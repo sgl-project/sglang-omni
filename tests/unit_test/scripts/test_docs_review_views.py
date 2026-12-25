@@ -1650,6 +1650,48 @@ def test_a_group_stands_as_its_credited_then_stale_then_undecided_then_smallest_
     }
 
 
+def test_a_stale_verdict_on_a_merged_away_member_still_waits() -> None:
+    """A false positive a confirmed group merged away still carries its saved verdict on a label the case no longer has: decided for a label, it is credited and merged away no more, so it waits for a person like any other stale verdict."""
+    case = make_case("s", labels=[port_label(), FLAG_LABEL])
+    report = make_report(
+        [PENDING_FINDINGS["caught"], PENDING_FINDINGS["false positive"]]
+    )
+    group = DuplicateGroup(
+        group_id="g",
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_ids=[PENDING_IDS["caught"], PENDING_IDS["false positive"]],
+        status="confirmed",
+        decided_by="maintainer",
+    )
+    verdict = Judgement(verdict="same_defect", defect_id="anchor", reason="an anchor")
+
+    def scored(decisions: dict[str, str]) -> ViewCase:
+        return score_view_case(
+            "model_only",
+            case,
+            report,
+            recover_by_marker(report.findings),
+            EVIDENCE_V2,
+            decisions,
+            [group],
+            judgements={PENDING_IDS["false positive"]: verdict},
+        )
+
+    merged, decided = scored({}), scored({PENDING_IDS["false positive"]: "flag"})
+
+    assert merged.merged == {PENDING_IDS["false positive"]: PENDING_IDS["caught"]}
+    assert [(q.finding_id, q.pending_kind) for q in merged.waiting] == [
+        (PENDING_IDS["false positive"], "stale_judgement")
+    ]
+    assert decided.result is not None
+    assert (decided.merged, decided.result.matched, decided.waiting) == (
+        {},
+        ["flag", "port"],
+        [],
+    )
+
+
 def test_a_confirmed_group_needs_a_person(tmp_path: Path) -> None:
     path = tmp_path / "groups.json"
     path.write_text(

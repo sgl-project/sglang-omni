@@ -390,6 +390,22 @@ def test_a_decision_on_a_replaced_label_is_stale_and_names_the_replacement(
     assert (record.stale_decision, record.stale_reason) == (decision, reason)
 
 
+def test_a_replacing_label_another_finding_caught_adds_no_credit() -> None:
+    """The credited count offers a stale decision's finding the label that replaced the stale one only while nothing else caught it, so a caught label is never counted twice."""
+    new = replacing("new", "old")
+    stale = report(FLAG_CLAIM, 40)
+    decided = {finding_key(stale): "old"}
+
+    alone = match_by_evidence([new], [stale], [], decided)
+    beside_a_catch = match_by_evidence(
+        [new], [report(PLACEMENT_CLAIM, 5), stale], [], decided
+    )
+
+    assert (alone.matched, alone.matched_if_credited_count) == ([], 1)
+    assert (beside_a_catch.matched, beside_a_catch.undecided) == (["new"], [stale])
+    assert beside_a_catch.matched_if_credited_count == 1
+
+
 def test_a_re_answered_decision_on_a_replaced_label_names_the_replacement(
     tmp_path: Path,
 ) -> None:
