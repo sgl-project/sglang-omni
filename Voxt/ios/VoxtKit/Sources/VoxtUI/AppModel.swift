@@ -337,6 +337,7 @@ public final class AppModel: ObservableObject {
         let enabledLanguageModels: [String]
         let enabledIDSet: Set<String>
         let enabledCount: Int
+        let totalCatalogCount: Int
     }
 
     var accountCatalogCache: [String: (key: AccountCatalogCacheKey, value: AccountCatalogSnapshot)] = [:]

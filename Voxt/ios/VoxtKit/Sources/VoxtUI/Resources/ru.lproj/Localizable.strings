@@ -21,6 +21,7 @@
 "%d m %d s" = "%d м %d с";
 "%d min" = "%d мин";
 "%d models" = "%d моделей";
+"%d / %d enabled" = "Включено %d / %d";
 "%d new API key(s) ready to save" = "Готово к сохранению новых ключей API: %d";
 "%d of %d selected have saved audio" = "У %d из %d выбранных есть сохранённое аудио";
 "%d providers" = "%d провайдеров";

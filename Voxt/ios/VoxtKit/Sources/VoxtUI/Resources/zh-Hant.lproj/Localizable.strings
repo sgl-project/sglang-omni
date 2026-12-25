@@ -21,6 +21,7 @@
 "%d m %d s" = "%d 分 %d 秒";
 "%d min" = "%d 分鐘";
 "%d models" = "%d 個模型";
+"%d / %d enabled" = "已啟用 %d / %d";
 "%d new API key(s) ready to save" = "有 %d 個新 API 金鑰可儲存";
 "%d of %d selected have saved audio" = "%d / %d 筆包含已儲存音訊";
 "%d providers" = "%d 個提供者";

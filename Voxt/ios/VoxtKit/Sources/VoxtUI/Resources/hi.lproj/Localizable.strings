@@ -21,6 +21,7 @@
 "%d m %d s" = "%d मि. %d से.";
 "%d min" = "%d मि.";
 "%d models" = "%d मॉडल";
+"%d / %d enabled" = "%d / %d सक्षम";
 "%d new API key(s) ready to save" = "%d नई API कुंजियाँ सहेजने के लिए तैयार हैं";
 "%d of %d selected have saved audio" = "चुने गए में से %d/%d में सहेजा गया ऑडियो है";
 "%d providers" = "%d प्रदाता";

@@ -21,6 +21,7 @@
 "%d m %d s" = "%d분 %d초";
 "%d min" = "%d분";
 "%d models" = "모델 %d개";
+"%d / %d enabled" = "%d / %d 활성화됨";
 "%d new API key(s) ready to save" = "저장할 수 있는 새 API 키 %d개";
 "%d of %d selected have saved audio" = "선택한 항목 중 %d/%d개에 저장된 오디오가 있습니다";
 "%d providers" = "제공자 %d개";

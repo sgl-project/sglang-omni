@@ -21,6 +21,7 @@
 "%d m %d s" = "%d m %d s";
 "%d min" = "%d min";
 "%d models" = "%d modelos";
+"%d / %d enabled" = "%d / %d activados";
 "%d new API key(s) ready to save" = "%d clave(s) API nueva(s) lista(s) para guardar";
 "%d of %d selected have saved audio" = "%d de %d seleccionados tienen audio guardado";
 "%d providers" = "%d proveedores";

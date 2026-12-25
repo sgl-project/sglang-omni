@@ -21,6 +21,7 @@
 "%d m %d s" = "%d分%d秒";
 "%d min" = "%d分";
 "%d models" = "%d モデル";
+"%d / %d enabled" = "%d / %d 有効";
 "%d new API key(s) ready to save" = "%d 件の新しい API キーを保存できます";
 "%d of %d selected have saved audio" = "選択中の %d / %d 件に音声が保存されています";
 "%d providers" = "%d 個のプロバイダー";

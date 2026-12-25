@@ -1019,12 +1019,16 @@ struct ProviderAccountDetailView: View {
                         if showAPIKey && !providersLocked {
                             TextField(apiKeyPlaceholder, text: $apiKey)
                                 .font(.system(.body, design: .monospaced))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .disabled(providersLocked)
                                 .accessibilityIdentifier("provider.detail.apiKey")
                         } else {
                             SecureField(apiKeyPlaceholder, text: $apiKey)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                                 .disabled(providersLocked)
@@ -1036,6 +1040,8 @@ struct ProviderAccountDetailView: View {
                             } label: {
                                 Image(systemName: showAPIKey ? "eye.slash" : "eye")
                                     .foregroundStyle(theme.colors.textSecondary.color)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(showAPIKey ? L("Hide API key") : L("Show API key"))
@@ -1046,6 +1052,8 @@ struct ProviderAccountDetailView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(theme.colors.textMuted.color)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(L("Clear"))
@@ -1148,9 +1156,11 @@ struct ProviderAccountDetailView: View {
                     NavigationLink {
                         ProviderModelCatalogView(model: model, accountID: account.id)
                     } label: {
+                        let enabled = model.enabledModelCount(for: account)
+                        let total = max(model.totalCatalogModelCount(for: account), enabled)
                         VoxtSettingRow(
                             title: L("Manage models"),
-                            value: L("%d models", model.enabledModelCount(for: account))
+                            value: L("%d / %d enabled", enabled, total)
                         )
                     }
                     .accessibilityIdentifier("providers.manageModels")
@@ -1873,11 +1883,15 @@ struct AddProviderAccountSheet: View {
                                 if showAPIKey {
                                     TextField(addKeyPlaceholder, text: $apiKey)
                                         .font(.system(.body, design: .monospaced))
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                         .noAutoCap()
                                         .autocorrectionDisabled()
                                         .accessibilityIdentifier("providers.add.apiKey")
                                 } else {
                                     SecureField(addKeyPlaceholder, text: $apiKey)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                         .noAutoCap()
                                         .autocorrectionDisabled()
                                         .accessibilityIdentifier("providers.add.apiKey")
@@ -1888,6 +1902,8 @@ struct AddProviderAccountSheet: View {
                                     } label: {
                                         Image(systemName: showAPIKey ? "eye.slash" : "eye")
                                             .foregroundStyle(theme.colors.textSecondary.color)
+                                            .frame(width: 28, height: 28)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(showAPIKey ? L("Hide API key") : L("Show API key"))
@@ -1898,6 +1914,8 @@ struct AddProviderAccountSheet: View {
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .foregroundStyle(theme.colors.textMuted.color)
+                                            .frame(width: 28, height: 28)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(L("Clear"))

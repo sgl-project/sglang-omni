@@ -231,26 +231,74 @@ public enum ProviderModelDiscovery {
         return comps.url
     }
 
+    public static func dashScopeNativeModelsEndpointURL(
+        from rawBaseURL: String,
+        pageNo: Int = 1,
+        pageSize: Int = 100
+    ) -> URL? {
+        guard let url = URL(string: rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "dashscope.aliyuncs.com" || host == "dashscope-intl.aliyuncs.com" else {
+            return nil
+        }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = host
+        comps.path = "/api/v1/models"
+        comps.queryItems = [
+            URLQueryItem(name: "page_no", value: String(max(1, pageNo))),
+            URLQueryItem(name: "page_size", value: String(max(1, min(pageSize, 100)))),
+        ]
+        return comps.url
+    }
+
+    private static func parseDashScopePage(_ data: Data) -> (models: [String], total: Int?) {
+        struct DashScopeModelItem: Decodable { let model: String }
+        struct DashScopeOutput: Decodable {
+            let total: Int?
+            let models: [DashScopeModelItem]?
+        }
+        struct DashScopeEnvelope: Decodable {
+            let output: DashScopeOutput?
+        }
+        guard let decoded = try? JSONDecoder().decode(DashScopeEnvelope.self, from: data),
+              let output = decoded.output else {
+            return ([], nil)
+        }
+        var seen: Set<String> = []
+        var out: [String] = []
+        for item in output.models ?? [] {
+            let id = stripModelsPrefix(item.model)
+            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            out.append(id)
+        }
+        return (out, output.total)
+    }
+
     public static func parseModelsResponse(_ data: Data) -> [String] {
         struct ModelItem: Decodable { let id: String }
         struct Envelope: Decodable {
             let data: [ModelItem]?
             let models: [ModelItem]?
         }
-        guard let decoded = try? JSONDecoder().decode(Envelope.self, from: data) else {
-            return []
-        }
-        let items = decoded.data ?? decoded.models ?? []
         var seen: Set<String> = []
         var out: [String] = []
-        for item in items {
-            var id = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            if id.lowercased().hasPrefix("models/") {
-                id = String(id.dropFirst("models/".count))
+        if let decoded = try? JSONDecoder().decode(Envelope.self, from: data) {
+            let items = decoded.data ?? decoded.models ?? []
+            for item in items {
+                let id = stripModelsPrefix(item.id)
+                guard !id.isEmpty, seen.insert(id).inserted else { continue }
+                out.append(id)
+                if out.count >= maxDiscoveredModels { break }
             }
-            guard !id.isEmpty, seen.insert(id).inserted else { continue }
-            out.append(id)
-            if out.count >= maxDiscoveredModels { break }
+        }
+        if out.isEmpty {
+            let native = parseDashScopePage(data).models
+            for id in native where seen.insert(id).inserted {
+                out.append(id)
+                if out.count >= maxDiscoveredModels { break }
+            }
         }
         return out
     }
@@ -377,6 +425,50 @@ public enum ProviderModelDiscovery {
                 userInfo: [NSLocalizedDescriptionKey: "HTTP \(code)"]
             )
         }
-        return parseModelsResponse(data)
+        let primary = parseModelsResponse(data)
+        guard dashScopeNativeModelsEndpointURL(from: baseURL) != nil else {
+            return primary
+        }
+        var nativeAll: [String] = []
+        var nativeSeen = Set<String>()
+        for pageNo in 1...3 {
+            guard let nativeURL = dashScopeNativeModelsEndpointURL(from: baseURL, pageNo: pageNo, pageSize: 100) else { break }
+            var nativeReq = URLRequest(url: nativeURL, timeoutInterval: 8)
+            nativeReq.httpMethod = "GET"
+            nativeReq.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let token = bearerToken?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+                nativeReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+            guard let (nativeData, nativeResp) = try? await session.data(for: nativeReq),
+                  let nativeHTTP = nativeResp as? HTTPURLResponse,
+                  (200..<300).contains(nativeHTTP.statusCode) else {
+                break
+            }
+            let page = parseDashScopePage(nativeData)
+            if page.models.isEmpty { break }
+            for id in page.models where nativeSeen.insert(id).inserted {
+                nativeAll.append(id)
+            }
+            if let total = page.total, nativeAll.count >= total {
+                break
+            }
+        }
+        guard !nativeAll.isEmpty else { return primary }
+        // Keep supported DashScope ASR models ahead of LLM bulk items so capping never drops them.
+        var merged: [String] = []
+        var seen = Set<String>()
+        for id in nativeAll where isSupportedSpeechModel(id, forProvider: "aliyun") && seen.insert(id).inserted {
+            merged.append(id)
+        }
+        for id in primary where isSupportedSpeechModel(id, forProvider: "aliyun") && seen.insert(id).inserted {
+            merged.append(id)
+        }
+        for id in primary where seen.insert(id).inserted {
+            merged.append(id)
+        }
+        for id in nativeAll where seen.insert(id).inserted {
+            merged.append(id)
+        }
+        return Array(merged.prefix(maxDiscoveredModels))
     }
 }
