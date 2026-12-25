@@ -3,7 +3,7 @@ import Testing
 @testable import VoxtKit
 
 @MainActor
-@Suite struct TakeTests {
+@Suite(.timeLimit(.minutes(1))) struct TakeTests {
     @Test func speechFailureKeepsTheFlushedPrefixAndTheFinalSamplesOnce() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -16,7 +16,7 @@ import Testing
         await session.start()
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         let pcm = try #require(files.first { $0.pathExtension == "pcm" })
-        await waitUntil(seconds: 2) { (try? Data(contentsOf: pcm).count) == 4 }
+        await eventually { (try? Data(contentsOf: pcm).count) == 4 }
         #expect(try Data(contentsOf: pcm) == Data([1, 128, 0, 32]))
         #expect(store.takes().isEmpty)
 

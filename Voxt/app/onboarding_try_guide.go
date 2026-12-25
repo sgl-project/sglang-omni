@@ -88,7 +88,7 @@ func obTryRecording(c *ui.Context, prefix string, state onboardingTryCardViewSta
 	t := c.Theme()
 	k := tok(t)
 	ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, onboardingKindIcon(state.SessionKind).Bold).Size(px(t, 18), px(t, 18)).TextColor(k.Record).Shrink(0)
+		ui.Icon(c, onboardingKindIcon(state.SessionKind).Bold).Size(px(t, 18), px(t, 18)).TextColor(k.Danger).Shrink(0)
 		onboardingLevelBars(c, state.Levels, state.Heard)
 		ui.Text(c, state.ElapsedText).FontSize(px(t, fsCaption)).Font("monospace").TextColor(k.Text2).Shrink(0)
 	})
@@ -125,9 +125,9 @@ func onboardingLevelBars(c *ui.Context, levels []float64, heard bool) {
 	const bars = 16
 	ui.Row(c.Key("tr-wave")).Grow(1).MinWidth(0).Height(px(t, 24)).Gap(px(t, 3)).AlignItems(ui.Center).Label(i18n.T("Input level")).Children(func() {
 		pad := bars - len(levels)
-		col := k.Record
+		col := k.Danger
 		if !heard {
-			col = k.G[5]
+			col = k.Ink(.16)
 		}
 		for index := range bars {
 			value := 0.0

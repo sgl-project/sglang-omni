@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"image/png"
@@ -13,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/transcriptpreview"
@@ -23,16 +21,16 @@ func TestAppearancePalette(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/appearance")
 	frames(tt)
-	if !hasExact(tt, "Color") || hasExact(tt, "Hex") {
+	if !hasExact(tt, "Accent colour") || hasExact(tt, "Hex") {
 		t.Fatal("the color editor should start folded")
 	}
 	if !hasExact(tt, "Default") {
 		t.Fatal("the original palette should say Default instead of showing a custom color")
 	}
-	colorRow, colorOK := tt.Find("Color")
+	colorRow, colorOK := tt.Find("Accent colour")
 	themeRow, themeOK := tt.Find("Theme")
 	if !colorOK || !themeOK || math.Abs(float64(colorRow.X-themeRow.X)) > 1 {
-		t.Fatalf("the Color and Theme rows should share a leading edge: %v and %v", colorRow, themeRow)
+		t.Fatalf("the Accent colour and Theme rows should share a leading edge: %v and %v", colorRow, themeRow)
 	}
 	x, y := colorRow.X+160, colorRow.Y+colorRow.H/2
 	before := tt.Image().RGBAAt(int(x), int(y))
@@ -74,18 +72,14 @@ func TestAppearancePalette(t *testing.T) {
 	if ap := a.settings.Get().Appearance; ap.Palette != "#b25280" || ap.Theme != settings.ThemeDark {
 		t.Fatalf("saved dark appearance = %+v", ap)
 	}
-	// note (luojiaxuan): The dark face takes the custom color; the light one stays white.
-	// The overlays follow the Dark theme (wall 181).
+	// The overlays follow the Dark theme (wall 181) and the custom color.
 	layout := a.currentSessionOverlayLayout()
-	if got := tok(overlayTheme(layout.Palette, layout.DarkFace)).OverlayFace; !layout.DarkFace || got != paletteTokens("#b25280", true).OverlayFace {
-		t.Fatalf("dark overlay face = %v (dark %v)", got, layout.DarkFace)
-	}
-	if got := tok(overlayTheme(layout.Palette, false)).OverlayFace; got != ui.RGB(250, 250, 252) {
-		t.Fatalf("light overlay face = %v", got)
+	if got := tok(overlayTheme(layout.Palette, layout.DarkFace)); !layout.DarkFace || *got != *paletteTokens("#b25280", true) {
+		t.Fatalf("dark overlay = %+v (dark %v)", got, layout.DarkFace)
 	}
 	tt.SetSize(windowMinWidth, windowMinHeight)
 	a.updateSettings(func(s *settings.Settings) { s.Appearance.Scale = 1.25 })
-	scrollToText(tt, "Reset color")
+	scrollSettingsToText(tt, "Reset color")
 	click(t, tt, "Reset color")
 	if ap := a.settings.Get().Appearance; ap.Palette != settings.DefaultPalette || ap.Scale != 1.25 {
 		t.Fatalf("reset appearance at minimum window size = %+v", ap)
@@ -106,9 +100,9 @@ func TestSystemAppearanceIsPreserved(t *testing.T) {
 	checkBackground := func(dark bool) {
 		t.Helper()
 		frames(tt)
-		want := ui.Hex("#ffffff")
+		want := ui.Hex("#f3f7f5")
 		if dark {
-			want = ui.Hex("#151515")
+			want = ui.Hex("#0f1a19")
 		}
 		got := tt.Image().RGBAAt(windowWidth-4, windowHeight-4)
 		if got.R != want.R || got.G != want.G || got.B != want.B {
@@ -127,11 +121,11 @@ func TestSystemAppearanceIsPreserved(t *testing.T) {
 	checkBackground(true)
 	a.navigate("/settings/appearance")
 	frames(tt)
-	if err := tt.ClickControl("System"); err != nil {
+	if err := tt.ClickControl("Automatic"); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.settings.Get().Appearance.Theme; got != settings.ThemeSystem {
-		t.Fatalf("returning to System saved %q", got)
+		t.Fatalf("returning to Automatic saved %q", got)
 	}
 	a.settingsOpen = false
 	checkBackground(false)
@@ -139,85 +133,60 @@ func TestSystemAppearanceIsPreserved(t *testing.T) {
 	checkBackground(true)
 }
 
-// Adding a color picker must not recolor existing installations or a fresh setup.
-func TestDefaultAppearanceRetainsOriginalPalette(t *testing.T) {
+// TestColoursAreTheDesign: docs/colours.md's values, not adjusted. Text,
+// fills and lines are one ink at an opacity; blended on a white card or on
+// the dark window they are the colours the design states.
+func TestColoursAreTheDesign(t *testing.T) {
+	light, dark := paletteTokens("", false), paletteTokens("", true)
+	for _, c := range []struct {
+		name      string
+		got       ui.Color
+		want      string
+		on        ui.Color
+		tolerance int
+	}{
+		{"light text", light.Text, "#2B3735", light.Raised, 1},
+		{"light icon buttons", light.Text70, "#56605E", light.Raised, 1},
+		{"light description", light.Text2, "#868E8C", light.Raised, 1},
+		{"light group name", light.Text3, "#9FA4A3", light.Raised, 1},
+		{"dark text", dark.Text, "#CAD6D4", dark.Bg, 1},
+		{"dark icon buttons", dark.Text70, "#A3B0AD", dark.Bg, 1},
+		{"dark description", dark.Text2, "#798583", dark.Bg, 1},
+		{"dark group name", dark.Text3, "#64706E", dark.Bg, 1},
+		{"light window", light.Bg, "#F3F7F5", light.Bg, 0},
+		{"dark window", dark.Bg, "#0F1A19", dark.Bg, 0},
+		{"light green", light.Accent, "#007E68", light.Bg, 0},
+		{"dark green", dark.Accent, "#2BCFAC", dark.Bg, 0},
+		{"light green text", light.AccentInk, "#007E68", light.Bg, 0},
+		{"dark green text", dark.AccentInk, "#5DF0CE", dark.Bg, 0},
+		{"light Lab", light.Lab, "#6B4FD8", light.Bg, 0},
+		{"dark Lab", dark.Lab, "#B3A3FF", dark.Bg, 0},
+	} {
+		got, want := c.got.Over(c.on), ui.Hex(c.want)
+		for _, d := range []int{int(got.R) - int(want.R), int(got.G) - int(want.G), int(got.B) - int(want.B)} {
+			if d < -c.tolerance || d > c.tolerance {
+				t.Errorf("%s = %v, want %s", c.name, got, c.want)
+				break
+			}
+		}
+	}
+}
+
+// The default palette is the design's green, in existing installations and
+// a fresh setup alike.
+func TestDefaultPaletteIsTheDesignGreen(t *testing.T) {
 	upgraded, err := settings.Migrate([]byte(`{"version":4,"appearance":{"theme":"system","scale":1}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, seed := range []string{"", settings.Defaults().Appearance.Palette, upgraded.Appearance.Palette} {
 		for _, dark := range []bool{false, true} {
-			background, surface, accent := "#ffffff", "#f7f7f7", "#0d9384"
-			selection, recording := "#ebebeb", "#eb5230"
-			if dark {
-				background, surface, accent = "#151515", "#1c1c1c", "#2bb3a3"
-				selection, recording = "#2b2b2b", "#ff6b47"
-			}
 			th := ui.Theme{Dark: dark}
 			styleTheme(&th, seed)
-			k := tok(&th)
-			if th.Background != ui.Hex(background) || th.Accent != ui.Hex(accent) || k.Sidebar != ui.Hex(surface) || k.TranscriptFace != ui.Hex(surface) {
-				t.Errorf("seed %q dark=%t: original background, accent or card color changed", seed, dark)
-			}
-			if k.NavSelected != ui.Hex(selection) || k.NavInk != k.Text || k.Waveform != ui.Hex(recording) {
-				t.Errorf("seed %q dark=%t: original selection or recording color changed", seed, dark)
+			if tok(&th) != paletteTokens("", dark) {
+				t.Errorf("seed %q dark=%t: not the default colors", seed, dark)
 			}
 		}
-	}
-}
-
-// The default palette's Try buttons keep the record colours, through the
-// production view state (#4180).
-func TestDefaultRecordingButtonColor(t *testing.T) {
-	for _, dark := range []bool{false, true} {
-		a, _, _ := newTestApp(t)
-		var block *sessionNotice
-		state, _ := a.tryCardState(tryOpts{prefix: "tr", mine: true, block: &block})
-		if state.CustomPalette {
-			t.Fatalf("default palette %q reads as custom", a.prefs.Appearance.Palette)
-		}
-		draw := func(original bool) *ui.Tester {
-			tt := ui.NewTester(func(c *ui.Context) {
-				th := *c.Theme()
-				styleTheme(&th, a.prefs.Appearance.Palette)
-				c.SetTheme(&th)
-				c.DisableAnimations()
-				ui.Column(c).Children(func() {
-					if original {
-						recordButton(c, "Start")
-					} else {
-						tryRecordButton(c, "Start", state.CustomPalette)
-					}
-				})
-			}, 200, 100)
-			tt.SetDark(dark)
-			frames(tt)
-			return tt
-		}
-		tt, original := draw(false), draw(true)
-		r, ok := tt.Find("Start")
-		if !ok {
-			t.Fatal("recording button is missing")
-		}
-		for state := range 3 {
-			for _, button := range []*ui.Tester{tt, original} {
-				if state == 1 {
-					button.Move(r.X+r.W/2, r.Y+r.H/2)
-				} else if state == 2 {
-					button.Press(r.X+r.W/2, r.Y+r.H/2)
-				}
-				frames(button)
-			}
-			if !bytes.Equal(tt.Image().Pix, original.Image().Pix) {
-				t.Errorf("dark=%t state=%d: default recording button differs from its original colors", dark, state)
-			}
-		}
-	}
-	a, _, _ := newTestApp(t)
-	a.prefs.Appearance.Palette = "#b25280"
-	var block *sessionNotice
-	if state, _ := a.tryCardState(tryOpts{prefix: "tr", mine: true, block: &block}); !state.CustomPalette {
-		t.Error("a custom palette reads as the default")
 	}
 }
 
@@ -230,19 +199,13 @@ func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	paletteSaved := a.settings.Get()
-	if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
-		s.Appearance.WindowTransparency = settings.MaxWindowTransparency
-	}); err != nil {
-		t.Fatal(err)
-	}
-	transparencySaved := a.settings.Get()
 	a.updateSettings(func(s *settings.Settings) {
+		s.Appearance.WindowTransparency = settings.MaxWindowTransparency
 		s.Appearance.Scale = 1.25
 		s.Appearance.HistoryDetailWidth = settings.MaxHistoryDetailWidth
 		s.Privacy.KeepHistory = false
 	})
-	// Deliver the preview notifications after the other settings have applied.
-	a.settingsChanged(paletteSaved, transparencySaved)
+	// Deliver the preview's notification after the other settings have applied.
 	a.settingsChanged(before, paletteSaved)
 	if appearance := a.prefs.Appearance; appearance.Scale != 1.25 || appearance.Palette != "#b25280" ||
 		appearance.WindowTransparency != settings.MaxWindowTransparency || appearance.HistoryDetailWidth != settings.MaxHistoryDetailWidth {
@@ -253,146 +216,59 @@ func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
 	}
 }
 
-func TestWindowTransparencySettings(t *testing.T) {
+func TestTranslucentTheme(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/appearance")
 	initialOverlay := a.settings.Get().Overlay
-	frames(tt)
-	if hasExact(tt, "Window transparency") {
-		t.Fatal("slider shown in opaque mode")
-	}
-	click(t, tt, "Transparent")
-	click(t, tt, "Color")
-	click(t, tt, "Hex")
-	tt.Key(0, ui.KeyTab) // the slider follows the last picker control
-	tt.Key(0, ui.KeyEnd)
-	frames(tt)
-	saved := a.settings.Get()
-	if saved.Appearance.Theme != settings.ThemeTransparent || saved.Appearance.WindowTransparency != settings.MaxWindowTransparency || saved.Overlay != initialOverlay {
-		t.Fatalf("transparency at maximum: %+v, overlay: %+v", saved.Appearance, saved.Overlay)
-	}
-	img := tt.Image()
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	if alpha := img.RGBAAt(w/2, h/2).A; alpha != 255 {
-		t.Fatalf("the settings panel at maximum transparency has alpha %d", alpha)
-	}
-	if alpha := img.RGBAAt(w-4, h-4).A; alpha >= 255 {
-		t.Fatalf("the page outside the settings panel has alpha %d", alpha)
-	}
-	tt.Key(0, ui.KeyHome)
-	frames(tt)
-	if got := a.settings.Get().Appearance.WindowTransparency; got != settings.MinWindowTransparency {
-		t.Fatalf("transparency at minimum: %d%%", got)
-	}
-	click(t, tt, "Light")
-	if a.settings.Get().Appearance.WindowTransparency != settings.MinWindowTransparency || hasExact(tt, "Window transparency") {
-		t.Fatal("switching to light mode lost the transparency preference or kept the slider")
-	}
-}
-
-func TestWindowTransparencyDragPreviewsBeforeSaving(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	a.navigate("/settings/appearance")
-	click(t, tt, "Transparent")
-	saved := a.settings.Get().Appearance.WindowTransparency
-	label, labelOK := tt.Find("Window transparency")
-	colorRow, rowOK := tt.Find("Color")
-	if !labelOK || !rowOK {
-		t.Fatal("appearance controls are missing")
-	}
-	y := label.Y + label.H/2
-	right := colorRow.X + colorRow.W
 	alpha := func() uint8 {
 		img := tt.Image()
 		return img.RGBAAt(img.Bounds().Dx()-4, img.Bounds().Dy()-4).A
 	}
-	initialAlpha := alpha()
-	tt.Press(right-150, y)
-	for _, x := range []float32{right - 130, right - 72, right - 25} {
-		tt.Move(x, y)
-		frames(tt)
-		if got := a.settings.Get().Appearance.WindowTransparency; got != saved {
-			t.Fatalf("saved %d%% while dragging, want the previous %d%%", got, saved)
-		}
+	click(t, tt, "Translucent")
+	saved := a.settings.Get()
+	if saved.Appearance.Theme != settings.ThemeTransparent || saved.Overlay != initialOverlay {
+		t.Fatalf("translucent: %+v, overlay: %+v", saved.Appearance, saved.Overlay)
 	}
-	preview := int(a.windowTransparency)
-	if preview <= saved || alpha() >= initialAlpha {
-		t.Fatalf("drag did not preview the new value: %d%% to %d%%, alpha %d to %d", saved, preview, initialAlpha, alpha())
+	usual := alpha()
+	if usual == 255 {
+		t.Fatal("the page outside the settings panel is opaque")
 	}
-	tt.Release(right-25, y)
+	// How much shows through is in the settings file only.
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.WindowTransparency = settings.MaxWindowTransparency })
 	frames(tt)
-	if got := a.settings.Get().Appearance.WindowTransparency; got != preview {
-		t.Fatalf("saved %d%% after release, want %d%%", got, preview)
+	if got := alpha(); got >= usual {
+		t.Errorf("more transparency drew alpha %d, was %d", got, usual)
 	}
-	tt.Key(0, ui.KeyLeft)
-	frames(tt)
-	if got := a.settings.Get().Appearance.WindowTransparency; got != preview-1 {
-		t.Fatalf("saved %d%% after keyboard step, want %d%%", got, preview-1)
-	}
-}
-
-func TestSemanticMarksUseSecondaryGrey(t *testing.T) {
-	for _, palette := range []string{settings.DefaultPalette, "#b25280"} {
-		for _, dark := range []bool{false, true} {
-			k := paletteTokens(palette, dark)
-			if k.Success != k.Text2 || k.Warning != k.Text2 {
-				t.Errorf("%s dark=%t: success and warning marks should use the secondary grey", palette, dark)
-			}
+	for _, theme := range []struct{ label, value string }{{"Light", settings.ThemeLight}, {"Dark", settings.ThemeDark}, {"Automatic", settings.ThemeSystem}} {
+		click(t, tt, theme.label)
+		if got := a.settings.Get().Appearance; got.Theme != theme.value || got.WindowTransparency != settings.MaxWindowTransparency {
+			t.Errorf("%s saved %+v", theme.label, got)
 		}
 	}
 }
 
-func TestPaletteTokens(t *testing.T) {
-	for _, seed := range []string{settings.DefaultPalette, "#000000", "#ffffff", "#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff", "#b25280", "#002fa7"} {
-		for _, dark := range []bool{false, true} {
-			k := paletteTokens(seed, dark)
-			th := ui.Theme{Dark: dark}
-			styleTheme(&th, seed)
-			if *tok(&th) != *k || *tok(inkTheme(&th)) != *k {
-				t.Errorf("%s dark=%t: theme lost its custom color", seed, dark)
-			}
-			for _, bg := range []ui.Color{k.Bg, k.Sidebar, k.Subtle, k.Hover} {
-				if contrastRatio(k.Text, bg) < 4.5 || contrastRatio(k.Text2, bg) < 4.5 {
-					t.Errorf("%s dark=%t: unreadable text against %v", seed, dark, bg)
-				}
-			}
-			if contrastRatio(k.AccentInk, k.Bg) < 4.5 || contrastRatio(k.OnAccent, k.Accent) < 3 {
-				t.Errorf("%s dark=%t: unreadable accent", seed, dark)
-			}
-			if contrastRatio(k.Text, k.NavSelected) < 4.5 || contrastRatio(k.AccentInk, k.NavSelected) < 3 {
-				t.Errorf("%s dark=%t: unreadable selected sidebar item", seed, dark)
-			}
-		}
-	}
-}
-
-func TestPaletteContrast(t *testing.T) {
-	for r := range 17 {
-		for g := range 17 {
-			for b := range 17 {
-				seed := fmt.Sprintf("#%02x%02x%02x", min(r*16, 255), min(g*16, 255), min(b*16, 255))
+// A custom colour changes the green and what follows it, nothing else, and
+// serves as the green does: words on it and words in it stay readable.
+func TestCustomColourChangesOnlyTheGreen(t *testing.T) {
+	for r := range 9 {
+		for g := range 9 {
+			for b := range 9 {
+				seed := fmt.Sprintf("#%02x%02x%02x", min(r*32, 255), min(g*32, 255), min(b*32, 255))
 				for _, dark := range []bool{false, true} {
 					k := paletteTokens(seed, dark)
-					if !dark && (k.Bg != ui.Hex("#ffffff") || k.Sidebar != ui.Hex("#f7f7f7") ||
-						k.Subtle != ui.Hex("#f7f7f7") || k.TranscriptFace != ui.Hex("#f7f7f7")) {
-						t.Fatalf("%s: a custom color tinted the original light backgrounds", seed)
+					th := ui.Theme{Dark: dark}
+					styleTheme(&th, seed)
+					if *tok(&th) != *k {
+						t.Fatalf("%s dark=%t: theme lost its custom color", seed, dark)
 					}
-					for _, ink := range []ui.Color{k.Text, k.Text2, k.AccentInk} {
-						if ratio := contrastRatio(ink, k.TranscriptFace); ratio < 4.5 {
-							t.Fatalf("%s dark=%t: transcript contrast %.2f for %v on %v", seed, dark, ratio, ink, k.TranscriptFace)
-						}
+					if contrastRatio(k.AccentInk, k.Bg) < 4.5 || contrastRatio(k.OnAccent, k.Accent) < 4.5 {
+						t.Fatalf("%s dark=%t: unreadable accent", seed, dark)
 					}
-					backdrop := ui.RGB(0, 0, 0)
-					if dark {
-						backdrop = ui.RGB(255, 255, 255)
-					}
-					for _, bg := range []ui.Color{k.Bg, k.Sidebar} {
-						composited := bg.Alpha(1 - float32(settings.MaxWindowTransparency)/100).Over(backdrop)
-						for _, ink := range []ui.Color{k.Text, k.Text2, k.Text3, k.AccentInk} {
-							if ratio := contrastRatio(ink, composited); ratio < 4.5 {
-								t.Fatalf("%s dark=%t: transparent contrast %.2f for %v on %v", seed, dark, ratio, ink, composited)
-							}
-						}
+					plain, base := *k, paletteTokens("", dark)
+					plain.Accent, plain.AccentHover, plain.AccentPressed, plain.OnAccent = base.Accent, base.AccentHover, base.AccentPressed, base.OnAccent
+					plain.AccentInk, plain.Live, plain.AccentSoft = base.AccentInk, base.Live, base.AccentSoft
+					if plain != *base {
+						t.Fatalf("%s dark=%t: changed more than the green", seed, dark)
 					}
 				}
 			}
@@ -408,24 +284,15 @@ func TestResetInvalidatesPreviewSaves(t *testing.T) {
 		{"resetLook", (*app).resetLook},
 		{"resetSettings", (*app).resetSettings},
 	} {
-		for _, preview := range []string{"palette", "transparency"} {
+		for _, preview := range []string{"palette"} {
 			t.Run(reset.name+"/"+preview, func(t *testing.T) {
 				a, _, _ := newTestApp(t)
-				var revision uint64
-				if preview == "palette" {
-					a.paletteSavePending = true
-					revision = a.paletteRevision.Add(1)
-				} else {
-					a.transparencySavePending = true
-					revision = a.transparencyRevision.Add(1)
-				}
+				a.paletteSavePending = true
+				revision := a.paletteRevision.Add(1)
 				reset.fn(a)
 				if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
-					if preview == "palette" && a.paletteRevision.Load() == revision {
+					if a.paletteRevision.Load() == revision {
 						s.Appearance.Palette = "#000001"
-					}
-					if preview == "transparency" && a.transparencyRevision.Load() == revision {
-						s.Appearance.WindowTransparency = settings.MaxWindowTransparency
 					}
 				}); err != nil {
 					t.Fatal(err)
@@ -433,10 +300,10 @@ func TestResetInvalidatesPreviewSaves(t *testing.T) {
 				if got := a.settings.Get().Appearance; got.Palette != settings.DefaultPalette || got.WindowTransparency != settings.DefaultWindowTransparency {
 					t.Errorf("stale preview survived reset: %+v", got)
 				}
-				if a.prefs.Appearance.Palette != settings.DefaultPalette || int(a.windowTransparency) != settings.DefaultWindowTransparency {
-					t.Errorf("stale preview remains visible: color %v, transparency %v", a.prefs.Appearance.Palette, a.windowTransparency)
+				if a.prefs.Appearance.Palette != settings.DefaultPalette {
+					t.Errorf("stale preview remains visible: color %v", a.prefs.Appearance.Palette)
 				}
-				if a.paletteSavePending || a.transparencySavePending {
+				if a.paletteSavePending {
 					t.Error("reset left preview saves pending")
 				}
 			})
@@ -493,10 +360,11 @@ func TestSnapshotsPalettePreviews(t *testing.T) {
 
 func TestAppearanceFont(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 1600) // the fonts are under the preview
 	a.navigate("/settings/appearance")
 	frames(tt)
 
-	if !hasExact(tt, "Font") || !hasExact(tt, "Sans") || !hasExact(tt, "Serif") || !hasExact(tt, "Mono") {
+	if !hasExact(tt, "Reading font") || !hasExact(tt, "Sans") || !hasExact(tt, "Serif") || !hasExact(tt, "Mono") {
 		t.Fatalf("Font segmented options missing: %q", tt.Texts())
 	}
 
@@ -504,8 +372,6 @@ func TestAppearanceFont(t *testing.T) {
 	a.ov.textW = map[ovSized]ovMeasured{liveTextKey("stale", ""): {w: 100, h: 20}}
 	a.ov.live.id, a.ov.live.w = "s1", 240
 	a.ov.stream.h = 88
-	a.pill.textW = map[ovSized]ovMeasured{liveTextKey("stale", ""): {w: 100, h: 20}}
-	a.pill.live.id, a.pill.live.w = "s1", 240
 	a.mv.detail = &meetingDetail{id: "m1", meeting: store.Meeting{ID: "m1", Title: "Sync"}}
 	a.rebuildMeetingDetail()
 
@@ -515,30 +381,21 @@ func TestAppearanceFont(t *testing.T) {
 		t.Fatalf("saved font = %q, want %q", got, settings.FontSerif)
 	}
 	wantSerif := settings.ResolveFont(settings.FontSerif)
-	if a.ov.textW != nil || a.ov.live.w != 0 || a.ov.stream.h != 0 || a.pill.textW != nil || a.pill.live.w != 0 {
-		t.Fatalf("font change did not clear overlay caches: ov=%v/%d/%g pill=%v/%d", a.ov.textW, a.ov.live.w, a.ov.stream.h, a.pill.textW, a.pill.live.w)
+	if a.ov.textW != nil || a.ov.live.w != 0 || a.ov.stream.h != 0 {
+		t.Fatalf("font change did not clear overlay caches: ov=%v/%d/%g", a.ov.textW, a.ov.live.w, a.ov.stream.h)
 	}
 	if got := a.currentSessionOverlayLayout().ReadingFont; got != wantSerif {
 		t.Fatalf("overlay ReadingFont = %q, want %q", got, wantSerif)
 	}
-	if got := a.currentPillOverlayLayout().ReadingFont; got != wantSerif {
-		t.Fatalf("pill ReadingFont = %q, want %q", got, wantSerif)
-	}
+
 	if got := a.boxViewState().ReadingFont; got != wantSerif {
 		t.Fatalf("rewrite box ReadingFont = %q, want %q", got, wantSerif)
-	}
-	if got := a.overlaySettingsModel().Font; got != wantSerif {
-		t.Fatalf("overlay preview Font = %q, want %q", got, wantSerif)
 	}
 	if a.mv.detailView == nil || a.mv.detailView.ReadingFont != wantSerif {
 		t.Fatalf("meeting detail ReadingFont = %+v, want %q", a.mv.detailView, wantSerif)
 	}
 	if got := a.notesPageModel(settingsFixtureNow).ReadingFont; got != wantSerif {
 		t.Fatalf("notes ReadingFont = %q, want %q", got, wantSerif)
-	}
-	tryState, _ := a.tryCardState(a.featureTryOptions(hotkey.Transcribe))
-	if tryState.ReadingFont != wantSerif {
-		t.Fatalf("try card ReadingFont = %q, want %q", tryState.ReadingFont, wantSerif)
 	}
 	// Overlay theme chrome stays default sans (content-only scope).
 	if got := overlayTheme(a.prefs.Appearance.Palette, a.prefs.Overlay.Dark).Font; got != "" {

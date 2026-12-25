@@ -37,13 +37,14 @@ enum Permissions {
         return SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
-    /// The Microphone, Accessibility, Speech Recognition and Screen Recording.
+    /// The Microphone, Accessibility, Speech Recognition, Screen Recording and
+    /// Input Monitoring.
     /// (CGPreflightPostEventAccess is not asked: it stays false in a
     /// process started before the grant, while posting keys works;
     /// AXIsProcessTrusted is the truth for both.)
     static func status() -> PermissionsResult {
         PermissionsResult(microphone: microphone(), accessibility: AXIsProcessTrusted(), speechRecognition: speechRecognition(),
-                          screenRecording: CGPreflightScreenCaptureAccess())
+                          screenRecording: CGPreflightScreenCaptureAccess(), inputMonitoring: CGPreflightListenEventAccess())
     }
 
     /// Shows macOS's prompt, then reports: the microphone's, Speech
@@ -66,6 +67,10 @@ enum Permissions {
             // Asks once and adds Voxt to the list in System Settings; the
             // user grants it there.
             _ = CGRequestScreenCaptureAccess()
+        case PermissionName.inputMonitoring:
+            // As Screen Recording. The helper needs it for nothing; SGLive's
+            // listen-only tap does.
+            _ = CGRequestListenEventAccess()
         case PermissionName.systemAudio:
             var result = status()
             result.systemAudio = try await systemAudioAllowed() ? "granted" : "denied"

@@ -47,6 +47,9 @@ type Config struct {
 	// Without it dsh may do whatever the user's account can, and asks for
 	// nothing.
 	Approve bool
+	// BaseURL and Model select a Chat Completions endpoint together.
+	// Leave both empty for the built-in DeepSeek route.
+	BaseURL, Model string
 	// Env is added to the program's environment.
 	Env []string
 	// Bare: of this program's own environment dsh gets only what it needs
@@ -144,14 +147,15 @@ type Todo struct {
 
 // Step is one use of a tool.
 type Step struct {
-	ID      string
-	Tool    string // dsh's name for it, such as "bash"
-	Detail  string // its main argument on one line, shortened: a label only
-	Input   string // all of its arguments, as JSON
-	Done    bool
-	Failed  bool
-	Denied  bool `json:",omitempty"` // the user refused this call, even before its result arrives
-	Started time.Time
+	sessionID string // the originating session, including a helper
+	ID        string
+	Tool      string // dsh's name for it, such as "bash"
+	Detail    string // its main argument on one line, shortened: a label only
+	Input     string // all of its arguments, as JSON
+	Done      bool
+	Failed    bool
+	Denied    bool `json:",omitempty"` // the user refused this call, even before its result arrives
+	Started   time.Time
 }
 
 // Ask is what dsh waits for, however long it takes: the user's permission

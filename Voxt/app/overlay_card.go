@@ -5,24 +5,33 @@ package main
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
-func ovCardText(c *ui.Context) ui.Color { return ovInk(c, 0.9) }
+func ovCardText(c *ui.Context) ui.Color { return tok(c.Theme()).Text }
 func ovCardRule(c *ui.Context) ui.Color { return ovInk(c, 0.08) }
 
 // answerCardUI is the card's view-local menu, quote and thumbnail state.
 type answerCardUI struct {
-	langOpen, thinkMenu, pillMenu bool
-	sessionName                   string // the title being typed on the session row
-	sessionShown                  int    // the session the row last scrolled into view
-	quotesOpen                    map[int]bool
-	thumbs                        []*ui.Bitmap
-	preview                       int
-	previewScroll                 ui.ScrollState
+	langOpen, thinkMenu, pillMenu, resultMenu bool
+	sessionName                               string // the title being typed on the session row
+	sessionShown                              int    // the session the row last scrolled into view
+	quotesOpen                                map[int]bool
+	// The answer's text (overlay_card_edit.go): being edited, as draft;
+	// selection is what is selected in it.
+	editing, editFocused, editDone bool
+	draft, selection               string
+	pressedAt                      time.Time
+	thumbs                         []*ui.Bitmap
+	preview                        int
+	previewScroll                  ui.ScrollState
+	sourceOpen                     bool // what a long translation was made from shows
 }
+
+const resultCloseSpace = 26
 
 const quoteGap, quoteToggleH, quoteSize = layout.BubbleTitleGap, 16, 12
 
@@ -59,7 +68,7 @@ func sessionCardPreviewKey(sessionID string, card *sessionCardViewState, blockIn
 
 func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card *sessionCardViewState, block sessionCardBlock, blockIndex int, textColor uiColor, bodyHeight float32, width int, font string) sessionOverlayPreviewRequest {
 	text, _, _ := sessionCardBlockText(block, width, context.Theme().Dark, font)
-	background := tok(context.Theme()).OverlayOpaque
+	background := voiceFaceFill(context.Theme(), 1)
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
 		textColor: textColor, link: context.Theme().Accent, background: background,
@@ -75,10 +84,14 @@ func sessionCardBlockCount(card *sessionCardViewState) int {
 }
 
 func sessionCardBlockAt(card *sessionCardViewState, index int) sessionCardBlock {
+	var block sessionCardBlock
 	if index < len(card.Blocks) {
-		return card.Blocks[index]
+		block = card.Blocks[index]
+	} else {
+		block = card.Live[index-len(card.Blocks)]
 	}
-	return card.Live[index-len(card.Blocks)]
+	block.Long = card.Long && !block.User && (block.Kind == sessionCardBody || block.Kind == sessionCardBubble)
+	return block
 }
 
 // sessionCardBlockText maps a block to its draw metrics at the card's
@@ -100,6 +113,9 @@ func sessionCardBlockText(block sessionCardBlock, width int, dark bool, font str
 	case sessionCardBubble:
 		inner := float32(width - (layout.AnswerW - layout.BubbleW) - 2*layout.BubblePadX)
 		text = ovSized{block.Text, layout.BubbleTextSize, readingWeight(font, 500), inner, font}
+		if block.Long {
+			text.size = layout.CardLongSize
+		}
 		if block.Title != "" {
 			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, ""}
 			if !dark && !block.User {
@@ -112,6 +128,10 @@ func sessionCardBlockText(block sessionCardBlock, width int, dark bool, font str
 		}
 		return text, title, quote
 	default:
+		if block.Long {
+			// CardLongPadX and CardLongPadR rather than the card's own.
+			return ovSized{block.Text, layout.CardLongSize, readingWeight(font, layout.CardTextWeight), float32(width + resultCloseSpace - layout.CardLongPadX - layout.CardLongPadR), font}, ovSized{}, ovSized{}
+		}
 		return ovSized{block.Text, layout.CardTextSize, readingWeight(font, layout.CardTextWeight), bodyWidth, font}, ovSized{}, ovSized{}
 	}
 }

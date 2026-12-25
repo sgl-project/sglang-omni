@@ -4,10 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -19,14 +16,12 @@ func TestCopyResult(t *testing.T) {
 	for _, c := range []struct {
 		copy, card bool
 	}{{true, false}, {true, true}, {false, false}, {false, true}} {
-		srv, _ := mockOpenAI(t, "早上好。")
-		useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})
-		ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
-		a := newSessionApp(t, helpertest.Opt("selection", "Good morning.")+","+ev, func(s *settings.Settings) {
+		// A dictation: a translated selection always waits for Replace.
+		ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(250, "transcribe/0", proto.PhaseTrigger))
+		a := newSessionApp(t, ev, func(s *settings.Settings) {
 			s.General.CopyResult = c.copy
-			s.Features.Translate.Target, s.Features.Translate.LLM, s.Features.Translate.ShowCard = "zh-Hans", llm.Custom, c.card
-			s.Providers.LLM = []settings.Provider{{ID: llm.Custom, Endpoint: srv.URL + "/v1", Model: "mock-model"}}
-		}, local.NotInstalled{})
+			s.Features.Transcribe.Enhance, s.Features.Transcribe.ShowCard = false, c.card
+		}, &fakeLocal{ASRP: fakeStreamer{final: "早上好。"}})
 		var copied []string
 		a.copyText = func(s string) error { copied = append(copied, s); return nil }
 		a.pump("the end", func() bool { return a.sess.State.Ended() })
@@ -40,13 +35,8 @@ func TestCopyResult(t *testing.T) {
 	}
 }
 
-// copiedNotice is what the overlay says when a result that did not go in
-// was copied instead of shown in the card.
-const copiedNotice = "Not inserted. Copied: press ⌘V to paste."
-
-// TestNotInsertedCardOff: a dictation that cannot go in (nothing editable
-// has the focus) with Transcribe's card off copies the text and says so;
-// the answer card stays shut (Voxt opened it anyway).
+// TestNotInsertedCardOff: with nowhere to type, the text shows in the card
+// though the feature's card is off; it is copied and the card says so.
 func TestNotInsertedCardOff(t *testing.T) {
 	set, keys, _ := fileSetup(t, "hello aura link", &fakeChat{text: "Hello, Voxt."})
 	ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(400, "transcribe/0", proto.PhaseTrigger))
@@ -57,8 +47,8 @@ func TestNotInsertedCardOff(t *testing.T) {
 	var copied []string
 	a.copyText = func(s string) error { copied = append(copied, s); return nil }
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	if a.sess.Inserted || a.sess.Card || a.answer.open || !slices.Equal(copied, []string{"Hello, Voxt."}) ||
-		a.notice == nil || a.notice.text != copiedNotice || len(a.pasted()) != 0 {
+	if a.sess.Inserted || !a.sess.Card || !a.answer.open || !a.answer.copied || !a.answer.readOnly || a.answer.text != "Hello, Voxt." ||
+		!slices.Equal(copied, []string{"Hello, Voxt."}) || a.notice != nil || len(a.pasted()) != 0 {
 		t.Errorf("end %+v, card open %v, copied %q, notice %+v", a.sess, a.answer.open, copied, a.notice)
 	}
 }

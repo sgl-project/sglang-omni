@@ -77,7 +77,9 @@ func TestGoldenDictionary(t *testing.T) {
 						t.Errorf("the dictionary layer is not the notes as written:\n%s", on.Dictionary)
 					}
 					d := slices.Index(on.Layers, "dictionary")
-					if d < 0 || on.Layers[d+1] != "scene" || slices.Index(on.Layers, "glossary") < d ||
+					g := slices.Index(on.Layers, "glossary")
+					bare := in.Task == Rewrite && in.Text == "" // carries no term it does not mention
+					if d < 0 || on.Layers[d+1] != "scene" || bare != (g < 0) || g >= 0 && g < d ||
 						custom && on.Layers[0] != "custom" {
 						t.Errorf("layers %v", on.Layers)
 					}

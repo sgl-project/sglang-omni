@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -61,7 +61,7 @@
           "problems": null
         },
         {
-          "title": "Rewrite",
+          "title": "Ask",
           "keys": "⌃ Right ⌥",
           "problems": null
         },

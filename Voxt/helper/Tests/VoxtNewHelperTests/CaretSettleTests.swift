@@ -172,4 +172,35 @@ final class CaretSettleTests: XCTestCase {
         XCTAssertEqual(r.steps?.first, "focus=AXTextField")
         XCTAssertEqual(r.steps?.last, "caret-only")
     }
+
+    /// A web page's field keeps the focus while the text selected is
+    /// outside it (Slack, a terminal in Electron): only ⌘C reads that, and
+    /// without the settle, so the shortcut stays quick.
+    func testWebFieldCaretCopies() async throws {
+        let field = SelectionReading(role: "AXTextArea", selected: nil,
+                                     range: CFRange(location: 0, length: 0),
+                                     ranged: nil, marker: "", editable: true)
+        var p = SelectionParams()
+        p.caretSettleMs = 600
+        p.caretPollMs = 60
+        p.allowCopy = true
+        for (copied, want) in [("selected in the page", "selected in the page"), ("the caret's line\n", nil), ("two\nlines\n", "two\nlines\n")] {
+            let f = Fake([field, field])
+            let r = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld(copied))
+            XCTAssertEqual(r.text, want)
+            XCTAssertEqual(f.reads, 1, "no settle before the ⌘C")
+        }
+        // A modifier held turns ⌘C into another shortcut: wait as for any caret.
+        let held = Fake([field, field, field])
+        p.caretSettleMs = 100
+        let r = try await TextIO.selection(p, world: held.world(), copyWorld: copyWorld("x", held: .maskAlternate))
+        XCTAssertNil(r.text)
+        XCTAssertEqual(r.steps?.last, "caret-only")
+    }
+
+    private func copyWorld(_ text: String, held: CGEventFlags = []) -> CopyWorld {
+        CopyWorld(snapshot: { ([], 1) }, changeCount: { 2 }, heldFlags: { held }, postCopy: {},
+                  readAndRestore: { _ in (text, ["public.utf8-plain-text"], [:], nil) },
+                  now: { 0 }, sleep: { _ in })
+    }
 }

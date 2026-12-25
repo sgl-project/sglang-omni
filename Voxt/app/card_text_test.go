@@ -20,7 +20,7 @@ import (
 func TestCardsShareTextStyles(t *testing.T) {
 	// A plain name catches a size handed in as a variable (size, 11 at the call).
 	sized := regexp.MustCompile(`FontSize\((\d+(\.\d+)?|[a-z]\w*)\)`)
-	own := regexp.MustCompile(`monospace|tnum|mtWarn|Danger|ovCardText|block\.Quote|row\.Who`)
+	own := regexp.MustCompile(`monospace|tnum|Warning|Danger|ovCardText|block\.Quote|row\.Who`)
 	for _, file := range []string{
 		"overlay_card_view.go", "overlay_card_inputs.go", "overlay_card_buttons.go", "overlay_face.go", "overlay_lang.go",
 		"overlay_session_row.go", "rewrite_box_view.go", "rewrite_box_preview_view.go", "meeting_overlay.go", "meeting_ask_view.go",
@@ -81,17 +81,14 @@ func TestCardsShareIconButtons(t *testing.T) {
 	}
 }
 
-// TestCardsShareTheirMark: the answer and Rewrite cards draw their header's
-// icon with cardMark, on the badge the pill and the meeting card have. The
-// Rewrite card's icon had no badge on the light face.
 func TestCardsShareTheirMark(t *testing.T) {
-	for _, file := range []string{"overlay_card_view.go", "rewrite_box_view.go"} {
+	for file, want := range map[string]bool{"overlay_card_view.go": false, "rewrite_box_card.go": true} {
 		src, err := os.ReadFile("app/" + file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(src), "cardMark(") || strings.Contains(string(src), ".Size(layout.CardIcon, layout.CardIcon).TextColor(") {
-			t.Errorf("%s draws its header's icon itself; use cardMark", file)
+		if strings.Contains(string(src), "voiceModeTile(") != want || strings.Contains(string(src), ".Size(layout.CardIcon, layout.CardIcon).TextColor(") {
+			t.Errorf("%s: only Ask should show the mode badge", file)
 		}
 	}
 }
@@ -128,11 +125,12 @@ func TestCardMarkdownMatchesItsPage(t *testing.T) {
 func em(v float32) string { return strings.TrimPrefix(fmt.Sprintf("%g", v), "0") }
 
 // TestCardsShareTheirMenuRow: every card's menu (the language, the thinking,
-// the meeting card's modes and More, the Rewrite card's Add) draws its rows
-// with overlay_lang.go's menuRow. The meeting cards had a copy of their own.
+// the Rewrite card's Add) draws its rows
+// with overlay_lang.go's menuRow. The meeting cards' own, as macOS draws a
+// menu's, is meetingMenuRow, for both of them.
 func TestCardsShareTheirMenuRow(t *testing.T) {
 	row := regexp.MustCompile(`(?m)^func \w*[mM]enuRow\(`)
-	for _, file := range []string{"overlay_lang.go", "overlay_think.go", "meeting_overlay.go", "meeting_ask_view.go", "rewrite_box_view.go"} {
+	for _, file := range []string{"overlay_lang.go", "overlay_think.go", "meeting_ask_view.go", "rewrite_box_view.go"} {
 		src, err := os.ReadFile("app/" + file)
 		if err != nil {
 			t.Fatal(err)

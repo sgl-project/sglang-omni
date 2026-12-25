@@ -1,0 +1,171 @@
+"""Compares screenshots and words what the model is told about them."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import cached_property
+
+from gateway.executor.options import STYLE
+from PIL import Image, ImageChops, ImageStat
+
+REPEATED_BATCHES = 3
+MOUSE_HOLD_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\d+)(?:\s*ms\b)?(?:\s+(.*))?$")
+
+
+@dataclass
+class ScreenSample:
+    """Keep the comparison image only while this screenshot is in use."""
+
+    data: bytes
+
+    def next_sample(self, data: bytes) -> ScreenSample:
+        return self if self.data == data else ScreenSample(data)
+
+    @cached_property
+    def thumbnail(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
+
+
+# On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
+CHANGED_LEVELS = 20
+CHANGED_PIXELS = 20
+# A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
+SMALL_CHANGE_REPEATS = 10
+
+
+def screen_change(a: ScreenSample, b: ScreenSample) -> float:
+    difference = ImageChops.difference(a.thumbnail, b.thumbnail)
+    return ImageStat.Stat(difference).mean[0]
+
+
+def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
+    # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
+    # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
+    return screen_change(a, b) < limit
+
+
+def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:
+    """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
+    first, second = (
+        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (a, b)
+    )
+    if first.size != second.size:
+        return ""
+    changed = ImageChops.difference(first, second).point(
+        lambda level: 255 if level >= CHANGED_LEVELS else 0
+    )
+    if changed.histogram()[255] < CHANGED_PIXELS:
+        return ""
+    left, top, right, bottom = changed.getbbox()
+    if pixels:
+        return f"{left} {top} to {right} {bottom}"
+    width, height = changed.size
+    return (
+        f"{left * 1000 // width} {top * 1000 // height} to "
+        f"{right * 1000 // width} {bottom * 1000 // height}"
+    )
+
+
+def sequence_feedback(
+    previous: ScreenSample | None,
+    current: ScreenSample,
+    batch: Sequence[tuple[int, int]],
+    repetitions: int,
+) -> str:
+    """Report observed repetitions without deciding whether the user requested them."""
+    finish = "the answer tool" if STYLE == "tools" else "done"
+    if current is previous:
+        return (
+            f"REPEATED CLICKS. BATCH COUNT: {repetitions} rounds of {len(batch)} clicks already executed. "
+            "The screen is identical. Only repeat for an explicit input count that has not been reached. "
+            "A target value is not an input count. If the requested state is still missing, "
+            f"use {finish} now, without more clicks, to report the actual state and the blocker."
+        )
+    # A counter or page number can advance far from the clicks.
+    return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
+
+
+WAITED_NOTE = (
+    "NOTHING HAPPENED yet. What you did before this wait still counts: do not do it again while the screen "
+    "says that it is running. Wait again, or make a different move"
+)
+
+
+def history_parts(line: str) -> tuple[str, str]:
+    """Separate feedback from an action without treating spaces inside JSON text as feedback."""
+    kind, _, payload = line.partition(" ")
+    if kind in ("type_json", "append_json"):
+        try:
+            _, end = json.JSONDecoder().raw_decode(payload)
+        except ValueError:
+            pass
+        else:
+            return f"{kind} {payload[:end]}", payload[end:].removeprefix("   ")
+    else:
+        pass
+    action, _, feedback = line.partition("   ")
+    return action, feedback
+
+
+def no_effect(
+    sample: ScreenSample,
+    previous: ScreenSample | None,
+    history: list[str],
+    *,
+    pixels: bool = False,
+) -> str:
+    """The note the last action gets when the screen did not change after it, or an empty string."""
+    if not (
+        previous is not None
+        and previous.data
+        and history
+        and not history_parts(history[-1])[1]
+        and not history[-1].startswith("SKIPPED")
+        and looks_same(sample, previous)
+    ):
+        return ""
+    elif history[-1] == "wait":
+        # A line of text or a clock moves the thumbnails too little to count, and "your move" after it had Start clicked again.
+        moved = sample is not previous and small_change(sample, previous)
+        return "" if moved else WAITED_NOTE
+    elif sample is not previous and (
+        area := small_change(sample, previous, pixels=pixels)
+    ):
+        if MOUSE_HOLD_LINE.match(history[-1].removeprefix("hold ")):
+            # Note (Jiaxin Deng): told that it may have had no effect, DeepSeek held a button again that had already worked.
+            return (
+                f"SMALL CHANGE: the button was held for the full time and released, and the area from {area} changed. "
+                "That area shows the result: if it is what was asked, write done. "
+                "Hold again only if it says that the hold was too short"
+            )
+        # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
+        # Told that the change may not be from its action, it clicked 9 to 23 times.
+        return (
+            f"SMALL CHANGE: this changed only the area from {area}. "
+            "Look there: if the request is finished, write done. "
+            "If that area has nothing to do with your action, the action had no effect"
+        )
+    else:
+        return "NO EFFECT: the screen did not change"
+
+
+# Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
+# 0/5 in text mode); "screen did not change" alone did not tell it why.
+FIELD_NOTE = (
+    "; that is the focused text field: to submit it, write enter or click its button"
+)
+
+OPENING_NOTE = ": a new tab is still opening. Do not open it again: write wait"
+STOPPED_NOTE = (
+    "LOADING STOPPED: the site took too long to answer, so its page did not open. It may have received the request: "
+    "do not submit again before you have checked"
+)
+
+# With notes on, the model repeated a click that missed an icon in the Dock until the request ended as stuck.
+OPEN_NOTE = (
+    "; to switch to another application, write open NAME instead of clicking its icon"
+)

@@ -1,7 +1,7 @@
 package main
 
 // The system's output, muted while a session records (Settings → Audio →
-// Mute system audio while recording, on by default; docs/behavior.md
+// Mute system audio while recording, off by default; docs/behavior.md
 // §9.3): internal/outmute decides, the helper's output.* do it. Here it is
 // wired to the app: the session's snapshots say when (with the cues: the
 // start cue plays first, to be heard, and the stop cue after the output is
@@ -11,7 +11,6 @@ package main
 // is another app's sound as Transcribe starts: Meetings records it.
 
 import (
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -25,8 +24,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/outmute"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // muteSource is the logs' source of the output's lines.
@@ -59,8 +56,6 @@ const (
 	startCueMax  = time.Second
 	stopCueMax   = 300 * time.Millisecond
 	pillNoteTime = 3 * time.Second
-	// meetingsHintTime is longer: the hint asks the user to switch features.
-	meetingsHintTime = 5 * time.Second
 )
 
 // startCueWait is how long the mute waits for the start cue t, unless it
@@ -142,8 +137,8 @@ func (a *app) muteNotified(m proto.Message) {
 // recordingAudio is what a change of the session does to the speakers
 // (events.go: onSession): its cue (Settings → Audio → Play sounds) and
 // the output's mute. Leaving the recording gives the output back first,
-// and the stop cue plays once it is back; entering it mutes the output
-// once the start cue played.
+// and the stop cue plays once it is back. Only an explicit opt-in outside
+// a meeting mutes the output after the start cue.
 func (a *app) recordingAudio(was, s session.Snapshot) {
 	cue := recordingCue(was, s)
 	sound := a.cueTarget(cue)
@@ -162,7 +157,7 @@ func (a *app) recordingAudio(was, s session.Snapshot) {
 			a.mute.Release(id, nil)
 		}
 	}
-	if s.State == session.Recording && (was.State != session.Recording || was.ID != s.ID) && a.prefs.Audio.MuteOn() && a.mute != nil {
+	if s.State == session.Recording && (was.State != session.Recording || was.ID != s.ID) && !a.meetingActive() && a.prefs.Audio.MuteOn() && a.mute != nil {
 		id := s.ID
 		a.muting = id
 		engage := func() {
@@ -228,38 +223,9 @@ func (a *app) inputSwitched(was, s session.Snapshot) {
 	}
 }
 
-// meetingsHint says in the pill, as Transcribe starts recording while
-// another app is in a call, that Transcribe hears only the microphone and
-// Meetings records the Mac's sound too; not while a meeting already
-// records, not while the meeting card asks, and not when Meetings is hidden.
-func (a *app) meetingsHint(was, s session.Snapshot) {
-	if s.State != session.Recording || was.State == session.Recording && was.ID == s.ID || s.Kind != store.KindTranscribe || s.Try ||
-		a.meetingActive() || a.ask.key != "" || a.prefs.Features.IsHidden(settings.HideMeetings) || !a.hstatus.Has(proto.MethodOutputPlaying) {
-		return
-	}
-	id := s.ID
-	helperCall(a, proto.MethodOutputPlaying, nil, time.Second, func(res proto.OutputPlayingResult, err error) {
-		if err != nil {
-			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: muteSource, Message: "output.playing: " + err.Error()})
-			return
-		}
-		a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityDebug, Source: muteSource, Message: fmt.Sprintf("session %s: another app playing: %v", id, res.Others)})
-		if res.Others && a.ask.key == "" && !a.meetingActive() {
-			a.showPillNoteFor(id, meetingsHintText(), meetingsHintTime)
-		}
-	})
-}
-
-func meetingsHintText() string {
-	return i18n.T("Only your mic is recorded. Use Meetings.")
-}
-
 // showPillNote shows text in session id's pill for pillNoteTime, while it
 // records.
-func (a *app) showPillNote(id, text string) { a.showPillNoteFor(id, text, pillNoteTime) }
-
-// showPillNoteFor shows text in session id's pill for d, while it records.
-func (a *app) showPillNoteFor(id, text string, d time.Duration) {
+func (a *app) showPillNote(id, text string) {
 	if a.sess.ID != id || a.sess.State != session.Recording || a.sess.Try {
 		return // a try's page shows no pill; a recording that stopped needs no word
 	}
@@ -267,7 +233,7 @@ func (a *app) showPillNoteFor(id, text string, d time.Duration) {
 	seq := a.pillNote.seq
 	a.pillNote.id, a.pillNote.text = id, text
 	a.overlaySync()
-	a.later(d, func() {
+	a.later(pillNoteTime, func() {
 		if a.pillNote.seq == seq {
 			a.clearPillNote(id, "")
 		}

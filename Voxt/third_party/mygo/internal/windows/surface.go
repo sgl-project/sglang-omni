@@ -210,7 +210,9 @@ func (s *surface) viaComposition() bool { return s.w.noRedirect || s.layer != ni
 
 // ShowsMaterial reports whether the window shows its material behind the
 // content: it has one, and no redirection bitmap to cover it.
-func (s *surface) ShowsMaterial() bool { return s.w.noRedirect && s.w.vibrancy != "" }
+func (s *surface) ShowsMaterial() bool {
+	return s.w.noRedirect && shownMaterial(s.w.vibrancy, s.w.vstyle) != ""
+}
 
 func (s *surface) freeComp() {
 	if s.comp != nil {

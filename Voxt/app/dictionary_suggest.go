@@ -1,11 +1,8 @@
 package main
 
-// Pending dictionary suggestions above the terms list: a filled card, so
-// they read apart from the terms, each with Add as its button.
+// The words Voxt learned and has not added yet, above the list of words.
 
 import (
-	"strconv"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -20,26 +17,26 @@ func suggestionsSection(c *ui.Context, state *dictionaryViewState, actions dicti
 		return
 	}
 	t := c.Theme()
-	k := tok(t)
 	list := state.Suggestions
 	if !local.allSuggestions {
 		list = list[:min(len(list), suggestionRowsShown)]
 	}
-	fillCard(c.Key("dict-suggestions")).Shrink(0).Padding(px(t, sp3), px(t, sp4)).Gap(px(t, sp2)).Children(func() {
-		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).MinHeight(px(t, 28)).Children(func() {
-			ui.Text(c, i18n.T("Suggestions")).FontWeight(600).SingleLine().Shrink(0)
-			caption(c, strconv.Itoa(state.SuggestionCount)).TextColor(k.Text3).SingleLine().Shrink(0)
-			infoTip(c, i18n.T("Voxt suggests a word when you correct one it wrote, or when Scan history finds one. Nothing is added until you click Add. To stop them, turn off Learn from my corrections in Dictionary settings.")).Shrink(0)
-			ui.Spacer(c)
+	ui.Column(c.Key("dict-suggestions")).Shrink(0).Children(func() {
+		ui.Row(c).AlignItems(ui.Start).Gap(px(t, sp1)).Children(func() {
+			listTitle(c, i18n.T("Learned from your fixes"))
+			infoTip(c, i18n.T("Voxt suggests a word when you correct one it wrote, or when it finds one in your history. Nothing is added until you click Add.")).Shrink(0)
 			if len(list) < state.SuggestionCount && ghostButton(c.Key("dict-suggest-all"), i18n.T("All (%d)", state.SuggestionCount)).Clicked() {
 				local.allSuggestions = true
 			}
 		})
-		ui.Scroll(c.Key("dict-suggest-rows")).MaxHeight(px(t, suggestionRowsHeight)).Children(func() {
-			ui.Column(c).Gap(px(t, 2)).Children(func() {
-				for _, suggestion := range list {
-					suggestionRow(c, suggestion, actions)
-				}
+		groupCard(c).Children(func() {
+			dictColumns(c)
+			ui.Scroll(c.Key("dict-suggest-rows")).MaxHeight(px(t, suggestionRowsHeight)).Children(func() {
+				ui.Column(c).Padding(0, px(t, sp1), px(t, sp1)).Children(func() {
+					for _, suggestion := range list {
+						suggestionRow(c, suggestion, actions)
+					}
+				})
 			})
 		})
 	})
@@ -48,22 +45,21 @@ func suggestionsSection(c *ui.Context, state *dictionaryViewState, actions dicti
 func suggestionRow(c *ui.Context, suggestion dictionarySuggestionViewState, actions dictionaryActions) {
 	t := c.Theme()
 	k := tok(t)
-	ui.Row(c.Key("suggest-" + suggestion.Key)).MinHeight(px(t, 44)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 2)).Children(func() {
-			ui.Text(c, suggestion.Term).SingleLine().Ellipsis("…").MinWidth(0)
-			detail := suggestion.SourceText
+	ui.Row(c.Key("suggest-"+suggestion.Key)).MinHeight(px(t, dictRowH)).Padding(px(t, 5), px(t, 10)).Gap(px(t, 10)).AlignItems(ui.Center).Children(func() {
+		truncText(c, suggestion.Term).FontWeight(600).Width(px(t, dictWordW)).Shrink(0)
+		ui.Row(c).Grow(1).MinWidth(0).Gap(px(t, 6)).AlignItems(ui.Center).Children(func() {
 			if suggestion.HeardText != "" {
-				detail = i18n.T("heard as %s", suggestion.HeardText) + "  ·  " + suggestion.SourceText
+				heardChip(c, []ui.Span{{Text: suggestion.HeardText}}, suggestion.HeardText)
 			}
-			truncText(c, detail).FontSize(px(t, fsCaption)).TextColor(k.Text2)
+			tintChip(c, i18n.T("New"), k.Success).Tooltip(suggestion.SourceText)
 		})
-		if ghostButton(c.Key("suggest-ignore-"+suggestion.Key), i18n.T("Ignore")).Label(i18n.T("Ignore %s", suggestion.Term)).Clicked() {
+		if ghostButton(c.Key("suggest-ignore-"+suggestion.Key), i18n.T("Ignore")).Label(i18n.T("Ignore %s", suggestion.Term)).Shrink(0).Clicked() {
 			actions.dismissSuggestion(suggestion.Key)
 		}
-		if ghostButton(c.Key("suggest-edit-"+suggestion.Key), i18n.T("Edit…")).Label(i18n.T("Edit %s first, then add it", suggestion.Term)).Clicked() {
+		if ghostButton(c.Key("suggest-edit-"+suggestion.Key), i18n.T("Edit…")).Label(i18n.T("Edit %s first, then add it", suggestion.Term)).Shrink(0).Clicked() {
 			actions.editDictionarySuggestion(suggestion.Key)
 		}
-		if ui.Button(c.Key("suggest-add-"+suggestion.Key), i18n.T("Add")).Label(i18n.T("Add %s to the dictionary", suggestion.Term)).Clicked() {
+		if ui.Button(c.Key("suggest-add-"+suggestion.Key), i18n.T("Add")).Label(i18n.T("Add %s to the dictionary", suggestion.Term)).Shrink(0).Clicked() {
 			actions.acceptDictionarySuggestion(suggestion.Key)
 		}
 	})

@@ -24,13 +24,15 @@ type taskAskViewState struct {
 	// Writes the first lines of what a write puts in its file or Command
 	// the command itself, Reason why (Harness's words), and Warning what
 	// allowing it risks, when that is more than one file.
-	Sentence string `json:"sentence"`
-	Where    string `json:"where"`
-	Writes   string `json:"writes"`
-	Command  string `json:"command"`
-	Reason   string `json:"reason"`
-	Warning  string `json:"warning"`
-	Checking bool   `json:"checking,omitempty"`
+	Sentence    string `json:"sentence"`
+	Where       string `json:"where"`
+	Writes      string `json:"writes"`
+	Command     string `json:"command"`
+	Reason      string `json:"reason"`
+	Warning     string `json:"warning"`
+	ToolDetails bool   `json:"toolDetails,omitempty"`
+	ShowCommand bool   `json:"showCommand,omitempty"`
+	Checking    bool   `json:"checking,omitempty"`
 }
 
 type taskQuestionViewState struct {
@@ -50,6 +52,16 @@ const taskWritesLines = 8
 
 // taskStepArgs are the arguments of a step that its words come from.
 type taskStepArgs struct {
+	CC  json.RawMessage `json:"cc"`
+	BCC json.RawMessage `json:"bcc"`
+
+	Enabled *bool           `json:"enabled"`
+	To      json.RawMessage `json:"to"`
+	URL     string          `json:"url"`
+	Query   string          `json:"query"`
+
+	Action        string `json:"action"`
+	Target        string `json:"target"`
 	Command       string `json:"command"`
 	Description   string `json:"description"`
 	Justification string `json:"justification"`
@@ -89,22 +101,31 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	}
 	step, args := ask.Step, stepArgs(ask.Step)
 	file := step.Tool == "write" || step.Tool == "edit"
-	view.Sentence = plainText(oneLine(args.Description))
-	if view.Sentence == "" {
-		view.Sentence = plainText(taskAskWords(translator, step, in.Dir, in.Home))
-	}
 	view.Reason = plainText(oneLine(args.Justification))
-	view.Where = translator.T("It needs to change something outside the task folder.")
-	if args.FilePath != "" && file {
+	if step.Tool == screenTool {
+		view.Sentence = translator.T("It wants to do this on the screen")
+		view.Where = translator.T("SGLive asks before it sends, submits, deletes or pays.")
+		view.Command, view.ShowCommand = plainText(step.Detail), true
+		return view
+	}
+	switch {
+	case file && args.FilePath != "":
 		// The file by its name in the title, its folder in the line under it.
 		path := args.FilePath
 		if !filepath.IsAbs(path) && in.Dir != "" {
 			path = filepath.Join(in.Dir, path)
 		}
 		folder := filepath.Dir(path)
-		view.Sentence = plainText(taskAskWords(translator, harness.Step{Tool: step.Tool, Detail: filepath.Base(args.FilePath)}, "", ""))
+		name := plainText(filepath.Base(args.FilePath))
+		if step.Tool == "write" {
+			view.Sentence = translator.T("It wants to write %s", name)
+		} else {
+			view.Sentence = translator.T("It wants to edit %s", name)
+		}
 		view.Where = translator.T("Outside the task folder: %s", plainText(homeShort(folder, in.Home)))
-		if folder == in.Home {
+		if rel, err := filepath.Rel(in.Dir, path); in.Dir != "" && err == nil && filepath.IsLocal(rel) {
+			view.Where = translator.T("Folder: %s", plainText(homeShort(folder, in.Home)))
+		} else if folder == in.Home {
 			view.Where = translator.T("Outside the task folder, in your home folder") // "~" alone says nothing to most
 		}
 		lines := strings.Split(strings.TrimRight(args.Content+args.NewString, "\n"), "\n")
@@ -112,8 +133,15 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 			lines = append(lines[:taskWritesLines], "…")
 		}
 		view.Writes = plainText(strings.Join(lines, "\n"))
-	} else if view.Command = plainText(strings.TrimSpace(args.Command)); view.Command == "" {
-		view.Command = plainText(step.Input)
+	case step.Tool == "bash" && strings.TrimSpace(args.Command) != "":
+		view.Sentence = translator.T("It wants to run a command")
+		if d := oneLine(args.Description); d != "" {
+			view.Sentence = translator.T("It wants to run a command: %s", requestLabel(d))
+		}
+		view.Where = requestLabel(strings.TrimSpace(args.Command))
+		view.Command = plainText(strings.TrimSpace(args.Command))
+	default:
+		view.describeTool(translator, step, args)
 	}
 	switch {
 	case args.Permissions != "danger-full-access":
@@ -128,22 +156,6 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		view.Warning = translator.T("This file runs by itself later, and can then do anything your account can.")
 	}
 	return view
-}
-
-// taskAskWords says what a step that waits for the permission would do:
-// nothing of it has happened yet, as a step's own words would have it.
-func taskAskWords(translator *i18n.Translator, step harness.Step, dir, home string) string {
-	switch step.Tool {
-	case "bash":
-		return translator.T("It wants to run a command")
-	case "write":
-		return translator.T("It wants to write %s", step.Detail)
-	case "edit":
-		return translator.T("It wants to edit %s", step.Detail)
-	case "apply_patch":
-		return translator.T("It wants to edit files")
-	}
-	return taskStepText(translator, step, dir, home)
 }
 
 // taskRunsPlaces are where a file is run or trusted without the user
