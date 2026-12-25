@@ -90,6 +90,16 @@ MESSAGE_THANKS_RULE = (
     'praise belong in the message. For example, "Dear Jo," followed by "Thanks, that works for me." '
     'or "小张你好，" followed by "谢谢你帮我搬家。" calls for dictate.'
 )
+PROGRESS_RULE = (
+    "\nprogress: the user asks only for an update on the task you are doing, in any language. This includes how "
+    "far along you are (做到哪一步了, ¿cómo vas?), whether you have finished (are you done yet?) and how much "
+    "time you expect to need (还要多久). Questions about the screen (what percentage does the download show?) "
+    "need look. If the user also asks for new work or a change of plan, route that instruction. A quoted or "
+    "dictated question (输入你做完了吗) is part of the text to type."
+)
+PROGRESS_TOOL = tool(
+    "progress", "Report progress on your current task without interrupting it", {}
+)
 
 
 # Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
@@ -520,6 +530,8 @@ async def route_request(
     reasoning: str | None = None,
     is_same_window: bool = True,
     is_dictation_mode: bool = False,
+    *,
+    allow_progress: bool = False,
 ) -> dict:
     if not is_dictation_mode and (route := instant(text)) is not None:
         return route
@@ -539,6 +551,11 @@ async def route_request(
         prompt += MESSAGE_THANKS_RULE if THANKS.search(text) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
+        if allow_progress:
+            prompt += PROGRESS_RULE
+            tools = [*tools, PROGRESS_TOOL]
+        else:
+            pass
     if not is_dictation_mode and DICTATION_MENTION.search(text):
         prompt += START_DICTATION_RULE
         tools = [*tools, START_DICTATION_TOOL]

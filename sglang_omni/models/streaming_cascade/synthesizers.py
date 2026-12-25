@@ -5,7 +5,7 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator
-from typing import Literal
+from typing import ClassVar, Literal
 
 import httpx
 import numpy as np
@@ -133,6 +133,10 @@ class OpenAISpeechSynthesizerConfig(ComponentConfig):
     between <screen> and </screen>, a block still open included, and a
     stray </screen>.
     """
+
+    session_fields: ClassVar[frozenset[str]] = frozenset(
+        {"voice", "language", "sentence_pause_ms"}
+    )
 
     kind: Literal["openai_speech"] = "openai_speech"
     base_url: str = Field(pattern=r"^https?://[^/]+")

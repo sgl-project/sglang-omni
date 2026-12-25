@@ -425,6 +425,7 @@ $("languages").onclick = (e) => {
   if (!e.target.lang) return;
   localStorage.language = e.target.lang;
   useLanguage(e.target.lang);
+  send({ type: "hello", language: e.target.lang });
 };
 
 $("preview").onclick = () => {
@@ -828,6 +829,7 @@ ws.onopen = () => {
   showText($("status"), () => texts.connected);
   $("status").dataset.state = "online";
   refreshControls();
+  send({ type: "hello", language: document.documentElement.lang });
 };
 ws.onmessage = (message) => {
   if (ended) return;
@@ -886,6 +888,10 @@ ws.onmessage = (message) => {
   log(JSON.stringify(e));
   if (e.type === "front_text") { caption(() => e.text, "front"); return; }
   if (e.type === "assistant_message") {
+    if (e.kind === "progress" && e.requested === true) {
+      pendingSpeech = false;
+      showText($("voiceState"), () => texts.waitingForCommand);
+    }
     if (e.kind === "progress" || e.kind === "question") {
       showSubtitle(e.text, e.kind, e.id);
       if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");
@@ -976,6 +982,10 @@ ws.onmessage = (message) => {
   }
   if (e.type === "ignored") {
     pendingSpeech = false;
+    if (e.reason === "stale_progress") {
+      showText($("voiceState"), () => texts.waitingForCommand);
+      return;
+    }
     if (e.reason === "interrupted_by_speech") {
       caption(() => texts.interruptedBySpeech(e.text), "err");
       return;

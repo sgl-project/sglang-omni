@@ -23,7 +23,7 @@ ERROR = b'data: {"error": {"message": "CUDA out of memory", "code": 500}}\n\n'
 
 def chunk(text: str, finish: str | None = None) -> bytes:
     choice = {"index": 0, "delta": {"content": text}, "finish_reason": finish}
-    return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
+    return f"data: {json.dumps({'choices': [choice]}, ensure_ascii=False)}\n\n".encode()
 
 
 ENDS = {
@@ -163,6 +163,22 @@ def test_compact_stream_keeps_the_last_answer_fragment(drafted: bool) -> None:
     reply = Reply("done full", "compact")
     run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
     assert asyncio.run(run.answer()) == "full answer"
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+
+
+@pytest.mark.parametrize("drafted", [False, True])
+def test_unicode_separators_stay_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch, drafted: bool
+) -> None:
+    """A UTF-8 line separator split one JSON event and broke the step or discarded its draft."""
+    text = "first\u2028second\u2029third\u0085last"
+    data = chunk(text, "stop").replace(b"\n", b"\r\n")
+    # Split inside a multibyte character and between CR and LF.
+    cut = data.index(b"\xe2") + 1
+    monkeypatch.setitem(ENDS, "unicode", [data[:cut], data[cut:-1], data[-1:], DONE])
+    reply = Reply("done Heading\n", "unicode")
+    run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
+    assert asyncio.run(run.answer()) == "Heading\n" + text
     assert [event["drafted"] for event in run.events("done")] == [drafted]
 
 

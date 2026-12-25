@@ -11,7 +11,9 @@ from gateway import router
 from gateway.executor.executor import IGNORED, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
+from gateway.tool_calls import tool_parameters
 from patching import patch_all
+from pydantic import JsonValue
 
 
 @pytest.mark.parametrize(
@@ -121,6 +123,45 @@ TYPED = [
     "  you: type_text Milk and eggs.",
 ]
 LONG = "Buy milk. " * 30
+
+
+@pytest.mark.parametrize(
+    ("words", "xml"), [("还要多久才能弄好？", False), ("Are you done yet?", True)]
+)
+def test_progress_is_available_only_for_the_current_task(words: str, xml: bool) -> None:
+    """A progress question could replace the task when its wording was unfamiliar."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        tools = tool_parameters(body["tools"])
+        assert ("progress:" in body["messages"][0]["content"]) == ("progress" in tools)
+        assert not tools.get("progress")
+        message: dict[str, JsonValue]
+        if xml:
+            message = {"content": "<function=progress></function>"}
+        else:
+            message = {
+                "tool_calls": [{"function": {"name": "progress", "arguments": "{}"}}]
+            }
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", words
+            route = await router.route_request(
+                *request, [], "", "", allow_progress=True
+            )
+            assert route == {"action": "progress"}
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(*request, [], "", "")
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(
+                    *request, [], "", "", is_dictation_mode=True, allow_progress=True
+                )
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(*request, TYPED, "", "", allow_progress=True)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
