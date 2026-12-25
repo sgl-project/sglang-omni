@@ -172,6 +172,12 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		}
 	case s.State == harness.Stopped || s.State == taskInterrupted:
 		task.Lead = taskText(s.Result) // where it got to
+		switch s.Reason {
+		case harness.ReasonBudget:
+			task.Note = translator.T("Stopped to limit model usage. Continue to start a new token budget for this task.")
+		case harness.ReasonRepeated:
+			task.Note = translator.T("Stopped after repeated tool results showed no change. Check the page or give new instructions before continuing.")
+		}
 	}
 	if s.State == taskInterrupted {
 		if s.ID == "" {
@@ -363,7 +369,7 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	} else if s.State == harness.Working && (previous.Tool == "write" || previous.Tool == "edit") && (previous.Failed || retry > 0) {
 		task.Step = task.Details[len(task.Details)-1]
 	}
-	if len(task.Details) == 0 && len(task.Todos) == 0 {
+	if len(task.Details) == 0 && len(task.Todos) == 0 && s.TurnTokens == 0 {
 		return
 	}
 	parts := []string{translator.T("Details")}
@@ -373,8 +379,15 @@ func addTaskProgress(translator *i18n.Translator, task *taskViewState, in taskSt
 	if len(s.Steps) > 0 && !task.Running {
 		parts = append(parts, task.Time)
 	}
+	if s.TurnTokens > 0 {
+		parts = append(parts, translator.T("%s tokens this turn", taskCount(s.TurnTokens)))
+		task.Details = append(task.Details, translator.T("This turn: %d tokens", s.TurnTokens))
+		if s.TurnAgentTokens > 0 {
+			task.Details = append(task.Details, translator.T("Included from subagents: %d tokens", s.TurnAgentTokens))
+		}
+	}
 	if s.Tokens > 0 {
-		parts = append(parts, translator.T("%s tokens", taskCount(s.Tokens)))
+		task.Details = append(task.Details, translator.T("Conversation total: %d tokens", s.Tokens))
 	}
 	task.DetailsLine = strings.Join(parts, " · ")
 }

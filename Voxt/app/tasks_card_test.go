@@ -604,3 +604,17 @@ func TestTaskPermissionSequence(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskTurnUsage(t *testing.T) {
+	item := taskItem{snap: harness.Snapshot{ID: "main", State: harness.Stopped, Reason: harness.ReasonRepeated, Tokens: 1300000, TurnTokens: 26000, TurnAgentTokens: 8000}}
+	saved := item.saved(time.Now()).item()
+	v := cardOf(saved.snap)
+	if !strings.Contains(v.DetailsLine, "26k tokens this turn") || !slices.Equal(v.Details, []string{"This turn: 26000 tokens", "Included from subagents: 8000 tokens", "Conversation total: 1300000 tokens"}) || v.Note == "" || !v.CanContinue {
+		t.Fatalf("%+v", v)
+	}
+	item.snap.Reason = harness.ReasonBudget
+	v = cardOf(item.saved(time.Now()).item().snap)
+	if !v.CanContinue || !strings.Contains(v.Note, "budget") {
+		t.Fatalf("budget stop: %+v", v)
+	}
+}
