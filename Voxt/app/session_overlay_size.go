@@ -34,13 +34,13 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 			ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		},
 		Memory: sessionOverlayLayoutMemory{
-			LiveID: a.ov.live.id, LiveWidth: a.ov.live.w, StreamHeight: a.ov.stream.h,
+			LiveID: a.ov.live.id, LiveWidth: a.ov.live.w, LiveHeight: a.ov.live.h, StreamHeight: a.ov.stream.h,
 		},
 		Measured:       a.ov.textW,
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
 		Reveal:         a.ov.reveal,
 	})
-	a.ov.live.id, a.ov.live.w = model.LiveID, model.LiveWidth
+	a.ov.live = liveFace{model.LiveID, model.LiveWidth, model.LiveHeight}
 	a.ov.stream.h = model.StreamHeight
 	a.ov.layout = model
 	return model.Width, model.Height, model.Exact

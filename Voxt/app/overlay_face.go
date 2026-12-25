@@ -102,7 +102,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 	dim := pill.LivePreview || pill.LiveHint
 	// The face's border takes layout.Border of its padding (MyGo's border box).
 	padX := float32(layout.PillPadX)
-	col := ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, padX-layout.Border)
+	col := ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, padX-layout.Border).Clip() // a line shows as the face grows to it
 	col.Children(func() {
 		k := tok(c.Theme())
 		_, parts := pillRowW(c, state, actions)
@@ -168,7 +168,7 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 // glowing word in its row (× once the work is slow).
 func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	pill := &state.Pill
-	ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border).Children(func() {
+	ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border).Clip().Children(func() {
 		ui.Row(c.Key("ov-working")).Height(layout.RowH).Shrink(0).Gap(layout.WorkGap).AlignItems(ui.Center).Children(func() {
 			glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
 			ui.Box(c).Grow(1).MinWidth(0)

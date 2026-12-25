@@ -65,6 +65,7 @@ type sessionOverlayLayout struct {
 	Exact         bool
 	LiveID        string
 	LiveWidth     int
+	LiveHeight    int
 	StreamHeight  float32
 	// CardScrolls is whether the answer card's body is as high as the
 	// screen's room lets it be: below that the card grows to its text,
@@ -132,7 +133,11 @@ func sessionOverlayView(
 	look := pillLook{lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
 	look.linesW, look.linesH = linesRoom(&state.Pill, layoutState.Width, layoutState.Height)
-	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
+	root := ui.Column(context).Fill().Padding(layout.Pad)
+	if local.Overlay.face.up = !layoutState.Top; !layoutState.Top {
+		root.Justify(ui.End)
+	}
+	root.Children(func() {
 		switch state.Mode {
 		case ovAnswer:
 			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha)
@@ -148,7 +153,11 @@ func sessionOverlayView(
 			overlayNotice(context, state.Notice, layoutState.Radius, layoutState.Alpha, actions)
 		default:
 			local.Overlay.face.pillFor = state.SessionID // the card that comes next rises from here (sheetFace)
-			voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace)).Children(func() {
+			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace))
+			if layoutState.LiveLines { // it grows by a line as the cards do
+				paperFace(context, face, &local.Overlay.face, "bar "+state.SessionID, layoutState.Width, layoutState.Height, false, local.Overlay.cardResizing, animation.Motion)
+			}
+			face.Children(func() {
 				overlayPill(context, state, look, actions)
 				if layoutState.LiveLines && (layoutState.Height > layout.PillH || local.Overlay.cardResizing) { // the row alone has no lines to make room for
 					cardResizeEdges(context, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)

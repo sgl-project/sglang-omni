@@ -51,7 +51,13 @@ func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionO
 		return w, h, true
 	}
 	measured, exact := input.Measure(liveLinesKey(text, input.Overlay.ReadingFont))
-	return max(layout.LinesW, rowW), layout.LinesHeight(measured.h), exact
+	h := layout.LinesHeight(measured.h)
+	if last := input.Memory.LiveHeight; last > 0 { // a guess waits for the measured text, and a rewritten end takes no line back
+		if h = max(h, last); !exact {
+			h = last
+		}
+	}
+	return max(layout.LinesW, rowW), h, exact
 }
 
 func sceneText(name string) ovSized { return ovSized{name, layout.SceneSize, 0, 0, ""} }
@@ -151,6 +157,7 @@ type sessionOverlayLayoutStyle struct {
 type sessionOverlayLayoutMemory struct {
 	LiveID       string
 	LiveWidth    int
+	LiveHeight   int // of the text in lines (linesFace)
 	StreamHeight float32
 }
 
@@ -172,7 +179,10 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		ReadingFont: input.Overlay.ReadingFont,
 		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark,
 		Reveal: input.Reveal, Measured: input.Measured, Exact: true,
-		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, StreamHeight: input.Memory.StreamHeight,
+		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, LiveHeight: input.Memory.LiveHeight, StreamHeight: input.Memory.StreamHeight,
+	}
+	if model.LiveID != state.SessionID {
+		input.Memory.LiveHeight, model.LiveHeight = 0, 0
 	}
 	measureWidth := func(key ovSized) (float32, bool) {
 		measured, exact := input.Measure(key)
@@ -255,6 +265,9 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			}
 			model.Exact = model.Exact && exact
 			model.LiveID, model.LiveWidth = state.SessionID, rowW // for when it works
+			if exact && pill.Frame.W == 0 {
+				model.LiveHeight = model.Height
+			}
 			break
 		}
 		model.Height = layout.PillH
