@@ -223,7 +223,6 @@ def test_cuda_teacher_places_each_rows_own_padding(
 ) -> None:
     require_cuda()
     features = semantic_features.cuda()
-    # Lone lanes are not compared here: another batch shape rounds bfloat16 products differently.
     in_order, swapped = (
         features(
             padded_noise(counts).cuda(),
@@ -236,6 +235,28 @@ def test_cuda_teacher_places_each_rows_own_padding(
     torch.testing.assert_close(
         in_order, swapped.flip(0), rtol=0, atol=FEATURE_TOLERANCE
     )
+
+
+@pytest.mark.accelerator
+def test_a_cuda_lane_beside_a_longer_one_has_the_features_it_has_alone(
+    semantic_features: W2vBertSemanticFeatures,
+) -> None:
+    require_cuda()
+    features = semantic_features.cuda()
+    movements = []
+    for frame_count in range(41, 49):
+        together, alone = (
+            features(
+                padded_noise(counts).cuda(),
+                LANE_FRAMES,
+                lane_bucket_frames(max(counts), len(counts)),
+                torch.tensor(counts, device="cuda"),
+            )[-1, :, :frame_count]
+            for counts in ((150, frame_count), (frame_count,))
+        )
+        movements.append((together - alone).abs().max().item())
+    # note (XXXXRT666): The batch shape also changes bfloat16 roundings. Over 48 noise lanes of 45 frames on one H100 they moved a quarter of the lanes, by up to 1.3e-2, and the rest by less than 1e-4. Attending past a row's own frames moved every lane by at least 1.5e-2, and placing its padding by the longest row by at least 6.7e-3, so the lane that moves least tells them apart.
+    assert min(movements) < FEATURE_TOLERANCE
 
 
 @pytest.mark.parametrize(
