@@ -357,7 +357,7 @@ class PageChecks:
         ):
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
-            if MACOS:
+            if hasattr(self.page, "leave_system_prompts"):
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
