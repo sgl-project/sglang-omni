@@ -380,9 +380,9 @@ func TestTaskPermissionChinese(t *testing.T) {
 		{"bash", `{"command":"ls a\\nrm b"}`, "具体影响无法确认", ""},
 		{"bash", `{"command":"rm -rf data"}`, "删除 data 和里面的全部内容", ""},
 		{"bash", `{"command":"cat $(pwd)"}`, "具体影响无法确认", ""},
-		{"write", `{"file_path":"/tmp/a","content":""}`, "新建或覆盖 a", "原有内容会被清空"},
+		{"write", `{"file_path":"/tmp/a","content":""}`, "要写入 a", "原有内容会被清空"},
 		{"grep", `{"pattern":"合同","path":"/tmp/docs"}`, "在文件内容中搜索 合同", "搜索范围：/tmp/docs"},
-		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "要发送这封邮件吗？\n收件人：a@example.org", "邮件主题：日程"},
+		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "它想发邮件给 a@example.org", "邮件主题：日程"},
 	} {
 		v := buildTaskAsk(translator, harness.Ask{Step: harness.Step{Tool: tc.tool, Input: tc.input}}, taskStateInput{})
 		if tc.tool == "send_email" && v.Confirm != "允许" {
@@ -391,6 +391,9 @@ func TestTaskPermissionChinese(t *testing.T) {
 		if !strings.Contains(v.Sentence, tc.title) || !strings.Contains(v.Impact, tc.impact) || v.Command == "" {
 			t.Errorf("%s: %+v", tc.input, v)
 		}
+	}
+	if v := buildTaskAsk(translator, harness.Ask{Step: harness.Step{Tool: "voxt_browser"}, Mail: &harness.MailReview{To: "a@example.org"}}, taskStateInput{}); v.Sentence != "要发送这封邮件吗？" || v.Mail == nil || v.Mail.To != "a@example.org" {
+		t.Errorf("browser mail approval: %+v", v)
 	}
 }
 
