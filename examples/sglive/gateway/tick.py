@@ -49,6 +49,10 @@ class TickConfig:
 
 
 PHONE_VIEWPORT = (360, 800)
+SWIPE_STEPS = 10
+SWIPE_STEP_S = 0.016
+# note (XXXXRT666): a finger that rests before it lifts scrolls the page as far as it moved; without the rest, 400 px became 660 px and the page kept moving for a second.
+SWIPE_REST_S = 0.1
 PHONE_USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/120.0.0.0 Mobile Safari/537.36"
@@ -299,13 +303,37 @@ class Phone:
         await asyncio.sleep(0.8)
         await self.page.mouse.up()
 
-    async def swipe(
-        self, start: tuple[float, float], end: tuple[float, float], hold: float = 0.0
-    ) -> None:
+    async def swipe(self, start: tuple[float, float], end: tuple[float, float]) -> None:
+        """Moves a finger, which scrolls the page; the mouse only selects text."""
+        cdp = await self.page.context.new_cdp_session(self.page)
+
+        async def touch(kind: str, *points: tuple[float, float]) -> None:
+            await cdp.send(
+                "Input.dispatchTouchEvent",
+                {"type": kind, "touchPoints": [{"x": x, "y": y} for x, y in points]},
+            )
+
+        try:
+            await touch("touchStart", start)
+            for step in range(1, SWIPE_STEPS + 1):
+                done = step / SWIPE_STEPS
+                await touch(
+                    "touchMove",
+                    (
+                        start[0] + (end[0] - start[0]) * done,
+                        start[1] + (end[1] - start[1]) * done,
+                    ),
+                )
+                await asyncio.sleep(SWIPE_STEP_S)
+            await asyncio.sleep(SWIPE_REST_S)
+            await touch("touchEnd")
+        finally:
+            await cdp.detach()
+
+    async def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
         await self.page.mouse.move(*start)
         await self.page.mouse.down()
-        if hold:
-            await asyncio.sleep(hold)
+        await asyncio.sleep(0.5)
         await self.page.mouse.move(*end, steps=10)
         await self.page.mouse.up()
 
@@ -339,7 +367,7 @@ class Phone:
             await self.type(str(action.get("value", "")), bool(action.get("clear")))
         elif name in ("SWIPE", "DRAG"):
             start, end = self.css(action.get("point1")), self.css(action.get("point2"))
-            await self.swipe(start, end, hold=0.5 if name == "DRAG" else 0.0)
+            await (self.swipe if name == "SWIPE" else self.drag)(start, end)
         elif name == "BACK":
             await self.back()
         elif name == "ENTER":

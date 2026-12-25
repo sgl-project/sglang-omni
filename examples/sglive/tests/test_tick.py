@@ -6,6 +6,7 @@ import unittest
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Protocol
 from unittest.mock import AsyncMock
 
 import httpx
@@ -14,8 +15,18 @@ from gateway.executor.tabs import Tabs
 from gateway.executor.tick_executor import gated
 from gateway.session import gateway as session_gateway
 from gateway.session.gateway import Gateway
-from gateway.tick import TickConfig, TickPolicy, decision, messages, system_prompt
+from gateway.tick import (
+    Phone,
+    TickConfig,
+    TickPolicy,
+    decision,
+    messages,
+    phone_context,
+    system_prompt,
+)
 from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page, async_playwright
 
 
 def stream(text: str, step: int = 3) -> str:
@@ -286,6 +297,43 @@ def test_a_declined_action_ends_the_task() -> None:
         page.touchscreen.tap.assert_not_awaited()
 
     asyncio.run(run())
+
+
+class PhoneCheck(Protocol):
+    async def __call__(self, phone: Phone, page: Page) -> None: ...
+
+
+def on_a_phone(content: str, check: PhoneCheck) -> None:
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except PlaywrightError as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            context = await browser.new_context(**phone_context())
+            page = await context.new_page()
+            await page.route(
+                "http://phone.test/**",
+                lambda route: route.fulfill(
+                    body=f"<meta name=viewport content=width=device-width>{content}",
+                    content_type="text/html",
+                ),
+            )
+            await page.goto("http://phone.test/")
+            await check(Phone(page), page)
+            await browser.close()
+
+    asyncio.run(run())
+
+
+def test_a_swipe_scrolls_the_page() -> None:
+    """A swipe used to move the mouse, which left the page where it was."""
+
+    async def check(phone: Phone, page: Page) -> None:
+        await phone.run({"action": "SWIPE", "point1": [500, 750], "point2": [500, 250]})
+        assert 350 < await page.evaluate("scrollY") < 450
+
+    on_a_phone("<body style='height:9000px'>", check)
 
 
 if __name__ == "__main__":
