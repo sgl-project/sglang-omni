@@ -197,7 +197,6 @@
 "Clean up speech" = "Улучшать речь";
 "Cleaned text" = "Обработанный текст";
 "Cleaning up with %@…" = "Обработка с %@…";
-"Cleanup off" = "Cleanup off";
 "Cleanup rules" = "Правила обработки";
 "Clear" = "Очистить";
 "Clear all history…" = "Очистить всю историю…";
@@ -284,7 +283,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "Current speech model (%@) runs on-device and cannot run inside the keyboard extension.";
 "Currently using %@ (%@)." = "Сейчас используется %@ (%@).";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "Сейчас используется %@ (%@). Ключ автоматически общий для речи и языка.";
-"Currently using cloud: %@" = "Currently using cloud: %@";
 "Currently using: %@" = "Currently using: %@";
 "Custom (OpenAI-compatible)" = "Свой (OpenAI-совместимый)";
 "Custom base URL, multiple accounts, or local proxy" = "Свой URL, несколько аккаунтов или локальный прокси";
@@ -880,7 +878,6 @@
 "Share voice snapshot" = "Поделиться сводкой";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "Общие с десктопным Voxt. Заполнение полностью заменяет встроенные инструкции; оставьте пустым для сброса.";
 "Shortcut examples" = "Примеры команд";
-"Show" = "Show";
 "Show all (%d)" = "Показать все (%d)";
 "Show speech context and cleanup rules." = "Показывать контекст речи и правила обработки.";
 "Show timings in History" = "Показывать тайминги в истории";
@@ -970,7 +967,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "Нажмите «Открыть Настройки». Если в разделе Voxt есть пункт «Клавиатуры», включите Voxt и «Разрешить полный доступ».";
 "Tap the microphone on the Voxt keyboard and say anything." = "Нажмите на микрофон на клавиатуре Voxt и скажите что-нибудь.";
 "Tap to allow so iOS registers microphone access" = "Нажмите, чтобы разрешить и зарегистрировать доступ к микрофону в iOS";
-"Tap to manage on-device cleanup models" = "Tap to manage on-device cleanup models";
 "Template" = "Шаблон";
 "Template language" = "Язык шаблона";
 "Term, as it must be written" = "Термин в правильном написании";

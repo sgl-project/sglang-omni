@@ -197,7 +197,6 @@
 "Clean up speech" = "Clean up speech";
 "Cleaned text" = "Cleaned text";
 "Cleaning up with %@…" = "Cleaning up with %@…";
-"Cleanup off" = "Cleanup off";
 "Cleanup rules" = "Cleanup rules";
 "Clear" = "Clear";
 "Clear all history…" = "Clear all history…";
@@ -284,7 +283,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "Current speech model (%@) runs on-device and cannot run inside the keyboard extension.";
 "Currently using %@ (%@)." = "Currently using %@ (%@).";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "Currently using %@ (%@). This key is shared automatically between Speech models and Language models.";
-"Currently using cloud: %@" = "Currently using cloud: %@";
 "Currently using: %@" = "Currently using: %@";
 "Custom (OpenAI-compatible)" = "Custom (OpenAI-compatible)";
 "Custom base URL, multiple accounts, or local proxy" = "Custom base URL, multiple accounts, or local proxy";
@@ -880,7 +878,6 @@
 "Share voice snapshot" = "Share voice snapshot";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default.";
 "Shortcut examples" = "Shortcut examples";
-"Show" = "Show";
 "Show all (%d)" = "Show all (%d)";
 "Show speech context and cleanup rules." = "Show speech context and cleanup rules.";
 "Show timings in History" = "Show timings in History";
@@ -970,7 +967,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access.";
 "Tap the microphone on the Voxt keyboard and say anything." = "Tap the microphone on the Voxt keyboard and say anything.";
 "Tap to allow so iOS registers microphone access" = "Tap to allow so iOS registers microphone access";
-"Tap to manage on-device cleanup models" = "Tap to manage on-device cleanup models";
 "Template" = "Template";
 "Template language" = "Template language";
 "Term, as it must be written" = "Term, as it must be written";

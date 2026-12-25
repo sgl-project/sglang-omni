@@ -197,7 +197,6 @@
 "Clean up speech" = "音声を整える";
 "Cleaned text" = "整形済みテキスト";
 "Cleaning up with %@…" = "%@ で整理中…";
-"Cleanup off" = "整理オフ";
 "Cleanup rules" = "整形ルール";
 "Clear" = "消去";
 "Clear all history…" = "履歴をすべて消去…";
@@ -284,7 +283,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "現在の音声モデル（%@）は端末内モデルのためキーボード内では動作しません。";
 "Currently using %@ (%@)." = "現在 %@（%@）を使用中です。";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "現在 %@（%@）を使用中です。このキーは音声認識モデルと言語モデル間で自動共有されます。";
-"Currently using cloud: %@" = "クラウドを使用中：%@";
 "Currently using: %@" = "現在のモデル：%@";
 "Custom (OpenAI-compatible)" = "カスタム（OpenAI 互換）";
 "Custom base URL, multiple accounts, or local proxy" = "カスタム URL、複数アカウント、またはローカルプロキシ";
@@ -880,7 +878,6 @@
 "Share voice snapshot" = "音声スナップショットを共有";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "デスクトップ版 Voxt と共通です。入力すると組み込み指示を完全に置き換え、空欄で既定に戻ります。";
 "Shortcut examples" = "ショートカットの例";
-"Show" = "表示";
 "Show all (%d)" = "すべて表示（%d）";
 "Show speech context and cleanup rules." = "音声コンテキストと整形ルールを表示します。";
 "Show timings in History" = "履歴に処理時間を表示";
@@ -970,7 +967,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "「設定を開く」をタップします。Voxt の項目に「キーボード」があれば、Voxt と「フルアクセスを許可」をオンにしてください。";
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt キーボードのマイクをタップして、何か話してみてください。";
 "Tap to allow so iOS registers microphone access" = "タップして許可すると、iOS にマイク権限が登録されます";
-"Tap to manage on-device cleanup models" = "タップして端末内整理モデルを管理";
 "Template" = "テンプレート";
 "Template language" = "テンプレートの言語";
 "Term, as it must be written" = "正しい表記";

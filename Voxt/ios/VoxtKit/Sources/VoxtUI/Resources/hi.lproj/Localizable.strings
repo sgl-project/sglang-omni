@@ -197,7 +197,6 @@
 "Clean up speech" = "बोलचाल सुधारें";
 "Cleaned text" = "सुधारा गया टेक्स्ट";
 "Cleaning up with %@…" = "%@ से साफ़ किया जा रहा है…";
-"Cleanup off" = "Cleanup off";
 "Cleanup rules" = "सुधार नियम";
 "Clear" = "साफ़ करें";
 "Clear all history…" = "पूरा इतिहास साफ़ करें…";
@@ -284,7 +283,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "Current speech model (%@) runs on-device and cannot run inside the keyboard extension.";
 "Currently using %@ (%@)." = "वर्तमान में %@ (%@) उपयोग में है।";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "वर्तमान में %@ (%@)। यह कुंजी वॉइस और भाषा मॉडल के बीच स्वतः साझा होती है।";
-"Currently using cloud: %@" = "Currently using cloud: %@";
 "Currently using: %@" = "Currently using: %@";
 "Custom (OpenAI-compatible)" = "कस्टम (OpenAI-संगत)";
 "Custom base URL, multiple accounts, or local proxy" = "कस्टम बेस URL, एकाधिक खाते या स्थानीय प्रॉक्सी";
@@ -880,7 +878,6 @@
 "Share voice snapshot" = "वॉइस सारांश शेयर करें";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "डेस्कटॉप Voxt के साथ साझा। इसे भरने पर बिल्ट-इन निर्देश पूरी तरह बदल जाते हैं; डिफ़ॉल्ट के लिए खाली छोड़ें।";
 "Shortcut examples" = "शॉर्टकट उदाहरण";
-"Show" = "Show";
 "Show all (%d)" = "सभी दिखाएं (%d)";
 "Show speech context and cleanup rules." = "वाक् संदर्भ और सुधार नियम दिखाएँ।";
 "Show timings in History" = "इतिहास में समय दिखाएँ";
@@ -970,7 +967,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "\"सेटिंग खोलें\" पर टैप करें। यदि Voxt के अंतर्गत \"कीबोर्ड\" दिखे, तो Voxt और \"पूर्ण ऐक्सेस की अनुमति दें\" चालू करें।";
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt कीबोर्ड पर माइक्रोफ़ोन टैप करें और कुछ भी बोलें।";
 "Tap to allow so iOS registers microphone access" = "अनुमति देने के लिए टैप करें ताकि iOS माइक्रोफ़ोन ऐक्सेस दर्ज करे";
-"Tap to manage on-device cleanup models" = "Tap to manage on-device cleanup models";
 "Template" = "टेम्पलेट";
 "Template language" = "टेम्पलेट भाषा";
 "Term, as it must be written" = "शब्द, जैसा लिखा जाना चाहिए";

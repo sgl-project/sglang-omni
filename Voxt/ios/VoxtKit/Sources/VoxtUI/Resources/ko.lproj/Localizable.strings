@@ -197,7 +197,6 @@
 "Clean up speech" = "음성 다듬기";
 "Cleaned text" = "다듬은 텍스트";
 "Cleaning up with %@…" = "%@(으)로 정리 중…";
-"Cleanup off" = "Cleanup off";
 "Cleanup rules" = "다듬기 규칙";
 "Clear" = "지우기";
 "Clear all history…" = "전체 기록 지우기…";
@@ -284,7 +283,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "Current speech model (%@) runs on-device and cannot run inside the keyboard extension.";
 "Currently using %@ (%@)." = "현재 %@(%@) 사용 중입니다.";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "현재 %@(%@) 사용 중입니다. 이 키는 음성 인식 모델과 언어 모델 간에 자동으로 공유됩니다.";
-"Currently using cloud: %@" = "Currently using cloud: %@";
 "Currently using: %@" = "Currently using: %@";
 "Custom (OpenAI-compatible)" = "사용자 지정 (OpenAI 호환)";
 "Custom base URL, multiple accounts, or local proxy" = "사용자 지정 URL, 다중 계정 또는 로컬 프록시";
@@ -880,7 +878,6 @@
 "Share voice snapshot" = "음성 스냅샷 공유";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "데스크톱 Voxt와 공유됩니다. 입력 시 기본 지침을 완전히 대체하며, 비워 두면 기본값으로 복원됩니다.";
 "Shortcut examples" = "단축어 예시";
-"Show" = "보기";
 "Show all (%d)" = "모두 보기 (%d)";
 "Show speech context and cleanup rules." = "인식 컨텍스트와 다듬기 규칙을 표시합니다.";
 "Show timings in History" = "기록에 소요 시간 표시";
@@ -970,7 +967,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "설정 열기를 탭하세요. Voxt 아래에 키보드가 보이면 Voxt와 전체 접근 허용을 켜세요.";
 "Tap the microphone on the Voxt keyboard and say anything." = "Voxt 키보드의 마이크를 탭하고 아무 말이나 해 보세요.";
 "Tap to allow so iOS registers microphone access" = "iOS에 마이크 권한을 등록하려면 탭하여 허용하세요";
-"Tap to manage on-device cleanup models" = "Tap to manage on-device cleanup models";
 "Template" = "템플릿";
 "Template language" = "템플릿 언어";
 "Term, as it must be written" = "표기할 정확한 용어";

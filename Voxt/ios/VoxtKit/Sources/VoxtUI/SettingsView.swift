@@ -1078,7 +1078,6 @@ struct LocalANEModelsView: View {
     @State private var filter: CatalogFilter = .all
     @State private var confirmHighRiskDownload = false
     @State private var blockedActionAlert: BlockedActionAlert?
-    @State private var expandLocalLLM = false
 
     private struct BlockedActionAlert: Identifiable {
         let id = UUID()
@@ -1231,20 +1230,11 @@ struct LocalANEModelsView: View {
         }
     }
 
-    private var inactiveLLMSummary: String {
-        if model.settings.transcribe.cleanup {
-            let name = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            return L("Currently using cloud: %@", name.isEmpty ? model.settings.languageModel.preset : name)
-        }
-        return L("Cleanup off")
-    }
-
     var body: some View {
         let items = filteredItems
         let speechItems = items.filter(\.isSpeech)
         let languageItems = items.filter { !$0.isSpeech }
         let showSplitSections = filter == .all || filter == .installed
-        let shouldCollapseLLM = filter == .all && search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !dualModelActive && !expandLocalLLM
 
         Form {
             Section {
@@ -1286,35 +1276,16 @@ struct LocalANEModelsView: View {
 
                 if !languageItems.isEmpty {
                     Section {
-                        if shouldCollapseLLM {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    expandLocalLLM = true
-                                }
-                            } label: {
-                                VoxtSettingRow(
-                                    title: inactiveLLMSummary,
-                                    subtitle: L("Tap to manage on-device cleanup models"),
-                                    value: L("Show")
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("localModels.expandLLM")
-                        } else {
-                            ForEach(languageItems) { item in
-                                modelRow(item)
-                            }
+                        ForEach(languageItems) { item in
+                            modelRow(item)
                         }
                     } header: {
                         VoxtSectionHeader(L("Language cleanup (LLM)"))
                             .textCase(nil)
                     } footer: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("Tested"))
-                            Text(L("Third-party open models tested with Voxt, downloaded directly from Hugging Face."))
-                        }
-                        .voxtText(.footnote)
-                        .foregroundStyle(theme.colors.textSecondary.color)
+                        Text(L("Third-party open models tested with Voxt, downloaded directly from Hugging Face."))
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
                     }
                 }
             } else {

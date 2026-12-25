@@ -197,7 +197,6 @@
 "Clean up speech" = "整理語音";
 "Cleaned text" = "整理後文字";
 "Cleaning up with %@…" = "正在使用 %@ 整理…";
-"Cleanup off" = "未開啟整理";
 "Cleanup rules" = "校對規則";
 "Clear" = "清除";
 "Clear all history…" = "清除全部歷史紀錄…";
@@ -284,7 +283,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "目前語音辨識模型（%@）為本機模型，無法在鍵盤擴充功能內執行。";
 "Currently using %@ (%@)." = "目前連線%@（%@）。";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "目前連線%@（%@），此金鑰將在語音辨識模型和語言模型間自動共用。";
-"Currently using cloud: %@" = "目前使用雲端：%@";
 "Currently using: %@" = "目前實際使用：%@";
 "Custom (OpenAI-compatible)" = "自訂（OpenAI 相容）";
 "Custom base URL, multiple accounts, or local proxy" = "自訂介面網址、多帳號或本機代理";
@@ -880,7 +878,6 @@
 "Share voice snapshot" = "分享語音紀錄";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "與桌面版共用；填寫後會完全取代內建指令，留空即恢復預設。";
 "Shortcut examples" = "捷徑範例";
-"Show" = "展開";
 "Show all (%d)" = "展開全部（%d）";
 "Show speech context and cleanup rules." = "顯示辨識語境與校對規則。";
 "Show timings in History" = "在歷史紀錄中顯示耗時";
@@ -970,7 +967,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "點一下「打開設定」。若在 Voxt 頁面中看到「鍵盤」，請點進去開啟 Voxt 與「允許完整取用」。";
 "Tap the microphone on the Voxt keyboard and say anything." = "點一下 Voxt 鍵盤上的麥克風，隨便說句話試試。";
 "Tap to allow so iOS registers microphone access" = "點一下授權，讓 iOS 註冊麥克風權限";
-"Tap to manage on-device cleanup models" = "點此展開管理本機整理模型";
 "Template" = "範本";
 "Template language" = "範本語言";
 "Term, as it must be written" = "詞條（正確寫法）";

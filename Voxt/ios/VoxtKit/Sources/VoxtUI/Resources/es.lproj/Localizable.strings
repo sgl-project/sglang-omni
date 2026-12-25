@@ -197,7 +197,6 @@
 "Clean up speech" = "Pulir el dictado";
 "Cleaned text" = "Texto pulido";
 "Cleaning up with %@…" = "Limpiando con %@…";
-"Cleanup off" = "Cleanup off";
 "Cleanup rules" = "Reglas de corrección";
 "Clear" = "Borrar";
 "Clear all history…" = "Borrar todo el historial…";
@@ -284,7 +283,6 @@
 "Current speech model (%@) runs on-device and cannot run inside the keyboard extension." = "Current speech model (%@) runs on-device and cannot run inside the keyboard extension.";
 "Currently using %@ (%@)." = "Usando actualmente %@ (%@).";
 "Currently using %@ (%@). This key is shared automatically between Speech models and Language models." = "Usando %@ (%@). Esta clave se comparte automáticamente entre voz y lenguaje.";
-"Currently using cloud: %@" = "Currently using cloud: %@";
 "Currently using: %@" = "Currently using: %@";
 "Custom (OpenAI-compatible)" = "Personalizado (compatible con OpenAI)";
 "Custom base URL, multiple accounts, or local proxy" = "URL base personalizada, varias cuentas o proxy local";
@@ -880,7 +878,6 @@
 "Share voice snapshot" = "Compartir resumen de voz";
 "Shared with desktop Voxt. Filling this replaces the built-in instructions completely; leave empty to restore default." = "Compartido con Voxt de escritorio. Rellenarlo reemplaza por completo las instrucciones integradas; déjalo vacío para restaurar el valor predeterminado.";
 "Shortcut examples" = "Ejemplos de atajos";
-"Show" = "Mostrar";
 "Show all (%d)" = "Mostrar todos (%d)";
 "Show speech context and cleanup rules." = "Mostrar contexto de voz y reglas de corrección.";
 "Show timings in History" = "Mostrar tiempos en el historial";
@@ -970,7 +967,6 @@
 "Tap Open Settings. If you see Keyboards under Voxt, turn on Voxt and Allow Full Access." = "Toca Abrir Ajustes. Si ves Teclados dentro de Voxt, activa Voxt y Permitir acceso total.";
 "Tap the microphone on the Voxt keyboard and say anything." = "Toca el micrófono del teclado Voxt y di lo que quieras.";
 "Tap to allow so iOS registers microphone access" = "Toca para permitir y que iOS registre el acceso al micrófono";
-"Tap to manage on-device cleanup models" = "Tap to manage on-device cleanup models";
 "Template" = "Plantilla";
 "Template language" = "Idioma de la plantilla";
 "Term, as it must be written" = "Término, tal como debe escribirse";
