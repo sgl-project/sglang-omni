@@ -40,11 +40,12 @@ env:
         || format('/data/omni-ci/run-{0}', github.run_id) }}
   PYTORCH_ALLOC_CONF: expandable_segments:True
 
-# Invoked by omni-ci.yaml. Each job runs a fixed Full-Duplex-Bench v1.0 and v1.5
+# Invoked by omni-ci.yaml. Each Full-Duplex-Bench job runs a fixed v1.0 and v1.5
 # selection on one interaction strategy, judges it with Qwen3.8-27B and gates the
 # result on that strategy's own calibrated baseline. The jobs share the PR home's
 # FDB assets, so one per-run concurrency group serializes them. Strategy results
-# are independent, and queued execution order is unspecified.
+# are independent, and queued execution order is unspecified. The fdx job keeps
+# its own directory and needs no judge, so it runs beside them.
 
 jobs:
   full-duplex:
@@ -109,6 +110,65 @@ jobs:
             */RESULTS.md
           artifact-upload-name: fdb-full-duplex-results-attempt-${{ github.run_attempt }}
           artifact-upload-path: ${{ env.OMNI_CI_HOME }}/fdb/runs/ci-minicpmo/RESULTS.md
+
+  full-duplex-fdx:
+    name: fdx - full duplex (MiniCPM-o)
+    if: inputs.run_full_duplex
+    runs-on: [self-hosted, h100]
+    timeout-minutes: 30
+    container:
+      image: zhaochenyang20/sglang-omni@sha256:d4ed7e54a7a2c8a0055c2febc473879b973a9073215032f3a95eaa687a3468ef
+      options: >-
+        --rm
+        -e NVIDIA_VISIBLE_DEVICES
+        -e OMNI_CI_CPUSET
+        --cap-add=SYS_PTRACE
+        -v /dev/shm:/dev/shm
+        -v /data/omni-ci:/data/omni-ci
+        -v /data/cache/huggingface:/github/home/.cache/huggingface
+        -v /data/cache/huggingface:/root/.cache/huggingface
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
+
+      - uses: ./.github/actions/omni-setup
+        with:
+          venv-name: omni
+
+      - name: Run fdx
+        shell: bash
+        run: |
+          source omni/bin/activate
+          export PYTHONPATH=$PWD
+          bash .github/scripts/run_flaky_pytest.sh \
+            pytest tests/test_model/test_fdx_ci.py -v -s -x
+        env:
+          HF_ENDPOINT: https://huggingface.co
+          OMNI_CI_MAX_ATTEMPTS: "1"
+          TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/fdx-cache/torchinductor
+
+      - name: Post-stage cleanup
+        if: always()
+        uses: ./.github/actions/omni-post-stage
+        with:
+          stage-label: fdx full duplex
+          artifact-upload-name: fdx-full-duplex-results-attempt-${{ github.run_attempt }}
+          artifact-upload-path: |
+            ${{ env.OMNI_CI_HOME }}/fdx/server.log
+            ${{ env.OMNI_CI_HOME }}/fdx/run/*.json
+            ${{ env.OMNI_CI_HOME }}/fdx/run/*.jsonl
+            ${{ env.OMNI_CI_HOME }}/fdx/run/score.md
 
   turn-based:
     name: Full-Duplex-Bench - turn based (Qwen3-Omni)
