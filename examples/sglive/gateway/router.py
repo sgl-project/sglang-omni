@@ -547,7 +547,7 @@ def instant(text: str, *, dictating: bool = False) -> dict[str, str | int] | Non
             "action": "open_app",
             "name": english_apps[app_name],
         }
-    elif not dictating and phrase in PAGE_KEYS:
+    elif not dictating and (not DESKTOP or MACOS) and phrase in PAGE_KEYS:
         return {"action": "press_key", "key": PAGE_KEYS[phrase]}
     elif (
         not dictating

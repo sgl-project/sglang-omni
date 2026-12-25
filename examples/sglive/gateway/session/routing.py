@@ -56,9 +56,14 @@ from gateway.session.speech import VAD_EARLY_S
 from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
 
 logger = logging.getLogger(__name__)
 
+PAGE_CAN_SCROLL = (
+    "document.designMode !== 'on' && !document.activeElement?.isContentEditable && "
+    "(document.activeElement === document.body || document.activeElement === document.documentElement)"
+)
 CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
@@ -763,6 +768,16 @@ class Routing:
             is_busy = self.task is not None and not self.task.done()
             recent = self.memory.recent_lines()
             shortcut = instant(text, dictating=is_same_window and is_dictating(recent))
+            browser_target = (
+                (page, page.url, self.tabs.generation)
+                if shortcut
+                and not DESKTOP
+                and (
+                    shortcut.get("key") in PAGE_KEYS.values()
+                    or shortcut["action"] in ("goto", "clear_click_marker")
+                )
+                else None
+            )
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -895,10 +910,7 @@ class Routing:
                     # note (Ruilin Gao): PageDown in a focused editor can move the caret instead of scrolling the page.
                     if MACOS and page.is_text_field(self.input_focus):
                         route = {"action": "look"}
-                    elif not DESKTOP and not await page.evaluate(
-                        "document.designMode !== 'on' && !document.activeElement?.isContentEditable && "
-                        "(document.activeElement === document.body || document.activeElement === document.documentElement)"
-                    ):
+                    elif not DESKTOP and not await page.evaluate(PAGE_CAN_SCROLL):
                         route = {"action": "look"}
                     if self.pending is not asyncio.current_task():
                         return
@@ -974,7 +986,7 @@ class Routing:
                             {"type": "ignored", "text": text, "terminal": True}
                         )
                 else:
-                    await self.fast(route, route_ms)
+                    await self.fast(route, route_ms, browser_target=browser_target)
             finally:
                 if run:
                     if not run.done():
@@ -1153,7 +1165,13 @@ class Routing:
             # The window is unknown when a client types the words.
             return typed is not None and typed == current
 
-    async def fast(self, action: dict, route_ms: float) -> None:
+    async def fast(
+        self,
+        action: dict,
+        route_ms: float,
+        *,
+        browser_target: tuple[Page, str, int] | None = None,
+    ) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
@@ -1173,6 +1191,20 @@ class Routing:
         started = time.perf_counter()
         result = {"status": "succeeded"}
         try:
+            if browser_target is not None:
+                # A field or a different tab can take focus while the action is announced.
+                if kind == "press_key" and not await page.evaluate(PAGE_CAN_SCROLL):
+                    raise PlaywrightError("Focus changed before the page key was ready")
+                if page is not self.tabs.page or browser_target != (
+                    page,
+                    page.url,
+                    self.tabs.generation,
+                ):
+                    raise PlaywrightError(
+                        "The page changed before the command was ready"
+                    )
+                if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
+                    return
             if CLIENT:
                 outcome, message = await self.act_on_client(action)
                 if outcome == "declined":
@@ -1189,6 +1221,12 @@ class Routing:
             elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
                     return
+                if (
+                    kind == "press_key"
+                    and action["key"] in PAGE_KEYS.values()
+                    and page.is_text_field(page.focus(target))
+                ):
+                    raise PlaywrightError("Focus changed before the page key was ready")
                 try:
                     await page.act(
                         target,

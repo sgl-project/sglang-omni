@@ -237,6 +237,42 @@ def test_spoken_confirmation_is_one_complete_answer(
     asyncio.run(run())
 
 
+def test_page_key_skips_desktops_without_a_focus_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "MACOS", False)
+    for client in (False, True):
+        monkeypatch.setattr(router, "CLIENT", client)
+        assert router.instant("向下翻页") is None
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_page_key_rechecks_mac_focus_before_press(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, moved: bool
+) -> None:
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "MACOS", True)
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+
+        async def observe(event: dict) -> None:
+            if moved and event["type"] == "action_started":
+                desktop.editable_focus = True
+
+        monkeypatch.setattr(gateway, "broadcast", observe)
+        try:
+            gateway.start_text("向下翻页", 0)
+            await asyncio.wait_for(gateway.pending, 3)
+            assert desktop.actions == ([] if moved else ["press_key"])
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("revised", [False, True])
 def test_an_app_name_in_partial_speech_does_not_launch_it(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch, revised: bool

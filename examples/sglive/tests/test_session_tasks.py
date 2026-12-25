@@ -1610,3 +1610,39 @@ def test_page_commands_do_not_move_an_editors_caret(
             ]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["focus", "tab", "url", "back"])
+def test_page_key_rechecks_the_page_after_announcement(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    async def run() -> None:
+        async with session("<textarea>draft</textarea>") as (gateway, client, page):
+            other = await page.context.browser.new_page()
+            gateway.tabs.pages.append(other)
+            for tab in (page, other):
+                await tab.evaluate(
+                    "() => { window.keys = []; document.onkeydown = e => keys.push(e.key) }"
+                )
+            broadcast = gateway.broadcast
+
+            async def move(event: dict) -> None:
+                await broadcast(event)
+                if event["type"] == "task":
+                    if change == "focus":
+                        await page.focus("textarea")
+                    elif change == "url":
+                        await page.evaluate("location.hash = 'changed'")
+                    else:
+                        gateway.tabs.select(1)
+                        if change == "back":
+                            gateway.tabs.select(0)
+
+            monkeypatch.setattr(gateway, "broadcast", move)
+            await ask(gateway, "向下翻页")
+            assert client.of("action")[-1]["status"] == "failed"
+            assert not client.of("done")
+            for tab in (page, other):
+                assert await tab.evaluate("keys") == []
+
+    asyncio.run(run())
