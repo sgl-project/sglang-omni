@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { protect } from './index.mjs';
 
@@ -17,9 +17,15 @@ function fixture(t) {
   writeFileSync(file, 'private');
   writeFileSync(ordinary, 'public');
   symlinkSync(file, link);
-  const fs = { processPath: path => path };
-  const methods = ['readText', 'readBytes', 'readByteRange', 'streamText', 'listDir', 'stat', 'lstat'];
-  for (const method of methods) fs[method] = path => readFileSync(path, 'utf8');
+  const fs = {
+    processPath: target => target.path,
+    lstat: (path, opts) => resolve(opts?.cwd ?? '.', path),
+  };
+  const methods = ['readText', 'readBytes', 'readByteRange', 'streamText', 'listDir', 'stat'];
+  for (const method of methods) fs[method] = target => readFileSync(target.path, 'utf8');
+  for (const name of ['writeText', 'writeBytes', 'patchText', 'editText', 'deleteFile', 'moveFile']) {
+    fs[name] = () => 'allowed';
+  }
   const subprocess = { spawn: options => options.argv, spawnTerminal: options => options.argv };
   protect({ fs, subprocess }, [root]);
   return { fs, methods, subprocess, file, link, ordinary };
@@ -29,11 +35,30 @@ test('private file checks cover aliases and respect directory boundaries', t => 
   const { fs, methods, file, link, ordinary } = fixture(t);
   for (const method of methods) {
     for (const path of [file, link, file.toUpperCase()]) {
-      assert.throws(() => fs[method](path), /Private files/);
+      assert.throws(() => fs[method]({ path }), /Private files/);
     }
-    assert.equal(fs[method](ordinary), 'public');
+    assert.equal(fs[method]({ path: ordinary }), 'public');
   }
+  assert.throws(() => fs.lstat('sample', { cwd: dirname(file) }), /Private files/);
+  assert.throws(() => fs.lstat(link), /Private files/);
+  assert.equal(fs.lstat(ordinary), ordinary);
   assert.throws(() => protect({}, []), /Missing private/);
+});
+
+test('private file guards cover new files, both move targets and absent children of aliases', t => {
+  const { fs, file, ordinary } = fixture(t);
+  const alias = ordinary + '-alias';
+  symlinkSync(dirname(file), alias);
+  const allowed = { path: ordinary };
+  for (const path of [file, join(dirname(file), 'new'), join(alias, 'nested', 'new')]) {
+    for (const name of ['writeText', 'writeBytes', 'editText', 'patchText', 'deleteFile']) {
+      assert.throws(() => fs[name]({ path }), /Private files/);
+      assert.equal(fs[name](allowed), 'allowed');
+    }
+    assert.throws(() => fs.moveFile(allowed, { path }), /Private files/);
+    assert.throws(() => fs.moveFile({ path }, allowed), /Private files/);
+  }
+  assert.equal(fs.moveFile(allowed, { path: ordinary + '.new' }), 'allowed');
 });
 
 test('commands keep the workspace policy and receive the same private roots in both modes', t => {
