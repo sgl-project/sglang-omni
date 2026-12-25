@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from copy import deepcopy
 
 import anthropic
 import httpx
+from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
@@ -26,6 +26,7 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
+from gateway.session.failures import error_code, failure_log_line, failure_sentence
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind
@@ -43,6 +44,7 @@ from gateway.session.phrases import (
     DICTATION_OFF,
     QUESTION_FILLER,
     YES_WORDS,
+    in_simplified,
     is_stop,
     match_dictation_start,
 )
@@ -53,25 +55,16 @@ from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
+logger = logging.getLogger(__name__)
+
 CONNECT_TIMEOUT_S = 5
+TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
-# The words of Playwright and of the two desktop backends for a key they do not have.
-UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
-
-
-def error_code(error: Exception) -> str:
-    """What failed, for a client that shows its own words instead of the message."""
-    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
-        return "model"
-    elif isinstance(error, PlaywrightError) and not UNKNOWN_KEY.search(str(error)):
-        return "screen"
-    else:
-        return "internal"
 
 
 class Routing:
@@ -83,8 +76,10 @@ class Routing:
     pending_audio: bytes
     pending: asyncio.Task | None
     checking_stop: bool
+    pending_asr: asyncio.Task[None] | None
     pending_text: str | None
     utterance_final: asyncio.Event | None
+    bar: BarProcess | None
     bar_progress: TaskProgress | None
     held_progress: TaskProgress | None
     task_progress: TaskProgress | None
@@ -105,6 +100,11 @@ class Routing:
         self.held_progress = self.bar_progress or self.held_progress
         self.carried = self.pending_audio = b""
         self.close_screen()
+        if self.speech and self.bar is not None:
+            # Note (Zihao Wang): typing cuts off the utterance before silence can tell the bar it ended.
+            self.bar.send({"type": "speech_stopped"})
+        else:
+            pass
         self.drop_speech()
         self.preroll.clear()
         self.silence_s = 0.0
@@ -113,9 +113,12 @@ class Routing:
         self.pending_text, self.pending_request = text, request_id
         if keep_transcript:
             # Note (Zihao Wang): check the pending transcript for a spoken stop before routing the typed replacement.
-            assert self.utterance_final is not None
+            assert self.utterance_final is not None and self.pending is not None
             self.pending_text_received = received
             self.utterance_final.set()
+            asyncio.get_running_loop().call_later(
+                TYPED_STOP_WAIT_SECONDS, self.expire_stop_check, self.pending
+            )
             return
         else:
             pass
@@ -135,6 +138,26 @@ class Routing:
             self.pending.add_done_callback(
                 lambda _: asyncio.create_task(
                     self.broadcast({"type": "ended", "request": request_id})
+                )
+            )
+
+    def expire_stop_check(self, pending: asyncio.Task[None]) -> None:
+        if (
+            self.pending is not pending
+            or self.pending_asr is not pending
+            or not self.checking_stop
+            or self.pending_text is None
+        ):
+            return
+        else:
+            # Note (Zihao Wang): starting the input over would capture a different window or a new confirmation.
+            self.checking_stop = False
+            self.pending_asr = None
+            pending.cancel()
+            assert self.utterance_final is not None
+            self.pending = asyncio.create_task(
+                self.handle_utterance(
+                    self.pending_text, self.pending_text_received, self.utterance_final
                 )
             )
 
@@ -486,7 +509,6 @@ class Routing:
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
-        self.hooks.on_task(text, since)
         self.task_target = self.input_target, self.input_focus
         self.pending = None
         self.pending_text = None
@@ -510,8 +532,13 @@ class Routing:
         request_id: str | None = None,
     ) -> None:
         REQUEST_ID.set(request_id)
+        is_recognizing = isinstance(utterance, bytes)
         try:
             from_text = isinstance(utterance, str)
+            if not from_text and self.checking_stop:
+                self.pending_asr = asyncio.current_task()
+            else:
+                pass
             if CLIENT and not self.tabs.page.ready:
                 raise PlaywrightError("The connected client does not answer calls")
             # Note (Zihao Wang): do not replace a result that arrived during speech with a recognition indicator.
@@ -534,12 +561,17 @@ class Routing:
                     elif self.pending_text is None:
                         raise
                     else:
+                        self.pending_asr = None
                         logging.warning(
                             "Routing typed input after ASR failed (%s)",
                             type(exc).__name__,
                         )
                         text = ""
                 else:
+                    if self.pending is not asyncio.current_task():
+                        return
+                    else:
+                        self.pending_asr = None
                     await self.model_answered("asr")
                 if self.pending is not asyncio.current_task():
                     return
@@ -552,6 +584,7 @@ class Routing:
                     pass
             else:
                 text = utterance
+            is_recognizing = False
             if text and self.pending is asyncio.current_task():
                 await self.route_utterance(
                     text,
@@ -582,11 +615,11 @@ class Routing:
                 if self.pending is not asyncio.current_task():
                     return
                 await final.wait()
-            message = f"{type(exc).__name__}: {exc}"
-            if self.task is asyncio.current_task():
-                await self.hooks.on_task_error(message)
+            if settings.supervised and settings.native_client:
+                logger.warning(failure_log_line(exc))
+                message = failure_sentence(exc, is_recognizing, self.chinese)
             else:
-                pass
+                message = f"{type(exc).__name__}: {exc}"
             await self.broadcast(
                 {
                     "type": "error",
@@ -600,6 +633,10 @@ class Routing:
                 }
             )
         finally:
+            if self.pending_asr is asyncio.current_task():
+                self.pending_asr = None
+            else:
+                pass
             if self.task is asyncio.current_task():
                 self.task_progress = None
             else:
@@ -657,7 +694,7 @@ class Routing:
                     self.mark_speech_consumed(
                         "Confirmation was already handled by voice."
                     )
-                pending.set_result(bool(YES_WORDS.fullmatch(text)))
+                pending.set_result(bool(YES_WORDS.fullmatch(in_simplified(text))))
                 return
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
             # another client, so its words only decline and then run as a request.
@@ -672,7 +709,7 @@ class Routing:
             await self.commit_transcript(text, partial)
             if not self.owns_question(question_id, pending):
                 return
-            if QUESTION_FILLER.fullmatch(text):
+            if QUESTION_FILLER.fullmatch(in_simplified(text)):
                 await self.broadcast(
                     {"type": "ignored", "text": text, "reason": "filler"}
                 )
@@ -721,6 +758,7 @@ class Routing:
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
+            is_busy = self.task is not None and not self.task.done()
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -729,7 +767,7 @@ class Routing:
                 and not CLIENT
                 and progress is None
                 and instant(text) is None
-                and not (self.task and not self.task.done())
+                and not is_busy
             ):
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
                 # adoption too, so a discarded run leaves no trace in the memory or the client.
@@ -759,6 +797,7 @@ class Routing:
                     EXECUTOR_REASONING,
                     is_same_window,
                     **({"allow_progress": True} if progress is not None else {}),
+                    **({"allow_stop": True} if is_busy else {}),
                 )
                 draft = None
                 try:
@@ -821,6 +860,13 @@ class Routing:
                                 "reason": "stale_progress",
                             }
                         )
+                    return
+                elif route["action"] == "stop":
+                    if not from_text:
+                        self.mark_speech_consumed("Task stopped (voice).")
+                    else:
+                        pass
+                    await self.stop("voice", since)
                     return
                 elif route["action"] == "ignore":
                     self.pending_text = None
@@ -1004,7 +1050,7 @@ class Routing:
             else:
                 pass
             # The few editing words that stay commands inside the mode; everything else is text.
-            phrase = text.strip().rstrip("。.!！ ")
+            phrase = in_simplified(text.strip().rstrip("。.!！ "))
             editing_key: str | None
             if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
                 editing_key = shortcut_key("z")
@@ -1040,9 +1086,10 @@ class Routing:
 
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""
-        if leaving := DICTATION_OFF.search(text.replace("\u00a0", " ")):
+        simplified = in_simplified(text)
+        if leaving := DICTATION_OFF.search(simplified.replace("\u00a0", " ")):
             return text[: leaving.start()]
-        elif not DICTATION_MENTION.search(text):
+        elif not DICTATION_MENTION.search(simplified):
             return None
         else:
             pass
@@ -1125,6 +1172,7 @@ class Routing:
                         stopped=self.executor.stopped,
                         expected_hits=self.executor.approved_desktop_hits,
                         expected_text_focus=self.executor.approved_desktop_text_focus,
+                        accept_rebuilt_field=self.executor.approved_rebuilt_field,
                     )
                 except Unanswered as exc:
                     # Note (Jiaxin Deng): a slow app still comes to the front by itself; unanswered typing stays an error.
@@ -1181,14 +1229,14 @@ class Routing:
             }
         )
         # Fast actions already record their result in memory as an action.
-        done = {
-            "type": "done",
-            "status": "completed",
-            "answer": "",
-            "dictation": self.dictating,
-        }
-        await self.hooks.on_executor_event(done)
-        await self.broadcast(done)
+        await self.broadcast(
+            {
+                "type": "done",
+                "status": "completed",
+                "answer": "",
+                "dictation": self.dictating,
+            }
+        )
 
     async def act_on_client(self, action: dict) -> tuple[str, str]:
         outcome, message = client_result(await self.tabs.page.act(action))
