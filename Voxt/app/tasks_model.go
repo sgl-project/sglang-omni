@@ -147,14 +147,14 @@ func (a *app) taskModelProblem(item *taskItem) *taskFixViewState {
 		if available, ok := a.selectableTaskModel(item.model.Provider); !ok || available != item.model {
 			return &taskFixViewState{Text: i18n.T("The original model is no longer available. Start a new task instead."), Warn: true, Progress: -1}
 		}
-		message = i18n.T("To continue this task, switch back to %s in Lab → Experiments.", taskModelLabel(item.model))
+		message = i18n.T("To continue this task, switch back to %s in Settings › General.", taskModelLabel(item.model))
 		if item.model.BaseURL != "" {
 			message += " " + item.model.BaseURL
 		}
 	case model.Provider != "":
 		p, exists := providers.Setup(a.prefs, model.Provider)
 		if current, ok := taskModelOf(p); !exists || !ok || current != model {
-			message = i18n.T("The selected model or address changed. Choose a model again in Lab → Experiments.")
+			message = i18n.T("The selected model or address changed. Choose a model again in Settings › General.")
 		}
 	default:
 		// The official route shares llm.deepseek with Language models.

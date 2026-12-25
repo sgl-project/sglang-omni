@@ -86,7 +86,7 @@ func TestCardSelectionGoesWithAFollowUp(t *testing.T) {
 	}
 }
 
-// TestSlowCapsuleGrows: "Use transcript" comes with time alone, and the
+// TestSlowCapsuleGrows: × comes with time alone, and the
 // window grows to it.
 func TestSlowCapsuleGrows(t *testing.T) {
 	a, _, _ := newTestApp(t)
@@ -95,9 +95,9 @@ func TestSlowCapsuleGrows(t *testing.T) {
 	snap(a, s)
 	a.overlaySync()
 	word := a.ov.w
-	a.sess.StoppedAt = now.Add(-pillSkipAfter)
+	a.sess.StoppedAt = now.Add(-pillSlowAfter)
 	a.refreshSessionOverlay(time.Now()) // a frame, two seconds on
 	if a.ov.w <= word {
-		t.Errorf("the capsule stays %d wide with Use transcript", a.ov.w)
+		t.Errorf("the capsule stays %d wide with ×", a.ov.w)
 	}
 }

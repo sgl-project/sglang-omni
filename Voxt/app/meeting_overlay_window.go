@@ -63,10 +63,11 @@ func (a *app) rebuildMeetingOverlay() {
 	if ended {
 		snap = after.snap
 	}
+	auto, _ := a.automaticMeetingTarget()
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, meetingCardInput{
 		App: a.callAppName(), Collapsed: a.prefs.Features.Meeting.Collapsed,
 		CaptionsTop: a.prefs.Features.Meeting.CaptionsTop, OnlyTranslation: a.prefs.Features.Meeting.OnlyTranslation, Question: a.meetOvUI.question,
-		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font),
+		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto,
 	})
 	if ended && after.closed {
 		a.meetOvView.Visible = false

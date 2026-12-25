@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -542,5 +543,30 @@ func TestAnswerCardKeysReadOnlySelection(t *testing.T) {
 		if _, ok := tt.Find(label); ok {
 			t.Errorf("the read-only card shows %s", label)
 		}
+	}
+}
+
+// TestReturnGoesToAFieldClickedLater: a replacement over Voxt's own text has
+// Return until the user clicks into a text field of Voxt.
+func TestReturnGoesToAFieldClickedLater(t *testing.T) {
+	a, fs, tt := newTestApp(t)
+	a.navigate("/lab-transcribe")
+	frames(tt)
+	snap(a, session.Snapshot{ID: "over", State: session.Recording})
+	snap(a, session.Snapshot{ID: "over", State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonCard})
+	a.answer.target = proto.App{PID: os.Getpid(), BundleID: selfBundleID}
+	a.front = a.answer.target
+	a.syncHotkeys()
+	if _, insertID := configuredCardKeys(fs); insertID == "" {
+		t.Fatal("Return is not the card's")
+	}
+	a.navigate("/dictionary")
+	a.openDictionaryTerm("") // its first field takes the focus
+	frames(tt)
+	if !a.textFocused() {
+		t.Fatalf("no field has the focus: %q", tt.Texts())
+	}
+	if _, insertID := configuredCardKeys(fs); insertID != "" {
+		t.Error("Return is still the card's")
 	}
 }

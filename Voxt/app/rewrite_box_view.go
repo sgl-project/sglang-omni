@@ -176,6 +176,15 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 						if voiceIconButton(context.Key("box-copy"), cardCopyLabel(card), card.CopyTooltip, icon, true) {
 							actions.card.copyAnswer()
 						}
+						if card.CanInsert && !card.ReadOnly {
+							label := i18n.T("Insert")
+							if card.Replace {
+								label = i18n.T("Replace")
+							}
+							if voiceIconButton(context.Key("box-insert"), label, label, icons.LineInsert, true) {
+								actions.card.insertAnswer()
+							}
+						}
 					})
 				}
 			}

@@ -295,4 +295,4 @@ Meeting card	L	TestMeetingStopSavesAtOnce	none
 Meeting card	L	TestMeetingCardAfterTheEnd	none
 Meeting card	L	TestMeetingCardFrame	Dragging the real window is checked by hand only
 Meeting card	L	TestPresentationStartsWithCaptions	none
-Meeting card	L	TestDetectedCallIsNoVoiceMemo	none
+Meeting card	L	TestMeetingIsNoVoiceMemoUnasked	none

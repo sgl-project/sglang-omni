@@ -131,25 +131,6 @@ func pillLanguage(c *ui.Context, pill *sessionPillViewState, actions sessionOver
 	}
 }
 
-// pillTextButton is a word button on the row ("Use transcript"): plain
-// text.secondary, no fill until hovered, 10 either side, as
-// recordingPillRow counts it; with shrink it gives way when the row is
-// full (the thinking level).
-func pillTextButton(c *ui.Context, key, label string, shrink bool) bool {
-	k := tok(c.Theme())
-	button := ui.ButtonBase(c.Key(key)).Height(layout.CtrlBtn).Padding(0, 10).Radius(vRadiusControl).Center().Shrink(0).Label(label)
-	if shrink {
-		button.Shrink(1).MinWidth(0)
-	}
-	color := k.Text70
-	if button.Hovered() {
-		color = k.Ink(1)
-	}
-	return button.Children(func() {
-		ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(color).SingleLine().Ellipsis(" ").Shrink(1).MinWidth(0)
-	}).Clicked()
-}
-
 // pillControls are the row's end: × (its tooltip names the cancel
 // shortcut), and
 // while it records the green stop square, the state's one green; only

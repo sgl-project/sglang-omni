@@ -35,7 +35,6 @@
       "heard": false,
       "starting": true,
       "waiting": "mic",
-      "can_skip": false,
       "can_think": false,
       "cancel_tip": "Cancel Esc"
     }

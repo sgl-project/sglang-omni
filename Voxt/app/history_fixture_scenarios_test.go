@@ -245,7 +245,7 @@ func historyFixtureProblemCodes() []string {
 		session.ProblemNoASR, session.ProblemSpeechWait, session.ProblemMicrophone, session.ProblemDevice,
 		session.ProblemHelper, session.ProblemASR, session.ProblemLLM, session.ProblemNoSpeech,
 		session.ProblemTooShort, session.ProblemNoLLM, session.ProblemEmpty, session.ProblemTruncated,
-		session.ProblemUnsupported, session.ProblemInternal, session.ProblemNoWords, session.ProblemMicMuted, session.ProblemMicQuiet,
+		session.ProblemUnsupported, session.ProblemInternal, session.ProblemNoWords, session.ProblemMicMuted,
 	}
 }
 

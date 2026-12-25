@@ -13,7 +13,6 @@
       "live_text": "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划",
       "elapsed_text": "0:00",
       "thinking_label": "Thinking level: Off",
-      "skip_label": "Use transcript",
       "levels": [
         0,
         0,
@@ -36,9 +35,8 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": true,
       "can_think": true,
-      "cancel_tip": "Cancel Esc"
+      "cancel_tip": "Cancel"
     },
     "menu": {
       "kind": "pill-thinking",
