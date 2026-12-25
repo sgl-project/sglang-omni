@@ -249,8 +249,132 @@ def test_a_request_during_the_warm_up_is_served_and_ends_it(
             gateway.start_text("Submit it with the keyboard", 0.0)
             await until(lambda: page.keyboard.press.await_count)
             assert "stopped" in await warm_up_line(capsys)
+            # The router answered the request. Only a task that looks asks the executor.
+            assert gateway.loading_models == (
+                () if is_routed_at_once else ("executor",)
+            )
         assert len(models.routes) == 2
         assert all("Submit it" in str(body) for body in models.steps)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("tool", ["type_words", "press_key"])
+def test_the_question_about_leaving_dictation_takes_the_router_out_of_loading(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    page: AsyncMock,
+    tool: str,
+) -> None:
+    """The router has no press_key for dictated words, so that reply cannot be read."""
+
+    async def run() -> None:
+        models = ModelServer()
+        models.is_stuck = True
+        models.route = {"content": f"<function={tool}></function>"}
+        gateway = await make_gateway(monkeypatch, models)
+        async with server.lifespan(server.app):
+            await until(lambda: models.routes)
+            gateway.dictating = True
+            # Dictated words go to the router only when they mention dictation, and no other request follows.
+            gateway.start_text("How do I turn dictation off?", 0.0)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert "stopped" in await warm_up_line(capsys)
+            assert len(models.routes) == 2
+            assert gateway.loading_models == ("executor",)
+
+    asyncio.run(run())
+
+
+def test_a_reply_to_the_user_that_cannot_be_read_takes_the_router_out_of_loading(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
+) -> None:
+    async def run() -> None:
+        models = ModelServer()
+        models.is_stuck = True
+        models.route = {"content": "<function=press_key></function>"}
+        gateway = await make_gateway(monkeypatch, models)
+        async with server.lifespan(server.app):
+            await until(lambda: models.routes)
+            gateway.start_text("Submit it with the keyboard", 0.0)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert "stopped" in await warm_up_line(capsys)
+            errors = [
+                call.args[0]
+                for call in gateway.broadcast.await_args_list
+                if call.args[0].get("type") == "error"
+            ]
+            assert len(errors) == 1 and page.keyboard.press.await_count == 0
+            assert gateway.loading_models == ("executor",)
+
+    asyncio.run(run())
+
+
+def test_speech_recognised_for_the_user_takes_asr_out_of_loading(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
+) -> None:
+    class SlowFirstRecognition(ModelServer):
+        async def respond(self, request: httpx.Request) -> httpx.Response:
+            if not request.url.path.endswith("/audio/transcriptions"):
+                return await super().respond(request)
+            self.recordings.append(request.content)
+            if len(self.recordings) == 1:
+                await asyncio.Event().wait()
+            else:
+                pass
+            return httpx.Response(200, json={"text": "Submit it with the keyboard"})
+
+    async def run() -> None:
+        models = SlowFirstRecognition()
+        models.is_stuck = True
+        gateway = await make_gateway(monkeypatch, models)
+        async with server.lifespan(server.app):
+            await until(lambda: models.routes and models.recordings)
+            assert "asr" in gateway.loading_models
+            await gateway.on_mic(array("h", [10000, -10000] * 1024).tobytes())
+            for _ in range(5):
+                await gateway.on_mic(bytes(4096))
+            await until(lambda: page.keyboard.press.await_count)
+            assert "stopped" in await warm_up_line(capsys)
+            assert len(models.recordings) == 2
+            assert gateway.loading_models == ("executor",)
+            assert gateway.ready_models == ()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("kind", "is_reply"),
+    [
+        ("action", True),
+        ("declined", True),
+        ("assistant_message", True),
+        ("done", True),
+        ("question", True),
+        ("action_started", False),
+        ("phase", False),
+        ("screen_upload", False),
+    ],
+)
+def test_any_reply_of_the_vision_model_takes_the_executor_out_of_loading(
+    monkeypatch: pytest.MonkeyPatch, kind: str, is_reply: bool
+) -> None:
+    """A task that ended without an action left the executor loading."""
+
+    async def run() -> None:
+        gateway = await make_gateway(monkeypatch, ModelServer())
+        for vision in (False, True):
+            gateway.loading_models = ("executor",)
+            executor = gateway.make_executor(vision, AsyncMock())
+            if kind == "question":
+                with pytest.raises(asyncio.CancelledError):
+                    await executor.ask("Which one?")
+            else:
+                await executor.emit({"type": kind})
+            assert gateway.loading_models == (
+                () if vision and is_reply else ("executor",)
+            )
+        await gateway.http.aclose()
 
     asyncio.run(run())
 
@@ -483,14 +607,24 @@ def test_models_ready_is_sent_after_warm_up_and_replayed_on_late_connect(
             early_task = asyncio.create_task(server.client_socket(early_socket))
             await until(lambda: early_socket in gateway.clients)
             assert gateway.ready_models == ()
-            assert early_events == [{"type": "ready", "screen": "browser"}]
+            waiting = {
+                "type": "models_ready",
+                "models": [],
+                "loading": ["router", "executor", "asr"],
+            }
+            assert early_events == [{"type": "ready", "screen": "browser"}, waiting]
 
             release_asr.set()
             await until(
                 lambda: early_events
                 == [
                     {"type": "ready", "screen": "browser"},
-                    {"type": "models_ready", "models": ["asr"]},
+                    waiting,
+                    {
+                        "type": "models_ready",
+                        "models": ["asr"],
+                        "loading": ["router", "executor"],
+                    },
                 ]
             )
             assert gateway.ready_models == ("asr",)
@@ -610,26 +744,28 @@ def test_user_request_while_loading_does_not_claim_unanswered_models_ready(
             else:
                 await until(lambda: models.routes)
 
-            gateway.start_text("Submit it with the keyboard", 0.0)
+            gateway.start_text("Submit it with the keyboard", 0.0, "first")
             await until(lambda: page.keyboard.press.await_count)
             assert "stopped" in await warm_up_line(capsys)
             assert gateway.ready_models == expected
             ready_events = [e for e in early_events if e["type"] == "models_ready"]
-            if expected:
-                assert ready_events[-1] == {
-                    "type": "models_ready",
-                    "models": list(expected),
-                }
-                assert all(set(e["models"]) <= set(expected) for e in ready_events)
-            else:
-                assert ready_events == []
+            # The request went to the router, which has answered it; the executor was never asked again.
+            # The event is about no request, so it does not carry the id of this one.
+            last = {
+                "type": "models_ready",
+                "models": list(expected),
+                "loading": ["executor"],
+            }
+            assert ready_events[-1] == last
+            assert all(set(e["models"]) <= set(expected) for e in ready_events)
 
             late_task = asyncio.create_task(server.client_socket(late_socket))
             await until(lambda: late_socket in gateway.clients)
-            expected_late = [{"type": "ready", "screen": "browser"}]
-            if expected:
-                expected_late.append({"type": "models_ready", "models": list(expected)})
-            assert late_events == expected_late
+            # The request may still end while the late client connects.
+            assert [event for event in late_events if "request" not in event] == [
+                {"type": "ready", "screen": "browser"},
+                last,
+            ]
 
             early_disconnect.set()
             late_disconnect.set()
@@ -707,12 +843,16 @@ def test_models_ready_reports_only_models_that_answered(
                 }
                 assert all(set(call["models"]) <= set(expected) for call in ready_calls)
             else:
-                assert ready_calls == []
+                assert all(call["models"] == [] for call in ready_calls)
+            # A model that cannot be reached is not loading either.
+            assert gateway.loading_models == ()
+            assert all("loading" not in call for call in ready_calls[-1:])
+            assert (case == "hosted") == (ready_calls == [])
 
     asyncio.run(run())
 
 
-def test_cancelled_warm_up_on_shutdown_does_not_emit_models_ready(
+def test_cancelled_warm_up_on_shutdown_reports_no_model_ready(
     monkeypatch: pytest.MonkeyPatch, page: AsyncMock
 ) -> None:
     class StuckAllServer(ModelServer):
@@ -728,13 +868,13 @@ def test_cancelled_warm_up_on_shutdown_does_not_emit_models_ready(
         async with server.lifespan(server.app):
             await until(lambda: models.routes)
             assert gateway.ready_models == ()
-        assert gateway.ready_models == ()
+        assert gateway.ready_models == gateway.loading_models == ()
         ready_calls = [
             call.args[0]
             for call in gateway.broadcast.await_args_list
             if call.args and call.args[0].get("type") == "models_ready"
         ]
-        assert ready_calls == []
+        assert all(call["models"] == [] for call in ready_calls)
 
     asyncio.run(run())
 
@@ -822,7 +962,7 @@ def test_late_connect_does_not_miss_model_ready_during_handshake(
             event = json.loads(text)
             if event["type"] != "frame":
                 events.append(event)
-            if event == {"type": "models_ready", "models": ["asr"]}:
+            if event.get("models") == ["asr"]:
                 handshake_paused.set()
                 await resume_handshake.wait()
 
@@ -843,7 +983,11 @@ def test_late_connect_does_not_miss_model_ready_during_handshake(
             await until(lambda: socket in gateway.clients)
             assert events == [
                 {"type": "ready", "screen": "browser"},
-                {"type": "models_ready", "models": ["asr"]},
+                {
+                    "type": "models_ready",
+                    "models": ["asr"],
+                    "loading": ["router", "executor"],
+                },
                 {"type": "models_ready", "models": ["router", "executor", "asr"]},
             ]
             disconnect.set()

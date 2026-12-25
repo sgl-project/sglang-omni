@@ -173,6 +173,14 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     ) + description
 
 
+def feedback_label(status: str, chinese: bool) -> str:
+    return {
+        "no_effect": "屏幕未发生变化" if chinese else "No visible change",
+        "skipped": "已跳过操作" if chinese else "Action skipped",
+        "failed": "操作失败" if chinese else "Action failed",
+    }.get(status, "正在检查操作" if chinese else "Checking the action")
+
+
 def panel_anchor(
     origin: tuple[float, float],
     panel_size: tuple[float, float],
@@ -295,6 +303,11 @@ class Bar:
                 if message_kind == "question":
                     self.phase = Phase.WORKING
                     self.status = "等待回复" if chinese else "Waiting for your reply"
+                elif event.get("requested"):
+                    # Note (Zihao Wang): typing over microphone input ends the utterance without a silence event.
+                    self.is_hearing = False
+                else:
+                    pass
         elif kind == "question_answered":
             if type(event.get("id")) is int and event["id"] == self.question_id:
                 self.assistant_text, self.assistant_kind, self.question_id = (
@@ -401,13 +414,8 @@ class Bar:
             else:
                 self.phase, self.status = Phase.IDLE, f"✓ {description}"
         elif kind == "action_feedback":
-            feedback = event.get("status")
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
-            label = {
-                "no_effect": "屏幕未发生变化" if chinese else "No visible change",
-                "skipped": "已跳过操作" if chinese else "Action skipped",
-                "failed": "操作失败" if chinese else "Action failed",
-            }.get(feedback, "正在检查操作" if chinese else "Checking the action")
+            label = feedback_label(str(event.get("status")), chinese)
             self.status = (
                 f"{label} · {event['message']}" if event.get("message") else label
             )
@@ -437,6 +445,10 @@ class Bar:
                 self.status = f"{label} · {answer}" if answer else label
             elif answer or not completed_by_action:
                 self.status = f"✓ {answer or ('已完成' if chinese else 'Done')}"
+        elif kind == "ignored" and event.get("reason") == "stale_progress":
+            # Note (Zihao Wang): the task can finish while the progress question is being transcribed.
+            self.is_hearing = False
+            return self.view()
         elif kind == "ignored" and (
             (
                 not self.is_looking
