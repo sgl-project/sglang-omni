@@ -93,6 +93,20 @@ func open(ctx context.Context, c *Client, h http.Header, p protocol, req asr.Str
 	go s.read()
 	for _, m := range p.start() {
 		if err := conn.Write(ctx, websocket.MessageText, m); err != nil {
+			// Prefer a structured server error frame (e.g. bare DashScope InvalidParameter)
+			// over the secondary write failure when s.read() or the peer closed the socket.
+			wait := time.NewTimer(250 * time.Millisecond)
+			select {
+			case serr := <-s.startc:
+				wait.Stop()
+				if serr != nil {
+					s.Close()
+					return nil, serr
+				}
+			case <-wait.C:
+			case <-ctx.Done():
+				wait.Stop()
+			}
 			e := asr.WSError(ctx, ID, err)
 			s.Close()
 			return nil, e
