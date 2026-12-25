@@ -18,7 +18,7 @@ from gateway.executor import screen, targets
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
-from PIL import Image
+from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -2716,6 +2716,151 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     assert page.act.await_count == 10
     assert ("BATCH COUNT: 3" in prompts[3]) == (not switch_window)
     assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
+
+
+def two_acts_on_a_mac(
+    monkeypatch, second: str, draw, controls=(), hit: str = "", replies=()
+) -> tuple[Mock, list[str], AsyncMock]:
+    """Runs a reply that clicks at 100 100 and then does second. draw(acts) is the screen after so many acts."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    page, prompts = Mock(), []
+    page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.apps_on_other_screens.return_value = []
+    page.title = AsyncMock(return_value="Mail")
+    page.act = AsyncMock(return_value=None)
+    page.page_ready = AsyncMock(return_value=False)
+    page.elements = AsyncMock(return_value=list(controls))
+    page.in_place = Mock(return_value=True)
+    page.action_hits = AsyncMock(
+        side_effect=lambda *_: (("element", hit),) if page.act.await_count else ()
+    )
+    page.security_switch.return_value = None
+    page.buttons_within.return_value = []
+    page.presses_checkout.return_value = False
+    page.same_hits.return_value = True
+
+    async def screenshot(**_) -> bytes:
+        output = io.BytesIO()
+        draw(page.act.await_count).save(output, "JPEG")
+        return output.getvalue()
+
+    page.screenshot = AsyncMock(side_effect=screenshot)
+    lines = iter([f"click 100 100 Mail\n{second}\n", *replies, "done over\n"])
+
+    async def deltas(self, *args):
+        prompts.append(str(args[-1]))
+        yield next(lines)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    confirm = AsyncMock(return_value=False)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), confirm)
+    actor.may_act.set()
+    asyncio.run(actor.run("read the mail"))
+    return page, prompts, confirm
+
+
+def acts_of(page: Mock) -> list[str]:
+    return [call.args[1]["action"] for call in page.act.await_args_list]
+
+
+LATER_ACTS = [
+    "click 700 600 Old",
+    "double 700 600 Old",
+    "drag 700 600 900 600 Old",
+    "drag 300 900 700 600 Old",
+]
+
+
+def new_page(acts: int) -> Image.Image:
+    """The first act opens another page."""
+    image = Image.new("RGB", (1280, 800), "white")
+    if acts:
+        ImageDraw.Draw(image).rectangle((860, 460, 940, 500), fill="black")
+    return image
+
+
+def new_corner(acts: int) -> Image.Image:
+    """The first act changes only what is around itself."""
+    image = Image.new("RGB", (1280, 800), "white")
+    if acts:
+        ImageDraw.Draw(image).rectangle((100, 60, 180, 100), fill="black")
+    return image
+
+
+@pytest.mark.parametrize("second", LATER_ACTS)
+def test_mac_does_no_later_act_where_the_reply_changed_the_screen(
+    monkeypatch, second: str
+) -> None:
+    """The second click of a reply opened old mails and pressed Compose on a page the model had not seen."""
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, second, new_page)
+    assert acts_of(page) == ["click"]
+    assert "SKIPPED: the screen" in prompts[1]
+
+
+@pytest.mark.parametrize("second", LATER_ACTS)
+def test_mac_does_a_later_act_where_nothing_changed(monkeypatch, second: str) -> None:
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, second, new_corner)
+    assert len(acts_of(page)) == 2
+    assert "SKIPPED" not in prompts[1]
+
+
+def test_mac_checks_a_listed_control_without_a_screenshot(monkeypatch) -> None:
+    control = {"role": "button", "name": "Old", "rect": (850, 450, 950, 510)}
+    page, *_ = two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_page, [control])
+    listed = page.screenshot.await_count
+    assert acts_of(page) == ["click", "click"]
+    page, *_ = two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
+    assert page.screenshot.await_count == listed + 1
+
+
+def test_mac_replies_that_each_get_one_act_done_do_not_end_the_request(
+    monkeypatch,
+) -> None:
+    """Each stroke of a drawing starts where the one before ended."""
+
+    def drawing(acts: int) -> Image.Image:
+        image = Image.new("RGB", (1280, 800), "white")
+        for i in range(acts):
+            ImageDraw.Draw(image).rectangle(
+                (850 + 9 * i, 440, 855 + 9 * i, 520), fill="black"
+            )
+        return image
+
+    stroke = "drag 700 600 720 600 line"
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch, stroke, drawing, replies=[f"{stroke}\n{stroke}\n"] * 5
+    )
+    assert acts_of(page) == ["click"] + ["drag"] * 5
+    assert len(prompts) == 7
+
+
+def test_mac_does_no_later_act_without_a_screenshot(monkeypatch) -> None:
+    done = []
+
+    def broken(acts: int) -> Image.Image:
+        done.append(acts)
+        if acts:
+            raise PlaywrightError("The screen could not be captured")
+        return new_page(0)
+
+    with pytest.raises(PlaywrightError, match="could not be captured"):
+        two_acts_on_a_mac(monkeypatch, "click 700 600 Old", broken)
+    assert max(done) == 1
+
+
+@pytest.mark.parametrize("name", ["Send", "Delete"])
+def test_mac_asks_before_a_later_click_on_a_risky_button(
+    monkeypatch, name: str
+) -> None:
+    """By the name of what is there now, not by the name that the model expects."""
+    page, _, confirm = two_acts_on_a_mac(
+        monkeypatch, "click 700 600 Old", new_corner, hit=name
+    )
+    assert acts_of(page) == ["click"]
+    confirm.assert_awaited_once()
+    assert confirm.await_args.args[0]["target"] == name
 
 
 def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
