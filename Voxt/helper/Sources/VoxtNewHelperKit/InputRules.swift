@@ -269,6 +269,8 @@ public extension PasteParams {
     init(typing text: String, verifyMs: Int) {
         self.text = text
         self.verifyMs = verifyMs
+        // Note (Jiaxin Deng): a slow app may read the clipboard late, so it has as long as after a dictation: 1000 ms of checks and 500 ms.
+        restoreDelayMs = max(0, 1500 - verifyMs)
     }
 }
 

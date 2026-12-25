@@ -74,6 +74,10 @@ public enum PasteChecker {
         return PasteCheck.unchanged
     }
 
+    /// Whether the text stays on the clipboard for a manual paste. typing: a
+    /// model wrote it, so the user has no use for it and gets the old clipboard back.
+    public static func keepsText(_ check: String?, typing: Bool) -> Bool { check == PasteCheck.unchanged && !typing }
+
     public static let minimumRestoreMs = 150.0
 
     /// A caret can move before the editor reads ⌘V. Only a value change allows early restoration.

@@ -430,11 +430,10 @@ final class TextIO: @unchecked Sendable {
             }
         }
 
-        // Leave an unchanged field's result on the clipboard for a manual paste.
         var result = PasteResult(posted: true, restored: false, clipboardTaken: false, ms: 0,
                                  check: check, checkMs: checkMs, field: field, secureInput: secure,
                                  pressSkipped: pressSkipped ? true : nil)
-        if restore && unchanged {
+        if restore && PasteChecker.keepsText(check, typing: hook != nil) {
             if await board.keep(ours) { result.kept = true }
         } else if restore {
             let elapsed = monotonicMs() - posted
