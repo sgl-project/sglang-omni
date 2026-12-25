@@ -47,6 +47,29 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.addAsyncCleanup(self.gateway.http.aclose)
 
+    async def test_transcription_labels_only_nonempty_qwen_vocabulary(self) -> None:
+        for model, vocabulary, expected in (
+            ("Qwen3-ASR-0.6B", "Chrome, Safari", "Keywords: Chrome, Safari"),
+            ("Qwen3-ASR-0.6B", "", None),
+            ("whisper-1", "Chrome, Safari", None),
+        ):
+            with (
+                self.subTest(model=model, vocabulary=vocabulary),
+                patch.object(speech, "ASR_MODEL", model),
+                patch.object(speech, "VOCABULARY", vocabulary),
+                patch.object(self.gateway.http, "post") as post,
+            ):
+                post.return_value = httpx.Response(
+                    200,
+                    json={"text": "打开 Chrome"},
+                    request=httpx.Request("POST", "http://asr"),
+                )
+                self.assertEqual(
+                    await self.gateway.transcribe(bytes(3200)), "打开 Chrome"
+                )
+                post.assert_awaited_once()
+                self.assertEqual(post.await_args.kwargs["data"].get("prompt"), expected)
+
     async def send(self, event: dict[str, str | int | bool]) -> None:
         socket = AsyncMock()
         socket.headers = {}
