@@ -57,6 +57,9 @@ elif sys.platform == "win32":
     from gateway.desktop.windows import on_physical_input
 
 
+FieldValue = str | bool | None | tuple[int, int, int, int]
+
+
 @dataclass
 class Desktop:
     window: int = 1
@@ -122,6 +125,7 @@ class Desktop:
         stopped=None,
         expected_hits=None,
         expected_text_focus=None,
+        accept_rebuilt_field=False,
         listed_controls=(),
     ) -> None:
         self.actions.append(action["action"])
@@ -5249,6 +5253,77 @@ def test_typing_keeps_the_field_checked_before_dispatch(
         assert events.count("key") == 1
 
 
+class RebuiltField:
+    """A page whose rebuild replaces its text field with a new element, as React does when a key of the field changes."""
+
+    def __init__(self, change: dict[str, FieldValue]) -> None:
+        self.change = change
+        self.focused = "field 0"
+        self.elements = {
+            "field 0": {
+                "AXRole": "AXTextField",
+                "AXDescription": None if "unnamed_before" in change else "Search",
+                "AXValue": None if "unreadable_before" in change else "draft",
+                "AXWindow": "window",
+                "AXParent": "page",
+                "rect": (10, 10, 90, 30),
+                "writable": True,
+            },
+            "page": {"AXRole": "AXWebArea", "AXURL": "https://shop.test/"},
+            "reloaded page": {"AXRole": "AXWebArea", "AXURL": "https://shop.test/"},
+        }
+
+    def rebuild(self) -> None:
+        old = self.focused
+        self.focused = f"field {int(old.split()[1]) + 1}"
+        self.elements[self.focused] = {**self.elements[old], **self.change}
+        if "AXURL" in self.change:
+            self.elements["page"]["AXURL"] = self.change["AXURL"]
+        else:
+            pass
+        if "old_stays" not in self.change:
+            self.elements[old] = None
+        else:
+            pass
+
+    def read(self, element: str, name: str, out: None) -> tuple[int, FieldValue]:
+        if self.elements[element] is None and "old_is_slow" in self.change:
+            return ax.AX.kAXErrorCannotComplete, None
+        elif self.elements[element] is None:
+            return ax.AX.kAXErrorInvalidUIElement, None
+        else:
+            value = self.elements[element].get(name)
+            return (ax.AX.kAXErrorNoValue if value is None else 0), value
+
+    def read_focus(self, pid: int) -> str:
+        if "rebuilt_again" in self.change and self.focused != "field 0":
+            self.rebuild()
+        else:
+            pass
+        return self.focused
+
+    def install(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        page: macos.DesktopPage,
+        target: macos.Target,
+    ) -> None:
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "MACOS", True)
+        monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+        monkeypatch.setattr(page, "foreground", lambda: target)
+        monkeypatch.setattr(ax, "focus", self.read_focus)
+        monkeypatch.setattr(
+            ax, "bounds", lambda element: self.elements[element]["rect"]
+        )
+        monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", self.read)
+        monkeypatch.setattr(
+            ax.AX,
+            "AXUIElementIsAttributeSettable",
+            lambda element, name, out: (0, self.elements[element]["writable"]),
+        )
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize("moment", ["approval", "typing", "paste"])
 @pytest.mark.parametrize(
@@ -5261,6 +5336,8 @@ def test_typing_keeps_the_field_checked_before_dispatch(
         ({"old_is_slow": True}, False),
         ({"AXDescription": "Recipient"}, False),
         ({"AXDescription": None, "unnamed_before": True}, False),
+        ({"AXValue": "draft for another person"}, False),
+        ({"unreadable_before": True}, False),
         ({"AXRole": "AXTextArea"}, False),
         ({"rect": (10, 60, 90, 80)}, False),
         ({"AXWindow": "other window"}, False),
@@ -5273,105 +5350,159 @@ def test_typing_keeps_the_field_checked_before_dispatch(
 def test_typing_goes_on_in_a_field_that_its_page_rebuilt(
     quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
     monkeypatch: pytest.MonkeyPatch,
-    change: dict[str, str | bool | None | tuple[int, int, int, int]],
+    change: dict[str, FieldValue],
     types: bool,
     moment: str,
 ) -> None:
     """A search box that opened its suggestions and rebuilt itself was never typed into: every look ended in a changed focus."""
-    patch_all(monkeypatch, "executor", "DESKTOP", True)
-    patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, events = quartz_page
-    field = {
-        "AXRole": "AXTextField",
-        "AXDescription": None if "unnamed_before" in change else "Search",
-        "AXWindow": "window",
-        "AXParent": "page",
-        "rect": (10, 10, 90, 30),
-        "writable": True,
-    }
-    elements = {
-        "field 0": field,
-        "page": {"AXRole": "AXWebArea", "AXURL": "https://shop.test/"},
-        "reloaded page": {"AXRole": "AXWebArea", "AXURL": "https://shop.test/"},
-    }
-    focused = "field 0"
-
-    def rebuild() -> None:
-        nonlocal focused
-        old = focused
-        focused = f"field {int(old.split()[1]) + 1}"
-        elements[focused] = {**elements[old], **change}
-        if "AXURL" in change:
-            elements["page"]["AXURL"] = change["AXURL"]
-        else:
-            pass
-        if "old_stays" not in change:
-            elements[old] = None
-        else:
-            pass
-
-    def read(element: str, name: str, out: None) -> tuple[int, str | None]:
-        if elements[element] is None:
-            is_slow = "old_is_slow" in change
-            return (
-                ax.AX.kAXErrorCannotComplete
-                if is_slow
-                else ax.AX.kAXErrorInvalidUIElement
-            ), None
-        else:
-            value = elements[element].get(name)
-            return (0 if value else ax.AX.kAXErrorNoValue), value
-
-    def read_focus(pid: int) -> str:
-        if "rebuilt_again" in change and focused != "field 0":
-            rebuild()
-        else:
-            pass
-        return focused
-
-    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
-    monkeypatch.setattr(page, "foreground", lambda: target)
-    monkeypatch.setattr(ax, "focus", read_focus)
-    monkeypatch.setattr(ax, "bounds", lambda element: elements[element]["rect"])
-    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read)
-    monkeypatch.setattr(
-        ax.AX,
-        "AXUIElementIsAttributeSettable",
-        lambda element, name, out: (0, elements[element]["writable"]),
-    )
+    field = RebuiltField(change)
+    field.install(monkeypatch, page, target)
     paste = MagicMock()
     paste.return_value.__enter__.side_effect = (
-        lambda: (rebuild() if moment == "paste" else None) or Mock()
+        lambda: (field.rebuild() if moment == "paste" else None) or Mock()
     )
     monkeypatch.setattr(ax, "Paste", paste)
     runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
     runner.may_act.set()
     action = {"action": "type", "text": "hello"}
 
-    async def type_text() -> None:
+    async def type_text() -> dict[str, FieldValue]:
         focus = page.focus(target)
         if moment == "approval":
-            rebuild()
+            field.rebuild()
         else:
             pass
         assert await runner.allowed(action, target, focus)
         if moment == "typing":
-            rebuild()
+            field.rebuild()
         else:
             pass
-        await page.act(
+        return await page.act(
             target,
             action,
             expected_hits=runner.approved_desktop_hits,
             expected_text_focus=runner.approved_desktop_text_focus,
+            accept_rebuilt_field=runner.approved_rebuilt_field,
         )
 
     if types:
-        asyncio.run(type_text())
+        assert asyncio.run(type_text()) == {"typed_in_rebuilt_field": True}
     else:
         with pytest.raises(PlaywrightError):
             asyncio.run(type_text())
     assert events.count("key") == types
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "action,change,goes_on",
+    [
+        ({"action": "enter"}, {}, True),
+        ({"action": "enter"}, {"AXValue": ""}, False),
+        ({"action": "enter"}, {"AXValue": "draft for another person"}, False),
+        ({"action": "enter"}, {"unreadable_before": True}, False),
+        ({"action": "enter"}, {"AXValue": "draft", "typed_since": True}, False),
+        ({"action": "key", "key": "Tab"}, {}, False),
+        ({"action": "press_key", "key": "Down"}, {}, False),
+        ({"action": "hold", "key": "Down", "ms": 100}, {}, False),
+        ({"action": "enter", "ask": True}, {}, False),
+        ({"action": "type", "text": "hello", "ask": True}, {}, False),
+    ],
+)
+def test_a_rebuilt_field_gets_no_enter_meant_for_another_conversation(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    action: dict[str, str | int | bool],
+    change: dict[str, FieldValue],
+    goes_on: bool,
+) -> None:
+    """A chat that opened another conversation at the same address got the Enter, or the confirmed message, for the first."""
+    page, target, _ = quartz_page
+    field = RebuiltField(change)
+    field.install(monkeypatch, page, target)
+    monkeypatch.setattr(page, "action_hits", AsyncMock(return_value=()))
+    asks = "ask" in action
+
+    async def confirm(question: dict[str, str | int | bool]) -> bool:
+        field.rebuild()
+        return True
+
+    runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+    runner.may_act.set()
+
+    async def approve() -> bool:
+        focus = page.focus(target)
+        if "typed_since" in change:
+            field.elements[focus]["AXValue"] = "draft hello"
+            focus = page.focus(target)
+        else:
+            pass
+        if not asks:
+            field.rebuild()
+        else:
+            pass
+        return await runner.allowed(action, target, focus)
+
+    if goes_on:
+        assert asyncio.run(approve())
+    else:
+        with pytest.raises(PlaywrightError, match="Keyboard focus changed"):
+            asyncio.run(approve())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_confirmed_text_is_not_typed_into_a_field_rebuilt_after_the_answer(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page, target, events = quartz_page
+    field = RebuiltField({})
+    field.install(monkeypatch, page, target)
+    monkeypatch.setattr(ax, "Paste", MagicMock())
+    runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock(return_value=True))
+    runner.may_act.set()
+    action = {"action": "type", "text": "hello", "ask": True}
+
+    async def type_text() -> None:
+        assert await runner.allowed(action, target, page.focus(target))
+        field.rebuild()
+        await page.act(
+            target,
+            action,
+            expected_text_focus=runner.approved_desktop_text_focus,
+            accept_rebuilt_field=runner.approved_rebuilt_field,
+        )
+
+    with pytest.raises(PlaywrightError, match="Keyboard focus changed"):
+        asyncio.run(type_text())
+    assert "key" not in events
+
+
+@pytest.mark.parametrize("was_rebuilt", [True, False])
+def test_a_reply_that_typed_into_a_rebuilt_field_looks_again_before_it_sends(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, was_rebuilt: bool
+) -> None:
+    """The rebuilt field of a chat can be another person's, who got the message from the Enter of the same reply."""
+    page = ButtonDesktop()
+    done_at_look: list[list[str]] = []
+
+    async def act(target: int, action: dict[str, str], *_, **__) -> dict[str, bool]:
+        page.actions.append(action["action"])
+        return {"typed_in_rebuilt_field": was_rebuilt and action["action"] == "type"}
+
+    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
+        done_at_look.append(page.actions.copy())
+        yield "type hello\nenter\n" if len(done_at_look) == 1 else "done looked again"
+
+    monkeypatch.setattr(page, "act", act)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    asyncio.run(runner.run("say hello"))
+    assert done_at_look[1] == (["type"] if was_rebuilt else ["type", "enter"])
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

@@ -1163,6 +1163,7 @@ class Routing:
                         stopped=self.executor.stopped,
                         expected_hits=self.executor.approved_desktop_hits,
                         expected_text_focus=self.executor.approved_desktop_text_focus,
+                        accept_rebuilt_field=self.executor.approved_rebuilt_field,
                     )
                 except Unanswered as exc:
                     # Note (Jiaxin Deng): a slow app still comes to the front by itself; unanswered typing stays an error.

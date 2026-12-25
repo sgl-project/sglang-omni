@@ -1800,6 +1800,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             stopped,
             expected_hits=None,
             expected_text_focus=None,
+            accept_rebuilt_field=False,
             listed_controls=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])

@@ -615,6 +615,7 @@ class TextFieldPlace:
     role: str
     name: str
     rect: Rectangle
+    text: str
     window: AXUIElementRef | None
     pages: tuple[tuple[AXUIElementRef, str], ...]
 
@@ -626,7 +627,8 @@ def text_field_place(element: AXUIElementRef) -> TextFieldPlace | None:
     else:
         name = explicit_label(element)
         rect = bounds(element)
-    if not name or rect is None:
+        text = attribute(element, "AXValue")
+    if not name or rect is None or text is None:
         return None
     else:
         return TextFieldPlace(
@@ -634,6 +636,7 @@ def text_field_place(element: AXUIElementRef) -> TextFieldPlace | None:
             role=role,
             name=name,
             rect=rect,
+            text=str(text),
             window=attribute(element, "AXWindow"),
             pages=tuple(
                 (page, str(attribute(page, "AXURL"))) for page in web_pages(element)
@@ -650,6 +653,8 @@ def is_rebuilt_field(before: TextFieldPlace, element: AXUIElementRef) -> bool:
     return (
         after is not None
         and (after.role, after.name) == (before.role, before.name)
+        # A chat can open another conversation at the same address, with its box in the same place.
+        and after.text == before.text
         and (after.window, after.pages) == (before.window, before.pages)
         and all(
             abs(new - old) <= REBUILT_FIELD_SHIFT
