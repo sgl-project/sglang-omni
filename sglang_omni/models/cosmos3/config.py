@@ -14,6 +14,12 @@ from sglang_omni.platforms import current_platform
 # configured one replaces it and null returns to native's fraction.
 XPU_REASONER_GPU_MEMORY_FRACTION = 0.80
 
+# note (Yixiao Zeng): Forward dynamics consumes actions and still produces video through normal generate.
+COSMOS3_ACTION_OBSERVATION_FIELDS: dict[str, str] = {
+    "policy": "image_path",
+    "inverse_dynamics": "video_path",
+}
+
 
 class Cosmos3PipelineConfig(NativeGenerationPipelineConfig):
     architecture: ClassVar[str] = "Cosmos3ForConditionalGeneration"
@@ -37,12 +43,21 @@ class Cosmos3PipelineConfig(NativeGenerationPipelineConfig):
         super().model_post_init(__context)
 
     def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
-        if stage_name == "generation" and current_platform.is_xpu():
-            # Native selects this streaming on CUDA only, so without it the
-            # stage moves the whole DiT onto the card and the first request
-            # runs out of device memory. A card that holds the DiT resident
-            # clears the selection with a null in the same config entry.
-            return {"server_args_overrides": {"layerwise_offload_components": ["dit"]}}
+        if stage_name == "generation":
+            kwargs: dict[str, object] = {
+                "action_observation_fields": dict(COSMOS3_ACTION_OBSERVATION_FIELDS)
+            }
+            if current_platform.is_xpu():
+                # Native selects this streaming on CUDA only, so without it the
+                # stage moves the whole DiT onto the card and the first request
+                # runs out of device memory. A card that holds the DiT resident
+                # clears the selection with a null in the same config entry.
+                kwargs["server_args_overrides"] = {
+                    "layerwise_offload_components": ["dit"]
+                }
+            else:
+                pass
+            return kwargs
         else:
             return super().stage_factory_kwargs(stage_name)
 
