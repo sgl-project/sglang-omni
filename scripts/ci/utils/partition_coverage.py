@@ -179,10 +179,18 @@ def verify_coverage(
                 for node_id, outcome in shard["outcome_by_node_id"].items()
                 if outcome in ("failed", "error")
             )
+            no_outcome = Counter(
+                set(shard["selected_node_ids"]) - set(shard["outcome_by_node_id"])
+            )
             if not_run:
                 report.errors.append(
                     f"Shard {partition_id} exited 0 without running "
                     + format_node_ids("selected test(s)", not_run)
+                )
+            elif no_outcome:
+                report.errors.append(
+                    f"Shard {partition_id} exited 0 before "
+                    + format_node_ids("started test(s) reported an outcome", no_outcome)
                 )
             else:
                 pass
@@ -314,6 +322,10 @@ def verify_job_records(
                 errors.append(
                     f"Shard {partition_id} ran {record['pytest_attempts']} pytest attempt(s) in workflow attempt {record['run_attempt']}, "
                     f"but its latest report is from attempt {report['run_attempt']}.{report['pytest_attempt']}."
+                )
+            elif record["exit_status"] != report["exit_status"]:
+                errors.append(
+                    f"Shard {partition_id}'s last pytest attempt exited {record['exit_status']} after its report recorded exit status {report['exit_status']}."
                 )
             else:
                 pass

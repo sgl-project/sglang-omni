@@ -71,7 +71,14 @@ class CoverageRecorder:
             outcome = "xfailed" if expected_failure else "skipped"
         else:
             outcome = "xpassed" if expected_failure else "passed"
-        self.manifest["outcome_by_node_id"][report.nodeid] = outcome
+        # note (onedaydayy): pytest 9 reports a failed unittest subTest and then the test's own passing call, so a recorded failure is never replaced.
+        if self.manifest["outcome_by_node_id"].get(report.nodeid) in (
+            "failed",
+            "error",
+        ):
+            return None
+        else:
+            self.manifest["outcome_by_node_id"][report.nodeid] = outcome
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:

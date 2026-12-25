@@ -671,7 +671,12 @@ def test_the_workflow_runs_as_many_shards_as_the_check_expects() -> None:
     assert "unit-test-cpu" in coverage_job["needs"]
     assert "!cancelled()" in coverage_job["if"]
     assert "job.attempts" in run_step["run"]
+    assert "-name '*-attempt-*.log'" in run_step["run"]
+    assert '"$PARTITION" "$GITHUB_RUN_ATTEMPT" "$attempts" "$status"' in run_step["run"]
+    assert '"${coverage_report[@]}" || status=$?' in run_step["run"]
+    assert 'exit "$status"' in run_step["run"]
     assert coverage_job["permissions"] == {"contents": "read"}
+    assert coverage_job["steps"][0]["with"]["persist-credentials"] is False
 
 
 def test_partition_coverage_counts_a_test_collected_twice_twice() -> None:
@@ -1003,8 +1008,8 @@ from _pytest.runner import runtestprotocol
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_protocol(item, nextitem):
     item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
-    for report in runtestprotocol(item, nextitem=item, log=False):
-        if report.when == "call" and report.failed:
+    for report in runtestprotocol(item, nextitem=None, log=False):
+        if report.when in ("setup", "call") and report.failed:
             report.outcome = "rerun"
         else:
             pass
@@ -1016,15 +1021,23 @@ def pytest_runtest_protocol(item, nextitem):
 """
 
 
+@pytest.mark.parametrize(
+    "flaky_test_source",
+    [
+        "runs = []\ndef test_flaky():\n    runs.append(1)\n    assert len(runs) > 1\n",
+        "import pytest\nruns = []\n@pytest.fixture\ndef flaky_fixture():\n    runs.append(1)\n    assert len(runs) > 1\ndef test_flaky(flaky_fixture):\n    pass\n",
+    ],
+    ids=["call-fails-first", "setup-fails-first"],
+)
 def test_partition_coverage_fails_a_shard_that_runs_a_selected_test_twice(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], flaky_test_source: str
 ) -> None:
     """A plugin that reruns tests, as pytest-rerunfailures does, can turn a first failure into a pass on a shard that exits 0."""
     shard_returncodes, manifest_root = run_shards_and_reference(
         tmp_path,
         {
             "conftest.py": RUN_EACH_TEST_TWICE_HOOK,
-            "tests/test_flaky.py": "runs = []\ndef test_flaky():\n    runs.append(1)\n    assert len(runs) > 1\n",
+            "tests/test_flaky.py": flaky_test_source,
         },
         {"tests/test_flaky.py": 1.0},
         partition_count=1,
@@ -1139,3 +1152,169 @@ def test_partition_coverage_reports_a_malformed_job_record(
 
     assert partition_coverage.main(["--partitions", "1", str(tmp_path)]) == 1
     assert "job.attempts: malformed job record." in capsys.readouterr().out
+
+
+def test_partition_coverage_fails_a_shard_whose_last_test_ends_pytest_with_exit_0(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The test started, so its run is counted, but it never reported an outcome."""
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {
+            "tests/test_a.py": "import pytest\ndef test_a():\n    pass\ndef test_b():\n    pytest.exit('done', returncode=0)\n",
+        },
+        {"tests/test_a.py": 1.0},
+        partition_count=1,
+    )
+
+    assert shard_returncodes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(manifest_root)]) == 1
+    assert (
+        "Shard 0 exited 0 before 1 started test(s) reported an outcome: tests/test_a.py::test_b."
+        in capsys.readouterr().out
+    )
+
+
+def test_partition_coverage_checks_the_job_record_from_main(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A job record naming a later attempt than the latest report fails the whole check, not only verify_job_records."""
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {"tests/test_a.py": "def test_a():\n    pass\n"},
+        {"tests/test_a.py": 1.0},
+        partition_count=1,
+    )
+    write_job_record(manifest_root / "shard-0", 0, 2, 0)
+
+    assert shard_returncodes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(manifest_root)]) == 1
+    assert (
+        "Shard 0 ran 2 pytest attempt(s) in workflow attempt 1, but its latest report is from attempt 1.1."
+        in capsys.readouterr().out
+    )
+
+
+def test_partition_coverage_fails_a_shard_whose_job_exited_after_a_clean_report() -> (
+    None
+):
+    """A crash after pytest finished its session leaves a clean report, but the job record keeps the real exit status."""
+    shard = build_manifest("shard", ["t.py::a"], 0)
+    job_record = partition_coverage.JobRecord(
+        partition_id=0, run_attempt=1, pytest_attempts=1, exit_status=1
+    )
+
+    assert partition_coverage.verify_job_records([shard], [job_record], 1) == [
+        "Shard 0's last pytest attempt exited 1 after its report recorded exit status 0."
+    ]
+
+
+def test_partition_coverage_keeps_a_failed_subtest_when_the_test_itself_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """pytest 9 logs a failed subTest and then a passing call, so a hook that resets the exit status must not turn the run green."""
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {
+            "conftest.py": "def pytest_sessionfinish(session):\n    session.exitstatus = 0\n",
+            "tests/test_sub.py": (
+                "import unittest\n"
+                "class TestSub(unittest.TestCase):\n"
+                "    def test_cases(self):\n"
+                "        for value in (1, 2):\n"
+                "            with self.subTest(value=value):\n"
+                "                self.assertEqual(value, 1)\n"
+            ),
+        },
+        {"tests/test_sub.py": 1.0},
+        partition_count=1,
+    )
+
+    assert shard_returncodes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(manifest_root)]) == 1
+    assert (
+        "Shard 0 exited 0 although 1 test(s) failed: tests/test_sub.py::TestSub::test_cases."
+        in capsys.readouterr().out
+    )
+
+
+def test_partition_coverage_fails_a_shard_that_runs_a_test_of_another_shard(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hook that runs deselected tests after the selection was read makes a shard run tests it never selected."""
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {
+            "tests/sub/conftest.py": (
+                "import pytest\n"
+                "deselected = []\n"
+                "def pytest_deselected(items):\n"
+                "    deselected.extend(items)\n"
+                "@pytest.hookimpl(tryfirst=True)\n"
+                "def pytest_runtestloop(session):\n"
+                "    session.items.extend(deselected)\n"
+            ),
+            "tests/sub/test_a.py": "def test_a():\n    pass\n",
+            "tests/sub/test_b.py": "def test_b():\n    pass\n",
+        },
+        {"tests/sub/test_a.py": 1.0, "tests/sub/test_b.py": 2.0},
+    )
+
+    assert shard_returncodes == [0, 0]
+    assert partition_coverage.main(["--partitions", "2", str(manifest_root)]) == 1
+    output = capsys.readouterr().out
+    assert (
+        "ran tests more often than it selected them: 1 extra run(s): tests/sub/test_a.py::test_a."
+        in output
+    )
+    assert (
+        "ran tests more often than it selected them: 1 extra run(s): tests/sub/test_b.py::test_b."
+        in output
+    )
+
+
+def check_run_accounting(seed: int) -> None:
+    """Give every selected test one run and one outcome on a passing shard, then apply one random change to the runs."""
+    generator = random.Random(seed)
+    selected = [f"t{index}.py::case" for index in range(generator.randint(1, 6))]
+    change = generator.choice(["none", "extra", "missing", "foreign", "no-outcome"])
+    shard = build_manifest("shard", selected, 0)
+    runs = dict(shard["execution_count_by_node_id"])
+    outcomes = dict(shard["outcome_by_node_id"])
+    changed = generator.choice(selected)
+    if change == "extra":
+        runs[changed] += 1
+    elif change == "missing":
+        del runs[changed]
+        del outcomes[changed]
+    elif change == "foreign":
+        changed = "foreign.py::case"
+        runs[changed] = 1
+    elif change == "no-outcome":
+        del outcomes[changed]
+    else:
+        pass
+    manifests = [
+        build_manifest("reference", selected),
+        {**shard, "execution_count_by_node_id": runs, "outcome_by_node_id": outcomes},
+    ]
+
+    errors = partition_coverage.verify_coverage(manifests, 1).errors
+
+    expected = {
+        "none": None,
+        "extra": f"1 extra run(s): {changed}.",
+        "missing": f"1 selected test(s): {changed}.",
+        "foreign": f"1 extra run(s): {changed}.",
+        "no-outcome": f"1 started test(s) reported an outcome: {changed}.",
+    }[change]
+    if expected is None:
+        assert errors == [], (seed, change, errors)
+    else:
+        assert len(errors) == 1 and expected in errors[0], (seed, change, errors)
+
+
+def test_partition_coverage_accounts_for_every_run_on_a_passing_shard() -> None:
+    """Any extra, missing or foreign run, or a started test without an outcome, fails and is named."""
+    for seed in range(500):
+        check_run_accounting(seed)
