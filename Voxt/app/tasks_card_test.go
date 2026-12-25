@@ -481,6 +481,7 @@ func TestTaskComputerSetting(t *testing.T) {
 	if a.tasksSettingsModel().Computer || !a.tasksPageModel(time.Now()).PermissionHint {
 		t.Fatal("computer tool must be opt-in")
 	}
+	tt.SetSize(windowWidth, 1700)
 	click(t, tt, "Task settings")
 	if err := tt.ClickControl("Control Mac apps and browsers"); err != nil {
 		t.Fatal(err)
@@ -507,7 +508,7 @@ func TestTaskComputerSetting(t *testing.T) {
 	if a.tasksPageModel(time.Now()).PermissionHint {
 		t.Fatal("optional screen recording must not keep the hint active")
 	}
-	a.settingsOpen = false
+	a.navigate(tasksPath)
 	frames(tt)
 	if a.tasksSettingsModel().RememberMail {
 		t.Fatal("mailbox storage must be opt-in")

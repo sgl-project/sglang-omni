@@ -6,7 +6,6 @@ package main
 // tray_test.go).
 
 import (
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -21,11 +21,11 @@ import (
 func TestSettingsSectionNavigation(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/general")
-	if err := tt.ClickControl("Audio"); err != nil {
+	if err := tt.ClickControl("Microphone and sound"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if a.shownPath() != "/settings/audio" || !has(tt, "Microphones") {
+	if a.shownPath() != "/settings/audio" || !has(tt, "Order of preference") {
 		t.Fatalf("section: path %q, texts %q", a.shownPath(), firstTexts(tt))
 	}
 }
@@ -40,20 +40,17 @@ func TestOverlayStyleSettings(t *testing.T) {
 	if !has(tt, i18n.T("Theme")) {
 		t.Fatalf("Appearance's theme is not on the page with the overlay style: %q", firstTexts(tt))
 	}
-	for _, s := range settingsSections(true) {
+	for _, s := range settingsSections(settings.Features{TasksOn: true}) {
 		if s.id == "overlay" {
 			t.Fatal("Overlay style is still a section of its own")
 		}
 	}
-	if !has(tt, "Preview") {
+	if !has(tt, "Recording bar") {
 		t.Fatalf("section: %q", firstTexts(tt))
 	}
-	if _, ok := tt.Find("Preview of the overlay"); !ok {
-		t.Error("no preview")
-	}
-	scrollSettingsToText(tt, "Top centre")
-	click(t, tt, "Top centre")
-	if o := a.settings.Get().Overlay; o.Position != "top" || o.Opacity != settings.DefaultOpacity || o.Margin != 96 || o.ShowTime {
+	scrollSettingsToText(tt, "Position")
+	click(t, tt, "Top")
+	if o := a.settings.Get().Overlay; o.Position != "top" || o.Opacity != settings.DefaultOpacity || o.Margin != 152 || o.ShowTime {
 		t.Fatalf("top: %+v", o)
 	}
 	// A slider's change goes to the overlay and the settings.
@@ -62,24 +59,8 @@ func TestOverlayStyleSettings(t *testing.T) {
 	if o := a.settings.Get().Overlay; o.Opacity != 0.73 || o.Position != "top" {
 		t.Fatalf("opacity: %+v", o)
 	}
-	// The pill has no buttons; the time shows when it is chosen.
-	if _, ok := tt.Find("Stop"); ok {
-		t.Error("the preview has a Stop button")
-	}
-	if has(tt, "0:07") {
-		t.Error("the time shows by default")
-	}
-	if _, ok := tt.Find("Show recording time"); !ok {
-		t.Error("no time switch")
-	}
-	a.settingsForm.ovStyle.showTime = true
-	a.overlayEdited()
-	if o := a.settings.Get().Overlay; !o.ShowTime || !has(tt, "0:07") {
-		t.Errorf("show time: %+v", o)
-	}
-	// Alignment: centred by default, Left saved and kept by later edits.
-	scrollSettingsToText(tt, i18n.T("Left"))
-	click(t, tt, i18n.T("Left"))
+	// An alignment from the settings file is kept by later edits.
+	a.updateSettings(func(s *settings.Settings) { s.Overlay.Align = settings.AlignLeft })
 	a.settingsForm.ovStyle.showTime = false
 	a.overlayEdited()
 	if o := a.settings.Get().Overlay; o.Align != settings.AlignLeft {
@@ -95,118 +76,60 @@ func TestOverlayStyleSettings(t *testing.T) {
 func TestShortcutsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/shortcuts")
-	for _, s := range []string{"Transcribe", "Translate", "Rewrite", "Paste the last result", "Right ⌥ ⇧", "⌃⌥V"} {
+	for _, s := range []string{"Transcribe", "Translate", "Ask", "Paste the last result", "Right ⌥ ⇧", "⌃⌥V"} {
 		if !has(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
 		}
 	}
-	// A conflict shows on both rows.
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: "RightOption", Trigger: settings.TriggerTap}}
-	})
-	if !has(tt, "Transcribe has the same keys and trigger, so only one of them works.") || !has(tt, "Translate has the same keys and trigger, so only one of them works.") {
-		t.Errorf("conflict: %q", tt.Texts())
-	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.Rewrite.Hotkeys = nil })
-	if !has(tt, "None") {
+	if !has(tt, "Not set") {
 		t.Error("a feature without shortcut")
 	}
-	// The Strict shortcuts row above the table pushes this row near the
-	// bottom; with taller fonts (Linux CI) it is below the window. The
-	// rows name the keys as the OS writes them (uitext.HotkeyText).
+	// The rows name the keys as the OS writes them (uitext.HotkeyText); a click records others.
 	pasteRow := "Paste the last result " + uitext.HotkeyText("Control+Option+V")
-	scrollToText(tt, pasteRow)
-	click(t, tt, pasteRow)
-	if a.settingsOpen || a.shownPath() != "/transcribe" {
-		t.Fatalf("row click: %v %s", a.settingsOpen, a.shownPath())
-	}
-	a.navigate("/settings/shortcuts")
-	click(t, tt, "Translate "+uitext.HotkeyText("RightOption"))
-	if a.shownPath() != "/translate" {
-		t.Fatalf("Translate row: %s", a.shownPath())
+	scrollToText(tt, uitext.HotkeyText("Control+Option+V"))
+	clickControl(t, tt, pasteRow)
+	if a.keyRec.ID != "paste-last/0" {
+		t.Fatalf("recording %+v", a.keyRec)
 	}
 }
 
-func TestShortcutsUseTheTranscribeIcon(t *testing.T) {
-	if got := shortcutIcon("transcribe"); got.Name != transcribeIcon.Name {
-		t.Fatalf("Transcribe shortcut icon = %q, want %q", got.Name, transcribeIcon.Name)
-	}
-}
-
-// TestReturnFinishesSetting: Settings → Shortcuts has the switch for
-// Return finishing a recording, under the shortcuts, on by default, in
-// English and Chinese, and it saves. It was Transcribe's page's, for
-// Transcribe alone; it now covers every feature (TestReturnFinishPlanScope).
+// TestReturnFinishesSetting: that Return finishes a recording has no switch in
+// the window; Lab lists one turned off in the settings file, and puts it back.
 func TestReturnFinishesSetting(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	if !a.settings.Get().Features.ReturnFinishes {
+		t.Fatal("off by default")
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.ReturnFinishes = false })
 	a.navigate("/settings/shortcuts")
-	const title = "Return finishes a recording"
-	scrollToText(tt, title)
-	if !has(tt, title) || !a.settings.Get().Features.ReturnFinishes {
-		t.Fatalf("section: %v %q", a.settings.Get().Features.ReturnFinishes, firstTexts(tt))
+	if has(tt, "Return finishes recording") {
+		t.Fatalf("the retired switch shows: %q", firstTexts(tt))
 	}
-	if err := tt.ClickControl(title); err != nil {
-		t.Fatal(err)
-	}
-	frames(tt)
-	if a.settings.Get().Features.ReturnFinishes {
-		t.Fatal("the switch did not turn Return finishing off")
-	}
-	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
-	frames(tt)
-	scrollToText(tt, "按回车结束录音")
-	if !has(tt, "按回车结束录音") {
-		t.Errorf("zh-Hans: %q", firstTexts(tt))
+	tt.SetSize(windowWidth, 1600)
+	a.navigate("/lab")
+	a.lab.ui.changes = true
+	clickControl(t, tt, "Put back: Return finishes recording: Off")
+	if !a.settings.Get().Features.ReturnFinishes {
+		t.Error("Put back did not turn it on")
 	}
 }
 
-// TestStrictShortcutsSetting: Settings → Shortcuts has the Strict
-// shortcuts switch, off by default, with its line in English and Chinese;
-// it shows without scrolling at the default and the smallest window size
-// (#3916); it saves, and settings search finds it (#3823).
+// TestStrictShortcutsSetting: Strict shortcuts is in the settings file only; Lab lists it once on, and puts it back.
 func TestStrictShortcutsSetting(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.StrictShortcuts = true })
 	a.navigate("/settings/shortcuts")
-	const about = "While recording, only the shortcut that started it stops it. Off: any feature's shortcut stops."
-	if !has(tt, "Strict shortcuts") || !has(tt, about) || a.settings.Get().Features.StrictShortcuts {
-		t.Fatalf("section: %q", firstTexts(tt))
+	if has(tt, "Strict shortcuts") {
+		t.Fatalf("the retired switch shows: %q", firstTexts(tt))
 	}
-	inView := func(what, title string) {
-		t.Helper()
-		for _, size := range [][2]int{{windowWidth, windowHeight}, {windowMinWidth, windowMinHeight}} {
-			tt.SetSize(size[0], size[1])
-			frames(tt)
-			if r, ok := tt.Find(title); !ok || r.Y+r.H > float32(size[1]) {
-				t.Errorf("%s, %dx%d: Strict shortcuts needs a scroll: %v %v", what, size[0], size[1], r, ok)
-			}
-		}
-		tt.SetSize(windowWidth, windowHeight)
+	tt.SetSize(windowWidth, 1600)
+	a.navigate("/lab")
+	a.lab.ui.changes = true
+	clickControl(t, tt, "Put back: Strict shortcuts: On")
+	if a.settings.Get().Features.StrictShortcuts {
+		t.Error("Put back did not turn it off")
 	}
-	inView("English", "Strict shortcuts")
-	if err := tt.ClickControl("Strict shortcuts"); err != nil {
-		t.Fatal(err)
-	}
-	frames(tt)
-	if !a.settings.Get().Features.StrictShortcuts {
-		t.Fatal("the switch did not turn it on")
-	}
-	a.settingsForm.search = "strict"
-	frames(tt)
-	if !has(tt, "Strict shortcuts") || hasExact(tt, "Preset") {
-		t.Errorf("search: %q", firstTexts(tt))
-	}
-	a.settingsForm.search = ""
-	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
-	frames(tt)
-	if !has(tt, "快捷键严格模式") || !has(tt, "录音时，只有开始录音的那个快捷键能停止它。关闭时，任何功能的快捷键都能停止录音。") {
-		t.Errorf("zh-Hans: %q", firstTexts(tt))
-	}
-	inView("zh-Hans", "快捷键严格模式")
-	a.applyShortcutPreset(settings.PresetFn) // its warnings go under the preset, above the switch
-	if !has(tt, "Auralink 也用 fn，它运行时，两个 App 都会响应这些键。") {
-		t.Errorf("fn preset's warning: %q", firstTexts(tt))
-	}
-	inView("zh-Hans, fn preset", "快捷键严格模式")
 }
 
 // TestShortcutPreset: a preset gives its keys to the shortcuts the user
@@ -219,8 +142,8 @@ func TestShortcutPreset(t *testing.T) {
 	if !hasExact(tt, "Right ⌥ (default)") || has(tt, auralink) {
 		t.Fatalf("defaults: %q", firstTexts(tt))
 	}
-	if !slices.Contains(tt.AccessLabels(), "Shortcut preset") {
-		t.Errorf("no control named Shortcut preset: %q", tt.AccessLabels())
+	if !slices.Contains(tt.AccessLabels(), "Shortcut set") {
+		t.Errorf("no control named Shortcut set: %q", tt.AccessLabels())
 	}
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Rewrite.Hotkeys = []settings.Hotkey{{Keys: "RightCommand", Trigger: settings.TriggerTap}}
@@ -228,7 +151,7 @@ func TestShortcutPreset(t *testing.T) {
 	if settings.PresetOf(a.settings.Get().Features) != "" {
 		t.Fatal("one changed shortcut: preset should be custom")
 	}
-	click(t, tt, "Shortcut preset")
+	clickControl(t, tt, "Shortcut set")
 	if !hasExact(tt, "Custom") {
 		t.Errorf("Custom when one shortcut is yours: %q", tt.Texts())
 	}
@@ -255,7 +178,7 @@ func TestShortcutPreset(t *testing.T) {
 	if !hasExact(tt, "Custom") || has(tt, auralink) {
 		t.Fatalf("custom: %q", firstTexts(tt))
 	}
-	click(t, tt, "Shortcut preset")
+	clickControl(t, tt, "Shortcut set")
 	if n := countText(tt, "Custom"); n != 2 { // the select's and its item's
 		t.Errorf("Custom shows %d times with the list open: %q", n, tt.Texts())
 	}
@@ -280,7 +203,8 @@ func countText(tt *ui.Tester, s string) int {
 
 func TestOtherLanguages(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	a.navigate("/settings/general")
+	a.navigate("/settings/languages")
+	clickControl(t, tt, "You also speak")
 	click(t, tt, "Add a language")
 	if err := tt.ChooseMenuItem(uitext.LangLabel("ja")); err != nil {
 		t.Fatal(err)
@@ -319,38 +243,12 @@ func TestOtherLanguages(t *testing.T) {
 	}
 }
 
-// TestSettingsDialogSize: about 720×460 in the default window, a margin
-// around it in the smallest, settingsMaxW × settingsMaxH in a large one.
-func TestSettingsDialogSize(t *testing.T) {
-	th := ui.LightTheme()
-	for _, c := range []struct{ w, h, dw, dh float32 }{
-		{windowWidth, windowHeight, 720, 457.6},
-		{windowMinWidth, windowMinHeight, 612, 387.2},
-		{1600, 1000, settingsMaxW, settingsMaxH},
-	} {
-		dw, dh := settingsDialogSize(th, c.w, c.h)
-		if math.Abs(float64(dw-c.dw)) > 0.5 || math.Abs(float64(dh-c.dh)) > 0.5 {
-			t.Errorf("%v×%v: %v×%v, want %v×%v", c.w, c.h, dw, dh, c.dw, c.dh)
-		}
-	}
-}
-
-// TestHideNotesAndMeetings: Settings → General lists Notes and Meetings;
-// hidden, their pages leave the sidebar and Notes' shortcut leaves the
+// TestHideNotesAndMeetings: with Notes and Meetings hidden, their pages leave the sidebar and Notes' shortcut leaves the
 // Shortcuts page (#4224).
 func TestHideNotesAndMeetings(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	prefs := settings.Defaults()
 	prefs.Features.Hidden = []string{settings.HideNotes, settings.HideMeetings}
-	shownByID := map[string]bool{}
-	for _, feature := range buildSettingsGeneralViewState(translator, prefs).Features {
-		shownByID[feature.ID] = feature.Shown
-	}
-	for _, featureID := range []string{settings.HideNotes, settings.HideMeetings} {
-		if shown, listed := shownByID[featureID]; !listed || shown {
-			t.Errorf("General: %s listed %v, shown %v; want listed and unchecked", featureID, listed, shown)
-		}
-	}
 	for _, group := range buildNavViewState(translator, navViewStateInput{Current: "/home", Features: prefs.Features}).Groups {
 		for _, page := range group.Pages {
 			if page.Path == "/notes" || page.Path == "/meetings" {
@@ -365,90 +263,72 @@ func TestHideNotesAndMeetings(t *testing.T) {
 	}
 }
 
-// TestHideFeatures: unchecking Translate in Settings → General takes its
-// page out of the sidebar and ⌘K and its shortcuts out of the event tap;
-// a hidden App enhancement's scene rules are off; checking them brings
-// everything back. Voxt 1.x could hide unused features; Voxt 2
-// always showed them (#3644).
-func TestHideFeatures(t *testing.T) {
-	if settings.HideTranslate != hotkey.Translate || settings.HideRewrite != hotkey.Rewrite {
-		t.Fatal("Features.Hidden's ids are not internal/hotkey's")
-	}
+// TestChineseScriptSetting: Languages says which script Chinese is
+// written in and lets the user pick one; the main language's tag holds it,
+// and the menu above still reads Chinese.
+func TestChineseScriptSetting(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 2400)
-	state := func() (sidebar, palette, keys, scenes bool) {
-		a.navigate("/home")
-		frames(tt)
-		sidebar = hasExact(tt, "Translate")
-		defer func() {
-			a.navigate("/settings/general")
-			frames(tt)
-			if r, ok := tt.Find("Shown features"); ok { // the section's foot, in view
-				tt.Scroll(windowWidth/2, 1200, 0, r.Y-600)
-				frames(tt)
+	tt.SetSize(windowWidth, 1200)
+	reads := []string{"zh-Hant-TW"}
+	old := systemLanguages.Swap(&reads)
+	t.Cleanup(func() { systemLanguages.Store(old) })
+	a.updateSettings(func(s *settings.Settings) { s.General.MainLanguage = "en" })
+	a.navigate("/settings/languages")
+	if has(tt, "Write Chinese in") {
+		t.Fatal("the script shows for English")
+	}
+	for _, main := range []string{"zh", "yue"} {
+		a.setMainLanguage(main)
+		if got := session.SpeechScript(a.prefs, i18n.Locale(), reads); got != "zh-Hant" {
+			t.Fatalf("%s, automatic: %q", main, got)
+		}
+		for _, c := range []struct{ option, tag, script string }{
+			{"简体", main + "-Hans", "zh-Hans"}, {"繁體", main + "-Hant", "zh-Hant"},
+		} {
+			click(t, tt, c.option)
+			if got := a.settings.Get().General.MainLanguage; got != c.tag {
+				t.Errorf("%s saves %q, want %q", c.option, got, c.tag)
 			}
-		}()
-		for _, cmd := range a.paletteItems() {
-			palette = palette || cmd.id == "go/translate"
+			if got := session.SpeechScript(a.prefs, i18n.Locale(), reads); got != c.script {
+				t.Errorf("%s: dictation writes %q, want %q", c.tag, got, c.script)
+			}
+			if !hasExact(tt, uitext.LangLabel(main)) {
+				t.Errorf("%s: the main language's menu: %q", c.tag, tt.Texts())
+			}
 		}
-		for _, b := range a.hotkeyPlan().Bindings {
-			keys = keys || strings.HasPrefix(b.ID, hotkey.Translate+"/")
-		}
-		_, scenes = a.sceneConfig().Rules()
-		return
-	}
-	if sidebar, palette, keys, scenes := state(); !sidebar || !palette || !keys || !scenes {
-		t.Fatalf("shown: sidebar %v, palette %v, shortcuts %v, scenes %v", sidebar, palette, keys, scenes)
-	}
-	if err := tt.ClickControl("Show Translate"); err != nil {
-		t.Fatal(err)
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.Hidden = append(s.Features.Hidden, settings.HideAppEnhancement) })
-	if h := a.settings.Get().Features.Hidden; !slices.Equal(h, []string{settings.HideTranslate, settings.HideAppEnhancement}) {
-		t.Fatalf("hidden %v", h)
-	}
-	if sidebar, palette, keys, scenes := state(); sidebar || palette || keys || scenes {
-		t.Fatalf("hidden: sidebar %v, palette %v, shortcuts %v, scenes %v", sidebar, palette, keys, scenes)
-	}
-	if err := tt.ClickControl("Show Translate"); err != nil {
-		t.Fatal(err)
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.Hidden = nil })
-	if sidebar, palette, keys, scenes := state(); !sidebar || !palette || !keys || !scenes || len(a.settings.Get().Features.Hidden) != 0 {
-		t.Fatalf("shown again: sidebar %v, palette %v, shortcuts %v, scenes %v", sidebar, palette, keys, scenes)
 	}
 }
 
-// TestOverlayPreviewKeepsItsSide: the preview's pill stays in the half of
-// the card of the position chosen, closer to the middle the farther the
-// distance from the edge, up to the largest (#3785: at 240 the top's pill
-// drew at the bottom).
-func TestOverlayPreviewKeepsItsSide(t *testing.T) {
+// TestHideFeatures: hiding Notes (features.hidden in the settings file) takes
+// its page out of the sidebar and ⌘K and its shortcut out of the event tap;
+// without it everything is back. Voxt 1.x could hide unused features; Voxt 2
+// always showed them (#3644).
+func TestHideFeatures(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	a.navigate("/settings/overlay")
-	scrollSettingsToText(tt, "Preview of the overlay")
-	for _, pos := range []string{"top", "bottom"} {
-		var from [2]float32 // the pill's middle from its edge, at margin 0 and the largest
-		for i, margin := range []float64{0, ovMaxMargin} {
-			a.updateSettings(func(s *settings.Settings) { s.Overlay.Position, s.Overlay.Margin = pos, margin })
-			tt.Frame()
-			card, ok := tt.Find("Preview of the overlay")
-			pill, ok2 := tt.Find("Input level") // the waveform, centred in the pill
-			if !ok || !ok2 {
-				t.Fatalf("%s %v: no preview: %q", pos, margin, firstTexts(tt))
-			}
-			mid := pill.Y + pill.H/2 - card.Y
-			if pos == "bottom" {
-				mid = card.H - mid
-			}
-			if mid >= card.H/2 {
-				t.Errorf("%s at %v: the pill's middle is %.1f from its edge of a %.1f card: not in its half", pos, margin, mid, card.H)
-			}
-			from[i] = mid
+	tt.SetSize(windowWidth, 2400)
+	state := func() (sidebar, palette, keys bool) {
+		a.navigate("/history")
+		frames(tt)
+		sidebar = hasExact(tt, "Notes")
+		for _, cmd := range a.paletteItems() {
+			palette = palette || cmd.id == "go/notes"
 		}
-		if from[1] <= from[0] {
-			t.Errorf("%s: the pill is %.1f from its edge at the largest distance, %.1f at none", pos, from[1], from[0])
+		for _, b := range a.hotkeyPlan().Bindings {
+			keys = keys || strings.HasPrefix(b.ID, hotkey.Note)
 		}
+		return
+	}
+	hide := func(ids ...string) { a.updateSettings(func(s *settings.Settings) { s.Features.Hidden = ids }) }
+	if sidebar, palette, keys := state(); !sidebar || !palette || !keys {
+		t.Fatalf("shown: sidebar %v, palette %v, shortcut %v", sidebar, palette, keys)
+	}
+	hide(settings.HideNotes)
+	if sidebar, palette, keys := state(); sidebar || palette || keys {
+		t.Fatalf("hidden: sidebar %v, palette %v, shortcut %v", sidebar, palette, keys)
+	}
+	hide()
+	if sidebar, palette, keys := state(); !sidebar || !palette || !keys {
+		t.Fatalf("shown again: sidebar %v, palette %v, shortcut %v", sidebar, palette, keys)
 	}
 }
 
@@ -460,45 +340,27 @@ func TestShortcutsOmitSessions(t *testing.T) {
 	}
 }
 
-// TestExperimentalSessionsSettings: Settings → Experimental lists the
-// session switch and four shortcut rows (#4005), in English and Chinese;
-// Change… opens the recorder, whose pressed keys save.
+// TestExperimentalSessionsSettings: Lab → Experiments has the session
+// switch (#4005), off by default; Next session's keys are in the settings
+// file only.
 func TestExperimentalSessionsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	a.navigate("/settings/experimental")
-	const description = "Each session keeps its own card and conversation. The session row on the card, the Rewrite card included, switches sessions, adds one with +, deletes the current one with × and renames one on a double-click; the menu bar lists them too. Privacy's history keeps sessions and their titles after a restart."
-	if !has(tt, description) {
+	a.navigate(labExperimentsPath)
+	frames(tt)
+	if !has(tt, "Keep each card’s conversation in the menu bar and Dock") {
 		t.Errorf("no feature description: %q", firstTexts(tt))
 	}
-	scrollToText(tt, "Sessions (experimental)")
-	if has(tt, "Go to session 1") || a.settings.Get().Features.SessionsOn {
-		t.Fatalf("sessions are off by default: %q", firstTexts(tt))
+	if a.settings.Get().Features.SessionsOn {
+		t.Fatal("sessions are on by default")
 	}
-	if err := tt.ClickControl("Sessions (experimental)"); err != nil {
+	if err := tt.ClickControl("Sessions"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
 	if !a.settings.Get().Features.SessionsOn {
 		t.Fatal("the switch did not turn sessions on")
 	}
-	// Only Next session: the card's row and the menu bar go to a given
-	// session, and its number shifts as sessions come and go. No use counts.
-	scrollToText(tt, "Next session")
-	if !has(tt, "Next session") || !has(tt, "⌥Tab") || has(tt, "Go to session 1") || has(tt, "Switched sessions") {
-		t.Errorf("the session rows: %q", firstTexts(tt))
-	}
-	click(t, tt, "Change…")
-	tt.Key(ui.Ctrl|ui.Alt, ui.Key4)
-	frames(tt)
-	if got := a.settings.Get().Features.Sessions[3].Keys; got != "Control+Option+4" {
-		t.Fatalf("the recorder saved %q", got)
-	}
-	if !hasExact(tt, "⌃⌥4") {
-		t.Errorf("the row shows the new keys: %q", firstTexts(tt))
-	}
-	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
-	frames(tt)
-	if !has(tt, "下一个会话") {
-		t.Errorf("zh-Hans: %q", firstTexts(tt))
+	if has(tt, "Next session") || has(tt, "Switched sessions") {
+		t.Errorf("rows under the switch: %q", firstTexts(tt))
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -141,21 +142,21 @@ func TestHistoryRewriteTypedText(t *testing.T) {
 		if block.Title == "Typed text" && block.CopyLabel == "Copy typed text" && block.Text == "typed context" {
 			typed = true
 		}
-		if block.Title == "Recognised text" && block.Text == "typed context" {
+		if block.Title == "You said" && block.Text == "typed context" {
 			mislabeled = true
 		}
 	}
 	if !typed || mislabeled {
 		t.Errorf("typed block present %v, typed text mislabeled %v: %+v", typed, mislabeled, state.TextBlocks)
 	}
-	legacy := store.Entry{Kind: store.KindRewrite, RawText: "legacy answer", Result: "legacy answer"}
+	legacy := store.Entry{Kind: store.KindRewrite, RawText: "legacy question", Result: "legacy answer"}
 	state = buildHistoryDetailViewState(i18n.CurrentTranslator(), historyDetailStateInput{Entry: legacy}, time.Now())
 	typed, recognised := false, false
 	for _, block := range state.TextBlocks {
 		if block.Title == "Typed text" {
 			typed = true
 		}
-		if block.Title == "Recognised text" && block.Text == "legacy answer" {
+		if block.Title == "You said" && block.Text == "legacy question" {
 			recognised = true
 		}
 	}
@@ -188,7 +189,7 @@ func snapshotHistoryDetail(a *app, save func(string)) {
 		i    int
 		name string
 		sel  string
-	}{{1, "history-translate", histTransSel}, {2, "history-rewrite", histRewritten}, {3, "history-all", histTranslated}} {
+	}{{2, "history-translate", histTransSel}, {3, "history-rewrite", histRewritten}, {0, "history-all", histTranslated}} {
 		a.histUI.tab, a.histUI.sel = tab.i, ""
 		a.loadHistory()
 		save(tab.name)
@@ -205,29 +206,29 @@ func TestHistoryTranslateAndRewrite(t *testing.T) {
 	seedHistory(t, a)
 	seedWriteHistory(t, a)
 	a.navigate("/history")
-	a.histUI.tab = 1
+	a.histUI.tab, a.histUI.facts = 2, true
 	a.loadHistory()
 	frames(tt)
 	if len(a.hist.list) != 2 || a.hist.list[0].ID != histTranslated {
 		t.Fatalf("translate tab %v", historyIDs(a))
 	}
-	if !has(tt, "Let them know the Thursday afternoon review moves to Friday morning.") || !hasPrefix(tt, "8 minutes ago · Slack · → English") {
+	if !has(tt, "Let them know the Thursday afternoon review moves to Friday morning.") || !has(tt, "Translate in Slack, 8 min ago") {
 		t.Errorf("rows %q", firstTexts(tt))
 	}
 	a.histUI.sel = histTransSel
 	frames(tt)
-	for _, s := range []string{"Selected text", "A goroutine is a lightweight thread managed by the Go runtime.", "Target language", "Simplified Chinese", "Shown in the answer card"} {
+	for _, s := range []string{"Selected text", "A goroutine is a lightweight thread managed by the Go runtime.", "Not typed"} {
 		if !has(tt, s) {
 			t.Errorf("translate detail: no %q in %q", s, firstTexts(tt))
 		}
 	}
-	if has(tt, "Recognised text") {
+	if has(tt, "You said") {
 		t.Error("a selection shows a recognised text")
 	}
-	a.histUI.tab, a.histUI.sel = 2, histRewritten
+	a.histUI.tab, a.histUI.sel = 3, histRewritten
 	a.loadHistory()
 	frames(tt)
-	for _, s := range []string{"Instruction", "make it more formal and shorter", "Selected text", "Apologies: the release moves to Thursday while the tests finish."} {
+	for _, s := range []string{"You said", "make it more formal and shorter", "Selected text", "Apologies: the release moves to Thursday while the tests finish."} {
 		if !has(tt, s) {
 			t.Errorf("rewrite detail: no %q in %q", s, firstTexts(tt))
 		}
@@ -255,9 +256,9 @@ func TestHistoryList(t *testing.T) {
 	for _, s := range []string{
 		"Let's move the design review to Thursday afternoon.", // the result's first line
 		"明天上午十点的站会改到线上，链接我稍后发到群里。",
-		"asr.accurate: the speech server stopped answering (15s)", // a failure's error
-		"5 minutes ago · Notes · 0:07",
-		"Failed", "Not inserted", "Copied", "4 entries",
+		"Nothing came through", // a failure
+		"Transcribe in Notes, 5 min ago",
+		"Copied, not typed", "Not typed",
 	} {
 		if !has(tt, s) {
 			t.Errorf("the list does not show %q (texts: %q)", s, firstTexts(tt))
@@ -269,18 +270,21 @@ func TestHistoryTabs(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	seedHistory(t, a)
 	a.navigate("/history")
-	clickSegment(t, tt, "Feature", 1, 4)
+	a.showHistoryTab(2)
+	frames(tt)
 	if a.histUI.kind() != store.KindTranslate || len(a.hist.list) != 0 {
 		t.Fatalf("translate tab: kind %s, %v", a.histUI.kind(), historyIDs(a))
 	}
 	if !has(tt, "No translations yet") {
 		t.Errorf("no empty state on the Translate tab: %q", firstTexts(tt))
 	}
-	clickSegment(t, tt, "Feature", 2, 4)
-	if !has(tt, "No rewrites yet") {
-		t.Errorf("no empty state on the Rewrite tab: %q", firstTexts(tt))
+	a.showHistoryTab(3)
+	frames(tt)
+	if !has(tt, "No answers yet") {
+		t.Errorf("no empty state on the Ask tab: %q", firstTexts(tt))
 	}
-	clickSegment(t, tt, "Feature", 0, 4)
+	a.showHistoryTab(1)
+	frames(tt)
 	if len(a.hist.list) != 4 {
 		t.Fatalf("transcribe tab: %v", historyIDs(a))
 	}
@@ -289,7 +293,6 @@ func TestHistoryTabs(t *testing.T) {
 func TestHistoryAllTab(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/history")
-	clickSegment(t, tt, "Feature", 3, 4)
 	if a.histUI.kind() != "" || !has(tt, "No history yet") {
 		t.Fatalf("empty All tab: kind %q, %q", a.histUI.kind(), firstTexts(tt))
 	}
@@ -309,7 +312,7 @@ func TestHistoryAllTab(t *testing.T) {
 	if len(list) != 8 || kinds[store.KindTranscribe] != 4 || kinds[store.KindTranslate] != 2 || kinds[store.KindRewrite] != 2 {
 		t.Fatalf("All tab %v", historyIDs(a))
 	}
-	for _, s := range []string{"Transcribe · 5 minutes ago · Notes · 0:07", "Translate · 8 minutes ago · Slack · → English", "Rewrite · 20 minutes ago", "8 entries"} {
+	for _, s := range []string{"Transcribe in Notes, 5 min ago", "Translate in Slack, 8 min ago", "Ask in Mail, 20 min ago"} {
 		if !hasPrefix(tt, s) {
 			t.Errorf("no row %q in %q", s, firstTexts(tt))
 		}
@@ -338,9 +341,9 @@ func TestHistoryAllTab(t *testing.T) {
 	if got := historyShownLabelFor(i18n.CurrentTranslator(), a.histUI.kind(), a.histSearch()); got != "" {
 		t.Errorf("shown label %q", got)
 	}
-	// The feature tabs do not name the feature.
-	clickSegment(t, tt, "Feature", 0, 4)
-	if len(a.hist.list) != 4 || !hasPrefix(tt, "5 minutes ago · Notes") || hasPrefix(tt, "Transcribe · ") {
+	a.showHistoryTab(1)
+	frames(tt)
+	if len(a.hist.list) != 4 {
 		t.Errorf("transcribe tab %v %q", historyIDs(a), firstTexts(tt))
 	}
 }
@@ -348,12 +351,13 @@ func TestHistoryAllTab(t *testing.T) {
 func TestHistoryEmpty(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/history")
+	a.showHistoryTab(1)
 	if !has(tt, "No transcriptions yet") {
 		t.Fatalf("no empty state: %q", firstTexts(tt))
 	}
 	click(t, tt, "Set up Transcribe")
-	if a.currentPage() != "transcribe" {
-		t.Errorf("page = %s", a.currentPage())
+	if a.shownPath() != "/settings/transcribe" {
+		t.Errorf("page = %s", a.shownPath())
 	}
 }
 
@@ -428,10 +432,10 @@ func TestHistoryDetail(t *testing.T) {
 	if a.histUI.sel != histInserted {
 		t.Fatalf("selected %q", a.histUI.sel)
 	}
+	click(t, tt, "Times and settings")
 	for _, s := range []string{
-		"Entry details", "Result", "Recognised text", "Inserted", "Notes",
-		"Qwen3-ASR 1.7B (8bit)", "Qwen3.5 4B OptiQ (4bit)", "7.4 s", "620 ms", "1.2 s", "9.3 s",
-		"Sound optimisation", "Hum filtered, volume +7.5 dB",
+		"You said", "Heard by Qwen3-ASR 1.7B (8bit), polished by Qwen3.5 4B OptiQ (4bit) in 1.2 s",
+		"7.4 s", "620 ms", "9.3 s", "Sound", "Hum filtered, volume +7.5 dB",
 	} {
 		if !has(tt, s) {
 			t.Errorf("the details do not show %q (texts: %q)", s, tt.Texts())
@@ -446,24 +450,29 @@ func TestHistoryDetail(t *testing.T) {
 		t.Errorf("clipboard = %q", got)
 	}
 	fallback := keptInFallbackFolder(t, a, histInserted+".wav")
-	click(t, tt, "Show recording in Finder")
+	chooseHistoryMenu(t, tt, "Show recording in Finder")
 	if want := fallback; len(revealed) != 1 || revealed[0] != want {
 		t.Errorf("revealed %v, want %s", revealed, want)
 	}
 	a.lib.store.History().SetAudioDir("")
 
 	// A failed entry: why, no language model, no recording.
-	click(t, tt, "asr.accurate: the speech server stopped answering (15s)")
+	click(t, tt, "Nothing came through")
 	if a.histUI.sel != histFailed {
 		t.Fatalf("selected %q", a.histUI.sel)
 	}
-	if !has(tt, "Failed: asr.accurate: the speech server stopped answering (15s)") {
+	if !has(tt, "asr.accurate: the speech server stopped answering (15s)") {
 		t.Errorf("no failure notice: %q", tt.Texts())
 	}
-	if tt.HasText("Show recording in Finder") {
+	clickControl(t, tt, "More about this entry")
+	if slices.Contains(tt.Menu(), "Show recording in Finder") {
 		t.Error("Show in Finder without a recording")
 	}
-	click(t, tt, "Close")
+	tt.CloseMenu()
+	// In a narrow window the details are a drawer, which closes.
+	tt.SetSize(windowMinWidth, windowMinHeight)
+	frames(tt)
+	clickControl(t, tt, "Close")
 	if a.histUI.sel != "" {
 		t.Errorf("still selected: %q", a.histUI.sel)
 	}
@@ -484,9 +493,9 @@ func TestHistoryDetailLongTextLaysOutOnce(t *testing.T) {
 	if err := a.lib.store.History().Put(context.Background(), e); err != nil {
 		t.Fatal(err)
 	}
-	a.navigate("/history")
 	frames(tt)
 	start := time.Now()
+	a.navigate("/history")
 	a.histUI.sel = e.ID
 	frames(tt)
 	open := time.Since(start)
@@ -508,7 +517,7 @@ func TestHistoryDelete(t *testing.T) {
 	seedHistory(t, a)
 	a.navigate("/history")
 	click(t, tt, "明天上午十点的站会改到线上，链接我稍后发到群里。")
-	click(t, tt, "Delete entry…")
+	chooseHistoryMenu(t, tt, "Delete")
 	if !a.histUI.delAsk || !has(tt, "Delete this entry?") {
 		t.Fatalf("no confirmation: %q", firstTexts(tt))
 	}
@@ -516,7 +525,7 @@ func TestHistoryDelete(t *testing.T) {
 	if _, err := a.lib.store.History().Get(context.Background(), histCard); err != nil {
 		t.Fatalf("Cancel deleted it: %v", err)
 	}
-	click(t, tt, "Delete entry…")
+	chooseHistoryMenu(t, tt, "Delete")
 	if err := tt.Click("Delete"); err != nil {
 		t.Fatal(err)
 	}
@@ -538,11 +547,9 @@ func TestHistoryPageModelTimeZone(t *testing.T) {
 	first := a.historyPageModel(instant)
 	second := a.historyPageModel(instant.In(time.FixedZone("UTC+8", 8*60*60)))
 	timeText := func(state historyViewState) string {
-		for _, section := range state.Detail.Sections {
-			for _, fact := range section.Facts {
-				if fact.Label == "Time" {
-					return fact.Value
-				}
+		for _, fact := range state.Detail.Facts {
+			if fact.Label == "Time" {
+				return fact.Value
 			}
 		}
 		return ""
@@ -590,15 +597,12 @@ func historyIDs(a *app) []string {
 	return ids
 }
 
-// clickSegment clicks segment i of n of the segmented control labelled
-// label (its segments' texts may show elsewhere, as in the sidebar).
-func clickSegment(t *testing.T, tt *ui.Tester, label string, i, n int) {
+// chooseHistoryMenu chooses an item of the open details' menu.
+func chooseHistoryMenu(t *testing.T, tt *ui.Tester, item string) {
 	t.Helper()
-	frames(tt)
-	r, ok := tt.Find(label)
-	if !ok {
-		t.Fatalf("no %q", label)
+	clickControl(t, tt, "More about this entry")
+	if err := tt.ChooseMenuItem(item); err != nil {
+		t.Fatal(err)
 	}
-	tt.ClickAt(r.X+r.W*(float32(i)+0.5)/float32(n), r.Y+r.H/2)
 	frames(tt)
 }

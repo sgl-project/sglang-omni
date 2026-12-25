@@ -1,62 +1,59 @@
 package main
 
 import (
-	"time"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 // featureUI is a feature page's widget-local state.
 type featureUI struct {
-	rows   []keyRow
-	paste  keyRow
-	cancel keyRow
-	seen   string
-
 	asr, llm string
 	svcSeen  string
 	lang     string
 
-	prompt      string
-	promptSeen  string
-	promptDirty bool
-	promptSeq   int
-	rules       bool
-	preview     bool
-	find        string
-	finder      finder
-	findFocus   bool
-	block       *sessionNotice
-	endWord     keyRow
+	endWord endWordEdit
+	// custom shows what Lab changed about the polish.
+	custom bool
 }
 
-func featurePage(c *ui.Context, state *featureViewState, actions featureActions, local *featureUI, tryActions tryCardActions) {
-	t := c.Theme()
-	columnPageHeader(c, state.Title, nil)
-	if state.RefreshRecording {
-		c.After(250 * time.Millisecond)
+// featureSettings is a feature's section of Settings: what is chosen, and its
+// models. Its instructions, which are written, are in Lab; its keys in Shortcuts.
+func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceViewState, actions interface {
+	featureActions
+	settingsMeetingActions
+}, local *featureUI) {
+	for _, items := range [][]featureModelNoticeViewState{state.Models.Before, state.Models.After} {
+		for _, item := range items {
+			featureModelNotice(c, state.Prefix, item, actions)
+		}
 	}
-	left := func() {
-		caption(c, state.Caption)
-		featureShortcuts(c, state.Feature, &state.Shortcuts, actions, local)
-		featureModels(c, state.Feature, &state.Models, actions, local)
+	if !state.Shortcuts.HotkeysInstalled && state.Shortcuts.NoTapNotice != "" {
+		pageNotice(c, state.Prefix+"-no-tap", noticeWarn, i18n.T("The shortcut doesn’t work yet"), state.Shortcuts.NoTapNotice, func() {
+			if ui.Button(c.Key("open-perms"), i18n.T("Open Permissions")).Clicked() {
+				actions.openFeaturePermissions()
+			}
+		})
 	}
-	right := func() {
+	settingGroup(c, "", func() {
 		switch state.Feature {
+		case "transcribe":
+			polishSetting(c, &state.Models.Cleanup, state.Customised, actions, local)
 		case "translate":
 			translateSettings(c, &state.Prompt, actions, local)
-		case "rewrite":
-			rewriteSettings(c, &state.Prompt, actions)
-		default:
-			trEnhance(c, &state.Models.Cleanup, actions)
 		}
-		cardSetting(c, state.Prefix, state.Feature, &state.Prompt.Card, actions)
-		featureRules(c, state.Prefix, state.Feature, &state.Prompt.Rules, actions, local)
-		sectionTitle(c, i18n.T("Try it"))
-		tryCard(c, &state.Try, tryActions)
+	})
+	if settingsSearchQuery == "" {
+		featurePreview(c, state)
 	}
-	ui.Scroll(c.Key(state.Prefix + "-scroll")).Grow(1).MinHeight(0).Children(func() {
-		pageColumn(c).Gap(px(t, sp3)).Children(func() { left(); right() })
+	modelGroup(c, choice, actions)
+	if !state.HideLab {
+		settingsLabLink(c, state.Feature, actions)
+	}
+}
+
+// settingsLabLink ends a feature's section with the way to its instructions.
+func settingsLabLink(c *ui.Context, feature string, actions labNavigation) {
+	settingGroup(c, "", func() {
+		navRow(c, "open-lab", i18n.T("Instructions, words and app rules"), "", "", func() { actions.navigate("/lab-" + feature) })
 	})
 }

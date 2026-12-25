@@ -109,19 +109,18 @@ func TestUpdatesSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	f := a.upd.(*fakeUpdates)
 	a.navigate("/settings/about")
-	if !has(tt, "Check for updates") || !has(tt, "Last checked 2 hours ago") {
+	if !has(tt, "Check for updates every day") || !has(tt, "Last checked 2 hours ago") {
 		t.Fatalf("about: %q", firstTexts(tt))
 	}
-	see(t, tt, "Check for Updates…")
-	click(t, tt, "Check for Updates…")
+	click(t, tt, "Check now")
 	if f.checked() != 1 {
 		t.Errorf("checks %d", f.checked())
 	}
-	click(t, tt, "Install updates without asking")
+	clickControl(t, tt, "Install updates without asking")
 	if p := f.Prefs(); !p.AutoInstall || !p.AutoCheck {
 		t.Errorf("after turning automatic installs on: %+v", p)
 	}
-	click(t, tt, "Check for updates automatically")
+	clickControl(t, tt, "Check for updates every day")
 	if p := f.Prefs(); p.AutoCheck {
 		t.Errorf("after turning automatic checks off: %+v", p)
 	}
@@ -138,10 +137,10 @@ func TestUpdatesSettings(t *testing.T) {
 	// A development build, or one in a folder it cannot write to.
 	f.change(func(p *updatePrefs) { p.Enabled = false })
 	frames(tt)
-	if !hasPrefix(tt, "This copy cannot update itself") || has(tt, "Check automatically") {
+	if !hasPrefix(tt, "This copy cannot update itself") || has(tt, "Check for updates every day") {
 		t.Errorf("disabled: %q", firstTexts(tt))
 	}
-	click(t, tt, "Check for Updates…") // the window says why
+	click(t, tt, "Check now") // the window says why
 	if f.checked() != 2 {
 		t.Errorf("checks %d", f.checked())
 	}
@@ -161,10 +160,10 @@ func TestBetaUpdates(t *testing.T) {
 	}
 	a.navigate("/settings/about")
 	see(t, tt, "Get beta versions")
-	if !has(tt, "Beta updates") || !hasPrefix(tt, "Betas and releases, whichever is newer.") {
+	if !has(tt, "Get beta versions") || !hasPrefix(tt, "Betas and releases, whichever is newer.") {
 		t.Fatalf("about: %q", firstTexts(tt))
 	}
-	click(t, tt, "Get beta versions")
+	clickControl(t, tt, "Get beta versions")
 	frames(tt)
 	if !hasPrefix(tt, "Releases only. This beta stays until a newer release comes out") {
 		t.Errorf("off in a beta: %q", firstTexts(tt))
@@ -195,7 +194,7 @@ func TestBetaUpdates(t *testing.T) {
 	if !hasExact(tt3, "Releases only.") {
 		t.Errorf("off in a release: %q", firstTexts(tt3))
 	}
-	click(t, tt3, "Get beta versions")
+	clickControl(t, tt3, "Get beta versions")
 	if !c.upd.(*fakeUpdates).prereleases() {
 		t.Error("turning betas on did not reach the updater")
 	}
@@ -261,7 +260,7 @@ func TestNoUpdateFeed(t *testing.T) {
 	a.upd = nil
 	a.navigate("/settings/about")
 	see(t, tt, "This version does not update automatically.")
-	for _, s := range []string{"Check for Updates…", "Check for updates", "actnow.dev"} {
+	for _, s := range []string{"Check now", "Check for updates", "actnow.dev"} {
 		if has(tt, s) {
 			t.Errorf("About shows %q", s)
 		}
@@ -297,8 +296,7 @@ func TestAppUpdated(t *testing.T) {
 	a.clearNotices()
 	a.navigate("/logs")
 	a.navigate("/settings/about")
-	see(t, tt, "Restart Voxt")
-	click(t, tt, "Restart Voxt")
+	clickControl(t, tt, "Restart to update")
 	if relaunched != 2 {
 		t.Errorf("about: relaunched %d", relaunched)
 	}

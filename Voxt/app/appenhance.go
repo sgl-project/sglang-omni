@@ -108,6 +108,7 @@ type appEnhanceState struct {
 	aeSaveSeq int
 	aeCache   appEnhancementModelCache
 	aeUI      appEnhancementLocalUI
+	aeDraft   *appRuleDraft // the rule in the sheet, nil while it is closed
 	aeCatalog appEnhancementCatalog
 	// treesSent is the app.configure last sent (its bundle ids), so the
 	// same list is not sent twice; "" after a helper (re)start.

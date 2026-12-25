@@ -26,39 +26,6 @@ func (a *app) tasksBusy() bool {
 	return false
 }
 
-func (a *app) setTasksOn(on bool) {
-	if on == a.prefs.Features.TasksOn || (!on && a.tasksBusy()) {
-		return
-	}
-	if on && a.tasks.sglive && !a.prefs.Features.TaskTold {
-		a.tasks.askSGLive = true // the settings dialog asks, then answerSGLive
-		return
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = on })
-	if on {
-		a.openTasks()
-	} else {
-		if a.router.Path() == tasksPath {
-			a.router.Replace("/home")
-			a.pageShown("/home")
-		}
-		a.panel.selected = false
-		a.closeIdleTaskRuns()
-		a.syncTaskPanel()
-	}
-	a.overlaySync()
-}
-
-// answerSGLive is the answer to the settings dialog's question before tasks
-// first go to an SGLive gateway.
-func (a *app) answerSGLive(on bool) {
-	a.tasks.askSGLive = false
-	if on {
-		a.fixTask("", taskFixTold)
-		a.setTasksOn(true)
-	}
-}
-
 // recheckTaskTold forgets what the user agreed to when it was said about the
 // other one of DeepSeek Harness and SGLive.
 // shortcut: one agreement is kept, so going back asks again; keep two if people switch often.
@@ -80,12 +47,6 @@ func (a *app) closeIdleTaskRuns() {
 
 func (a *app) tasksSettingsModel() settingsTasksViewState {
 	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
-	keys := a.prefs.Features.Task.Keys
-	if row := a.settingsForm.taskShortcut; row.custom {
-		keys = row.text
-	}
-	state.Recorder = buildKeyRecorderViewState(i18n.CurrentTranslator(), a.helperRecordsKeys(), keys)
-	state.Recorder.RawKeys = a.prefs.Features.Task.Keys
 	state.Busy = a.tasksBusy()
 	if state.Computer {
 		setup := a.computerSetup
@@ -157,27 +118,6 @@ func (a *app) showTaskBackups(versions bool) {
 	})
 }
 
-func (a *app) setTaskKeys(keys string) {
-	// Both recording and typing commit here. Drop AutoFocus so the next
-	// chord goes to global shortcuts, even after reopening Settings.
-	a.settingsForm.taskShortcut = keyRow{}
-	a.updateSettings(func(s *settings.Settings) {
-		if keys == "" {
-			s.Features.Task = settings.Hotkey{}
-			return
-		}
-		s.Features.Task.Keys = keys
-	})
-}
-
-func (a *app) setTaskTrigger(trigger int) {
-	if trigger < 0 || trigger >= len(triggers) || a.prefs.Features.Task.Keys == "" {
-		return
-	}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Task.Trigger = triggers[trigger]
-	})
-}
 func (s taskComputerSetup) nextPane() string {
 	if s.Checking || !s.Checked {
 		return ""
@@ -198,7 +138,7 @@ func (a *app) showTaskComputerHelper() { a.checkTaskComputer(true) }
 func (a *app) resumeTaskPermissions() {
 	pane := a.computerSetup.awaiting
 	a.computerSetup.awaiting = ""
-	if pane != "" && a.settingsOpen && a.shownPath() == tasksSettingsPath {
+	if pane != "" && a.shownPath() == labTasksPath {
 		a.probeTaskComputer(true, pane)
 	}
 }
@@ -234,7 +174,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 				return
 			}
 			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
-			if !interactive || !a.settingsOpen || a.shownPath() != tasksSettingsPath {
+			if !interactive || a.shownPath() != labTasksPath {
 				return
 			}
 			if err != nil {
@@ -249,7 +189,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 				a.toast(i18n.T("The DeepSeek Harness helper has Accessibility and Screen Recording access."))
 				return
 			}
-			if a.win != nil && a.settingsOpen {
+			if a.win != nil && a.shownPath() == labTasksPath {
 				a.computerSetup.awaiting = pane
 				mygo.Shell.ShowItemInFolder(status.Path)
 				go mygo.Shell.OpenExternal(pane)

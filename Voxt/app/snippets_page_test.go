@@ -26,8 +26,7 @@ func storedSnippets(t *testing.T, a *app, tt *ui.Tester, n int) []snippet.Snippe
 }
 
 // TestSnippetsPage: the sidebar opens the page; an empty page's example
-// opens the dialog with its trigger; Save stores the snippet and lists
-// it; a taken trigger keeps the dialog open with why; the dialog deletes.
+// is added and listed by a click; a taken trigger keeps the dialog open with why; the dialog deletes.
 func TestSnippetsPage(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 1200)
@@ -41,22 +40,19 @@ func TestSnippetsPage(t *testing.T) {
 	if a.shownPath() != "/snippets" || !has(tt, "No snippets yet") {
 		t.Fatalf("at %s: %q", a.shownPath(), firstTexts(tt))
 	}
-	clickControl(t, tt, "my work email")
-	if !a.snipUI.editOpen || a.snipUI.edit.trigger != "my work email" || a.snipUI.edit.id != "" {
-		t.Fatalf("dialog %+v", a.snipUI)
+	if has(tt, "Search snippets") || has(tt, "More actions") {
+		t.Fatalf("the empty page has a toolbar: %q", firstTexts(tt))
 	}
-	click(t, tt, "Text of the snippet")
-	tt.Type("name@example.com")
-	click(t, tt, "Save")
+	clickControl(t, tt, "Add “my work email”: name@company.com")
 	got := storedSnippets(t, a, tt, 1)
-	if got[0].Trigger != "my work email" || got[0].Text != "name@example.com" || a.snipUI.editOpen {
+	if got[0].Trigger != "my work email" || got[0].Text != "name@company.com" || a.snipUI.editOpen {
 		t.Fatalf("stored %+v, open %v", got, a.snipUI.editOpen)
 	}
-	if !hasExact(tt, "my work email") || !hasExact(tt, "name@example.com") {
+	if !hasExact(tt, "“my work email”") || !hasExact(tt, "name@company.com") {
 		t.Errorf("list: %q", firstTexts(tt))
 	}
 
-	click(t, tt, "Add snippet")
+	clickControl(t, tt, "Add a snippet")
 	click(t, tt, "Trigger to say")
 	tt.Type("My Work Email!")
 	click(t, tt, "Text of the snippet")
@@ -67,8 +63,8 @@ func TestSnippetsPage(t *testing.T) {
 	}
 	click(t, tt, "Cancel")
 
-	clickControl(t, tt, "my work email → name@example.com")
-	click(t, tt, "Delete")
+	click(t, tt, "name@company.com")
+	clickControl(t, tt, "Delete")
 	if got := storedSnippets(t, a, tt, 0); len(got) != 0 || !has(tt, "No snippets yet") {
 		t.Fatalf("after delete: %+v, %q", got, firstTexts(tt))
 	}
@@ -93,7 +89,7 @@ func TestSnippetsUnreadable(t *testing.T) {
 		}
 	}
 	frames(tt)
-	if !has(tt, "Could not read the snippets") || has(tt, "Add snippet") || has(tt, "Import…") || has(tt, "No snippets yet") {
+	if !has(tt, "Could not read the snippets") || has(tt, "Add a snippet") || has(tt, "Import from a file") || has(tt, "No snippets yet") {
 		t.Errorf("page: %q", firstTexts(tt))
 	}
 	if msg := a.saveSnippet("", "my link", "https://example.com"); msg == "" {

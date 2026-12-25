@@ -1,0 +1,317 @@
+package main
+
+// The process of the SGLive in this app: its permissions, its start, the keys
+// that it holds, and the pauses while Voxt records for itself (docs/sglive.md).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
+)
+
+// A start waits this long for each permission, and reads it this often. Tests
+// shorten them.
+var permissionWait, permissionPause = 5 * time.Minute, 2 * time.Second
+
+var (
+	errSGLiveUpdated = errors.New("another version of Voxt is on the disk")
+	errSGLiveUnread  = errors.New("the permissions of SGLive are not known")
+	errSGLiveKey     = errors.New("the key of SGLive's model could not be read")
+	errSGLiveWasOpen = errors.New("the bar was open")
+)
+
+// gatewayInApp looks for SGLive once: views ask at each build. Tests replace it.
+var gatewayInApp = sync.OnceValues(func() (sglive.Gateway, bool) {
+	resources, err := mygo.App.Path(mygo.PathResources)
+	if err != nil || runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		return sglive.Gateway{}, false
+	}
+	return sglive.FindGateway(resources)
+})
+
+// sgliveShipped reports whether this Voxt contains SGLive. VOXTNEW_SGLIVE names
+// another one, and then Voxt starts none. Tests replace it.
+var sgliveShipped = func() bool {
+	_, ok := gatewayInApp()
+	return ok && os.Getenv(sgliveEnv) == ""
+}
+
+// runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
+func (a *app) runSGLive(ctx context.Context, start int, model settings.TaskModel) error {
+	gateway, _ := gatewayInApp()
+	gateway.Log = a.logSGLive
+	if a.logDir != "" {
+		gateway.LogDir = filepath.Join(a.logDir, "sglive")
+	}
+	gateway.Started = func(pid int) { a.followSGLive(pid, true) }
+	gateway.Ended = func(pid int) { a.followSGLive(pid, false) }
+	gateway.Mic = func(on bool) { a.post(func() { a.sgliveMicIs(start, on) }) }
+	gateway.Typing = func(on bool) { a.post(func() { a.sgliveTyping(start, on) }) }
+	err := a.runGateway(ctx, start, gateway, model)
+	if err != nil && ctx.Err() == nil && !errors.Is(err, sglive.ErrClosed) {
+		a.logSGLive("warning", err.Error())
+	}
+	return err
+}
+
+func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway, m settings.TaskModel) error {
+	if a.host.stale != nil && a.host.stale() {
+		return errSGLiveUpdated
+	}
+	if err := a.askForSGLive(ctx, start, gateway); err != nil {
+		return err
+	}
+	model, err := a.sgliveModel(ctx, m)
+	if err != nil {
+		return err
+	}
+	ears, err := sglive.Listen(a.hearOrTell(ctx), a.logSGLive)
+	if err != nil {
+		return err
+	}
+	defer ears.Close()
+	a.checkSGLiveModel(ctx, m, model.Key)
+	process, err := gateway.Start(ctx, model, ears.Address)
+	if err != nil {
+		return err
+	}
+	a.sgliveHolds.follow(process)
+	defer a.sgliveHolds.follow(nil)
+	defer context.AfterFunc(ctx, process.Stop)()
+	a.post(func() { a.sgliveOpened(start, process) })
+	if err := process.Wait(); err != nil && !errors.Is(err, sglive.ErrClosed) {
+		return errors.Join(errSGLiveWasOpen, err)
+	} else {
+		return err
+	}
+}
+
+// sgliveModel reads the key of m, whose address was checked before. macOS can ask
+// the user before it gives the key, and closing or quitting does not wait for that.
+func (a *app) sgliveModel(ctx context.Context, m settings.TaskModel) (sglive.Model, error) {
+	model := sglive.Model{BaseURL: m.BaseURL, Name: m.Model}
+	if a.keys != nil {
+		read := make(chan error, 1)
+		key := ""
+		go func() {
+			var err error
+			key, err = a.keys.Get(providers.Account(local.LLM, m.Provider))
+			read <- err
+		}()
+		select {
+		case err := <-read:
+			if err != nil {
+				return model, fmt.Errorf("%w: %w", errSGLiveKey, err)
+			}
+			model.Key = key
+		case <-ctx.Done():
+			return model, ctx.Err()
+		}
+	}
+	preset, err := providers.Config(pictureProvider(m)).Resolve()
+	if err != nil {
+		return model, err
+	}
+	if field, patch, ok := preset.Shape(m.Model); ok {
+		model.Request = &sglive.RequestShape{MaxTokensField: field, ExtraBody: patch}
+	}
+	return model, nil
+}
+
+// sgliveMissing is the permission that a start ended without, as the helper calls it.
+type sgliveMissing string
+
+func (m sgliveMissing) Error() string { return "Voxt does not have the permission " + string(m) }
+
+func (m sgliveMissing) trouble() *sgliveTrouble {
+	name, short := sglivePermissionName(string(m))
+	return &sgliveTrouble{missing: string(m), action: actionSGLive, short: short,
+		text: i18n.T("SGLive did not start, because Voxt does not have the permission “%s”. Allow Voxt in System Settings → Privacy & Security, then try again. If that does not help, quit and reopen Voxt.", name)}
+}
+
+// sgliveWaits is the word while a start waits for a permission.
+func sgliveWaits(permission string) *sgliveTrouble {
+	name, short := sglivePermissionName(permission)
+	return &sgliveTrouble{missing: permission, action: actionSGLive, short: short,
+		text: i18n.T("SGLive needs the permission “%s”. Allow Voxt in System Settings → Privacy & Security, and SGLive goes on by itself.", name)}
+}
+
+// sglivePermissionName is what System Settings calls it, and that it is needed.
+func sglivePermissionName(permission string) (name, short string) {
+	name = buildSGLivePermission(i18n.CurrentTranslator(), sgliveView{Missing: permission}).Title
+	return name, i18n.T("SGLive needs the permission “%s”.", name)
+}
+
+// askForSGLive gets the permissions that are missing, one after the other: macOS
+// shows one question at a time, and for most of them the user has to go to
+// System Settings. With Accessibility, Voxt can have Input Monitoring too, so
+// that one is last.
+func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gateway) error {
+	for _, name := range []string{proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionScreenRecording, proto.PermissionInputMonitoring} {
+		if has, err := a.sgliveHas(ctx, gateway, name); err != nil {
+			return err
+		} else if has {
+			continue
+		}
+		show := func(view sgliveView, then func()) {
+			a.post(func() {
+				if start == a.bar.start {
+					a.showSGLive(view)
+					then()
+				}
+			})
+		}
+		waits := sgliveWaits(name)
+		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showNotice(waits.notice()) })
+		if err := a.waitForPermission(ctx, gateway, name); err != nil {
+			return err
+		}
+		show(sgliveView{Phase: sgliveStarting}, func() {})
+	}
+	return nil
+}
+
+// waitForPermission has macOS ask the user, and returns once Voxt has it.
+func (a *app) waitForPermission(ctx context.Context, gateway sglive.Gateway, name string) error {
+	until, done := context.WithTimeout(ctx, permissionWait)
+	defer done()
+	// Without the question, the word in view still names it.
+	_ = a.askHelper(until, proto.MethodPermissionsRequest, proto.PermissionsRequestParams{Permission: name}, nil)
+	for {
+		has, err := a.sgliveHas(until, gateway, name)
+		if has {
+			return nil
+		} else if err != nil && until.Err() == nil {
+			return err
+		}
+		select {
+		case <-time.After(permissionPause):
+		case <-until.Done():
+			return sgliveMissing(name)
+		}
+	}
+}
+
+// sgliveHas reads a permission. The gateway reads its own, because macOS can judge
+// it apart from Voxt. Its microphone program asks in the name of Voxt.
+func (a *app) sgliveHas(ctx context.Context, gateway sglive.Gateway, name string) (bool, error) {
+	if name == proto.PermissionMicrophone {
+		var got proto.PermissionsResult
+		call, done := context.WithTimeout(ctx, sgliveAskWait)
+		defer done()
+		if err := a.askHelper(call, proto.MethodPermissionsStatus, proto.Empty{}, &got); err != nil {
+			return false, fmt.Errorf("%w: %w", errSGLiveUnread, err)
+		}
+		return got.Microphone == proto.PermGranted, nil
+	}
+	got, err := gateway.Permissions(ctx)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errSGLiveUnread, err)
+	}
+	return map[string]bool{
+		proto.PermissionAccessibility: got.Accessibility, proto.PermissionScreenRecording: got.ScreenRecording, proto.PermissionInputMonitoring: got.InputMonitoring,
+	}[name], nil
+}
+
+// sgliveFollow has the helper follow what the running gateway holds down.
+type sgliveFollow struct {
+	mu  sync.Mutex // held during the calls, so that they arrive in order
+	pid int        // 0 without a gateway
+}
+
+func (a *app) screenFollow(pid int, on bool) (released int, err error) {
+	ctx, done := context.WithTimeout(context.Background(), sgliveAskWait)
+	defer done()
+	var got proto.ScreenFollowResult
+	err = a.askHelper(ctx, proto.MethodScreenFollow, proto.ScreenFollowParams{PID: pid, On: on}, &got)
+	return got.Released, err
+}
+
+// followSGLive has the helper follow process pid until on is false, and then
+// release what the process left down.
+func (a *app) followSGLive(pid int, on bool) {
+	f := &a.sgliveFollow
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pid = 0
+	if on {
+		f.pid = pid
+	}
+	if released, err := a.screenFollow(pid, on); err != nil {
+		a.logSGLive("warning", "keys that SGLive holds stay down if it crashes: "+err.Error())
+	} else if released > 0 {
+		a.logSGLive("warning", fmt.Sprintf("SGLive left %d keys or mouse buttons down, which are released now", released))
+	}
+}
+
+// followSGLiveAgain tells a new helper of the gateway that runs.
+func (a *app) followSGLiveAgain() {
+	a.async(func() {
+		f := &a.sgliveFollow
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.pid != 0 {
+			_, _ = a.screenFollow(f.pid, true) // the end of the gateway logs what is wrong
+		}
+	})
+}
+
+// sgliveHolds keeps all sound from SGLive while Voxt records the microphone.
+type sgliveHolds struct {
+	mu         sync.Mutex // held during the write, so that the lines are in order
+	recordings int
+	process    *sglive.Run
+}
+
+func (h *sgliveHolds) held() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.recordings > 0
+}
+
+// follow tells process, if there is one, of the recordings from now on.
+func (h *sgliveHolds) follow(process *sglive.Run) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.process = process
+	if process != nil && h.recordings > 0 {
+		process.SetHold(true)
+	}
+}
+
+func (h *sgliveHolds) count(change int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	before := h.recordings > 0
+	h.recordings += change
+	if now := h.recordings > 0; now != before && h.process != nil {
+		h.process.SetHold(now)
+	}
+}
+
+// heldAudio is the microphone of Voxt's own recordings. A hold lasts as long as
+// Record, so also a failure or a new helper ends it.
+type heldAudio struct {
+	session.Audio
+	holds *sgliveHolds
+}
+
+func (h heldAudio) Record(ctx context.Context, id string, p proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
+	h.holds.count(1)
+	defer h.holds.count(-1)
+	return h.Audio.Record(ctx, id, p, fn)
+}

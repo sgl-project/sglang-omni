@@ -87,7 +87,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
     def patch(self, package: str, name: str, value: object) -> None:
         self.enterContext(patched(package, name, value))
 
-    async def route_request(self, *args: object) -> dict:
+    async def route_request(self, *args: object, **options: object) -> dict:
         await self.route_gate.wait()
         return {"action": "look"}
 

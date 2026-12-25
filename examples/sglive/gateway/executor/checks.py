@@ -41,7 +41,7 @@ from gateway.executor.targets import (
 )
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import JSHandle
+from playwright.async_api import JSHandle, Page
 
 SNAP_RADIUS_PX = 80
 
@@ -205,12 +205,17 @@ class PageChecks:
                 frame = self.page
                 while True:
                     handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
-                    element = handle.as_element()
-                    inner = element and await element.content_frame()
+                    self.handles.append(handle)
+                    if not isinstance(handle, ElementHandle):
+                        return None
+                    elif len(self.page.frames) == 1:
+                        return handle
+                    else:
+                        inner = await handle.content_frame()
                     if not inner:
-                        return element
+                        return handle
                     if point:
-                        left, top = await element.evaluate(
+                        left, top = await handle.evaluate(
                             "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
                         )
                         point = (point[0] - left, point[1] - top)
@@ -357,10 +362,16 @@ class PageChecks:
         ):
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
-            if MACOS:
+            if hasattr(self.page, "leave_system_prompts"):
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
+        # A person takes seconds to confirm, and the field can belong to another conversation by then.
+        accept_rebuilt_field = not sensitive and action["action"] in (
+            "type",
+            "type_text",
+            "enter",
+        )
         if (
             MACOS
             and (
@@ -369,7 +380,13 @@ class PageChecks:
                 in ("type", "type_text", "key", "press_key", "enter", "hold")
             )
             and (
-                self.page.focus(target) != focus
+                (
+                    (current_focus := self.page.focus(target)) != focus
+                    and not (
+                        accept_rebuilt_field
+                        and self.page.is_rebuilt_focus(focus, current_focus)
+                    )
+                )
                 or (deletes_text and not self.page.is_text_field(focus))
             )
         ):
@@ -377,6 +394,7 @@ class PageChecks:
         self.approved_desktop_hits = hits if MACOS else None
         is_typing = MACOS and action["action"] in ("type", "type_text")
         self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
+        self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
         if sensitive and not checkout and not switch and not action.get("disabled"):
             self.irreversible.append(action)
@@ -440,9 +458,15 @@ class PageChecks:
         finally:
             await self.release()
 
-    async def focused(self) -> JSHandle | None:
-        """The page's focused element, or None while the page cannot be read."""
-        return await self.held("document.activeElement")
+    async def focused(self) -> tuple[Page, ElementHandle] | None:
+        """The page and its focused element, including inside frames and open shadow roots."""
+        page = self.page
+        try:
+            element = await self.answered(self.innermost())
+        except PlaywrightError:
+            return None
+        else:
+            return (page, element) if element is not None else None
 
     def read_focus(self) -> asyncio.Task | None:
         """Starts reading the focused element. Only typing waits for it: a page that a click is leaving answers late."""
@@ -458,15 +482,16 @@ class PageChecks:
         focused = await focus_read if focus_read is not None else None
         if focused is None:
             return False
+        else:
+            page, element = focused
         try:
-            return not await self.answered(
-                self.page.evaluate(
-                    "e=>e===document.activeElement||!(e.isContentEditable||e.matches('input,textarea'))",
-                    focused,
+            return page is not self.page or await self.answered(
+                element.evaluate(
+                    "e=>(e.isContentEditable||e.matches('input,textarea'))&&!e.matches(':focus')"
                 )
             )
         except PlaywrightError:
-            # The element went away with its page.
+            # The element went away with its page or frame.
             return True
 
     async def laid_out(self) -> JSHandle | None:
@@ -523,6 +548,11 @@ class PageChecks:
         while True:
             if not points:
                 moved = await self.left_field(focused)
+                if not moved and "inserted" in action and "typed" not in action:
+                    # note (Songyi Li): The first field may have gained focus after a click and may lose it on the first input.
+                    moved = await self.read_focus() is None
+                else:
+                    pass
             else:
                 fresh = await (
                     self.page.screenshot(target=target) if MACOS else self.screenshot()

@@ -9,7 +9,7 @@
     "pill": {
       "kind": "rewrite",
       "title": "改写",
-      "working_label": "正在生成…",
+      "working_label": "写作中",
       "elapsed_text": "0:00",
       "thinking_label": "思考强度：高（默认）",
       "levels": [
@@ -33,16 +33,16 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
-      "can_think": true
+      "can_think": true,
+      "cancel_tip": "取消 Esc"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     },

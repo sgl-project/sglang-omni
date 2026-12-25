@@ -7,29 +7,14 @@
     "shown_path": "/settings/appearance",
     "sections": [
       {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "Appearance",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -48,29 +43,54 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
       }
     ],
     "overlay": {
       "position": 1,
       "position_options": [
-        "Bottom centre",
-        "Top centre"
+        "Bottom",
+        "Top"
       ],
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_text": true,
       "live_layout": 1,
@@ -94,15 +114,15 @@
     "appearance": {
       "theme": 0,
       "theme_options": [
-        "System",
-        "Dark",
+        "Automatic",
         "Light",
-        "Transparent"
+        "Dark",
+        "Translucent"
       ],
       "theme_values": [
         "system",
-        "dark",
         "light",
+        "dark",
         "transparent"
       ],
       "scale": 1,
@@ -129,35 +149,9 @@
         "serif",
         "mono"
       ],
-      "sidebar": 0,
-      "sidebar_options": [
-        "Automatic",
-        "Names and icons",
-        "Icons only"
-      ],
-      "sidebar_values": [
-        "automatic",
-        "names",
-        "icons"
-      ],
       "reduce_motion": false,
-      "opening": true,
-      "opening_length": 1,
-      "opening_length_options": [
-        "3 seconds",
-        "2 seconds",
-        "1 second"
-      ],
-      "opening_length_values": [
-        3000,
-        2000,
-        1000
-      ],
       "palette": "#0d9384",
-      "default_palette": "#0d9384",
-      "transparent": false,
-      "min_transparency": 5,
-      "max_transparency": 15
+      "default_palette": "#0d9384"
     }
   }
 }

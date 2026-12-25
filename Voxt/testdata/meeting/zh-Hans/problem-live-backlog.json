@@ -3,56 +3,197 @@
   "kind": "overlay",
   "overlay": {
     "visible": true,
+    "shape": "chat",
     "id": "fixture-live",
     "state": "recording",
-    "stage": "",
     "mode": "meeting",
-    "progress": 0,
-    "collapsed": false,
-    "show_bar": true,
-    "show_expanded": true,
-    "show_asking": false,
-    "asking_text": "",
-    "asking_hint": "",
-    "keep_label": "",
-    "discard_label": "",
-    "show_finishing": false,
-    "live": true,
-    "paused": false,
-    "starting": false,
-    "status_text": "会议进行中",
+    "dot": "problem",
     "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": true,
+    "time_stays": false,
     "mode_title": "会议",
-    "mode_hint": "麦克风与系统音频",
-    "finishing_text": "正在结束会议…",
-    "problem_key": "meeting.live.backlog",
-    "problem_text": "实时字幕跟不上了，结束会议后完整的转录稿会补齐。",
-    "show_microphone": true,
-    "show_system": true,
-    "microphone_levels": [
-      0.1,
-      0.4,
-      0.8
-    ],
-    "system_levels": [
-      0.2,
-      0.5,
-      0.7
-    ],
-    "rows": [
+    "modes": [
       {
-        "key": "segment-mic",
-        "who": "你",
-        "speaker_id": "me",
-        "text": "First part",
-        "me": true,
-        "live": false,
-        "first": true,
-        "source": "mic"
+        "id": "meeting",
+        "title": "会议",
+        "hint": "Zoom、Meet 或 Teams 通话",
+        "selected": true
       },
       {
+        "id": "captions",
+        "title": "字幕",
+        "hint": "给演讲、视频或你自己的幻灯片配字幕",
+        "selected": false
+      },
+      {
+        "id": "recording",
+        "title": "语音备忘",
+        "hint": "边想边说，或现场的讲话",
+        "selected": false
+      }
+    ],
+    "translates": true,
+    "target_title": "",
+    "targets": [
+      {
+        "id": "",
+        "title": "不翻译",
+        "selected": true
+      },
+      {
+        "id": "auto",
+        "title": "自动（现在用：）",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "英语",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "简体中文",
+        "selected": false
+      },
+      {
+        "id": "zh-Hant",
+        "title": "繁体中文",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "日语",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "韩语",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "西班牙语",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "法语",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "德语",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "意大利语",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "葡萄牙语",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "俄语",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "荷兰语",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "土耳其语",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "波兰语",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "乌克兰语",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "阿拉伯语",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "希伯来语",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "印地语",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "泰语",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "越南语",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "印度尼西亚语",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "马来语",
+        "selected": false
+      }
+    ],
+    "more_items": [
+      {
+        "id": "fold",
+        "label": "收起为小条"
+      },
+      {
+        "id": "copy",
+        "label": "复制转录稿",
+        "rule": true
+      },
+      {
+        "id": "context",
+        "label": "这场会议的背景…",
+        "rule": true
+      },
+      {
+        "id": "dictionary",
+        "label": "词典…"
+      },
+      {
+        "id": "discard",
+        "label": "丢弃会议…",
+        "danger": true,
+        "rule": true
+      }
+    ],
+    "problem": {
+      "key": "meeting.live.backlog",
+      "text": "实时字幕跟不上了，结束会议后完整的转录稿会补齐",
+      "short": "录制出了问题"
+    },
+    "rows": [
+      {
         "key": "segment-system",
-        "who": "说话人 1",
+        "who": "",
         "speaker_id": "s1",
         "text": "A complete answer.",
         "me": false,
@@ -72,7 +213,7 @@
       },
       {
         "key": "live/system",
-        "who": "对方",
+        "who": "",
         "speaker_id": "",
         "text": "system live",
         "me": false,
@@ -80,182 +221,6 @@
         "first": true,
         "source": "system"
       }
-    ],
-    "modes": [
-      {
-        "id": "meeting",
-        "title": "会议",
-        "hint": "麦克风与系统音频",
-        "selected": true
-      },
-      {
-        "id": "captions",
-        "title": "字幕",
-        "hint": "在字幕条中显示最新一句",
-        "selected": false
-      },
-      {
-        "id": "recording",
-        "title": "录音",
-        "hint": "仅麦克风",
-        "selected": false
-      }
-    ],
-    "target_title": "翻译",
-    "targets": [
-      {
-        "id": "auto",
-        "title": "自动",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "zh-Hans",
-        "title": "简体中文",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "en",
-        "title": "英语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "zh-Hant",
-        "title": "繁体中文",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "ja",
-        "title": "日语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "ko",
-        "title": "韩语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "es",
-        "title": "西班牙语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "fr",
-        "title": "法语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "de",
-        "title": "德语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "it",
-        "title": "意大利语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "pt",
-        "title": "葡萄牙语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "ru",
-        "title": "俄语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "nl",
-        "title": "荷兰语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "tr",
-        "title": "土耳其语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "pl",
-        "title": "波兰语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "uk",
-        "title": "乌克兰语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "ar",
-        "title": "阿拉伯语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "he",
-        "title": "希伯来语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "hi",
-        "title": "印地语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "th",
-        "title": "泰语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "vi",
-        "title": "越南语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "id",
-        "title": "印度尼西亚语",
-        "hint": "",
-        "selected": false
-      },
-      {
-        "id": "ms",
-        "title": "马来语",
-        "hint": "",
-        "selected": false
-      }
-    ],
-    "more_items": [
-      {
-        "id": "dictionary",
-        "label": "词典…",
-        "selected": false,
-        "danger": false
-      },
-      {
-        "id": "cancel",
-        "label": "取消会议",
-        "selected": false,
-        "danger": true
-      }
-    ],
-    "card_size": 1
+    ]
   }
 }

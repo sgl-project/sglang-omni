@@ -1,10 +1,8 @@
 package main
 
 import (
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 type taskComputerSetup struct {
@@ -25,11 +23,6 @@ type settingsTasksViewState struct {
 	Model          string                      `json:"model,omitempty"`
 	Models         []settingsLanguageViewState `json:"models,omitempty"`
 	Busy           bool                        `json:"busy,omitempty"`
-	Keys           string                      `json:"keys"` // as the list names it
-	Recorder       keyRecorderViewState        `json:"recorder"`
-	Trigger        int                         `json:"trigger,omitempty"`
-	KeyOptions     []notesKeyOptionViewState   `json:"key_options"`
-	Problems       []string                    `json:"problems"` // of the shortcut
 	Folder         string                      `json:"folder"`
 	Permission     string                      `json:"permission"`
 	Permissions    []settingsLanguageViewState `json:"permissions"`
@@ -40,11 +33,7 @@ type settingsTasksViewState struct {
 }
 
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
-	options := notesKeyOptionsFor(translator, f.Task.Keys)
-	state := settingsTasksViewState{
-		Trigger: triggerIndex(f.Task.Trigger), Keys: notesChordLabelFor(translator, f.Task.Keys), KeyOptions: options,
-		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Computer: f.TaskComputer, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule,
-	}
+	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
 	state.Permissions = []settingsLanguageViewState{
 		{Code: settings.TaskAutomatic, Label: translator.T("Ask before changes")},
 		{Code: settings.TaskCritical, Label: translator.T("Ask before overwrites")},
@@ -64,8 +53,6 @@ func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Feature
 	default:
 		state.PermissionNote = translator.T("Ask before changes outside the task and temporary folders.")
 	}
-	if f.Task.Keys == "" {
-		state.Keys = translator.T("Off")
-	}
+
 	return state
 }

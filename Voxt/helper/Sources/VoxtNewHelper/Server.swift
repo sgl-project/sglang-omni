@@ -111,6 +111,7 @@ final class Server: @unchecked Sendable {
     let keyRecorder: HotkeyRecorder
     let textio: TextIO
     let acts: ScreenAct
+    let follow = InputFollow()
     let screen: ScreenLook
     let output: Output
     let mic: Mic
@@ -240,6 +241,19 @@ final class Server: @unchecked Sendable {
                 out.fail(id, rpcError(error))
             }
             return
+        case Method.screenFollow:
+            // Here too.
+            do {
+                follow.set(try msg.decodeParams(ScreenFollowParams.self)) { [out] result in
+                    switch result {
+                    case .success(let value): out.result(id, value)
+                    case .failure(let error): out.fail(id, error)
+                    }
+                }
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
         case Method.screenAct:
             // Here, so that a job.cancel on the next line finds the job.
             do {
@@ -292,6 +306,9 @@ final class Server: @unchecked Sendable {
             return hotkeys.configure(try msg.decodeParams(HotkeyConfigureParams.self))
         case Method.hotkeyStatus:
             return hotkeys.status()
+        case Method.hotkeyPause:
+            hotkeys.pause(try msg.decodeParams(HotkeyPauseParams.self))
+            return Empty()
         case Method.hotkeyRecord:
             let p = try msg.decodeParams(HotkeyRecordParams.self)
             return try await keyRecorder.record(timeoutSeconds: p.timeoutSeconds ?? 15)

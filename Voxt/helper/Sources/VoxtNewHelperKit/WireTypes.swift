@@ -66,6 +66,7 @@ public enum PermissionName {
     public static let accessibility = "accessibility"
     public static let speechRecognition = "speechRecognition"
     public static let screenRecording = "screenRecording"
+    public static let inputMonitoring = "inputMonitoring"
     public static let systemAudio = "systemAudio"
 }
 
@@ -77,15 +78,18 @@ public struct PermissionsResult: Codable, Sendable {
     public var speechRecognition: String?
     /// Screen Recording (screen.window); nil while not allowed (Go's omitempty).
     public var screenRecording: Bool?
+    /// Input Monitoring; nil while not allowed (Go's omitempty).
+    public var inputMonitoring: Bool?
     /// System Audio Recording as its self-test found it, granted or denied:
     /// in permissions.request {systemAudio}'s answer only, as no call reads it.
     public var systemAudio: String?
 
-    public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false) {
+    public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false, inputMonitoring: Bool = false) {
         self.microphone = microphone
         self.accessibility = accessibility
         self.speechRecognition = speechRecognition
         self.screenRecording = screenRecording ? true : nil
+        self.inputMonitoring = inputMonitoring ? true : nil
     }
 }
 
@@ -468,6 +472,12 @@ public struct PasteParams: Codable, Sendable {
     public var pressDelayMs: Int?
     /// Check that the text went in, for up to this long (PasteCheck).
     public var verifyMs: Int?
+
+    public init(text: String, targetPid: Int? = nil, verifyMs: Int? = nil) {
+        self.text = text
+        self.targetPid = targetPid
+        self.verifyMs = verifyMs
+    }
 }
 
 /// The outcomes of a paste's check (PasteParams.verifyMs).
@@ -542,6 +552,11 @@ public struct FieldState: Codable, Sendable, Equatable {
 public struct ReadParams: Codable, Sendable {
     public var pid: Int
     public var range: TextRange
+
+    public init(pid: Int, range: TextRange) {
+        self.pid = pid
+        self.range = range
+    }
 }
 
 public struct ReadResult: Codable, Sendable, Equatable {
@@ -844,6 +859,7 @@ public enum WireTypes {
         case Method.captureSystem: SystemParams.self
         case Method.hotkeyConfigure: HotkeyConfigureParams.self
         case Method.hotkeyRecord: HotkeyRecordParams.self
+        case Method.hotkeyPause: HotkeyPauseParams.self
         case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.textSelection: SelectionParams.self
         case Method.textPaste: PasteParams.self
@@ -855,6 +871,7 @@ public enum WireTypes {
         case Method.screenWindow: ScreenWindowParams.self
         case Method.screenLook: ScreenLookParams.self
         case Method.screenWatch: ScreenWatchParams.self
+        case Method.screenFollow: ScreenFollowParams.self
         case Method.screenTarget: ScreenTargetParams.self
         case Method.screenAct: ScreenActParams.self
         case Method.clipboardImage: ClipboardImageParams.self
@@ -894,7 +911,7 @@ public enum WireTypes {
         case Method.captureStop: CaptureStopResult.self
         case Method.hotkeyConfigure, Method.hotkeyStatus: HotkeyStatus.self
         case Method.hotkeyRecord: HotkeyRecordResult.self
-        case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
+        case Method.hotkeyPause, Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.appFrontmost: App.self
         case Method.textFocus: FocusResult.self
         case Method.textSelection: SelectionResult.self
@@ -905,6 +922,7 @@ public enum WireTypes {
         case Method.appIcons: AppIconsResult.self
         case Method.screenWindow: ScreenWindowResult.self
         case Method.screenLook: ScreenLookResult.self
+        case Method.screenFollow: ScreenFollowResult.self
         case Method.screenTarget: ScreenTargetResult.self
         case Method.screenAct: ScreenActResult.self
         case Method.clipboardImage: ClipboardImageResult.self

@@ -98,13 +98,24 @@ func (f *fakeTask) Snapshot() harness.Snapshot {
 	return f.snap
 }
 
+// setTasksOn is the settings file's tasksOn, as after a restart.
+func setTasksOn(a *app, on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = on })
+	if on {
+		a.openTasks()
+	} else {
+		a.closeIdleTaskRuns()
+	}
+	a.overlaySync()
+}
+
 // fakeTasks makes a's tasks run on fakes, with a runtime and a key.
 func fakeTasks(t *testing.T, a *app) *[]*fakeTask {
 	t.Helper()
 	a.homeDir = t.TempDir()
 	a.findHarness = func() (string, error) { return "/dsh", nil }
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
-	a.setTasksOn(true)
+	setTasksOn(a, true)
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = true })
 	var runs []*fakeTask
 	a.newTaskRun = func(cfg harness.Config) taskRun {
@@ -188,7 +199,7 @@ func TestTasksPageSendsWhatTheUserChecked(t *testing.T) {
 	if st, err := os.Stat(own); err != nil || !st.IsDir() {
 		t.Errorf("the tasks' folder: %v", err)
 	}
-	if a.tasksUI.draft != "" || !has(tt, "Working · 0:0") {
+	if a.tasksUI.draft != "" || !has(tt, "Working, 0:0") {
 		t.Errorf("after: draft %q, %q", a.tasksUI.draft, tt.Texts())
 	}
 }
@@ -314,10 +325,10 @@ func TestTasksPageBackup(t *testing.T) {
 		t.Fatal("backups enabled without asking")
 	}
 	click(t, tt, "Task settings")
-	if err := tt.ClickControl("Back up the task folder"); err != nil {
+	if err := tt.ClickControl("Back up the folder before each turn"); err != nil {
 		t.Fatal(err)
 	}
-	a.settingsOpen = false
+	a.navigate(tasksPath)
 	frames(tt)
 	send(t, a, tt, "edit a file")
 	if got := (*runs)[0].cfg.BackupDir; got != filepath.Join(a.harnessDir(), "Backups") {
@@ -331,23 +342,11 @@ func TestTasksPageBackup(t *testing.T) {
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Task settings")
-	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
+	if a.shownPath() != labTasksPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
 		t.Fatalf("Task settings shows %s, %q", a.shownPath(), tt.Texts())
 	}
-	for i, key := range []ui.Key{ui.KeyDown, ui.KeyUp} {
-		if err := tt.ClickControl("Task permissions"); err != nil {
-			t.Fatal(err)
-		}
-		frames(tt)
-		tt.Key(0, key)
-		frames(tt)
-		tt.Key(0, ui.KeyEnter)
-		frames(tt)
-		if i == 0 && a.prefs.Features.TaskPermission != settings.TaskCritical {
-			t.Fatal("critical preset was not saved")
-		}
-	}
-	a.settingsOpen = false
+	checkTaskPresets(t, a, tt)
+	a.navigate(tasksPath)
 	frames(tt)
 	if a.prefs.Features.TaskPermission != settings.TaskAutomatic || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
 		t.Fatalf("the switch: %+v, %q", a.prefs.Features, tt.Texts())
@@ -604,7 +603,7 @@ func TestTasksNeedTheKeyOfModels(t *testing.T) {
 		t.Fatalf("without a key: %d sent, draft %q, %q", len(*runs), a.tasksUI.draft, tt.Texts())
 	}
 	click(t, tt, "Choose task model")
-	click(t, tt, "DeepSeek · Add API key…")
+	click(t, tt, "DeepSeek, add API key…")
 	if a.shownPath() != tasksPath || !a.provDlg.open || a.provDlg.id != "deepseek" {
 		t.Errorf("Add the key: on %s, dialog %+v", a.shownPath(), a.provDlg.providerDialogLocalUI)
 	}
@@ -693,11 +692,11 @@ func TestAnswerToTaskNeedsHarness(t *testing.T) {
 		t.Error("offered without DeepSeek Harness")
 	}
 	a.findHarness = func() (string, error) { return "/dsh", nil }
-	a.setTasksOn(true)
+	setTasksOn(a, true)
 	if !offered() {
 		t.Error("not offered with it")
 	}
-	a.setTasksOn(false)
+	setTasksOn(a, false)
 	if offered() {
 		t.Error("offered after Tasks was turned off")
 	}

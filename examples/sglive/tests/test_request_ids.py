@@ -83,7 +83,14 @@ class Session:
         self.answer = "Friday"
 
     async def route(
-        self, http, url, model, words: str, *context, allow_progress: bool = False
+        self,
+        http,
+        url,
+        model,
+        words: str,
+        *context,
+        allow_progress: bool = False,
+        allow_stop: bool = False,
     ) -> dict:
         if words in ("route slowly", "work slowly"):
             await self.resume_route.wait()
@@ -356,7 +363,9 @@ def test_an_error_says_what_failed(
             session.failure = failure
             socket.send(text("fail", "a"))
             await until(lambda: "a" in socket.ended())
-            assert [event["code"] for event in socket.of("error")] == [code]
+            (error,) = socket.of("error")
+            assert error["code"] == code
+            assert error["message"] == f"{type(failure).__name__}: {failure}"
 
     asyncio.run(run())
 

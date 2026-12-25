@@ -178,6 +178,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     irreversible: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
+    approved_rebuilt_field: bool = False
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     screen: ScreenPrefill | None = None
@@ -910,6 +911,32 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # window changes, and the model then clicked "Add New Tab" a second time.
                             keys = action.get("modifiers")
                             line = f'{entry["role"]} "{entry["name"]}" ({action["action"]}{f" with {keys}" if keys else ""})'
+                        elif (
+                            DESKTOP
+                            and not (MACOS or CLIENT)
+                            and action["action"] == "click"
+                            and (label := action.get("element", "")).startswith(
+                                "Taskbar: "
+                            )
+                        ):
+                            matches = [
+                                control
+                                for control in self.table
+                                if control["name"] == label
+                            ]
+                            if len(matches) == 1 and "taskbar_runtime_id" in matches[0]:
+                                (entry,) = matches
+                                self.resolve_control(action, entry, fence)
+                            elif any(
+                                "taskbar_runtime_id" in control
+                                for control in self.table
+                            ):
+                                action = {
+                                    "action": "unreadable",
+                                    "message": "Use the number of the intended taskbar button",
+                                }
+                            else:
+                                pass
                         if action["action"] == "unreadable":
                             explanation = action.get(
                                 "message",
@@ -1245,6 +1272,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         status = "succeeded"
                         message = ""
                         execution_method = None
+                        typed_in_rebuilt_field = False
                         observed_wait = False
                         try:
                             clicked = action["action"] in (
@@ -1278,8 +1306,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     stopped=self.stopped,
                                     expected_hits=self.approved_desktop_hits,
                                     expected_text_focus=self.approved_desktop_text_focus,
+                                    accept_rebuilt_field=self.approved_rebuilt_field,
                                 )
                                 if isinstance(observation, dict):
+                                    typed_in_rebuilt_field = observation.get(
+                                        "typed_in_rebuilt_field", False
+                                    )
                                     execution_method = observation.get(
                                         "execution_method"
                                     )
@@ -1298,6 +1330,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     await asyncio.sleep(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
                                 focus = self.page.focus(fence)
+                            elif entry is not None and "taskbar_runtime_id" in entry:
+                                if action["action"] != "click" or action.get(
+                                    "modifiers"
+                                ):
+                                    raise PlaywrightError(
+                                        "Use a single click on a listed taskbar button"
+                                    )
+                                else:
+                                    desktop_point = (
+                                        await self.page.click_taskbar_button(
+                                            entry,
+                                            fence,
+                                            lambda: self.may_act.is_set()
+                                            and not self.stopped.is_set(),
+                                        )
+                                    )
+                                    execution_method = "taskbar_button"
                             else:
                                 async with released_on_cancel(self.page):
                                     if (
@@ -1363,7 +1412,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             call["id"] if isinstance(call, dict) else None
                         )
                         exec_ms = (time.perf_counter() - started) * 1000
-                        focused = self.read_focus()
+                        focused = self.focus_read if unfinished else self.read_focus()
                         metric = StepMetric(
                             step,
                             model_ms,
@@ -1465,9 +1514,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
-                        if action["action"] in ENDS_STEP or any(
-                            history_parts(history[-1])[1].startswith(word)
-                            for word in ("FAILED:", "UNSURE:")
+                        # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
+                        if (
+                            execution_method == "taskbar_button"
+                            or action["action"] in ENDS_STEP
+                            or typed_in_rebuilt_field
+                            or any(
+                                history_parts(history[-1])[1].startswith(word)
+                                for word in ("FAILED:", "UNSURE:")
+                            )
                         ):
                             break
                 if self.lost_reply is None:

@@ -7,29 +7,14 @@
     "shown_path": "/settings/privacy",
     "sections": [
       {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "Appearance",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -48,42 +43,85 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
       }
     ],
     "privacy": {
-      "online": "Otherwise, Voxt goes online only to check for updates, download models and read its announcements. Reading them sends nothing about you.",
       "send_window": true,
       "send_clipboard": true,
       "send_clipboard_with_selection": false,
       "keep_history": true,
       "keep_audio": true,
       "keep_audio_enabled": true,
+      "keep_for": "3 months",
+      "keep_for_options": [
+        {
+          "label": "Forever",
+          "value": 0
+        },
+        {
+          "label": "1 year",
+          "value": 365
+        },
+        {
+          "label": "6 months",
+          "value": 180
+        },
+        {
+          "label": "3 months",
+          "value": 90
+        },
+        {
+          "label": "30 days",
+          "value": 30
+        },
+        {
+          "label": "1 week",
+          "value": 7
+        }
+      ],
       "log_text": false,
       "clear_history_ask": false,
       "history_access": {
         "on": true,
-        "selection": true,
         "ask": false,
-        "list_open": false,
-        "show_last_read": true,
-        "last_read": "Jan 2 15:03 · 1 entry · daily-editor (fixture-shell)",
-        "command": "/fixture/Voxt history export --day \"$(date +%F)\"",
-        "read_lines": [
-          "Jan 2 15:03 · 1 entry · daily-editor (fixture-shell)",
-          "Jan 2 15:02 · Status check · Unknown program"
-        ]
+        "last_read": "Jan 2 15:03, 1 entry, daily-editor (fixture-shell)"
       }
     }
   }

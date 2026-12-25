@@ -1,6 +1,7 @@
 package main
 
-// The History page's settings dialog: recordings and automatic clean-up.
+// The History page's settings dialog: the recordings' folder, size and
+// export. How long the history is kept is in Settings → History and storage.
 
 import (
 	"slices"
@@ -11,16 +12,13 @@ import (
 )
 
 type historySettingsLocalUI struct {
-	open              bool
-	cleanOn           bool
-	daysSel, countSel string
-	formFor           string
-	exportSel         string
-	pruneAsk          bool
-	pruneN            int
-	delAudioAsk       bool
-	textScope         string
-	textFormat        string
+	open        bool
+	exportSel   string
+	pruneAsk    bool
+	pruneN      int
+	delAudioAsk bool
+	textScope   string
+	textFormat  string
 }
 
 func historySettingsDialog(c *ui.Context, state *historySettingsViewState, actions historySettingsActions, local *historySettingsLocalUI) {
@@ -29,7 +27,6 @@ func historySettingsDialog(c *ui.Context, state *historySettingsViewState, actio
 	}
 	dialogFrame(c, "hist-set", &local.open, i18n.T("History settings"), "", 560, func() {
 		histRecordingsSection(c, state, actions, local)
-		histCleanupSection(c, state, actions, local)
 	}, func() {
 		ui.Spacer(c)
 		if primaryButton(c.Key("hist-set-done"), i18n.T("Done")).Clicked() {
@@ -91,31 +88,6 @@ func histWorkRow(c *ui.Context, state *historySettingsViewState, actions history
 	})
 }
 
-func histCleanupSection(c *ui.Context, state *historySettingsViewState, actions historySettingsActions, local *historySettingsLocalUI) {
-	t := c.Theme()
-	sectionTitleText(c, i18n.T("Automatic clean-up")).Margin(px(t, sp4), 0, 0, 0)
-	settingRow(c, "hist-set-clean", i18n.T("Clean up automatically"), "", func() {
-		if ui.Switch(c.Key("hist-set-clean"), &local.cleanOn).Label(i18n.T("Clean up history")).Changed() {
-			actions.setHistoryCleanup(local.cleanOn)
-		}
-	})
-	if !local.cleanOn {
-		return
-	}
-	settingRow(c, "hist-set-days", i18n.T("Keep entries for"), "", func() {
-		options := historyChoiceLabels(state.DayOptions)
-		if ui.Select(c.Key("hist-set-days"), &local.daysSel, options).Label(i18n.T("Keep entries for")).Width(px(t, 160)).Changed() {
-			actions.setHistoryCleanupDays(historyChoiceValue(local.daysSel, state.DayOptions))
-		}
-	})
-	settingRow(c, "hist-set-count", i18n.T("Keep at most"), i18n.T("For each feature."), func() {
-		options := historyChoiceLabels(state.CountOptions)
-		if ui.Select(c.Key("hist-set-count"), &local.countSel, options).Label(i18n.T("Keep at most")).Width(px(t, 160)).Changed() {
-			actions.setHistoryCleanupCount(historyChoiceValue(local.countSel, state.CountOptions))
-		}
-	})
-}
-
 func historyChoiceLabels(options []historyChoiceViewState) []string {
 	labels := make([]string, len(options))
 	for index, option := range options {
@@ -133,12 +105,13 @@ func historyChoiceValue(label string, options []historyChoiceViewState) int {
 	return options[0].Value
 }
 
-func histSetQuestions(c *ui.Context, state *historySettingsViewState, actions historySettingsActions, local *historySettingsLocalUI) {
+// historyPruneQuestion asks before a shorter Keep for deletes entries now.
+func historyPruneQuestion(c *ui.Context, prompt, detail string, actions interface{ savePendingHistoryCleanup() }, local *historySettingsLocalUI) {
 	t := c.Theme()
 	if local.pruneAsk {
-		ui.Modal(c.Key("hist-prune-ask"), &local.pruneAsk, func() {
-			ui.Text(c, state.PrunePrompt).Bold()
-			ui.Text(c, state.PruneDetail).Width(px(t, 380))
+		modal(c.Key("hist-prune-ask"), &local.pruneAsk, func() {
+			ui.Text(c, prompt).Bold()
+			ui.Text(c, detail).Width(px(t, 380))
 			ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 				if ui.Button(c.Key("hist-prune-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
 					local.pruneAsk = false
@@ -149,12 +122,13 @@ func histSetQuestions(c *ui.Context, state *historySettingsViewState, actions hi
 				}
 			})
 		})
-		if !local.pruneAsk && local.formFor == "asking" {
-			local.formFor = ""
-		}
 	}
+}
+
+func histSetQuestions(c *ui.Context, state *historySettingsViewState, actions historySettingsActions, local *historySettingsLocalUI) {
+	t := c.Theme()
 	if local.delAudioAsk {
-		ui.Modal(c.Key("hist-delaudio-ask"), &local.delAudioAsk, func() {
+		modal(c.Key("hist-delaudio-ask"), &local.delAudioAsk, func() {
 			ui.Text(c, i18n.T("Delete every recording?")).Bold()
 			ui.Text(c, i18n.T("All recordings will be deleted. The entries and their text stay. This cannot be undone.")).Width(px(t, 380))
 			ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {

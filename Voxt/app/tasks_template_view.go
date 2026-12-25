@@ -194,7 +194,7 @@ func taskWebVideoThumbnail(c *ui.Context, id string, actions tasksActions, k *to
 }
 
 func taskVideoFace(c *ui.Context, bitmap *taskCoverBitmap, k *tokens, compact, loading bool, load func()) {
-	face := ui.Box(c).Background(k.NavSelected).Radius(8).Center().Shrink(0)
+	face := ui.Box(c).Background(k.Fill).Radius(8).Center().Shrink(0)
 	size := float32(28)
 	if compact {
 		face.Size(64, 36)
@@ -226,8 +226,8 @@ func taskVideoFace(c *ui.Context, bitmap *taskCoverBitmap, k *tokens, compact, l
 			return
 		}
 		ui.Image(c.Key("cover"), bitmap).Absolute().Fill().Fit(ui.Cover).Radius(8)
-		ui.Box(c.Key("play")).Size(size, size).Center().Radius(size / 2).Background(k.Ink.Alpha(.88)).Children(func() {
-			ui.Icon(c, icons.Play.Bold).Size(size/2, size/2).TextColor(k.OnInk)
+		ui.Box(c.Key("play")).Size(size, size).Center().Radius(size / 2).Background(k.Ink(.88)).Children(func() {
+			ui.Icon(c, icons.Play.Bold).Size(size/2, size/2).TextColor(k.PopWindow)
 		})
 	})
 }

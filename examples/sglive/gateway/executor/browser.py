@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -56,6 +57,8 @@ BROWSER_KEYS: dict[str, str] = {
     "right": "ArrowRight",
     "up": "ArrowUp",
 }
+# Select all, copy, paste, cut and undo. A model writes them with Control, which does none of them in a page on a Mac.
+MAC_EDIT_KEYS = frozenset("acvxz")
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
@@ -120,10 +123,20 @@ def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
     if desktop:
         return shortcut
     else:
-        return "+".join(
+        *held, key = (
             BROWSER_KEYS.get(name.lower(), name)
             for name in shortcut_key_names(shortcut)
         )
+        if (
+            sys.platform == "darwin"
+            and key.lower() in MAC_EDIT_KEYS
+            and "Control" in held
+            and set(held) <= {"Control", "Shift"}
+        ):
+            held = ["ControlOrMeta" if name == "Control" else name for name in held]
+        else:
+            pass
+        return "+".join((*held, key))
 
 
 async def press_shortcut(page: Page, shortcut: str) -> None:
@@ -262,7 +275,7 @@ class BrowserActions:
         return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
 
     async def screenshot(self) -> bytes:
-        if MACOS:
+        if DESKTOP or MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
         for _ in range(10):
@@ -419,7 +432,6 @@ class BrowserActions:
                 if field is None:
                     positioned = False
                 else:
-                    self.handles.append(field)
                     positioned = await self.answered(
                         field.evaluate(
                             "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"

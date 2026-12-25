@@ -1,0 +1,23 @@
+{
+  "name": "sglive-page-no-model",
+  "kind": "sglive-page",
+  "sglive_page": {
+    "status": "SGLive is closed.",
+    "problem": "Choose a model for SGLive in its settings.",
+    "first": {
+      "label": "SGLive settings",
+      "action": "sglive"
+    },
+    "key": {
+      "id": "sglive/0",
+      "label": "SGLive",
+      "text": "Not set"
+    },
+    "model": "Choose a model",
+    "examples": [
+      "“Open Safari and look up the weather in Paris.”",
+      "“Create a note with three ideas for dinner.”",
+      "“Open the newest PDF in my Downloads folder.”"
+    ]
+  }
+}

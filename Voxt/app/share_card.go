@@ -11,6 +11,7 @@ package main
 import (
 	_ "embed"
 	"image"
+	"math"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -102,7 +103,7 @@ func shareCardDialog(c *ui.Context, state *shareCardViewState, actions shareActi
 	open := true
 	s := shareFit(c, shareCardW, shareCardH)
 	// The card is the dialog: no panel of the theme's around it.
-	ui.Modal(c.Key("share-dialog"), &open, func() {
+	modal(c.Key("share-dialog"), &open, func() {
 		ui.Box(c.Key("share-fit")).Size(shareCardW*s, shareCardH*s).Children(func() {
 			ui.Box(c.Key("share-scaled")).Absolute().Left(0).Top(0).Size(shareCardW, shareCardH).TransformOrigin(0, 0).Scale(s, s).Children(func() {
 				shareCardFace(c, state, actions, true)
@@ -273,7 +274,7 @@ func shareEmpty(c *ui.Context, state *shareCardViewState, actions shareActions, 
 		return
 	}
 	b := ui.ButtonBase(c.Key("share-prompt")).AlignSelf(ui.Start).Radius(8).Padding(4, 8).Margin(-4, -8, 0, -8).
-		Label(text).Tooltip(i18n.T("Click, or press a feature's shortcut, to start"))
+		Label(text).Tooltip(i18n.T("Start speaking"))
 	color := hint
 	if b.Hovered() || b.FocusVisible() {
 		b.Background(hover)
@@ -361,9 +362,6 @@ func shareCorner(c *ui.Context, state *shareCardViewState, actions shareActions)
 		if shareCornerButton(c.Key("share-shuffle"), icons.ShareShuffle, i18n.T("Another background and hat")).Clicked() {
 			actions.shuffleShare()
 		}
-		if shareCornerButton(c.Key("share-studio"), icons.ShareHat, i18n.T("Draw a hat")).Clicked() {
-			actions.openStudio()
-		}
 		if shareCopyButton(c.Key("share-copy"), state.Copied).Clicked() {
 			actions.copyShare()
 		}
@@ -387,4 +385,58 @@ func shareCornerButton(c *ui.Context, ic icons.Icon, label string) ui.Element {
 		b.Background(shareWhite.Alpha(.16))
 	}
 	return b.Children(func() { ui.Icon(c, ic.Linear).Size(17, 17).TextColor(shareWhite) })
+}
+
+const (
+	mascotMoves  = 3
+	mascotLength = 650 * time.Millisecond
+)
+
+// mascotDressMoves are the moves it may play as it puts on an outfit:
+// the sway and the double blink.
+var mascotDressMoves = [...]int{0, 1}
+
+// mascotPose is the mascot at one moment of a move.
+type mascotPose struct {
+	tilt          float32 // degrees, around the microphone's foot
+	blink         bool
+	orange, peach float32 // the stars' scale
+}
+
+// mascotPoseAt is move's pose at progress p (0 to 1): at rest at both
+// ends.
+func mascotPoseAt(move int, p float32) mascotPose {
+	pose := mascotPose{orange: 1, peach: 1}
+	in := func(a, b float32) bool { return p >= a && p < b }
+	bump := func(a, b float32) float32 {
+		if p < a || p > b {
+			return 0
+		}
+		return float32(math.Sin(math.Pi * float64((p-a)/(b-a))))
+	}
+	switch move {
+	case 0: // a sway that dies down, blinking on the way
+		pose.tilt = -7 * float32(math.Sin(3*math.Pi*float64(p))) * (1 - p)
+		pose.blink = in(.25, .4)
+	case 1: // a double blink
+		pose.blink = in(.05, .2) || in(.35, .5)
+	case 2: // the stars twinkle in turn
+		pose.orange = 1 + .6*bump(0, .55)
+		pose.peach = 1 + .7*bump(.25, .8)
+		pose.blink = in(.4, .55)
+	}
+	return pose
+}
+
+// mascotPieces is what an outfit puts on the microphone.
+func mascotPieces(outfit string) []icons.MascotPiece {
+	switch outfit {
+	case "christmas":
+		return icons.MascotChristmas
+	case "new-year":
+		return icons.MascotNewYear
+	case "spring-festival":
+		return icons.MascotSpring
+	}
+	return nil
 }

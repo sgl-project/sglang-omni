@@ -1,6 +1,6 @@
 import Foundation
 
-// screen.look, screen.watch, screen.target and screen.act on the wire: internal/helper/proto/screen_act.go field for field.
+// screen.look, screen.watch, screen.follow, screen.target and screen.act on the wire: internal/helper/proto/screen_act.go field for field.
 
 public struct ScreenLookParams: Codable, Sendable {
     /// Voxt's process: the picture leaves its windows out.
@@ -69,13 +69,27 @@ public struct ScreenLookResult: Codable, Sendable {
     }
 }
 
-// screen.watch, screen.target and screen.act.
+// screen.watch, screen.follow, screen.target and screen.act.
 
 public struct ScreenWatchParams: Codable, Sendable {
     /// On again starts a new watch, which forgets the input seen before.
     public var on: Bool
     /// Voxt's process: input on its windows does not count.
     public var ignore: Int?
+}
+
+public struct ScreenFollowParams: Codable, Sendable {
+    /// A process that posts events of its own.
+    public var pid: Int
+    /// Off releases what it still holds.
+    public var on: Bool
+}
+
+public struct ScreenFollowResult: Codable, Equatable, Sendable {
+    /// Keys and mouse buttons.
+    public var released: Int
+
+    public init(released: Int) { self.released = released }
 }
 
 public struct ScreenTargetParams: Codable, Sendable {

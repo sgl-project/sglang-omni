@@ -27,6 +27,7 @@ from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
 if MACOS:
+    import Foundation
     from gateway.desktop.macos import DesktopPage
     from gateway.desktop.macos_input import InputMonitor
 elif CLIENT:
@@ -58,6 +59,14 @@ class ShutdownHandler(Protocol):
 
 
 shutdown_server: ShutdownHandler | None = None
+# A supervised gateway knows its port, and the headers with its token, only once it listens.
+native_address: asyncio.Future[tuple[str, dict[str, str]]] | None = None
+
+
+async def run_when_listening(
+    address: asyncio.Future[tuple[str, dict[str, str]]], chinese: bool
+) -> None:
+    await NativeDesktopClient(*await address, chinese=chinese).run()
 
 
 def request_shutdown(failed: bool = False) -> None:
@@ -148,15 +157,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 if not NATIVE_CLIENT or FRONT_WS
                 else None
             )
-            native_client = (
-                watch_native_client(
-                    asyncio.create_task(
-                        NativeDesktopClient(settings.native_client_url).run()
+            if NATIVE_CLIENT:
+                # note (Haoling Pu): a page chooses the language itself; without one, the texts follow macOS.
+                system_language = Foundation.NSLocale.preferredLanguages()[0]
+                chinese = system_language.startswith("zh")
+                gateway.chinese = chinese
+                if gateway.bar:
+                    gateway.bar.send(
+                        {"type": "language", "language": "zh" if chinese else "en"}
                     )
+                session = (
+                    NativeDesktopClient(
+                        settings.native_client_url, chinese=chinese
+                    ).run()
+                    if native_address is None
+                    else run_when_listening(native_address, chinese)
                 )
-                if NATIVE_CLIENT
-                else None
-            )
+                native_client = watch_native_client(asyncio.create_task(session))
+            else:
+                native_client = None
         else:
             playwright = await async_playwright().start()
             # The gateway's own Chromium: nothing of the user's own browser or desktop is reachable.
@@ -357,10 +376,14 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
-                    await gateway.open_conversation(
-                        valid_request_id(event.get("conversation"))
-                    )
-                    gateway.start_text(event["text"], received, event.get("id"))
+                    if await gateway.open_conversation(
+                        valid_request_id(event.get("conversation")), client=socket
+                    ):
+                        gateway.start_text(event["text"], received, event.get("id"))
+                    elif request := valid_request_id(event.get("id")):
+                        await gateway.broadcast({"type": "ended", "request": request})
+                    else:
+                        pass
                 elif event["type"] == "composing":
                     if event.get("on") is True:
                         gateway.composing_clients.add(socket)
@@ -379,6 +402,13 @@ async def client_socket(socket: WebSocket) -> None:
                             pass
                     elif event.get("frames") is True:
                         gateway.without_frames.discard(socket)
+                    if gateway.native_controls_active and event.get("language") in (
+                        "zh",
+                        "en",
+                    ):
+                        gateway.bar.send(
+                            {"type": "language", "language": event["language"]}
+                        )
                     if CLIENT:
                         gateway.tabs.page.ready = event.get("screen") is True
                 elif event["type"] == "call_result" and CLIENT:
@@ -444,6 +474,13 @@ async def client_socket(socket: WebSocket) -> None:
                 if gateway.pending:
                     gateway.pending.cancel()
                     gateway.pending = None
+                    gateway.pending_asr = None
+                    gateway.checking_stop = False
+                    gateway.pending_text = None
+                    gateway.pending_request = None
+                    gateway.utterance_final = None
+                else:
+                    pass
                 gateway.release()
             else:
                 pass
