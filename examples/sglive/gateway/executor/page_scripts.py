@@ -216,9 +216,14 @@ PAGE_LINES_JS = (
     "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
     f"||{ROW_TEXT}||c.innerText))].map(l=>l.replace(/\\s+/g,' ').trim()).filter(Boolean)"
 )
-FOCUSED_FIELD_JS = (
-    "([x,y])=>{const e=document.elementFromPoint(x,y);return !!e&&e===document.activeElement&&"
-    "e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])')}"
+# The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
+CLICKED_CONTROL_JS = (
+    "point=>{const e=document.activeElement;if(!e?.contains(document.elementFromPoint(...point)))return null;"
+    "const slider=(now,low,high)=>['slider',`${+now} (${+(low||0)} to ${+(high||100)})`];"
+    "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
+    "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
+    "if(e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])'))return ['field',''];"
+    "return e.isContentEditable?['editable','']:null}"
 )
 
 # Note (Jiaxin Deng): each command of the path is sampled on its own, so its corners stay sharp.

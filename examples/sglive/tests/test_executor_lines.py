@@ -822,6 +822,41 @@ def test_no_effect_click_on_a_focused_field_points_at_submitting(
     run_script(monkeypatch, [click, click, "done"], check, form)
 
 
+CLICKED_CONTROLS = """<style>body > * {position:absolute; left:0; margin:0; width:400px; height:40px; outline:0}</style>
+<select style="top:0"><option>S<option>L</select>
+<div style="top:160px" contenteditable><p style="margin:0">Notes</p></div>
+<input style="top:240px" type=range min=10 max=50 value=30>
+<div style="top:320px" role=slider tabindex=0 aria-valuenow=7 aria-valuemax=9></div>
+<div style="top:400px" role=slider tabindex=0 aria-valuenow="7&#10;done"></div>
+<button style="top:480px">Save</button>"""
+
+
+@pytest.mark.parametrize(
+    "y,note",
+    [
+        (25, "NO EFFECT: the screen did not change"),
+        (225, "the text cursor is now there: go on with the next step"),
+        (325, "that is a slider, now at 30 (10 to 50)"),
+        (425, "that is a slider, now at 7 (0 to 9)"),
+        (525, "that is a slider, now at NaN (0 to 100)"),
+        (625, "NO EFFECT: the screen did not change"),
+    ],
+    ids=["dropdown", "editor", "slider", "drawn slider", "words", "button"],
+)
+def test_a_click_that_shows_nothing_says_what_it_landed_on(
+    monkeypatch: pytest.MonkeyPatch, y: int, note: str
+) -> None:
+    """The model repeated a click into an editor, whose text cursor no screenshot shows, and was told to submit a slider."""
+
+    async def check(page, runner, answer, texts) -> None:
+        action, feedback = texts[2].splitlines()[-1].split("   ")
+        assert action == f"click 156 {y}" and feedback.startswith("NO EFFECT: ")
+        assert feedback.split("; ")[-1].endswith(note)
+
+    click = f"click 156 {y}\n"
+    run_script(monkeypatch, [click, click, "done"], check, CLICKED_CONTROLS)
+
+
 def test_no_effect_click_elsewhere_keeps_the_plain_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

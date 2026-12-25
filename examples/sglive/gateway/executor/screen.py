@@ -158,6 +158,12 @@ def no_effect(
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
+# note (XXXXRT): Playwright hides the text cursor in screenshots, so a click into an editor was repeated until the task was stopped.
+CONTROL_NOTES = {
+    "field": FIELD_NOTE,
+    "editable": "; the text cursor is now there: go on with the next step",
+    "slider": "; that is a slider, now at {}",
+}
 
 OPENING_NOTE = ": a new tab is still opening. Do not open it again: write wait"
 STOPPED_NOTE = (
