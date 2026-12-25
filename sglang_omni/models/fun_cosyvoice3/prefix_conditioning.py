@@ -23,7 +23,7 @@ class ConditioningRow:
 
     tokens: np.ndarray
     prompt_mel: np.ndarray
-    speaker: np.ndarray
+    speaker_embedding: np.ndarray
     start_frame: int
     end_frame: int
 
@@ -81,7 +81,7 @@ class TokenConditioning:
 
     def sizes(self, layout: PrefixStepLayout) -> tuple[int, ...]:
         """token ids, the second conv's input rows, each frame's hidden state, token and
-        prompt flag, then as float32 pairs the speakers and the prompt mel."""
+        prompt flag, then as float32 pairs the speaker embeddings and the prompt mel."""
         frames = layout.half_frames
         tokens = -(-frames // self.token_mel_ratio) + layout.row_slots
         return (
@@ -103,11 +103,11 @@ class TokenConditioning:
         layout: PrefixStepLayout,
         rows: Sequence[ConditioningRow],
     ) -> int:
-        *index_parts, speakers, prompt_mel = np.split(
+        *index_parts, speaker_embeddings, prompt_mel = np.split(
             staged, np.cumsum(self.sizes(layout))[:-1]
         )
         token_ids, hidden_rows, frame_hidden, frame_token, is_prompt = index_parts
-        speakers = speakers.view(np.float32)
+        speaker_embeddings = speaker_embeddings.view(np.float32)
         prompt_mel = prompt_mel.view(np.float32)
         ratio = self.token_mel_ratio
         # note (XXXXRT): the encoder pads its second conv with zeros, not with hidden states of empty tokens, so what precedes an utterance reads the zero row appended after the first conv's outputs.
@@ -138,9 +138,9 @@ class TokenConditioning:
             packed = slice(frame, frame + frame_count)
             frame_hidden[packed] = hidden_start + new_tokens
             frame_token[packed] = id_start + self.history + new_tokens
-            speakers[slot * self.speaker_channels :][
+            speaker_embeddings[slot * self.speaker_channels :][
                 : self.speaker_channels
-            ] = row.speaker
+            ] = row.speaker_embedding
             prompt_frames = min(row.end_frame, len(row.prompt_mel)) - row.start_frame
             if prompt_frames > 0:
                 is_prompt[frame : frame + prompt_frames] = 1
@@ -158,7 +158,9 @@ class TokenConditioning:
     def __call__(
         self, staged: torch.Tensor, layout: PrefixStepLayout, positions: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        *index_parts, speakers, prompt_mel = staged.split(list(self.sizes(layout)))
+        *index_parts, speaker_embeddings, prompt_mel = staged.split(
+            list(self.sizes(layout))
+        )
         token_ids, hidden_rows, frame_hidden, frame_token, is_prompt = index_parts
         embedded = self.input_embedding(token_ids.clamp(min=0))
         embedded = embedded * (token_ids != NO_TOKEN).unsqueeze(1).to(embedded.dtype)
@@ -172,14 +174,13 @@ class TokenConditioning:
         mel_conditioning = prompt_mel.to(mu.dtype).masked_fill(
             is_prompt.unsqueeze(1) == 0, 0
         )
-        speakers = speakers.view(torch.float32)[
+        speaker_embeddings = speaker_embeddings.view(torch.float32)[
             : layout.row_slots * self.speaker_channels
         ].view(-1, self.speaker_channels)
-        speaker_embeddings = self.speaker_projection(F.normalize(speakers, dim=1))
         noise = self.noise[positions].to(mu.dtype)
         return (
             noise.unsqueeze(0),
             mu.unsqueeze(0),
-            speaker_embeddings,
+            self.speaker_projection(F.normalize(speaker_embeddings, dim=1)),
             mel_conditioning.unsqueeze(0),
         )

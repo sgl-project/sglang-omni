@@ -506,7 +506,7 @@ def test_token_conditioning_of_new_frames_equals_the_whole_history_encoder() -> 
                     0
                 ].numpy(),
                 prompt_mel=items[item].prompt_feat[0].numpy(),
-                speaker=items[item].embedding[0].numpy(),
+                speaker_embedding=items[item].embedding[0].numpy(),
                 start_frame=start_frame,
                 end_frame=end_frame,
             )

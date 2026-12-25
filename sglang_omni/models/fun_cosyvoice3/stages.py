@@ -307,12 +307,12 @@ def conditioning_rows(
     ]
     rows: list[ConditioningRow] = []
     for solve in solves:
-        tokens, prompt_mel, speaker = item_arrays[solve.item_index]
+        tokens, prompt_mel, speaker_embedding = item_arrays[solve.item_index]
         rows.append(
             ConditioningRow(
                 tokens=tokens,
                 prompt_mel=prompt_mel,
-                speaker=speaker,
+                speaker_embedding=speaker_embedding,
                 start_frame=solve.start_frame,
                 end_frame=solve.end_frame,
             )
