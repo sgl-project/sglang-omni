@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -175,6 +176,31 @@ func TestSGLiveSecondTask(t *testing.T) {
 	if card := sgliveCard(a, second); len(card.Details) != 2 || !strings.HasPrefix(card.Details[0], "click ") {
 		t.Fatalf("details %q", card.Details)
 	}
+}
+
+// Each card has a conversation of its own, also after another card spoke.
+func TestSGLiveConversationOfACard(t *testing.T) {
+	lines := []string{`> {"pid":1,"type":"hello"}`}
+	for i, words := range []string{"one", "two", "one again"} {
+		id, card := fmt.Sprintf("r%d", i), words[:3]
+		lines = append(lines, `> {"id":"`+id+`","text":"look `+words+`","type":"text","conversation":"`+card+`"}`,
+			`< {"request": "`+id+`", "type": "done", "answer": "seen"}`, `< {"request": "`+id+`", "type": "ended"}`)
+	}
+	a, first := speakToSGLive(t, sglivetest.Serve(t, lines), "look one")
+	rest := func(item *taskItem, earlier int) {
+		t.Helper()
+		a.pump("the answer", func() bool {
+			return len(item.turns) == earlier && item.snap.State == harness.Waiting && !a.tasks.sending
+		})
+	}
+	rest(first, 0)
+	a.tasksUI.draft, a.tasks.to = "look two", ""
+	a.sendTask()
+	a.pump("the second task", func() bool { return len(a.tasks.items) == 2 })
+	rest(a.tasks.items[0], 0)
+	a.tasksUI.draft, a.tasks.to = "look one again", first.id
+	a.sendTask()
+	rest(first, 1)
 }
 
 // sgliveRunning is a task that sent the requests, on a link without a gateway.

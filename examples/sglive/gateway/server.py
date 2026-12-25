@@ -20,6 +20,7 @@ from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
+from gateway.session.front import valid_request_id
 from gateway.session.gateway import HTTP_LIMITS, Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
 from gateway.warmup import warm_up
@@ -357,6 +358,9 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
+                    await gateway.open_conversation(
+                        valid_request_id(event.get("conversation"))
+                    )
                     gateway.start_text(event["text"], received, event.get("id"))
                 elif event["type"] == "composing":
                     if event.get("on") is True:
@@ -406,7 +410,7 @@ async def client_socket(socket: WebSocket) -> None:
             pass
         if DESKTOP:
             await gateway.stop("disconnect")
-            gateway.memory.reset()
+            gateway.forget_conversations()
             await gateway.close_front()
             gateway.mic_active = gateway.mic_pending = False
             gateway.native_controls_active = False
@@ -446,7 +450,7 @@ async def client_socket(socket: WebSocket) -> None:
             else:
                 pass
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
-            gateway.memory.reset()
+            gateway.forget_conversations()
             # Nor may its speech still being transcribed be carried into the next client's first utterance.
             gateway.carried = gateway.pending_audio = b""
         if sender is not None:
