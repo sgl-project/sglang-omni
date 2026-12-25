@@ -35,12 +35,13 @@ func L(_ key: String) -> String {
 
 /// L with format arguments ("%@", "%d").
 func L(_ key: String, _ args: CVarArg...) -> String {
-    String(format: L(key), locale: AppLocalization.locale(for: UILanguage.current), arguments: args)
+    let supported = AppLocalization.supportedLocales(in: Bundle.module)
+    return String(format: L(key), locale: AppLocalization.locale(for: UILanguage.current, supported: supported), arguments: args)
 }
 
 /// Whether the app shows Chinese (the language names follow it).
 var showsChinese: Bool {
-    AppLocalization.isChinese(UILanguage.current)
+    AppLocalization.isChinese(UILanguage.current, supported: AppLocalization.supportedLocales(in: Bundle.module))
 }
 
 extension Feature {
