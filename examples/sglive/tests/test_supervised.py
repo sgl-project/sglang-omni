@@ -263,7 +263,10 @@ def test_a_bad_line_ends_the_start_without_showing_it(line: str) -> None:
         (["--client-screen", "--port", "8900"], "chooses the address"),
         (["--client-screen", "--host", "0.0.0.0"], "chooses the address"),
         (["--desktop", "--native-client", "--port", "8900"], "chooses the address"),
-        (["--desktop", "--native-client"], None),
+        (
+            ["--desktop", "--native-client"],
+            None if sys.platform == "darwin" else "--native-client requires macOS",
+        ),
         (["--desktop", "--no-status-bar"], None),
     ],
 )

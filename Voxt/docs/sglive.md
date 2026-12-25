@@ -85,6 +85,8 @@ While it is open, SGLive remembers the conversation, so asking the same thing ag
 
 `sglive/bin/python3.12 -I -B -m gateway --permissions` prints which of the three macOS permissions Voxt has, for example `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`. It only reads them and opens no dialog.
 
+On Windows `--supervised` works with `--client-screen`, and with `--desktop` but not `--native-client`. Voxt does not contain the gateway there yet. Windows has no SIGTERM, and `TerminateProcess` is like SIGKILL, so Voxt closes standard input and waits. A stuck gateway lets go of the mouse button before it exits with code 4. The gateway does not watch the keys behind Voxt there, so a shortcut of Voxt stops the task.
+
 The bar and the microphone are programs of their own. They get no key and no token, not even in their environment. `scripts/build-sglive.sh` compiles the microphone program, `gateway/sglive-native-mic`, so the user's Mac needs no compiler. It signs it with the entitlement `com.apple.security.device.audio-input` (`scripts/sglive/microphone.entitlements`), which `mygo` keeps. macOS asks for the microphone in the name of Voxt, with the `NSMicrophoneUsageDescription` of `mygo.json`.
 
 `scripts/sglive/check.sh DIR` checks a runtime. It starts the gateway with its bar too, but with a stand-in for the bar's window and for the screen, and it never runs the microphone program. `scripts/build-sglive.sh` and `scripts/release-verify.sh` run it. After a change of `scripts/sglive/requirements.in`, write `requirements.txt` again with the command in that file, and update [NOTICE](../NOTICE).

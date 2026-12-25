@@ -417,6 +417,7 @@ class DesktopMouse:
         self.controller = mouse.Controller()
         self.size = ImageGrab.grab().size
         self.guard = guard
+        self.is_held = False
 
     def check_guard(self) -> None:
         if self.guard is not None:
@@ -429,17 +430,25 @@ class DesktopMouse:
             int(y / VIEWPORT["height"] * self.size[1]),
         )
 
+    def hold(self) -> None:
+        self.is_held = True
+        self.controller.press(mouse.Button.left)
+
+    def let_go(self) -> None:
+        self.controller.release(mouse.Button.left)
+        self.is_held = False
+
     async def click(self, x: float, y: float) -> None:
         self.move(x, y)
         # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
         # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
         await asyncio.sleep(HOVER_S)
         self.check_guard()
-        self.controller.press(mouse.Button.left)
+        self.hold()
         try:
             await asyncio.sleep(HOLD_S)
         finally:
-            self.controller.release(mouse.Button.left)
+            self.let_go()
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def dblclick(self, x: float, y: float) -> None:
@@ -453,7 +462,7 @@ class DesktopMouse:
         self.move(start_x, start_y)
         await asyncio.sleep(HOVER_S)
         self.check_guard()
-        self.controller.press(mouse.Button.left)
+        self.hold()
         try:
             await asyncio.sleep(HOLD_S)
             for step_index in range(1, DRAG_STEP_COUNT + 1):
@@ -464,7 +473,7 @@ class DesktopMouse:
                 )
                 await asyncio.sleep(DRAG_STEP_S)
         finally:
-            self.controller.release(mouse.Button.left)
+            self.let_go()
         await asyncio.sleep(CLICK_SETTLE_S)
 
     async def wheel(self, dx: float, dy: float) -> None:

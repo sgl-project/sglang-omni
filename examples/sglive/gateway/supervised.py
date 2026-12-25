@@ -129,6 +129,9 @@ class Supervisor:
         # Standard output is for the events only, so what a library prints goes to the errors.
         self.output = os.dup(STDOUT)
         os.dup2(STDERR, STDOUT)
+        # Note (Jiaxin Deng): a pipe on Windows has the code page of the system, and the supervisor reads UTF-8.
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
         self.has_ended = False
 
     def send(self, event: dict[str, str | int | bool]) -> None:
@@ -172,7 +175,10 @@ class Supervisor:
         # The server closes the connection, which stops the task, which lets go of a held key or button.
         server.should_exit = True
         time.sleep(EXIT_LIMIT_S)
-        os._exit(FORCED_EXIT)
+        try:
+            server.let_go_of_mouse()
+        finally:
+            os._exit(FORCED_EXIT)
 
 
 class SupervisedServer(uvicorn.Server):
@@ -226,6 +232,15 @@ class SupervisedServer(uvicorn.Server):
             self.loop.call_soon_threadsafe(self.gateway.on_input, True)
         else:
             self.loop.call_soon_threadsafe(self.commands.put_nowait, command)
+
+    def let_go_of_mouse(self) -> None:
+        """For a stuck event loop, whose task cannot end its own click or drag."""
+        # Only the mouse of the Windows desktop has this state.
+        mouse = getattr(getattr(self.gateway.tabs, "page", None), "mouse", None)
+        if getattr(mouse, "is_held", False):
+            mouse.let_go()
+        else:
+            pass
 
     async def startup(self, sockets: None = None) -> None:
         self.loop = asyncio.get_running_loop()
