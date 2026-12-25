@@ -1,4 +1,4 @@
-"""The clickable status bar of Windows, on stand-ins for the Windows libraries."""
+"""The clickable status bar and the microphone of Windows, on stand-ins for the Windows libraries."""
 
 from __future__ import annotations
 
@@ -36,6 +36,13 @@ from gateway.bar.state import (
     BarView,
     Phase,
     button_command,
+)
+from gateway.native_mic_windows import (
+    BUFFER_COUNT,
+    FRAME_BYTES,
+    STARTUP_TIMEOUT_MILLISECONDS,
+    WHDR_DONE,
+    record,
 )
 from gateway.session import bar_control
 from gateway.session.gateway import Gateway
@@ -368,6 +375,61 @@ def test_a_bar_behind_a_launcher_names_the_process_of_its_windows() -> None:
         bar.close()
 
 
+class FakeWaveIn:
+    """Fills each buffer that is handed to it, in turn, until the microphone is unplugged."""
+
+    def __init__(self, frame_count: int) -> None:
+        self.frames = [bytes([n]) * FRAME_BYTES for n in range(1, frame_count + 1)]
+        self.waiting: list[ctypes.Structure] = []
+        self.calls: list[str] = []
+
+    def __getattr__(self, name: str) -> Callable[..., int]:
+        def call(*arguments: ctypes.c_void_p | int | None) -> int:
+            self.calls.append(name)
+            return 0
+
+        return call
+
+    def waveInAddBuffer(self, device: int, header: ctypes.c_void_p, size: int) -> int:
+        assert not header._obj.dwFlags & WHDR_DONE
+        self.waiting.append(header._obj)
+        return 0
+
+    def wait(self, event: int, milliseconds: int) -> int:
+        if not self.frames:
+            return 0x102
+        else:
+            header, frame = self.waiting.pop(0), self.frames.pop(0)
+            ctypes.memmove(header.lpData, frame, len(frame))
+            header.dwBytesRecorded = len(frame)
+            header.dwFlags |= WHDR_DONE
+            return 0
+
+
+def test_the_windows_microphone_writes_every_frame_in_order_until_it_is_gone() -> None:
+    """The device must be closed again too, or the next click on the microphone finds it in use."""
+    count = BUFFER_COUNT * 2 + 3
+    winmm, audio, status = FakeWaveIn(count), io.BytesIO(), io.StringIO()
+    kernel = Mock(WaitForSingleObject=winmm.wait)
+    with pytest.raises(OSError, match="麦克风已断开"):
+        record(winmm, kernel, audio, status, True)
+    assert audio.getvalue() == b"".join(
+        bytes([n]) * FRAME_BYTES for n in range(1, count + 1)
+    )
+    assert status.getvalue() == "READY\n"
+    assert winmm.calls[-1] == "waveInClose"
+    kernel.CloseHandle.assert_called_once()
+
+
+def test_a_windows_microphone_that_does_not_open_is_not_ready() -> None:
+    status = io.StringIO()
+    with pytest.raises(OSError, match="无法打开麦克风"):
+        record(
+            Mock(waveInOpen=Mock(return_value=4)), Mock(), io.BytesIO(), status, True
+        )
+    assert status.getvalue() == ""
+
+
 @pytest.mark.parametrize(
     "changes, chinese, english",
     [
@@ -382,3 +444,12 @@ def test_the_windows_bar_follows_the_language(
     view = replace(READY, **changes)
     assert controls_status(view) == chinese
     assert controls_status(replace(view, chinese=False, status="Ready")) == english
+
+
+def test_a_windows_microphone_without_sound_never_says_that_it_is_ready() -> None:
+    """The capsule would show that it listens while nothing reaches the gateway."""
+    status, waits = io.StringIO(), []
+    kernel = Mock(WaitForSingleObject=lambda event, wait: waits.append(wait) or 0x102)
+    with pytest.raises(OSError, match="disconnected"):
+        record(FakeWaveIn(0), kernel, io.BytesIO(), status, False)
+    assert status.getvalue() == "" and waits == [STARTUP_TIMEOUT_MILLISECONDS]

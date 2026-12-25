@@ -268,6 +268,12 @@ def user_object_name(handle: int | None) -> str | None:
     return buffer.value
 
 
+def system_is_chinese() -> bool:
+    """Whether Windows shows its own texts to this user in Chinese."""
+    # The low ten bits of a language identifier are the language, and the others the region.
+    return kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04
+
+
 def is_secure_desktop() -> bool:
     """Whether an interactive Windows session switched away from the default desktop (such as dimmed UAC)."""
     station = user_object_name(user32.GetProcessWindowStation())

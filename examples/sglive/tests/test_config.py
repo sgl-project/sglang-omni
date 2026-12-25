@@ -361,29 +361,24 @@ def test_native_client_rejects_incompatible_settings(
 
 
 @pytest.mark.parametrize(
-    ("platform", "arguments", "expected"),
+    ("arguments", "expected"),
     [
-        ("darwin", ["--desktop"], True),
-        ("darwin", ["--desktop", "--host", "0.0.0.0", "--front-ws", "OFF"], True),
-        ("win32", ["--desktop"], False),
-        ("darwin", [], False),
-        ("darwin", ["--desktop", "--no-native-client"], False),
-        ("darwin", ["--desktop", "--client-screen"], False),
-        ("darwin", ["--desktop", "--supervised"], False),
-        ("darwin", ["--desktop", "--no-status-bar"], False),
-        ("darwin", ["--desktop", "--port", "0"], False),
-        ("darwin", ["--desktop", "--host", "192.168.1.5"], False),
-        ("darwin", ["--desktop", "--tts-base-url", "http://speech/v1"], False),
-        ("darwin", ["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], False),
+        (["--desktop"], True),
+        (["--desktop", "--host", "0.0.0.0", "--front-ws", "OFF"], True),
+        ([], False),
+        (["--desktop", "--no-native-client"], False),
+        (["--desktop", "--client-screen"], False),
+        (["--desktop", "--supervised"], False),
+        (["--desktop", "--no-status-bar"], False),
+        (["--desktop", "--port", "0"], False),
+        (["--desktop", "--host", "192.168.1.5"], False),
+        (["--desktop", "--tts-base-url", "http://speech/v1"], False),
+        (["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], False),
     ],
 )
-def test_macos_desktop_needs_no_web_page_unless_a_setting_does(
-    monkeypatch: pytest.MonkeyPatch,
-    platform: str,
-    arguments: list[str],
-    expected: bool,
+def test_desktop_needs_no_web_page_unless_a_setting_does(
+    arguments: list[str], expected: bool
 ) -> None:
-    monkeypatch.setattr(config.sys, "platform", platform)
     assert config.from_command_line(arguments).native_client is expected
 
 
