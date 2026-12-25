@@ -56,6 +56,7 @@ CLOSE_SIZE = 18
 CLOSE_OVERHANG = 7
 DRAG_THRESHOLD_POINTS = 4
 PROGRESS_SECONDS = 8.0
+LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
@@ -732,12 +733,35 @@ def main() -> None:
         action_button.setAccessibilityLabel_(description)
         action_button.setEnabled_(enabled)
 
-    showing_limit_notice = False
+    limit_notice_until = 0.0
 
-    def refresh_status() -> None:
-        nonlocal showing_limit_notice
-        showing_limit_notice = False
+    def refresh_status(now: float | None = None) -> None:
+        nonlocal limit_notice_until
+        if now is None:
+            now = time.monotonic()
+        else:
+            pass
         chinese = current_view.chinese
+        if limit_notice_until and (
+            not current_view.connected
+            or current_view.confirming
+            or now >= limit_notice_until
+        ):
+            limit_notice_until = 0.0
+        else:
+            pass
+        if limit_notice_until:
+            limit_notice = (
+                f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
+                if chinese
+                else f"Max {MAX_TEXT_CHARACTERS:,} characters"
+            )
+            style_button(status_button, limit_notice, PANEL_GLASS)
+            status_button.setToolTip_(limit_notice)
+            status_button.setAccessibilityLabel_(limit_notice)
+            return
+        else:
+            pass
         if current_view.confirming:
             task_status = "等待确认" if chinese else "Waiting for your confirmation"
         elif current_view.question_id is not None:
@@ -776,7 +800,7 @@ def main() -> None:
         )
 
     def end_editing(submit: bool) -> None:
-        nonlocal editing_question_id, showing_limit_notice
+        nonlocal editing_question_id, limit_notice_until
         if not panel.editing:
             return
         editor = command_field.currentEditor()
@@ -793,7 +817,8 @@ def main() -> None:
         resize_capsule(current_width())
         refresh_action()
         if submit and text and len(text) <= MAX_TEXT_CHARACTERS:
-            if showing_limit_notice:
+            if limit_notice_until:
+                limit_notice_until = 0.0
                 refresh_status()
             else:
                 pass
@@ -806,16 +831,11 @@ def main() -> None:
                 send_message({"type": "bar_text", "text": text})
         else:
             if submit and len(text) > MAX_TEXT_CHARACTERS:
-                showing_limit_notice = True
-                limit_notice = (
-                    f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
-                    if current_view.chinese
-                    else f"Max {MAX_TEXT_CHARACTERS:,} characters"
-                )
-                style_button(status_button, limit_notice, PANEL_GLASS)
-                status_button.setToolTip_(limit_notice)
-                status_button.setAccessibilityLabel_(limit_notice)
-            elif showing_limit_notice:
+                now = time.monotonic()
+                limit_notice_until = now + LIMIT_NOTICE_SECONDS
+                refresh_status(now)
+            elif limit_notice_until:
+                limit_notice_until = 0.0
                 refresh_status()
             else:
                 pass
@@ -878,10 +898,20 @@ def main() -> None:
 
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
-        nonlocal checked_at, current_view, progress_until, assistant_revision
+        nonlocal checked_at, current_view, progress_until, limit_notice_until
+        nonlocal assistant_revision
         now = time.monotonic()
         if has_controls and progress_until and now >= progress_until:
             progress_until = 0.0
+        else:
+            pass
+        limit_notice_expired = bool(
+            has_controls and limit_notice_until and now >= limit_notice_until
+        )
+        if limit_notice_expired:
+            limit_notice_until = 0.0
+        else:
+            pass
         if has_controls:
             hovered = bool(
                 panel.isVisible()
@@ -977,7 +1007,11 @@ def main() -> None:
                 if chinese
                 else "End the session and turn off the microphone"
             )
-            refresh_status()
+            if disconnected:
+                limit_notice_until = 0.0
+            else:
+                pass
+            refresh_status(now)
             bar_outline.layer().setBorderColor_(
                 layer_color(
                     STATUS_TINTS.get(
@@ -989,6 +1023,12 @@ def main() -> None:
             refresh_action()
             if disconnected:
                 end_editing(False)
+            else:
+                pass
+        elif limit_notice_expired:
+            refresh_status(now)
+        else:
+            pass
 
         if pointer is not None:
             pointer.refresh()
