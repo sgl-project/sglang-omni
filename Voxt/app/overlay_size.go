@@ -217,6 +217,13 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		if state.Mode == ovWorking {
 			model.Width, model.Exact = workingCapsuleW(pill, measureWidth)
 			model.Height = layout.WorkH
+			if input.Overlay.LiveLines && pill.LockedText != "" { // the recording's face, as it was
+				textHeight, exact := measureHeight(liveLinesKey(pill.LockedText, input.Overlay.ReadingFont))
+				model.Width, model.Height, model.Exact = max(layout.LinesW, model.Width), layout.LinesHeight(textHeight), model.Exact && exact
+				if model.LiveID == state.SessionID {
+					model.Width = max(model.Width, model.LiveWidth)
+				}
+			}
 			break
 		}
 		row, rowExact := recordingPillRow(pill, scene, measureWidth)
@@ -231,6 +238,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			}
 			textHeight, exact := measureHeight(liveLinesKey(text, input.Overlay.ReadingFont))
 			model.Height, model.Exact = layout.LinesHeight(textHeight), model.Exact && exact
+			model.LiveID, model.LiveWidth = state.SessionID, model.Width // for when it works
 			break
 		}
 		model.Height = layout.PillH
@@ -383,6 +391,9 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 		}
 		if state.Mode == ovWorking {
 			texts = append(texts, glowText(pill.WorkingLabel))
+			if pill.LockedText != "" && layoutState.LiveLines {
+				texts = append(texts, liveLinesKey(pill.LockedText, layoutState.ReadingFont))
+			}
 			break
 		}
 		texts = append(texts, kindTitleText(pill.Title))

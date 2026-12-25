@@ -76,7 +76,11 @@ type pillLook struct {
 // lies on its bottom edge.
 func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	if state.Mode != ovRecording {
-		pillWorkingCapsule(c, state, look, actions)
+		if look.lines && state.Pill.LockedText != "" {
+			pillWorkingLines(c, state, look, actions)
+		} else {
+			pillWorkingCapsule(c, state, look, actions)
+		}
 		return
 	}
 	pill := &state.Pill
@@ -145,6 +149,23 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 		}
 		ui.Box(c).Grow(1).MinWidth(0)
 		pillControls(c, false, pill.CancelTip, actions)
+	})
+}
+
+// pillWorkingLines is the bar while it works on words the recording showed:
+// the recording's face at its size, those words where they were, and the
+// glowing word in its row (× once the work is slow).
+func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
+	pill := &state.Pill
+	ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border).Children(func() {
+		ui.Row(c.Key("ov-working")).Height(layout.RowH).Shrink(0).Gap(layout.WorkGap).AlignItems(ui.Center).Children(func() {
+			glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
+			ui.Box(c).Grow(1).MinWidth(0)
+			if pill.Slow && actions != nil {
+				pillControls(c, false, pill.CancelTip, actions)
+			}
+		})
+		liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, pill.LockedText, true, look.font)
 	})
 }
 

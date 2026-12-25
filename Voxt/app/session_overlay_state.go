@@ -99,11 +99,14 @@ type sessionPillViewState struct {
 	// (tabHints); LangText Translate's "→ English"; CanSwitch: the
 	// recording may change: the mode's icon switches the mode, the
 	// language opens its menu.
-	TabHint       string                `json:"tab_hint,omitempty"`
-	LangText      string                `json:"lang_text,omitempty"`
-	CanSwitch     bool                  `json:"can_switch,omitempty"`
-	Session       int                   `json:"session,omitempty"` // its number, in SceneText too
-	LiveText      string                `json:"live_text,omitempty"`
+	TabHint   string `json:"tab_hint,omitempty"`
+	LangText  string `json:"lang_text,omitempty"`
+	CanSwitch bool   `json:"can_switch,omitempty"`
+	Session   int    `json:"session,omitempty"` // its number, in SceneText too
+	LiveText  string `json:"live_text,omitempty"`
+	// LockedText is the live text as the recording ended, which stays in
+	// place while the session works on it (Overlay.LiveLines).
+	LockedText    string                `json:"locked_text,omitempty"`
 	ElapsedText   string                `json:"elapsed_text"`
 	ThinkingLabel string                `json:"thinking_label,omitempty"`
 	Levels        [session.Bars]float64 `json:"levels"`
@@ -403,6 +406,8 @@ type sessionOverlayProjection struct {
 	stillKey    sessionOverlayStillKey
 	held        sessionOverlayViewState
 	holding     bool
+	// lockedText is the live text lockedID's recording showed last.
+	lockedID, lockedText string
 }
 
 // holdWhileFading keeps the frame the window showed last while it fades
@@ -519,6 +524,13 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 		key := sessionPillKeyFor(input, locale, now)
 		if !projection.pillReady || key != projection.pillKey {
 			next.Pill = buildSessionPillViewState(projection.translator, input, now)
+			switch {
+			case input.Mode == ovRecording:
+				projection.lockedID = a.sess.ID
+				projection.lockedText = liveLineText(pillSessionFor(a.sess, input.HideLiveText, "", ""))
+			case input.Mode == ovWorking && projection.lockedID == a.sess.ID && !input.HideLiveText:
+				next.Pill.LockedText = projection.lockedText
+			}
 			grew := projection.pillReady && key.slow && !projection.pillKey.slow
 			projection.pillKey, projection.pillReady = key, true
 			if grew { // time alone brought ×: the window is still as wide as the word

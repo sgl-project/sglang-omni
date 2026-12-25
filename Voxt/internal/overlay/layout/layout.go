@@ -94,7 +94,7 @@ const (
 	// its row alone (PillH).
 	LinesW     = 330
 	LinesTextW = LinesW - 2*LivePadX
-	LinesMax   = 3
+	LinesMax   = 10
 	// After the waveform in the row, Gap before the matched group's name
 	// (SceneSize, at most SceneMaxW wide).
 	SceneSize = 11
