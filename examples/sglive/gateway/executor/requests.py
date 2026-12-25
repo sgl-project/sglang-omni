@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
+import httpx
 from gateway import config
 from gateway.executor.prompts import SYSTEM_PROMPT
 from pydantic import JsonValue
@@ -132,6 +133,28 @@ def is_own_server(url: str) -> bool:
         return host == "localhost" or not ipaddress.ip_address(host).is_global
     except ValueError:
         return False
+
+
+async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
+    """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
+    pending = bytearray()
+    async for chunk in reply.aiter_bytes():
+        # Bytes split only at CR, LF and CRLF. A UTF-8 character can span chunks.
+        for part in chunk.splitlines(keepends=True):
+            pending.extend(part)
+            if part.endswith((b"\r", b"\n")):
+                line = pending.rstrip(b"\r\n")
+                pending.clear()
+                if line:
+                    yield line.decode(errors="replace")
+                else:
+                    pass
+            else:
+                pass
+    if pending:
+        yield pending.decode(errors="replace")
+    else:
+        pass
 
 
 def sse_payload(line: str) -> str:

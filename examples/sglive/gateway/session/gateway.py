@@ -59,6 +59,8 @@ if not DESKTOP:
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = 16
 MEMORY_BUDGET_CHARACTERS = 2000
+# The conversations of a client whose memory is kept; the one used longest ago is forgotten first.
+MAX_CONVERSATIONS = 20
 
 
 class ModelClient(httpx.AsyncClient):
@@ -153,10 +155,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.speech_end: float | None = None
         self.last_speech_end: float | None = None
         # What was said and done so far, in words: the memory every new request starts from.
-        self.memory = SessionMemory(
-            recent_events=MEMORY_RECENT_EVENTS,
-            budget_characters=MEMORY_BUDGET_CHARACTERS,
-        )
+        self.memory = self.new_memory()
+        # The conversation of the newest request, None for a client that names none, and the memories of the others.
+        self.conversation: str | None = None
+        self.other_memories: dict[str | None, SessionMemory] = {}
         self.tts: SpeechSynthesizer | None = self.build_tts()
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
@@ -197,6 +199,35 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 broadcast=self.broadcast,
                 on_interrupted=self.record_tts_interruption,
             )
+
+    def new_memory(self) -> SessionMemory:
+        return SessionMemory(
+            recent_events=MEMORY_RECENT_EVENTS,
+            budget_characters=MEMORY_BUDGET_CHARACTERS,
+        )
+
+    async def open_conversation(self, conversation: str | None) -> None:
+        """Continues with the memory of this conversation. What another one still does ends first."""
+        if conversation == self.conversation:
+            return
+        else:
+            pass
+        working = self.task is not None and not self.task.done()
+        routing = self.pending is not None and not self.pending.done()
+        if working or (routing and not self.dictating):
+            await self.stop("other conversation")
+        else:
+            pass
+        self.other_memories[self.conversation] = self.memory
+        self.memory = self.other_memories.pop(conversation, None) or self.new_memory()
+        self.conversation = conversation
+        while len(self.other_memories) >= MAX_CONVERSATIONS:
+            del self.other_memories[next(iter(self.other_memories))]
+
+    def forget_conversations(self) -> None:
+        self.memory.reset()
+        self.other_memories.clear()
+        self.conversation = None
 
     def record_tts_interruption(self, interrupted: InterruptedSpeech) -> None:
         self.memory.record(
