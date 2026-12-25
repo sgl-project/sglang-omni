@@ -6,8 +6,13 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
-from gateway import executor, server
-from gateway.executor import Executor, FramePrefill, Tabs
+from gateway.executor import browser as executor_browser
+from gateway.executor import options
+from gateway.executor.executor import Executor
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from patching import patch_all
 from playwright.async_api import CDPSession
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
@@ -34,8 +39,8 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
         yield next(self.lines, "done ok") + "\n"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
-    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
     web = await asyncio.start_server(serve, "127.0.0.1", 0)
     base = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}"
     async with async_playwright() as playwright:
@@ -43,9 +48,9 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
             browser = await playwright.chromium.launch()
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
-        page = await browser.new_page(viewport=executor.VIEWPORT)
+        page = await browser.new_page(viewport=options.VIEWPORT)
         await page.goto(f"{base}/old")
-        gateway = server.Gateway()
+        gateway = Gateway()
         gateway.tabs, gateway.broadcast = Tabs([page]), AsyncMock()
 
         def start(*lines: str) -> asyncio.Task:
@@ -146,8 +151,8 @@ def test_a_link_that_hangs_every_time_ends_the_request(
             monkeypatch.setattr(Page, "screenshot", quick)
             monkeypatch.setattr(Executor, "deltas", deltas)
             if prefill:
-                monkeypatch.setattr(executor, "PREFILL", True)
-                monkeypatch.setattr(executor, "SETTLE_S", 0.4)
+                monkeypatch.setattr(executor_browser, "DRAFT_STEPS", True)
+                monkeypatch.setattr(executor_browser, "SETTLE_S", 0.4)
                 monkeypatch.setattr(FramePrefill, "warm", lambda self, request: None)
             await asyncio.wait_for(start(), timeout=20)
             assert looks == 3

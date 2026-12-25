@@ -10,8 +10,12 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from gateway import executor, server
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser, executor, prompts
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session import routing
+from gateway.session.gateway import Gateway
+from patching import patched
 from PIL import Image
 
 LOOK = {"action": "look"}
@@ -55,6 +59,9 @@ class Desktop:
     def focus(self, target: Target) -> None:
         return None
 
+    def apps_on_other_screens(self) -> list[str]:
+        return []
+
     async def title(self) -> str:
         return "Editor"
 
@@ -68,6 +75,12 @@ class Desktop:
         return []
 
     def hit(self, target: Target, action: dict) -> None:
+        return None
+
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
+
+    def security_switch(self, target, action, hits, controls, entry) -> None:
         return None
 
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
@@ -84,17 +97,17 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tasks_before = asyncio.all_tasks()
         for patcher in (
-            patch.object(server, "SPECULATE", True, create=True),
-            patch.object(server, "route_request", self.route_request),
+            patch.object(routing, "SPECULATE", True, create=True),
+            patch.object(routing, "route_request", self.route_request),
             patch.object(Executor, "deltas", self.fake_deltas()),
-            patch.object(executor, "SETTLE_S", 0),
+            patch.object(browser, "SETTLE_S", 0),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
         await self.make_gateway()
 
     async def make_gateway(self, route: dict = LOOK, reply: str = "type hello") -> None:
-        self.gateway = server.Gateway()
+        self.gateway = Gateway()
         await self.gateway.http.aclose()
         self.page = AsyncMock()
         self.page.screenshot.return_value = jpeg()
@@ -119,7 +132,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         async def deltas(agent: Executor, client: object, image: str, text: str):
             test.calls.append((agent, client, test.route_returned))
             test.model_called.set()
-            asked_again = text.endswith(executor.NO_ACTION_NOTE)
+            asked_again = text.endswith(prompts.NO_ACTION_NOTE)
             yield test.reply if len(test.calls) == 1 or asked_again else "done ok"
 
         return deltas
@@ -181,10 +194,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(Executor, "deltas", deltas),
-            patch.object(server, "DESKTOP", True),
-            patch.object(executor, "DESKTOP", True),
-            patch.object(executor, "MACOS", True),
-            patch.object(executor, "STYLE", "line"),
+            patched("session", "DESKTOP", True),
+            patched("executor", "DESKTOP", True),
+            patched("executor", "MACOS", True),
+            patched("executor", "STYLE", "line"),
         ):
             self.utterance("保存草稿")
             await asyncio.wait_for(self.model_called.wait(), timeout=2)
@@ -211,10 +224,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
 
         desktop.foreground = foreground
         with (
-            patch.object(server, "DESKTOP", True),
-            patch.object(executor, "DESKTOP", True),
-            patch.object(executor, "MACOS", True),
-            patch.object(executor, "STYLE", "line"),
+            patched("session", "DESKTOP", True),
+            patched("executor", "DESKTOP", True),
+            patched("executor", "MACOS", True),
+            patched("executor", "STYLE", "line"),
         ):
             self.utterance("保存草稿")
             self.route_gate.set()
@@ -254,9 +267,9 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                     EXECUTOR_API_KEY="executor-key",
                     VISION_API_KEY="vision-key",
                 ),
-                patch.object(server, "VISION_URL", "https://vision.example.org/v1"),
-                patch.object(server, "VISION_REASONING", "low"),
-                patch.object(server, "VISION_MODEL", "test"),
+                patched("session", "VISION_URL", "https://vision.example.org/v1"),
+                patch.object(routing, "VISION_REASONING", "low"),
+                patched("session", "VISION_MODEL", "test"),
                 patch.object(Executor, "deltas", DELTAS),
             ):
                 self.utterance("把名字填成 Ada")
@@ -393,7 +406,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
     async def test_flag_off_routes_first(self) -> None:
-        with patch.object(server, "SPECULATE", False, create=True):
+        with patch.object(routing, "SPECULATE", False, create=True):
             self.utterance("把名字填成 Ada")
             await asyncio.wait_for(self.routing.wait(), timeout=2)
             await asyncio.sleep(0.05)

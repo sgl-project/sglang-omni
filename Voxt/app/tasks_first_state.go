@@ -54,11 +54,10 @@ var errSetupDisk = errors.New("the disk is too full")
 type taskExample struct{ Text, Change string }
 
 // taskExampleList are the examples: none needs a file of the user's, a
-// permission, or a tool the Mac may not have (each was sent as it is to
-// dsh 0.2.3a3: 7 to 25 s, no question, no request).
+// permission, or a tool the Mac may not have.
 func taskExampleList(translator *i18n.Translator) []taskExample {
 	return []taskExample{
-		{translator.T("Look up this week's weather in Tokyo and tell me in two sentences"), translator.T("Tokyo")},
+		{translator.T("Look up this week's weather in Beijing"), translator.T("Beijing")},
 		{translator.T("How much free disk space does this Mac have?"), ""},
 		{translator.T("Write a packing list for a three-day trip and save it as a file"), translator.T("three-day trip")},
 		{translator.T("Which five apps in my Applications folder take the most space?"), ""},
@@ -102,7 +101,9 @@ func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFi
 	} else if input.NoKey {
 		blocks = append(blocks, taskFixViewState{Text: translator.T("This task uses DeepSeek."), Button: translator.T("Add the key"), Action: taskFixKey, Progress: -1})
 	}
-	if !input.NoKey && !input.Told {
+	if !input.NoKey && !input.Told && input.SGLive {
+		blocks = append(blocks, taskFixViewState{Model: "SGLive", Text: sgliveNotice(translator), Button: translator.T("Got it"), Action: taskFixTold, Progress: -1})
+	} else if !input.NoKey && !input.Told {
 		destination := input.Model
 		if destination == "" {
 			destination = "DeepSeek"
@@ -115,6 +116,12 @@ func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFi
 			Button: translator.T("Got it"), Action: taskFixTold, Progress: -1})
 	}
 	return blocks
+}
+
+// sgliveNotice says what an SGLive gateway sends and does, before anything
+// is sent to it: in the composer, and in Settings when tasks are turned on.
+func sgliveNotice(translator *i18n.Translator) string {
+	return translator.T("During a task, SGLive can take pictures of your whole screen. Its gateway sends them, your request and the names of buttons and windows to the model set in the gateway. The gateway's settings choose the model, and Voxt cannot show which one. If the model runs elsewhere, this data leaves your Mac.\nClose anything you do not want to share. SGLive can also click and type in your apps.")
 }
 
 func taskDesktopProblem(translator *i18n.Translator, err error) *taskFixViewState {

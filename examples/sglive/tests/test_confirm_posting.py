@@ -1,7 +1,7 @@
 """Posting, ordering and sending money ask first, also on a button that a script handles without a form."""
 
 import pytest
-from gateway.executor import RISKY
+from gateway.executor.actions import RISKY
 from test_executor_lines import run_script
 
 BUTTON = """<body style="margin:0"><div role=button tabindex=0 onclick="window.done = true"

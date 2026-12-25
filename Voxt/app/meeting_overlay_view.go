@@ -22,6 +22,8 @@ const (
 // note (luojiaxuan): A caption row: the speaker's name in a column meetingOvWhoW wide, a rule
 // meetingOvRuleW wide, then the text, meetingOvWhoGap apart.
 const (
+	meetingOvTranslationSize = 16
+
 	meetingOvWhoW    = 72
 	meetingOvWhoSize = 12
 	meetingOvWhoTop  = 2 // note (luojiaxuan): the name's baseline near the text's first line
@@ -275,9 +277,9 @@ func meetingOvHeadW(state meetingOverlayViewState) int {
 		if label == "" {
 			continue
 		}
-		// shortcut: guessText's estimate and a fifth, measure in the view (ovText) if a name still clips.
+		// shortcut: guessText's estimate plus a fifth and one point for rounding, measure in the view (ovText) if a name still clips.
 		text, _ := guessText(capsuleText(label))
-		width += gap + min(1.2*text, layout.CardLangMaxW) + 2*10 + 6 + 10 // cardMenuCapsule's padding, gap and chevron
+		width += gap + min(1.2*text+1, layout.CardLangMaxW) + 2*10 + 6 + 10 // cardMenuCapsule's padding, gap and chevron
 	}
 	waves := float32(-8)
 	for _, shown := range []bool{state.ShowMicrophone, state.ShowSystem} {
@@ -304,7 +306,7 @@ func meetingOverlayBodyHeight(rows []meetingOverlayTranscriptRow, textWidth int)
 		_, textHeight := guessText(ovSized{row.Text, layout.CardTextSize, layout.CardTextWeight, float32(textWidth - meetingOvTextIndent), ""})
 		height += int(math.Ceil(float64(textHeight)))
 		if row.Translation != "" {
-			_, translationHeight := guessText(ovSized{row.Translation, layout.CardTextSize - 1, 0, float32(textWidth - meetingOvTextIndent), ""})
+			_, translationHeight := guessText(ovSized{row.Translation, meetingOvTranslationSize, 0, float32(textWidth - meetingOvTextIndent), ""})
 			height += 2 + int(math.Ceil(float64(translationHeight)))
 		}
 	}
@@ -329,7 +331,7 @@ func menuHeight(menu meetingMenu, state meetingOverlayViewState) int {
 	case meetingMenuMode:
 		return len(state.Modes)*meetingOvMenuRowH + 2*4
 	case meetingMenuTarget:
-		return meetingOvTargetRows*ovLangRowH + 2*4
+		return (meetingOvTargetRows+1)*ovLangRowH + 1 + 2*4 // fixed action, rule and scrollable languages
 	case meetingMenuMore:
 		count := len(state.MoreItems)
 		return count*30 + (count-1)*4

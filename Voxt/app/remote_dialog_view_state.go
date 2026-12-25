@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -157,7 +156,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		What:      translator.T("Recognised and selected text is sent to %s.", sv.name),
 		HasKeyURL: sv.keyURL != "", ShowAppID: sv.appID,
 		ModelOptions: remoteModelOptions(sv.models, d.served, d.model, otherModelFor(translator)), OtherModel: otherModelFor(translator),
-		RecognitionPrompt: d.kind == local.ASR,
+		RecognitionPrompt: d.kind == local.ASR && !sv.speech.NoPrompt,
 		Error:             d.err, ErrorMore: d.errMore, CanTest: !d.test.running && !d.saving && (!sv.signIn || input.ChatEmail != ""),
 		Test: buildRemoteTestViewState(translator, d.test), ShowRemove: d.exists, Saving: d.saving, Unsaved: input.Unsaved,
 		Form: remoteDialogFormStateOf(d),
@@ -199,7 +198,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		}
 		if d.taskKeyOnly {
 			state.TaskKey = true
-			state.Subtitle = translator.T("Tasks · %s", harness.TaskModel)
+			state.Subtitle = translator.T("Tasks · %s", "deepseek-flash")
 			state.What = translator.T("Save your DeepSeek key to return to your draft.")
 			if d.endpoint != "" {
 				state.What = translator.T("DeepSeek in Language models shares this key. Check its custom address before replacing the key.")

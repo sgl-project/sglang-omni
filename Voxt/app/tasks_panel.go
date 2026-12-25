@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -48,7 +49,9 @@ type taskPanel struct {
 	opened     map[string]bool // requests that opened their card once
 	question   int             // the question the number keys answer
 	micSession string          // A click in the card keeps the original insertion target.
+	micHome    proto.App       // the app that the user was in at that click
 	win        taskPanelWindow
+	result     taskResultNotice
 }
 
 func (p *taskPanel) overList() bool {
@@ -181,6 +184,27 @@ func (a *app) syncCapsule() {
 	}
 }
 
+// Resizing during the click frame stretches the old capsule over the card.
+// A request can open a different card before the queued click runs.
+func (a *app) toggleTaskPanelAfterFrame() {
+	if a.taskVoiceOnCard() {
+		a.cancelSession()
+		return
+	}
+	p := &a.panel
+	id, open, draft := p.current, p.open, p.draft
+	a.post(func() {
+		if p.current != id || p.open != open || p.draft != draft || a.taskVoiceOnCard() || !a.panelVisible() {
+			return
+		}
+		if open {
+			a.panelFold()
+		} else {
+			a.reopenTaskPanel()
+		}
+	})
+}
+
 func (a *app) panelFold() {
 	if a.taskVoiceOnCard() {
 		a.cancelSession()
@@ -203,6 +227,7 @@ func (a *app) panelFold() {
 		if a.tasksUI.draft == "" {
 			a.tasks.to = ""
 		} else {
+			a.leaveTaskDraft()
 			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true, hold: 2 * time.Second})
 		}
 	}
@@ -254,6 +279,9 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	}
 	if old.State != snap.State || !old.Started.Equal(snap.Started) {
 		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
+		if item.unseen && !a.prefs.Features.TaskCapsule && !a.tasksWatched() && !(p.open && p.current == item.id && a.panelVisible()) {
+			a.addTaskResult(item)
+		}
 	}
 	if len(snap.Asks) > 0 {
 		if key := item.id + "/" + snap.Asks[0].ID; !p.opened[key] {
@@ -396,7 +424,7 @@ func (a *app) taskMicrophone() {
 	a.tasks.heardFor = a.tasks.to
 	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
 		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
-		a.panel.micSession = id
+		a.panel.micSession, a.panel.micHome = id, a.previewApp()
 	}
 }
 

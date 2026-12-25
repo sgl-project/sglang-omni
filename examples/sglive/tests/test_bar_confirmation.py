@@ -3,10 +3,10 @@
 import sys
 
 import pytest
-from gateway.bar import LINE_CHARACTERS, Bar, Phase
+from gateway.bar.state import LINE_CHARACTERS, Bar, Phase
 
 if sys.platform == "darwin":
-    from gateway import bar_macos
+    from gateway.bar import macos as bar_macos
 
 
 @pytest.mark.parametrize(
@@ -29,6 +29,18 @@ def test_confirmation_names_the_action_before_reply_instructions(
     assert view.status == f"{action} · {prompt}"
     assert view.confirmation_action == action
     assert view.confirming
+
+
+@pytest.mark.parametrize(
+    "chinese,question",
+    [(True, "点击 Start（结账页面）"), (False, "click Start on a checkout page")],
+)
+def test_the_question_says_that_it_is_a_checkout_page(
+    chinese: bool, question: str
+) -> None:
+    action = {"action": "click", "target": "Start", "checkout": True}
+    view = Bar(chinese=chinese).apply({"type": "confirm_request", "action": action})
+    assert view.confirmation_action == question
 
 
 @pytest.mark.parametrize(

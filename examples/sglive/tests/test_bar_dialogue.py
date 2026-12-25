@@ -5,7 +5,7 @@ import json
 from unittest.mock import Mock
 
 import pytest
-from gateway.bar import Bar, BarProcess, Phase
+from gateway.bar.state import Bar, BarProcess, Phase
 
 
 def test_question_survives_noise_and_ignores_progress_and_stale_answers() -> None:
@@ -74,9 +74,11 @@ def test_done_answer_becomes_transient_assistant_text(status: str | None) -> Non
     event = {"type": "done", "answer": "已找到包含 error 的记录。"}
     if status is not None:
         event["status"] = status
-    view = Bar(chinese=True).apply(event)
+    bar = Bar(chinese=True)
+    view = bar.apply(event)
     assert view.phase is Phase.IDLE and view.assistant_kind == "progress"
     assert view.assistant_text == event["answer"] and not view.confirming
+    assert bar.apply({"type": "ignored", "reason": "stale_progress"}) == view
 
 
 @pytest.mark.parametrize(

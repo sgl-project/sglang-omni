@@ -1,0 +1,1230 @@
+"""Decides what an utterance means and starts it."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from copy import deepcopy
+
+import anthropic
+import httpx
+from gateway.config import settings
+from gateway.executor.browser import press_shortcut, released_on_cancel
+from gateway.executor.checks import Unanswered
+from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
+from gateway.executor.requests import executor_headers
+from gateway.remote import client_result
+from gateway.router import (
+    ENGLISH_NEWLINE,
+    ENGLISH_SELECT_ALL,
+    ENGLISH_UNDO,
+    KEYS,
+    instant,
+    route_request,
+    shortcut_key,
+)
+from gateway.session.front import REQUEST_ID, valid_request_id
+from gateway.session.listen_ahead import ListenAhead
+from gateway.session.memory import EventKind
+from gateway.session.options import (
+    EXECUTOR_MODEL,
+    EXECUTOR_REASONING,
+    EXECUTOR_URL,
+    VISION_MODEL,
+    VISION_REASONING,
+    VISION_URL,
+    VOCABULARY,
+)
+from gateway.session.phrases import (
+    DICTATION_MENTION,
+    DICTATION_OFF,
+    QUESTION_FILLER,
+    YES_WORDS,
+    is_stop,
+    match_dictation_start,
+)
+from gateway.session.progress import CurrentProgress, TaskProgress
+from gateway.session.questions import question_replacement
+from gateway.session.speech import VAD_EARLY_S
+from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
+from gateway.warmup import is_own_server
+from playwright.async_api import Error as PlaywrightError
+
+CONNECT_TIMEOUT_S = 5
+TYPED_STOP_WAIT_SECONDS = 2
+# After this long, words said in dictation mode are typed without the router's answer.
+DICTATION_ROUTE_TIMEOUT_S = 3
+# Start the first screenshot step while the router decides; it acts only if the route is "look".
+SPECULATE = settings.speculate
+# The words of Playwright and of the two desktop backends for a key they do not have.
+UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
+# The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
+REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
+
+
+def error_code(error: Exception) -> str:
+    """What failed, for a client that shows its own words instead of the message."""
+    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
+        return "model"
+    elif isinstance(error, PlaywrightError) and not UNKNOWN_KEY.search(str(error)):
+        return "screen"
+    else:
+        return "internal"
+
+
+class Routing:
+    """The part of the gateway that turns words into a task, a key press or dictation."""
+
+    broadcast: EventBroadcaster
+    listen_ahead: ListenAhead | None
+    speech: list[bytes]
+    pending_audio: bytes
+    pending: asyncio.Task | None
+    checking_stop: bool
+    pending_asr: asyncio.Task[None] | None
+    pending_text: str | None
+    utterance_final: asyncio.Event | None
+    bar_progress: TaskProgress | None
+    held_progress: TaskProgress | None
+    task_progress: TaskProgress | None
+    current_progress: CurrentProgress
+    track_progress: bool
+
+    def start_text(self, text: str, received: float, request_id: object = None) -> None:
+        request_id = valid_request_id(request_id)
+        keep_transcript = (
+            request_id is None
+            and self.checking_stop
+            and self.pending is not None
+            and self.current_progress() is not None
+            and not is_stop(text)
+        )
+        self.cancel_pending = False
+        self.hold(keep_transcript=keep_transcript)
+        self.held_progress = self.bar_progress or self.held_progress
+        self.carried = self.pending_audio = b""
+        self.close_screen()
+        self.drop_speech()
+        self.preroll.clear()
+        self.silence_s = 0.0
+        if self.listen_ahead:
+            self.listen_ahead.reset()
+        self.pending_text, self.pending_request = text, request_id
+        if keep_transcript:
+            # Note (Zihao Wang): check the pending transcript for a spoken stop before routing the typed replacement.
+            assert self.utterance_final is not None and self.pending is not None
+            self.pending_text_received = received
+            self.utterance_final.set()
+            asyncio.get_running_loop().call_later(
+                TYPED_STOP_WAIT_SECONDS, self.expire_stop_check, self.pending
+            )
+            return
+        else:
+            pass
+        final = asyncio.Event()
+        final.set()
+        self.pending = asyncio.create_task(
+            self.handle_utterance(
+                text,
+                received,
+                final,
+                question_id=self.current_question_id(),
+                request_id=request_id,
+            )
+        )
+        if request_id is not None:
+            # Note (Jiaxin Deng): a request cancelled before its first step never runs a finally of its own.
+            self.pending.add_done_callback(
+                lambda _: asyncio.create_task(
+                    self.broadcast({"type": "ended", "request": request_id})
+                )
+            )
+
+    def expire_stop_check(self, pending: asyncio.Task[None]) -> None:
+        if (
+            self.pending is not pending
+            or self.pending_asr is not pending
+            or not self.checking_stop
+            or self.pending_text is None
+        ):
+            return
+        else:
+            # Note (Zihao Wang): starting the input over would capture a different window or a new confirmation.
+            self.checking_stop = False
+            self.pending_asr = None
+            pending.cancel()
+            assert self.utterance_final is not None
+            self.pending = asyncio.create_task(
+                self.handle_utterance(
+                    self.pending_text, self.pending_text_received, self.utterance_final
+                )
+            )
+
+    def clear_consumed_speech(self) -> None:
+        self.consumed_speech_reason = None
+
+    def mark_speech_consumed(self, reason: str) -> None:
+        self.consumed_speech_reason = reason
+
+    def start_delegated_task(
+        self, call_id: str, task_text: str, received: float
+    ) -> None:
+        if self.dictating:
+            asyncio.create_task(
+                self.send_delegate_output(
+                    call_id, "Dictation mode is active; ignored delegated task."
+                )
+            )
+            return
+        if self.speech and self.silence_s > 0.0:
+            speech_end: float | None = received - self.silence_s
+        else:
+            speech_end = self.last_speech_end
+        self.last_speech_end = None
+        # Let an in-flight local speech transcription (or buffered speech before ASR starts)
+        # finish checking for a spoken stop, confirmation answer, or whether new audio has words
+        # (vs. a cough/noise after a consumed utterance) before starting a delegated task.
+        pending_stop_check = (
+            self.pending
+            if (
+                self.pending is not None
+                and not self.pending.done()
+                and bool(self.pending_audio)
+                and self.pending_text is None
+            )
+            else None
+        )
+        has_active_local_target = (
+            bool(self.task and not self.task.done())
+            or bool(self.pending_confirm and not self.pending_confirm.done())
+            or self.pending_question is not None
+            or self.consumed_speech_reason is not None
+        )
+        wait_for_speech = pending_stop_check is not None or (
+            bool(self.speech) and has_active_local_target
+        )
+        stop_gen = self.stop_generation
+        if wait_for_speech:
+            if self.deferred_delegate is not None and not self.deferred_delegate.done():
+                self.deferred_delegate.cancel()
+            self.deferred_delegate = asyncio.create_task(
+                self.run_delegated_task(
+                    call_id,
+                    task_text,
+                    received,
+                    speech_end,
+                    pending_stop_check=pending_stop_check,
+                    wait_for_speech=True,
+                    stop_gen=stop_gen,
+                )
+            )
+            return
+        if self.consumed_speech_reason is not None:
+            asyncio.create_task(
+                self.send_delegate_output(call_id, self.consumed_speech_reason)
+            )
+            return
+        self.cancel_pending = False
+        self.hold()
+        self.carried = self.pending_audio = b""
+        self.close_screen()
+        self.drop_speech()
+        self.preroll.clear()
+        self.silence_s = 0.0
+        if self.listen_ahead:
+            self.listen_ahead.reset()
+        self.pending = asyncio.create_task(
+            self.run_delegated_task(call_id, task_text, received, speech_end)
+        )
+
+    async def wait_for_speech_stop_check(
+        self,
+        pending_stop_check: asyncio.Task | None,
+        stop_gen: int,
+        received: float,
+    ) -> bool:
+        """Preserve buffered speech and finish checking it locally before starting a delegate.
+
+        Returns True when a stop, dictation transition, or consumed local utterance aborted the delegate.
+        """
+        while True:
+            if self.stop_generation != stop_gen or self.dictating:
+                return True
+            task = pending_stop_check
+            pending_stop_check = None
+            if (
+                task is None
+                and self.pending is not None
+                and not self.pending.done()
+                and bool(self.pending_audio)
+                and self.pending_text is None
+            ):
+                task = self.pending
+            if task is not None:
+                audio_gen = self.speech_generation
+                await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+                if self.stop_generation != stop_gen or self.dictating:
+                    return True
+                if not task.cancelled() and self.speech_generation == audio_gen:
+                    return self.consumed_speech_reason is not None
+                continue
+            if not self.speech:
+                return self.consumed_speech_reason is not None
+            event = self.speech_event
+            try:
+                await asyncio.wait_for(event.wait(), timeout=VAD_EARLY_S)
+            except asyncio.TimeoutError:
+                if self.stop_generation != stop_gen or self.dictating:
+                    return True
+                if self.pending is not None and not self.pending.done():
+                    continue
+                if not self.speech:
+                    return self.consumed_speech_reason is not None
+                # No more mic frames arrived within VAD_EARLY_S; run the local ASR check on buffered speech now.
+                self.utterance_final = asyncio.Event()
+                self.utterance_final.set()
+                self.pending_audio = b"".join(self.speech)
+                self.pending = asyncio.create_task(
+                    self.handle_utterance(
+                        self.pending_audio,
+                        received - self.silence_s,
+                        self.utterance_final,
+                        self.carried_bytes,
+                        question_id=self.speech_question_id,
+                    )
+                )
+
+    async def run_delegated_task(
+        self,
+        call_id: str,
+        task_text: str,
+        received: float,
+        speech_end: float | None = None,
+        *,
+        pending_stop_check: asyncio.Task | None = None,
+        wait_for_speech: bool = False,
+        stop_gen: int | None = None,
+    ) -> None:
+        task_started = False
+        try:
+            if wait_for_speech or pending_stop_check is not None:
+                check_stop_gen = self.stop_generation if stop_gen is None else stop_gen
+                aborted = await self.wait_for_speech_stop_check(
+                    pending_stop_check, check_stop_gen, received
+                )
+                if aborted:
+                    if self.dictating:
+                        outcome = "Dictation mode is active; ignored delegated task."
+                    elif self.consumed_speech_reason is not None:
+                        outcome = self.consumed_speech_reason
+                    else:
+                        outcome = "Task stopped (voice)."
+                    await self.send_delegate_output(call_id, outcome)
+                    return
+                self.cancel_pending = False
+                self.hold()
+                self.carried = self.pending_audio = b""
+                self.close_screen()
+                self.drop_speech()
+                self.preroll.clear()
+                self.silence_s = 0.0
+                if self.listen_ahead:
+                    self.listen_ahead.reset()
+                self.pending = asyncio.current_task()
+                if self.deferred_delegate is asyncio.current_task():
+                    self.deferred_delegate = None
+            await self.begin_task(task_text, speech_end, vision=True)
+            self.delegate_call_id = call_id
+            self.delegate_received_at = received
+            self.confirm_declined = False
+            task_started = True
+            session = "\n".join(self.memory.lines())
+            self.record("context_characters", len(session))
+            session = session or "(nothing yet)"
+            previous_memory = deepcopy(self.memory)
+            self.memory.record(EventKind.INSTRUCTION, task_text)
+            request_number = self.memory.request_number
+            await self.broadcast(
+                {
+                    "type": "task",
+                    "text": task_text,
+                    "route": "look",
+                    "call_id": call_id,
+                }
+            )
+            prompt = (
+                f"Session so far:\n{session}\n"
+                f'The user now asks: "{task_text}"\n'
+                f"(Delegated task; fix misheard names, for example {VOCABULARY}. "
+                "If the new words revise or continue an earlier request, carry on from the current state of the screen.)"
+            )
+            result = await self.executor.run(prompt)
+            if result is IGNORED:
+                if (
+                    self.task is asyncio.current_task()
+                    and self.memory.request_number == request_number
+                ):
+                    self.memory = previous_memory
+                else:
+                    pass
+                await self.broadcast(
+                    {"type": "ignored", "text": task_text, "terminal": True}
+                )
+                await self.report_delegate_output(
+                    call_id, "No screen action was needed."
+                )
+            elif self.delegate_call_id == call_id:
+                outcome = (
+                    "Action was declined by the user."
+                    if self.confirm_declined
+                    else "Task ended without completing."
+                )
+                await self.report_delegate_output(call_id, outcome)
+        except asyncio.CancelledError:
+            if self.delegate_call_id == call_id:
+                await self.report_delegate_output(call_id, "Task was cancelled.")
+            elif not task_started:
+                outcome = (
+                    "Task stopped (voice)."
+                    if stop_gen is not None and self.stop_generation != stop_gen
+                    else "Task was cancelled before starting."
+                )
+                await self.send_delegate_output(call_id, outcome)
+            raise
+        except Exception as exc:
+            await self.broadcast(
+                {
+                    "type": "error",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "terminal": (
+                        self.task is asyncio.current_task()
+                        or self.task is None
+                        or self.task.done()
+                    ),
+                }
+            )
+            failure = f"Task failed: {type(exc).__name__}: {exc}"
+            if self.delegate_call_id == call_id:
+                await self.report_delegate_output(call_id, failure)
+            elif not task_started:
+                await self.send_delegate_output(call_id, failure)
+        finally:
+            if self.deferred_delegate is asyncio.current_task():
+                self.deferred_delegate = None
+            if self.delegate_call_id == call_id:
+                self.delegate_call_id = None
+            if self.pending is asyncio.current_task():
+                self.pending = None
+                self.release()
+
+    def make_executor(
+        self, vision: bool, emit: Emit, confirm: Confirm | None = None
+    ) -> Executor:
+        separate = vision and VISION_URL != EXECUTOR_URL
+
+        async def owned_emit(event: dict) -> None:
+            # A reply can end the task, be declined or only say something, without an action.
+            if vision and event["type"] in REPLY_EVENTS:
+                await self.model_answered("executor")
+            else:
+                pass
+            if event["type"] == "assistant_message":
+                if executor.stopped.is_set() or not self.clients:
+                    return
+                await executor.may_act.wait()
+                if (
+                    self.executor is not executor
+                    or executor.stopped.is_set()
+                    or not self.clients
+                    or self.task is None
+                    or self.task.done()
+                ):
+                    return
+            await emit(event)
+
+        async def ask(question: str) -> str:
+            if vision:
+                await self.model_answered("executor")
+            else:
+                pass
+            return await self.ask_user(question, executor)
+
+        executor = Executor(
+            VISION_URL if vision else EXECUTOR_URL,
+            VISION_MODEL if vision else EXECUTOR_MODEL,
+            self.tabs,
+            owned_emit,
+            confirm or self.ask_confirm,
+            ask=ask if confirm is None else None,
+            http=self.http,
+            key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+            reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
+            screen=self.screen if vision else None,
+        )
+        return executor
+
+    async def connect_early(self) -> None:
+        """Opens the connections of the router and the first step while the user is still talking; listing the models costs no tokens."""
+        separate = VISION_URL != EXECUTOR_URL
+        servers = (
+            (EXECUTOR_URL, EXECUTOR_MODEL, "EXECUTOR_API_KEY"),
+            (
+                VISION_URL,
+                VISION_MODEL,
+                "VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+            ),
+        )
+        # note (Wilson Zheng): a server that is down fails the request itself, which reports it.
+        await asyncio.gather(
+            *(
+                self.http.get(
+                    f"{url}/models",
+                    headers=executor_headers(key_variable),
+                    timeout=CONNECT_TIMEOUT_S,
+                )
+                for url, model, key_variable in servers
+                if not is_own_server(url) and not model.startswith("claude-")
+            ),
+            return_exceptions=True,
+        )
+
+    async def begin_task(
+        self,
+        text: str,
+        since: float | None,
+        *,
+        vision: bool,
+        executor: Executor | None = None,
+        draft=None,
+        click_count: tuple[int, int] | None = None,
+    ) -> None:
+        if self.pending is not asyncio.current_task():
+            raise asyncio.CancelledError
+        self.cancel_question()
+        if self.task and not self.task.done():
+            await self.stop("superseded", since)
+            if self.pending is not asyncio.current_task():
+                raise asyncio.CancelledError
+        if self.listen_ahead:
+            self.listen_ahead.reset(keep=draft)
+        self.task, self.task_text = asyncio.current_task(), text
+        self.task_target = self.input_target, self.input_focus
+        self.pending = None
+        self.pending_text = None
+        self.speech_end, self.last_action_t = since, None
+        self.delegate_received_at = None
+        self.executor = executor or self.make_executor(vision, self.on_executor_event)
+        self.executor.click_count = click_count
+        if self.composing:
+            self.executor.may_act.clear()
+        else:
+            self.executor.may_act.set()
+
+    async def handle_utterance(
+        self,
+        utterance: str | bytes,
+        since: float | None,
+        final: asyncio.Event,
+        carried_bytes: int = 0,
+        *,
+        question_id: int | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        REQUEST_ID.set(request_id)
+        try:
+            from_text = isinstance(utterance, str)
+            if not from_text and self.checking_stop:
+                self.pending_asr = asyncio.current_task()
+            else:
+                pass
+            if CLIENT and not self.tabs.page.ready:
+                raise PlaywrightError("The connected client does not answer calls")
+            # Note (Zihao Wang): do not replace a result that arrived during speech with a recognition indicator.
+            if isinstance(utterance, bytes) and (
+                self.held_progress is None
+                or self.held_progress is self.current_progress()
+            ):
+                await self.broadcast({"type": "phase", "phase": "recognizing"})
+            else:
+                pass
+            if isinstance(utterance, bytes):
+                try:
+                    if carried_bytes:
+                        text = await self.transcribe_carried(utterance, carried_bytes)
+                    else:
+                        text = await self.transcribe(utterance)
+                except Exception as exc:
+                    if self.pending is not asyncio.current_task():
+                        return
+                    elif self.pending_text is None:
+                        raise
+                    else:
+                        self.pending_asr = None
+                        logging.warning(
+                            "Routing typed input after ASR failed (%s)",
+                            type(exc).__name__,
+                        )
+                        text = ""
+                else:
+                    if self.pending is not asyncio.current_task():
+                        return
+                    else:
+                        self.pending_asr = None
+                    await self.model_answered("asr")
+                if self.pending is not asyncio.current_task():
+                    return
+                else:
+                    self.checking_stop = self.checking_stop and is_stop(text)
+                if self.pending_text is not None and not self.checking_stop:
+                    text, since = self.pending_text, self.pending_text_received
+                    from_text = True
+                else:
+                    pass
+            else:
+                text = utterance
+            if text and self.pending is asyncio.current_task():
+                await self.route_utterance(
+                    text,
+                    since,
+                    final,
+                    question_id=question_id,
+                    from_text=from_text,
+                )
+            elif self.pending is asyncio.current_task():
+                await final.wait()
+                await self.broadcast(
+                    {"type": "ignored", "text": "", "reason": "no_speech"}
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if self.pending is asyncio.current_task():
+                self.checking_stop = False
+            else:
+                pass
+            if isinstance(utterance, str) and asyncio.current_task() not in (
+                self.pending,
+                self.task,
+            ):
+                return
+            # Note (Sh-Gao): a discarded partial will never get a final signal, even if its transport raises during cancellation.
+            if not final.is_set():
+                if self.pending is not asyncio.current_task():
+                    return
+                await final.wait()
+            await self.broadcast(
+                {
+                    "type": "error",
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "code": error_code(exc),
+                    "terminal": (
+                        self.task is asyncio.current_task()
+                        or self.task is None
+                        or self.task.done()
+                    ),
+                }
+            )
+        finally:
+            if self.pending_asr is asyncio.current_task():
+                self.pending_asr = None
+            else:
+                pass
+            if self.task is asyncio.current_task():
+                self.task_progress = None
+            else:
+                pass
+            if self.pending is asyncio.current_task() and final.is_set():
+                self.pending = None
+                self.pending_text = None
+                self.release()
+
+    async def commit_transcript(self, text: str, partial: bool) -> None:
+        if partial:
+            await self.broadcast({"type": "user_text", "text": text, "partial": False})
+
+    async def route_utterance(
+        self,
+        text: str,
+        since: float | None,
+        final: asyncio.Event,
+        *,
+        question_id: int | None = None,
+        from_text: bool = False,
+    ) -> None:
+        stopping = is_stop(text)
+        partial = not final.is_set() and not stopping
+        progress = (
+            self.held_progress
+            if not stopping and question_id is None and REQUEST_ID.get() is None
+            else None
+        )
+        transcript = {"type": "user_text", "text": text, "partial": partial}
+        if progress is None or match_dictation_start(text):
+            await self.broadcast(transcript)
+        else:
+            pass
+        if stopping:
+            if not from_text:
+                self.mark_speech_consumed("Task stopped (voice).")
+            # Stopping early is the safe direction, so it does not wait for the end of the utterance.
+            await self.stop("voice", since)
+            return
+        if self.pending_confirm and not self.pending_confirm.done():
+            if question_id is not None or progress is not None:
+                return
+            pending = self.pending_confirm
+            await final.wait()
+            if pending.done() or pending is not self.pending_confirm:
+                return
+            await self.commit_transcript(text, partial)
+            if pending.done() or pending is not self.pending_confirm:
+                return
+            if REQUEST_ID.get() is None:
+                # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
+                # anything but a plain yes only declines.
+                if not from_text:
+                    self.mark_speech_consumed(
+                        "Confirmation was already handled by voice."
+                    )
+                pending.set_result(bool(YES_WORDS.fullmatch(text)))
+                return
+            # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
+            # another client, so its words only decline and then run as a request.
+            pending.set_result(False)
+        if question_id is not None or self.pending_question is not None:
+            pending = self.pending_question
+            if pending is None or not self.owns_question(question_id, pending):
+                return
+            await final.wait()
+            if not self.owns_question(question_id, pending):
+                return
+            await self.commit_transcript(text, partial)
+            if not self.owns_question(question_id, pending):
+                return
+            if QUESTION_FILLER.fullmatch(text):
+                await self.broadcast(
+                    {"type": "ignored", "text": text, "reason": "filler"}
+                )
+                return
+            replacement = question_replacement(text)
+            if replacement is None:
+                if not from_text:
+                    self.mark_speech_consumed(
+                        "Clarification reply was already handled by voice."
+                    )
+                await self.answer_question(question_id, text, publish_text=False)
+                return
+            elif self.question_replying is pending:
+                return
+            else:
+                text = replacement
+            owner = self.executor
+            # Note (Jinyan): only an explicit replacement leaves the suspended task; ordinary answers need no router.
+            if not text and not from_text:
+                self.mark_speech_consumed("Task stopped (voice).")
+            await self.stop("superseded" if text else "voice", since)
+            if (
+                not text
+                or self.pending is not asyncio.current_task()
+                or self.executor is not owner
+                or self.task is not None
+                or self.question_id != question_id
+                or self.pending_confirm is not None
+                or not self.clients
+                or self.desktop_ending
+            ):
+                return
+            partial = False
+        if not await self.dictate(
+            text, since, final, partial=partial, from_text=from_text
+        ):
+            if not from_text and self.front_delegate_ready and self.front is not None:
+                self.clear_consumed_speech()
+                await self.broadcast({"type": "ignored", "text": text})
+                return
+            if progress is None:
+                await self.broadcast({"type": "phase", "phase": "routing"})
+            else:
+                pass
+            started = time.perf_counter()
+            page = self.tabs.page
+            self.request_target = self.input_target if DESKTOP else (page, page.url)
+            is_same_window = self.is_typed_window()
+            executor = run = None
+            # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
+            # failed 3/7 that way.
+            if (
+                SPECULATE
+                and not CLIENT
+                and progress is None
+                and instant(text) is None
+                and not (self.task and not self.task.done())
+            ):
+                # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
+                # adoption too, so a discarded run leaves no trace in the memory or the client.
+                adopted = asyncio.Event()
+
+                async def emit(event: dict) -> None:
+                    # The screenshot of a run that is discarded later has been sent all the same.
+                    if event["type"] != "screen_upload":
+                        await adopted.wait()
+                    await self.on_executor_event(event)
+
+                executor = self.make_executor(True, emit)
+                # Read first: if the front window cannot be read, no run has been started that nothing would end.
+                planned_on = self.tabs.page.foreground() if DESKTOP else None
+                if self.listen_ahead:
+                    executor.drafted = asyncio.get_running_loop().create_future()
+                run = asyncio.create_task(executor.run(self.look_task(text)))
+            try:
+                routing = route_request(
+                    self.http,
+                    EXECUTOR_URL,
+                    EXECUTOR_MODEL,
+                    text,
+                    self.memory.recent_lines(),
+                    await self.tabs.describe(),
+                    VOCABULARY,
+                    EXECUTOR_REASONING,
+                    is_same_window,
+                    **({"allow_progress": True} if progress is not None else {}),
+                )
+                draft = None
+                try:
+                    # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
+                    if self.listen_ahead and progress is None:
+                        draft, route = await self.listen_ahead.route(text, routing)
+                    else:
+                        route = await routing
+                except ValueError:
+                    # A reply that cannot be read is a reply too.
+                    await self.model_answered("router")
+                    raise
+                # Note (Zihao Wang): sending models_ready or a transcript may block until the next utterance starts.
+                if (
+                    route["action"] == "progress"
+                    and self.pending is asyncio.current_task()
+                ):
+                    self.pending_audio = b""
+                else:
+                    pass
+                # A request that came before warm-up ended is the first that the router answers.
+                await self.model_answered("router")
+                # A late reply after cancellation must not wait for a discarded utterance.
+                if self.pending is not asyncio.current_task():
+                    return
+                route_ms = (time.perf_counter() - started) * 1000
+                self.record("route_ms", route_ms)
+                if progress is not None:
+                    await self.broadcast(transcript)
+                    if self.pending is not asyncio.current_task():
+                        return
+                    else:
+                        pass
+                else:
+                    pass
+                # Nothing takes effect on a partial utterance: the user may still be talking.
+                await final.wait()
+                if self.pending is not asyncio.current_task():
+                    return
+                await self.commit_transcript(text, partial)
+                if self.pending is not asyncio.current_task():
+                    return
+                if route["action"] == "progress":
+                    if progress is not None and progress is self.current_progress():
+                        await self.broadcast(
+                            {
+                                "type": "assistant_message",
+                                "kind": "progress",
+                                "requested": True,
+                                "text": progress.answer(
+                                    chinese=bool(CJK_CHARACTER.search(text))
+                                ),
+                            }
+                        )
+                    else:
+                        await self.broadcast(
+                            {
+                                "type": "ignored",
+                                "text": text,
+                                "reason": "stale_progress",
+                            }
+                        )
+                    return
+                elif route["action"] == "ignore":
+                    self.pending_text = None
+                    await self.broadcast({"type": "ignored", "text": text})
+                    return
+                elif route["action"] == "start_dictation_mode":
+                    await self.dictate(
+                        text,
+                        since,
+                        final,
+                        opening=route["text"],
+                        from_text=from_text,
+                    )
+                    return
+                look = route["action"] == "look"
+                # A step planned on a window that is no longer in front would be cancelled; plan again instead.
+                if run and DESKTOP and self.tabs.page.foreground() != planned_on:
+                    executor.stopped.set()
+                    run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+                    executor = run = None
+                await self.begin_task(
+                    text,
+                    since,
+                    vision=look,
+                    executor=executor if look else None,
+                    draft=draft,
+                    click_count=route.get("click_count") if look else None,
+                )
+                if not run or draft is not None:
+                    task = self.look_task(text)
+                # note (XinhhD): The instruction must be visible to corrections, but recording it can evict older requests.
+                previous_memory = deepcopy(self.memory) if look else None
+                self.memory.record(EventKind.INSTRUCTION, text)
+                request_number = self.memory.request_number
+                if look and self.track_progress and REQUEST_ID.get() is None:
+                    self.task_progress = TaskProgress(desktop=DESKTOP)
+                else:
+                    pass
+                if route["action"] == "type_text":
+                    self.typed_target = self.request_target
+                else:
+                    pass
+                await self.broadcast(
+                    {"type": "task", "text": text, "route": route["action"]}
+                )
+                if look:
+                    await self.broadcast({"type": "phase", "phase": "observing"})
+                    if draft is not None and self.listen_ahead is not None:
+                        note = await self.listen_ahead.perform(
+                            self.executor, draft, settle=not run
+                        )
+                        task += note
+                    else:
+                        pass
+                    if run:
+                        adopted.set()
+                        if executor.drafted:
+                            executor.drafted.set_result(
+                                draft.action if draft and draft.used else None
+                            )
+                    try:
+                        outcome = await (run or self.executor.run(task))
+                    except (httpx.HTTPError, anthropic.APIError, ValueError):
+                        if not (run and draft and draft.used) or executor.metrics:
+                            raise
+                        # Note (Jiaxin Deng): the speculative request failed after the draft had acted, so the rest
+                        # of the request is planned again instead of being lost.
+                        executor.drafted = executor.prefill = None
+                        executor.messages.clear()
+                        await executor.settle("", [], None, None)
+                        outcome = await executor.run(task)
+                    if outcome is IGNORED:
+                        if (
+                            self.task is asyncio.current_task()
+                            and previous_memory is not None
+                            and self.memory.request_number == request_number
+                            and (draft is None or not draft.used)
+                        ):
+                            self.memory = previous_memory
+                        else:
+                            pass
+                        await self.broadcast(
+                            {"type": "ignored", "text": text, "terminal": True}
+                        )
+                else:
+                    await self.fast(route, route_ms)
+            finally:
+                if run:
+                    if not run.done():
+                        executor.stopped.set()
+                        run.cancel()
+                    await asyncio.gather(run, return_exceptions=True)
+
+    def look_task(self, text: str) -> str:
+        # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
+        entries = self.memory.lines()
+        self.record("context_characters", len("\n".join(entries)))
+        names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
+        # The session also holds what the executor typed, and a name it got wrong must not count as heard.
+        said = [entry for entry in entries if entry.startswith("User")]
+        heard = [name for name in names if name in "\n".join([*said, text])]
+        examples = VOCABULARY
+        if heard:
+            # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
+            others = [name for name in names if name not in heard]
+            examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
+        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(entries)})'
+
+    def look_head(self) -> str:
+        """The part of look_task that is known before the user has said anything."""
+        return f'Session so far:\n{self.session_text()}\nThe user now says: "'
+
+    def session_text(self) -> str:
+        return "\n".join(self.memory.lines()) or "(nothing yet)"
+
+    @staticmethod
+    def revision_note(entries: list[str]) -> str:
+        # Note (Jiaxin Deng): a first request keeps main's wording; with the new one Qwen clicked a dropdown's option
+        # instead of selecting it (s_track 0/3, from 3/3).
+        if not entries:
+            return "If the new words revise or continue an earlier request, carry on from the current state of the screen."
+        # Note (Jiaxin Deng): stopped before its first search ran, the request was still dropped to "search vLLM" (0/6 with
+        # LISTEN_AHEAD) until the note named the request it revises.
+        earlier = [entry for entry in entries if entry.startswith('User: "')]
+        request = (
+            f"an earlier request ({earlier[-1][6:]})"
+            if earlier
+            else "an earlier request"
+        )
+        return (
+            f"If the new words revise {request}, do the revised request: keep every part of it the new words "
+            "do not change. If they continue one, carry on. Either way start from the current state of the screen."
+        )
+
+    async def dictate(
+        self,
+        text: str,
+        since: float | None,
+        final: asyncio.Event,
+        *,
+        partial: bool = False,
+        opening: str | None = None,
+        from_text: bool = False,
+    ) -> bool:
+        """Handles an utterance that starts, continues or ends dictation mode; False when it is none of these.
+
+        opening is the text to type after a start command that the router recognized.
+        """
+        # Note (Jiaxin Deng): each task of the client begins with the phrase, also while the mode is still on.
+        if opening is None and (CLIENT or not self.dictating):
+            match = match_dictation_start(text)
+            opening = text[match.start(1) : match.end(1)] if match else None
+        else:
+            pass
+        entering = opening is not None
+        if not self.dictating and not entering:
+            return False
+        words = opening if entering else text
+        before_end = await self.before_dictation_end(words)
+        await final.wait()
+        await self.commit_transcript(text, partial)
+        if self.pending is not asyncio.current_task():
+            raise asyncio.CancelledError
+        if not from_text:
+            self.mark_speech_consumed("Dictation was already handled by voice.")
+        if entering:
+            await self.begin_task(text, since, vision=False)
+            self.dictating = True
+        leaving = before_end is not None
+        text = (before_end if leaving else words).strip()
+        if entering:
+            await self.broadcast(
+                {"type": "dictation", "on": True, "typing": bool(text)}
+            )
+        try:
+            if not text:
+                return True
+            elif not entering:
+                await self.begin_task(text, since, vision=False)
+            else:
+                pass
+            # The few editing words that stay commands inside the mode; everything else is text.
+            phrase = text.strip().rstrip("。.!！ ")
+            editing_key: str | None
+            if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
+                editing_key = shortcut_key("z")
+            elif phrase == "全选" or ENGLISH_SELECT_ALL.match(phrase):
+                editing_key = shortcut_key("a")
+            elif ENGLISH_NEWLINE.match(phrase):
+                editing_key = "Enter"
+            else:
+                editing_key = KEYS.get(phrase)
+            self.memory.record(
+                (
+                    EventKind.INSTRUCTION
+                    if editing_key and editing_key != "Enter"
+                    else EventKind.DICTATION
+                ),
+                text,
+            )
+            await self.fast(
+                (
+                    {"action": "press_key", "key": editing_key}
+                    if editing_key
+                    else {"action": "type_text", "text": text}
+                ),
+                0.0,
+            )
+        finally:
+            if leaving and self.dictating:
+                self.dictating, self.typed_target = False, None
+                await self.broadcast({"type": "dictation", "on": False})
+            else:
+                pass
+        return True
+
+    async def before_dictation_end(self, text: str) -> str | None:
+        """The words to type before a command that ends dictation mode; None when there is no such command."""
+        if leaving := DICTATION_OFF.search(text.replace("\u00a0", " ")):
+            return text[: leaving.start()]
+        elif not DICTATION_MENTION.search(text):
+            return None
+        else:
+            pass
+        started = time.perf_counter()
+        try:
+            async with asyncio.timeout(DICTATION_ROUTE_TIMEOUT_S):
+                route = await route_request(
+                    self.http,
+                    EXECUTOR_URL,
+                    EXECUTOR_MODEL,
+                    text,
+                    self.memory.recent_lines(),
+                    "",
+                    VOCABULARY,
+                    EXECUTOR_REASONING,
+                    is_dictation_mode=True,
+                )
+        except (httpx.HTTPError, TimeoutError):
+            # Without an answer the words are typed, as if they only mentioned dictation.
+            return None
+        except ValueError:
+            # So are they after a reply that cannot be read, which is a reply too.
+            await self.model_answered("router")
+            return None
+        await self.model_answered("router")
+        self.record("route_ms", (time.perf_counter() - started) * 1000)
+        return route["text"] if route["action"] == "stop_dictation_mode" else None
+
+    def is_typed_window(self) -> bool:
+        """Whether this request is about the window or web page that the last dictated sentence was typed into."""
+        typed, current = self.typed_target, self.request_target
+        if MACOS and typed:
+            # Every input changes the rest of a macOS target.
+            return (typed.pid, typed.window) == (current.pid, current.window)
+        else:
+            # The window is unknown when a client types the words.
+            return typed is not None and typed == current
+
+    async def fast(self, action: dict, route_ms: float) -> None:
+        """A request the router resolved by itself: one deterministic action, no screenshot loop."""
+        page, kind = self.tabs.page, action["action"]
+        target, focus = self.task_target
+        self.fast_action_id += 1
+        action_details = {
+            "action_id": self.fast_action_id,
+            "step": 0,
+            "px": None,
+            "action": action.copy(),
+        }
+        await self.on_executor_event({"type": "action_started", **action_details})
+        if MACOS and focus is None and await page.page_ready(target):
+            # The browser had no focus to read when the user began to speak. Input since then changes the target.
+            focus = page.focus(target)
+        if not await self.executor.allowed(action, target, focus):
+            return
+        started = time.perf_counter()
+        result = {"status": "succeeded"}
+        try:
+            if CLIENT:
+                outcome, message = await self.act_on_client(action)
+                if outcome == "declined":
+                    await self.on_executor_event({"type": "declined", "action": action})
+                    return
+                elif outcome in ("stopped", "user_input"):
+                    return
+                elif outcome == "unchanged":
+                    result = {"status": "uncertain", "message": message}
+                elif outcome == "unsure":
+                    raise Unanswered(message)
+                elif outcome != "done":
+                    raise PlaywrightError(message)
+            elif MACOS:
+                if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
+                    return
+                try:
+                    await page.act(
+                        target,
+                        action,
+                        may_act=self.executor.may_act,
+                        stopped=self.executor.stopped,
+                        expected_hits=self.executor.approved_desktop_hits,
+                        expected_text_focus=self.executor.approved_desktop_text_focus,
+                    )
+                except Unanswered as exc:
+                    # Note (Jiaxin Deng): a slow app still comes to the front by itself; unanswered typing stays an error.
+                    if kind != "open_app":
+                        raise
+                    result = {"status": "uncertain", "message": str(exc)}
+            elif kind == "type_text":
+                await page.keyboard.type(action["text"])
+            elif kind == "press_key":
+                async with released_on_cancel(page):
+                    await press_shortcut(page, action["key"])
+            elif kind == "open_app":
+                await page.open_app(action["name"])
+            elif kind == "switch_tab":
+                if not 1 <= action["index"] <= len(self.tabs.pages):
+                    raise ValueError(
+                        f"no tab {action['index']}; {await self.tabs.describe()}"
+                    )
+                self.tabs.select(action["index"] - 1)
+                await self.tabs.page.bring_to_front()
+            else:
+                raise ValueError(f"unknown route {kind}")
+        except Exception as exc:
+            # Report the attempt without changing the latency sample count or error handling.
+            await self.broadcast(
+                {
+                    "type": "action",
+                    **action_details,
+                    "action": action,
+                    "t": time.time(),
+                    "model_ms": route_ms,
+                    "exec_ms": (time.perf_counter() - started) * 1000,
+                    "prompt_tokens": None,
+                    "status": (
+                        "uncertain"
+                        if CLIENT and isinstance(exc, Unanswered)
+                        else "failed"
+                    ),
+                    "message": str(exc)[:200],
+                    "summary": self.summary(),
+                }
+            )
+            raise
+        await self.on_executor_event(
+            {
+                "type": "action",
+                **action_details,
+                "action": action,
+                "t": time.time(),
+                "model_ms": route_ms,
+                "exec_ms": (time.perf_counter() - started) * 1000,
+                "prompt_tokens": None,
+                **result,
+            }
+        )
+        # Fast actions already record their result in memory as an action.
+        await self.broadcast(
+            {
+                "type": "done",
+                "status": "completed",
+                "answer": "",
+                "dictation": self.dictating,
+            }
+        )
+
+    async def act_on_client(self, action: dict) -> tuple[str, str]:
+        outcome, message = client_result(await self.tabs.page.act(action))
+        if outcome == "user_spoke" and await self.executor.allowed(action, None):
+            # Note (Jiaxin Deng): nothing was done and nothing was planned from the screen, so once more is safe.
+            outcome, message = client_result(await self.tabs.page.act(action))
+        return outcome, message

@@ -181,7 +181,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.liveResult` | bool | `false` | `true` keeps the live text instead of recognising the recording again | Recognise the whole recording again (inverted) |
 | `audio.vad.off` | bool | `false` | | Skip silence (inverted) |
 | `audio.clean.off` | bool | `false` | | Optimise sound (inverted) |
-| `audio.uploadMB` | integer | `0` | MB per upload to a speech service that takes whole files (OpenAI, Doubao): a longer recording goes in pieces of at most this size; 0 = the service's limit (25 MB for OpenAI, 100 MB for Doubao) | Upload size limit |
+| `audio.uploadMB` | integer | `0` | MB per upload to a speech service. Voxt splits longer recordings into pieces of at most this size. At 0 it uses the service's limit (25 MB for OpenAI, 100 MB for Doubao, 10 minutes for Muse Voice). | Upload size limit |
 | `audio.maxSeconds` | integer | `0` | seconds; 0 = no limit | Recording length limit (shown in minutes) |
 
 **Silence detection and sound clean-up, for troubleshooting only.** These fields have no UI and are absent from a fresh install's document. Leave them absent: Voxt then uses the effective default in the table. It also uses the effective default for `0` or a value outside the range; a few values are capped instead, as noted.
@@ -234,14 +234,16 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Transcribe → Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Transcribe → Cancel recording |
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Notes |
-| `features.task` | shortcut | absent (tap only; off) | Tasks |
+| `features.taskCapsule` | bool | absent (`false`) | Settings → Tasks → Show floating task capsule. When off, an unseen reply or failure appears briefly in the top right. Click a result to open its task, drag to move the group, hover to pause dismissal, or click × at the upper right to dismiss. The task shortcut and approval prompts stay available. |
+| `features.task` | shortcut | absent (off) | Settings → Tasks → Shortcut. Choose Tap (default), Double tap, or Long press (hold to record, release to stop). Double tap and Long press require Accessibility access. Choose a preset, select Custom… to press or type a shortcut, or select Off. |
 | `features.taskModel.provider` | string | absent (official DeepSeek) | Choose a saved model in Tasks. “Add another model…” opens Settings → Language models. Save the model, close Settings and select it in Tasks. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
 | `features.taskModel.baseURL` | string | absent (official endpoint) | The selected API root. Use HTTPS or a loopback HTTP server. If the service is removed or its address changes, select a model again before sending. |
-| `features.taskModel.model` | string | absent (`deepseek-v4-flash`) | The model ID selected for tasks. Follow-ups require the same service, address and model as the original task. |
+| `features.taskModel.model` | string | absent (shown as `deepseek-flash`) | The model ID selected for tasks. The built-in and configured official Flash choices share one menu entry. Follow-ups require the same service, address and model as the original task. |
 | `features.taskDir` | string | absent (`~/Voxt Tasks`) | Settings → Tasks → Task folder |
 | `features.taskBackup` | bool | absent (`false`) | Settings → Tasks → Back up the task folder. Before each turn, save the existing files except .trash to a local ZIP in `harness/Backups`. Voxt stores symbolic links as links without following them. Special files such as named pipes cause the backup to fail. A failed backup prevents the request. Before each backup Voxt removes unlocked partial ZIPs older than 24 hours. Limits are 10,000 entries, 256 MiB per turn and 1 GiB of archives. Move old archives out manually. Files outside the task folder are excluded. |
 | `features.taskAsk` | bool | `true` | Settings → Tasks → Ask before changing other files: dsh requests approval to write or edit a file outside the task folder (except temporary folders). For an outside move, rename or deletion, review the exact command before approving it. A shell approval covers the entire command. This setting does not block reading or network access. Off, it asks for nothing: it can change or delete anything the account can |
 | `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and which model receives what it reads. Changing the task model resets this acknowledgement. No task is sent before acknowledgement. |
+| `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
 | `features.strictShortcuts` | bool | `false` | Settings → Shortcuts → Strict shortcuts: only the starting feature's shortcut stops a recording |
 | `features.returnFinishes` | bool | `true` | Settings → Shortcuts → Return finishes a recording: Return stops a Transcribe, Translate, Rewrite or Tasks recording (not a note's). A task waits for you to check the transcript and press Return again to send; off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
 
@@ -257,7 +259,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 
 | Path | Type | Default | On the page |
 |---|---|---|---|
-| `features.tasksOn` | boolean | `false` until enabled under Settings → Experimental → Tasks with DeepSeek Harness. Finish or cancel installation and stop any active tasks and background services first. Turning it off closes idle task processes and hides Tasks without deleting history or preferences. If the installed DeepSeek Harness is newer than the supported release, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
+| `features.tasksOn` | boolean | `false` until enabled under Settings → General → Shown features → Tasks or Settings → Experimental → Tasks with DeepSeek Harness. Finish or cancel installation and stop any active tasks and background services first. Turning it off closes idle task processes and hides Tasks without deleting history or preferences. If the installed DeepSeek Harness is newer than the supported release, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experimental → Sessions (experimental) |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | Settings → Experimental → Sessions |
 | `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | Settings → Experimental → Speech pieces |
@@ -360,6 +362,7 @@ to Pat. The saved name stays in the meeting.
 | `dictionary.notes` | string | `""` | The personal dictionary: Markdown sent to the language model of the three features |
 | `dictionary.notesOff` | bool | `false` | Keep the personal dictionary out of the prompt |
 | `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my corrections (suggest terms) |
+| `dictionary.autoAdd` | bool | `false` | Auto-add close spelling corrections to mixed-case names such as WeChat when learning is on. Save the original spelling as an alias. Delete the learned term to undo and keep future matches for review in this profile. |
 
 ### App enhancement (App enhancement page)
 
@@ -381,7 +384,9 @@ to Pat. The saved name stays in the meeting.
 | `providers.llm` | array of providers | `[]` | one entry per language model service | Language models (one card per service set up) |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Speech models → online services |
 
-A provider is an object. Set the key on the page; an entry without one fails its connection test.
+For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
+
+A provider is an object. Set the key on the page. Services that require a key fail their connection test without one.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|

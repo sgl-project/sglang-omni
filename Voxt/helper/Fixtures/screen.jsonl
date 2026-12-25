@@ -10,3 +10,28 @@
 {"to":"app","msg":{"id":"s5","result":{}}}
 {"to":"helper","msg":{"id":"s6","method":"clipboard.image","params":{}}}
 {"to":"app","msg":{"id":"s6","result":{"tooLarge":true}}}
+{"to":"helper","msg":{"id":"s7","method":"screen.look","params":{"hide":4100}}}
+{"to":"app","msg":{"id":"s7","result":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","window":"812/77/(0.0, 25.0, 1440.0, 875.0)/1/(0.0, 0.0, 1440.0, 900.0)","app":"Google Chrome","title":"Form","size":[1440,900],"image_size":[1280,800],"controls":[{"role":"button","name":"Send","state":"","rect":[60,98.5,125,116.5]},{"role":"checkbox","name":"Remember me","state":"checked","rect":[60,138,76,154]}],"cut":false,"jpeg":"/9j/4AAQSkZJRgABAQAAAQABAAD/2Q=="}}}
+{"to":"helper","msg":{"id":"s8","method":"screen.look","params":{"hide":4100,"front":530}}}
+{"to":"app","msg":{"id":"s8","result":{"view":"0C9E7B52-7D0B-4C0E-9C39-5B7C0E1F6A10","window":"530/0/(0.0, 0.0, 0.0, 0.0)/1/(0.0, 0.0, 1440.0, 900.0)","app":"Finder","title":"","size":[1440,900],"image_size":[1280,800],"controls":[],"cut":false,"jpeg":"/9j/4AAQSkZJRgABAQAAAQABAAD/2Q=="}}}
+{"to":"helper","msg":{"id":"s9","method":"screen.look","params":{"hide":4100}}}
+{"to":"app","msg":{"id":"s9","error":{"code":"permission_denied","message":"Voxt may not use Accessibility","data":{"permission":"accessibility"}}}}
+{"to":"helper","msg":{"id":"s10","method":"screen.watch","params":{"on":true,"ignore":4100}}}
+{"to":"app","msg":{"id":"s10","result":{}}}
+{"to":"helper","msg":{"id":"s11","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":1}}}
+{"to":"app","msg":{"id":"s11","result":{"target":"6F1C2B0E-3C55-4C6B-9B0B-7C2E4D1A9F10","labels":["Send"]}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000000S","method":"screen.act","params":{"target":"6F1C2B0E-3C55-4C6B-9B0B-7C2E4D1A9F10"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000000S","result":{"result":"done","via":"ax"}}}
+{"to":"helper","msg":{"id":"s12","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":2}}}
+{"to":"app","msg":{"id":"s12","result":{"result":"view_changed","message":"Something covers the control"}}}
+{"to":"helper","msg":{"id":"s26","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":2}}}
+{"to":"app","msg":{"id":"s26","result":{"target":"6F1C2B0E-3C55-4C6B-9B0B-7C2E4D1A9F18","labels":["Start"],"presses":[{"control":"button","name":"Start","pages":["https://card.bank.test/form","https://www.shop.test/#/checkout"]}]}}}
+{"to":"app","msg":{"method":"screen.userInput","params":{}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000000T","method":"screen.act","params":{"target":"0A7D5B7E-91C4-4C0B-8F43-2C6B1D9E7F21"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000000T","result":{"result":"refused","reason":"user_input"}}}
+{"to":"helper","msg":{"id":"s13","method":"screen.watch","params":{"on":false}}}
+{"to":"app","msg":{"id":"s13","result":{}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000000U","method":"screen.act","params":{"target":"0A7D5B7E-91C4-4C0B-8F43-2C6B1D9E7F21"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000000U","error":{"code":"bad_request","message":"screen.act needs screen.watch on"}}}
+{"to":"helper","msg":{"id":"s14","method":"screen.look","params":{"hide":4100,"front":530}}}
+{"to":"app","msg":{"id":"s14","error":{"code":"internal","message":"macOS is asking the user something in a system dialog, which only the user may answer","data":{"reason":"system_prompt"}}}}

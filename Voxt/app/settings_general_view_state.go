@@ -32,6 +32,7 @@ type settingsGeneralViewState struct {
 	Dock                bool                        `json:"dock"`
 	CloseToTray         bool                        `json:"close_to_tray"`
 	OpenAtLogin         bool                        `json:"open_at_login"`
+	TasksBusy           bool                        `json:"tasks_busy,omitempty"`
 	Features            []settingsFeatureViewState  `json:"features"`
 }
 
@@ -69,7 +70,7 @@ func buildSettingsGeneralViewState(translator *i18n.Translator, prefs settings.S
 		}
 		state.AvailableLanguages = append(state.AvailableLanguages, settingsLanguageViewState{Code: code, Label: settingsLanguageLabel(translator, code)})
 	}
-	for _, featureID := range []string{settings.HideTranslate, settings.HideRewrite, settings.HideAppEnhancement, settings.HideNotes, settings.HideMeetings} {
+	for _, featureID := range []string{settings.HideTranslate, settings.HideRewrite, settings.HideAppEnhancement, settings.HideNotes, "tasks", settings.HideMeetings} {
 		state.Features = append(state.Features, settingsFeatureViewState{
 			ID: featureID, Title: settingsFeatureTitle(translator, featureID), Shown: !prefs.Features.IsHidden(featureID),
 		})
@@ -115,6 +116,8 @@ func settingsFeatureTitle(translator *i18n.Translator, featureID string) string 
 		return translator.T("App enhancement")
 	case settings.HideNotes:
 		return translator.T("Notes")
+	case "tasks":
+		return translator.T("Tasks")
 	case settings.HideMeetings:
 		return translator.T("Meetings")
 	}

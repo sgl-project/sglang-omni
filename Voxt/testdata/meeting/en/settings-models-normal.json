@@ -536,6 +536,21 @@
                 "status_text": "Not set up",
                 "key_text": "…",
                 "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "muse",
+                "account": "asr.muse",
+                "name": "Meta Muse Voice",
+                "model": "muse-voice-transcribe-1.0",
+                "where": "Remote",
+                "realtime": true,
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
               }
             ]
           }

@@ -17,6 +17,10 @@ class CPUOmniPlatform(CpuDeviceMixin, OmniPlatform):
     def enable_code2wav_graph(self) -> bool:
         return False
 
+    def supports_fp8_moe(self) -> bool:
+        """Online fp8 experts run the Triton fused MoE kernel, which has no CPU build."""
+        return False
+
     def apply_model_worker_backend_policy(
         self,
         server_args: BackendPolicyServerArgs,

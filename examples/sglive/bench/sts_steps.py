@@ -20,12 +20,10 @@ from dotenv import load_dotenv  # noqa: E402
 from gateway import config  # noqa: E402
 
 config.settings = config.Settings(desktop=True)
-from gateway.executor import (  # noqa: E402
-    GRID_COORDS,
-    SYSTEM_PROMPT,
-    is_command,
-    parse_action,
-)
+from gateway.executor.actions import is_command  # noqa: E402
+from gateway.executor.actions import parse_action  # noqa: E402
+from gateway.executor.prompts import GRID_COORDS  # noqa: E402
+from gateway.executor.prompts import SYSTEM_PROMPT  # noqa: E402
 from PIL import Image  # noqa: E402
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -227,4 +225,7 @@ async def main(runs, *models):
                 print("    miss", miss[:200], flush=True)
 
 
+# The miss lines quote the model's text, often Chinese; written to a file or a pipe on Windows, stdout would otherwise
+# use the locale encoding and the first such line would end the bench with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(*sys.argv[1:]))

@@ -89,21 +89,156 @@
         "selected": true
       },
       {
-        "id": "translate",
-        "title": "Live translation",
-        "hint": "Each line with its translation",
-        "selected": false
-      },
-      {
         "id": "captions",
         "title": "Subtitles",
-        "hint": "Captions with their translation, as on a screen",
+        "hint": "Show the latest phrase in a subtitle band",
         "selected": false
       },
       {
         "id": "recording",
         "title": "Recording",
         "hint": "Microphone only",
+        "selected": false
+      }
+    ],
+    "target_title": "Translate",
+    "targets": [
+      {
+        "id": "auto",
+        "title": "Automatic",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "English",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "Simplified Chinese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "zh-Hant",
+        "title": "Traditional Chinese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "Japanese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "Korean",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "Spanish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "French",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "German",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "Italian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "Portuguese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "Russian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "Dutch",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "Turkish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "Polish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "Ukrainian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "Arabic",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "Hebrew",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "Hindi",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "Thai",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "Vietnamese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "Indonesian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "Malay",
+        "hint": "",
         "selected": false
       }
     ],

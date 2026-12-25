@@ -1,0 +1,147 @@
+"""The parts of a Chat Completions request."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import ipaddress
+import itertools
+import json
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
+
+import httpx
+from gateway.executor.prompts import SYSTEM_PROMPT
+
+# Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
+LINE_MAX_TOKENS = 4096
+REASONING_TOKENS = 2000
+UPLOAD_IDS = itertools.count(1)
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Note (Jiaxin Deng): the mounts of every HTTP client. Python also reads the proxy from the settings of macOS, but not that
+# loopback goes around it, so the proxy got the speech and the screen meant for a server on this machine.
+DIRECT_LOOPBACK: dict[str, None] = {
+    f"all://[{host}]" if ":" in host else f"all://{host}": None
+    for host in LOOPBACK_HOSTS
+}
+
+
+@asynccontextmanager
+async def screen_upload(emit: Callable[[dict], Awaitable[None]]) -> AsyncIterator[None]:
+    """Tells the clients that a request with the user's screen in it is out, until it ends."""
+    event = {"type": "screen_upload", "id": next(UPLOAD_IDS)}
+    try:
+        await emit({**event, "state": "start"})
+        yield
+    finally:
+        await emit({**event, "state": "end"})
+
+
+def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
+    """Attach credentials per request because the router also uses its client for ASR."""
+    key = os.environ.get(key_variable, "").strip()
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def uses_sglang_extensions(model: str) -> bool:
+    """Whether this model's server is sglang/vLLM-style and accepts its Chat Completions extensions, as
+    opposed to OpenAI's hosted API, which rejects unrecognized fields outright. gpt-oss is an open-weight
+    model commonly self-served by sglang, not OpenAI's own naming for a hosted one."""
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return not name.startswith("gpt-") or name.startswith("gpt-oss")
+
+
+def with_reasoning(body: dict, reasoning: str | None) -> dict:
+    """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
+    if reasoning:
+        body.pop("chat_template_kwargs", None)
+        body["reasoning_effort"] = reasoning
+        if reasoning != "none":
+            body["max_tokens"] += REASONING_TOKENS
+    if not uses_sglang_extensions(body["model"]):
+        if not reasoning:
+            body.pop("chat_template_kwargs", None)
+        body.pop("priority", None)
+        if isinstance(body.get("stream_options"), dict):
+            body["stream_options"].pop("continuous_usage_stats", None)
+    return body
+
+
+LineImages = str | tuple[str, str, str]
+
+
+def line_body(
+    model: str,
+    image: LineImages,
+    text: str,
+    system: str = SYSTEM_PROMPT,
+    max_tokens: int = LINE_MAX_TOKENS,
+) -> dict:
+    """The request of one line-style step."""
+    images = [image] if isinstance(image, str) else image
+    return {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": [
+                    *[
+                        {"type": "image_url", "image_url": {"url": url}}
+                        for url in images
+                    ],
+                    {"type": "text", "text": text},
+                ],
+            },
+        ],
+        "stream": True,
+        "stream_options": {"include_usage": True, "continuous_usage_stats": True},
+    }
+
+
+def data_url(shot: bytes) -> str:
+    return "data:image/jpeg;base64," + base64.b64encode(shot).decode()
+
+
+def request_key(body: dict) -> bytes:
+    return hashlib.sha1(json.dumps(body["messages"]).encode()).digest()
+
+
+def is_own_server(url: str) -> bool:
+    """Whether the address is a loopback or private one; anything else may be a hosted endpoint that charges for each request."""
+    host = urlsplit(url).hostname
+    try:
+        return host == "localhost" or not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
+
+
+async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
+    """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
+    pending = bytearray()
+    async for chunk in reply.aiter_bytes():
+        # Bytes split only at CR, LF and CRLF. A UTF-8 character can span chunks.
+        for part in chunk.splitlines(keepends=True):
+            pending.extend(part)
+            if part.endswith((b"\r", b"\n")):
+                line = pending.rstrip(b"\r\n")
+                pending.clear()
+                if line:
+                    yield line.decode(errors="replace")
+                else:
+                    pass
+            else:
+                pass
+    if pending:
+        yield pending.decode(errors="replace")
+    else:
+        pass
+
+
+def sse_payload(line: str) -> str:
+    return line[5:].strip() if line.startswith("data:") else ""
