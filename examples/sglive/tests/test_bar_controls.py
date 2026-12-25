@@ -259,6 +259,7 @@ def test_pointer_waits_for_ack_and_rechecks_target(
     async def run() -> None:
         order = []
         page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.clicked = {}
         page.monitor = Mock(generation=1)
         page.pointer_bar = Mock(lock_pointer=AsyncMock(return_value=7))
         page.panel_overlaps = Mock(
@@ -453,6 +454,7 @@ def test_hit_inspection_waits_only_for_overlapping_panel_and_rechecks_gate(
 ) -> None:
     async def run() -> None:
         page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.clicked = {}
         page.monitor = Mock(generation=1)
         panel = Mock(lock_pointer=AsyncMock(return_value=7), process=Mock(pid=42))
         page.pointer_bar = panel
@@ -538,6 +540,7 @@ def test_off_grid_actions_skip_panel_lock_and_hit_tests_until_act(
 ) -> None:
     async def run() -> None:
         page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.clicked = {}
         page.monitor = Mock(generation=1)
         panel = Mock(lock_pointer=AsyncMock(return_value=7), process=Mock(pid=42))
         page.pointer_bar = panel if with_panel else None
@@ -576,6 +579,7 @@ def test_scroll_panel_overlap_checks_pointer_location_and_missing_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.clicked = {}
     page.pointer_bar = Mock(process=Mock(pid=42))
     target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
     monkeypatch.setattr(
@@ -597,6 +601,7 @@ def test_click_with_extra_off_grid_drag_keys_still_guards_panel_and_hits(
 ) -> None:
     async def run() -> None:
         page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.clicked = {}
         page.monitor = Mock(generation=1)
         hidden = False
 
@@ -653,6 +658,7 @@ def test_listed_place_ignores_off_grid_point_over_edge_straddling_control(
     action: dict, rect: tuple[float, float, float, float]
 ) -> None:
     page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.clicked = {}
     target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
     runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
     # Control centered inside the display whose bounds extend past the display edge.
