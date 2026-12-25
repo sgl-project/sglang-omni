@@ -24,6 +24,7 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import is_stop, only_vocabulary
+from gateway.session.progress import CurrentProgress
 from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000
@@ -68,6 +69,8 @@ def trace(line: str) -> None:
 class Speech:
     """The part of the gateway that listens."""
 
+    current_progress: CurrentProgress
+
     def notify_speech_change(self) -> None:
         self.speech_event.set()
         self.speech_event = asyncio.Event()
@@ -81,8 +84,15 @@ class Speech:
         self.speech.clear()
         self.notify_speech_change()
 
-    def hold(self) -> None:
-        if self.pending:
+    def hold(self, *, keep_transcript: bool = False) -> None:
+        self.track_progress = (
+            settings.task_progress
+            and not settings.front_ws
+            and (not DESKTOP or (MACOS and settings.native_client))
+        )
+        # Note (Zihao Wang): an utterance begun before a confirmation appeared must not answer it after recognition.
+        self.held_progress = self.current_progress()
+        if self.pending and not keep_transcript:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
             # Speech meant for one window must not be typed into another.
@@ -96,6 +106,9 @@ class Speech:
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
+        else:
+            pass
+        self.checking_stop = keep_transcript
         if DESKTOP and not CLIENT:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
@@ -112,7 +125,8 @@ class Speech:
             self.partials.reset()
         else:
             pass
-        if self.executor and not self.composing and self.hooks.may_release():
+        self.held_progress = None
+        if self.executor and not self.composing:
             self.executor.may_act.set()
         else:
             pass
@@ -235,7 +249,6 @@ class Speech:
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
                 self.hold()
-                self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
@@ -304,7 +317,9 @@ class Speech:
                     starting or was_below_minimum or self.tts.active_state is not None
                 ):
                     self.is_tts_interrupted_by_voice = True
-                    interrupted = await self.tts.cancel("speech_started")
+                    interrupted = await self.tts.cancel(
+                        "speech_started", stop_queued_audio=True
+                    )
                     if not utterance or self.speech is not utterance:
                         return
                     elif interrupted is None and TTS_BARGE_IN_MIN_SECONDS > 0:
@@ -335,13 +350,7 @@ class Speech:
                 or self.consumed_speech_reason is not None
             )
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if self.hooks.hears_user:
-                # The front heard the words itself: no transcript and no routing.
-                if self.silence_s >= VAD_EARLY_S and spoken_s >= 0.1:
-                    self.hooks.on_utterance_end(time.perf_counter() - self.silence_s)
-                else:
-                    pass
-            elif (
+            if (
                 needs_local_asr
                 and self.silence_s >= VAD_EARLY_S
                 and not self.pending
@@ -351,6 +360,7 @@ class Speech:
                 self.pause_screen()
                 self.utterance_final = asyncio.Event()
                 self.pending_audio = b"".join(self.speech)
+                self.checking_stop = self.held_progress is not None
                 # Latencies are measured from the true end of speech, not from the end of the silence.
                 self.pending = asyncio.create_task(
                     self.handle_utterance(
@@ -369,7 +379,6 @@ class Speech:
                     self.utterance_final.set()
                     if self.pending.done():
                         self.pending = None
-                self.hooks.on_speech_end()
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
             self.notify_speech_change()
@@ -383,5 +392,4 @@ class Speech:
                 }
             )
             self.front_seq += 1
-            # A frame's t_ms is on the front session's timeline: only the audio it was sent counts.
-            self.mic_ms += seconds * 1000
+        self.mic_ms += seconds * 1000
