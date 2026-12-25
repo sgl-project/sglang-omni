@@ -9,6 +9,7 @@ import random
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -51,13 +52,39 @@ def run_pytest(
         [sys.executable, "-m", "pytest", *arguments, "-p", "no:cacheprovider"],
         cwd=workspace,
         env={
-            **os.environ,
+            **{
+                key: value
+                for key, value in os.environ.items()
+                if key not in ("OMNI_CI_ATTEMPT", "GITHUB_RUN_ATTEMPT")
+            },
             "PYTHONPATH": os.pathsep.join([str(workspace / "stubs"), str(REPO_ROOT)]),
             **(extra_environment or {}),
         },
         capture_output=True,
         text=True,
         check=False,
+    )
+
+
+def write_job_record(
+    shard_directory: Path,
+    partition_id: int,
+    pytest_attempts: int,
+    exit_status: int,
+    run_attempt: int = 1,
+) -> None:
+    """Write the record the workflow step leaves after run_flaky_pytest.sh returns."""
+    shard_directory.mkdir(parents=True, exist_ok=True)
+    (shard_directory / "job.attempts").write_text(
+        json.dumps(
+            {
+                "partition_id": partition_id,
+                "run_attempt": run_attempt,
+                "pytest_attempts": pytest_attempts,
+                "exit_status": exit_status,
+            }
+        ),
+        encoding="utf-8",
     )
 
 
@@ -114,6 +141,10 @@ def run_shards_and_reference(
         ).returncode
         for partition_id in range(partition_count)
     ]
+    for partition_id, returncode in enumerate(shard_returncodes):
+        write_job_record(
+            manifest_root / f"shard-{partition_id}", partition_id, 1, returncode
+        )
     return shard_returncodes, manifest_root
 
 
@@ -217,6 +248,9 @@ def build_manifest(
         finished=finished,
         exit_status=exit_status,
         selected_node_ids=list(selected_node_ids),
+        execution_count_by_node_id=(
+            dict(Counter(selected_node_ids)) if exit_status == 0 else {}
+        ),
         outcome_by_node_id=(
             {node_id: "passed" for node_id in selected_node_ids}
             if exit_status == 0
@@ -259,7 +293,11 @@ REFERENCE_MANIFEST = build_manifest("reference", ["t.py::a", "t.py::b", "u.py::c
         (
             [
                 build_manifest("shard", ["t.py::a", "t.py::b"], 0),
-                {**build_manifest("shard", ["u.py::c"], 1), "outcome_by_node_id": {}},
+                {
+                    **build_manifest("shard", ["u.py::c"], 1),
+                    "outcome_by_node_id": {},
+                    "execution_count_by_node_id": {},
+                },
             ],
             "Shard 1 exited 0 without running 1 selected test(s): u.py::c.",
         ),
@@ -295,10 +333,10 @@ REFERENCE_MANIFEST = build_manifest("reference", ["t.py::a", "t.py::b", "u.py::c
                 build_manifest("shard", ["t.py::a", "t.py::b"], 0),
                 {
                     **build_manifest("shard", ["u.py::c"], 1),
-                    "outcome_by_node_id": {"u.py::c": "passed", "t.py::a": "passed"},
+                    "execution_count_by_node_id": {"u.py::c": 1, "t.py::a": 1},
                 },
             ],
-            "Shard 1 ran tests it did not select: 1 unselected test(s): t.py::a.",
+            "Shard 1 ran tests more often than it selected them: 1 extra run(s): t.py::a.",
         ),
         (
             [
@@ -364,6 +402,7 @@ def test_partition_coverage_checks_the_retry_that_passed() -> None:
         {
             **build_manifest("shard", ["u.py::c"], 1, pytest_attempt=2),
             "outcome_by_node_id": {},
+            "execution_count_by_node_id": {},
         },
     ]
 
@@ -381,6 +420,7 @@ def test_partition_coverage_prefers_a_workflow_rerun_over_earlier_pytest_retries
         {
             **build_manifest("shard", ["u.py::c"], 1, pytest_attempt=3),
             "outcome_by_node_id": {},
+            "execution_count_by_node_id": {},
         },
         build_manifest("shard", ["u.py::c"], 1, run_attempt=2),
     ]
@@ -467,6 +507,8 @@ def test_partition_coverage_records_each_outcome_of_a_real_run(tmp_path: Path) -
 
     assert completed.returncode == 1
     assert manifest["finished"] and manifest["exit_status"] == 1
+    assert set(manifest["execution_count_by_node_id"].values()) == {1}
+    assert len(manifest["execution_count_by_node_id"]) == 7
     assert manifest["outcome_by_node_id"] == {
         f"tests/test_outcomes.py::{name}": outcome
         for name, outcome in [
@@ -567,6 +609,21 @@ def test_partition_coverage_reports_identify_their_commit_partition_and_attempts
         (manifest_root / "collect" / "attempt-1.json").read_text(encoding="utf-8")
     )
     assert (reference["role"], reference["partition_id"]) == ("reference", None)
+    retried_directory = tmp_path / "numbered-by-the-retry-script"
+    run_pytest(
+        workspace,
+        [
+            "tests/",
+            "-p",
+            "scripts.ci.utils.pytest_partition_coverage",
+            "--partition-coverage-dir",
+            str(retried_directory),
+        ],
+        extra_environment={"OMNI_CI_ATTEMPT": "3"},
+    )
+    assert [path.name for path in retried_directory.glob("attempt-*.json")] == [
+        "attempt-3.json"
+    ]
 
 
 def test_the_workflow_runs_as_many_shards_as_the_check_expects() -> None:
@@ -613,6 +670,8 @@ def test_the_workflow_runs_as_many_shards_as_the_check_expects() -> None:
     assert download_step["with"]["pattern"] == "cpu-coverage-*"
     assert "unit-test-cpu" in coverage_job["needs"]
     assert "!cancelled()" in coverage_job["if"]
+    assert "job.attempts" in run_step["run"]
+    assert coverage_job["permissions"] == {"contents": "read"}
 
 
 def test_partition_coverage_counts_a_test_collected_twice_twice() -> None:
@@ -660,6 +719,8 @@ def test_partition_coverage_does_not_fall_back_when_a_retry_dies_during_collecti
             str(manifest_root / "shard-0"),
         ],
     )
+
+    write_job_record(manifest_root / "shard-0", 0, 2, retry.returncode)
 
     assert shard_returncodes == [1]
     assert retry.returncode == 0
@@ -802,7 +863,11 @@ def test_partition_coverage_accepts_a_retry_after_a_transient_collection_failure
         *partition_coverage.load_manifests(reference_directory)[0],
         *partition_coverage.load_manifests(shard_directory)[0],
     ]
+    job_record = partition_coverage.JobRecord(
+        partition_id=0, run_attempt=1, pytest_attempts=2, exit_status=0
+    )
     assert partition_coverage.verify_coverage(loaded, 1).errors == []
+    assert partition_coverage.verify_job_records(loaded, [job_record], 1) == []
 
 
 def test_partition_coverage_counts_skips_and_expected_failures_on_a_passing_shard_as_run(
@@ -929,3 +994,148 @@ def test_partition_coverage_refuses_pytest_xdist(tmp_path: Path) -> None:
     assert "--partition-coverage-dir is not supported with pytest-xdist." in (
         completed.stdout + completed.stderr
     )
+
+
+RUN_EACH_TEST_TWICE_HOOK = """import pytest
+from _pytest.runner import runtestprotocol
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+    for report in runtestprotocol(item, nextitem=item, log=False):
+        if report.when == "call" and report.failed:
+            report.outcome = "rerun"
+        else:
+            pass
+        item.ihook.pytest_runtest_logreport(report=report)
+    for report in runtestprotocol(item, nextitem=nextitem, log=False):
+        item.ihook.pytest_runtest_logreport(report=report)
+    item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
+    return True
+"""
+
+
+def test_partition_coverage_fails_a_shard_that_runs_a_selected_test_twice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A plugin that reruns tests, as pytest-rerunfailures does, can turn a first failure into a pass on a shard that exits 0."""
+    shard_returncodes, manifest_root = run_shards_and_reference(
+        tmp_path,
+        {
+            "conftest.py": RUN_EACH_TEST_TWICE_HOOK,
+            "tests/test_flaky.py": "runs = []\ndef test_flaky():\n    runs.append(1)\n    assert len(runs) > 1\n",
+        },
+        {"tests/test_flaky.py": 1.0},
+        partition_count=1,
+    )
+
+    assert shard_returncodes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(manifest_root)]) == 1
+    assert (
+        "Shard 0 ran tests more often than it selected them: 1 extra run(s): tests/test_flaky.py::test_flaky."
+        in capsys.readouterr().out
+    )
+
+
+def test_partition_coverage_counts_a_test_selected_twice_as_two_runs() -> None:
+    reference = build_manifest("reference", ["t.py::a", "t.py::a"])
+    shard = {
+        **build_manifest("shard", ["t.py::a", "t.py::a"], 0),
+        "execution_count_by_node_id": {"t.py::a": 1},
+    }
+
+    assert partition_coverage.verify_coverage([reference, shard], 1).errors == [
+        "Shard 0 exited 0 without running 1 selected test(s): t.py::a."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("job_records", "expected_errors"),
+    [
+        (
+            [
+                partition_coverage.JobRecord(
+                    partition_id=0, run_attempt=1, pytest_attempts=1, exit_status=0
+                )
+            ],
+            [],
+        ),
+        (
+            [
+                partition_coverage.JobRecord(
+                    partition_id=0, run_attempt=1, pytest_attempts=2, exit_status=0
+                )
+            ],
+            [
+                "Shard 0 ran 2 pytest attempt(s) in workflow attempt 1, but its latest report is from attempt 1.1."
+            ],
+        ),
+        (
+            [
+                partition_coverage.JobRecord(
+                    partition_id=0, run_attempt=1, pytest_attempts=1, exit_status=1
+                ),
+                partition_coverage.JobRecord(
+                    partition_id=0, run_attempt=2, pytest_attempts=1, exit_status=0
+                ),
+            ],
+            [
+                "Shard 0 ran 1 pytest attempt(s) in workflow attempt 2, but its latest report is from attempt 1.1."
+            ],
+        ),
+        (
+            [],
+            ["Shard 0 left no job record, so its last pytest attempt is unknown."],
+        ),
+    ],
+    ids=[
+        "last-attempt-reported",
+        "last-attempt-left-no-report",
+        "re-run-left-no-report",
+        "no-job-record",
+    ],
+)
+def test_partition_coverage_requires_a_report_from_the_last_attempt_the_job_ran(
+    job_records: list[partition_coverage.JobRecord], expected_errors: list[str]
+) -> None:
+    """The job record is written outside pytest, so an attempt that exits before the recorder starts is still counted."""
+    shard = build_manifest("shard", ["t.py::a"], 0)
+
+    assert (
+        partition_coverage.verify_job_records([shard], job_records, 1)
+        == expected_errors
+    )
+
+
+def test_partition_coverage_keeps_earlier_reports_of_jobs_a_re_run_did_not_repeat() -> (
+    None
+):
+    """Re-running failed jobs repeats only those; the others keep their first workflow attempt's record and report."""
+    shards = [
+        build_manifest("shard", ["t.py::a"], 0),
+        build_manifest("shard", ["t.py::b"], 1, exit_status=1),
+        {**build_manifest("shard", ["t.py::b"], 1), "run_attempt": 2},
+    ]
+    job_records = [
+        partition_coverage.JobRecord(
+            partition_id=0, run_attempt=1, pytest_attempts=1, exit_status=0
+        ),
+        partition_coverage.JobRecord(
+            partition_id=1, run_attempt=1, pytest_attempts=1, exit_status=1
+        ),
+        partition_coverage.JobRecord(
+            partition_id=1, run_attempt=2, pytest_attempts=1, exit_status=0
+        ),
+    ]
+
+    assert partition_coverage.verify_job_records(shards, job_records, 2) == []
+
+
+def test_partition_coverage_reports_a_malformed_job_record(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "job.attempts").write_text('{"partition_id": "0"}', encoding="utf-8")
+
+    assert partition_coverage.main(["--partitions", "1", str(tmp_path)]) == 1
+    assert "job.attempts: malformed job record." in capsys.readouterr().out

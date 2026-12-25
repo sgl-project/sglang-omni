@@ -568,11 +568,22 @@ jobs:
           if [ "$PARTITION" = collect ]; then
             "$OMNI_CI_PYTHON" -m pytest "${selection[@]}" --collect-only -qq "${coverage_report[@]}"
           else
+            status=0
             bash .github/scripts/run_flaky_pytest.sh \
               pytest "${selection[@]}" -v -x \
               -p scripts.ci.utils.pytest_partition --auto-partition-id "$PARTITION" \
               --auto-partition-size "$PARTITIONS" --partition-model-file .github/unit_test_durations.json \
-              --junitxml="$RUNNER_TEMP/unit-test.xml" "${coverage_report[@]}"
+              --junitxml="$RUNNER_TEMP/unit-test.xml" "${coverage_report[@]}" || status=$?
+            # note (onedaydayy): recorded outside pytest, so unit-test-cpu-coverage can tell when the last pytest attempt left no report.
+            if [ "${#coverage_report[@]}" -gt 0 ]; then
+              mkdir -p "$RUNNER_TEMP/partition-coverage" "$RUNNER_TEMP/omni-ci-retry"
+              attempts=$(find "$RUNNER_TEMP/omni-ci-retry" -name '*-attempt-*.log' | wc -l)
+              printf '{"partition_id": %d, "run_attempt": %d, "pytest_attempts": %d, "exit_status": %d}\n' \
+                "$PARTITION" "$GITHUB_RUN_ATTEMPT" "$attempts" "$status" > "$RUNNER_TEMP/partition-coverage/job.attempts"
+            else
+              :
+            fi
+            exit "$status"
           fi
 
       - name: Upload partition coverage report
@@ -604,6 +615,9 @@ jobs:
       needs.unit-test-cpu.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # note (onedaydayy): the checker runs code from the PR revision, so this job gets no more than read access to the repository contents.
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:

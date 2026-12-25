@@ -30,7 +30,17 @@ class CoverageManifest(TypedDict):
     finished: bool
     exit_status: int | None
     selected_node_ids: list[str]
+    execution_count_by_node_id: dict[str, int]
     outcome_by_node_id: dict[str, TestOutcome]
+
+
+class JobRecord(TypedDict):
+    """What the workflow step records after run_flaky_pytest.sh returns, outside pytest."""
+
+    partition_id: int
+    run_attempt: int
+    pytest_attempts: int
+    exit_status: int
 
 
 @dataclass(kw_only=True)
@@ -60,6 +70,24 @@ def load_manifests(
             )
         else:
             loaded.append(manifest)
+    return loaded, errors
+
+
+def load_job_records(manifest_directory: Path) -> tuple[list[JobRecord], list[str]]:
+    loaded: list[JobRecord] = []
+    errors: list[str] = []
+    for record_path in sorted(manifest_directory.rglob("*.attempts")):
+        try:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            errors.append(f"{record_path}: unreadable job record ({error}).")
+            continue
+        if isinstance(record, dict) and all(
+            isinstance(record.get(key), int) for key in JobRecord.__annotations__
+        ):
+            loaded.append(record)
+        else:
+            errors.append(f"{record_path}: malformed job record.")
     return loaded, errors
 
 
@@ -130,15 +158,13 @@ def verify_coverage(
     for partition_id, candidates in sorted(shards_by_partition_id.items()):
         shard = latest_attempt(candidates)
         final_shards[partition_id] = shard
-        ran_unselected = Counter(
-            node_id
-            for node_id in shard["outcome_by_node_id"]
-            if node_id not in shard["selected_node_ids"]
-        )
-        if ran_unselected:
+        selected = Counter(shard["selected_node_ids"])
+        executed = Counter(shard["execution_count_by_node_id"])
+        extra_runs = executed - selected
+        if extra_runs:
             report.errors.append(
-                f"Shard {partition_id} ran tests it did not select: "
-                + format_node_ids("unselected test(s)", ran_unselected)
+                f"Shard {partition_id} ran tests more often than it selected them: "
+                + format_node_ids("extra run(s)", extra_runs)
             )
         else:
             pass
@@ -147,20 +173,16 @@ def verify_coverage(
                 f"Shard {partition_id} stopped before pytest finished, so its report is incomplete."
             )
         elif shard["exit_status"] == 0:
-            unreported = Counter(
-                node_id
-                for node_id in shard["selected_node_ids"]
-                if node_id not in shard["outcome_by_node_id"]
-            )
+            not_run = selected - executed
             failed = Counter(
                 node_id
                 for node_id, outcome in shard["outcome_by_node_id"].items()
                 if outcome in ("failed", "error")
             )
-            if unreported:
+            if not_run:
                 report.errors.append(
                     f"Shard {partition_id} exited 0 without running "
-                    + format_node_ids("selected test(s)", unreported)
+                    + format_node_ids("selected test(s)", not_run)
                 )
             else:
                 pass
@@ -243,9 +265,10 @@ def verify_coverage(
     for partition_id, shard in final_shards.items():
         outcome_counts = Counter(shard["outcome_by_node_id"].values())
         not_run_count = sum(
-            1
-            for node_id in shard["selected_node_ids"]
-            if node_id not in shard["outcome_by_node_id"]
+            (
+                Counter(shard["selected_node_ids"])
+                - Counter(shard["execution_count_by_node_id"])
+            ).values()
         )
         report.summary_lines.append(
             f"| {partition_id} | {shard['run_attempt']}.{shard['pytest_attempt']} | {shard['exit_status']} | "
@@ -258,6 +281,45 @@ def verify_coverage(
         f"Unpartitioned collection selects {sum(expected.values())} tests; the shards select {sum(actual.values())}."
     )
     return report
+
+
+def verify_job_records(
+    loaded: Sequence[CoverageManifest],
+    job_records: Sequence[JobRecord],
+    partition_count: int,
+) -> list[str]:
+    """Check that each shard's latest report comes from the last pytest attempt its job ran."""
+    errors: list[str] = []
+    for partition_id in range(partition_count):
+        records = [
+            record for record in job_records if record["partition_id"] == partition_id
+        ]
+        reports = [
+            candidate
+            for candidate in loaded
+            if candidate["role"] == "shard"
+            and candidate["partition_id"] == partition_id
+        ]
+        if not records:
+            errors.append(
+                f"Shard {partition_id} left no job record, so its last pytest attempt is unknown."
+            )
+        elif reports:
+            record = max(records, key=lambda candidate: candidate["run_attempt"])
+            report = latest_attempt(reports)
+            if (report["run_attempt"], report["pytest_attempt"]) != (
+                record["run_attempt"],
+                record["pytest_attempts"],
+            ):
+                errors.append(
+                    f"Shard {partition_id} ran {record['pytest_attempts']} pytest attempt(s) in workflow attempt {record['run_attempt']}, "
+                    f"but its latest report is from attempt {report['run_attempt']}.{report['pytest_attempt']}."
+                )
+            else:
+                pass
+        else:
+            pass
+    return errors
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -275,8 +337,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     arguments = parser.parse_args(argv)
     loaded, load_errors = load_manifests(arguments.manifest_directory)
+    job_records, record_errors = load_job_records(arguments.manifest_directory)
     report = verify_coverage(loaded, arguments.partitions)
-    errors = [*load_errors, *report.errors]
+    errors = [
+        *load_errors,
+        *record_errors,
+        *report.errors,
+        *verify_job_records(loaded, job_records, arguments.partitions),
+    ]
     title = "CPU partition coverage: " + (
         "FAILED"
         if errors

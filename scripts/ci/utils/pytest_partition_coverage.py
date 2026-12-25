@@ -45,6 +45,12 @@ class CoverageRecorder:
         yield
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        # note (onedaydayy): every run of a test reports its setup phase exactly once, whether it passes, skips or errors, so setup reports count runs without counting the call and teardown phases again.
+        if report.when == "setup":
+            counts = self.manifest["execution_count_by_node_id"]
+            counts[report.nodeid] = counts.get(report.nodeid, 0) + 1
+        else:
+            pass
         if report.outcome not in ("passed", "failed", "skipped"):
             return None
         else:
@@ -95,7 +101,12 @@ def pytest_configure(config: pytest.Config) -> None:
         )
     else:
         manifest_directory.mkdir(parents=True, exist_ok=True)
-    pytest_attempt = 1 + len(list(manifest_directory.glob("attempt-*.json")))
+    # note (onedaydayy): run_flaky_pytest.sh numbers its attempts in OMNI_CI_ATTEMPT; the workflow records the same count, so the checker can tell when the last attempt left no report.
+    retry_attempt = os.environ.get("OMNI_CI_ATTEMPT", "")
+    if retry_attempt:
+        pytest_attempt = int(retry_attempt)
+    else:
+        pytest_attempt = 1 + len(list(manifest_directory.glob("attempt-*.json")))
     partition_id: int | None = config.getoption("--auto-partition-id", default=None)
     completed_git = subprocess.run(
         ["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
@@ -118,6 +129,7 @@ def pytest_configure(config: pytest.Config) -> None:
             finished=False,
             exit_status=None,
             selected_node_ids=[],
+            execution_count_by_node_id={},
             outcome_by_node_id={},
         ),
     )
