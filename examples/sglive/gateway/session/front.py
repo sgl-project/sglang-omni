@@ -63,6 +63,7 @@ class Front:
             )
         except Exception as exc:
             self.front = None
+            self.hooks.on_front_lost()
             self.front_delegate_ready = False
             self.delegate_call_id = None
             # Note (Jiaxin Deng): a request that replaces a task can find the front closed; that is not the request's error.
@@ -143,7 +144,10 @@ class Front:
             try:
                 is_loopback = urlsplit(FRONT_WS).hostname in LOOPBACK_HOSTS
                 async with websockets.connect(
-                    FRONT_WS, max_size=None, proxy=None if is_loopback else True
+                    FRONT_WS,
+                    max_size=None,
+                    proxy=None if is_loopback else True,
+                    **self.hooks.connect_options(),
                 ) as front:
                     self.front_response_id = None
                     self.cancelled_response_ids.clear()
@@ -156,7 +160,8 @@ class Front:
                         session_config["instructions"] = FRONT_INSTRUCTIONS
                     await front.send(
                         json.dumps(
-                            {
+                            self.hooks.session_update()
+                            or {
                                 "type": "session.update",
                                 "event_id": "gw-cfg",
                                 "session": session_config,
@@ -166,7 +171,9 @@ class Front:
                     async for raw in front:
                         event = json.loads(raw)
                         kind = event.get("type", "")
-                        if kind == "session.updated":
+                        if await self.hooks.on_front_event(event):
+                            continue
+                        if kind == "session.updated" and self.front is not front:
                             self.front = front
                             self.front_delegate_ready = FRONT_DELEGATE
                             await self.broadcast(
@@ -175,6 +182,7 @@ class Front:
                                     "delegate": self.front_delegate_ready,
                                 }
                             )
+                            await self.hooks.on_front_ready()
                         elif kind == "response.created":
                             self.front_response_id = (event.get("response") or {}).get(
                                 "id"
@@ -220,6 +228,7 @@ class Front:
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
             self.front = None
+            self.hooks.on_front_lost()
             self.front_delegate_ready = False
             self.delegate_call_id = None
             self.front_seq = 0

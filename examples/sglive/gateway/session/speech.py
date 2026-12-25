@@ -126,7 +126,7 @@ class Speech:
         else:
             pass
         self.held_progress = None
-        if self.executor and not self.composing:
+        if self.executor and not self.composing and self.hooks.may_release():
             self.executor.may_act.set()
         else:
             pass
@@ -249,6 +249,7 @@ class Speech:
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
                 self.hold()
+                self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
@@ -350,7 +351,13 @@ class Speech:
                 or self.consumed_speech_reason is not None
             )
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if (
+            if self.hooks.hears_user:
+                # The front heard the words itself: no transcript and no routing.
+                if self.silence_s >= VAD_EARLY_S and spoken_s >= 0.1:
+                    self.hooks.on_utterance_end(time.perf_counter() - self.silence_s)
+                else:
+                    pass
+            elif (
                 needs_local_asr
                 and self.silence_s >= VAD_EARLY_S
                 and not self.pending
@@ -379,6 +386,7 @@ class Speech:
                     self.utterance_final.set()
                     if self.pending.done():
                         self.pending = None
+                self.hooks.on_speech_end()
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
             self.notify_speech_change()
@@ -392,4 +400,5 @@ class Speech:
                 }
             )
             self.front_seq += 1
-        self.mic_ms += seconds * 1000
+            # A frame's t_ms is on the front session's timeline: only the audio it was sent counts.
+            self.mic_ms += seconds * 1000
