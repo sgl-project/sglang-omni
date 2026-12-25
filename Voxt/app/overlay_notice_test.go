@@ -7,7 +7,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
-// TestShortNotices: Nothing was heard leaves after noSpeechTime, through
+// TestShortNotices: Didn’t hear anything leaves after noSpeechTime, through
 // the fade, a green check after okTime; other notices keep noticeTime.
 func TestShortNotices(t *testing.T) {
 	a, _, _ := newTestApp(t)
@@ -47,6 +47,31 @@ func TestShortNotices(t *testing.T) {
 	ft.advance(noticeTime - time.Millisecond)
 	if a.notice == nil {
 		t.Fatal("another notice left before noticeTime")
+	}
+}
+
+// A muted microphone says so for micTime, with the way to System Settings.
+func TestMutedMicrophoneNotice(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	ft := new(fakeTimers).install(a)
+	opened := opened(t)
+	muted := func(id string) {
+		snap(a, session.Snapshot{ID: id, State: session.Recording})
+		snap(a, session.Snapshot{ID: id, State: session.Done, Problem: &session.Problem{Code: session.ProblemMicMuted}})
+	}
+	muted("s1")
+	ft.advance(micTime - time.Millisecond)
+	if a.notice == nil || !a.notice.mic {
+		t.Fatalf("muted: %+v", a.notice)
+	}
+	ft.advance(time.Millisecond)
+	if a.notice != nil {
+		t.Fatalf("stays after %v", micTime)
+	}
+	muted("s2")
+	a.noticeAction(actionSound)
+	if a.notice != nil || len(*opened) != 1 || (*opened)[0] != soundInputURL {
+		t.Fatalf("Sound settings… opened %q, notice %+v", *opened, a.notice)
 	}
 }
 

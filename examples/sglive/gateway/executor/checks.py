@@ -10,6 +10,7 @@ from typing import Awaitable
 from gateway.executor.actions import (
     LEAVES,
     RISKY,
+    is_backspace,
     is_checkout,
     is_line_delete_key,
     is_risky_key,
@@ -124,6 +125,8 @@ class PageChecks:
             and self.page.is_text_field(focus)
         ):
             key_risky = False
+        elif is_backspace(key):
+            key_risky = await self.deletes_an_item(focus)
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
             action.get("ask")
@@ -158,6 +161,21 @@ class PageChecks:
         if checkout:
             action["checkout"] = True
         return risky or checkout
+
+    async def deletes_an_item(self, focus: object | None) -> bool:
+        """Whether Backspace deletes a message or a file here, and not a letter of a text."""
+        if MACOS:
+            return not self.page.is_text_field(focus)
+        elif DESKTOP:
+            # On Windows only Delete does that; Backspace goes back a folder.
+            return False
+        try:
+            element = await self.innermost()
+            return element is None or not await element.evaluate(
+                f"e=>e.isContentEditable||e.matches('textarea,{TEXT_INPUTS}')&&!e.matches('[type=submit],[type=image]')"
+            )
+        except PlaywrightError:
+            return True
 
     async def presses_checkout(self, action: dict, activates: bool) -> bool:
         """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
@@ -284,6 +302,11 @@ class PageChecks:
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
+        switch = None
+        if MACOS and not risky:
+            switch = self.page.security_switch(target, action, hits, self.table, entry)
+            if switch is not None:
+                risky, hit = True, (None, switch)
         if MACOS and not risky and action["action"] != "drag":
             # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
             if entry is None:
@@ -302,8 +325,10 @@ class PageChecks:
         # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
         checkout = action.get("checkout", False)
         sensitive = risky or checkout
-        exempted_line_delete = (
-            MACOS and not sensitive and is_line_delete_key(str(action.get("key") or ""))
+        key = str(action.get("key") or "")
+        # A key that is safe only in a text field, so the field is checked again right before the press.
+        deletes_text = (
+            MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
         )
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
@@ -332,6 +357,9 @@ class PageChecks:
         ):
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
+            if hasattr(self.page, "leave_system_prompts"):
+                # A routed action has no later look that would say why.
+                self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
         if (
             MACOS
@@ -342,16 +370,15 @@ class PageChecks:
             )
             and (
                 self.page.focus(target) != focus
-                or (exempted_line_delete and not self.page.is_text_field(focus))
+                or (deletes_text and not self.page.is_text_field(focus))
             )
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
         is_typing = MACOS and action["action"] in ("type", "type_text")
-        self.approved_desktop_text_focus = (
-            focus if is_typing or exempted_line_delete else None
-        )
-        if sensitive and not checkout and not action.get("disabled"):
+        self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
+        # A switch can be turned back, and pressing it again does the opposite.
+        if sensitive and not checkout and not switch and not action.get("disabled"):
             self.irreversible.append(action)
         return True
 

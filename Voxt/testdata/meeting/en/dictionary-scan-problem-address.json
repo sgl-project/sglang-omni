@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "Found 0 suggestions",
-      "warning": "Nothing answers at the remote model's address. Check the address in Settings → Language models.",
+      "warning": "Nothing answers at the remote model's address. Check the address in Settings › AI and speech.",
       "error_code": "llm.address",
       "can_start": false,
       "stop_disabled": false

@@ -311,14 +311,14 @@ func TestSessionPillMark(t *testing.T) {
 	}
 }
 
-// TestSessionHistoryHints: Experimental warns that sessions end at quit
+// TestSessionHistoryHints: Lab warns that sessions end at quit
 // while history is off, with a way to Privacy, whose Keep a history
 // row then says what it covers.
 func TestSessionHistoryHints(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	const warn = "History is off, so sessions end when Voxt quits. Turn on Keep a history in Privacy to keep them."
+	const warn = "History is off, so sessions end when Voxt quits. Turn on Keep a history in History and storage to keep them."
 	const covers = "When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay."
-	a.navigate("/settings/experimental")
+	a.navigate(labExperimentsPath)
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = true })
 	if has(tt, warn) {
 		t.Fatal("warned with history on")
@@ -327,14 +327,14 @@ func TestSessionHistoryHints(t *testing.T) {
 	if !has(tt, warn) {
 		t.Fatalf("no warning in %q", tt.Texts())
 	}
-	scrollToText(tt, "Open Privacy")
-	click(t, tt, "Open Privacy")
-	if a.shownPath() != "/settings/privacy" || !has(tt, covers) {
-		t.Fatalf("Privacy: %s %q", a.shownPath(), tt.Texts())
+	scrollToText(tt, "Open History and storage")
+	click(t, tt, "Open History and storage")
+	if a.shownPath() != "/settings/storage" || !has(tt, covers) {
+		t.Fatalf("History and storage: %s %q", a.shownPath(), tt.Texts())
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = false })
 	if has(tt, covers) {
-		t.Fatal("Privacy names sessions with the switch off")
+		t.Fatal("History names sessions with the switch off")
 	}
 }
 

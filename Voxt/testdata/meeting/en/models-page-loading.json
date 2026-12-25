@@ -13,15 +13,9 @@
             "default": false,
             "installed": false,
             "size_text": "Downloading: 178.2 MB of 712.8 MB (25%)",
+            "status_text": "Downloading…",
             "languages": "30 languages and 22 Chinese dialects, including Chinese, English, Cantonese, Japanese and Korean",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.fast",
-                "label": "Hide",
-                "accessibility_label": "Hide Qwen3-ASR 0.6B (4bit)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "cancel",
                 "model_id": "asr.fast",
@@ -75,25 +69,7 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "source": 0,
-      "source_labels": [
-        "Automatic",
-        "Hugging Face only",
-        "hf-mirror.com only"
-      ],
-      "source_caption": "",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
     "speech_context": "",
     "speech_context_unused": false

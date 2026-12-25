@@ -113,7 +113,7 @@ func Check(f settings.Features) []Problem {
 	}
 	var out []Problem
 	var seen []entry
-	all := append(append([]string{}, Features...), PasteLast, Note, Task)
+	all := append(append([]string{}, Features...), PasteLast, Note, Task, Meeting)
 	all = append(append(all, Sessions...), CancelID)
 	for _, feat := range all {
 		for i, h := range HotkeysOf(f, feat) {

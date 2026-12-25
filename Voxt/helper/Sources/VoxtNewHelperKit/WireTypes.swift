@@ -392,9 +392,11 @@ public struct FocusResult: Codable, Sendable {
     public var selection: TextRange?
     public var valueLength: Int
     public var error: String?
+    /// The app in front or that of the element is one of SystemPrompts.
+    public var systemPrompt: Bool?
 
     public init(pid: Int, app: App? = nil, role: String? = nil, subrole: String? = nil, editable: Bool = false, selection: TextRange? = nil,
-                valueLength: Int = 0, error: String? = nil) {
+                valueLength: Int = 0, error: String? = nil, systemPrompt: Bool? = nil) {
         self.pid = pid
         self.app = app
         self.role = role
@@ -403,6 +405,7 @@ public struct FocusResult: Codable, Sendable {
         self.selection = selection
         self.valueLength = valueLength
         self.error = error
+        self.systemPrompt = systemPrompt
     }
 }
 
@@ -459,10 +462,18 @@ public struct PasteParams: Codable, Sendable {
     public var targetPid: Int?
     public var targetOnly: Bool?
     public var taskField: String?
+    /// With targetOnly: paste nothing while macOS asks the user something (SystemPrompts).
+    public var yieldToPrompt: Bool?
     public var press: [KeyPress]?
     public var pressDelayMs: Int?
     /// Check that the text went in, for up to this long (PasteCheck).
     public var verifyMs: Int?
+
+    public init(text: String, targetPid: Int? = nil, verifyMs: Int? = nil) {
+        self.text = text
+        self.targetPid = targetPid
+        self.verifyMs = verifyMs
+    }
 }
 
 /// The outcomes of a paste's check (PasteParams.verifyMs).
@@ -485,10 +496,12 @@ public struct PasteResult: Codable, Sendable {
     public var secureInput: App?
     public var pressSkipped: Bool?
     public var kept: Bool?
+    /// Not posted because of PasteParams.yieldToPrompt.
+    public var systemPrompt: Bool?
 
     public init(posted: Bool, restored: Bool, clipboardTaken: Bool, ms: Double, front: App? = nil,
                 check: String? = nil, checkMs: Double? = nil, field: PasteField? = nil, secureInput: App? = nil,
-                pressSkipped: Bool? = nil, kept: Bool? = nil) {
+                pressSkipped: Bool? = nil, kept: Bool? = nil, systemPrompt: Bool? = nil) {
         self.posted = posted
         self.restored = restored
         self.clipboardTaken = clipboardTaken
@@ -500,6 +513,7 @@ public struct PasteResult: Codable, Sendable {
         self.secureInput = secureInput
         self.pressSkipped = pressSkipped
         self.kept = kept
+        self.systemPrompt = systemPrompt
     }
 }
 
@@ -534,6 +548,11 @@ public struct FieldState: Codable, Sendable, Equatable {
 public struct ReadParams: Codable, Sendable {
     public var pid: Int
     public var range: TextRange
+
+    public init(pid: Int, range: TextRange) {
+        self.pid = pid
+        self.range = range
+    }
 }
 
 public struct ReadResult: Codable, Sendable, Equatable {
@@ -836,6 +855,7 @@ public enum WireTypes {
         case Method.captureSystem: SystemParams.self
         case Method.hotkeyConfigure: HotkeyConfigureParams.self
         case Method.hotkeyRecord: HotkeyRecordParams.self
+        case Method.hotkeyPause: HotkeyPauseParams.self
         case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.textSelection: SelectionParams.self
         case Method.textPaste: PasteParams.self
@@ -886,7 +906,7 @@ public enum WireTypes {
         case Method.captureStop: CaptureStopResult.self
         case Method.hotkeyConfigure, Method.hotkeyStatus: HotkeyStatus.self
         case Method.hotkeyRecord: HotkeyRecordResult.self
-        case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
+        case Method.hotkeyPause, Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.appFrontmost: App.self
         case Method.textFocus: FocusResult.self
         case Method.textSelection: SelectionResult.self

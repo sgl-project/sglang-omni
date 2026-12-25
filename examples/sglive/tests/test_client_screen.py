@@ -89,7 +89,8 @@ class Client:
         """The next event that is about a request."""
         while True:
             event = json.loads(await asyncio.wait_for(self.connection.recv(), 10))
-            if event["type"] not in ("session_state", "mic_state"):
+            # No model answers here, so the gateway says that it waits for its local ones.
+            if event["type"] not in ("session_state", "mic_state", "models_ready"):
                 return event
 
     async def until(self, kind: str) -> list[dict]:
@@ -126,6 +127,70 @@ def test_the_gateway_still_does_what_voxt_is_tested_with(
 
     assert RECORDINGS
     asyncio.run(play())
+
+
+@pytest.mark.parametrize("replies", [("click #3", "done Sent."), ("done Sent.",)])
+def test_a_real_gateway_names_the_models_that_are_still_loading(
+    tmp_path: Path, replies: tuple[str, ...]
+) -> None:
+    """The first request waited for the model to load, and no event said so."""
+    loaded = threading.Event()
+
+    async def play(url: str) -> list[dict]:
+        async with websockets.connect(url) as connection:
+            client = Client(connection)
+            events = []
+
+            async def receive() -> dict:
+                events.append(json.loads(await asyncio.wait_for(connection.recv(), 10)))
+                return events[-1]
+
+            # Speech recognition has no server here, so it soon stops counting as loading.
+            while (await receive()).get("loading") != ["router", "executor"]:
+                pass
+            await client.send(type="hello", pid=1, screen=True)
+            await client.send(type="text", id="r1", text="Send the form", app="Mail")
+            while (await receive())["type"] != "phase":
+                pass
+            assert events[-1]["request"] == "r1"
+            # The request ends warm-up, so that a model which loads now answers the request first.
+            started = time.monotonic()
+            while "Warm-up took" not in (tmp_path / "log.txt").read_text("utf-8"):
+                assert time.monotonic() - started < 10
+                await asyncio.sleep(0.01)
+            loaded.set()
+            screen = Voxt({"result": "done", "confirmed": True})
+            while (await receive())["type"] != "ended":
+                if events[-1]["type"] == "call":
+                    output, image = screen.output(events[-1])
+                    result = {"call_id": events[-1]["call_id"], "output": output}
+                    await client.send(
+                        type="call_result",
+                        **result,
+                        **({"image": image} if image else {}),
+                    )
+            return events
+
+    with (
+        scripted_model(*replies, loaded=loaded) as model,
+        running_gateway(tmp_path, model) as url,
+    ):
+        events = asyncio.run(play(url))
+    kinds = [event["type"] for event in events]
+    reports = [event for event in events if event["type"] == "models_ready"]
+    assert all("request" not in event and event["models"] == [] for event in reports)
+    assert [event.get("loading") for event in reports][-3:] == [
+        ["router", "executor"],
+        ["executor"],
+        None,
+    ]
+    # Each model stops loading before the first event that its reply brings.
+    assert events.index(reports[-2]) < kinds.index("task")
+    # A reply that only ends the task counts as well.
+    first = "action" if len(replies) == 2 else "done"
+    assert events.index(reports[-1]) < kinds.index(first)
+    assert ("action" in kinds) == (len(replies) == 2)
+    assert [event["answer"] for event in events if event["type"] == "done"] == ["Sent."]
 
 
 async def greet(client: Client) -> None:
@@ -362,13 +427,19 @@ def test_a_task_looks_and_clicks_through_the_client(
 
 
 @contextmanager
-def scripted_model(*replies: str) -> Iterator[str]:
-    """A model that routes every request to the screen and then gives these replies."""
+def scripted_model(
+    *replies: str, loaded: threading.Event | None = None
+) -> Iterator[str]:
+    """A model that routes every request to the screen and then gives these replies, none of them before it has loaded."""
     waiting = list(replies)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if loaded is not None:
+                loaded.wait(30)
+            else:
+                pass
             if body.get("stream"):
                 # The gateway's warm-up also sends a picture.
                 asked = "Send the form" in json.dumps(body["messages"])

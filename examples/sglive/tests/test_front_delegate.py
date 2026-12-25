@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 import unittest
 from array import array
@@ -733,6 +734,25 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
             session_front.FRONT_INSTRUCTIONS,
         )
         self.assertNotIn("tools", received_events[0]["session"])
+
+    async def test_a_proxy_never_gets_the_voice_for_this_machine(self) -> None:
+        connected = asyncio.Event()
+
+        async def mock_front(websocket: websockets.ServerConnection) -> None:
+            connected.set()
+            await websocket.wait_closed()
+
+        # Nothing listens on the port of the proxy.
+        proxy = {"http_proxy": "http://127.0.0.1:9", "no_proxy": ""}
+        async with websockets.serve(mock_front, "127.0.0.1", 0) as ws_server:
+            port = ws_server.sockets[0].getsockname()[1]
+            with (
+                patched("session", "FRONT_WS", f"ws://127.0.0.1:{port}/v1/realtime"),
+                patch.dict(os.environ, proxy),
+            ):
+                self.gateway.front_task = asyncio.create_task(self.gateway.front_loop())
+                await asyncio.wait_for(connected.wait(), timeout=5)
+                await self.gateway.close_front()
 
     async def test_delegate_after_voice_confirmation_is_dropped_without_cancelling_task(
         self,

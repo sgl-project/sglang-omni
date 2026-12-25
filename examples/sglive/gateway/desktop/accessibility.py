@@ -152,6 +152,17 @@ def row_text(row: AXUIElementRef) -> str:
     return ""
 
 
+def switch_name(element: AXUIElementRef) -> str:
+    """The text beside a switch that names it, as in System Settings. label() does not read it: other apps would ask
+    about more of their switches.
+    """
+    beside = attribute(element, "AXTitleUIElement")
+    if beside is None or attribute(beside, "AXRole") != "AXStaticText":
+        return ""
+    name = attribute(beside, "AXValue") or attribute(beside, "AXTitle")
+    return " ".join(name.split())[:100] if isinstance(name, str) else ""
+
+
 def label(element: AXUIElementRef) -> str:
     name = explicit_label(element)
     if name:
@@ -200,6 +211,32 @@ def pressed_button(element: AXUIElementRef) -> AXUIElementRef | None:
         if element is None or role in ROLES or role in PAGE_ROLES:
             break
     return None
+
+
+def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:
+    """The listed kind of an element, or of the control that it is in; "" for neither."""
+    for _ in range(MAX_VISITS):
+        role = role_of(element)
+        if role in ROLES:
+            return ROLES[role], element
+        parent = attribute(element, "AXParent")
+        if parent is None or role in PAGE_ROLES:
+            break
+        element = parent
+    return "", element
+
+
+def holds_switch(element: AXUIElementRef) -> bool:
+    """Whether a switch is in an element. True also when the element has too much in it to tell."""
+    stack = [element]
+    for _ in range(MAX_ROW_VISITS):
+        if not stack:
+            return False
+        element = stack.pop()
+        if role_of(element) in ("AXCheckBox", "AXRadioButton"):
+            return True
+        stack.extend(visible_children(element)[:MAX_ROW_VISITS])
+    return bool(stack)
 
 
 def page_urls(element: AXUIElementRef) -> Iterator[str]:

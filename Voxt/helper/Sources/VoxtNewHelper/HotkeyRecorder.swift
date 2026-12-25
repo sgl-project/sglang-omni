@@ -108,6 +108,9 @@ private final class RecordTap: KeyRecordTap, @unchecked Sendable {
         case .flagsChanged:
             input = .flagsChanged(flags: flags)
         case .keyDown:
+            // A refused key still held repeats: the next recording waits for
+            // a press.
+            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return nil }
             input = .keyDown(keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: flags)
         case .otherMouseDown:
             input = .mouseDown(button: Int(event.getIntegerValueField(.mouseEventButtonNumber)), flags: flags)

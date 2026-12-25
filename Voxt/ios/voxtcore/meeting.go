@@ -194,9 +194,10 @@ func toMeetingSegments(in []SpeakerSegment, fallbackDuration time.Duration) ([]m
 		if endDur > duration {
 			duration = endDur
 		}
+		// No Source: the phone's one microphone hears everyone, and meeting.Others
+		// takes a line marked as the microphone's for the user's own.
 		msegs = append(msegs, meeting.Segment{
 			ID:      sg.ID,
-			Source:  meeting.SourceMic,
 			Speaker: sg.Speaker,
 			Start:   startDur,
 			End:     endDur,
