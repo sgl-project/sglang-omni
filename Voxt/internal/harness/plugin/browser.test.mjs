@@ -88,3 +88,26 @@ test('mailbox clicks review live drafts independently of button language', async
         assert.equal(reason, 'voxt-browser-action');
     }
 });
+
+test('ending a task invalidates an outstanding approval or launch', async () => {
+    for (const stage of ['approval', 'launch']) {
+        let tool, launched = 0, closed = 0;
+        const end = registerBrowser({
+            effect() {},
+            tools: { register(t) { tool = t; } },
+            async waterfall() {
+                if (stage === 'approval') end();
+                return 'allowed-once';
+            },
+        }, x => x, x => x, async () => {
+            launched++;
+            end();
+            return { close() { closed++; }, run() { assert.fail('stale action'); } };
+        });
+        await assert.rejects(tool.execute({ action: 'open', url: 'https://example.invalid/' }, {
+            agent: { session: { header: {} } }, callId: 'late', signal: new AbortController().signal,
+        }), /closed/);
+        assert.equal(launched, stage === 'approval' ? 0 : 1);
+        assert.equal(closed, launched);
+    }
+});

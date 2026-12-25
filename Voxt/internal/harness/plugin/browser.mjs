@@ -1,184 +1,43 @@
-import { spawn } from 'node:child_process';
-import { access, mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { compose, loginURL, mailLogin, verifyRead } from './browser-page.mjs';
+import { connectPipe } from './browser-pipe.mjs';
+import { markTask } from './marker.mjs';
+import { mailboxOrigin, startChrome } from './browser-profile.mjs';
 
-const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-
-// Runs in the isolated page world. Only preview a single identifiable
-// composer. Never substitute the model's description for live field values.
-function compose(node) {
-    const root = node.closest('[role=dialog]') || node.closest('form');
-    if (
-        !root ||
-        root.querySelector(
-            'input[type=password],input[type=file]:not([value=""])[value],[download],[data-attachment-id]',
-        )
-    )
-        return;
-    if ([...root.querySelectorAll('input[type=file]')].some((e) => e.files.length)) return;
-    const draft = { to: '', cc: '', bcc: '', subject: '', body: '' };
-    const seen = new Set();
-    const fields = {
-        to: 'to',
-        recipients: 'to',
-        收件人: 'to',
-        cc: 'cc',
-        抄送: 'cc',
-        bcc: 'bcc',
-        密送: 'bcc',
-        密件抄送: 'bcc',
-        subject: 'subject',
-        subjectbox: 'subject',
-        主题: 'subject',
-        body: 'body',
-        正文: 'body',
-        'message body': 'body',
-        邮件正文: 'body',
-    };
-    for (const e of root.querySelectorAll('input,textarea,[contenteditable=true]')) {
-        const key = [e.name, e.getAttribute('aria-label'), e.labels?.[0]?.innerText, e.placeholder]
-            .map((s) =>
-                s
-                    ?.trim()
-                    .toLowerCase()
-                    .replace(/[:：]$/, ''),
-            )
-            .find((s) => Object.hasOwn(fields, s));
-        const value = e.isContentEditable ? e.innerText : e.value;
-        if (e.type === 'file') continue;
-        if (e.type === 'password' || /(password|one-time-code|cc-)/i.test(e.autocomplete || '')) return;
-        if (!key) {
-            if (value && (e.type === 'email' || e.type === 'hidden' || e.isContentEditable || e.type === 'textarea'))
-                return;
-            continue;
-        }
-        const field = fields[key];
-        if (seen.has(field) || e.disabled || !e.getClientRects().length || e.type === 'hidden') return;
-        seen.add(field);
-        draft[field] = value;
-    }
-    // Recipient chips are not necessarily the contents of the address input.
-    for (const chip of root.querySelectorAll('[data-hovercard-id],[email],[data-email],[data-recipient]')) {
-        const address =
-            chip.getAttribute('email') || chip.getAttribute('data-hovercard-id') || chip.getAttribute('data-email');
-        const group = chip.closest(
-            '[data-name=to],[data-name=cc],[data-name=bcc],[aria-label="To"],[aria-label="Cc"],[aria-label="Bcc"],[aria-label="收件人"],[aria-label="抄送"],[aria-label="密送"]',
-        );
-        const key = fields[(group?.getAttribute('data-name') || group?.getAttribute('aria-label') || '').toLowerCase()];
-        if (!address || !key || !/^[^\s@,<>]+@[^\s@,<>]+$/.test(address) || !chip.getClientRects().length) return;
-        draft[key] = [draft[key], address].filter(Boolean).join(', ');
-    }
-    if (!draft.to.trim() || !draft.body.trim() || /[\r\n]/.test(draft.to + draft.cc + draft.bcc + draft.subject))
-        return;
-    return JSON.stringify(draft);
+export async function launch(visible = false, labels, approvedOrigin) {
+    if (visible && !(labels?.active && labels.paused && labels.outside && labels.site))
+        throw Error('Missing task browser labels');
+    const { child, profile } = await startChrome(visible, labels?.rememberMail === 'true' ? approvedOrigin : undefined);
+    return taskBrowser(child, profile.release, visible, labels, profile.origin);
 }
 
-function mailLogin(url, current, fresh) {
-    if (url.protocol !== 'https:' || url.port) return;
-    const host = new URL(current).origin;
-    // A fresh incognito profile cannot inherit the user's existing mailbox.
-    if (fresh && host === url.origin && /^\/(?:mail\/?)?$/.test(url.pathname) && !url.search && !url.hash) {
-        if (url.hostname === 'mail.google.com') return url.origin + '/';
-        if (['outlook.live.com', 'outlook.office.com', 'outlook.office365.com'].includes(url.hostname))
-            return url.origin + '/mail/';
-    }
-    if (
-        url.hostname === 'mail.google.com' &&
-        ['https://accounts.google.com', 'https://www.google.com', 'https://workspace.google.com'].includes(host)
-    )
-        return 'https://mail.google.com/';
-    if (
-        ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com'].includes(url.hostname) &&
-        ['https://login.live.com', 'https://login.microsoftonline.com', 'https://www.microsoft.com'].includes(host)
-    )
-        return url.origin + '/mail/';
-}
-
-// Only the new task profile is reachable. Never attach to an existing browser.
-export async function launch(visible = false) {
-    await access(chrome).catch(() => {
-        throw Error('Google Chrome is not installed in Applications');
-    });
-    const dir = await mkdtemp(join(tmpdir(), 'voxt-chrome-'));
-    const { HOME, LANG, TMPDIR, PATH } = process.env;
-    const child = spawn(
-        chrome,
-        [
-            '--user-data-dir=' + dir,
-            '--remote-debugging-pipe',
-            '--no-first-run',
-            '--no-default-browser-check',
-            '--disable-sync',
-            '--disable-background-networking',
-            '--disable-extensions',
-            '--disable-component-update',
-            ...(visible ? [] : ['--headless=new']),
-            '--mute-audio',
-            '--incognito',
-            '--window-size=820,640',
-            'about:blank',
-        ],
-        { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { HOME, LANG, TMPDIR, PATH } },
-    );
-    let closed = false,
-        next = 0,
-        buffer = '',
-        sessionId;
-    const calls = new Map();
-    const close = () => {
-        if (closed) return;
-        closed = true;
-        for (const call of calls.values()) call.reject(Error('Task browser closed'));
-        calls.clear();
-        if (child.pid && child.exitCode === null && !child.signalCode) {
-            child.kill();
-            setTimeout(() => {
-                if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
-            }, 1800).unref();
-        }
-    };
-    child.on('error', close);
-    child.on('close', () => {
-        close();
-        rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() =>
-            console.error('Could not remove temporary task browser profile'),
-        );
-    });
-    const input = child.stdio[3],
-        output = child.stdio[4];
-    input.on('error', close);
-    output.on('error', close);
-    output.setEncoding('utf8');
-    output.on('data', (chunk) => {
-        buffer += chunk;
-        if (buffer.length > 8000000) return close();
-        let i;
-        while ((i = buffer.indexOf('\0')) >= 0) {
-            let msg;
-            try {
-                msg = JSON.parse(buffer.slice(0, i));
-            } catch {
-                return close();
-            }
-            buffer = buffer.slice(i + 1);
-            const pending = calls.get(msg.id);
-            if (!pending) continue;
-            calls.delete(msg.id);
-            if (msg.error) pending.reject(Error('Page changed or browser command failed. Read the page again.'));
-            else pending.resolve(msg.result);
+export function taskBrowser(child, releaseProfile, visible, labels, profileOrigin) {
+    let sessionId, mainFrame, navigation = 0, initialOrigin, reusable = !visible;
+    const { request, close } = connectPipe(child, releaseProfile, (href, frame, sameDocument) => {
+        if (sameDocument && frame !== mainFrame) return;
+        mainFrame = frame;
+        navigation++;
+        controls = [];
+        try {
+            const destination = new URL(href);
+            if (destination.origin !== initialOrigin || loginURL(destination)) reusable = false;
+        } catch {
+            reusable = false;
         }
     });
-    const request = (method, params = {}) =>
-        new Promise((resolve, reject) => {
-            if (closed) return reject(Error('Task browser closed'));
-            const id = ++next;
-            calls.set(id, { resolve, reject });
-            input.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
-        });
-    let context,
+    let approvedOrigin, resumed = false, context,
         controls = [];
     const page = async (userGesture, fn, ...args) => {
+        if (visible) {
+            const { bounds } = await request('Browser.getWindowForTarget');
+            if (!resumed || bounds.windowState !== 'minimized') {
+                controls = [];
+                if (context) await request('Runtime.callFunctionOn', {
+                    executionContextId: context,
+                    functionDeclaration: 'function(){globalThis.voxtPause?.()}',
+                });
+                throw Error('Task browser paused. Minimize the task window and request a fresh read.');
+            }
+        }
         const res = await request('Runtime.callFunctionOn', {
             functionDeclaration: fn.toString(),
             userGesture,
@@ -189,7 +48,25 @@ export async function launch(visible = false) {
         if (res.exceptionDetails) throw Error('Page or control changed. Read the page again.');
         return res.result.value;
     };
-    async function run(args, signal, review = null) {
+    // Only a continuously same-origin, headless session can use site consent.
+    // Visible mail windows always require one-shot consent, including after takeover.
+    async function verify(url, signal) {
+        if (!reusable || url.origin !== initialOrigin) return;
+        const version = navigation;
+        const timer = setTimeout(close, 5000);
+        signal.addEventListener('abort', close, { once: true });
+        try {
+            signal.throwIfAborted();
+            if (await verifyRead(request, url) && reusable && version === navigation) return { version };
+        } catch {
+            // Unknown state must use ordinary approval.
+        } finally {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', close);
+        }
+        reusable = false;
+    }
+    async function run(args, signal, review = null, proof) {
         const url = new URL(args.url);
         const timer = setTimeout(close, 25000);
         signal.addEventListener('abort', close, { once: true });
@@ -204,12 +81,30 @@ export async function launch(visible = false) {
             }
             if (args.action === 'open') {
                 controls = [];
+                if (!initialOrigin) {
+                    initialOrigin = url.origin;
+                    await request('Page.enable');
+                } else if (url.origin !== initialOrigin) reusable = false;
+                if (visible) {
+                    if (profileOrigin && profileOrigin !== url.origin) throw Error('Outside the approved mailbox session');
+                    if (approvedOrigin) throw Error('Open a new isolated session for another page');
+                    approvedOrigin = url.origin;
+                    await request('Page.addScriptToEvaluateOnNewDocument', {
+                        worldName: 'voxt-task',
+                        source: '(' + markTask.toString() + ')(' + JSON.stringify(approvedOrigin) + ',' + JSON.stringify(labels) + ')',
+                    });
+                }
                 const result = await request('Page.navigate', { url: url.href });
                 if (result.errorText) throw Error('Navigation failed: ' + result.errorText);
                 return 'Navigation started. Read the requested URL separately. If redirected, ask the user for the destination before reading.';
             }
+            if (visible && (!resumed || url.origin !== approvedOrigin)) throw Error('Outside the approved mailbox session');
             if (args.action === 'read') {
+                controls = [];
+                const version = navigation;
+                if (proof && (!reusable || version !== proof.version)) throw Error('Page changed during approval.');
                 const { frameTree } = await request('Page.getFrameTree');
+                mainFrame = frameTree.frame.id;
                 const login = mailLogin(url, frameTree.frame.url, !visible);
                 if (login) return { login };
                 if (
@@ -224,14 +119,18 @@ export async function launch(visible = false) {
                     worldName: 'voxt-task',
                 });
                 context = world.executionContextId;
+                if (version !== navigation) throw Error('Page changed during approval.');
                 const snapshot = await page(
                     false,
-                    function (expected) {
+                    function (expected, guarded, siteConsent) {
                         if (
                             location.href !== expected ||
+                            (siteConsent && (self.origin !== location.origin || document.readyState === 'loading' ||
+                                document.querySelector('input[autocomplete=username]'))) ||
                             document.querySelector('input[type=password],input[autocomplete=one-time-code]')
                         )
                             throw Error();
+                        if (guarded && !globalThis.voxtBackground(true)) throw Error();
                         const visible = (e) =>
                             e.getClientRects().length && getComputedStyle(e).visibility === 'visible' && !e.disabled;
                         const label = (e) =>
@@ -245,7 +144,7 @@ export async function launch(visible = false) {
                             )
                                 .trim()
                                 .slice(0, 120);
-                        const nodes = [
+                        const candidates = [
                             ...document.querySelectorAll(
                                 'button,a[href],input,textarea,[role=button],[contenteditable=true][role=textbox]',
                             ),
@@ -255,9 +154,11 @@ export async function launch(visible = false) {
                                     visible(e) &&
                                     !['password', 'file', 'hidden'].includes(e.type) &&
                                     !/(password|one-time-code|cc-)/i.test(e.autocomplete || ''),
-                            )
-                            .slice(0, 100);
-                        globalThis.voxtControls = { nodes, visible, label };
+                            );
+                        const nodes = candidates.slice(0, 60);
+                        const body = document.body.innerText;
+                        const text = body.slice(0, 4096);
+                        globalThis.voxtControls = { nodes, visible, label, href: expected };
                         return {
                             videos: [...document.querySelectorAll('video')]
                                 .filter(visible)
@@ -268,7 +169,8 @@ export async function launch(visible = false) {
                                     duration: v.duration,
                                     ended: v.ended,
                                 })),
-                            text: document.body.innerText.slice(0, 6000),
+                            text,
+                            ...(text.length < body.length || candidates.length > nodes.length ? { truncated: true } : {}),
                             controls: nodes.map((e, i) => ({
                                 id: String(i + 1),
                                 label: label(e),
@@ -277,12 +179,15 @@ export async function launch(visible = false) {
                         };
                     },
                     url.href,
+                    visible,
+                    !!proof,
                 );
-                controls = snapshot.controls;
-                await request('Runtime.callFunctionOn', {
+                const installed = await request('Runtime.callFunctionOn', {
                     executionContextId: context,
                     functionDeclaration: 'function(){globalThis.voxtControls.compose=' + compose.toString() + '}',
                 });
+                if (installed.exceptionDetails || navigation !== version) throw Error('Page changed. Read the page again.');
+                controls = snapshot.controls;
                 return JSON.stringify(snapshot);
             }
             const control = controls.find((c) => c.id === args.element);
@@ -292,8 +197,12 @@ export async function launch(visible = false) {
                 args.action === 'click' &&
                     url.origin === 'https://www.youtube.com' &&
                     ['播放', '播放 (k)', 'Play', 'Play (k)'].includes(control.label),
-                function (expected, control, action, value, review) {
-                    if (location.href !== expected) throw Error();
+                function (expected, control, action, value, review, guarded) {
+                    if (guarded && !globalThis.voxtBackground(false)) throw Error();
+                    if (location.href !== expected || globalThis.voxtControls?.href !== expected) {
+                        globalThis.voxtControls = undefined;
+                        throw Error();
+                    }
                     const { nodes, visible, label } = globalThis.voxtControls;
                     const node = nodes[Number(control.id) - 1];
                     if (
@@ -341,7 +250,11 @@ export async function launch(visible = false) {
                 args.action,
                 args.value ?? null,
                 review,
+                visible,
             );
+        } catch (error) {
+            if (proof) reusable = false;
+            throw error;
         } finally {
             clearTimeout(timer);
             signal.removeEventListener('abort', close);
@@ -352,8 +265,12 @@ export async function launch(visible = false) {
         if (!control) throw Error('Read the page before sending.');
         return page(
             false,
-            function (expected, id) {
-                if (location.href !== expected) throw Error();
+            function (expected, id, guarded) {
+                if (guarded && !globalThis.voxtBackground(false)) throw Error();
+                if (location.href !== expected || globalThis.voxtControls?.href !== expected) {
+                    globalThis.voxtControls = undefined;
+                    throw Error();
+                }
                 const { nodes, compose } = globalThis.voxtControls;
                 const node = nodes[Number(id) - 1];
                 const draft = compose(node);
@@ -364,9 +281,11 @@ export async function launch(visible = false) {
             },
             new URL(args.url).href,
             control.id,
+            visible,
         );
     }
     async function resume(origin) {
+        if (!visible || origin !== approvedOrigin || resumed) return false;
         const { frameTree } = await request('Page.getFrameTree');
         const url = new URL(frameTree.frame.url);
         if (url.origin !== origin || url.username || url.password || !/^\/(?:mail|owa)(?:\/|$)/.test(url.pathname))
@@ -392,17 +311,35 @@ export async function launch(visible = false) {
         if (check.result.value !== true) return false;
         const { windowId } = await request('Browser.getWindowForTarget');
         await request('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
-        return url.href;
+        // macOS can acknowledge minimization before the window has finished moving.
+        for (let i = 0; i < 30; i++) {
+            const current = await request('Browser.getWindowForTarget');
+            if (current.windowId !== windowId) return false;
+            if (current.bounds.windowState === 'minimized') {
+                resumed = true;
+                return url.href;
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw Error('Task browser paused. Stop and ask the user to check the task window.');
     }
-    return { run, close, preview, resume };
+    return { run, close, preview, resume, verify };
 }
 
-export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch) {
-    let browser,
+export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels) {
+    let lifetime = new AbortController();
+    let browser, closing, lastRead,
         busy = false;
-    const close = () => {
-        browser?.close();
+    const dispose = () => {
+        lastRead = undefined;
+        if (browser) closing = browser.close();
         browser = undefined;
+        return closing;
+    };
+    const close = () => {
+        lifetime.abort(Error('Task browser closed'));
+        lifetime = new AbortController();
+        return dispose();
     };
     ctx.effect(() => close, 'voxt.task-browser');
     ctx.tools.register(
@@ -437,62 +374,99 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 if (['click', 'fill'].includes(args.action) && (!args.element || !args.label))
                     throw Error('Read the page first and identify a labeled control');
                 if (args.action === 'fill' && !args.value?.trim()) throw Error('Missing field text');
+                const signal = AbortSignal.any([exec.signal, lifetime.signal]);
+                const check = () => signal.throwIfAborted();
+                const start = async (visible) => {
+                    check();
+                    if (closing) await closing;
+                    check();
+                    browser = await launchBrowser(visible, labels, visible ? url.origin : undefined);
+                    try {
+                        check();
+                    } catch (error) {
+                        await dispose();
+                        throw error;
+                    }
+                };
                 busy = true;
+                exec.signal.addEventListener('abort', close, { once: true });
                 try {
-                    exec.signal.throwIfAborted();
+                    check();
                     const approve = async (reason) => {
-                        exec.signal.throwIfAborted();
-                        const decision = await ctx.waterfall(
+                        check();
+                        let cancel;
+                        const interrupted = new Promise((_, reject) => {
+                            cancel = () => reject(signal.reason);
+                            signal.addEventListener('abort', cancel, { once: true });
+                        });
+                        const request = () => ctx.waterfall(
                             scopeTarget(exec.agent, exec.agent),
                             'approval/request',
                             {
                                 agent: exec.agent,
-                                signal: exec.signal,
+                                signal,
                                 toolName: 'voxt_browser',
                                 callId: exec.callId,
                                 reason,
                             },
                             () => Promise.resolve('unavailable'),
                         );
-                        exec.signal.throwIfAborted();
+                        let decision;
+                        try {
+                            decision = await Promise.race([request(), interrupted]);
+                        } finally {
+                            signal.removeEventListener('abort', cancel);
+                        }
+                        check();
                         if (decision !== 'allowed-once') throw Error('Browser action declined. Stop here.');
                     };
                     let review;
-                    const mailbox = ['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com'].includes(url.hostname);
+                    const mailbox = mailboxOrigin(url);
                     const send = /^(?:send(?: mail| email| message| now| and archive)?|schedule send|发送(?:邮件)?|寄出|傳送|送信|enviar)(?:\s*[(（].*)?$/i.test(args.label?.trim());
+                    const previous = lastRead;
+                    lastRead = undefined;
                     if (args.action === 'click' && (mailbox || send)) {
                         const timer = setTimeout(close, 25000);
-                        exec.signal.addEventListener('abort', close, { once: true });
                         try {
                             review = await browser?.preview(args);
                         } finally {
                             clearTimeout(timer);
-                            exec.signal.removeEventListener('abort', close);
                         }
                         if ((!review && send) || (review && Buffer.byteLength(review) > 65000))
                             throw Error(
                                 'Could not verify the recipients and message. Do not send. Return a draft for manual review.',
                             );
                     }
-                    await approve(review ? 'voxt-mail-send:' + review : 'voxt-browser-action');
+                    const proof = args.action === 'read' ? await browser?.verify?.(url, signal) : undefined;
+                    await approve(review ? 'voxt-mail-send:' + review :
+                        proof ? 'voxt-browser-read:' + url.origin : 'voxt-browser-action');
+                    check();
                     if (!browser && args.action !== 'open') throw Error('Open the task browser first');
-                    browser ??= await launchBrowser();
+                    if (!browser) await start(false);
                     try {
-                        const result = await browser.run(args, exec.signal, review);
-                        if (!result?.login) return result;
-                        close();
+                        const result = await browser.run(args, signal, review, proof);
+                        check();
+                        if (!result?.login) {
+                            if (args.action !== 'read') return result;
+                            lastRead = { url: url.href, result };
+                            if (previous?.url === url.href && previous.result === result)
+                                return 'Page unchanged. Use the previous snapshot or stop.';
+                            return result;
+                        }
+                        if (!mailbox || new URL(result.login).origin !== url.origin) throw Error('Unexpected mailbox login.');
+                        await dispose();
                         await approve('voxt-mail-login');
-                        browser = await launchBrowser(true);
+                        await start(true);
                         try {
-                            await browser.run({ action: 'open', url: result.login }, exec.signal);
-                            exec.signal.addEventListener('abort', close, { once: true });
+                            await browser.run({ action: 'open', url: result.login }, signal);
                             await approve('voxt-mail-resume');
                             let mailbox;
                             for (let attempt = 0; attempt < 3; attempt++) {
-                                exec.signal.throwIfAborted();
+                                check();
                                 const timer = setTimeout(close, 25000);
                                 try {
                                     mailbox = await browser.resume(url.origin);
+                                    check();
                                 } finally {
                                     clearTimeout(timer);
                                 }
@@ -515,14 +489,13 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         } catch (error) {
                             close();
                             throw error;
-                        } finally {
-                            exec.signal.removeEventListener('abort', close);
                         }
                     } catch (error) {
                         if (exec.signal.aborted || error.message === 'Task browser closed') close();
                         throw error;
                     }
                 } finally {
+                    exec.signal.removeEventListener('abort', close);
                     busy = false;
                 }
             },
