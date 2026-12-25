@@ -21,8 +21,10 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     TypeAdapter,
     ValidationError,
+    model_serializer,
     model_validator,
 )
 
@@ -153,7 +155,10 @@ class GateConfig(BaseModel):
     minimum_paired_coverage are all set, thresholds_confirmed_by and
     thresholds_confirmed_on name who confirmed them (after an independent
     judge check and an A/A test on the frozen dataset), required_view is
-    model_only and required_cases_sha256 names the cases.
+    model_only, and required_cases_sha256, required_split and
+    required_scoring_protocol name the cases, the split and the protocol.
+    The values themselves are the team's to choose: a limit so loose that it
+    never fails switches its test off, and nothing here caps it.
     """
 
     # Written by hand: a misspelled threshold must fail, not silently stay unset.
@@ -183,10 +188,23 @@ class GateConfig(BaseModel):
     required_cases_sha256: str | None = None
     required_scoring_protocol: str | None = None
     required_view: Literal["legacy", "model_only", "audit_only"] | None = None
+    required_split: Split | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_unset_split(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        """A configuration that pins no split serializes as it did before the split could be pinned."""
+        data: dict[str, object] = handler(self)
+        if data.get("required_split") is None:
+            data.pop("required_split", None)
+        else:
+            pass
+        return data
 
     @model_validator(mode="after")
     def check_enforcement(self) -> GateConfig:
-        # A binding verdict must never rest on the noise test alone, on unmeasured coverage, on another view than the formal one or on cases nobody pinned.
+        # A binding verdict must never rest on the noise test alone, on unmeasured coverage, on another view than the formal one, or on cases, a split or a protocol nobody pinned.
         missing = [
             name
             for name, value in (
@@ -203,14 +221,19 @@ class GateConfig(BaseModel):
                     self.required_view if self.required_view == "model_only" else None,
                 ),
                 ("required_cases_sha256", (self.required_cases_sha256 or "").strip()),
+                ("required_split", self.required_split),
+                (
+                    "required_scoring_protocol",
+                    (self.required_scoring_protocol or "").strip(),
+                ),
             )
             if value is None or value == ""
         ]
         if self.mode == "enforce" and missing:
             raise ValueError(
                 f"enforce needs {', '.join(missing)}; until the team sets and confirms "
-                "every fixed threshold and pins the formal view and the cases, the "
-                "gate runs as dry_run"
+                "every fixed threshold and pins the formal view, the cases, the split "
+                "and the scoring protocol, the gate runs as dry_run"
             )
         else:
             return self
@@ -930,18 +953,11 @@ def render_gate(report: GateReport) -> str:
     return "\n".join(lines)
 
 
-def check_config(config: GateConfig, runs: list[ScoredRun]) -> None:
-    """Refuse runs the configuration does not allow to be compared."""
+def check_config(config: GateConfig, runs: list[ScoredRun], split: Split) -> None:
+    """Refuse runs the configuration does not allow to be compared, or a split it does not allow."""
     protocols = {run.configuration.scoring_protocol for run in runs}
     views = {run.view for run in runs}
-    if config.required_scoring_protocol is not None and protocols != {
-        config.required_scoring_protocol
-    }:
-        raise ValueError(
-            f"the gate requires scoring {config.required_scoring_protocol}, the runs "
-            f"used {sorted(str(p) for p in protocols)}"
-        )
-    elif config.required_view == "audit_only":
+    if config.required_view == "audit_only":
         raise ValueError(
             "audit_only is not a gate view: it measures the audit on its own labels, "
             "not a reviewer change"
@@ -950,6 +966,17 @@ def check_config(config: GateConfig, runs: list[ScoredRun]) -> None:
         raise ValueError(
             f"the gate requires the {config.required_view} view, the runs were read "
             f"in {sorted(views)}"
+        )
+    elif config.required_split is not None and split != config.required_split:
+        raise ValueError(
+            f"the gate requires the {config.required_split} split, not {split}"
+        )
+    elif config.required_scoring_protocol is not None and protocols != {
+        config.required_scoring_protocol
+    }:
+        raise ValueError(
+            f"the gate requires scoring {config.required_scoring_protocol}, the runs "
+            f"used {sorted(str(p) for p in protocols)}"
         )
     elif config.required_dataset_version is not None and any(
         run.configuration.dataset.version != config.required_dataset_version
@@ -1035,7 +1062,7 @@ def evaluate_gate(
     Coverage is the share of the dataset's cases in the split that every run completed. A rescored run leaves cases it could not score out of cases.json, and views.json lists no row for them, so the runs alone would overstate it. Without the dataset, or with runs that record no fingerprint of the cases they were scored on, it is not computable, and a configured minimum is refused.
     """
     runs = [*baseline, *candidate]
-    check_config(config, runs)
+    check_config(config, runs, split)
     unfingerprinted = [
         run.name for run in runs if not run.configuration.dataset.cases_sha256
     ]

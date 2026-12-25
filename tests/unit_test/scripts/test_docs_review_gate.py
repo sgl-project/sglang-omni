@@ -316,7 +316,7 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
         json.dumps([case.model_dump(mode="json") for case in cases]), encoding="utf-8"
     )
 
-    # enforce binds only with every fixed threshold set and confirmed and the formal view and the cases pinned; the coverage minimum needs --cases.
+    # enforce binds only with every fixed threshold set and confirmed, and the formal view, the cases, the split and the protocol pinned; the coverage minimum needs --cases.
     enforce = tmp_path / "enforce.json"
     enforce.write_text(
         json.dumps(
@@ -329,6 +329,8 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
                 "minimum_paired_coverage": 0.9,
                 "required_view": "model_only",
                 "required_cases_sha256": fingerprint,
+                "required_split": "held_out",
+                "required_scoring_protocol": "evidence-v2",
             }
         ),
         encoding="utf-8",
@@ -482,8 +484,16 @@ def test_fixed_limits_apply_on_top_of_the_noise(tmp_path: Path) -> None:
         (GateConfig(required_view="audit_only"), "not a gate view"),
         (GateConfig(required_dataset_version="v1.3"), "requires dataset"),
         (GateConfig(required_cases_sha256="other"), "required cases"),
+        (GateConfig(required_split="calibration"), "requires the calibration split"),
     ],
-    ids=["protocol", "view", "audit view", "dataset version", "cases and labels"],
+    ids=[
+        "protocol",
+        "view",
+        "audit view",
+        "dataset version",
+        "cases and labels",
+        "split",
+    ],
 )
 def test_the_configuration_refuses_runs_it_cannot_compare(
     tmp_path: Path, config: GateConfig, message: str
@@ -1594,13 +1604,15 @@ ENFORCE_THRESHOLDS = {
     "maximum_false_positive_rise_per_case": 0.1,
     "minimum_paired_coverage": 0.9,
 }
-# Who confirmed the thresholds, and the formal view and the cases a binding verdict needs.
+# Who confirmed the thresholds, and the formal view, the cases, the split and the protocol a binding verdict needs.
 ENFORCE_CONFIRMED = {
     "mode": "enforce",
     "thresholds_confirmed_by": "maintainer",
     "thresholds_confirmed_on": "2027-01-01",
     "required_view": "model_only",
     "required_cases_sha256": VIEW_DATASET["cases_sha256"],
+    "required_split": "held_out",
+    "required_scoring_protocol": "evidence-v2",
 }
 
 
@@ -1722,6 +1734,42 @@ def test_enforce_binds_only_the_formal_view_on_pinned_cases(
     assert enforced_gate(tmp_path / "legacy", pinned, view="legacy") == 1
     assert not (tmp_path / "legacy" / "gate").exists()
     assert enforced_gate(tmp_path / "formal", pinned) == 0
+
+
+@pytest.mark.parametrize(
+    ("pin", "value"),
+    [
+        ("required_split", None),
+        ("required_scoring_protocol", None),
+        ("required_scoring_protocol", " "),
+    ],
+    ids=["split unset", "protocol unset", "protocol blank"],
+)
+def test_enforce_binds_only_on_the_split_and_the_protocol_it_pins(
+    tmp_path: Path, pin: str, value: str | None
+) -> None:
+    """enforce bound a verdict on whichever split --split named, the calibration split a reviewer may be tuned on included, and on runs of whichever scoring protocol they were scored with, since a configuration could leave both unpinned."""
+    fingerprint = dataset_fingerprint(dataset_cases())
+    settings = {
+        **ENFORCE_CONFIRMED,
+        **ENFORCE_THRESHOLDS,
+        "required_cases_sha256": fingerprint,
+        pin: value,
+    }
+
+    with pytest.raises(ValidationError, match=f"enforce needs {pin};"):
+        GateConfig.model_validate(settings)
+    # Under a configuration that pins both, another split is refused before any verdict.
+    pinned = json.dumps(
+        {
+            **ENFORCE_CONFIRMED,
+            **ENFORCE_THRESHOLDS,
+            "required_cases_sha256": fingerprint,
+        }
+    )
+    assert enforced_gate(tmp_path / "dev", pinned, "--split", "calibration") == 1
+    assert not (tmp_path / "dev" / "gate").exists()
+    assert enforced_gate(tmp_path / "holdout", pinned) == 0
 
 
 @pytest.mark.parametrize(
