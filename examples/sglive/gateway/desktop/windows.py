@@ -538,7 +538,8 @@ def matching_windows(name: str) -> list[int]:
     """Find user-visible top-level windows for an application."""
     wanted = app_name_key(name)
     applications: list[int] = []
-    process_names: dict[int, tuple[str, str]] = {}
+    short_matches: dict[str, list[int]] = {}
+    process_names: dict[int, tuple[str, str, str]] = {}
     descriptions: dict[str, str] = {}
     snapshot: dict[int, str] | None = None
     shell_window = user32.GetShellWindow()
@@ -567,12 +568,13 @@ def matching_windows(name: str) -> list[int]:
             path = process_executable(process_id)
             if path:
                 if path not in descriptions:
-                    descriptions[path] = app_name_key(executable_description(path))
+                    descriptions[path] = executable_description(path).strip()
                 else:
                     pass
                 process_names[process_id] = (
                     app_name_key(os.path.basename(path)),
                     descriptions[path],
+                    path,
                 )
             else:
                 if snapshot is None:
@@ -582,12 +584,16 @@ def matching_windows(name: str) -> list[int]:
                 process_names[process_id] = (
                     app_name_key(snapshot.get(process_id, "")),
                     "",
+                    "",
                 )
-        executable, description = process_names[process_id]
-        matches_name = wanted in (executable, description)
+        executable, description, path = process_names[process_id]
+        matches_name = wanted in (executable, app_name_key(description))
+        matches_first_word = (
+            bool(description) and wanted == description.split(maxsplit=1)[0].casefold()
+        )
         # Note (CruxZhou): Chromium's installed web apps share the browser process but have their own _crx_ app IDs.
         if (
-            matches_name
+            (matches_name or matches_first_word)
             and executable in CHROMIUM_BROWSERS
             and (
                 title.partition(" - ")[0].casefold() == "sglive"
@@ -595,16 +601,17 @@ def matching_windows(name: str) -> list[int]:
             )
         ):
             pass
-        elif matches_name:
-            applications.append(window)
-        elif (
-            wanted == "steam"
-            and executable == "steamwebhelper"
-            and window_app_id(window).casefold() == "valve.steam.client"
+        elif wanted == "steam" and executable == "steamwebhelper":
+            if window_app_id(window).casefold() == "valve.steam.client":
+                applications.append(window)
+            else:
+                pass
+        elif matches_name or (
+            executable in PACKAGED_APP_HOSTS and app_name_key(title) == wanted
         ):
             applications.append(window)
-        elif executable in PACKAGED_APP_HOSTS and app_name_key(title) == wanted:
-            applications.append(window)
+        elif path and matches_first_word and executable not in PACKAGED_APP_HOSTS:
+            short_matches.setdefault(os.path.normcase(path), []).append(window)
         else:
             pass
         return True
@@ -613,8 +620,12 @@ def matching_windows(name: str) -> list[int]:
     try:
         if not user32.EnumWindows(collect, 0):
             raise PlaywrightError("Could not enumerate open windows")
-        else:
+        elif applications:
             return applications
+        elif len(short_matches) == 1:
+            return next(iter(short_matches.values()))
+        else:
+            return []
     finally:
         comtypes.CoUninitialize()
 

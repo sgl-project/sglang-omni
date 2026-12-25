@@ -2915,9 +2915,29 @@ def test_windows_app_lookup_uses_executable_description_and_app_identity(
     assert windows_desktop.matching_windows("calc") == [70]
     assert windows_desktop.matching_windows("File Explorer") == [50]
     assert windows_desktop.matching_windows("OBS Studio") == [90]
+    assert windows_desktop.matching_windows("OBS") == [90]
+    assert windows_desktop.matching_windows("OB") == []
     assert windows_desktop.matching_windows("Visual Studio Code") == [80]
     assert windows_desktop.matching_windows("Example Editor") == [120]
     assert windows_desktop.matching_windows("Steam") == [100]
+    titles.pop(100)
+    assert windows_desktop.matching_windows("Steam") == []
+
+    titles[130] = "A second OBS Studio window"
+    binaries[130] = binaries[90]
+    assert windows_desktop.matching_windows("OBS") == [90, 130]
+
+    titles[140] = "Obsidian"
+    binaries[140] = "obsidian.exe"
+    descriptions[binaries[140]] = "Obsidian Notes"
+    assert windows_desktop.matching_windows("OBS") == [90, 130]
+
+    titles[150] = "Other recording software"
+    binaries[150] = r"C:\OtherApp\obs64.exe"
+    descriptions[binaries[150]] = "OBS Recorder"
+    assert windows_desktop.matching_windows("OBS") == []
+    assert windows_desktop.matching_windows("OBS Studio") == [90, 130]
+
     titles.pop(60)
     assert windows_desktop.matching_windows("Chrome") == []
 
