@@ -773,6 +773,7 @@ const shown = (id) => getElement(id).textContent;
 const row = () => getElement("activity").children[0].children.map(part => part.textContent);
 const click = { action: "click", element: "Open" };
 activeWs.onopen();
+assert.deepEqual(sent, [{ type: "hello", language: "zh" }]);
 emitAt(1, { type: "user_text", text: "打开文档", partial: false });
 emitAt(1.5, { type: "task", text: "打开文档", route: "look" });
 emitAt(2, { type: "action_started", action_id: 1, action: click });
@@ -782,7 +783,8 @@ choose("en");
 assert.deepEqual([shown("taskState"), shown("confirmText"), shown("mic")], ["Waiting for your confirmation", "Allow this action: Click “Open”?", "🎤 Start talking"]);
 assert.deepEqual(row().slice(0, 2), ["Click “Open”", "Waiting for confirmation"]);
 assert.deepEqual([shown("task"), shown("heard"), getElement("captions").children.at(-1).textContent], ["打开文档", "打开文档", "You: 打开文档"]);
-assert.deepEqual([sent.length, activeWs.readyState, sandbox.localStorage.language], [sentBefore, 1, "en"]);
+assert.deepEqual(sent.slice(sentBefore), [{ type: "hello", language: "en" }]);
+assert.deepEqual([activeWs.readyState, sandbox.localStorage.language], [1, "en"]);
 
 // The task that was running before the change goes on, and its earlier texts can change back.
 getElement("yes").onclick();
