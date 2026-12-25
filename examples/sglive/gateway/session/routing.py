@@ -751,7 +751,6 @@ class Routing:
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
-            shortcut = instant(text)
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -759,7 +758,7 @@ class Routing:
                 SPECULATE
                 and not CLIENT
                 and progress is None
-                and shortcut is None
+                and instant(text) is None
                 and not (self.task and not self.task.done())
             ):
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
@@ -794,14 +793,7 @@ class Routing:
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if (
-                        self.listen_ahead
-                        and progress is None
-                        and (
-                            shortcut is None
-                            or shortcut["action"] != "click_taskbar_app"
-                        )
-                    ):
+                    if self.listen_ahead and progress is None:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
@@ -1139,7 +1131,6 @@ class Routing:
             return
         started = time.perf_counter()
         result = {"status": "succeeded"}
-        answer = ""
         try:
             if CLIENT:
                 outcome, message = await self.act_on_client(action)
@@ -1178,15 +1169,6 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
-            elif kind == "click_taskbar_app":
-                name = action["name"]
-                result["desktop_point"] = await page.click_taskbar_app(name, target)
-                result["execution_method"] = "taskbar_button"
-                answer = (
-                    f"已点击任务栏上的 {name} 图标。"
-                    if CJK_CHARACTER.search(self.task_text or "")
-                    else f"Clicked the {name} taskbar icon."
-                )
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
@@ -1234,7 +1216,7 @@ class Routing:
             {
                 "type": "done",
                 "status": "completed",
-                "answer": answer,
+                "answer": "",
                 "dictation": self.dictating,
             }
         )

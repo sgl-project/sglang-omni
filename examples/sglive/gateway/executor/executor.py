@@ -1298,6 +1298,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     await asyncio.sleep(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
                                 focus = self.page.focus(fence)
+                            elif entry is not None and "taskbar_runtime_id" in entry:
+                                if action["action"] != "click" or action.get(
+                                    "modifiers"
+                                ):
+                                    raise PlaywrightError(
+                                        "Use a single click on a listed taskbar button"
+                                    )
+                                else:
+                                    desktop_point = (
+                                        await self.page.click_taskbar_button(
+                                            entry,
+                                            fence,
+                                            lambda: self.may_act.is_set()
+                                            and not self.stopped.is_set(),
+                                        )
+                                    )
+                                    execution_method = "taskbar_button"
                             else:
                                 async with released_on_cancel(self.page):
                                     if (

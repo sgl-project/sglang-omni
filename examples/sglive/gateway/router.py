@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import re
 import string
-import sys
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
@@ -339,14 +338,6 @@ OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12
 ENGLISH_OPEN = re.compile(
     r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
 )
-TASKBAR_CLICK = re.compile(
-    r"(?:(?:请|帮我)?\s*"
-    r"(?:点击|点一下|点开|点到|点)\s*任务栏(?:里面的|里的|上的|中的|的)?\s*"
-    r"([^\W_][\w .+&-]{0,39}?)(?:\s*(?:的)?图标)?"
-    r"|(?:please\s+)?click\s+(?:the\s+)?"
-    r"([^\W_][\w .+&-]{0,39}?)(?:\s+icon)?\s+on\s+the\s+taskbar)",
-    re.IGNORECASE,
-)
 MACOS_APPS: dict[str, str] = {
     "文本编辑": "TextEdit",
     "记事本": "TextEdit",
@@ -475,16 +466,6 @@ def instant(text: str) -> dict[str, str | int] | None:
     elif match := ENGLISH_ARROW.match(phrase):
         direction = match.group(1) or match.group(2)
         return {"action": "press_key", "key": ARROWS[direction.lower()]}
-    elif (
-        DESKTOP
-        and not CLIENT
-        and not MACOS
-        and sys.platform == "win32"
-        and (match := TASKBAR_CLICK.fullmatch(phrase))
-    ):
-        name = " ".join((match[1] or match[2]).split())
-        browser = re.fullmatch(r"(Edge|Chrome)\s*浏览器", name, re.IGNORECASE)
-        return {"action": "click_taskbar_app", "name": browser[1] if browser else name}
     elif (
         DESKTOP
         and (match := OPEN.match(phrase))

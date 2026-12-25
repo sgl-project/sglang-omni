@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import re
 from concurrent.futures import ThreadPoolExecutor
 
 import comtypes
@@ -14,11 +13,6 @@ from comtypes.gen import UIAutomationClient as UIA  # noqa: E402
 
 MAX_ELEMENTS = 60
 MAX_NAME = 40
-TASKBAR_STATUS = re.compile(
-    r"(?:\s*[-–]\s*\d+\s*(?:个\s*运行窗口|running windows?)"
-    r"|\s*[，,(]?\s*(?:已固定|pinned)\)?)+\s*$",
-    re.IGNORECASE,
-)
 ROLES = {
     UIA.UIA_ButtonControlTypeId: "button",
     UIA.UIA_MenuItemControlTypeId: "menu",
@@ -88,6 +82,14 @@ def setup() -> None:
         UIA.UIA_SelectionItemIsSelectedPropertyId,
     ):
         request.AddProperty(prop)
+    taskbar_request = automation.CreateCacheRequest()
+    for prop in (
+        UIA.UIA_NamePropertyId,
+        UIA.UIA_ControlTypePropertyId,
+        UIA.UIA_AutomationIdPropertyId,
+        UIA.UIA_BoundingRectanglePropertyId,
+    ):
+        taskbar_request.AddProperty(prop)
     focus_request = automation.CreateCacheRequest()
     for prop in (
         UIA.UIA_ControlTypePropertyId,
@@ -114,6 +116,7 @@ def setup() -> None:
     STATE.update(
         automation=automation,
         request=request,
+        taskbar_request=taskbar_request,
         focus_request=focus_request,
         condition=condition,
     )
@@ -220,67 +223,61 @@ def read(window: int) -> list[dict]:
     return elements
 
 
-def taskbar_point(window: int, names: set[str]) -> tuple[int, int] | None:
-    """Return the point of the single named app button that is actually under it."""
+def taskbar_controls(window: int) -> list[dict]:
+    """List app buttons exposed by the taskbar UI Automation provider."""
     if not STATE:
         setup()
     else:
         pass
-    automation = STATE["automation"]
-    request = automation.CreateCacheRequest()
-    for prop in (
-        UIA.UIA_NamePropertyId,
-        UIA.UIA_AutomationIdPropertyId,
-        UIA.UIA_BoundingRectanglePropertyId,
-    ):
-        request.AddProperty(prop)
-    condition = automation.CreateAndCondition(
-        automation.CreateOrCondition(
-            automation.CreatePropertyCondition(
-                UIA.UIA_ControlTypePropertyId, UIA.UIA_ButtonControlTypeId
-            ),
-            automation.CreatePropertyCondition(
-                UIA.UIA_ControlTypePropertyId, UIA.UIA_SplitButtonControlTypeId
-            ),
-        ),
-        automation.CreateAndCondition(
-            automation.CreatePropertyCondition(UIA.UIA_IsOffscreenPropertyId, False),
-            automation.CreatePropertyCondition(UIA.UIA_IsEnabledPropertyId, True),
-        ),
+    root = STATE["automation"].ElementFromHandle(window)
+    found = root.FindAllBuildCache(
+        UIA.TreeScope_Descendants, STATE["condition"], STATE["taskbar_request"]
     )
-    root = automation.ElementFromHandle(window)
-    elements = root.FindAllBuildCache(UIA.TreeScope_Descendants, condition, request)
-    matches = []
-    for index in range(elements.Length):
-        element = elements.GetElement(index)
-        name = " ".join(
-            (element.CachedName or "").replace("\u200b", "").casefold().split()
-        )
-        name = TASKBAR_STATUS.sub("", name)
-        if (element.CachedAutomationId or "").startswith("Appid:") and name in names:
-            matches.append(element)
+    controls = []
+    for index in range(found.Length):
+        button = found.GetElement(index)
+        automation_id = button.CachedAutomationId or ""
+        if (
+            not automation_id.startswith("Appid:")
+            or ROLES[button.CachedControlType] != "button"
+        ):
+            continue
         else:
             pass
-    if len(matches) != 1:
-        return None
-    else:
-        (button,) = matches
-    rect = button.CachedBoundingRectangle
-    if rect.left >= rect.right or rect.top >= rect.bottom:
-        return None
-    else:
-        point = UIA.tagPOINT(
-            (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
-        )
-    hit = automation.ElementFromPoint(point)
+        name = " ".join((button.CachedName or "").split())
+        rect = button.CachedBoundingRectangle
+        runtime_id = tuple(button.GetRuntimeId() or ())
+        if name and runtime_id and rect.left < rect.right and rect.top < rect.bottom:
+            controls.append(
+                {
+                    "role": "button",
+                    "name": f"Taskbar: {name}",
+                    "rect": (rect.left, rect.top, rect.right, rect.bottom),
+                    "taskbar_id": automation_id,
+                    "taskbar_runtime_id": runtime_id,
+                }
+            )
+        else:
+            pass
+    return controls
+
+
+def taskbar_button_matches(
+    point: tuple[int, int], automation_id: str, runtime_id: tuple[int, ...]
+) -> bool:
+    """Check the current UI Automation element at a listed button's center."""
+    automation = STATE["automation"]
+    hit = automation.ElementFromPoint(UIA.tagPOINT(*point))
     while hit:
-        if automation.CompareElements(hit, button):
-            return point.x, point.y
-        elif automation.CompareElements(hit, root):
-            break
+        if tuple(hit.GetRuntimeId() or ()) == runtime_id:
+            return (
+                hit.CurrentAutomationId == automation_id
+                and hit.CurrentIsEnabled
+                and not hit.CurrentIsOffscreen
+            )
         else:
             hit = automation.RawViewWalker.GetParentElement(hit)
-    return None
+    return False
 
 
 if __name__ == "__main__":

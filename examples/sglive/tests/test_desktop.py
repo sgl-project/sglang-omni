@@ -2735,6 +2735,7 @@ def test_windows_elements_retries_after_transient_uia_error(
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
     page.foreground = lambda: 42
+    monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=0))
 
     assert asyncio.run(page.elements()) == []
     assert 42 not in page.no_controls
@@ -2755,6 +2756,7 @@ def test_windows_elements_skips_zero_foreground_handle(
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
     page.foreground = lambda: 0
+    monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=0))
 
     assert asyncio.run(page.elements()) == []
     assert 0 not in page.no_controls
@@ -2774,6 +2776,7 @@ def test_windows_elements_caches_empty_result_from_successful_read(
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
     page.foreground = lambda: 99
+    monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=0))
 
     assert asyncio.run(page.elements()) == []
     assert 99 in page.no_controls
@@ -2812,7 +2815,7 @@ def test_windows_pointer_tracks_the_last_successful_capture(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows window enumeration")
-def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
+def test_windows_app_lookup_uses_executable_description_and_app_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     titles = {
@@ -2827,6 +2830,7 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
         90: "OBS 32.0",
         100: "Steam",
         110: "Steam helper dialog",
+        120: "An unrelated document",
     }
     binaries = {
         10: "explorer.exe",
@@ -2840,6 +2844,7 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
         90: "obs64.exe",
         100: "steamwebhelper.exe",
         110: "steamwebhelper.exe",
+        120: "different-name.exe",
     }
 
     def enumerate_windows(collect, context: int) -> bool:
@@ -2884,6 +2889,17 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
         windows_desktop.kernel32, "QueryFullProcessImageNameW", get_executable
     )
     monkeypatch.setattr(windows_desktop.kernel32, "CloseHandle", Mock())
+    descriptions = {
+        "obs64.exe": "OBS Studio",
+        "Code.exe": "Visual Studio Code",
+        "steamwebhelper.exe": "Steam Client WebHelper",
+        "different-name.exe": "Example Editor",
+    }
+    monkeypatch.setattr(
+        windows_desktop,
+        "executable_description",
+        lambda path: descriptions.get(path, ""),
+    )
     monkeypatch.setattr(
         windows_desktop,
         "window_app_id",
@@ -2899,50 +2915,85 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
     assert windows_desktop.matching_windows("calc") == [70]
     assert windows_desktop.matching_windows("File Explorer") == [50]
     assert windows_desktop.matching_windows("OBS Studio") == [90]
-    assert windows_desktop.matching_windows("VS Code") == [80]
+    assert windows_desktop.matching_windows("Visual Studio Code") == [80]
+    assert windows_desktop.matching_windows("Example Editor") == [120]
     assert windows_desktop.matching_windows("Steam") == [100]
     titles.pop(60)
     assert windows_desktop.matching_windows("Chrome") == []
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar UI Automation")
-@pytest.mark.parametrize("case", ["exact", "duplicate", "covered", "missing"])
-def test_windows_taskbar_point_requires_a_unique_matching_app_button(
-    monkeypatch: pytest.MonkeyPatch, case: str
+def test_windows_taskbar_controls_use_the_shell_labels(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    root, unrelated = Mock(), Mock()
     button = Mock(
-        CachedName="OBS Studio - 1 个运行窗口 已固定",
-        CachedAutomationId="Appid: OBS",
+        CachedName="Example Editor - 1 running window",
+        CachedControlType=uia.UIA.UIA_ButtonControlTypeId,
+        CachedAutomationId="Appid: Example",
         CachedBoundingRectangle=Mock(left=200, top=920, right=244, bottom=960),
     )
-    buttons = [
-        Mock(CachedName="OBS Studio", CachedAutomationId="TrayIcon"),
-        Mock(CachedName="OBS Studio Guide", CachedAutomationId="Appid: Guide"),
-        Mock(CachedName="Visual Studio Code", CachedAutomationId="Appid: VS Code"),
-    ]
-    if case != "missing":
-        buttons.append(button)
-    if case == "duplicate":
-        buttons.append(button)
+    button.GetRuntimeId.return_value = [1, 2]
+    tray = Mock(CachedAutomationId="TrayIcon")
+    root = Mock()
     root.FindAllBuildCache.return_value = Mock(
-        Length=len(buttons), GetElement=buttons.__getitem__
+        Length=2, GetElement=[tray, button].__getitem__
     )
-    automation = Mock(
-        ElementFromHandle=Mock(return_value=root),
-        ElementFromPoint=Mock(return_value=unrelated if case == "covered" else button),
-        CompareElements=lambda left, right: left is right,
+    automation = Mock(ElementFromHandle=Mock(return_value=root))
+    monkeypatch.setattr(
+        uia,
+        "STATE",
+        {
+            "automation": automation,
+            "condition": Mock(),
+            "taskbar_request": Mock(),
+        },
     )
-    automation.RawViewWalker.GetParentElement.return_value = root
-    monkeypatch.setattr(uia, "STATE", {"automation": automation})
 
-    assert uia.taskbar_point(1, {"obs", "obs studio"}) == (
-        (222, 940) if case == "exact" else None
+    assert uia.taskbar_controls(20) == [
+        {
+            "role": "button",
+            "name": "Taskbar: Example Editor - 1 running window",
+            "rect": (200, 920, 244, 960),
+            "taskbar_id": "Appid: Example",
+            "taskbar_runtime_id": (1, 2),
+        }
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar UI Automation")
+@pytest.mark.parametrize("visible", [False, True])
+def test_windows_elements_include_visible_taskbar_buttons_for_a_window_without_controls(
+    monkeypatch: pytest.MonkeyPatch,
+    visible: bool,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.foreground = Mock(return_value=42)
+    page.no_controls = {42}
+    page.mouse = types.SimpleNamespace(size=(1280, 960))
+    button = {"name": "Taskbar: Example Editor", "rect": (200, 920, 244, 960)}
+    read = Mock(return_value=[button])
+    monkeypatch.setattr(uia, "taskbar_controls", read)
+    monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=20))
+    monkeypatch.setattr(
+        windows_desktop, "taskbar_owns_point", Mock(return_value=visible)
     )
+
+    assert asyncio.run(page.elements()) == ([button] if visible else [])
+    read.assert_called_once_with(20)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar click")
-@pytest.mark.parametrize("case", ["click", "wrong-window", "covered", "unresolved"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "click",
+        "wrong-window",
+        "covered",
+        "covered-after-check",
+        "different-button",
+        "interrupted",
+    ],
+)
 def test_windows_taskbar_click_only_uses_the_verified_point(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -2952,28 +3003,98 @@ def test_windows_taskbar_click_only_uses_the_verified_point(
     monkeypatch.setattr(
         page, "foreground", Mock(return_value=19 if case == "wrong-window" else 10)
     )
-    hit = Mock(return_value=None if case == "unresolved" else (222, 940))
-    monkeypatch.setattr(uia, "taskbar_point", hit)
+    hit_button = Mock(
+        CurrentAutomationId=(
+            "Appid: Example" if case != "different-button" else "Appid: Other"
+        ),
+        CurrentIsEnabled=True,
+        CurrentIsOffscreen=False,
+    )
+    hit_button.GetRuntimeId.return_value = [1, 2]
+    automation = Mock(ElementFromPoint=Mock(return_value=hit_button))
+    monkeypatch.setattr(uia, "STATE", {"automation": automation})
     monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=20))
-    monkeypatch.setattr(
-        windows_desktop.user32, "WindowFromPoint", Mock(return_value=21)
-    )
-    monkeypatch.setattr(
-        windows_desktop.user32,
-        "GetAncestor",
-        Mock(return_value=22 if case == "covered" else 20),
-    )
+    ownership = Mock(side_effect=[case != "covered", case != "covered-after-check"])
+    monkeypatch.setattr(windows_desktop, "taskbar_owns_point", ownership)
+    button = {
+        "rect": (200, 920, 244, 960),
+        "name": "Taskbar: Example Editor",
+        "taskbar_id": "Appid: Example",
+        "taskbar_runtime_id": (1, 2),
+    }
+    can_click = Mock(return_value=case != "interrupted")
 
     if case == "click":
-        assert asyncio.run(page.click_taskbar_app("OBS", 10)) == (222, 940)
+        assert asyncio.run(page.click_taskbar_button(button, 10, can_click)) == (
+            222,
+            940,
+        )
         page.mouse.controller.click.assert_called_once_with(
             windows_desktop.mouse.Button.left
         )
     else:
         with pytest.raises(PlaywrightError, match="taskbar button"):
-            asyncio.run(page.click_taskbar_app("OBS", 10))
+            asyncio.run(page.click_taskbar_button(button, 10, can_click))
         page.mouse.controller.click.assert_not_called()
-    hit.assert_called_once_with(20, {"obs", "obs64", "obs studio"})
+    if case == "covered":
+        automation.ElementFromPoint.assert_not_called()
+    else:
+        automation.ElementFromPoint.assert_called_once()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar executor")
+@pytest.mark.parametrize("numbered", [False, True])
+def test_windows_executor_verifies_listed_taskbar_buttons_and_keeps_coordinate_clicks(
+    monkeypatch: pytest.MonkeyPatch, numbered: bool
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.foreground = Mock(return_value=10)
+    page.leave_system_prompts = Mock()
+    page.mouse = types.SimpleNamespace(size=(1280, 800), click=AsyncMock())
+    page.click_taskbar_button = AsyncMock(return_value=(222, 775))
+    page.title = AsyncMock(return_value="Example window")
+    button = {
+        "role": "button",
+        "rect": (200, 750, 244, 800),
+        "name": "Taskbar: Example Editor",
+        "taskbar_runtime_id": (1, 2),
+    }
+    page.elements = AsyncMock(return_value=[button] if numbered else [])
+    image = io.BytesIO()
+    Image.new("RGB", (64, 40)).save(image, "JPEG")
+    page.screenshot = AsyncMock(return_value=image.getvalue())
+    emit = AsyncMock()
+    agent = Executor("https://example.org/v1", "test", Tabs([page]), emit, AsyncMock())
+    agent.may_act.set()
+    replies = iter(
+        ["click #1\n" if numbered else "click 173 969 Canvas\n", "done ok\n"]
+    )
+
+    async def deltas(
+        client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncIterator[str]:
+        if numbered:
+            assert "#1 button Taskbar: Example Editor" in text
+        else:
+            assert "Taskbar:" not in text
+        yield next(replies)
+
+    monkeypatch.setattr(agent, "deltas", deltas)
+    assert asyncio.run(agent.run("Choose the target")) == "ok"
+    if numbered:
+        page.click_taskbar_button.assert_awaited_once()
+        assert page.click_taskbar_button.await_args.args[:2] == (button, 10)
+        page.mouse.click.assert_not_awaited()
+        assert any(
+            call.args[0].get("execution_method") == "taskbar_button"
+            for call in emit.await_args_list
+        )
+    else:
+        page.mouse.click.assert_awaited_once()
+        page.click_taskbar_button.assert_not_awaited()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
@@ -3065,7 +3186,12 @@ def test_windows_open_app_falls_back_to_start_search(
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     monkeypatch.setattr(page, "leave_system_prompts", Mock())
     page.keyboard = AsyncMock()
-    page.foreground = Mock(side_effect=[10, 10, 20, 41, 43, 43])
+    needs_browser_verification = name == "Chrome"
+    page.foreground = Mock(
+        side_effect=(
+            [10, 10, 20, 41, 43, 43] if needs_browser_verification else [10, 10, 20, 43]
+        )
+    )
     match_windows = Mock(side_effect=[[], [], [43]])
     monkeypatch.setattr(windows_desktop, "matching_windows", match_windows)
     activate = Mock()
@@ -3079,7 +3205,9 @@ def test_windows_open_app_falls_back_to_start_search(
         "enter",
     ]
     page.keyboard.type_keys.assert_awaited_once_with(search_name)
-    assert [call.args for call in match_windows.call_args_list] == [(search_name,)] * 3
+    assert [call.args for call in match_windows.call_args_list] == [(search_name,)] * (
+        3 if needs_browser_verification else 1
+    )
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
