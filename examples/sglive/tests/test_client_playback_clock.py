@@ -1,4 +1,4 @@
-"""Regression tests for SGLive client playback, task status and microphone cleanup."""
+"""Regression tests for SGLive client playback, task status, languages, microphone cleanup and the choice of devices."""
 
 import json
 import re
@@ -46,6 +46,7 @@ const makeElement = (id) => ({
   },
   prepend(child) { this.children.unshift(child); },
   appendChild(child) { this.children.push(child); },
+  replaceChildren(...children) { this.children = children; },
   get firstChild() {
     const arr = this.children;
     return arr.length ? { remove() { arr.shift(); } } : null;
@@ -110,6 +111,8 @@ class FakeAudioContext {
     this.currentTime = 0;
     this.closed = 0;
     this.starts = [];
+    this.stops = [];
+    this.buffers = [];
     this.disconnected = 0;
     this.destination = {};
     this.audioWorklet = { async addModule() {} };
@@ -122,11 +125,12 @@ class FakeAudioContext {
     return { connect() {}, disconnect: () => this.disconnected++ };
   }
   createBuffer(channels, length, sampleRate) {
-    const data = new Float32Array(length);
-    firstBuffer ??= data;
+    const samples = Array.from({ length: channels }, () => new Float32Array(length));
+    this.buffers.push(samples);
+    firstBuffer ??= samples[0];
     return {
       duration: length / sampleRate,
-      getChannelData: () => data,
+      getChannelData: index => samples[index],
     };
   }
   createBufferSource() {
@@ -135,7 +139,11 @@ class FakeAudioContext {
       buffer: null,
       connect() {},
       start(when) {
+        this.startTime = when;
         ctx.starts.push(when);
+      },
+      stop() {
+        ctx.stops.push(this.startTime);
       },
     };
   }
@@ -153,10 +161,18 @@ class FakeAudioWorkletNode {
 
 const sandbox = {
   document: {
+    documentElement: {},
     getElementById: getElement,
-    createElement: (tag) => makeElement(tag),
+    createElement: (tag) => {
+      const element = makeElement(tag);
+      elements.set(element, element);
+      return element;
+    },
+    querySelectorAll: (selector) => selector === "*" ? elements.values() : [],
   },
+  navigator: { language: "zh-CN" },
   location: { host: "localhost:8000" },
+  localStorage: {},
   WebSocket: FakeWebSocket,
   AudioContext: FakeAudioContext,
   AudioWorkletNode: FakeAudioWorkletNode,
@@ -206,6 +222,144 @@ const dispatchKey = (key) => {
   }
 };
 """
+
+TTS_SETUP_JS = (
+    PLAYBACK_SCENARIO_JS
+    + r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const speak = speechId => emit({ type: "tts_audio", speech_id: speechId, pcm: makePcmBase64(0.25) });
+"""
+)
+
+TTS_STEREO_JS = (
+    TTS_SETUP_JS
+    + r"""
+const samples = Buffer.alloc(8);
+[-32768, 16384, -8192, 32767].forEach((value, index) => samples.writeInt16LE(value, 2 * index));
+const stereo = { type: "tts_audio", speech_id: 1, pcm: samples.toString("base64"), sample_rate: 16000, channels: 2 };
+emit(stereo);
+emit(stereo);
+emit({ type: "tts_done", speech_id: 1 });
+assert.equal(contexts.length, 1);
+assert.equal(contexts[0].closed, 0);
+assert.equal(contexts[0].sampleRate, 16000);
+assert.deepEqual(contexts[0].starts, [0, 2 / 16000]);
+const [left, right] = contexts[0].buffers[0];
+assert.deepEqual([...left], [-1, -0.25]);
+assert.deepEqual([...right], [0.5, 32767 / 32768]);
+assert.equal(getElement("log").children.length, 0);
+
+sendAudio(0.5);
+sendAudio(0.25);
+assert.equal(contexts[0].closed, 1);
+assert.equal(contexts[1].sampleRate, 24000);
+assert.equal(contexts[1].buffers[0].length, 1);
+assert.deepEqual(contexts[1].starts, [0, 0.5]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_STOP_JS = (
+    TTS_SETUP_JS
+    + r"""
+speak(1);
+speak(1);
+emit({ type: "tts_stop", speech_id: 1, reason: "superseded" });
+assert.equal(contexts[0].closed, 1);
+speak(1);
+assert.equal(contexts.length, 1);
+speak(2);
+speak(1);
+assert.deepEqual(contexts[1].starts, [0]);
+getElement("stop").onclick();
+speak(2);
+assert.equal(contexts[1].closed, 1);
+assert.equal(contexts.length, 2);
+assert.deepEqual(sent, [{ type: "stop" }]);
+emit({ type: "tts_stop", speech_id: 3 });
+speak(3);
+assert.equal(contexts.length, 2);
+speak(4);
+assert.deepEqual(contexts[2].starts, [0]);
+emit({ type: "stopped", reason: "voice" });
+speak(4);
+assert.equal(contexts[2].closed, 1);
+assert.equal(contexts.length, 3);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_BARGE_IN_JS = (
+    TTS_SETUP_JS
+    + r"""
+// Full-duplex front audio keeps playing on speech_started when TTS is off.
+sendAudio(0.5);
+emit({ type: "speech_started" });
+assert.equal(contexts.length, 1);
+assert.equal(contexts[0].closed, 0);
+sendAudio(0.25);
+assert.deepEqual(contexts[0].starts, [0, 0.5]);
+
+// TTS audio keeps playing on speech_started; the gateway sends tts_stop when it interrupts.
+speak(1);
+speak(1);
+emit({ type: "speech_started" });
+assert.equal(contexts[0].closed, 0);
+speak(1);
+assert.equal(contexts[0].closed, 0);
+emit({ type: "tts_stop", speech_id: 1 });
+assert.equal(contexts[0].closed, 1);
+speak(1);
+assert.equal(contexts.length, 1);
+assert.deepEqual(sent, []);
+speak(2);
+assert.deepEqual(contexts[1].starts, [0]);
+
+// Switching back to front_audio keeps front audio playing on speech_started.
+sendAudio(0.5);
+emit({ type: "speech_started" });
+assert.equal(contexts[1].closed, 0);
+assert.deepEqual(contexts[1].starts, [0, 0.25]);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
+
+TTS_MIXED_BARGE_IN_JS = (
+    TTS_SETUP_JS
+    + r"""
+const interrupt = speechId => emit({ type: "tts_stop", speech_id: speechId, reason: "speech_started" });
+sendAudio(1);
+speak(1);
+speak(1);
+emit({ type: "tts_done", speech_id: 1 });
+const ctx = contexts[0];
+ctx.currentTime = 0.55;
+interrupt(1);
+assert.equal(ctx.closed, 0);
+assert.deepEqual(ctx.stops, [1, 1.25]);
+sendAudio(0.25);
+assert.equal(ctx.starts.at(-1), 1);
+
+ctx.currentTime = 1.25;
+speak(2);
+sendAudio(0.5);
+interrupt(1);
+assert.deepEqual(ctx.stops, [1, 1.25]);
+interrupt(2);
+assert.equal(ctx.closed, 0);
+assert.deepEqual(ctx.stops, [1, 1.25, 1.25]);
+sendAudio(0.25);
+assert.equal(ctx.starts.at(-1), 2);
+
+ctx.currentTime = 2.25;
+speak(3);
+ctx.currentTime = 2.5;
+interrupt(3);
+assert.equal(ctx.closed, 0);
+console.log(JSON.stringify({ passed: true }));
+"""
+)
 
 LOCAL_STOP_JS = r"""
 // Cycle 1: initial playback semantics (immediate start, back-to-back queueing, jump forward after gap)
@@ -289,7 +443,7 @@ const status = index => row(index).children[1].dataset.status;
 const taskState = () => getElement("taskState").dataset.state;
 const tracks = [];
 function makeTrack() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return track;
 }
@@ -334,6 +488,11 @@ async function run() {
   emit({ type: "action_feedback", action_id: 2, status: "no_effect", message: "No effect" });
   assert.equal(status(1), "no_effect");
   assert.equal(row(0).children[0].textContent, "点击「Open」");
+  emit({ type: "action_started", action_id: 3, action: { action: "type", text: "Dear" } });
+  emit({ type: "action", action_id: 3, action: { action: "type", text: "Dear" }, status: "succeeded" });
+  emit({ type: "action_text", action_id: 3, action: { action: "type", text: "Dear team" } });
+  assert.equal(row(2).children[0].textContent, "输入 「Dear team」");
+  assert.equal(status(2), "succeeded");
   emit({ type: "ignored", text: "呃" });
   assert.equal(taskState(), "working");
   emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });
@@ -359,7 +518,7 @@ async function run() {
   emit({ type: "stopped", reason: "button" });
   assert.equal(taskState(), "completed");
 
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   await getElement("mic").onclick();
   assert.equal(tracks[0].stopped, 0);
   assert.equal(getElement("mic").dataset.listening, "true");
@@ -391,7 +550,7 @@ const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const lastState = () => sent.filter(event => event.type === "mic_state").at(-1);
 const tracks = [];
 function makeStream() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return { getTracks: () => [track] };
 }
@@ -411,7 +570,7 @@ async function run() {
   emit({ type: "mic_state", active: true, pending: false });
   assert.equal(getElement("desktopMicPrompt").hidden, true);
   assert.equal(getElement("desktopSummary").textContent, "桌面模式 · 正在监听");
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   const start = emit({ type: "mic_control", active: true });
   assert.deepEqual(lastState(), { type: "mic_state", active: false, pending: true });
   await start;
@@ -479,14 +638,14 @@ const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const tracks = [];
 function makeStream() {
-  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
+  const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
   tracks.push(track);
   return { getTracks: () => [track] };
 }
 async function run() {
   activeWs.onopen();
   emit({ type: "session_state", connected: true, native_controls: true });
-  sandbox.navigator = { mediaDevices: { getUserMedia: async () => makeStream() } };
+  sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   await emit({ type: "mic_control", active: true });
   const eventCount = sent.length;
   emit({ type: "session_state", connected: true, native_controls: false });
@@ -514,8 +673,8 @@ run().catch(error => { console.error(error); process.exitCode = 1; });
 LATE_WORKLET_SCENARIO_JS = r"""
 const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
-const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
-sandbox.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } };
+const track = Object.assign(new EventTarget(), { stopped: 0, stop() { this.stopped++; }, getSettings: () => ({}) });
+sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [track] }) } };
 let finishModule, reachedModule;
 const modulePending = new Promise(resolve => { reachedModule = resolve; });
 sandbox.AudioContext = class extends FakeAudioContext {
@@ -533,6 +692,7 @@ async function run() {
   const opening = emit({ type: "mic_control", active: true });
   await modulePending;
   if ("__ENDING__" === "mute") await emit({ type: "mic_control", active: false });
+  else if ("__ENDING__" === "unplug") track.dispatchEvent(new Event("ended"));
   else activeWs.close();
   finishModule();
   await opening;
@@ -586,17 +746,88 @@ console.log(JSON.stringify({ passed: true }));
 """
 
 
+TEXTS_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const tables = vm.runInContext("TEXTS", sandbox);
+const names = (table) => Object.entries(table).flatMap(([name, text]) =>
+  typeof text === "object" ? names(text).map(inner => `${name}.${inner}`) : `${name}: ${typeof text}`);
+assert.deepEqual(names(tables.en), names(tables.zh));
+const used = [...html.matchAll(/\btexts\.(\w+)/g), ...html.matchAll(/ data-(?:text|title|alt|aria-label)="(\w+)"/g)];
+assert.deepEqual([...new Set(used.map(match => match[1]))].sort(), Object.keys(tables.en).sort());
+// Words outside the tables, or set without showText, would stay in one language.
+const code = html.slice(html.indexOf("let texts;"));
+assert.doesNotMatch(code, /[\u4e00-\u9fff]/);
+assert.doesNotMatch(code, /\.textContent = [^;]*(?:texts\.|describe\()/);
+console.log(JSON.stringify({ passed: true }));
+"""
+
+
+LANGUAGE_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emitAt = (seconds, event) => {
+  frameTime = seconds * 1000;
+  activeWs.onmessage({ data: JSON.stringify(event) });
+};
+const choose = (lang) => getElement("languages").onclick({ target: { lang } });
+const shown = (id) => getElement(id).textContent;
+const row = () => getElement("activity").children[0].children.map(part => part.textContent);
+const click = { action: "click", element: "Open" };
+activeWs.onopen();
+assert.deepEqual(sent, [{ type: "hello", language: "zh" }]);
+emitAt(1, { type: "user_text", text: "打开文档", partial: false });
+emitAt(1.5, { type: "task", text: "打开文档", route: "look" });
+emitAt(2, { type: "action_started", action_id: 1, action: click });
+emitAt(3, { type: "confirm_request", id: 7, action: click });
+const sentBefore = sent.length;
+choose("en");
+assert.deepEqual([shown("taskState"), shown("confirmText"), shown("mic")], ["Waiting for your confirmation", "Allow this action: Click “Open”?", "🎤 Start talking"]);
+assert.deepEqual(row().slice(0, 2), ["Click “Open”", "Waiting for confirmation"]);
+assert.deepEqual([shown("task"), shown("heard"), getElement("captions").children.at(-1).textContent], ["打开文档", "打开文档", "You: 打开文档"]);
+assert.deepEqual(sent.slice(sentBefore), [{ type: "hello", language: "en" }]);
+assert.deepEqual([activeWs.readyState, sandbox.localStorage.language], [1, "en"]);
+
+// The task that was running before the change goes on, and its earlier texts can change back.
+getElement("yes").onclick();
+assert.deepEqual(sent.at(-1), { type: "confirm", id: 7, ok: true });
+emitAt(4, { type: "action", action_id: 1, action: click, status: "succeeded" });
+emitAt(9, { type: "done", status: "completed", answer: "" });
+assert.equal(shown("taskState"), "Done · 1 step · 8.0 s");
+choose("zh");
+assert.equal(shown("taskState"), "任务完成 · 1 步 · 8.0 秒");
+assert.deepEqual(row().slice(0, 2), ["点击「Open」", "已执行"]);
+
+// The draft of an answer stays when the language changes.
+emitAt(20, { type: "task", text: "发邮件", route: "look" });
+emitAt(21, { type: "assistant_message", kind: "question", id: 1, text: "发给谁？" });
+getElement("text").value = "张三";
+getElement("text").oninput();
+choose("en");
+assert.deepEqual([getElement("text").placeholder, getElement("text").value, shown("subtitleText")], ["Type your answer", "张三", "发给谁？"]);
+assert.equal(shown("subtitleLabel"), "Waiting for your answer · Speak or type");
+
+// The gateway sends the page's own microphone message back to the header of the desktop mode.
+emitAt(30, { type: "session_state", connected: true, native_controls: true });
+getElement("mic").onclick().then(() => {
+  emitAt(31, sent.filter(event => event.type === "mic_state").at(-1));
+  assert.match(shown("desktopSummary"), /could not be opened/);
+  choose("zh");
+  assert.match(shown("desktopSummary"), /无法打开麦克风/);
+  console.log(JSON.stringify({ passed: true }));
+}).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 DUPLICATE_PAGE_SCENARIO_JS = r"""
 const assert = require("assert").strict;
-const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {} };
-sandbox.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } };
+const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
+sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [track] }) } };
 async function run() {
   activeWs.onopen();
   await getElement("mic").onclick();
   assert.equal(workletNodes.length, 1);
   const worklet = workletNodes[0];
   const deliverAudio = worklet.port.onmessage;
-  deliverAudio({ data: new Int16Array(2048).buffer });
+  deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   activeWs.close(4001);
   assert.equal(track.stopped, 1);
@@ -605,7 +836,7 @@ async function run() {
   assert.equal(worklet.port.onmessage, null);
   assert.equal(getElement("mic").disabled, true);
   assert.match(getElement("status").textContent, /另一个 SGLive 页面正在使用/);
-  deliverAudio({ data: new Int16Array(2048).buffer });
+  deliverAudio({ data: { pcm: new Int16Array(2048).buffer, silentSeconds: 0 } });
   assert.equal(sentPcm.length, 1);
   console.log(JSON.stringify({ passed: true }));
 }
@@ -944,6 +1175,115 @@ console.log(JSON.stringify({passed: true}));
 """
 
 
+DEVICES_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const plugged = ["default", "usb", "busy"];
+const requested = [];
+const tracks = [];
+const states = () => sent.splice(0).filter((event) => event.type === "mic_state").map((event) => event.active ? "listening" : event.pending ? "opening" : "paused");
+let allowed = false;
+sandbox.Blob = class { constructor(parts) { this.source = parts.join(""); } };
+sandbox.URL = { createObjectURL: (blob) => blob.source, revokeObjectURL() {} };
+sandbox.Option = class { constructor(text, value) { Object.assign(this, { text, value }); } };
+sandbox.AudioContext = class extends FakeAudioContext {
+  constructor(options) {
+    super(options);
+    this.sinks = [];
+    this.audioWorklet.addModule = async (source) => vm.runInNewContext(source, {
+      sampleRate: this.sampleRate,
+      AudioWorkletProcessor: class {},
+      registerProcessor: (name, Processor) => { this.processor = new Processor(); },
+    });
+  }
+  async setSinkId(id) { this.sinks.push(id); }
+};
+sandbox.navigator = { mediaDevices: {
+  enumerateDevices: async () => plugged.flatMap((deviceId) => ["audioinput", "audiooutput"].map((kind) => ({ kind, deviceId, label: deviceId }))),
+  async getUserMedia({ audio }) {
+    const wanted = audio.deviceId.exact;
+    if (!allowed) throw Object.assign(new Error(""), { name: "NotAllowedError" });
+    requested.push(wanted ?? null);
+    if (wanted === "busy") throw Object.assign(new Error(""), { name: "NotReadableError" });
+    if (wanted && !plugged.includes(wanted)) throw Object.assign(new Error(""), { name: "OverconstrainedError" });
+    const track = { label: wanted ?? "default", stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({ deviceId: track.label }) };
+    tracks.push(track);
+    return { getTracks: () => [track] };
+  },
+} };
+const hear = (sample, seconds) => {
+  const node = workletNodes.at(-1);
+  node.context.processor.port = { postMessage: (data) => node.port.onmessage({ data }) };
+  for (let heard = 0; heard < seconds; heard += 0.128) node.context.processor.process([[new Float32Array(2048).fill(sample)]]);
+  return getElement("silentMicrophone").hidden ? null : getElement("silentMicrophone").textContent;
+};
+const choose = (id, deviceId) => { getElement(id).value = deviceId; return getElement(id).onchange(); };
+const start = () => getElement("mic").onclick();
+
+async function run() {
+  activeWs.onopen();
+  const { navigator } = sandbox;
+  sandbox.navigator = {};
+  await start();
+  assert.match(getElement("micStatus").textContent, /无法打开麦克风/);
+  assert.equal(getElement("mic").disabled, false);
+  sandbox.navigator = navigator;
+
+  allowed = true;
+  await start();
+  assert.match(getElement("micStatus").textContent, /麦克风已开启/);
+  assert.equal(hear(1 / 32768, 10), null);
+  assert.equal(hear(0, 2), null);
+  assert.equal(hear(0.1, 0.1), null);
+  assert.equal(hear(0, 2), null);
+  assert.match(hear(0, 4), /「default」没有声音/);
+  assert.deepEqual(sandbox.localStorage, {});
+
+  states();
+  await choose("microphone", "usb");
+  assert.deepEqual(states(), ["opening", "listening"]);
+  assert.equal(getElement("silentMicrophone").hidden, true);
+  assert.equal(hear(0.1, 1), null);
+  assert.deepEqual(tracks.map((track) => track.stopped), [1, 0]);
+
+  await choose("microphone", "busy");
+  assert.deepEqual(states(), []);
+  assert.match(getElement("micStatus").textContent, /新选的麦克风打不开/);
+  assert.deepEqual([getElement("microphone").value, getElement("microphone").disabled, sandbox.localStorage.microphone, tracks[1].stopped], ["usb", false, "usb", 0]);
+
+  await start();
+  await start();
+  assert.equal(requested.at(-1), "usb");
+  states();
+
+  const switching = choose("microphone", "default");
+  await start();
+  await switching;
+  assert.deepEqual(states(), ["paused"]);
+  assert.deepEqual(tracks.map((track) => track.stopped), [1, 1, 1, 1]);
+  assert.equal(sandbox.localStorage.microphone, "usb");
+  await choose("microphone", "usb");
+  assert.deepEqual([states(), tracks.length], [[], 4]);
+
+  sendAudio(0.1);
+  await choose("speaker", "usb");
+  getElement("stop").onclick();
+  sendAudio(0.1);
+  assert.deepEqual(contexts.filter((context) => context.sampleRate === 24000).map((context) => context.sinks), [["usb"], ["usb"]]);
+
+  plugged.splice(1);
+  requested.length = 0;
+  await start();
+  assert.deepEqual(requested, ["usb", null]);
+  assert.deepEqual([getElement("microphone").value, sandbox.localStorage.microphone], ["default", "usb"]);
+  hear(0, 4);
+  activeWs.close();
+  assert.deepEqual([tracks.at(-1).stopped, getElement("microphone").disabled, getElement("silentMicrophone").hidden], [1, true, true]);
+  console.log(JSON.stringify({ passed: true }));
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 @unittest.skipIf(shutil.which("node") is None, "Node.js is required")
 class ClientPlaybackClockTest(unittest.TestCase):
     def run_client_harness(self, scenario: str = PLAYBACK_SCENARIO_JS) -> dict:
@@ -953,7 +1293,7 @@ class ClientPlaybackClockTest(unittest.TestCase):
             ["node", "-e", HARNESS_SETUP_JS + scenario, str(CLIENT_HTML)],
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
         return json.loads(proc.stdout)
 
@@ -981,9 +1321,68 @@ class ClientPlaybackClockTest(unittest.TestCase):
             {"passed": True},
         )
 
+    def test_both_languages_have_every_text_the_page_uses(self) -> None:
+        self.assertEqual(self.run_client_harness(TEXTS_SCENARIO_JS), {"passed": True})
+
+    def test_the_language_changes_in_the_middle_of_a_task(self) -> None:
+        """Reloading the page for another language would end the session, so shown texts change in place."""
+        self.assertEqual(
+            self.run_client_harness(LANGUAGE_SCENARIO_JS), {"passed": True}
+        )
+
     def test_model_subtitles_and_question_bound_replies(self) -> None:
         self.assertEqual(
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
+        )
+
+    def test_only_requested_progress_finishes_the_voice_query(self) -> None:
+        """The page kept saying it was processing the question after showing the answer."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const voice = () => getElement("voiceState").textContent;
+emit({ type: "task", text: "整理报告", route: "look" });
+emit({ type: "action_started", action_id: 1, action: { action: "click", element: "Open" } });
+emit({ type: "speech_started" });
+emit({ type: "assistant_message", kind: "progress", text: "正在查找报告。" });
+emit({ type: "speech_stopped" });
+assert.equal(voice(), "正在识别语音…");
+emit({ type: "user_text", text: "进度怎么样？", partial: false });
+emit({ type: "assistant_message", kind: "progress", requested: true, text: "正在打开报告。" });
+assert.equal(voice(), "等待指令");
+assert.equal(getElement("subtitleText").textContent, "正在打开报告。");
+assert.equal(getElement("task").textContent, "整理报告");
+assert.equal(getElement("taskState").dataset.state, "working");
+assert.equal(getElement("activity").children[0].children[1].dataset.status, "pending");
+emit({ type: "done", status: "completed", answer: "报告已整理。" });
+emit({ type: "user_text", text: "进度怎么样？", partial: false });
+emit({ type: "ignored", reason: "stale_progress" });
+assert.equal(getElement("taskState").dataset.state, "completed");
+assert.equal(getElement("subtitleText").textContent, "报告已整理。");
+emit({ type: "mic_state", active: false, pending: false });
+getElement("languages").onclick({ target: { lang: "en" } });
+assert.equal(voice(), "Waiting for a command");
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
+    def test_tts_stereo_frames_and_front_audio_use_their_own_rates(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_STEREO_JS), {"passed": True})
+
+    def test_tts_discards_late_chunks_after_gateway_or_local_stop(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_STOP_JS), {"passed": True})
+
+    def test_speech_started_does_not_stop_tts_by_itself(self) -> None:
+        self.assertEqual(self.run_client_harness(TTS_BARGE_IN_JS), {"passed": True})
+
+    def test_barge_in_keeps_front_audio_on_the_same_playback_clock(self) -> None:
+        """An interruption stopped the front or missed TTS depending on which arrived last."""
+        self.assertEqual(
+            self.run_client_harness(TTS_MIXED_BARGE_IN_JS), {"passed": True}
         )
 
     def test_stop_resets_playback_clock_across_repeated_cycles(self) -> None:
@@ -1113,9 +1512,9 @@ console.log(JSON.stringify({ passed: true }));
             self.run_client_harness(NATIVE_FALLBACK_SCENARIO_JS), {"passed": True}
         )
 
-    def test_late_worklet_setup_cannot_restart_muted_or_closed_capture(self) -> None:
+    def test_late_worklet_setup_cannot_restart_cancelled_capture(self) -> None:
         """Finishing asynchronous worklet loading must not resurrect a cancelled mic."""
-        for ending in ("mute", "close"):
+        for ending in ("mute", "close", "unplug"):
             with self.subTest(ending=ending):
                 self.assertEqual(
                     self.run_client_harness(
@@ -1123,6 +1522,13 @@ console.log(JSON.stringify({ passed: true }));
                     ),
                     {"passed": True},
                 )
+
+    def test_a_dead_microphone_is_named_and_can_be_replaced(self) -> None:
+        """A virtual default microphone delivered only zeros while the page kept saying it was listening."""
+        self.assertEqual(
+            self.run_client_harness(PLAYBACK_SCENARIO_JS + DEVICES_SCENARIO_JS),
+            {"passed": True},
+        )
 
     def test_duplicate_page_close_releases_capture_and_explains_the_close(self) -> None:
         """A duplicate page must stop audio and retain the specific close reason."""

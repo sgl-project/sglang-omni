@@ -20,6 +20,7 @@ import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gateway import router
+from gateway.executor.actions import TOOL_CALL
 from gateway.executor.browser import normalize_shortcut
 from gateway.tool_calls import tool_parameters
 
@@ -39,6 +40,11 @@ class RouteCase:
     text: str
     action: str
     expected_args: dict[str, object]
+
+    @property
+    def description(self) -> str:
+        """Distinguish identical utterances following different actions."""
+        return f"{self.text} [after {self.log[-1].strip()}]" if self.log else self.text
 
 
 def normalize_key(shortcut: str, mode: str) -> str | None:
@@ -165,6 +171,9 @@ WINDOWS_EN_TYPING = (
     "  you: type_text Project status update.",
 )
 
+BROWSER_MAIL = "Tabs: [1] Mail (active)  [2] Calendar"
+BROWSER_DRAFT = ('User: "Type Dear Alex,"', "  you: type_text Dear Alex,")
+
 # Every case below must bypass router.instant() so it exercises the model itself.
 CASE_SETS: dict[str, list[RouteCase]] = {
     "macos": [
@@ -244,6 +253,25 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "Thanks, that looks great.",
             "type_text",
             {"text": "Thanks, that looks great."},
+        ),
+        RouteCase(
+            MACOS_EN_TYPING,
+            "Active window: Untitled — TextEdit",
+            "Thanks, that looks great.",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            (
+                'User: "Type Hi Nora,"',
+                "  you: type_text Hi Nora,",
+                'User: "New line"',
+                "  you: press_key Enter",
+            ),
+            "Active window: Untitled — TextEdit",
+            "Thank you for the update.",
+            "type_text",
+            {"text": "Thank you for the update."},
         ),
         RouteCase(
             (),
@@ -346,6 +374,25 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             {"text": "谢谢"},
         ),
         RouteCase(
+            WINDOWS_TYPING,
+            "Active window: 无标题 - 记事本",
+            "谢谢",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            (
+                'User: "输入小林你好，"',
+                "  you: type_text 小林你好，",
+                'User: "换行"',
+                "  you: press_key Enter",
+            ),
+            "Active window: 无标题 - 记事本",
+            "谢谢你的帮忙。",
+            "type_text",
+            {"text": "谢谢你的帮忙。"},
+        ),
+        RouteCase(
             ('User: "Open Notepad"', "  you: open_app notepad"),
             "Active window: Untitled - Notepad",
             "Um, okay, never mind.",
@@ -380,8 +427,85 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "open_app",
             {"name": ("calc",)},
         ),
+        RouteCase(
+            WINDOWS_TYPING,
+            "Active window: 无标题 - 记事本",
+            "I saved the draft yesterday.",
+            "type_text",
+            {"text": "I saved the draft yesterday."},
+        ),
+        RouteCase(
+            WINDOWS_TYPING,
+            "Active window: 无标题 - 记事本",
+            "Save this draft now.",
+            "press_key",
+            {"key": "Control+s"},
+        ),
+        RouteCase(
+            WINDOWS_EN_TYPING,
+            "Active window: Untitled - Notepad",
+            "我昨天保存了草稿。",
+            "type_text",
+            {"text": "我昨天保存了草稿。"},
+        ),
+        RouteCase(
+            WINDOWS_EN_TYPING,
+            "Active window: Untitled - Notepad",
+            "现在保存这份草稿。",
+            "press_key",
+            {"key": "Control+s"},
+        ),
     ],
     "browser": [
+        RouteCase(
+            ('User: "把姓名填好，再选场次"', "  you: click 姓名", "  you: type 陈平"),
+            "",
+            "小王，点一下右边的按钮。",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            ('User: "把姓名填好，再选场次"', "  you: click 姓名", "  you: type 陈平"),
+            "",
+            "点一下右边的按钮。",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Chats (active)  [2] Mail",
+            "给小王发个消息。",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] 搜索结果 (active)  [2] Mail",
+            "小助手，帮我翻页",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "Maya, please click Save.",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "Click Save and send the document to Maya.",
+            "look",
+            {},
+        ),
+        RouteCase(
+            (),
+            "Tabs: [1] Docs (active)  [2] Mail",
+            "SGLive, open that tab",
+            "switch_tab",
+            {"index": 2},
+        ),
         RouteCase(
             (),
             "Tabs: [1] Mail (active)  [2] 2048",
@@ -480,6 +604,51 @@ CASE_SETS: dict[str, list[RouteCase]] = {
             "look",
             {},
         ),
+        RouteCase(
+            (
+                'User: "Find the museum address in my email."',
+                "  you: done The museum is on King Street.",
+            ),
+            BROWSER_MAIL,
+            "What time does the museum close?",
+            "look",
+            {},
+        ),
+        RouteCase(
+            BROWSER_DRAFT,
+            BROWSER_MAIL,
+            "What time does the museum close?",
+            "type_text",
+            {"text": "What time does the museum close?"},
+        ),
+        RouteCase(
+            ('User: "看一下最新的邮件"', "  you: done 最新的邮件来自小王。"),
+            BROWSER_MAIL,
+            "谢谢，辛苦了。",
+            "ignore",
+            {},
+        ),
+        RouteCase(
+            ('User: "输入小王你好，"', "  you: type_text 小王你好，"),
+            BROWSER_MAIL,
+            "谢谢，辛苦了。",
+            "type_text",
+            {"text": "谢谢，辛苦了。"},
+        ),
+        RouteCase(
+            BROWSER_DRAFT,
+            BROWSER_MAIL,
+            "Please type: Room 204.",
+            "type_text",
+            {"text": "Room 204."},
+        ),
+        RouteCase(
+            BROWSER_DRAFT,
+            BROWSER_MAIL,
+            "Please type Room 204 in the subject field.",
+            "look",
+            {},
+        ),
     ],
 }
 
@@ -539,11 +708,17 @@ def fallback_reason(reply: dict | None) -> str | None:
         return None
     calls = message.get("tool_calls")
     if calls is None or calls == []:
-        try:
-            parsed = router.parse_tool_call(message.get("content") or "")
-        except (AttributeError, ValueError):
+        content = message.get("content") or ""
+        if not isinstance(content, str):
             return "missing_tool_call"
-        return None if parsed.get("action") == "look" else "missing_tool_call"
+        else:
+            xml_calls = TOOL_CALL.findall(content.split("</think>")[-1])
+        if len(xml_calls) > 1:
+            return "multiple_tool_calls"
+        elif len(xml_calls) != 1:
+            return "missing_tool_call"
+        else:
+            return None if xml_calls[0][0] == "look" else "missing_tool_call"
     if isinstance(calls, list):
         if len(calls) != 1:
             return "multiple_tool_calls"
@@ -607,7 +782,7 @@ async def run_set(
                         if isinstance(error, httpx.HTTPStatusError)
                         else type(error).__name__
                     )
-                    lines.append(f"  [ERROR] {case.text}  ->  {reason}")
+                    lines.append(f"  [ERROR] {case.description}  ->  {reason}")
                     break
                 except (ValueError, KeyError) as error:
                     if recording_client.received_response:
@@ -644,7 +819,7 @@ async def run_set(
                 else:
                     suffix = f"  (expected {expected_summary})"
                 lines.append(
-                    f"  [{status}] {elapsed_ms:6.0f} ms  {case.text}  ->  {route}{suffix}"
+                    f"  [{status}] {elapsed_ms:6.0f} ms  {case.description}  ->  {route}{suffix}"
                 )
     finally:
         if owns_client:

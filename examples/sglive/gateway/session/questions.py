@@ -7,17 +7,18 @@ import time
 
 from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, MACOS
+from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
-from gateway.session.phrases import QUESTION_REPLACEMENT, is_stop
+from gateway.session.phrases import QUESTION_REPLACEMENT, in_simplified, is_stop
 
 
 def question_replacement(text: str) -> str | None:
     """Recognize only explicit switches; cancellation words can also begin a preference answer."""
-    replacement = QUESTION_REPLACEMENT.fullmatch(text)
+    replacement = QUESTION_REPLACEMENT.fullmatch(in_simplified(text))
     if replacement is None:
         return None
     else:
-        request = replacement["request"].strip()
+        request = text[replacement.start("request") :].strip()
         if not request or replacement["task_switch"]:
             return request
         else:
@@ -27,6 +28,11 @@ def question_replacement(text: str) -> str | None:
 class Questions:
     """The part of the gateway that waits for the user's answers."""
 
+    def input_monitor(self):
+        if (DESKTOP or MACOS) and self.tabs and hasattr(self.tabs.page, "monitor"):
+            return self.tabs.page.monitor
+        return None
+
     async def ask_confirm(self, action: dict) -> bool:
         if self.pending_question is not None:
             raise RuntimeError("A clarification reply is already pending")
@@ -34,9 +40,10 @@ class Questions:
             return False
         self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
-        if MACOS:
+        monitor = self.input_monitor()
+        if monitor is not None:
             # The question is answered with a click on the client's own window, which is not a takeover.
-            self.tabs.page.monitor.client_process_id = self.client_process_id
+            monitor.client_process_id = self.client_process_id
         try:
             await self.broadcast(
                 {
@@ -46,11 +53,14 @@ class Questions:
                     "desktop": DESKTOP,
                 }
             )
-            return await self.pending_confirm
+            result = await self.pending_confirm
+            if not result:
+                self.confirm_declined = True
+            return result
         finally:
             self.pending_confirm = None
-            if MACOS:
-                self.tabs.page.monitor.client_process_id = None
+            if monitor is not None:
+                monitor.client_process_id = None
 
     def current_question_id(self) -> int | None:
         if self.pending_question is not None and not self.pending_question.done():
@@ -99,9 +109,14 @@ class Questions:
         question_id = self.question_id
         self.pending_question = pending
         self.question_owner = owner, self.task
+        self.question_request = REQUEST_ID.get()
+        monitor = self.input_monitor()
+        if monitor is not None:
+            # The answer starts with a click or a key on the client's own window, which is not a takeover.
+            monitor.client_process_id = self.client_process_id
         try:
             text = question.strip()
-            self.memory.record(EventKind.DIALOGUE, f"Question: {text}")
+            self.memory.record(EventKind.QUESTION, text)
             await self.broadcast(
                 {
                     "type": "assistant_message",
@@ -115,9 +130,16 @@ class Questions:
             if self.pending_question is pending:
                 self.pending_question = None
                 self.question_owner = None
+            if monitor is not None:
+                monitor.client_process_id = None
 
     async def answer_question(
-        self, question_id: int, text: str, *, publish_text: bool = True
+        self,
+        question_id: int,
+        text: str,
+        *,
+        publish_text: bool = True,
+        request_id: object = None,
     ) -> None:
         pending = self.pending_question
         if (
@@ -135,6 +157,11 @@ class Questions:
             return
         if self.question_replying is pending:
             return
+        if question_replacement(text) and valid_request_id(request_id):
+            self.start_text(text, time.perf_counter(), request_id)
+            return
+        else:
+            pass
         self.question_replying = pending
         try:
             if publish_text:
@@ -144,6 +171,9 @@ class Questions:
                 if not self.owns_question(question_id, pending):
                     return
             replacement = question_replacement(text)
+            if replacement and self.question_request is not None:
+                # Note (Jiaxin Deng): this reply has no request id, so its client could not follow a task that it started.
+                replacement = None
             if replacement is not None:
                 owner, pending_task = self.executor, self.pending
                 await self.stop("superseded" if replacement else "voice")
@@ -167,7 +197,7 @@ class Questions:
                 {"type": "question_answered", "id": question_id, "text": text}
             )
             if self.owns_question(question_id, pending):
-                self.memory.record(EventKind.DIALOGUE, f"User reply: {text}")
+                self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
         finally:
             if self.question_replying is pending:

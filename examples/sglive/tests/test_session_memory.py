@@ -174,6 +174,114 @@ def test_an_older_request_folds_to_its_instruction_and_outcome(
     assert lines[: len(folded_lines) + 1] == [*folded_lines, 'User: "newest request"']
 
 
+def test_clarification_straddles_a_fold_without_losing_or_repeating_the_question() -> (
+    None
+):
+    """The ninth event folds while the tenth is still in the router's window."""
+    history: History = [
+        (EventKind.INSTRUCTION, "Prepare a report"),
+        *[(EventKind.ACTION, "scroll") for _ in range(7)],
+        (EventKind.QUESTION, "Which day?"),
+        (EventKind.REPLY, "Friday"),
+        (EventKind.DIALOGUE, "Assistant: Checking"),
+        (EventKind.QUESTION, "Which city?"),
+        (EventKind.REPLY, "Paris"),
+        (EventKind.RESULT, "Ready"),
+        (EventKind.INSTRUCTION, "Fill the form"),
+        *[(EventKind.ACTION, "click") for _ in range(10)],
+    ]
+    memory = replay(history)
+    question = "  conversation: Question: Which day?"
+    reply = "  conversation: User reply: Friday"
+    assert memory.recent_lines()[0] == reply
+    assert memory.lines().count(question) == memory.lines().count(reply) == 1
+    for _ in range(FOLD_EVENTS + 1):
+        memory.record(EventKind.ACTION, "click")
+    assert memory.lines()[:7] == [
+        'User: "Prepare a report"',
+        question,
+        reply,
+        "  conversation: Question: Which city?",
+        "  conversation: User reply: Paris",
+        "  you: 7 actions, done Ready",
+        'User: "Fill the form"',
+    ]
+    assert memory.recent_lines() == ["  you: click"] * 16
+    memory.reset()
+    assert memory.lines() == []
+
+
+def test_an_unanswered_question_cannot_take_a_reply_from_a_later_request() -> None:
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "Prepare the report"),
+            (EventKind.QUESTION, "Which day?"),
+            (EventKind.INTERRUPTION, "voice"),
+            (EventKind.INSTRUCTION, "Book a table"),
+            (EventKind.QUESTION, "Which city?"),
+            (EventKind.DIALOGUE, "Assistant speech interrupted"),
+            (EventKind.REPLY, "Paris"),
+            *[(EventKind.ACTION, "scroll") for _ in range(30)],
+        ]
+    )
+    assert memory.lines()[:5] == [
+        'User: "Prepare the report"',
+        "  (interrupted: voice)",
+        'User: "Book a table"',
+        "  conversation: Question: Which city?",
+        "  conversation: User reply: Paris",
+    ]
+
+
+def test_budget_drops_a_clarification_as_a_pair_before_its_instruction() -> None:
+    """A reply without the report or its question could be mistaken for a new preference."""
+    history: History = [
+        (EventKind.INSTRUCTION, "Report"),
+        (EventKind.QUESTION, "Which day?"),
+        (EventKind.REPLY, "Friday"),
+        (EventKind.INTERRUPTION, "voice"),
+        (EventKind.INSTRUCTION, "Other"),
+        (EventKind.ACTION, "click"),
+    ]
+    memory = replay(history, budget_characters=110)
+    assert memory.lines() == [
+        'User: "Report"',
+        "  (interrupted: voice)",
+        'User: "Other"',
+        "  you: click",
+    ]
+
+
+@pytest.mark.parametrize(
+    "question,reply", [("Q" * 2000, "Friday"), ("Which day?", "A" * 2000)]
+)
+def test_an_oversized_clarification_keeps_the_instruction(
+    question: str, reply: str
+) -> None:
+    """Neither half of a clarification makes sense without the other."""
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "Report"),
+            (EventKind.QUESTION, question),
+            (EventKind.REPLY, reply),
+        ],
+        budget_characters=2000,
+    )
+    assert memory.lines() == ['User: "Report"']
+
+
+def test_clarification_does_not_outlive_an_oversized_request() -> None:
+    memory = replay(
+        [
+            (EventKind.INSTRUCTION, "x" * 2000),
+            (EventKind.QUESTION, "Which day?"),
+            (EventKind.REPLY, "Friday"),
+        ],
+        budget_characters=2000,
+    )
+    assert memory.lines() == []
+
+
 def test_a_folded_instruction_keeps_its_full_text() -> None:
     """A later request can refer to a detail at the end of a long instruction; only dictation, which runs to paragraphs, is cut."""
     long_instruction = (

@@ -90,9 +90,6 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	if a.mgr == nil {
 		return "", nil
 	}
-	if a.bgID != "" && a.bgSess.State.Live() && !a.leavesCard(req.Kind, req.Try) {
-		return "", nil // only a run without a card may run beside the background answer
-	}
 	if n := a.sessionBlocker(req.Kind); n != nil {
 		if !req.Try {
 			a.showNotice(*n)
@@ -102,36 +99,70 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	if n := a.speechWaits(req.Kind); n != nil { // Translate: only when it comes to speech
 		req.SpeechWait = n.text
 	}
+	focused := a.askFocused(req.Target)
+	inAsk := focused && req.Kind == store.KindTranscribe && !req.Try && !req.Note && !req.Task
+	if req.Try && (a.sess.State.Live() || a.bgID != "") {
+		return "", nil
+	}
 	if a.sess.State.Live() {
-		// A run without a card starts beside a streaming Rewrite or
-		// Translate answer: the answer finishes in the background (wall 116).
-		// Anything else waits, as before, a try too: it would clear the
-		// card. The answer backgrounds only once the session can start,
-		// or a refused start would leave a.sess frozen on the answer's
-		// last live snapshot.
-		if !a.leavesCard(req.Kind, req.Try) || !a.backgroundAnswer() {
+		if !a.answerBackgroundable() {
+			return "", nil
+		}
+		if !a.backgroundAnswer() {
 			return "", nil
 		}
 	}
-	if a.box.open && !req.Box && !a.leavesCard(req.Kind, req.Try) {
-		// A session that is not the box's replaces it; a run without a
-		// card leaves it alone, answered or not (wall 116, wall 158):
-		// it types into the app in front, the card's own field included.
-		a.closeBox()
-	}
-	// A run without a card leaves the answer card alone: it stays where
-	// it is (wall 116); any other new session sets it aside (#4013), and a try
-	// on a settings page clears it, as before.
-	if len(req.Previous) == 0 && !a.leavesCard(req.Kind, req.Try) {
-		a.setAside(req.Try)
+	if !req.Try && len(req.Previous) == 0 && req.Replaces == "" {
+		if !inAsk { // Ask's own answer goes on beside a dictation into it
+			wasStreaming := a.bgID != "" && a.bgSlot == a.slot
+			if wasStreaming {
+				if a.box.open {
+					a.rememberAskDraft()
+				}
+				a.detachAnswer()
+			}
+			if a.box.open && (!req.Box || wasStreaming) {
+				if focused && isSelf(req.Target) && a.box.target.PID != 0 {
+					req.Target = a.box.target // the app the user was in before Ask
+					defer a.giveFrontBack(req.Target.PID)()
+				}
+				a.boxGivesPlace()
+				if wasStreaming {
+					a.dropBox()
+				} else {
+					a.closeBox()
+				}
+			}
+			a.under, a.answer = answerCard{}, answerCard{}
+			a.followUp, a.emptyCard = "", false
+		}
+	} else if req.Try && !a.leavesCard(req.Kind, req.Try) {
+		a.setAside(true)
 	}
 	a.notice = nil
+	req.Composer = inAsk
 	id, err := a.mgr.Start(req)
 	if err != nil {
 		a.resurface()  // no session took the card's place
 		return "", nil // a session runs already
 	}
+	if inAsk {
+		a.boxDictationID = id
+	}
 	return id, nil
+}
+
+// askFocused reports whether the user types in the Ask card, target being
+// the app in front. Over another app's full screen the card takes the
+// keyboard without bringing Voxt in front (boxPanel).
+func (a *app) askFocused(target proto.App) bool {
+	if !a.box.open || !a.box.shown || !a.box.ui.editorActive {
+		return false
+	}
+	if a.box.win != nil {
+		return a.box.win.IsFocused()
+	}
+	return isSelf(target)
 }
 
 // startTry starts a try of kind (a Try area's Start).
@@ -231,6 +262,9 @@ func (a *app) loadLast() {
 		return
 	}
 	a.lastLoaded = true
+	if !a.prefs.Privacy.KeepHistory {
+		return
+	}
 	h, mgr := a.lib.store.History(), a.mgr
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -248,10 +282,8 @@ func (a *app) loadLast() {
 	})
 }
 
-// leavesCard says whether a run of kind types into the app in front
-// without a card of its own, so it leaves the answer and Rewrite cards
-// where they are: Transcribe (wall 116, wall 158) and Translate with its
-// card off (wall 177). A try on a settings page clears the card.
+// leavesCard says whether a feature ordinarily types into the app in front
+// without starting a new conversation slot.
 func (a *app) leavesCard(kind store.Kind, try bool) bool {
 	return !try && (kind == store.KindTranscribe || kind == store.KindTranslate && !a.prefs.Features.Translate.ShowCard)
 }

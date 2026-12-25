@@ -34,7 +34,7 @@ func (host *meetingDemoHost) resetSessionFixture(fixture meetingFixtureState) {
 		}
 	}
 	host.sessionCardUI.langOpen = seed.Menu != ""
-	host.sessionCardUI.thinkMenu = seed.Menu == sessionMenuCardThinking
+	host.sessionCardUI.thinkMenu = seed.Menu == sessionMenuCardThinking || seed.Menu == sessionMenuPillThinking
 	host.sessionCardUI.pillMenu = seed.Menu == sessionMenuPillThinking
 }
 
@@ -82,7 +82,9 @@ func (host *meetingDemoHost) sessionMenuKind() string {
 	switch {
 	case !host.sessionCardUI.langOpen:
 		return ""
-	case host.sessionCardUI.pillMenu:
+	case host.sessionCardUI.resultMenu:
+		return sessionMenuResult
+	case host.sessionCardUI.pillMenu && host.sessionCardUI.thinkMenu:
 		return sessionMenuPillThinking
 	case host.sessionCardUI.thinkMenu:
 		return sessionMenuCardThinking
@@ -92,8 +94,9 @@ func (host *meetingDemoHost) sessionMenuKind() string {
 }
 
 func (host *meetingDemoHost) setSessionMenu(kind string) {
+	host.sessionCardUI.resultMenu = kind == sessionMenuResult
 	host.sessionCardUI.langOpen = kind != ""
-	host.sessionCardUI.thinkMenu = kind == sessionMenuCardThinking
+	host.sessionCardUI.thinkMenu = kind == sessionMenuCardThinking || kind == sessionMenuPillThinking
 	host.sessionCardUI.pillMenu = kind == sessionMenuPillThinking
 	host.sessionState.Menu = nil
 	switch kind {
@@ -125,6 +128,8 @@ func selectSessionMenuOption(menu *sessionMenuViewState, match func(sessionMenuO
 }
 
 func (host *meetingDemoHost) skipLLM() { host.record("skipLLM") }
+
+func (host *meetingDemoHost) switchNext() { host.record("switchNext") }
 
 func (host *meetingDemoHost) stopSession() {
 	host.closeSessionMenu()
@@ -207,6 +212,12 @@ func (host *meetingDemoHost) toggleLangMenu() {
 	host.record("toggleLangMenu")
 }
 
+func (host *meetingDemoHost) togglePillLangMenu() {
+	host.setSessionMenu(sessionMenuLanguage)
+	host.sessionCardUI.pillMenu = true
+	host.record("togglePillLangMenu")
+}
+
 func (host *meetingDemoHost) chooseLanguage(code string) {
 	matches := func(option sessionMenuOption) bool { return option.Language == code }
 	selectSessionMenuOption(host.sessionSeed.LanguageMenu, matches)
@@ -225,6 +236,23 @@ func (host *meetingDemoHost) chooseLanguage(code string) {
 	host.record("chooseLanguage %s", code)
 }
 
+func (host *meetingDemoHost) editAnswer(text string, editing bool) {
+	host.record("editAnswer %q %v", text, editing)
+}
+func (host *meetingDemoHost) addWordFromCard() { host.record("addWordFromCard") }
+func (host *meetingDemoHost) saveAnswerNote()  { host.record("saveAnswerNote") }
+func (host *meetingDemoHost) resetVoicePlace() { host.record("resetVoicePlace") }
+
+func (host *meetingDemoHost) toggleResultMenu() {
+	if host.sessionMenuKind() == sessionMenuResult {
+		host.closeSessionMenu()
+	} else {
+		host.setSessionMenu(sessionMenuResult)
+		menu := resultMenu(host.sessionState.Card)
+		host.sessionState.Menu = &menu
+	}
+	host.record("toggleResultMenu")
+}
 func (host *meetingDemoHost) toggleThinkMenu() {
 	kind := sessionMenuCardThinking
 	if host.sessionMenuKind() == kind {
@@ -232,15 +260,6 @@ func (host *meetingDemoHost) toggleThinkMenu() {
 	}
 	host.setSessionMenu(kind)
 	host.record("toggleThinkMenu")
-}
-
-func (host *meetingDemoHost) togglePillThinkMenu() {
-	kind := sessionMenuPillThinking
-	if host.sessionMenuKind() == kind {
-		kind = ""
-	}
-	host.setSessionMenu(kind)
-	host.record("togglePillThinkMenu")
 }
 
 func (host *meetingDemoHost) chooseThinking(value sessionThinkingValue) {
@@ -294,6 +313,14 @@ func (host *meetingDemoHost) toggleQuote(turn int) {
 	host.record("toggleQuote %d", turn)
 }
 
+func (host *meetingDemoHost) toggleSource() {
+	host.sessionCardUI.sourceOpen = !host.sessionCardUI.sourceOpen
+	if card := host.sessionState.Card; card != nil {
+		card.SourceOpen = host.sessionCardUI.sourceOpen
+	}
+	host.record("toggleSource")
+}
+
 func updateSessionDemoQuote(block *sessionCardBlock, turn int, open bool) {
 	if block.Turn != turn {
 		return
@@ -303,16 +330,6 @@ func updateSessionDemoQuote(block *sessionCardBlock, turn int, open bool) {
 }
 
 func (host *meetingDemoHost) cardHovered(bool) {}
-
-func (host *meetingDemoHost) copyBubble(block sessionCardBlock) {
-	text := block.Text
-	if block.Title != "" {
-		text = block.Title + "\n\n" + text
-	}
-	host.sessionUI.bubbleCopied = block.Text
-	host.sessionUI.bubbleSeq++
-	host.record("copyBubble %q", text)
-}
 
 // The demo has no WebView. Record formatted requests and draw their native fallback.
 func (host *meetingDemoHost) overlayTranscriptResult(_ *uiContext, request sessionOverlayPreviewRequest) bool {

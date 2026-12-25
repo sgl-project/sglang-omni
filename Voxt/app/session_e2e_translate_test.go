@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -34,12 +36,16 @@ func TestTranslateSelectionEndToEnd(t *testing.T) {
 		return a.sess.State.Ended()
 	})
 	end := a.sess
-	if end.State != session.Done || end.Result != "早上好，团队。" || !end.Inserted || end.Selection != "Good morning, team." || end.SelectionVia != proto.ViaAX {
+	// The translation waits in the card for Replace.
+	if end.State != session.Done || end.Result != "早上好，团队。" || end.Inserted || end.Delivery != deliver.ReasonReplace || !a.answer.replace ||
+		end.Selection != "Good morning, team." || end.SelectionVia != proto.ViaAX {
 		t.Fatalf("end %+v", end)
 	}
 	if got := fmt.Sprint(states); !strings.Contains(got, "reading composing") || strings.Contains(got, "recording") {
 		t.Errorf("states %s", got)
 	}
+	a.insertAnswer()
+	a.pump("the replace", func() bool { return !a.answer.open })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "早上好，团队。" || p[0].TargetPID != 812 {
 		t.Errorf("pasted %+v", p)
 	}
@@ -215,7 +221,7 @@ func TestTranslateSpeechCard(t *testing.T) {
 }
 
 // TestTranslateFailureRetry: the model fails: the card shows why, with
-// Try again, which translates the selection again and pastes it.
+// Try again, which translates the selection again; its Replace pastes it.
 func TestTranslateFailureRetry(t *testing.T) {
 	chat := &fakeChat{status: 500}
 	set, keys, _ := fileSetup(t, "unused", chat)
@@ -232,9 +238,11 @@ func TestTranslateFailureRetry(t *testing.T) {
 	first := a.sess.ID
 	a.retryAnswer("")
 	a.pump("the retry", func() bool { return a.sess.ID != first && a.sess.State.Ended() })
-	if a.sess.State != session.Done || a.sess.Result != "你好" || !a.sess.Inserted || a.answer.open {
+	if a.sess.State != session.Done || a.sess.Result != "你好" || a.sess.Inserted || !a.answer.open || !a.answer.replace {
 		t.Errorf("retry %+v card %+v", a.sess, a.answer)
 	}
+	a.insertAnswer()
+	a.pump("the replace", func() bool { return !a.answer.open })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "你好" {
 		t.Errorf("pasted %+v", p)
 	}
@@ -264,8 +272,8 @@ func TestTranslateContinue(t *testing.T) {
 	}
 	a.chooseLanguage("ja")
 	a.pump("Japanese", func() bool { return a.answer.redo == "" && a.answer.lang == "ja" })
-	if got := a.prefs.Features.Translate.Target; got != "ja" {
-		t.Errorf("the language picked on the card is not kept as Translate's target: %q", got)
+	if got := a.prefs.Features.Translate.Target; got != "" {
+		t.Errorf("the language picked on the card became Translate's target: %q", got)
 	}
 	a.recordFollowUp(t, tr, "make it shorter")
 	msgs := chatMessages(chat.requests()[2])
@@ -283,26 +291,32 @@ func TestTranslateContinue(t *testing.T) {
 	}
 }
 
-// TestTranslateCardMainLanguageKeepsTarget: picking the main language on
-// a translation card does not make it Translate's target; as the target
-// it would leave text in the main language untranslated (Wall 101).
-func TestTranslateCardMainLanguageKeepsTarget(t *testing.T) {
-	const src = "Good morning, team."
-	chat := &fakeChat{texts: []string{"早上好，团队。"}}
-	set, keys, _ := fileSetup(t, "unused", chat)
-	ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
-	a := newSessionApp(t, helpertest.Opt("selection", src)+","+ev, func(s *settings.Settings) {
-		set(s)
-		s.Features.Translate.ShowCard = true
-		s.General.MainLanguage = "zh"
-	}, keys)
-	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	if !a.answer.open || a.answer.lang != "zh-Hans" {
-		t.Fatalf("end %+v, card %+v", a.sess, a.answer)
-	}
-	before := a.prefs.Features.Translate.Target
-	a.chooseLanguage("zh-Hans")
-	if got := a.prefs.Features.Translate.Target; got != before {
-		t.Errorf("picking the main language made it Translate's target: %q, was %q", got, before)
+// Ask's shortcut with a translation still on screen starts a new Ask: the
+// card used to open with "Translate into English", which nobody had said.
+// The translation's own Ask button goes on with it, and what is being said
+// is in the input alone.
+func TestAskOverATranslation(t *testing.T) {
+	for _, button := range []bool{false, true} {
+		chat := &fakeChat{texts: []string{"Test, test.", "Tested."}}
+		set, keys, _ := fileSetup(t, "make it longer", chat)
+		a := newSessionApp(t, helpertest.Opt("selection", "测试，测试。")+","+script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger)), func(s *settings.Settings) {
+			set(s)
+			s.Features.Translate.ShowCard = true
+		}, keys)
+		a.pump("the translation", func() bool { return a.sess.State.Ended() && a.answer.open })
+		target := a.answer.target
+		if button {
+			a.followUpAnswer("")
+		} else {
+			a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.ID(hotkey.Rewrite, 0), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &target})
+		}
+		a.pump("Ask's recording", func() bool { return a.sess.Kind == store.KindRewrite && a.sess.State == session.Recording })
+		if !a.box.open || (a.followUp != "") != button {
+			t.Fatalf("button %v: box open %v, follows up %q", button, a.box.open, a.followUp)
+		}
+		a.sess.Partial = "make it"
+		if card := a.boxCardView(); (card != nil) != button || card != nil && card.LiveCount != 0 {
+			t.Errorf("button %v: above the input %+v", button, card)
+		}
 	}
 }

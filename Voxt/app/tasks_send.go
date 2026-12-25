@@ -103,15 +103,16 @@ func (a *app) sendTask() {
 		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.tasksDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
-	a.sayToTask(item, words, taskContext(a.tasks.selection))
+	a.sayToTask(item, words, taskContext(a.tasks.selection), false)
 }
 
 // sayToTask gives item the user's words, whatever it does: harness puts
 // them in the turn that runs, takes them as the answer to a question, or
 // begins the next turn. A new task, one of an earlier run of Voxt, one
 // that failed and one at rest since Ask me first was changed get a
-// conversation first, with the key and the settings of now.
-func (a *app) sayToTask(item *taskItem, words, context string) {
+// conversation first, with the key and the settings of now. own: Voxt wrote
+// the words, not the user.
+func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 	if a.quitting || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
@@ -123,7 +124,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	}
 	a.tasks.sending, item.sending, a.tasks.problem = true, true, nil
 	private := !a.prefs.Privacy.KeepHistory
-	target, field, spoken := a.tasks.target, a.tasks.field, a.tasks.spoken
+	target, field, home, spoken := a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
 	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
 	rests := !item.snap.State.Busy()
@@ -142,6 +143,15 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 	// default changes. A live runtime may still have its old working directory.
 	bound := a.task(item.id) != nil
 	sleeping := item.sleeping
+	// The gateway acts in the app in front, and the click on Send left VoxtNew there.
+	back := home
+	if back.PID == 0 || isSelf(back) {
+		back = target
+	} else if back != target && a.sgliveTypes != nil && a.sgliveTypes() {
+		// Note (Jiaxin Deng): a look goes to home and dictated text to target. Each brings its own app back from VoxtNew.
+		back = proto.App{}
+	}
+	front := item.sglive && a.tasks.sendingDraft != "" && back.PID != 0 && !isSelf(back) && frontmostPID() == os.Getpid()
 	a.async(func() {
 		// Idle cleanup may already be checking for services. Let it finish
 		// before starting a new turn on that conversation.
@@ -167,6 +177,9 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 		if err == nil && fresh && run != nil {
 			run.Close() // a conversation is in one process at a time
 		}
+		if err == nil && front {
+			_, _ = activateTarget(back.PID) // before the words go out: the gateway looks at once
+		}
 		a.post(func() {
 			draft := a.tasks.sendingDraft
 			a.tasks.sending, item.sending = false, false
@@ -188,18 +201,32 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				item.run, item.asks, item.gone = a.taskRunFor(cfg), ask, make(chan struct{})
 				go a.watchTask(item, item.run, item.gone)
 			}
+			asked := item.asked()
 			if err == nil {
 				var backupDir string
 				if a.prefs.Features.TaskBackup {
 					backupDir = a.taskBackupDir()
 				}
+				if draft != "" {
+					asked.said, asked.did = []string{words}, sgliveSaid(proto.App{}) // words written in Voxt can go on in any app
+					if spoken || target.PID != 0 {
+						asked.did, asked.target, asked.field = sgliveSaid(home), target, field
+					}
+				} else if asked.did == nil {
+					asked.did = sgliveUnknown()
+				}
+				again := 0
+				if app := a.previewApp(); draft == "" && app.BundleID != "" && app.BundleID == asked.did.home.BundleID {
+					again = app.PID // the app can have been restarted since the user spoke
+				}
+				a.aimSGLive(item, sgliveScreen{target: asked.target, field: asked.field, said: asked.said, did: asked.did, again: again, own: own})
 				err = item.run.SayWithBackup(words, context, backupDir)
 			}
 			if err != nil {
 				// The first words are still in the draft. Retry them where the user sent them.
 				if draft != "" {
 					a.tasks.target, a.tasks.field, a.tasks.selection = target, field, selection
-					a.tasks.spoken = spoken
+					a.tasks.home, a.tasks.spoken = home, spoken
 					if a.tasks.heardFor == item.id {
 						a.tasks.heardFor = to
 					}
@@ -219,6 +246,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 				a.syncTaskPanel()
 				return
 			}
+			item.said, item.did, item.target, item.field = asked.said, asked.did, asked.target, asked.field
 			if !item.snap.State.Busy() {
 				a.startTaskScan(item, before, active)
 				item.context, item.files, item.services = context, nil, nil
@@ -228,9 +256,6 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
 			a.tasks.items = slices.Insert(a.tasks.items, 0, item)
 			if draft != "" {
-				if spoken || target.PID != 0 {
-					item.target, item.field = target, field
-				}
 				a.draftSent(draft)
 			}
 			item.private = item.private || private || !a.prefs.Privacy.KeepHistory
@@ -242,7 +267,7 @@ func (a *app) sayToTask(item *taskItem, words, context string) {
 			}
 			a.panelSaid(item)
 			snapshot := item.run.Snapshot()
-			if draft == "" && (item.snap.State == taskInterrupted || taskBegan(item.snap)) {
+			if draft == "" && (own || item.snap.State == taskInterrupted || taskBegan(item.snap)) {
 				item.resumeStarted = snapshot.Started
 			}
 			a.taskChanged(item, snapshot)
@@ -282,6 +307,8 @@ func (item *taskItem) detachRun() {
 	if item.gone != nil {
 		close(item.gone)
 	}
+	asked := item.asked()
+	item.said, item.did, item.target, item.field = asked.said, asked.did, asked.target, asked.field
 	item.gone, item.run, item.services = nil, nil, nil
 }
 
@@ -289,18 +316,25 @@ func (item *taskItem) detachRun() {
 // that never got to work is asked the same once more.
 func (a *app) continueTask(id string) {
 	item := a.task(id)
-	if item == nil || a.tasks.sending || item.snap.State.Busy() {
+	if item == nil || a.tasks.sending || item.snap.State.Busy() || a.sgliveNoRepeat(item) {
 		return
 	}
-	words, context := i18n.T("Go on from where you stopped."), ""
-	if a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0) {
-		// The gateway forgets the request when the connection breaks. A turn
-		// that continueTask began has no words of the user.
-		said := item.snap.Words
-		for i := len(item.turns) - 1; len(said) == 0 && i >= 0; i-- {
-			said = item.turns[i].Words
+	words, context, said := i18n.T("Go on from where you stopped."), "", item.lastSaid()
+	asked := item.asked()
+	left := a.tasks.sglive && (taskBegan(item.snap) || item.snap.State == taskInterrupted || len(item.snap.Words) == 0 ||
+		asked.did == nil) // an earlier run of Voxt may have acted
+	here := a.sgliveTypes != nil && a.sgliveTypes()
+	if here {
+		if len(asked.said) == 0 {
+			return
 		}
+		said, left = asked.said, asked.did.acted()
+	}
+	if left {
+		// The gateway forgets the request when the connection breaks.
 		words = i18n.T("Look at the screen and do only what is left of this request:") + " " + strings.Join(said, "\n")
+	} else if here {
+		words = strings.Join(said, "\n") // as the user said them: dictation begins with its phrase
 	} else if item.snap.State == taskInterrupted {
 		if item.snap.ID == "" {
 			return
@@ -309,7 +343,17 @@ func (a *app) continueTask(id string) {
 	} else if !taskBegan(item.snap) && len(item.snap.Words) > 0 {
 		words, context = strings.Join(item.snap.Words, "\n"), item.context
 	}
-	a.sayToTask(item, words, context)
+	a.sayToTask(item, words, context, left)
+}
+
+// lastSaid are the user's words of the last turn that has any: one that
+// continueTask began has none.
+func (item *taskItem) lastSaid() []string {
+	said := item.snap.Words
+	for i := len(item.turns) - 1; len(said) == 0 && i >= 0; i-- {
+		said = item.turns[i].Words
+	}
+	return said
 }
 
 // taskBegan reports whether anything was done or said in a turn.
@@ -386,11 +430,12 @@ func (a *app) draftSent(words string) {
 	if draft == words {
 		a.tasksUI.draft = ""
 		a.tasks.to, a.tasks.target, a.tasks.field = "", proto.App{}, ""
-		a.tasks.spoken = false
+		a.tasks.home, a.tasks.spoken = proto.App{}, false
 		a.dropTaskSelection()
 	} else if rest, ok := strings.CutPrefix(draft, words+"\n"); ok {
 		a.tasksUI.draft = strings.TrimSpace(rest)
 	}
+	a.syncTaskComposing()
 }
 
 // taskContext is what a task is told of the user's screen: the text

@@ -31,9 +31,18 @@ func Lines(t *testing.T, path string) []string {
 // gets the lines after it.
 const Broken = "broken"
 
+// EitherOrder is a line before two messages of the client that can come in either
+// order.
+const EitherOrder = "either order"
+
+// ready is in the first line that a gateway sends.
+const ready = `"type": "ready"`
+
 // Serve plays lines to one client and returns the address to dial. It checks
-// each message against the recording. A frame can arrive before the gateway
-// receives the client's preference, and older gateways keep sending frames.
+// each message of the client against the recording. It says ready first, that of a
+// browser if the lines do not, and then sends a frame, as an older gateway does.
+// The client's own request ids replace the recorded ones. A composing message that
+// the lines do not have is skipped: when it comes depends on the user.
 func Serve(t *testing.T, lines []string) string {
 	t.Helper()
 	var mu sync.Mutex // guards lines
@@ -50,7 +59,6 @@ func Serve(t *testing.T, lines []string) string {
 				t.Errorf("send %.80s: %v", text, err)
 			}
 		}
-		send(`{"type":"frame","jpeg":"` + strings.Repeat("A", 1<<20) + `"}`)
 		mu.Lock()
 		part := lines
 		if i := slices.Index(lines, Broken); i >= 0 {
@@ -60,20 +68,74 @@ func Serve(t *testing.T, lines []string) string {
 		}
 		last := lines == nil
 		mu.Unlock()
-		for _, line := range part {
-			if text, ok := strings.CutPrefix(line, "< "); ok {
-				send(text)
+		if len(part) > 0 && strings.Contains(part[0], ready) {
+			send(part[0][2:])
+			part = part[1:]
+		} else {
+			send(`{"type":"ready","screen":"browser"}`)
+		}
+		send(`{"type":"frame","jpeg":"` + strings.Repeat("A", 1<<20) + `"}`)
+		ids := strings.NewReplacer()
+		var pairs []string        // a recorded id, and the client's for it
+		part = slices.Clone(part) // two lines can change places
+		either := false
+		conversations := map[string]string{} // the client's for each recorded one
+		for i := range part {
+			line := part[i]
+			if line == EitherOrder {
+				either = true
 				continue
 			}
-			_, got, err := conn.Read(ctx)
-			if err != nil {
-				t.Errorf("waiting for %s: %v", line, err)
-				return
+			if text, ok := strings.CutPrefix(line, "< "); ok {
+				send(ids.Replace(text))
+				continue
 			}
 			var a, b map[string]any
-			if json.Unmarshal(got, &a) != nil || json.Unmarshal([]byte(line[2:]), &b) != nil {
-				t.Errorf("client sent %s, recorded %s", got, line[2:])
-				continue
+			if err := json.Unmarshal([]byte(line[2:]), &b); err != nil {
+				t.Errorf("recorded %s: %v", line, err)
+				return
+			}
+			var got []byte
+			for a == nil || a["type"] == "composing" && b["type"] != "composing" {
+				if _, got, err = conn.Read(ctx); err != nil {
+					t.Errorf("waiting for %s: %v", line, err)
+					return
+				}
+				a = nil
+				if err := json.Unmarshal(got, &a); err != nil {
+					t.Errorf("client sent %s: %v", got, err)
+					return
+				}
+			}
+			if either && a["type"] != b["type"] {
+				part[i+1], line = line, part[i+1]
+				b = nil
+				if err := json.Unmarshal([]byte(line[2:]), &b); err != nil {
+					t.Errorf("recorded %s: %v", line, err)
+					return
+				}
+			}
+			either = false
+			key := map[any]string{"text": "id", "question_response": "request"}[b["type"]]
+			if key != "" && a["type"] == b["type"] {
+				sent, _ := a[key].(string)
+				recorded, _ := b[key].(string)
+				if sent == "" || slices.Contains(pairs, `"request": "`+sent+`"`) {
+					t.Errorf("client sent %s, want an id of its own", got)
+				}
+				pairs = append(pairs, `"request": "`+recorded+`"`, `"request": "`+sent+`"`)
+				ids, b[key] = strings.NewReplacer(pairs...), sent
+			}
+			sent, _ := a["conversation"].(string)
+			if recorded, ok := b["conversation"].(string); ok && a["type"] == b["type"] {
+				for name, other := range conversations {
+					if (name == recorded) != (other == sent) {
+						t.Errorf("client sent %s, which is not of the conversation %s", got, recorded)
+					}
+				}
+				conversations[recorded], b["conversation"] = sent, sent
+			} else if sent != "" { // the other recordings predate it
+				delete(a, "conversation")
 			}
 			if _, ok := b["pid"]; ok {
 				b["pid"] = float64(os.Getpid()) // the recording has another process's
@@ -86,8 +148,8 @@ func Serve(t *testing.T, lines []string) string {
 				t.Errorf("client sent %s, want %v", got, b)
 			}
 		}
-		if last {
-			_, _, _ = conn.Read(ctx) // until the client leaves
+		for err = nil; last && err == nil; { // until the client leaves
+			_, _, err = conn.Read(ctx)
 		}
 	}))
 	t.Cleanup(server.Close)

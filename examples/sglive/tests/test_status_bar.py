@@ -42,6 +42,7 @@ from gateway.bar.state import (
     Phase,
     appkit_display_point,
     cursor_panel_geometry,
+    describe,
     panel_anchor,
     panel_origin,
     read_views,
@@ -151,6 +152,11 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
             [LOOK, CLICK, {"type": "stopped", "reason": "voice"}],
             Phase.STOPPED,
             "■ Stopped (voice)",
+        ),
+        (
+            [LOOK, CLICK, {"type": "stopped", "reason": "bar"}],
+            Phase.STOPPED,
+            "■ Stopped",
         ),
         # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
         (
@@ -658,6 +664,116 @@ def test_windows_dynamic_bitmap_resize_releases_each_selected_gdi_object(
     assert style & windows.BAR_STYLE == windows.BAR_STYLE
 
 
+@pytest.mark.parametrize(
+    "available_fonts, expected_tried",
+    [
+        pytest.param(
+            {"consolab.ttf": FONTS.label, "msyh.ttc": FONTS.body},
+            ["consolab.ttf", "msyh.ttc"],
+            id="preferred-available",
+        ),
+        pytest.param(
+            {"consolab.ttf": FONTS.label, "segoeui.ttf": FONTS.body},
+            ["consolab.ttf", "msyh.ttc", "segoeui.ttf"],
+            id="missing-yahei",
+        ),
+        pytest.param(
+            {},
+            [
+                "consolab.ttf",
+                "consola.ttf",
+                "lucon.ttf",
+                "msyh.ttc",
+                "segoeui.ttf",
+                "arial.ttf",
+            ],
+            id="missing-all-truetype",
+        ),
+    ],
+)
+def test_windows_bar_falls_back_when_preferred_fonts_are_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    available_fonts: dict[str, ImageFont.FreeTypeFont],
+    expected_tried: list[str],
+) -> None:
+    """Windows status bar falls back cleanly when optional fonts such as msyh.ttc are absent."""
+    user, gdi, shcore = MagicMock(), MagicMock(), MagicMock()
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(user32=user, gdi32=gdi, shcore=shcore),
+        raising=False,
+    )
+    specification = importlib.util.spec_from_file_location(
+        "windows_bar_font_under_test",
+        Path(server.__file__).parent / "bar" / "windows.py",
+    )
+    windows = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(windows)
+    root = Mock()
+    root.winfo_id.return_value = 1
+    user.GetForegroundWindow.return_value = 10
+    user.GetAncestor.return_value = 20
+    user.GetWindowLongW.return_value = 0
+
+    def work_area(action, unused, rectangle, flags):
+        rectangle._obj.right, rectangle._obj.bottom = 1280, 800
+
+    user.SystemParametersInfoW.side_effect = work_area
+    user.GetWindowDisplayAffinity.side_effect = lambda window, affinity: setattr(
+        affinity._obj, "value", windows.WDA_EXCLUDEFROMCAPTURE
+    )
+    shcore.GetDpiForMonitor.side_effect = lambda monitor, kind, x, y: setattr(
+        x._obj, "value", 96
+    )
+    monkeypatch.setattr(windows.tkinter, "Tk", lambda: root)
+
+    tried: list[str] = []
+    original_truetype = windows.ImageFont.truetype
+
+    def fake_truetype(
+        name: str | io.BytesIO,
+        size: int = 10,
+        layout_engine: ImageFont.Layout | None = None,
+    ) -> ImageFont.FreeTypeFont:
+        if not isinstance(name, str):
+            return original_truetype(name, size, layout_engine=layout_engine)
+        tried.append(name)
+        if name in available_fonts:
+            return available_fonts[name]
+        raise OSError(f"cannot open resource: {name}")
+
+    monkeypatch.setattr(windows.ImageFont, "truetype", fake_truetype)
+
+    views: queue.Queue[BarView | None] = queue.Queue()
+    views.put(HEARD)
+    monkeypatch.setattr(windows, "start_reading", lambda: views)
+    callbacks = []
+    root.after.side_effect = lambda delay, callback: callbacks.append(callback)
+
+    def mainloop() -> None:
+        views.put(None)
+        callbacks.pop(0)()
+
+    root.mainloop.side_effect = mainloop
+    buffers: list[ctypes.Array[ctypes.c_char]] = []
+    sizes: list[tuple[int, int]] = []
+
+    def create(memory, header, kind, pixels, section, offset):
+        width, height = header._obj.biWidth, -header._obj.biHeight
+        sizes.append((width, height))
+        buffers.append(ctypes.create_string_buffer(width * height * 4))
+        pixels._obj.value = ctypes.addressof(buffers[-1])
+        return 100 + len(buffers)
+
+    gdi.CreateDIBSection.side_effect = create
+    gdi.SelectObject.return_value = 99
+
+    windows.main()
+    assert tried == expected_tried
+    assert sizes == [(WIDTH, CARD_HEIGHT + GAP + BAR_HEIGHT)]
+
+
 class Pipe:
     """The bar's standard input: it keeps what is written, and can stop taking more or break, as a bar's does."""
 
@@ -931,6 +1047,31 @@ def test_cursor_moves_on_supported_successful_action_result() -> None:
     assert malformed.cursor_point == (800, 400)
 
 
+def test_a_change_of_the_language_reaches_the_status_that_is_already_shown() -> None:
+    events = [
+        {"type": "task", "text": "Send it", "route": "look"},
+        {"type": "language", "language": "zh"},
+        {"type": "action_started", "action": CLICK["action"]},
+        {"type": "language", "language": "en"},
+        {"type": "language", "language": "zh"},
+        {"type": "done", "answer": ""},
+    ]
+    stream = io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode())
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    assert [view and (view.status, view.chinese) for view in output] == [
+        ("Ready", False),
+        ("Looking at the screen…", False),
+        ("正在观察屏幕…", True),
+        ("准备 点击 Send", True),
+        ("Preparing to click Send", False),
+        ("准备 点击 Send", True),
+        ("✓ 已完成", True),
+        None,
+    ]
+
+
 def test_reading_keeps_each_press_event_and_does_not_replay_it_on_status_change() -> (
     None
 ):
@@ -1131,3 +1272,28 @@ def test_disconnect_clears_pointer_lock_so_reconnect_stays_interactive() -> None
     assert stale.pointer_ack_id is None and stale.interactive
     relocked = bar.apply({"type": "pointer_lock", "id": 2})
     assert relocked.pointer_ack_id == 2 and not relocked.interactive
+
+
+@pytest.mark.parametrize(
+    ("action", "english", "chinese"),
+    [
+        ({"action": "tab", "index": 2}, "switch to tab 2", "切换到标签页 2"),
+        (
+            {"action": "append", "text": "more text"},
+            "append more text",
+            "追加 more text",
+        ),
+        ({"action": "append", "text": ""}, "append", "追加"),
+        (
+            {"action": "goto", "url": "https://example.com"},
+            "go to https://example.com",
+            "打开 https://example.com",
+        ),
+        ({"action": "goto", "url": ""}, "go to", "打开"),
+    ],
+)
+def test_describe_formats_browser_tab_append_and_goto(
+    action: dict[str, object], english: str, chinese: str
+) -> None:
+    assert describe(action, chinese=False) == english
+    assert describe(action, chinese=True) == chinese

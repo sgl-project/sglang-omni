@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -68,7 +68,7 @@
         "draft": "",
         "working_text": "",
         "busy_text": "",
-        "failure_text": "Nothing was heard.",
+        "failure_text": "Didn’t hear anything",
         "show_result": false,
         "result": "Fixture cleaned result",
         "raw": "fixture raw speech",

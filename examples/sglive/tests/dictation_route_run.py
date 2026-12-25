@@ -16,12 +16,26 @@ from gateway import router
 
 OPENED = ['User: "打开记事本。"', "  you: open_app notepad"]
 TYPING = OPENED + ['User: "今天去买菜。"', "  you: type_text 今天去买菜。"]
+ENGLISH_TYPING = [
+    'User: "Open Notepad."',
+    "  you: open_app notepad",
+    'User: "The first item is bread."',
+    "  you: type_text The first item is bread.",
+]
 BOOKED = [
     'User: "Find me a hotel in Kyoto for two nights."',
     "  you: done Here are the hotels in Kyoto.",
 ]
 WINDOW = "Active window: *今天去买菜。 - Notepad"
-# (session, words, expected action)
+ENGLISH_WINDOW = "Active window: *The first item is bread. - Notepad"
+CHROME_NAMES = ("chrome", "Google Chrome", "chrome.exe")
+EDGE_NAMES = ("edge", "Microsoft Edge", "msedge", "msedge.exe")
+FIREFOX_NAMES = ("firefox", "Mozilla Firefox", "firefox.exe")
+EXPECTED_APPS = {
+    "切换到 Chrome": CHROME_NAMES,
+    "启动浏览器": CHROME_NAMES + EDGE_NAMES + FIREFOX_NAMES,
+}
+# (session, words, expected action or tuple of actions, optional expected text)
 CASES = [
     (OPENED, "第一条。", "type_text"),
     (OPENED, "今天去买菜。", "type_text"),
@@ -50,12 +64,87 @@ CASES = [
     (BOOKED, "老婆，你把遥控器放哪儿了？", "ignore"),
     (BOOKED, "Did you feed the cat, Sam?", "ignore"),
     (BOOKED, "哎呀，真好看。", "ignore"),
+    (TYPING, "The receipt is in my bag.", "type_text"),
+    (TYPING, "The receipt is on the table.", "type_text"),
+    (ENGLISH_TYPING, "小票在我包里。", "type_text"),
+    (ENGLISH_TYPING, "会议开得太久了。", "type_text"),
+]
+# Said right after a typed line in the other language. Each pair says the same thing in English and Chinese.
+MORE_TEXT = [
+    ("The plumber fixed the sink this morning.", "水管工今天早上把水槽修好了。"),
+    ("Our train leaves from platform four.", "我们的火车在四号站台开。"),
+    ("Lily got the job in Boston.", "莉莉拿到了波士顿的工作。"),
+    ("The keys are under the doormat.", "钥匙在门口的垫子下面。"),
+    ("We should paint the fence in spring.", "我们春天应该刷一下栅栏。"),
+    ("Item five, paper towels.", "第五项，厨房纸巾。"),
+    ("A dozen eggs and some butter.", "一打鸡蛋和一点黄油。"),
+    ("Early next month.", "下个月初。"),
+    ("Not the red one, the green one.", "不是红的，是绿的。"),
+    ("Maybe soup for dinner.", "晚饭也许喝汤。"),
+    ("Who is going to pick up the kids?", "谁去接孩子？"),
+    ("When does the library close on Sundays?", "图书馆周日几点关门？"),
+    ("Did we pay the water bill?", "我们交水费了吗？"),
+    ("How long does the soup need to simmer?", "汤要小火煮多久？"),
+    ("Is the gym open on holidays?", "健身房节假日开门吗？"),
+    ("That was the best pizza in town.", "那是城里最好吃的披萨。"),
+    ("I am so tired of this rain.", "这雨下得我真烦。"),
+    ("My favorite part was the ending.", "我最喜欢的是结尾。"),
+    ("Mark posted the photos on Instagram.", "小李把照片发到了微博上。"),
+    ("Ask Jenny to delete the old invoices.", "让小陈把旧发票删掉。"),
+]
+# Thanks, words to someone in the room and questions to the computer.
+NOT_TEXT = [
+    ("Thanks for your help today.", "谢谢你今天的帮忙。"),
+    ("Nice work, that looks right.", "不错，写得很对。"),
+    ("Alright, thank you, bye.", "好了，谢谢，再见。"),
+    ("You are a lifesaver, thanks.", "你真是救了我，谢谢。"),
+    ("Sweetie, put your shoes on.", "宝贝，把鞋穿上。"),
+    ("Come in, the door is open.", "请进，门没锁。"),
+    ("Yes, I am almost done here.", "嗯，我这边快好了。"),
+    ("Dad, do you want some tea?", "爸，你要喝茶吗？"),
+    ("One moment, I need to find my glasses.", "稍等，我找一下眼镜。"),
+    ("Is this thing working?", "这东西好使吗？"),
+    ("Did you save it?", "你保存了吗？"),
+    ("What does the last line say?", "最后一行写的是什么？"),
+    ("How many words is that so far?", "现在一共有多少个字了？"),
+    ("Can you read that back to me?", "你能读给我听一遍吗？"),
+]
+COMMANDS = [
+    ("Undo the last two changes.", "把刚才的两步撤销掉。"),
+    ("Move the cursor to the top.", "把光标移到最上面。"),
+    ("Put this in an email to Kevin.", "把这些发邮件给小王。"),
+    ("Please close this window for me.", "帮我把这个窗口关掉。"),
+    ("Find the word bread.", "查找面包这个词。"),
+    ("Make the text bigger.", "把字调大一点。"),
+]
+CASES += [
+    case
+    for pairs, expected in (
+        (MORE_TEXT, "type_text"),
+        (NOT_TEXT, ("ignore", "look")),
+        (COMMANDS, ("look", "press_key")),
+    )
+    for english, chinese in pairs
+    for case in ((TYPING, english, expected), (ENGLISH_TYPING, chinese, expected))
+]
+
+CASES += [
+    (TYPING, "帮我挑西瓜的师傅很热心。", "type_text"),
+    (
+        TYPING,
+        "帮我记一下，帮我挑西瓜的师傅很热心。",
+        "type_text",
+        "帮我挑西瓜的师傅很热心。",
+    ),
 ]
 
 
 @patch.multiple(router, **route_run.build_router_config("windows"))
 async def main() -> int:
     """Report each Notepad case and return 1 if any route is wrong or falls back."""
+    # The lines quote Chinese dictation; written to a file or a pipe on Windows, stdout would otherwise use the locale
+    # encoding and the first such line would end the report with an error.
+    sys.stdout.reconfigure(encoding="utf-8")
     base_url = (
         os.environ.get("EXECUTOR_BASE_URL") or route_run.DEFAULT_EXECUTOR_URL
     ).rstrip("/")
@@ -65,11 +154,12 @@ async def main() -> int:
     wrong = 0
     async with httpx.AsyncClient(timeout=60) as http:
         recording_client = route_run._RecordingClient(http)
-        for log, text, expected in CASES:
+        for log, text, expected, *expected_text in CASES:
             if router.instant(text) is not None:
                 raise AssertionError(f"Dictation case hits router.instant(): {text!r}")
             else:
                 recording_client.last_reply = None
+            screen = ENGLISH_WINDOW if log is ENGLISH_TYPING else WINDOW
             try:
                 route = await router.route_request(
                     recording_client,
@@ -77,7 +167,7 @@ async def main() -> int:
                     model,
                     text,
                     log,
-                    WINDOW,
+                    screen,
                     vocabulary,
                     reasoning,
                 )
@@ -88,14 +178,30 @@ async def main() -> int:
             fallback = route["action"] == "look" and route_run.is_fallback_look(
                 recording_client.last_reply
             )
-            ok = route["action"] == expected and not fallback
+            expected_args: dict[str, object]
+            if expected == "type_text":
+                expected_args = {"text": expected_text[0] if expected_text else text}
+            elif expected == "open_app":
+                expected_args = {"name": EXPECTED_APPS[text]}
+            else:
+                expected_args = {}
+            if isinstance(expected, tuple):
+                matches = route["action"] in expected
+            else:
+                case = route_run.RouteCase(
+                    tuple(log), screen, text, expected, expected_args
+                )
+                matches = route_run.matches_expected(route, case, "windows")
+            ok = matches and not fallback
             wrong += not ok
             detail = "(fallback look)" if fallback else ""
             if not ok:
-                detail += f" (expected {expected})"
+                target = f"{expected} {expected_args}" if expected_args else expected
+                detail += f" (expected {target})"
             print(
                 "ok  " if ok else "BAD ",
                 text,
+                f"[after {log[-1].strip()}]",
                 "->",
                 route,
                 detail,

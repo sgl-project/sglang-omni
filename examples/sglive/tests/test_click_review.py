@@ -11,6 +11,7 @@ import pytest
 from gateway.executor import browser, executor
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image
 
 
@@ -72,6 +73,7 @@ def test_hold_only_a_repeated_prefix(
             side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])
         )
         page.wait_for_load_state = AsyncMock()
+        page.evaluate = AsyncMock(return_value=[])
         page.mouse.click = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent = Executor(
@@ -84,6 +86,7 @@ def test_hold_only_a_repeated_prefix(
             )
             agent.may_act.set()
             agent.laid_out = AsyncMock(return_value=None)
+            agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
             with (
@@ -181,6 +184,7 @@ def test_review_replaces_the_old_stream_once(
             )
             agent.may_act.set()
             agent.laid_out = AsyncMock(return_value=None)
+            agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
             with (
@@ -191,12 +195,8 @@ def test_review_replaces_the_old_stream_once(
                     AsyncMock(return_value=("", False, decision == "disabled")),
                 ),
             ):
-                if decision in ("error", "cancel"):
-                    with pytest.raises(
-                        httpx.HTTPStatusError
-                        if decision == "error"
-                        else asyncio.CancelledError
-                    ):
+                if decision == "cancel":
+                    with pytest.raises(asyncio.CancelledError):
                         await agent.run("click the pad")
                 else:
                     await agent.run("click the pad")
@@ -216,6 +216,7 @@ def test_review_replaces_the_old_stream_once(
 
     monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "LOST_REPLY_WAITS_S", (0,))
     asyncio.run(run())
 
 
@@ -424,6 +425,7 @@ def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
             side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])
         )
         page.wait_for_load_state = AsyncMock()
+        page.evaluate = AsyncMock(return_value=[])
         page.mouse.click = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent = Executor(
@@ -436,6 +438,7 @@ def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
             )
             agent.may_act.set()
             agent.laid_out = AsyncMock(return_value=None)
+            agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
             with (

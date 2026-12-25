@@ -9,4 +9,5 @@ titlesonly: true
 ---
 
 ../sophon_realtime.md
+../sophon_realtime_v2.md
 ```

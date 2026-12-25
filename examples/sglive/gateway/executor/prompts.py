@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from gateway.executor.options import DESKTOP, MACOS, NOTES
+import re
+from pathlib import Path
+
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, VIEWPORT
 from gateway.tool_calls import ToolDefinition
 
-COMPUTER = "Mac" if MACOS else "Windows computer"
-SHORTCUTS = "Command+s, Command+w" if MACOS else "Control+s, Alt+F4"
+COMPUTER = "Mac" if MACOS or CLIENT else "Windows computer"
+SHORTCUTS = "Command+s, Command+w" if MACOS or CLIENT else "Control+s, Alt+F4"
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -45,7 +48,7 @@ type_json JSON_STRING    replaces the focused field with one complete JSON strin
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY
+scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
@@ -66,24 +69,59 @@ type TEXT            types literal single-line TEXT at the cursor; no JSON quote
 type_json JSON_STRING    types one complete decoded JSON string at the cursor, preserving whitespace; encode newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short complete type_json chunks
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
-scroll DY
+scroll X Y DY        scrolls what is at X Y by DY pixels (positive down, negative up, for example scroll 640 400 500); no click is needed first
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
-Prefer keyboard shortcuts to clicking menus. Games such as 2048 are played with the arrow keys, never by clicking tiles.
+Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
-until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait.
-Card games that show a number key above each card in hand (Slay the Spire) are the exception to looking after each card:
-plan the whole turn in one reply. Play cards by number, highest number first, so the lower numbers stay where they
-are: key N, then click its target (an enemy, or your own character for a skill or power). After the last card you
-can afford, key e ends the turn; then wait."""
+until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait."""
+# TODO (Jiaxin Deng): the other actions, each once the client can do it.
+CLIENT_LINES = """You control a {computer} for a user who talks to you by voice.
+{rules}
+click #N             click control N of the Controls list
+wait                 the screen is busy (loading, an animation); you look again in a moment
+progress TEXT        give the user an important update, then continue
+question TEXT        ask for missing information, then wait for the reply
+done ANSWER          the request is finished; ANSWER is one short sentence for the user
+ignore               the user's words are not a request for the computer
+You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the
+request needs that and no click does the same, write done and tell the user what you could not do."""
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
 HELD_CLICK_RULE = """
 To select several items of a list together, hold a key during the click: click {key} X Y NAME adds one item to the selection, click Shift X Y NAME selects everything from the last clicked item to this one."""
-NO_ACTION_NOTE = "\nYour last reply had no action line, so nothing was done. Reply with action lines only."
+# After every other line too, for the same reason.
+ASK_RULE = """
+Put ask in front of an action that pays, places an order or a booking, sends or publishes something, contacts someone, or deletes for good. The user is then asked before it runs. For example:
+ask click X Y Subscribe
+type TEXT, then ask enter, where enter sends a message
+Never put ask in front of anything else. Saving, moving, replacing and filling a cart are ordinary actions:
+click X Y Save
+click X Y Add to cart $20"""
+# What helps in one application only: app_notes/some-name.txt joins the prompt while a window with "some name" in its title
+# is in front, so no other task carries it.
+APP_NOTES = {
+    path.stem.replace("-", " "): "\n" + path.read_text(encoding="utf-8").strip()
+    for path in sorted((Path(__file__).parent / "app_notes").glob("*.txt"))
+}
+NO_ACTION_EXAMPLE = (
+    "click #2\ndone Finished."
+    if CLIENT
+    else (
+        f"click #2\nopen {'TextEdit' if MACOS else 'notepad'}\ndone Finished."
+        if DESKTOP
+        else "click 300 400 Submit\ndone Finished."
+    )
+)
+NO_ACTION_NOTE = (
+    "\nYour last reply had no valid command line, so nothing was done. "
+    "Do not write prose, explanations, or tool calls. "
+    "Start directly with a command line, for example:\n"
+    f"{NO_ACTION_EXAMPLE}"
+)
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
     if DESKTOP
@@ -106,6 +144,15 @@ NOTE_RULE = (
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = 4
 MAX_HOLD_MS = 3000
+MAX_MOUSE_HOLD_MS = 10000
+# Note (Jiaxin Deng): offered only on a page that needs them. In every prompt they made DeepSeek, then on the 0-1000 grid,
+# fail on ordinary pages: four tasks fell from 59/64 to 42/64.
+DRAW_LINE_HELP = "draw X Y WHAT        draws, writes or traces with a pen, only where the page has a drawing area: X Y is the middle of that area, WHAT names the whole picture in a few words without numbers, for example a small tree on the left\n"
+MOUSE_HOLD_HELP = (
+    " Where a click is too short, such as a button to hold or a long press, write hold X Y MS NAME, which keeps the mouse "
+    f"button down on that control (milliseconds, at most {MAX_MOUSE_HOLD_MS}): hold X Y 1000 Record."
+)
+HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -114,7 +161,11 @@ BATCH_RULE = (
     "form), and end the step after anything that changes the screen a lot. "
 )
 SYSTEM_PROMPT = (
-    (DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES)
+    (
+        CLIENT_LINES
+        if CLIENT
+        else DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES
+    )
     .format(
         rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
             "{coords}", GRID_COORDS
@@ -122,14 +173,26 @@ SYSTEM_PROMPT = (
         + NOTE_RULE,
         calls=CALLS_PER_STEP,
         computer=COMPUTER,
-        editor="TextEdit" if MACOS else "notepad",
+        editor="TextEdit" if MACOS or CLIENT else "notepad",
         shortcuts=SHORTCUTS,
     )
     .format(calls=CALLS_PER_STEP)
     .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
 )
+# Note (Jiaxin Deng): a request of its own, in pixels for every model, as points on the 0-1000 grid made circles flat.
+DRAW_PROMPT = (
+    "You move a pen on the page in the screenshot. Reply with exactly two lines. Line 1: what to draw, with the middle "
+    "(x, y), width and height of each part, or for a line to trace the points where it starts, turns and ends. Line 2: "
+    "one SVG path, starting with M, without any tags. Coordinates are pixels of the screenshot: "
+    f"x 0-{VIEWPORT['width']}, y 0-{VIEWPORT['height']}. Each M starts a new stroke. Stay inside the drawing area. "
+    "A full circle is M left y A r r 0 1 0 right y A r r 0 1 0 left y; other lines are C curves. "
+    "A new wave has one C curve for each half period, from the middle line back to the middle line."
+)
 if MACOS or not DESKTOP:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
+if not CLIENT:
+    # With a client screen the client asks the user, and it does not get the mark.
+    SYSTEM_PROMPT += ASK_RULE
 TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
@@ -144,7 +207,7 @@ DESKTOP_PROMPT = (
     + BATCH_RULE
     + (
         "Use open_app to launch applications. Use Command for Mac shortcuts. "
-        if MACOS
+        if MACOS or CLIENT
         else "To open an application press the Win key, type its name and press Enter. "
     )
     + "Typing goes to the focused window. Call answer "
@@ -216,7 +279,9 @@ TOOLS = [
         {**XY, "option": {"type": "string"}},
     ),
     tool(
-        "scroll", "Scroll the page vertically by dy pixels", {"dy": {"type": "integer"}}
+        "scroll",
+        "Scroll the page vertically by dy pixels (positive down, negative up)",
+        {"dy": {"type": "integer"}},
     ),
     tool("goto", "Open a URL", {"url": {"type": "string"}}),
     tool(
@@ -246,15 +311,19 @@ if DESKTOP:
             "Drag from (x, y) to (to_x, to_y) coordinates",
             {**ELEMENT, **XY, **DRAG_END_XY},
         ),
+        tool(
+            "scroll",
+            "Scroll what is at (x, y) vertically by dy pixels; no click is needed first",
+            {**XY, "dy": {"type": "integer"}},
+        ),
         *[
             entry
             for entry in TOOLS
-            if entry["function"]["name"]
-            in ("type", "key", "scroll", "answer", "ignore")
+            if entry["function"]["name"] in ("type", "key", "answer", "ignore")
             or (MACOS and entry["function"]["name"] == "hold")
         ],
     ]
-    if MACOS:
+    if MACOS or CLIENT:
         TOOLS.append(
             tool(
                 "open_app",
@@ -272,10 +341,19 @@ TOOLS.extend(
 )
 
 
+def app_note(active_window: str) -> str:
+    """The notes on the application whose name is in the description of the front window, or nothing."""
+    return "".join(
+        note
+        for name, note in APP_NOTES.items()
+        if re.search(rf"\b{re.escape(name)}\b", active_window, re.IGNORECASE)
+    )
+
+
 def uses_pixel_coordinates(model: str) -> bool:
-    """Claude and DeepSeek place clicks more accurately in screenshot pixels than on a 0-1000 grid."""
+    """Claude, DeepSeek and Kimi K3 place clicks more accurately in screenshot pixels than on a 0-1000 grid."""
     name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith(("claude-", "deepseek"))
+    return name.startswith(("claude-", "deepseek", "kimi-k3"))
 
 
 def pixel_coords_sentence(image_size: tuple[int, int]) -> str:

@@ -72,9 +72,11 @@ type taskItem struct {
 	// Neither is saved with the task.
 	target             proto.App
 	field              string
-	inserting, sending bool      // Insert is on its way, or the user's words are
-	sendStopped        bool      // Stop took precedence before the words reached the runtime.
-	resumeStarted      time.Time // first words of this turn are a generated resume request
+	did                *sgliveDid // for said; nil: not known (tasks_sglive_did.go)
+	said               []string   // the user's last words
+	inserting, sending bool       // Insert is on its way, or the user's words are
+	sendStopped        bool       // Stop took precedence before the words reached the runtime.
+	resumeStarted      time.Time  // first words of this turn are a generated resume request
 	waitingDraft       *waitingTaskDraft
 	unseen             bool            // a result or failure the panel hasn't shown yet
 	sleeping           <-chan struct{} // closes after idle cleanup releases this run
@@ -137,7 +139,8 @@ type tasksModel struct {
 	selection taskSelection
 	target    proto.App
 	field     string
-	spoken    bool // even a missing input field supersedes the previous spoken target
+	home      proto.App // the app the user was in as they spoke
+	spoken    bool      // even a missing input field supersedes the previous spoken target
 	// heardFor is the task the words being spoken now are for, as the
 	// shortcut was pressed.
 	heardFor      string
@@ -189,7 +192,11 @@ func (a *app) taskListening() string {
 // task to. The text that was selected in target goes along as context,
 // which the draft shows and the user can take out.
 func (a *app) taskSpoken(text, selection string, target proto.App, field, to string) {
-	if a.keepLateSpeech(to, text, selection, target, field) {
+	a.taskHeard(taskSpeech{text, selection, target, field, target}, to)
+}
+
+func (a *app) taskHeard(said taskSpeech, to string) {
+	if a.keepLateSpeech(to, said) {
 		return
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
@@ -204,7 +211,7 @@ func (a *app) taskSpoken(text, selection string, target proto.App, field, to str
 		}
 	}
 	next := a.currentTaskDraft()
-	next.appendSpeech(text, selection, target, field)
+	next.appendSpeech(said)
 	a.showTaskDraft(next)
 	if a.tasksWatched() {
 		a.tasksUI.focusDraft = true
@@ -526,7 +533,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Reports: item.reports(), Now: now}
+	return taskStateInput{CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
@@ -535,7 +542,7 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 	f := a.prefs.Features
 	input := tasksViewStateInput{
 		Query: a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
-		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, Setup: a.tasks.setup,
+		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, SGLive: a.tasks.sglive, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
 		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,

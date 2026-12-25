@@ -6,6 +6,19 @@ import re
 
 from gateway.session.options import VOCABULARY
 
+# A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
+# one, so that offsets in the copy still index the original.
+TO_SIMPLIFIED = str.maketrans(
+    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録",
+    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录",
+)
+
+
+def in_simplified(text: str) -> str:
+    """A copy to match the phrases of this module on. What is typed or sent to a model stays as it was said."""
+    return text.translate(TO_SIMPLIFIED)
+
+
 STOP_WORDS = re.compile(
     r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
     re.IGNORECASE,
@@ -13,7 +26,7 @@ STOP_WORDS = re.compile(
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
 STOP_SENTENCE = re.compile(
-    r"(?:(?:ok(?:ay)?|please|hey|so|now|no|好了?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
+    r"(?:(?:ok(?:ay)?|please|hey|so|now|no|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
     r"(?:stop(?: (?:playing|doing (?:that|it)|that|everything|the game)(?: for me)?)?"
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
@@ -41,6 +54,11 @@ QUESTION_REPLACEMENT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
+# A sentence with one of these that is not one of the exact phrases below goes to the router model, so a new wording does
+# not need a new pattern. 记录 is left out: it is too common in ordinary text.
+DICTATION_MENTION = re.compile(
+    r"\bdictat(?:ion|ing)\b|记笔记|做笔记|听写|口述", re.IGNORECASE | re.ASCII
+)
 DICTATION_SPACE = r"[^\S\r\n]+"
 DICTATION_PAUSE = r"[ \t,，]+"
 # Spoken particles and thanks around a Chinese command are not dictated text: 开始听写吧, 结束听写，谢谢。
@@ -60,7 +78,8 @@ DICTATION_ON = re.compile(
     rf"(?:(?:\s|{DICTATION_START_PUNCTUATION})*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?(?={DICTATION_SEPARATOR}*$))?"
     rf"(?:\s|{DICTATION_START_PUNCTUATION})*"
     rf"|(?:{DICTATION_LEAD_WORDS}{DICTATION_SEPARATOR}+)*"
-    rf"(?:(?:start|begin|enter|turn on){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating)"
+    rf"(?:(?:start|begin|enter|turn on|enable){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:start|begin){DICTATION_SPACE}dictating"
+    rf"|dictation(?:{DICTATION_SPACE}mode)?{DICTATION_SPACE}on)"
     rf"(?!(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}[ \t.。!！]*[?？])"
     rf"(?:[ \t]+{DICTATION_TAIL_WORDS}(?!\.[A-Za-z0-9_])){{0,2}}"
     rf"(?:(?:{DICTATION_PAUSE}{DICTATION_TAIL_WORDS}){{1,3}}(?=[ \t]*(?:\.(?![A-Za-z0-9_])|[。!！:：;；\r\n]|$))"
@@ -77,15 +96,24 @@ DICTATION_OFF = re.compile(
     rf"(?:{DICTATION_PARTICLES})?"
     rf"(?:{DICTATION_SEPARATOR}*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?)?"
     r"""[^\w?？"'“”‘’「」『』]*$"""
-    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
-    rf"(?:(?:stop|end|finish|exit|leave|turn off){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating)"
+    r"""|(?:^|(?<=[，,。.!！?？:：;；…\n])|(?<=[。.!！?？…]["'”’」』]))\s*"""
+    rf"(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
+    rf"(?:(?:stop|end|finish|exit|leave|turn off|disable){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating"
+    rf"|dictation(?:{DICTATION_SPACE}mode)?{DICTATION_SPACE}off"
+    rf"|(?:i['’]m{DICTATION_SPACE}|i{DICTATION_SPACE}am{DICTATION_SPACE})?done{DICTATION_SPACE}(?:dictating|with{DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation))"
     rf"""(?:[ \t,，.。!！]+{DICTATION_TAIL_WORDS}){{0,3}}[^\w?？"'“”‘’「」『』]*$""",
     re.IGNORECASE,
 )
 
 
+def match_dictation_start(text: str) -> re.Match[str] | None:
+    """Match on a copy whose character offsets still index the original text."""
+    return DICTATION_ON.match(in_simplified(text).replace("\u00a0", " "))
+
+
 def only_vocabulary(text: str) -> bool:
     """True for a transcript that is only names from the vocabulary prompt, which the ASR model reads back for short noise."""
+    text = re.sub(r"^\s*Keywords\s*[:：]\s*", "", text, flags=re.IGNORECASE)
     terms = {term.strip().casefold() for term in VOCABULARY.split(",") if term.strip()}
     parts = [
         part.strip().casefold()
@@ -97,6 +125,7 @@ def only_vocabulary(text: str) -> bool:
 
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
+    text = in_simplified(text)
     sentences = [
         part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
     ]

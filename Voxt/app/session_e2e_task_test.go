@@ -28,7 +28,7 @@ func TestSessionTask(t *testing.T) {
 		s.Features.TasksOn, s.Features.TaskTold = true, true
 	}, keys)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
-	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden || a.pillModeNow(ovHidden) != ovHidden {
+	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden {
 		t.Fatal("the first task must record in its editor without taking the source app's keyboard")
 	}
 	a.speak()
@@ -137,8 +137,8 @@ func TestTaskCardVoice(t *testing.T) {
 	item := a.tasks.items[0]
 	checkCard := func() {
 		t.Helper()
-		if !a.panelVisible() || !a.panel.draft || a.panel.current != item.id || a.overlayModeNow() != ovHidden || a.pillModeNow(ovHidden) != ovHidden {
-			t.Fatalf("lost the task card in %s (%+v): %v, %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow(), a.pillModeNow(ovHidden))
+		if !a.panelVisible() || !a.panel.draft || a.panel.current != item.id || a.overlayModeNow() != ovHidden {
+			t.Fatalf("lost the task card in %s (%+v): %v, %v", a.sess.State, a.sess.Problem, a.panelVisible(), a.overlayModeNow())
 		}
 	}
 	a.setTaskCapsule(true)

@@ -77,6 +77,12 @@ class Desktop:
     def hit(self, target: Target, action: dict) -> None:
         return None
 
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
+
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
+
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after
 

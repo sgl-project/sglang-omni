@@ -1,0 +1,10 @@
+{
+  "name": "key-recorder-helper",
+  "kind": "key-recorder",
+  "key_recorder": {
+    "id": "note/0",
+    "label": "Notes",
+    "text": "Type shortcut…",
+    "listening": true
+  }
+}

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -48,6 +49,7 @@ type taskPanel struct {
 	opened     map[string]bool // requests that opened their card once
 	question   int             // the question the number keys answer
 	micSession string          // A click in the card keeps the original insertion target.
+	micHome    proto.App       // the app that the user was in at that click
 	win        taskPanelWindow
 	result     taskResultNotice
 }
@@ -225,6 +227,7 @@ func (a *app) panelFold() {
 		if a.tasksUI.draft == "" {
 			a.tasks.to = ""
 		} else {
+			a.leaveTaskDraft()
 			a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true, hold: 2 * time.Second})
 		}
 	}
@@ -421,7 +424,7 @@ func (a *app) taskMicrophone() {
 	a.tasks.heardFor = a.tasks.to
 	if id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Task: true}); id != "" {
 		a.panel.selected = true // Speaking on an auto-opened card selects it, just like typing.
-		a.panel.micSession = id
+		a.panel.micSession, a.panel.micHome = id, a.previewApp()
 	}
 }
 

@@ -33,22 +33,21 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "notice": {
-      "text": "语音识别模型还在下载（33%）。",
+      "text": "语音识别模型还在下载（33%）",
       "action": "models",
-      "action_label": "打开语音识别模型页",
+      "action_label": "打开 AI 与语音",
       "tone": "error"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

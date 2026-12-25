@@ -1,0 +1,25 @@
+package sglive
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// risky are the labels whose press asks the user first: the gateway's RISKY
+// (examples/sglive/gateway/executor/actions.py). testdata/risk.json holds both to the
+// same answers.
+//
+// Note (Jiaxin Deng): Go's \W, \b and \s know only ASCII, Python's all of
+// Unicode, so W and S stand for them. Go has no lookbehind for "(?<!in)format".
+var risky = regexp.MustCompile(strings.NewReplacer("W", `[^\p{L}\p{N}_]`, "S", `[\s\v\x{1c}-\x{1f}\x{85}\p{Z}]`).Replace(
+	`(?i)send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|(?:^|W)place (?:your |the )?order|uninstall` +
+		`|(?:^|[^n]|(?:^|[^i])n)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用` +
+		`|^W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?W*$` +
+		`|^W*(?:立即|确认)?S*发S*(?:布|帖|表)S*(?:文章|评论|动态)?S*(?:按钮)?W*$`))
+
+// Risky reports whether a click asks the user first: by the labels of what it
+// presses, or by element, what the model says that it aims at.
+func Risky(labels []string, element string) bool {
+	return risky.MatchString(element) || slices.ContainsFunc(labels, risky.MatchString)
+}

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh">
+<html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SGLive</title>
@@ -15,10 +15,14 @@
   #main { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 20px; }
   .preview-header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; color: #a4b2c4; font-size: 12px; }
   #preview { flex-shrink: 0; padding: 5px 10px; }
-  #tabs { display: flex; gap: 6px; overflow: hidden; min-width: 0; }
+  #tabs { display: flex; flex: 1 1 0; gap: 6px; overflow: hidden; min-width: 0; }
   body:has(#side[hidden]) { grid-template-columns: minmax(0, 1fr); }
-  #desktopSummary { margin-left: auto; color: #a4b2c4; overflow-wrap: anywhere; }
+  #desktopSummary { color: #a4b2c4; overflow-wrap: anywhere; }
   #desktopMicPrompt { flex-shrink: 0; padding: 6px 11px; white-space: nowrap; }
+  #languages { display: flex; flex-shrink: 0; border: 1px solid #3b434e; border-radius: 8px; overflow: hidden; }
+  #languages button { border: 0; border-radius: 0; padding: 5px 10px; background: transparent; color: #a4b2c4; }
+  #languages button[aria-pressed="true"] { background: #343d48; color: #e8ebef; }
+  #languages button:focus-visible { outline-offset: -2px; }
   .tab { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 8px; border-radius: 5px; background: #20252d; color: #9ba9bb; }
   .tab.active { color: #e8ebef; background: #343d48; }
   #stage { position: relative; align-self: center; width: min(100%, 1280px); aspect-ratio: 1280 / 800; border-radius: 10px; overflow: hidden; background: #1b2027; border: 1px solid #353c47; }
@@ -46,6 +50,10 @@
   #end { background: transparent; }
   .hint { font-size: 12px; color: #a3b2c4; line-height: 1.5; }
   .mic-info { min-height: 18px; margin: 8px 1px 0; }
+  #silentMicrophone { margin-top: 8px; font-size: 13px; line-height: 1.55; background: #352c20; border-color: #846539; overflow-wrap: anywhere; }
+  #devices { display: grid; gap: 6px; margin-top: 8px; }
+  #devices label { display: flex; gap: 8px; align-items: center; white-space: nowrap; font-size: 12px; color: #a3b2c4; }
+  #devices select { font: inherit; flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #3b4450; border-radius: 8px; color: #f0f2f4; background: #11171d; }
   #textform { display: flex; gap: 8px; }
   #send { flex-shrink: 0; white-space: nowrap; min-width: 56px; }
   input { border-radius: 8px; border: 1px solid #3b4450; padding: 10px 12px; width: 100%; min-width: 0; color: #f0f2f4; background: #11171d; }
@@ -77,67 +85,358 @@
   #captions { font-size: 12px; margin-top: 10px; line-height: 1.55; display: grid; gap: 8px; }
   .you { color: #aad8ff; } .front { color: #b7e6c9; } .err { color: #ffb2ab; }
   [hidden] { display: none !important; }
-  @media (max-width: 820px) { body { height: auto; min-height: 100vh; display: flex; flex-direction: column; } #main { padding: 12px; } #side { border-left: none; border-top: 1px solid #2d353f; padding: 14px; overflow: visible; } }
+  @media (max-width: 820px) { body { height: auto; min-height: 100vh; display: flex; flex-direction: column; } .preview-header { flex-wrap: wrap; } #main { padding: 12px; } #side { border-left: none; border-top: 1px solid #2d353f; padding: 14px; overflow: visible; } }
 </style>
 <main id="main">
   <div class="preview-header">
-    <button id="preview" type="button" disabled>暂停预览</button><div id="tabs"></div>
-    <span id="desktopSummary" role="status" hidden>桌面模式 · 已连接</span>
-    <button id="desktopMicPrompt" hidden>开启麦克风</button>
+    <button id="preview" type="button" data-text="pausePreview" disabled></button><div id="tabs"></div>
+    <span id="desktopSummary" role="status" data-text="desktopConnected" hidden></span>
+    <button id="desktopMicPrompt" data-text="turnOnMicrophone" hidden></button>
+    <div id="languages" role="group" aria-label="Language / 语言"><button type="button" lang="zh">中文</button><button type="button" lang="en">English</button></div>
   </div>
-  <div id="stage"><div id="screenPlaceholder">等待屏幕画面…</div><img id="screen" alt="实时屏幕画面" hidden><canvas id="overlay" width="1280" height="800"></canvas><section id="subtitle" role="status" aria-live="polite" aria-label="模型消息" hidden><span id="subtitleLabel"></span><p id="subtitleText"></p></section></div>
+  <div id="stage"><div id="screenPlaceholder" data-text="waitingForScreen"></div><img id="screen" data-alt="screenPicture" hidden><canvas id="overlay" width="1280" height="800"></canvas><section id="subtitle" role="status" aria-live="polite" data-aria-label="modelMessage" hidden><span id="subtitleLabel"></span><p id="subtitleText"></p></section></div>
 </main>
 <aside id="side">
-  <header class="heading"><h1>SGLive</h1><span id="status" class="connection" data-state="offline" role="status">正在连接…</span></header>
+  <header class="heading"><h1>SGLive</h1><span id="status" class="connection" data-state="offline" role="status" data-text="connecting"></span></header>
   <div>
     <div class="controls">
-      <button id="mic" data-listening="false" disabled>🎤 开始对话</button>
-      <button id="stop" title="立即停止当前操作，保留会话" disabled>急停 · Esc</button>
-      <button id="end" disabled>结束会话</button>
+      <button id="mic" data-listening="false" data-text="startTalking" disabled></button>
+      <button id="stop" data-title="stopHint" data-text="stop" disabled></button>
+      <button id="end" data-text="endSession" disabled></button>
     </div>
-    <p id="micStatus" class="hint mic-info" role="status">麦克风已关闭</p>
+    <p id="micStatus" class="hint mic-info" role="status" data-text="microphoneOff"></p>
+    <div id="silentMicrophone" class="card" role="status" hidden></div>
+    <div id="devices" hidden><label><span data-text="microphone"></span> <select id="microphone"></select></label><label id="speakerRow"><span data-text="speaker"></span> <select id="speaker"></select></label></div>
   </div>
-  <form id="textform"><input id="text" aria-label="文字指令" placeholder="输入文字指令" autocomplete="off" disabled><button id="send" type="submit" disabled>发送</button></form>
-  <section class="card" aria-label="语音识别">
-    <h2>听到的内容</h2><p id="voiceState" role="status">等待指令</p><p id="heard" aria-live="polite">—</p>
+  <form id="textform"><input id="text" data-aria-label="textCommand" autocomplete="off" disabled><button id="send" type="submit" data-text="send" disabled></button></form>
+  <section class="card" data-aria-label="speechRecognition">
+    <h2 data-text="heard"></h2><p id="voiceState" role="status" data-text="waitingForCommand"></p><p id="heard" aria-live="polite">—</p>
   </section>
-  <section id="confirm" class="card" aria-live="polite"><h2>等待你的确认</h2><div id="confirmText"></div><button id="yes">确认执行</button><button id="no">取消</button></section>
-  <section class="card" aria-label="当前任务">
-    <h2>当前任务</h2><span id="taskState" data-state="idle" role="status">等待任务</span><p id="task">—</p><p id="taskResult" aria-live="polite" hidden></p>
+  <section id="confirm" class="card" aria-live="polite"><h2 data-text="waitingForConfirmation"></h2><div id="confirmText"></div><button id="yes" data-text="confirm"></button><button id="no" data-text="cancel"></button></section>
+  <section class="card" data-aria-label="currentTask">
+    <h2 data-text="currentTask"></h2><span id="taskState" data-state="idle" role="status" data-text="waitingForTask"></span><p id="task">—</p><p id="taskResult" aria-live="polite" hidden></p>
   </section>
-  <section class="card" aria-label="操作进度">
-    <h2>操作进度</h2><p id="activityEmpty" class="hint" style="margin-top: 8px">任务开始后，这里会依次显示每个操作。</p><ol id="activity" aria-live="polite"></ol>
+  <section class="card" data-aria-label="actions">
+    <h2 data-text="actions"></h2><p id="activityEmpty" class="hint" style="margin-top: 8px" data-text="noActions"></p><ol id="activity" aria-live="polite"></ol>
   </section>
-  <details><summary>对话记录</summary><div id="captions"></div></details>
-  <details><summary>开发调试 · 延迟与事件</summary><table id="metrics"></table><div id="log"></div></details>
+  <details><summary data-text="conversation"></summary><div id="captions"></div></details>
+  <details><summary data-text="debugging"></summary><table id="metrics"></table><div id="log"></div></details>
 </aside>
 <script>
 const $ = (id) => document.getElementById(id);
+const TEXTS = {
+  zh: {
+    pausePreview: "暂停预览",
+    resumePreview: "恢复预览",
+    waitingForScreen: "等待屏幕画面…",
+    previewPaused: "预览已暂停，智能体仍可查看和操作屏幕",
+    screenPicture: "实时屏幕画面",
+    desktopConnected: "桌面模式 · 已连接",
+    desktopListening: "桌面模式 · 正在监听",
+    desktopMicrophoneOff: "桌面模式 · 麦克风已关闭",
+    desktopSwitchingMicrophone: "正在切换麦克风…",
+    desktopSessionEnded: "会话已结束 · 刷新页面重新连接",
+    turnOnMicrophone: "开启麦克风",
+    connecting: "正在连接…",
+    connected: "已连接",
+    voiceModelReady: "已连接 · 语音模型就绪",
+    connectionClosed: "连接已关闭",
+    connectionFailed: "连接出错",
+    otherPageInUse: "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉",
+    startTalking: "🎤 开始对话",
+    pauseListening: "🎤 暂停监听",
+    openingMicrophone: "正在打开麦克风…",
+    stop: "急停 · Esc",
+    stopHint: "立即停止当前操作，保留会话",
+    endSession: "结束会话",
+    microphone: "麦克风",
+    speaker: "扬声器",
+    microphoneOff: "麦克风已关闭",
+    microphoneOffCanType: "麦克风已关闭 · 可以继续输入文字",
+    microphoneOpening: "正在打开麦克风 · 如有提示，请允许浏览器访问麦克风",
+    microphoneOn: "麦克风已开启 · 可以随时暂停监听",
+    microphoneUnplugged: "麦克风已断开，请检查输入设备后重试。",
+    microphoneNotAllowed: "请在 SGLive 网页点击麦克风按钮，允许浏览器访问麦克风。",
+    microphoneNotFound: "未找到麦克风，请检查输入设备。",
+    microphoneFailed: "无法打开麦克风，请检查设备和浏览器权限。",
+    newMicrophoneFailed: "新选的麦克风打不开，还在用原来的麦克风。",
+    microphoneSilent: (name) => `「${name}」没有声音，现在说话是听不到的。请在下面换一个麦克风，或检查它是不是被静音了。`,
+    speakerFailed: (reason) => `扬声器打不开：${reason}`,
+    textCommand: "文字指令",
+    typeCommand: "输入文字指令",
+    typeAnswer: "输入回答",
+    send: "发送",
+    speechRecognition: "语音识别",
+    heard: "听到的内容",
+    waitingForCommand: "等待指令",
+    listening: "正在听你说话…",
+    listeningActionsOnHold: "正在听你说话 · 操作暂缓",
+    listeningPaused: "已暂停监听",
+    commandReceived: "指令已接收",
+    notACommand: "未识别为操作指令",
+    dictating: "听写中 · 说「结束听写」退出",
+    dictationEnded: "听写已结束",
+    answerReceived: "回答已收到",
+    questionEnded: "问题已结束，输入已保留，请编辑后重新发送",
+    questionChanged: "问题已更新，输入已保留，请检查问题并编辑后发送",
+    errorOccurred: "出现错误",
+    sessionEndedReload: "会话已结束 · 刷新页面可重新连接",
+    waitingForConfirmation: "等待你的确认",
+    confirm: "确认执行",
+    cancel: "取消",
+    confirmAction: (description, { action, desktop }) => `${action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${description}${action.checkout ? "（结账页面）" : ""}？${desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`,
+    currentTask: "当前任务",
+    waitingForTask: "等待任务",
+    screenTask: "屏幕操作",
+    dictation: "语音听写",
+    dictatingTask: "听写中",
+    observingAgain: "正在重新观察屏幕…",
+    preparing: "正在准备操作…",
+    continuing: "继续执行…",
+    reassessing: "操作失败，正在重新评估…",
+    waitingForAnswer: "等待你的回答",
+    taskDone: "任务完成",
+    steps: (count) => `${count} 步`,
+    seconds: (count) => `${count} 秒`,
+    taskFailed: "任务未完成",
+    taskStuck: "遇到阻碍",
+    taskCancelled: "已取消",
+    taskStopped: "已停止",
+    taskIgnored: "未执行操作",
+    actionDone: "已执行",
+    actionFailed: "操作失败",
+    sessionEnded: "会话已结束",
+    sessionDisconnected: "会话已断开",
+    unfinishedStopped: "未完成的操作已经停止。",
+    youDeclined: "你取消了确认。",
+    declinedNotRun: "需要确认的操作没有执行。",
+    nothingToDo: "没有识别到需要执行的任务。",
+    currentActionStopped: "当前操作已停止",
+    failed: "发生错误",
+    failedBecause: (reason) => `发生错误：${reason}`,
+    tryAgain: "请重试。",
+    noCommand: "模型没有给出有效的下一步操作，任务未完成。",
+    stuck: "操作没有产生预期的变化，任务暂时无法继续。",
+    actions: "操作进度",
+    noActions: "任务开始后，这里会依次显示每个操作。",
+    conversation: "对话记录",
+    debugging: "开发调试 · 延迟与事件",
+    modelMessage: "模型消息",
+    question: "等待你的回答 · 可以说话或输入文字",
+    result: "任务结果",
+    progress: "模型进展",
+    youSaid: (words) => `你：${words}`,
+    modelSaid: (words) => `模型：${words}`,
+    interruptedBySpeech: (words) => `麦克风输入打断了文字指令：${words}`,
+    quoted: (words) => `「${words}」`,
+    someTarget: "目标位置",
+    click: (target) => `点击${target}`,
+    doubleClick: (target) => `双击${target}`,
+    longPress: (target) => `长按${target}`,
+    drag: (target) => `拖动${target}`,
+    type: (words) => `输入 ${words}`,
+    press: (key) => `按 ${key || "指定按键"}`,
+    hold: (key, milliseconds) => `按住 ${key} ${milliseconds} 毫秒`,
+    pressReturn: "按 Return 确认",
+    scroll: (direction) => `滚动屏幕${direction ? `（${direction}）` : ""}`,
+    draw: "用画笔绘制",
+    openApplication: (name) => `打开 ${name || "应用"}`,
+    switchTab: (number) => `切换至第 ${number || "指定"} 个标签页`,
+    goTo: (address) => `前往 ${address || "指定网页"}`,
+    select: (option) => `选择 ${option}`,
+    waitForPage: "等待页面响应",
+    operate: (target) => `操作 ${target}`,
+    operateScreen: "执行屏幕操作",
+    phases: { recognizing: "正在识别语音…", routing: "正在理解指令…", observing: "正在观察屏幕…", verifying: "正在检查结果…" },
+    statuses: { pending: "即将执行", waiting: "等待确认", succeeded: "已执行", failed: "失败", uncertain: "结果待确认", skipped: "已跳过", no_effect: "无明显变化", cancelled: "已取消" },
+    stopReasons: { button: "你点了急停", voice: "收到停止指令", key: "你按了急停键", "user input": "检测到你的操作", superseded: "收到新任务", disconnect: "会话已断开", shutdown: "服务已关闭" },
+  },
+  en: {
+    pausePreview: "Pause preview",
+    resumePreview: "Resume preview",
+    waitingForScreen: "Waiting for the screen…",
+    previewPaused: "Preview paused. The agent can still see and operate the screen.",
+    screenPicture: "Live screen",
+    desktopConnected: "Desktop mode · Connected",
+    desktopListening: "Desktop mode · Listening",
+    desktopMicrophoneOff: "Desktop mode · Microphone off",
+    desktopSwitchingMicrophone: "Switching the microphone…",
+    desktopSessionEnded: "Session ended · Reload the page to reconnect",
+    turnOnMicrophone: "Turn on the microphone",
+    connecting: "Connecting…",
+    connected: "Connected",
+    voiceModelReady: "Connected · Voice model ready",
+    connectionClosed: "Connection closed",
+    connectionFailed: "Connection failed",
+    otherPageInUse: "Another SGLive page is in use. This one does nothing, so you can close it.",
+    startTalking: "🎤 Start talking",
+    pauseListening: "🎤 Pause listening",
+    openingMicrophone: "Opening the microphone…",
+    stop: "Stop · Esc",
+    stopHint: "Stop the current action now and keep the session",
+    endSession: "End session",
+    microphone: "Microphone",
+    speaker: "Speaker",
+    microphoneOff: "Microphone off",
+    microphoneOffCanType: "Microphone off · You can still type",
+    microphoneOpening: "Opening the microphone · Allow the browser to use it if asked",
+    microphoneOn: "Microphone on · You can pause listening at any time",
+    microphoneUnplugged: "The microphone was disconnected. Check it and try again.",
+    microphoneNotAllowed: "Click the microphone button on the SGLive page and allow the browser to use the microphone.",
+    microphoneNotFound: "No microphone found. Check your input device.",
+    microphoneFailed: "The microphone could not be opened. Check the device and the browser's permission.",
+    newMicrophoneFailed: "The new microphone could not be opened. The previous one is still in use.",
+    microphoneSilent: (name) => `“${name}” delivers no sound, so nothing you say is heard. Choose another microphone below, or check whether this one is muted.`,
+    speakerFailed: (reason) => `The speaker could not be opened: ${reason}`,
+    textCommand: "Text command",
+    typeCommand: "Type a command",
+    typeAnswer: "Type your answer",
+    send: "Send",
+    speechRecognition: "Speech recognition",
+    heard: "Heard",
+    waitingForCommand: "Waiting for a command",
+    listening: "Listening to you…",
+    listeningActionsOnHold: "Listening to you · Actions on hold",
+    listeningPaused: "Listening paused",
+    commandReceived: "Command received",
+    notACommand: "Not taken as a command",
+    dictating: "Dictating · Say “stop dictation” to finish",
+    dictationEnded: "Dictation ended",
+    answerReceived: "Answer received",
+    questionEnded: "The question is closed. Your text is kept: edit it and send it again.",
+    questionChanged: "The question has changed. Your text is kept: check the question, then edit and send it.",
+    errorOccurred: "Something went wrong",
+    sessionEndedReload: "Session ended · Reload the page to reconnect",
+    waitingForConfirmation: "Waiting for your confirmation",
+    confirm: "Confirm",
+    cancel: "Cancel",
+    confirmAction: (description, { action, desktop }) => `${action.again ? "This step has already run once. Running it again may repeat its effect. " : ""}Allow this action: ${description}${action.checkout ? " (checkout page)" : ""}?${desktop ? " Keep the target window in front and say “confirm” or “cancel”." : ""}`,
+    currentTask: "Current task",
+    waitingForTask: "No task yet",
+    screenTask: "Screen task",
+    dictation: "Dictation",
+    dictatingTask: "Dictating",
+    observingAgain: "Looking at the screen again…",
+    preparing: "Preparing the action…",
+    continuing: "Continuing…",
+    reassessing: "The action failed. Reassessing…",
+    waitingForAnswer: "Waiting for your answer",
+    taskDone: "Done",
+    steps: (count) => `${count} ${count === 1 ? "step" : "steps"}`,
+    seconds: (count) => `${count} s`,
+    taskFailed: "Not completed",
+    taskStuck: "Stuck",
+    taskCancelled: "Cancelled",
+    taskStopped: "Stopped",
+    taskIgnored: "Nothing was done",
+    actionDone: "Done",
+    actionFailed: "The action failed",
+    sessionEnded: "Session ended",
+    sessionDisconnected: "Session disconnected",
+    unfinishedStopped: "Unfinished actions were stopped.",
+    youDeclined: "You declined it.",
+    declinedNotRun: "The action that needed your confirmation was not run.",
+    nothingToDo: "No task was recognized.",
+    currentActionStopped: "The current action was stopped",
+    failed: "Error",
+    failedBecause: (reason) => `Error: ${reason}`,
+    tryAgain: "Please try again.",
+    noCommand: "The model gave no valid next action, so the task was not completed.",
+    stuck: "The action did not change the screen as expected, so the task cannot continue for now.",
+    actions: "Actions",
+    noActions: "Once a task starts, each action is listed here.",
+    conversation: "Conversation",
+    debugging: "Debugging · Latency and events",
+    modelMessage: "Message from the model",
+    question: "Waiting for your answer · Speak or type",
+    result: "Result",
+    progress: "Progress",
+    youSaid: (words) => `You: ${words}`,
+    modelSaid: (words) => `Model: ${words}`,
+    interruptedBySpeech: (words) => `Your speech interrupted the text command: ${words}`,
+    quoted: (words) => `“${words}”`,
+    someTarget: "the target",
+    click: (target) => `Click ${target}`,
+    doubleClick: (target) => `Double-click ${target}`,
+    longPress: (target) => `Press and hold ${target}`,
+    drag: (target) => `Drag ${target}`,
+    type: (words) => `Type ${words}`,
+    press: (key) => `Press ${key || "a key"}`,
+    hold: (key, milliseconds) => `Hold ${key} for ${milliseconds} ms`,
+    pressReturn: "Press Return",
+    scroll: (direction) => direction ? `Scroll ${direction}` : "Scroll",
+    draw: "Draw with the pen",
+    openApplication: (name) => `Open ${name || "an application"}`,
+    switchTab: (number) => number ? `Switch to tab ${number}` : "Switch to another tab",
+    goTo: (address) => `Go to ${address || "a page"}`,
+    select: (option) => `Select ${option}`,
+    waitForPage: "Wait for the page",
+    operate: (target) => `Operate ${target}`,
+    operateScreen: "Operate the screen",
+    phases: { recognizing: "Recognizing speech…", routing: "Understanding your request…", observing: "Looking at the screen…", verifying: "Checking the result…" },
+    statuses: { pending: "About to run", waiting: "Waiting for confirmation", succeeded: "Done", failed: "Failed", uncertain: "Result unclear", skipped: "Skipped", no_effect: "No visible change", cancelled: "Cancelled" },
+    stopReasons: { button: "You pressed Stop", voice: "You said stop", key: "You pressed the stop key", "user input": "You used the mouse or keyboard", superseded: "A new task arrived", disconnect: "Session disconnected", shutdown: "The service was shut down" },
+  },
+};
+let texts;
 const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
 let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
-let playCtx = null, playAt = 0, confirmationId;
+let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "", confirmationId;
+let frontAudioEndSeconds = 0;
+const ttsSources = new Set();
+let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let draftQuestionId = null, draftBound = false;
 let nativeControls = false;
+// note (Haoling Pu): a working microphone picks up some noise even in a quiet room, so samples that are all exactly zero mean a muted or virtual device.
+const SILENT_AFTER_SECONDS = 3;
+let wantedMicrophoneId = localStorage.microphone;
 const actionRows = new Map();
-const phaseLabels = { recognizing: "正在识别语音…", routing: "正在理解指令…", observing: "正在观察屏幕…", verifying: "正在检查结果…" };
-const statusLabels = { pending: "即将执行", waiting: "等待确认", succeeded: "已执行", failed: "失败", uncertain: "结果待确认", skipped: "已跳过", no_effect: "无明显变化", cancelled: "已取消" };
-const stopReasons = { button: "你点了急停", voice: "收到停止指令", key: "你按了急停键", "user input": "检测到你的操作", superseded: "收到新任务", disconnect: "会话已断开", shutdown: "服务已关闭" };
 
 let previewEnabled = true;
+
+// note (Haoling Pu): a text is kept as a function, so that a change of the language also reaches what is already on the page.
+function showText(element, text) {
+  element.shownText = text;
+  element.textContent = text();
+}
+function showPlaceholder() {
+  $("text").placeholder = pendingQuestionId === null ? texts.typeCommand : texts.typeAnswer;
+}
+function useLanguage(language) {
+  texts = TEXTS[language];
+  document.documentElement.lang = language;
+  for (const button of $("languages").children) button.setAttribute("aria-pressed", button.lang === language);
+  for (const element of document.querySelectorAll("*")) {
+    if (element.shownText) element.textContent = element.shownText();
+    else if (element.dataset.text) element.textContent = texts[element.dataset.text];
+  }
+  for (const attribute of ["alt", "aria-label", "title"]) {
+    for (const element of document.querySelectorAll(`[data-${attribute}]`)) element.setAttribute(attribute, texts[element.getAttribute(`data-${attribute}`)]);
+  }
+  showPlaceholder();
+}
+useLanguage(localStorage.language in TEXTS ? localStorage.language : navigator.language.startsWith("zh") ? "zh" : "en");
+$("languages").onclick = (e) => {
+  if (!e.target.lang) return;
+  localStorage.language = e.target.lang;
+  useLanguage(e.target.lang);
+  send({ type: "hello", language: e.target.lang });
+};
+
 $("preview").onclick = () => {
   previewEnabled = !previewEnabled;
   send({ type: "hello", frames: previewEnabled });
-  $("preview").textContent = previewEnabled ? "暂停预览" : "恢复预览";
+  showText($("preview"), () => previewEnabled ? texts.pausePreview : texts.resumePreview);
   $("tabs").textContent = "";
   $("screen").hidden = true;
   $("overlay").hidden = !previewEnabled;
   $("screenPlaceholder").hidden = false;
-  $("screenPlaceholder").textContent = previewEnabled ? "等待屏幕画面…" : "预览已暂停，智能体仍可查看和操作屏幕";
+  showText($("screenPlaceholder"), () => previewEnabled ? texts.waitingForScreen : texts.previewPaused);
 };
 $("screen").onload = () => {
   if (!previewEnabled) return;
@@ -157,7 +456,9 @@ $("screen").onload = () => {
 function connected() { return ws.readyState === 1 && !ended; }
 function showDesktopMicState(e) {
   $("desktopMicPrompt").hidden = !e.message || e.pending || e.active;
-  $("desktopSummary").textContent = e.message || (e.pending ? "正在切换麦克风…" : e.active ? "桌面模式 · 正在监听" : "桌面模式 · 麦克风已关闭");
+  // note (Haoling Pu): the gateway sends this page's own message back, so take the function behind it and not only its words.
+  const message = e.message === $("micStatus").textContent ? $("micStatus").shownText : () => e.message;
+  showText($("desktopSummary"), () => message() || (e.pending ? texts.desktopSwitchingMicrophone : e.active ? texts.desktopListening : texts.desktopMicrophoneOff));
 }
 $("desktopMicPrompt").onclick = () => setMicActive(true);
 function send(event) { if (connected()) ws.send(JSON.stringify(event)); }
@@ -171,7 +472,7 @@ function log(text, cls) {
 function caption(text, cls) {
   const line = document.createElement("div");
   line.className = cls;
-  line.textContent = text;
+  showText(line, text);
   $("captions").appendChild(line);
   while ($("captions").children.length > 40) $("captions").firstChild.remove();
 }
@@ -182,7 +483,7 @@ function clearSubtitle() {
   pendingQuestionId = null;
   $("subtitle").hidden = true;
   $("subtitleText").textContent = "";
-  $("text").placeholder = "输入文字指令";
+  showPlaceholder();
 }
 function showSubtitle(text, kind, id = null) {
   if (typeof text !== "string" || !text.trim() || ended) return;
@@ -198,58 +499,60 @@ function showSubtitle(text, kind, id = null) {
   $("subtitle").hidden = false;
   $("subtitle").dataset.kind = kind;
   $("subtitleText").textContent = text;
-  $("subtitleLabel").textContent = kind === "question" ? "等待你的回答 · 可以说话或输入文字" : kind === "final" ? "任务结果" : "模型进展";
+  showText($("subtitleLabel"), () => kind === "question" ? texts.question : kind === "final" ? texts.result : texts.progress);
   if (kind === "question") {
     pendingQuestionId = id;
-    $("text").placeholder = "输入回答";
-    setTaskState("waiting", "等待你的回答");
+    showPlaceholder();
+    setTaskState("waiting", () => texts.waitingForAnswer);
   } else {
     subtitleTimer = setTimeout(() => { if (revision === subtitleRevision) clearSubtitle(); }, 8000);
   }
 }
 function describe(action = {}) {
   const name = action.target || action.element || action.name || "";
-  const text = value => `「${String(value || "").slice(0, 100)}」`;
-  const target = name ? text(name) : "目标位置";
+  const quoted = value => texts.quoted(String(value || "").slice(0, 100));
+  const target = name ? quoted(name) : texts.someTarget;
   switch (action.action) {
-    case "click": return `点击${target}`;
-    case "double_click": return `双击${target}`;
+    case "click": return texts.click(target);
+    case "double_click": return texts.doubleClick(target);
     case "type":
-    case "type_text": return `输入 ${text(action.text)}`;
+    case "type_text": return texts.type(quoted(action.text));
     case "key":
-    case "press_key": return `按 ${action.key || "指定按键"}`;
-    case "hold": return `按住 ${action.key} ${action.ms} 毫秒`;
-    case "enter": return "按 Return 确认";
-    case "scroll": return `滚动屏幕${action.direction ? `（${action.direction}）` : ""}`;
-    case "drag": return `拖动${target}`;
-    case "open_app": return `打开 ${action.name || name || "应用"}`;
-    case "switch_tab": return `切换至第 ${action.index || "指定"} 个标签页`;
+    case "press_key": return texts.press(action.key);
+    case "hold": return texts.hold(action.key, action.ms);
+    case "enter": return texts.pressReturn;
+    case "scroll": return texts.scroll(action.direction);
+    case "drag": return texts.drag(target);
+    case "draw": return texts.draw;
+    case "long_press": return texts.longPress(target);
+    case "open_app": return texts.openApplication(action.name || name);
+    case "switch_tab": return texts.switchTab(action.index);
     case "goto":
-    case "navigate": return `前往 ${action.url || "指定网页"}`;
-    case "select": return `选择 ${text(action.option || action.value || action.text || name)}`;
-    case "wait": return "等待页面响应";
-    default: return name ? `操作 ${text(name)}` : "执行屏幕操作";
+    case "navigate": return texts.goTo(action.url);
+    case "select": return texts.select(quoted(action.option || action.value || action.text || name));
+    case "wait": return texts.waitForPage;
+    default: return name ? texts.operate(quoted(name)) : texts.operateScreen;
   }
 }
 function friendlyMessage(message) {
   const value = String(message || "");
-  if (value === "The model wrote no command for this request.") return "模型没有给出有效的下一步操作，任务未完成。";
-  if (value.startsWith("Stuck:")) return "操作没有产生预期的变化，任务暂时无法继续。";
+  if (value === "The model wrote no command for this request.") return texts.noCommand;
+  if (value.startsWith("Stuck:")) return texts.stuck;
   return value;
 }
 function setTaskState(state, label) {
-  $("taskState").textContent = label;
+  showText($("taskState"), label);
   $("taskState").dataset.state = state;
 }
 function setResult(text) {
-  $("taskResult").hidden = !text;
-  $("taskResult").textContent = text || "";
+  showText($("taskResult"), text);
+  $("taskResult").hidden = !text();
 }
-function setActionStatus(row, status, message = "") {
-  row.status.textContent = statusLabels[status] || status;
+function setActionStatus(row, status, message = () => "") {
+  showText(row.status, () => texts.statuses[status] || status);
   row.status.dataset.status = status;
-  row.message.textContent = friendlyMessage(message);
-  row.message.hidden = !message;
+  showText(row.message, message);
+  row.message.hidden = !message();
 }
 function addAction(action, id) {
   const item = document.createElement("li");
@@ -259,7 +562,7 @@ function addAction(action, id) {
   description.className = "action-text";
   status.className = "action-status";
   message.className = "action-message";
-  description.textContent = describe(action);
+  showText(description, () => describe(action));
   item.appendChild(description);
   item.appendChild(status);
   item.appendChild(message);
@@ -281,24 +584,25 @@ function startTask(e) {
   taskRoute = e.route || "look";
   taskFrom = requestedAt;
   pendingSpeech = false;
-  $("voiceState").textContent = "指令已接收";
-  if (e.text) $("heard").textContent = e.text;
-  $("task").textContent = e.text || "屏幕操作";
-  setResult("");
-  setTaskState("working", taskRoute === "look" ? "正在观察屏幕…" : "正在准备操作…");
+  showText($("voiceState"), () => texts.commandReceived);
+  const route = taskRoute;
+  const title = () => e.text || (route === "dictation" ? texts.dictation : texts.screenTask);
+  if (e.text || route === "dictation") showText($("heard"), title);
+  showText($("task"), title);
+  setResult(() => "");
+  setTaskState("working", () => route === "look" ? texts.phases.observing : texts.preparing);
   $("activity").textContent = "";
   $("activityEmpty").hidden = false;
   actionRows.clear();
   pendingAction = null;
 }
 function completedLabel() {
-  const parts = ["任务完成"];
-  if (actionRows.size) parts.push(`${actionRows.size} 步`);
+  const steps = actionRows.size;
   // A page that connected in the middle of a task does not know when it was asked.
-  if (taskFrom) parts.push(`${((performance.now() - taskFrom) / 1000).toFixed(1)} 秒`);
-  return parts.join(" · ");
+  const seconds = taskFrom && ((performance.now() - taskFrom) / 1000).toFixed(1);
+  return () => [texts.taskDone, steps && texts.steps(steps), seconds && texts.seconds(seconds)].filter(Boolean).join(" · ");
 }
-function finishTask(state, label, result = "") {
+function finishTask(state, label, result = () => "") {
   clearSubtitle();
   subtitlesBlocked = true;
   taskActive = false;
@@ -399,26 +703,51 @@ draw();
 
 function stopPlayback() {
   if (playCtx) { playCtx.close(); playCtx = null; }
+  ttsSources.clear();
+  frontAudioEndSeconds = 0;
   playAt = 0;
+  playKind = "";
 }
 function stopAll() {
   clearSubtitle();
   subtitlesBlocked = true;
   cancelPendingPointerMotion();
   send({ type: "stop" });
+  stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
   stopPlayback();
 }
-function playPcm(b64) {
-  playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
+function playPcm(b64, sampleRate = 24000, channels = 1, kind = "front") {
+  if (playCtx && playSampleRate !== sampleRate) stopPlayback();
+  if (!playCtx) {
+    playCtx = new AudioContext({ sampleRate });
+    playSampleRate = sampleRate;
+    useSpeaker();
+  }
   const raw = atob(b64);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
   const pcm = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
-  const buffer = playCtx.createBuffer(1, pcm.length, 24000);
-  const channel = buffer.getChannelData(0);
-  for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 32768;
+  const frames = Math.floor(pcm.length / channels);
+  if (!frames) return;
+  playKind = kind;
+  const buffer = playCtx.createBuffer(channels, frames, sampleRate);
+  if (channels === 1) {
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < frames; i++) channel[i] = pcm[i] / 32768;
+  } else {
+    for (let index = 0; index < channels; index++) {
+      const channel = buffer.getChannelData(index);
+      for (let i = 0; i < frames; i++) channel[i] = pcm[i * channels + index] / 32768;
+    }
+  }
   const source = playCtx.createBufferSource(); source.buffer = buffer; source.connect(playCtx.destination);
   playAt = Math.max(playAt, playCtx.currentTime); source.start(playAt); playAt += buffer.duration;
+  if (kind === "tts") {
+    ttsSources.add(source);
+    source.onended = () => ttsSources.delete(source);
+  } else {
+    frontAudioEndSeconds = playAt;
+  }
 }
 function showMetrics(summary) {
   if (!summary) return;
@@ -436,23 +765,22 @@ function showMetrics(summary) {
 }
 function refreshControls() {
   const online = connected();
-  $("mic").disabled = !online || micOpening;
-  $("mic").textContent = micOpening ? "正在打开麦克风…" : mic ? "🎤 暂停监听" : "🎤 开始对话";
+  $("mic").disabled = $("microphone").disabled = !online || micOpening;
+  showText($("mic"), () => micOpening ? texts.openingMicrophone : mic ? texts.pauseListening : texts.startTalking);
   $("mic").dataset.listening = mic && !micOpening ? "true" : "false";
   for (const id of ["stop", "end", "text", "send", "preview"]) $(id).disabled = !online;
 }
-function reportMicState(message = "") {
+function reportMicState(message) {
   if (!connected()) return;
   const event = { type: "mic_state", active: Boolean(mic && !micOpening), pending: micOpening };
-  if (message) event.message = message;
+  if (message) event.message = message();
   if (nativeControls) showDesktopMicState(event);
   send(event);
 }
-function releaseMic(message = "") {
-  micRequest++;
-  micOpening = false;
+function closeMic() {
   const active = mic;
   mic = null;
+  $("silentMicrophone").hidden = true;
   if (active) {
     if (active.node) active.node.port.onmessage = null;
     active.stream.getTracks().forEach(track => track.stop());
@@ -460,7 +788,12 @@ function releaseMic(message = "") {
     if (active.node) active.node.disconnect();
     if (active.context && active.context.state !== "closed") active.context.close();
   }
-  $("micStatus").textContent = message || "麦克风已关闭 · 可以继续输入文字";
+}
+function releaseMic(message) {
+  micRequest++;
+  micOpening = false;
+  closeMic();
+  showText($("micStatus"), message || (() => texts.microphoneOffCanType));
   refreshControls();
   reportMicState(message);
 }
@@ -471,31 +804,32 @@ function disconnect() {
   releaseMic();
   ended = true;
   stopPlayback();
-  finishPending("cancelled", "会话已断开");
-  if (taskActive) finishTask("stopped", "会话已结束", "未完成的操作已经停止。");
+  finishPending("cancelled", () => texts.sessionDisconnected);
+  if (taskActive) finishTask("stopped", () => texts.sessionEnded, () => texts.unfinishedStopped);
   $("confirm").style.display = "none";
-  $("status").textContent = "连接已关闭";
+  showText($("status"), () => texts.connectionClosed);
   $("status").dataset.state = "offline";
-  $("voiceState").textContent = "会话已结束 · 刷新页面可重新连接";
+  showText($("voiceState"), () => texts.sessionEndedReload);
   if (nativeControls) {
-    $("desktopSummary").textContent = "会话已结束 · 刷新页面重新连接";
+    showText($("desktopSummary"), () => texts.desktopSessionEnded);
     $("desktopMicPrompt").hidden = true;
   }
   refreshControls();
 }
 ws.onclose = (event) => {
   disconnect();
-  if (event.code === 4001) $("status").textContent = "另一个 SGLive 页面正在使用，这个页面不起作用，可以关掉";
+  if (event.code === 4001) showText($("status"), () => texts.otherPageInUse);
 };
 ws.onerror = () => {
-  $("status").textContent = "连接出错";
+  showText($("status"), () => texts.connectionFailed);
   $("status").dataset.state = "offline";
   if (!connected()) disconnect();
 };
 ws.onopen = () => {
-  $("status").textContent = "已连接";
+  showText($("status"), () => texts.connected);
   $("status").dataset.state = "online";
   refreshControls();
+  send({ type: "hello", language: document.documentElement.lang });
 };
 ws.onmessage = (message) => {
   if (ended) return;
@@ -516,8 +850,8 @@ ws.onmessage = (message) => {
     if (nativeControls) showDesktopMicState(e);
     if (!e.active && !e.pending && pendingSpeech) {
       pendingSpeech = false;
-      $("voiceState").textContent = "已暂停监听";
-      if ($("heard").textContent === "…") $("heard").textContent = "—";
+      showText($("voiceState"), () => texts.listeningPaused);
+      if ($("heard").textContent === "…") showText($("heard"), () => "—");
     }
   }
   if (e.type === "mic_control" && nativeControls) return setMicActive(e.active === true);
@@ -529,13 +863,38 @@ ws.onmessage = (message) => {
     (e.tabs || []).forEach((title, i) => { const tab = document.createElement("span"); tab.className = "tab" + (i === e.active ? " active" : ""); tab.textContent = title; $("tabs").appendChild(tab); });
     return;
   }
-  if (e.type === "front_audio") { playPcm(e.pcm); return; }
+  if (e.type === "front_audio") { playPcm(e.pcm, 24000, 1, "front"); return; }
+  if (e.type === "tts_audio") {
+    if (typeof e.speech_id === "number" && e.speech_id <= stoppedSpeechId) return;
+    activeSpeechId = Math.max(activeSpeechId, e.speech_id || 0);
+    playPcm(e.pcm, e.sample_rate || 24000, e.channels || 1, "tts");
+    return;
+  }
+  if (e.type === "tts_stop") {
+    stoppedSpeechId = Math.max(stoppedSpeechId, e.speech_id || activeSpeechId);
+    if (stoppedSpeechId < activeSpeechId) return;
+    // Note (Zihao Wang): At the same sample rate, closing the shared context would also cut off the front.
+    if (e.reason === "speech_started" && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
+      for (const source of ttsSources) source.stop();
+      ttsSources.clear();
+      playAt = frontAudioEndSeconds;
+      playKind = "front";
+    } else if (playKind === "tts" && playAt > playCtx.currentTime) {
+      stopPlayback();
+    }
+    return;
+  }
+  if (e.type === "tts_done") { return; }
   log(JSON.stringify(e));
-  if (e.type === "front_text") { caption(e.text, "front"); return; }
+  if (e.type === "front_text") { caption(() => e.text, "front"); return; }
   if (e.type === "assistant_message") {
+    if (e.kind === "progress" && e.requested === true) {
+      pendingSpeech = false;
+      showText($("voiceState"), () => texts.waitingForCommand);
+    }
     if (e.kind === "progress" || e.kind === "question") {
       showSubtitle(e.text, e.kind, e.id);
-      if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption("模型：" + e.text, "front");
+      if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");
     }
     return;
   }
@@ -543,97 +902,104 @@ ws.onmessage = (message) => {
     if (e.id === pendingQuestionId) {
       clearSubtitle();
       pendingSpeech = false;
-      $("voiceState").textContent = "回答已收到";
-      if (taskActive) setTaskState("working", "继续执行…");
+      showText($("voiceState"), () => texts.answerReceived);
+      if (taskActive) setTaskState("working", () => texts.continuing);
     }
     return;
   }
   if (e.type === "speech_started") {
     pendingSpeech = true;
-    $("heard").textContent = "…";
-    $("voiceState").textContent = taskActive ? "正在听你说话 · 操作暂缓" : "正在听你说话…";
+    showText($("heard"), () => "…");
+    const isActing = taskActive;
+    showText($("voiceState"), () => isActing ? texts.listeningActionsOnHold : texts.listening);
   }
-  if (e.type === "speech_stopped" && pendingSpeech) $("voiceState").textContent = "正在识别语音…";
+  if (e.type === "speech_stopped" && pendingSpeech) showText($("voiceState"), () => texts.phases.recognizing);
   if (e.type === "user_text") {
-    $("heard").textContent = e.text || "—";
-    $("voiceState").textContent = e.partial ? "正在识别语音…" : "正在理解指令…";
+    showText($("heard"), () => e.text || "—");
+    showText($("voiceState"), () => e.partial ? texts.phases.recognizing : texts.phases.routing);
     if (!e.partial) {
       requestedAt = performance.now();
-      caption("你：" + e.text, "you");
+      caption(() => texts.youSaid(e.text), "you");
     }
   }
-  if (e.type === "phase" && phaseLabels[e.phase]) {
-    if (e.phase === "recognizing" || e.phase === "routing") $("voiceState").textContent = phaseLabels[e.phase];
-    else if (taskActive && pendingQuestionId === null) setTaskState("working", phaseLabels[e.phase]);
+  if (e.type === "phase" && texts.phases[e.phase]) {
+    if (e.phase === "recognizing" || e.phase === "routing") showText($("voiceState"), () => texts.phases[e.phase]);
+    else if (taskActive && pendingQuestionId === null) setTaskState("working", () => texts.phases[e.phase]);
   }
   if (e.type === "task") startTask(e);
   if (e.type === "dictation") {
     dictating = Boolean(e.on);
     pendingSpeech = false;
-    $("voiceState").textContent = e.on ? "听写中 · 说「结束听写」退出" : "听写已结束";
+    showText($("voiceState"), () => e.on ? texts.dictating : texts.dictationEnded);
     if (e.on) {
-      if (!taskActive) startTask({ text: "语音听写", route: "dictation" });
+      if (!taskActive) startTask({ route: "dictation" });
       taskRoute = "dictation";
-      setTaskState("working", "听写中");
-    } else if (taskRoute === "dictation" && taskActive) finishTask("completed", "听写已结束");
+      setTaskState("working", () => texts.dictatingTask);
+    } else if (taskRoute === "dictation" && taskActive) finishTask("completed", () => texts.dictationEnded);
   }
   if (e.type === "action_started") {
     updateAgentPoint(e.px, true);
     finishPending("cancelled");
     pendingAction = addAction(e.action, e.action_id);
-    setTaskState("working", describe(e.action));
+    setTaskState("working", () => describe(e.action));
   }
   if (e.type === "action") {
     const row = actionRows.get(e.action_id) || pendingAction || addAction(e.action, e.action_id);
-    row.description.textContent = describe(e.action);
+    showText(row.description, () => describe(e.action));
     const status = e.status || (e.failed ? "failed" : "succeeded");
-    setActionStatus(row, status, e.message);
+    setActionStatus(row, status, () => friendlyMessage(e.message));
     if (row === pendingAction) pendingAction = null;
     if (e.status === "succeeded" && validPoint(e.px_end)) updateAgentPoint(e.px_end);
     else updateAgentPoint(e.px);
     if (validPoint(e.px) && pointerMotion) pointerMotion.confirmed = true;
     if (e.status === "succeeded") showClick(e.action.action, e.px);
     showMetrics(e.summary);
-    if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) finishTask(status === "failed" ? "failed" : "completed", status === "failed" ? "操作失败" : "已执行", e.message || describe(e.action));
-    else if (taskActive && taskRoute === "look") setTaskState("working", status === "failed" ? "操作失败，正在重新评估…" : "正在检查结果…");
+    if (taskRoute !== "look" && taskRoute !== "dictation" && taskActive) finishTask(status === "failed" ? "failed" : "completed", () => status === "failed" ? texts.actionFailed : texts.actionDone, () => e.message || describe(e.action));
+    else if (taskActive && taskRoute === "look") setTaskState("working", () => status === "failed" ? texts.reassessing : texts.phases.verifying);
   }
+  if (e.type === "action_text" && actionRows.has(e.action_id)) showText(actionRows.get(e.action_id).description, () => describe(e.action));
   if (e.type === "action_feedback") {
     if (e.status === "skipped") $("confirm").style.display = "none";
     const row = actionRows.get(e.action_id) || pendingAction || addAction(e.action, e.action_id);
-    setActionStatus(row, e.status || "skipped", e.message);
+    setActionStatus(row, e.status || "skipped", () => friendlyMessage(e.message));
     if (row === pendingAction) pendingAction = null;
-    if (taskActive) setTaskState("working", "正在重新观察屏幕…");
+    if (taskActive) setTaskState("working", () => texts.observingAgain);
   }
   if (e.type === "confirm_request") {
     clearSubtitle();
     confirmationId = e.id;
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
-    $("confirmText").textContent = `${e.action.again ? "这一步之前已经执行过。再次执行可能造成重复操作。" : ""}确认${describe(e.action)}？${e.desktop ? " 保持目标窗口在前台，说「确认」或「取消」。" : ""}`;
+    showText($("confirmText"), () => texts.confirmAction(describe(e.action), e));
     if (pendingAction) setActionStatus(pendingAction, "waiting");
-    setTaskState("working", "等待你的确认");
+    setTaskState("working", () => texts.waitingForConfirmation);
   }
   if (["declined", "stopped", "done", "action"].includes(e.type)) $("confirm").style.display = "none";
   if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
   if (e.type === "declined") {
-    finishPending("cancelled", "你取消了确认。");
-    finishTask("cancelled", "已取消", "需要确认的操作没有执行。");
+    finishPending("cancelled", () => texts.youDeclined);
+    finishTask("cancelled", () => texts.taskCancelled, () => texts.declinedNotRun);
   }
   if (e.type === "ignored") {
     pendingSpeech = false;
-    if (e.reason === "interrupted_by_speech") {
-      caption("麦克风输入打断了文字指令：" + e.text, "err");
+    if (e.reason === "stale_progress") {
+      showText($("voiceState"), () => texts.waitingForCommand);
       return;
     }
-    $("voiceState").textContent = "未识别为操作指令";
-    if (e.terminal || (!taskActive && !taskRoute)) finishTask("idle", "未执行操作", "没有识别到需要执行的任务。");
+    if (e.reason === "interrupted_by_speech") {
+      caption(() => texts.interruptedBySpeech(e.text), "err");
+      return;
+    }
+    showText($("voiceState"), () => texts.notACommand);
+    if (e.terminal || (!taskActive && !taskRoute)) finishTask("idle", () => texts.taskIgnored, () => texts.nothingToDo);
   }
   if (e.type === "stopped") {
     clearSubtitle();
     subtitlesBlocked = true;
+    stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
     stopPlayback();
-    if (taskActive || pendingSpeech) finishTask("stopped", "已停止", stopReasons[e.reason] || "当前操作已停止");
-    $("voiceState").textContent = "等待指令";
+    if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped);
+    showText($("voiceState"), () => texts.waitingForCommand);
     showMetrics(e.summary);
   }
   if (e.type === "done") {
@@ -641,10 +1007,10 @@ ws.onmessage = (message) => {
     const inferredStatus = String(e.answer || "").startsWith("Stuck:") ? "stuck" : e.answer === "The model wrote no command for this request." ? "failed" : "completed";
     const status = e.status || inferredStatus;
     if (taskRoute !== "dictation") {
-      const previousResult = $("taskResult").textContent;
-      finishTask(status, status === "completed" ? completedLabel() : status === "stuck" ? "遇到阻碍" : "任务未完成", answer || previousResult);
+      const previousResult = $("taskResult").shownText;
+      finishTask(status, status === "completed" ? completedLabel() : () => status === "stuck" ? texts.taskStuck : texts.taskFailed, answer ? () => friendlyMessage(e.answer) : previousResult);
     }
-    if (answer) caption(answer, status === "completed" ? "front" : "err");
+    if (answer) caption(() => friendlyMessage(e.answer), status === "completed" ? "front" : "err");
     const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model wrote no command for this request.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
     if (status === "completed" && answer && !failureAnswer) showSubtitle(answer, "final");
     else clearSubtitle();
@@ -654,16 +1020,16 @@ ws.onmessage = (message) => {
     const hasLiveWork = taskActive || pendingAction !== null || $("confirm").style.display === "block";
     if (terminal) {
       $("confirm").style.display = "none";
-      finishPending("failed", e.message);
+      finishPending("failed", () => friendlyMessage(e.message));
     }
     if (terminal || pendingQuestionId === null) clearSubtitle();
     // A transcription error can occur while another task is still running.
-    if (terminal || !hasLiveWork) finishTask("failed", "发生错误", friendlyMessage(e.message) || "请重试。");
-    else setResult("发生错误：" + friendlyMessage(e.message));
-    $("voiceState").textContent = "出现错误";
+    if (terminal || !hasLiveWork) finishTask("failed", () => texts.failed, () => friendlyMessage(e.message) || texts.tryAgain);
+    else setResult(() => texts.failedBecause(friendlyMessage(e.message)));
+    showText($("voiceState"), () => texts.errorOccurred);
     pendingSpeech = false;
   }
-  if (e.type === "front_ready") $("status").textContent = "已连接 · 语音模型就绪";
+  if (e.type === "front_ready") showText($("status"), () => texts.voiceModelReady);
 };
 
 $("stop").onclick = stopAll;
@@ -680,7 +1046,8 @@ $("textform").onsubmit = (e) => {
   if (!text || !connected()) return;
   const replyId = draftBound ? draftQuestionId : pendingQuestionId;
   if (draftBound && replyId !== pendingQuestionId) {
-    $("voiceState").textContent = pendingQuestionId === null ? "问题已结束，输入已保留，请编辑后重新发送" : "问题已更新，输入已保留，请检查问题并编辑后发送";
+    const isQuestionEnded = pendingQuestionId === null;
+    showText($("voiceState"), () => isQuestionEnded ? texts.questionEnded : texts.questionChanged);
     return;
   } else {
     send(replyId === null ? { type: "text", text } : { type: "question_response", id: replyId, text });
@@ -701,7 +1068,31 @@ addEventListener("pagehide", () => {
   ws.close();
 });
 
-async function setMicActive(active) {
+function useSpeaker() {
+  if (localStorage.speaker) playCtx?.setSinkId(localStorage.speaker).catch((error) => log(texts.speakerFailed(error.message), "err"));
+}
+
+async function listDevices() {
+  // note (Haoling Pu): a page opened over plain http from another machine has no mediaDevices.
+  const devices = await navigator.mediaDevices?.enumerateDevices() ?? [];
+  const show = (select, kind, selectedDeviceId) => {
+    select.replaceChildren(...devices.filter((device) => device.kind === kind).map((device) => new Option(device.label, device.deviceId)));
+    select.value = selectedDeviceId;
+  };
+  show($("microphone"), "audioinput", mic?.stream.getTracks()[0].getSettings().deviceId ?? wantedMicrophoneId ?? "default");
+  show($("speaker"), "audiooutput", localStorage.speaker ?? "default");
+  $("speakerRow").hidden = !("setSinkId" in AudioContext.prototype);
+  // note (Haoling Pu): without the microphone permission the browser hides the names.
+  $("devices").hidden = !devices.some((device) => device.label);
+}
+
+function openMicrophone() {
+  const open = (deviceId) => navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  // note (Haoling Pu): OverconstrainedError means the wanted microphone is unplugged, so the browser picks one.
+  return open(wantedMicrophoneId).catch((error) => error.name === "OverconstrainedError" ? open() : Promise.reject(error));
+}
+
+async function setMicActive(active, openedStream) {
   if (!connected()) return;
   if (!active) {
     releaseMic();
@@ -713,16 +1104,23 @@ async function setMicActive(active) {
   }
   const request = ++micRequest;
   micOpening = true;
-  $("micStatus").textContent = "正在打开麦克风 · 如有提示，请允许浏览器访问麦克风";
+  showText($("micStatus"), () => texts.microphoneOpening);
   refreshControls();
   reportMicState();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+    const stream = openedStream ?? await openMicrophone();
     if (!connected() || request !== micRequest) {
       stream.getTracks().forEach(track => track.stop());
       return;
     }
     mic = { stream, context: null, source: null, node: null };
+    for (const track of stream.getTracks()) {
+      track.addEventListener("ended", () => {
+        if (request === micRequest) {
+          releaseMic(() => texts.microphoneUnplugged);
+        }
+      });
+    }
     const context = new AudioContext({ sampleRate: 16000 });
     mic.context = context;
     // A native click can request capture, but Web Audio may still require a click in the browser.
@@ -738,12 +1136,13 @@ async function setMicActive(active) {
     }
     // Collect fixed PCM frames on the audio thread so a busy page cannot drop spoken words.
     const worklet = `registerProcessor("mic", class extends AudioWorkletProcessor {
-      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; }
+      constructor() { super(); this.buffer = new Int16Array(2048); this.filled = 0; this.silentSamples = 0; }
       process(inputs) {
         const f = inputs[0][0];
         if (f) for (let i = 0; i < f.length; i++) {
           this.buffer[this.filled++] = Math.max(-1, Math.min(1, f[i])) * 32767;
-          if (this.filled === this.buffer.length) { this.port.postMessage(this.buffer.buffer, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
+          this.silentSamples = f[i] === 0 ? this.silentSamples + 1 : 0;
+          if (this.filled === this.buffer.length) { this.port.postMessage({ pcm: this.buffer.buffer, silentSeconds: this.silentSamples / sampleRate }, [this.buffer.buffer]); this.buffer = new Int16Array(2048); this.filled = 0; }
         }
         return true;
       }
@@ -759,29 +1158,55 @@ async function setMicActive(active) {
     mic.node = node;
     const source = context.createMediaStreamSource(stream);
     mic.source = source;
+    const [track] = stream.getTracks();
+    showText($("silentMicrophone"), () => texts.microphoneSilent(track.label));
     node.port.onmessage = (e) => {
-      if (connected() && mic && mic.node === node && !micOpening) ws.send(e.data);
+      if (connected() && mic && mic.node === node && !micOpening) {
+        ws.send(e.data.pcm);
+        $("silentMicrophone").hidden = e.data.silentSeconds < SILENT_AFTER_SECONDS;
+      }
     };
     source.connect(node); node.connect(context.destination);
-    for (const track of stream.getTracks()) {
-      track.addEventListener("ended", () => {
-        if (request === micRequest) {
-          releaseMic("麦克风已断开，请检查输入设备后重试。");
-        }
-      });
-    }
     micOpening = false;
-    $("micStatus").textContent = "麦克风已开启 · 可以随时暂停监听";
+    // note (Haoling Pu): a microphone that did not open, for example because another program uses it, must not be asked for first on the next visit.
+    if (wantedMicrophoneId) localStorage.microphone = wantedMicrophoneId;
+    navigator.mediaDevices.ondevicechange = listDevices;
+    showText($("micStatus"), () => texts.microphoneOn);
     refreshControls();
     reportMicState();
   } catch (error) {
     if (request !== micRequest) return;
-    const message = error.name === "NotAllowedError" || error.message === "activation-required" ? "请在 SGLive 网页点击麦克风按钮，允许浏览器访问麦克风。" : error.name === "NotFoundError" ? "未找到麦克风，请检查输入设备。" : "无法打开麦克风，请检查设备和浏览器权限。";
-    releaseMic(message);
+    releaseMic(() => error.name === "NotAllowedError" || error.message === "activation-required" ? texts.microphoneNotAllowed : error.name === "NotFoundError" ? texts.microphoneNotFound : texts.microphoneFailed);
     log(String(error.message || error), "err");
   }
+  await listDevices();
 }
 $("mic").onclick = () => setMicActive(!mic && !micOpening);
-
+$("microphone").onchange = async () => {
+  const previousMicrophoneId = wantedMicrophoneId;
+  wantedMicrophoneId = $("microphone").value;
+  // note (Haoling Pu): while listening is paused, the choice waits for the next start.
+  if (!mic) return;
+  const request = micRequest;
+  $("microphone").disabled = true;
+  let stream;
+  try {
+    stream = await openMicrophone();
+  } catch (error) {
+    wantedMicrophoneId = previousMicrophoneId;
+    log(String(error.message || error), "err");
+    if (request === micRequest) showText($("micStatus"), () => texts.newMicrophoneFailed);
+    refreshControls();
+    return listDevices();
+  }
+  if (!connected() || request !== micRequest) {
+    stream.getTracks().forEach(track => track.stop());
+    return;
+  }
+  // note (Haoling Pu): releaseMic would report a pause, which makes the gateway drop the current utterance and end a dictation.
+  closeMic();
+  await setMicActive(true, stream);
+};
+$("speaker").onchange = () => { localStorage.speaker = $("speaker").value; useSpeaker(); };
 </script>
 </html>

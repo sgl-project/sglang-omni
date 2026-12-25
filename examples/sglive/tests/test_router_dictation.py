@@ -2,10 +2,45 @@
 
 import asyncio
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway.router import route_request
+from gateway import router
+from gateway.executor.executor import IGNORED, Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from gateway.tool_calls import tool_parameters
+from patching import patch_all
+from pydantic import JsonValue
+
+
+@pytest.mark.parametrize(
+    ("text", "typed"),
+    [
+        ("输入框在哪里？", None),
+        ("输入框里填张三", None),
+        ("输入框填张三", None),
+        ("输入法切换到英文", None),
+        ("输入法切回中文", None),
+        ("输入法改为英文", None),
+        ("输入法怎么切换？", None),
+        ("输入法的设置在哪？", None),
+        ("输入法语单词 bonjour", "法语单词 bonjour"),
+        ("输入框架设计", "框架设计"),
+        ("输入，框在哪里？", "框在哪里？"),
+        ("写下输入法切换到英文", "输入法切换到英文"),
+    ],
+)
+def test_desktop_leaves_input_field_and_input_method_requests_to_the_router(
+    monkeypatch: pytest.MonkeyPatch, text: str, typed: str | None
+) -> None:
+    """The desktop typed 框在哪里？ when the user asked where the input field was."""
+    monkeypatch.setattr(router, "DESKTOP", True)
+    assert router.instant(text) == (
+        {"action": "type_text", "text": typed} if typed is not None else None
+    )
 
 
 def dictation(text: str, skip: str) -> dict:
@@ -24,7 +59,7 @@ def dictation(text: str, skip: str) -> dict:
 
     async def go() -> dict:
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
-            return await route_request(
+            return await router.route_request(
                 http, "http://model/v1", "model", text, [], "Active window: Notes", ""
             )
 
@@ -70,9 +105,258 @@ def test_leaves_out_the_instruction_words(text, skip, typed):
         ("记录显示昨天有雨", "记录显示"),
         ("记录显示昨天有雨", "记录"),
         ("记录表明设备正常。", "记录"),
+        ("输入框里的字太小了。", "输入"),
+        ("输入法切换到了英文。", "输入法"),
+        ("帮我输入法换成中文", "帮我输入"),
         ("TypeScript is useful.", "type"),
         ("Type hello", "Ty"),
     ],
 )
 def test_keeps_words_that_are_not_an_instruction(text, skip):
     assert dictation(text, skip) == {"action": "type_text", "text": text}
+
+
+TYPED = [
+    'User: "Open Notepad."',
+    "  you: open_app notepad",
+    'User: "Milk and eggs."',
+    "  you: type_text Milk and eggs.",
+]
+LONG = "Buy milk. " * 30
+
+
+@pytest.mark.parametrize(
+    ("words", "xml"), [("还要多久才能弄好？", False), ("Are you done yet?", True)]
+)
+def test_progress_is_available_only_for_the_current_task(words: str, xml: bool) -> None:
+    """A progress question could replace the task when its wording was unfamiliar."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        tools = tool_parameters(body["tools"])
+        assert ("progress:" in body["messages"][0]["content"]) == ("progress" in tools)
+        assert not tools.get("progress")
+        message: dict[str, JsonValue]
+        if xml:
+            message = {"content": "<function=progress></function>"}
+        else:
+            message = {
+                "tool_calls": [{"function": {"name": "progress", "arguments": "{}"}}]
+            }
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", words
+            route = await router.route_request(
+                *request, [], "", "", allow_progress=True
+            )
+            assert route == {"action": "progress"}
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(*request, [], "", "")
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(
+                    *request, [], "", "", is_dictation_mode=True, allow_progress=True
+                )
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(*request, TYPED, "", "", allow_progress=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("log", "dictating"),
+    [
+        (TYPED, True),
+        (['User: "写上明天见"', "  you: type_text 明天见"], True),
+        # The log keeps 200 characters of an action.
+        ([f'User: "{LONG}"', f"  you: {f'type_text {LONG}'[:200]}"], True),
+        (TYPED + ['User: "换行"', "  you: press_key Enter Text editor"] * 2, True),
+        (TYPED + ['User: "换行"', "  you: press_key Enter + Add item"], True),
+        (TYPED + ['User: "帮我换一行"', "  you: press_key Enter"], True),
+        (TYPED + ['User: "Go to the next line."', "  you: press_key Enter"], True),
+        (TYPED + ['User: "Please start a new line."', "  you: press_key Enter"], True),
+        (TYPED + ['User: "New  line."', "  you: press_key Enter"], True),
+        ([], False),
+        (TYPED[:2], False),
+        (['User: "new line"', "  you: press_key Enter"], False),
+        # These Enters may have sent the words.
+        (TYPED + ['User: "Send it."', "  you: press_key Enter"], False),
+        (TYPED + ['User: "回车"', "  you: press_key Enter"], False),
+        (TYPED + ['User: "换行"', "  you: press_key Enter+Tab"], False),
+        (
+            TYPED + ['User: "new line"', "  you: FAILED: no window: press_key Enter"],
+            False,
+        ),
+        (TYPED + ['User: "Undo"', "  you: press_key Control+z"], False),
+        (TYPED + ['User: "删掉这一行"', "  you: press_key Backspace"], False),
+        (TYPED + ['User: "Open Paint."', "  you: open_app mspaint"], False),
+        # A task typed the words, or the user has just left the dictation mode.
+        (['User: "Fill in Kyoto."', "  you: type Kyoto"], False),
+        (['User dictated: "Milk."', "  you: type_text Milk."], False),
+    ],
+)
+def test_a_dictation_is_running_while_the_users_own_words_were_typed_last(
+    log, dictating
+):
+    assert router.is_dictating(log) is dictating
+
+
+@pytest.mark.parametrize("platform", ["windows", "macos", "browser"])
+def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
+    monkeypatch, platform
+):
+    """A successful Return used to put the next utterance back on the general prompt."""
+    desktop, macos = platform != "browser", platform == "macos"
+
+    class Page:
+        window, inputs = 1, 0
+
+        def __init__(self) -> None:
+            self.keyboard = SimpleNamespace(type=AsyncMock(), press=AsyncMock())
+            self.action_hits = AsyncMock(return_value=())
+            self.wait_for_load_state = AsyncMock()
+            self.evaluate = AsyncMock(return_value=["Text editor", False, False])
+            self.buttons_within, self.frames = Mock(return_value=[]), []
+            self.security_switch = Mock(return_value=None)
+
+        @property
+        def url(self) -> str:
+            return f"http://localhost/{self.window}"
+
+        def foreground(self) -> int | SimpleNamespace:
+            if macos:
+                target = SimpleNamespace(pid=7, window=self.window)
+                target.generation = self.inputs
+                return target
+            else:
+                return self.window
+
+        def focus(self, target: SimpleNamespace) -> str:
+            return "Text editor"
+
+        async def act(self, target: SimpleNamespace, action: dict, **_) -> None:
+            self.inputs += 1
+
+        async def title(self) -> str:
+            return "Notepad"
+
+        async def focused_label(self) -> str:
+            return "Text editor"
+
+    prompts, gateway = {}, None
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        system, user = json.loads(request.content)["messages"]
+        words = user["content"].rsplit('"', 2)[1]
+        prompts[words] = system["content"]
+        if words == "Six limes.":
+            # The user mutes while the router still answers.
+            await gateway.receive_mic_state({"active": False})
+        else:
+            pass
+        if words == "帮我换一行":
+            function = {"name": "press_key", "arguments": '{"key": " Return "}'}
+        elif words in ("Thanks for your help.", "谢谢"):
+            function = {"name": "ignore", "arguments": "{}"}
+        elif words in ("Coffee for you?", "Tea for you?"):
+            function = {"name": "look", "arguments": "{}"}
+        else:
+            function = {"name": "dictate", "arguments": '{"skip": ""}'}
+        call = {"id": "call", "type": "function", "function": function}
+        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        return httpx.Response(
+            200, json={"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+        )
+
+    for name, value in (("DESKTOP", desktop), ("MACOS", macos)):
+        monkeypatch.setattr(router, name, value)
+        patch_all(monkeypatch, "executor", name, value)
+        patch_all(monkeypatch, "session", name, value)
+    # The model that sees the screen finds that the words were not for it.
+    monkeypatch.setattr(Executor, "run", AsyncMock(return_value=IGNORED))
+
+    async def go() -> None:
+        nonlocal gateway
+        gateway, page = Gateway(), Page()
+        gateway.tabs = Tabs([page])
+        await gateway.http.aclose()
+
+        async def say(*sentences: str) -> None:
+            for words in sentences:
+                gateway.start_text(words, 0)
+                await asyncio.wait_for(gateway.pending, timeout=5)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            gateway.http = http
+            await say("Milk and eggs.", "new line", "Who called?", "Two lemons.")
+            await say("帮我换一行")
+            assert gateway.memory.recent_lines()[-1].startswith(
+                "  you: press_key Enter"
+            )
+            await say("Thanks for your help.")
+            page.window = 2
+            await say("谢谢")
+            await say("new line", "What does it cost?", "Three pears.")
+            await gateway.stop("button")
+            await say("Where is it?", "Four figs.")
+            await gateway.receive_mic_state({"active": False})
+            await say("When was that?")
+            gateway.on_input(is_escape=False)
+            await say("Which one?", "Five plums.")
+            await say("Start dictation.", "Stop dictation.", "Who is it?")
+            await say("Six limes.", "Is it late?")
+            await say("Coffee for you?", "Who asked?")
+            page.window = 3
+            await say("Tea for you?", "Whose is it?")
+            # Another web page can have the same address.
+            other = Page()
+            other.window = 3
+            gateway.tabs = Tabs([other])
+            await say("How so?")
+
+    asyncio.run(go())
+    assert {
+        words: "The user is dictating" in prompt for words, prompt in prompts.items()
+    } == {
+        "Milk and eggs.": False,
+        "Who called?": True,
+        "Two lemons.": True,
+        "帮我换一行": True,
+        "Thanks for your help.": True,
+        "谢谢": False,
+        "What does it cost?": False,
+        "Three pears.": True,
+        "Where is it?": False,
+        "Four figs.": True,
+        "When was that?": False,
+        "Which one?": False,
+        "Five plums.": True,
+        "Who is it?": False,
+        "Six limes.": True,
+        "Is it late?": False,
+        "Coffee for you?": True,
+        "Who asked?": True,
+        "Tea for you?": False,
+        "Whose is it?": False,
+        "How so?": desktop,
+    }
+    dictating, other = prompts["Who called?"], prompts["What does it cost?"]
+    assert router.MESSAGE_THANKS_RULE in prompts["Thanks for your help."]
+    assert router.MESSAGE_THANKS_RULE not in dictating
+    assert router.MESSAGE_THANKS_RULE not in prompts["谢谢"]
+    assert "a remark, thanks" in other and "a remark, thanks" not in dictating
+    assert "could answer" in other and "could answer" not in dictating
+    assert router.SKIP_RULE in dictating
+    assert ("open_app:" in dictating, "switch_tab:" in dictating) == (
+        desktop,
+        not desktop,
+    )
+
+
+def test_a_window_that_is_not_known_does_not_continue_a_dictation() -> None:
+    """A client that types the words itself does not tell which window is in front."""
+    gateway = Gateway()
+    asyncio.run(gateway.http.aclose())
+    assert gateway.request_target is None
+    assert not gateway.is_typed_window()

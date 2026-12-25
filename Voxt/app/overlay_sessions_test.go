@@ -49,22 +49,29 @@ func pillFrame(o settings.Overlay, faceW int) mygo.Rectangle {
 	return layout.Frame(ovTestArea, o, faceW, layout.PillH)
 }
 
-// anchored checks that frame f sits at o's anchor: centred, its anchor
-// edge where the pill's is.
+// anchored checks that frame f sits at o's place: centred, with the pill's
+// top edge, or its bottom edge where a card opens up.
 func anchored(t *testing.T, what string, o settings.Overlay, f mygo.Rectangle) {
 	t.Helper()
-	p := pillFrame(o, 0)
-	cx, pcx := f.X*2+f.Width, p.X*2+p.Width
-	if d := cx - pcx; d < -1 || d > 1 {
-		t.Errorf("%s: centre %d, the pill's %d (%+v)", what, cx/2, pcx/2, f)
+	if want := layout.Frame(ovTestArea, o, f.Width-2*layout.Pad, f.Height-2*layout.Pad); f != want {
+		t.Errorf("%s: at %+v, want %+v", what, f, want)
 	}
-	if o.Position == "top" {
-		if f.Y != p.Y {
-			t.Errorf("%s: top %d, the pill's %d", what, f.Y, p.Y)
-		}
-	} else if f.Y+f.Height != p.Y+p.Height {
-		t.Errorf("%s: bottom %d, the pill's %d", what, f.Y+f.Height, p.Y+p.Height)
-	}
+}
+
+// moveVoice drags the overlay window by dx, dy and lets go of it.
+func moveVoice(a *app, dx, dy int) {
+	frame := a.ov.frame
+	frame.X, frame.Y = frame.X+dx, frame.Y+dy
+	a.overlayDraggedTo(frame)
+	a.releaseVoice()
+	a.overlaySync()
+}
+
+// sameTop says whether two windows of the panel have the middle of their
+// top edges in one place (a point of rounding aside).
+func sameTop(f, g mygo.Rectangle) bool {
+	d := f.X*2 + f.Width - g.X*2 - g.Width
+	return f.Y == g.Y && d >= -1 && d <= 1
 }
 
 // TestOverlaySessionsStartSmall: the overlay's state machine, step by
@@ -116,26 +123,27 @@ func TestOverlaySessionsStartSmall(t *testing.T) {
 			now := time.Now()
 			// A: the shortcut shows the pill.
 			snap(a, session.Snapshot{ID: "A", State: session.Recording, StartedAt: now})
-			pill := pillFrame(o, recordingPillFaceW(a.sess, false))
-			check("A starts", ovStep{ovRecording, pill, true, true, ""})
-			if pill.Width != recordingPillFaceW(a.sess, false)+2*layout.Pad || pill.Height != layout.PillH+2*layout.Pad {
+			pill := pillFrame(o, recordingPillFaceW(a.sess))
+			check("A starts", ovStep{ovRecording, pill, true, false, ""})
+			if pill.Width != recordingPillFaceW(a.sess)+2*layout.Pad || pill.Height != layout.PillH+2*layout.Pad {
 				t.Fatalf("the pill's frame %+v", pill)
 			}
 			// A streaming service's partial: one line under the row.
 			snap(a, session.Snapshot{ID: "A", State: session.Recording, StartedAt: now, HeardAt: now, Partial: "hello"})
 			grown := layout.Frame(ovTestArea, o, a.ov.w, layout.LiveH)
-			check("A hears", ovStep{ovRecording, grown, true, true, "hello"})
+			check("A hears", ovStep{ovRecording, grown, true, false, "hello"})
 			long := "So the plan for the release is to finish the onboarding first, then the history page"
 			snap(a, session.Snapshot{ID: "A", State: session.Recording, StartedAt: now, HeardAt: now, Partial: long})
 			widest := layout.Frame(ovTestArea, o, layout.LiveMaxW, layout.LiveH)
-			check("A hears more", ovStep{ovRecording, widest, true, true, long})
-			// Recognising and cleaning up keep the live text, not the
-			// model's draft (FB6, #3644), and the pill drops the mode name
-			// it has only while recording.
+			check("A hears more", ovStep{ovRecording, widest, true, false, long})
+			// Recognising and cleaning up: the capsule with only the
+			// glowing word (spec 4.2), which takes the pointer for its ×;
+			// it keeps the live text, not the model's draft (FB6, #3644).
 			snap(a, session.Snapshot{ID: "A", State: session.Recognizing, Partial: long})
-			check("A recognises", ovStep{ovWorking, widest, true, true, long})
+			capsule := layout.Frame(ovTestArea, o, a.ov.w, layout.WorkH)
+			check("A recognises", ovStep{ovWorking, capsule, true, false, long})
 			snap(a, session.Snapshot{ID: "A", State: session.Composing, Partial: long, Draft: "So"})
-			check("A cleans up", ovStep{ovWorking, widest, true, true, long})
+			check("A cleans up", ovStep{ovWorking, layout.Frame(ovTestArea, o, a.ov.w, layout.WorkH), true, false, long})
 			// Inserted: it fades and leaves, keeping its frame meanwhile.
 			snap(a, session.Snapshot{ID: "A", State: session.Done, Result: "So.", Inserted: true, Partial: long})
 			ft.advance(ovGone)
@@ -144,13 +152,13 @@ func TestOverlaySessionsStartSmall(t *testing.T) {
 			}
 			// B: the pill again, no text.
 			snap(a, session.Snapshot{ID: "B", State: session.Recording, StartedAt: now})
-			pill = pillFrame(o, recordingPillFaceW(a.sess, false))
-			check("B starts", ovStep{ovRecording, pill, true, true, ""})
-			if want := recordingPillFaceW(a.sess, false); a.ov.w != want || a.ov.h != layout.PillH {
+			pill = pillFrame(o, recordingPillFaceW(a.sess))
+			check("B starts", ovStep{ovRecording, pill, true, false, ""})
+			if want := recordingPillFaceW(a.sess); a.ov.w != want || a.ov.h != layout.PillH {
 				t.Errorf("B's face %d×%d, want %d×%d", a.ov.w, a.ov.h, want, layout.PillH)
 			}
 			snap(a, session.Snapshot{ID: "B", State: session.Recording, StartedAt: now, HeardAt: now, Partial: "hi"})
-			check("B hears", ovStep{ovRecording, grown, true, true, "hi"})
+			check("B hears", ovStep{ovRecording, grown, true, false, "hi"})
 			// Escape: gone, and C starts small.
 			snap(a, session.Snapshot{ID: "B", State: session.Cancelled, Partial: "hi"})
 			ft.advance(ovGone)
@@ -159,15 +167,15 @@ func TestOverlaySessionsStartSmall(t *testing.T) {
 			}
 			// C fails: a notice in the pill's place, which takes a click.
 			snap(a, session.Snapshot{ID: "C", State: session.Recording, StartedAt: now})
-			pill = pillFrame(o, recordingPillFaceW(a.sess, false))
-			check("C starts", ovStep{ovRecording, pill, true, true, ""})
+			pill = pillFrame(o, recordingPillFaceW(a.sess))
+			check("C starts", ovStep{ovRecording, pill, true, false, ""})
 			snap(a, session.Snapshot{ID: "C", State: session.Failed, Problem: &session.Problem{Code: session.ProblemASR, Err: &asr.Error{Kind: asr.KindAuth}}})
 			nf := layout.Frame(ovTestArea, o, layout.NoticeWidth(guessWidth(noticeText(a.notice.text)), true), layout.PillH)
 			check("C's notice", ovStep{ovNotice, nf, true, false, ""})
 			// D starts while the notice shows: the pill, the notice gone.
 			snap(a, session.Snapshot{ID: "D", State: session.Recording, StartedAt: now})
-			pill = pillFrame(o, recordingPillFaceW(a.sess, false))
-			check("D starts over the notice", ovStep{ovRecording, pill, true, true, ""})
+			pill = pillFrame(o, recordingPillFaceW(a.sess))
+			check("D starts over the notice", ovStep{ovRecording, pill, true, false, ""})
 			if a.notice != nil {
 				t.Error("C's notice stays")
 			}
@@ -176,14 +184,14 @@ func TestOverlaySessionsStartSmall(t *testing.T) {
 			snap(a, session.Snapshot{ID: "D", State: session.Done, Result: "x", Inserted: true, Partial: long})
 			ft.advance(20 * time.Millisecond)
 			snap(a, session.Snapshot{ID: "E", State: session.Recording, StartedAt: now})
-			pill = pillFrame(o, recordingPillFaceW(a.sess, false))
-			check("E starts mid-fade", ovStep{ovRecording, pill, true, true, ""})
+			pill = pillFrame(o, recordingPillFaceW(a.sess))
+			check("E starts mid-fade", ovStep{ovRecording, pill, true, false, ""})
 			ft.advance(time.Second)
-			pill = pillFrame(o, recordingPillFaceW(a.sess, false))
-			check("E after D's fade", ovStep{ovRecording, pill, true, true, ""})
+			pill = pillFrame(o, recordingPillFaceW(a.sess))
+			check("E after D's fade", ovStep{ovRecording, pill, true, false, ""})
 			// E's first word, at once: grown about the same anchor.
 			snap(a, session.Snapshot{ID: "E", State: session.Recording, StartedAt: now, HeardAt: now, Partial: "ok"})
-			check("E hears", ovStep{ovRecording, grown, true, true, "ok"})
+			check("E hears", ovStep{ovRecording, grown, true, false, "ok"})
 		})
 	}
 }
@@ -236,7 +244,7 @@ func TestOverlayTwoSessionsEndToEnd(t *testing.T) {
 	var first string
 	a.pump("the first recording", func() bool { return a.sess.State == session.Recording })
 	first = a.sess.ID
-	pill := pillFrame(o, recordingPillFaceW(a.sess, false))
+	pill := pillFrame(o, recordingPillFaceW(a.sess))
 	if s := a.ovNow(); s.frame != pill || s.text != "" || !s.visible {
 		t.Fatalf("first starts: %+v", s)
 	}
@@ -246,12 +254,12 @@ func TestOverlayTwoSessionsEndToEnd(t *testing.T) {
 		}
 		return a.sess.ID == first && a.sess.State.Ended()
 	})
-	ft.advance(ovGone)
+	ft.advance(noticeTime + ovGone) // the inserted bar's time
 	if a.ov.visible {
 		t.Fatal("the first stays on screen")
 	}
 	a.pump("the second recording", func() bool { return a.sess.ID != first && a.sess.State == session.Recording })
-	faceW := recordingPillFaceW(a.sess, false)
+	faceW := recordingPillFaceW(a.sess)
 	pill = pillFrame(o, faceW)
 	if s := a.ovNow(); s.frame != pill || s.text != "" || !s.visible || a.ov.w != faceW || a.ov.h != layout.PillH {
 		t.Fatalf("second starts: %+v, face %d×%d, want %d×%d", s, a.ov.w, a.ov.h, faceW, layout.PillH)
@@ -287,8 +295,8 @@ func TestOverlayCheckSteps(t *testing.T) {
 				anchored(t, lang+"/"+st.name, a.prefs.Overlay, a.ov.frame)
 			}
 			switch st.name {
-			case "pill", "pill-again": // Lines, the default: wide before any text
-				if a.ov.w != layout.LinesW || a.ov.h != layout.LiveH {
+			case "pill", "pill-again": // Lines, the default: wide before any text, its row alone
+				if a.ov.w != layout.LinesW || a.ov.h != layout.PillH {
 					t.Errorf("%s/%s: %d×%d", lang, st.name, a.ov.w, a.ov.h)
 				}
 			case "live-long": // Lines, the default: wide, a second line

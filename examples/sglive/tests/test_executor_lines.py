@@ -4,7 +4,10 @@ import asyncio
 import html
 import io
 import json
+import subprocess
+import sys
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -17,9 +20,9 @@ from gateway.executor import screen, targets
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
-from PIL import Image
+from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 HTTP_SEND = httpx.AsyncClient.send
 
@@ -46,6 +49,7 @@ def run_script(
     requested_clicks: int | None = None,
     group_width: int = 1,
     on_request=None,
+    start_url: str | None = None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
@@ -67,7 +71,10 @@ def run_script(
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page(viewport=options.VIEWPORT)
-            await page.set_content(content)
+            if start_url is None:
+                await page.set_content(content)
+            else:
+                await page.goto(start_url)
 
             async def emit(event: dict) -> None:
                 if events is not None:
@@ -100,11 +107,32 @@ def test_malformed_line_is_a_failed_step(
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
 
 
+def test_an_open_line_in_the_browser_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The browser prompt has no open, yet the line was accepted, and the error it ran into ended the task."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "fixed"
+        assert "open Gmail   FAILED: there is no open in the browser" in texts[1]
+
+    run_script(monkeypatch, ["open Gmail\n", "done fixed"], check)
+
+
 def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert answer == "first line\nsecond line"
 
     run_script(monkeypatch, ["done first line\nsecond line\n"], check)
+
+
+def test_done_with_a_full_stop_keeps_the_answer_on_the_next_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "second line"
+
+    run_script(monkeypatch, ["done.\nsecond line\n"], check)
 
 
 NO_ACTION = "I will press the key now."
@@ -524,6 +552,37 @@ def test_type_replaces_and_append_adds_at_the_end(
     run_script(monkeypatch, [lines, "done"], check, html)
 
 
+@pytest.mark.parametrize(
+    ("field", "command", "expected"),
+    [
+        ("<input dir=rtl value=مرحبا>", "append !", "مرحبا!"),
+        ("<textarea dir=ltr>שלום</textarea>", "append !", "שלום!"),
+        ("<textarea dir=auto>שלום</textarea>", 'append_json "\\nSKU"', "שלום\nSKU"),
+        ("<input type=number value=12>", "append 3", "123"),
+    ],
+)
+def test_append_uses_the_logical_end_of_the_field(
+    monkeypatch: pytest.MonkeyPatch, field: str, command: str, expected: str
+) -> None:
+    """ArrowRight put the appended text before the existing right-to-left text."""
+    content = (
+        field
+        + """<script>
+    const field = document.querySelector("input,textarea");
+    field.focus();
+    field.oninput = () => window.edited = field.value;
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.input_value("input,textarea") == expected
+        assert await page.evaluate("window.edited") == expected
+
+    run_script(monkeypatch, [command, "done"], check, content)
+
+
 def test_role_words_name_a_kind() -> None:
     assert targets.name_kind("Pro Plan radio button") == targets.KINDS["radio"]
     assert targets.name_kind("Call mom checkbox") == targets.KINDS["checkbox"]
@@ -777,9 +836,46 @@ def test_key_with_the_full_stop_of_a_sentence(
     run_script(monkeypatch, [f"key {key}\n", "done"], check, content)
 
 
-@pytest.mark.parametrize("key", [".", "Control+.", "Enter"])
+@pytest.mark.parametrize("key", [".", "Control+.", "Escape"])
 def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
     assert executor_actions.parse_action(f"key {key}") == {"action": "key", "key": key}
+
+
+@pytest.mark.parametrize(
+    "line,action",
+    [
+        ("enter.", {"action": "enter"}),
+        ("wait.", {"action": "wait"}),
+        ("ignore.", {"action": "ignore"}),
+        ("scroll -300.", {"action": "scroll", "dy": -300}),
+        ("tab 2.", {"action": "tab", "index": 2}),
+        ("scroll -300。", {"action": "scroll", "dy": -300}),
+    ],
+)
+def test_a_command_with_the_full_stop_of_a_sentence(
+    line: str, action: dict[str, str | int]
+) -> None:
+    assert executor_actions.parse_action(line) == action
+
+
+@pytest.mark.parametrize("line", ["enter.", "done."])
+def test_a_command_word_with_a_full_stop_is_a_command(line: str) -> None:
+    assert executor_actions.is_command(line)
+
+
+def test_done_keeps_the_full_stop_of_its_answer() -> None:
+    assert executor_actions.parse_action("done Paris.")["answer"] == "Paris."
+
+
+@pytest.mark.parametrize("line", ["scroll 3,000", "tab two", "tab 2.5"])
+def test_a_command_with_an_unreadable_number_is_not_an_action(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor_actions.parse_action(line)
+
+
+@pytest.mark.parametrize("key", ["Enter", "enter", "Return", "NumpadEnter", "Enter."])
+def test_key_enter_is_the_enter_command(key: str) -> None:
+    assert executor_actions.parse_action(f"key {key}") == {"action": "enter"}
 
 
 SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
@@ -788,9 +884,9 @@ SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;lef
 OTHER = SAVE.replace("#fee", "#eef").replace(">Save<", ">Settings<")
 
 
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("change", ["none", "button", "reload", "navigation"])
 def test_a_click_on_a_page_that_changed_under_it_is_skipped(
-    monkeypatch: pytest.MonkeyPatch, changed: bool
+    monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     texts: list[str] = []
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
@@ -807,9 +903,18 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
             async def deltas(self, client, image: str, text: str):
                 texts.append(text)
                 if len(texts) == 1:
-                    if changed:
+                    if change == "button":
                         # The page changes after the screenshot, while the model answers.
                         await page.set_content(OTHER)
+                    elif change == "reload":
+                        await page.reload()
+                        await page.set_content(SAVE)
+                    elif change == "navigation":
+                        # A different project can have an identical Save button at the same position.
+                        await page.goto("data:text/html,Project B")
+                        await page.set_content("<title>Project B</title>" + SAVE)
+                    else:
+                        pass
                     yield "click 500 500 Save\n"
                 else:
                     yield "done looked again"
@@ -825,13 +930,41 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
             finally:
                 await browser.close()
         assert answer == "looked again"
-        if changed:
+        if change != "none":
             assert clicks == 0
             assert "changed" in texts[1]
+            assert ("different page" in texts[1]) == (change == "navigation")
         else:
             assert clicks == 1
 
     asyncio.run(run())
+
+
+def test_next_click_in_the_same_reply_can_change_the_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The first Next takes us to page two. Aim again there to reach page three."""
+    for number in (1, 2, 3):
+        (tmp_path / f"{number}.html").write_text(
+            f'<title>Page {number}</title><button style="position:absolute;left:540px;top:360px;width:200px;height:80px" '
+            f"""onclick="location.href='{number + 1}.html'">Next</button>""",
+            encoding="utf-8",
+        )
+
+    click = "click 500 500 Next\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "Page 3"
+        assert "SKIPPED: the screen changed" in texts[1]
+        assert "different page" not in texts[1]
+        assert "aim again" in texts[1]
+
+    run_script(
+        monkeypatch,
+        [click + click, click, "done reached page three"],
+        check,
+        start_url=(tmp_path / "1.html").as_uri(),
+    )
 
 
 BUTTON = """<body style="margin:0"><button style="position:absolute;left:540px;top:360px;width:200px;height:80px"
@@ -860,7 +993,7 @@ def test_a_click_on_a_control_that_never_stops_moving_gets_through(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         # After one skip, what is under the point is known to be the same in the same place: its spinner is only pixels.
-        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 0]
         assert await page.evaluate("window.clicks || 0") >= 1
         assert runner.handles == []
 
@@ -937,7 +1070,7 @@ def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
         # The first Send never happened, so the second one is not a repeat.
         assert len(prompts) == 2 and "again" not in prompts[1]
 
-    async def allowed(self, action: dict, target, focus=None) -> bool:
+    async def allowed(self, action: dict, target, focus=None, entry=None) -> bool:
         async def confirm(prompt: dict) -> bool:
             prompts.append(prompt)
             if len(prompts) == 1:
@@ -996,6 +1129,11 @@ SELECT = """<body style="margin:0"><label style="position:absolute;left:540px;to
 <select id=plan><option>Free</option><option>Pro</option></select></label></body>"""
 FIELDS = """<body style="margin:0"><input id=first autofocus><input id=second></body>"""
 SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="left = 1">Unsubscribe</button></body>"""
+SHADOW_SEARCH = """<div id=host></div><script>
+const root = host.attachShadow({mode:'open'});
+root.innerHTML = '<input><button onclick="window.pressed=1">Apply</button>';
+root.querySelector('input').focus();
+</script>"""
 
 
 @pytest.mark.parametrize(
@@ -1014,6 +1152,13 @@ SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="le
         (FIELDS, "second.focus()", "append Ada", "second.value", ""),
         (SEARCH, "leave.focus()", "enter", "window.left || 0", 0),
         (SEARCH, "leave.focus()", "key Enter", "window.left || 0", 0),
+        (
+            SHADOW_SEARCH,
+            "host.shadowRoot.querySelector('button').focus()",
+            "enter",
+            "window.pressed || 0",
+            0,
+        ),
     ],
 )
 @pytest.mark.parametrize("changed", [False, True])
@@ -1031,7 +1176,10 @@ def test_other_actions_on_a_page_that_changed_under_them_are_skipped(
     async def check(page, runner, answer, texts) -> None:
         if changed:
             assert await page.evaluate(effect) == untouched
-            assert f"changed before {reply.split()[0]}" in texts[1]
+            assert (
+                f"changed before {executor_actions.parse_action(reply)['action']}"
+                in texts[1]
+            )
             assert "write done" in texts[1]  # the way out when the target is gone
             # A small model copies an old line from the history, so its old place must not be there.
             assert reply == "enter" or reply not in texts[1]
@@ -1211,6 +1359,40 @@ def test_a_row_that_tells_the_time_is_pressed_on_the_next_look(
     run_script(monkeypatch, ["click 50 190\n"] * 2 + ["done"], check, REUSED)
 
 
+STREAMING = """<body style="margin:0"><ul style="margin:0;padding:0"><li style="height:300px;position:relative">
+<p id=reply style="margin:0 0 0 300px">The answer</p> <button style="position:absolute;left:0;top:100px;width:200px;height:100px"
+onclick="window.pressed = reply.textContent">Stop</button></li></ul></body>"""
+
+
+@pytest.mark.parametrize(
+    "replies, pressed",
+    [
+        (["The answer is", "The answer is long", "The answer is long."], True),
+        # The row shows another item each time: the button is that item's.
+        (["Another item", "A third item", "The last item"], False),
+    ],
+    ids=["grows", "replaced"],
+)
+def test_a_button_in_a_row_whose_text_is_streaming_is_pressed_on_the_next_look(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str], pressed: bool
+) -> None:
+    original, left = Executor.step_text, iter(replies)
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        # The text of the row changes after every screenshot.
+        if reply := next(left, None):
+            await self.page.evaluate("t => { reply.textContent = t }", reply)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert bool(await page.evaluate("window.pressed")) is pressed
+        assert "SKIPPED" in texts[1]
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(monkeypatch, ["click 78 200 Stop\n"] * 2 + ["done"], check, STREAMING)
+
+
 def test_a_row_of_a_list_that_shows_another_number_is_another_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1313,6 +1495,281 @@ def test_a_button_whose_row_is_gone_is_not_mistaken_for_the_next(
     run_script(monkeypatch, [reply + "\n", "done"], check, rows)
 
 
+NESTED = """<body style="margin:0"><div id=place></div><script>window.pressed = '';
+const place = document.querySelector('#place');
+const frame = parent => {
+  const f = document.createElement('iframe');
+  f.style.cssText = 'display:block;border:10px solid white;width:800px;height:400px';
+  parent.append(f);
+  f.contentDocument.body.style.margin = 0;
+  return f.contentDocument.body;
+};
+const shadow = parent => parent.appendChild(parent.ownerDocument.createElement('div')).attachShadow({mode: 'open'});
+const root = ROOT;
+root.innerHTML = '<style>div{height:100px;display:flex}button{width:200px}span{margin-left:300px}</style>' +
+  [...'abcd'].map(n => `<div><button onclick="top.pressed += this.nextSibling.textContent">Archive</button><span>${n}</span></div>`).join('')
+</script></body>"""
+
+
+@pytest.mark.parametrize(
+    "root", ["frame(place)", "shadow(place)", "shadow(frame(frame(place)))"]
+)
+@pytest.mark.parametrize(
+    "change,pressed",
+    [
+        ("root.querySelector('div').remove()", ""),
+        (COVER.replace("COLOR", "'transparent'"), ""),
+        ("root.innerHTML += ''", "b"),
+        ("1", "b"),
+    ],
+)
+@pytest.mark.parametrize("control", [True, False])
+def test_a_row_inside_a_frame_or_a_shadow_root_is_looked_up_too(
+    monkeypatch: pytest.MonkeyPatch, root: str, change: str, pressed: str, control: bool
+) -> None:
+    content = NESTED.replace("ROOT", root)
+    if not control:
+        # The name first, then a paragraph that takes the click and does not say so.
+        button = '<button onclick="top.pressed += this.nextSibling.textContent">Archive</button>'
+        assert button in content
+        content = (
+            content.replace(button, "")
+            .replace(
+                "<span>${n}</span>",
+                '<span>${n}</span><p onclick="top.pressed += this.previousSibling.textContent">Archive</p>',
+            )
+            .replace("span{margin-left:300px}", "p{margin:0;width:200px}")
+        )
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the change.
+            await self.page.evaluate(f"() => {{ {change} }}")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(
+        monkeypatch,
+        ["click 50 200\n", "done"],
+        check,
+        content,
+    )
+
+
+@pytest.mark.parametrize(
+    "change,pressed", [("b.before(b.nextSibling)", ""), ("1", "b")]
+)
+def test_a_row_inside_a_scaled_frame_is_looked_up_where_it_is_drawn(
+    monkeypatch: pytest.MonkeyPatch, change: str, pressed: str
+) -> None:
+    content = NESTED.replace("ROOT", "frame(place)").replace(
+        "</script></body>",
+        "\nplace.style.cssText = 'transform:scale(.5);transform-origin:0 0'</script></body>",
+    )
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the change.
+            await self.page.evaluate(
+                f"() => {{ const b = root.querySelectorAll('div')[1]; {change} }}"
+            )
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    # Row b is drawn from 55 to 105 px.
+    run_script(monkeypatch, ["click 30 100\n", "done"], check, content)
+
+
+FEED = """<body style="margin:0"><div id=place></div><script>window.pressed = '';
+const place = document.querySelector('#place'), size = 'display:block;border:0;width:600px;height:300px;overflow:auto;overflow-anchor:none';
+const below = '<div style="width:300px;height:300px" onclick="top.pressed += 1">Next</div>';
+const add = name => list.insertAdjacentHTML('afterbegin', `<div style="height:80px;box-sizing:border-box;padding-top:1px">` +
+  `<button style="width:300px;height:78px" onclick="top.pressed += 2">Open</button> ${name}</div>`);
+const frame = style => { const f = document.createElement('iframe'); f.style.cssText = style; place.append(f);
+  f.contentDocument.body.style.margin = 0; return f.contentDocument.body };
+const build = {
+  frame: () => { const body = frame(size); place.insertAdjacentHTML('beforeend', below); return body },
+  shadow: () => { place.innerHTML = `<div style="${size}"></div>${below}`;
+    const root = place.firstChild.attachShadow({mode: 'open'}); root.innerHTML = '<div></div>'; return root.firstChild },
+  scrolled: () => { const body = frame('border:0;width:900px;height:700px');
+    body.innerHTML = `<div style="${size}"></div>${below}`; return body.firstChild },
+};
+const list = build.KIND(); [...'fedcba'].forEach(add)</script></body>"""
+
+
+@pytest.mark.parametrize("kind", ["frame", "shadow", "scrolled"])
+# Below the feed, where buttons lie that it has cut off (the fourth is cut in half), and on a button that can be seen.
+@pytest.mark.parametrize("y,pressed", [(310, "1"), (430, "1"), (280, "")])
+def test_a_button_that_a_feed_has_cut_off_is_not_under_the_point(
+    monkeypatch: pytest.MonkeyPatch, kind: str, y: int, pressed: str
+) -> None:
+    original, names = Executor.step_text, iter("ghi")
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        # A new row comes in on top after every screenshot.
+        if name := next(names, None):
+            await self.page.evaluate("name => add(name)", name)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(
+        monkeypatch,
+        [f"click 78 {y / 0.8:.0f}\n", "done"],
+        check,
+        FEED.replace("KIND", kind),
+    )
+
+
+SEATS = """<body style="margin:0"><style>text{font-size:16px}</style><svg id=plan width=900 height=600></svg><script>
+window.pressed = ''; let rows = ['B', 'C', 'D'], cols = [1, 2, 3], note = '', free = '';
+const draw = () => { plan.innerHTML = cols.map((c, x) => `<text x=${x * 100 + 215} y=20>${c}</text>`).join('') +
+  rows.map((r, y) => `<text x=20 y=${y * 100 + 105}>${r}</text><text x=150 y=${y * 100 + 105}>${free}</text>` + cols.map((c, x) =>
+    `<rect id=${r}${c} x=${x * 100 + 200} y=${y * 100 + 70} width=50 height=50 fill=#9cf />`).join('')).join('') +
+  `<text x=600 y=205>${note}</text>` };
+plan.onclick = e => { pressed += e.target.id };
+draw()</script></body>"""
+
+
+@pytest.mark.parametrize(
+    "change,pressed",
+    [
+        # A seat is no control and all seats look alike; only the letter and the number beside them tell.
+        ("rows.unshift('A')", ""),
+        ("cols.unshift(0)", ""),
+        ("rows.push('E')", "C2"),
+        ("note = '12:01'", "C2"),
+    ],
+)
+@pytest.mark.parametrize("y", [244, 265])
+# Rows can all end in the same number of free seats, which then does not tell them apart.
+@pytest.mark.parametrize("free", ["", "3"])
+def test_a_shape_that_is_no_control_is_told_by_the_words_beside_it(
+    monkeypatch: pytest.MonkeyPatch, change: str, pressed: str, y: int, free: str
+) -> None:
+    original = Executor.step_text
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        text = await original(self, task, history)
+        if not history:
+            # The model answers a screenshot taken before the change.
+            await self.page.evaluate(f"() => {{ {change}; draw() }}")
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (not pressed)
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(
+        monkeypatch,
+        [f"click 255 {y}\n", "done"],
+        check,
+        SEATS.replace("free = ''", f"free = '{free}'"),
+    )
+
+
+@pytest.mark.parametrize(
+    "after,pressed",
+    [
+        # The page counts the seats taken, right above the next one.
+        ("count.textContent = `Taken: ${taken}`", "B1C1D1"),
+        # A row that is sold out goes away, or the next page of rows takes its place.
+        ("rows.shift(); draw()", "B1"),
+        ("rows = ['X', 'Y', 'Z']; draw()", "B1"),
+    ],
+)
+def test_seats_taken_by_one_reply_are_not_skipped_for_the_count_they_change(
+    monkeypatch: pytest.MonkeyPatch, after: str, pressed: str
+) -> None:
+    content = SEATS.replace(
+        "pressed += e.target.id", f"pressed += e.target.id; taken++; {after}"
+    )
+    content = content.replace(
+        "window.pressed = '';", "window.pressed = ''; let taken = 0;"
+    )
+    content = content.replace("y=20>", "y=-9>").replace(
+        "<svg",
+        "<p id=count style='position:absolute;margin:0;left:200px;top:20px'>Taken: 0</p><svg",
+        1,
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (pressed == "B1")
+
+    reply = "click 175 119\nclick 175 244\nclick 175 369\n"
+    run_script(monkeypatch, [reply, "done"], check, content)
+
+
+CARDS = """<body style="margin:0"><style>.card{position:absolute;width:200px;height:60px}.card div{margin-left:20px;width:90px;height:30px}</style>
+<div id=cards></div><script>window.pressed = ''; let names = ['Ada', 'Ben', 'Cleo', 'Dan', 'Eve', 'Finn'];
+const draw = () => { cards.innerHTML = names.map((n, i) => `<div class=card style="left:${i % 3 * 200}px;top:${100 + (i / 3 | 0) * 60}px">` +
+  `<span>${n}</span><div data-name=${n}>Delete</div></div>`).join('') };
+cards.onclick = e => { if (e.target.dataset.name) { pressed += e.target.dataset.name + ' '; CHANGE } };
+draw()</script></body>"""
+SHEET = """if (!window.sheet) { sheet = document.createElement('div'); sheet.textContent = 'Please wait';
+sheet.style.cssText = 'position:fixed;inset:0;background:#fff'; sheet.onclick = () => { pressed += 'sheet' }; document.body.append(sheet) }"""
+
+
+@pytest.mark.parametrize(
+    "change,pressed",
+    [
+        # Every card says Delete, and the cards above say it closer to the click than the card says its own name.
+        ("names = names.filter(n => n !== 'Ada'); draw()", "Ada "),
+        # The words are still in the page, under a sheet that the first click has opened.
+        (SHEET, "Ada "),
+        ("draw()", "Ada Eve "),
+    ],
+)
+def test_a_second_click_beside_repeated_or_covered_words_is_checked_too(
+    monkeypatch: pytest.MonkeyPatch, change: str, pressed: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == pressed
+        assert ("SKIPPED" in texts[1]) == (pressed == "Ada ")
+
+    # Cards 1 and 5, on their Delete.
+    reply = "click 51 168\nclick 207 242\n"
+    run_script(monkeypatch, [reply, "done"], check, CARDS.replace("CHANGE", change))
+
+
+def test_a_second_click_in_a_dense_grid_goes_by_the_name_of_its_own_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The name in the card below is closer in height to the click, and the longer name above reaches further towards it.
+    dense = CARDS.replace(
+        "['Ada', 'Ben', 'Cleo', 'Dan', 'Eve', 'Finn']",
+        "['Ada', 'Beatrice', 'Cleo', 'Dan', 'Eve', 'Finn', 'Gus', 'Hal', 'Ivy']",
+    )
+    dense = dense.replace("(i / 3 | 0) * 60", "(i / 3 | 0) * 44")
+    swap = "if (names[3] === 'Dan') { [names[3], names[4]] = ['Eve', 'Dan']; draw() }"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("pressed") == "Ada "
+        assert "SKIPPED" in texts[1]
+
+    # Cards 1 and 5, on their Delete.
+    reply = "click 31 160\nclick 188 225\n"
+    run_script(monkeypatch, [reply, "done"], check, dense.replace("CHANGE", swap))
+
+
 def test_reading_the_focus_does_not_wait_for_a_site_that_never_answers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1346,7 +1803,7 @@ def test_a_click_on_a_playing_video_or_an_animated_canvas_gets_through(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("window.clicks || 0") == 1
-        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 1]
+        assert [text.count("SKIPPED") for text in texts[:3]] == [0, 1, 0]
 
     gives_up(monkeypatch)
     content = ANIMATED.replace("VIDEO", video)
@@ -1428,6 +1885,11 @@ def test_an_icon_that_sticks_out_of_its_control_is_clicked(
 
 BOX = "position:absolute;left:100px;top:100px;width:200px;height:60px"
 CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
+# A row whose text, well above the point, changes; what the row holds besides takes the place of BESIDES.
+CHAT = """<ul style="margin:0;padding:0"><li style="position:relative;height:300px;list-style:none">
+<p id=t style="margin:0 0 0 160px;font-size:18px">Stop is</p>BESIDES</li></ul>"""
+GROWS = "n => { t.textContent += [' a', ' word', ' here'][n - 1] }"
+PLAIN = f'<div style="{BOX};line-height:60px" {CLICKED}>Stop</div>'
 
 
 @pytest.mark.parametrize(
@@ -1482,11 +1944,38 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
             )
             for hidden in ("visibility:hidden", "opacity:0;pointer-events:none")
         ),
-        # What a frame or a shadow root shows cannot be told from outside: like a video, it is known by its place.
+        # A reply is still being written above a Stop that is no control.
+        (
+            f'<p id=t style="position:absolute;left:100px;top:70px;margin:0;font-size:20px">The</p><div style="{BOX}" {CLICKED}>Stop</div>',
+            "n => { t.textContent += ' answer is long'.split(' ', 4)[n] || '' }",
+            True,
+        ),
+        # The reply is in the row of the Stop, which can be a picture, hold an icon or have more text after it.
+        *(
+            (CHAT.replace("BESIDES", besides), GROWS, True)
+            for besides in (
+                PLAIN + '<i style="position:absolute;left:900px;top:0">Copy</i>',
+                f'<img style="{BOX}" {CLICKED}>',
+                PLAIN.replace("Stop", "<svg width=200 height=60></svg>Stop"),
+            )
+        ),
+        # The row shows another item each time, too far from the point for the pixels to tell.
+        (
+            CHAT.replace("BESIDES", PLAIN),
+            "n => { t.textContent = ['Invoice', 'Lunch', 'Trip'][n - 1] }",
+            False,
+        ),
+        # Without a control in it, a frame or a shadow root is like a video: known by its place.
+        (
+            f'<div style="{BOX}" {CLICKED}><iframe id=t style="border:0;width:200px;height:60px"></iframe></div>',
+            "n => { t.contentDocument.body.innerHTML = '<p style=font-size:30px;margin:0 onclick=parent.clicks=1>' + 'WiM'[n - 1].repeat(5) }",
+            True,
+        ),
+        # A button in it is read, as one outside is: it says something else each time.
         (
             f'<div style="{BOX}" {CLICKED}><iframe id=t style="border:0;width:200px;height:60px"></iframe></div>',
             "n => { t.contentDocument.body.innerHTML = '<button style=font-size:30px;width:100% onclick=parent.clicks=1>' + 'WiM'[n - 1].repeat(5) }",
-            True,
+            False,
         ),
         (
             f'<div style="{BOX}" {CLICKED}><div id=t></div></div>',
@@ -1526,7 +2015,13 @@ CLICKED = 'onclick="window.clicks=(window.clicks||0)+1"'
         "transparent",
         "hidden-dialog",
         "faded-dialog",
+        "reply-above",
+        "reply-in-the-row",
+        "reply-beside-a-picture",
+        "reply-beside-an-icon",
+        "another-item-far-away",
         "frame",
+        "button-in-a-frame",
         "shadow",
         "another-frame",
         "frame-of-another-page",
@@ -1553,6 +2048,57 @@ def test_what_is_not_a_control_is_clicked_on_the_look_after_a_skip(
 
     monkeypatch.setattr(Executor, "step_text", step_text)
     run_script(monkeypatch, ["click 156 162\n"] * 2 + ["done"], check, content)
+
+
+# A button component: the button is in its shadow root, its label in the page and only shown in its slot.
+SLOTTED = f"""<ul style="margin:0"><li style="{BOX};list-style:none"><x-btn id=t>Accept</x-btn><b id=who>Ann</b></li></ul><script>
+customElements.define('x-btn', class extends HTMLElement {{ connectedCallback() {{
+  this.attachShadow({{mode: 'open'}}).innerHTML = '<button style="width:110px;height:60px" onclick="window.clicks = 1">INSIDE</button>' }} }})
+</script>"""
+
+
+@pytest.mark.parametrize(
+    "inside",
+    [
+        "<slot></slot>",
+        "<span><slot></slot></span>",
+        "<slot>Button</slot>",
+        "<x-label><slot></slot></x-label>",
+    ],
+)
+@pytest.mark.parametrize(
+    "change,clicked",
+    [
+        ("n => { t.textContent = ['Decline', 'Unfollow', 'Block'][n - 1] }", False),
+        ("n => { who.textContent = ['Bob', 'Cleo', 'Dan'][n - 1] }", False),
+        ("n => { if (n === 1) t.textContent = 'Decline' }", True),
+    ],
+    ids=["another-label", "another-row", "same-label"],
+)
+def test_a_button_component_is_known_by_the_label_in_its_slot(
+    monkeypatch: pytest.MonkeyPatch, inside: str, change: str, clicked: bool
+) -> None:
+    original, looks = Executor.step_text, 0
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        nonlocal looks
+        text = await original(self, task, history)
+        looks += 1
+        if looks <= 3:
+            await self.page.evaluate(change, looks)
+        return text
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "SKIPPED" in texts[1]
+        assert await page.evaluate("window.clicks || 0") == clicked
+
+    monkeypatch.setattr(Executor, "step_text", step_text)
+    run_script(
+        monkeypatch,
+        ["click 120 162\n"] * 2 + ["done"],
+        check,
+        SLOTTED.replace("INSIDE", inside),
+    )
 
 
 def test_only_typing_waits_for_the_focus(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1621,6 +2167,61 @@ def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
     events: list[dict] = []
     replies = ["click 420 420 Add"] * wanted + ["done"]
     run_script(monkeypatch, replies, check, html, events=events)
+
+
+@pytest.mark.parametrize(
+    "turn,counts,rounds",
+    [
+        ("click 420 420 Add\nwait", False, 3),
+        # A digit is too small a change for the note after a wait, but the clicks work.
+        ("click 420 420 Add\nwait", True, 6),
+        # Waiting for an opponent is not a loop.
+        ("wait", False, 6),
+    ],
+)
+def test_a_dead_click_followed_by_a_wait_is_stuck(
+    monkeypatch: pytest.MonkeyPatch, turn: str, counts: bool, rounds: int
+) -> None:
+    html = f"""<p style="position:absolute;left:40%;top:36%">Add</p><b id=count>0</b>
+    <script>window.clicks = 0; onclick = () => {{ clicks++; if ({str(counts).lower()}) count.textContent = clicks }}</script>"""
+
+    async def still(self) -> None:
+        pass
+
+    async def check(page, runner, answer, texts) -> None:
+        assert (
+            len([m for m in runner.metrics if m.action["action"] == "wait"]) == rounds
+        )
+        assert (events[-1].get("status") == "stuck") == (rounds == 3)
+        if rounds == 3:
+            assert events[-1]["answer"] == "Stuck: 'click 420 420 Add' has no effect."
+
+    events: list[dict] = []
+    monkeypatch.setattr(Executor, "wait_still", still)
+    run_script(monkeypatch, [turn] * 6 + ["done"], check, html, events=events)
+
+
+def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = """<p style="position:absolute;left:40%;top:36%">Add</p><b id=clock style="position:absolute;top:3000px">0</b>
+    <script>window.clicks = 0; onclick = () => clicks++
+    let n = 0; setInterval(() => clock.textContent = ++n, 50)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("clicks") == 3
+        assert "NEW ON THE PAGE" in texts[-1]
+        assert events[-1]["status"] == "stuck"
+
+    events: list[dict] = []
+    run_script(
+        monkeypatch,
+        ["click 420 420 Add"] * 9 + ["done"],
+        check,
+        html,
+        events=events,
+        reply_s=0.1,
+    )
 
 
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
@@ -1753,6 +2354,31 @@ def test_enter_settles_before_the_next_screenshot(
     monkeypatch.setattr(Executor, "settle", settle)
     monkeypatch.setattr(Executor, "screenshot", capture)
     reply = "click 500 625 Name\ntype Ada\nenter\n"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+@pytest.mark.parametrize("press", ["enter", "key Enter"])
+def test_key_enter_ends_the_step_and_settles_like_enter(
+    monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """The lines after Enter were planned on a screenshot the key press may have replaced."""
+    settle = AsyncMock()
+    screenshot = Executor.screenshot
+    frames: list[tuple[int, int]] = []
+
+    async def capture(self: Executor) -> bytes:
+        frames.append((await self.page.evaluate("window.enters"), settle.await_count))
+        return await screenshot(self)
+
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert (values[0], values[2], values[3]) == ("", "Ada", 1)
+        assert [frame for frame in frames if frame[0]] == [(1, 1)]
+        assert "click 500 125 Body" not in texts[1]
+
+    monkeypatch.setattr(Executor, "settle", settle)
+    monkeypatch.setattr(Executor, "screenshot", capture)
+    reply = f"click 500 625 Name\ntype Ada\n{press}\nclick 500 125 Body\ntype Late\n"
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
 
 
@@ -2106,6 +2732,151 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
 
 
+def two_acts_on_a_mac(
+    monkeypatch, second: str, draw, controls=(), hit: str = "", replies=()
+) -> tuple[Mock, list[str], AsyncMock]:
+    """Runs a reply that clicks at 100 100 and then does second. draw(acts) is the screen after so many acts."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    page, prompts = Mock(), []
+    page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.apps_on_other_screens.return_value = []
+    page.title = AsyncMock(return_value="Mail")
+    page.act = AsyncMock(return_value=None)
+    page.page_ready = AsyncMock(return_value=False)
+    page.elements = AsyncMock(return_value=list(controls))
+    page.in_place = Mock(return_value=True)
+    page.action_hits = AsyncMock(
+        side_effect=lambda *_: (("element", hit),) if page.act.await_count else ()
+    )
+    page.security_switch.return_value = None
+    page.buttons_within.return_value = []
+    page.presses_checkout.return_value = False
+    page.same_hits.return_value = True
+
+    async def screenshot(**_) -> bytes:
+        output = io.BytesIO()
+        draw(page.act.await_count).save(output, "JPEG")
+        return output.getvalue()
+
+    page.screenshot = AsyncMock(side_effect=screenshot)
+    lines = iter([f"click 100 100 Mail\n{second}\n", *replies, "done over\n"])
+
+    async def deltas(self, *args):
+        prompts.append(str(args[-1]))
+        yield next(lines)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    confirm = AsyncMock(return_value=False)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), confirm)
+    actor.may_act.set()
+    asyncio.run(actor.run("read the mail"))
+    return page, prompts, confirm
+
+
+def acts_of(page: Mock) -> list[str]:
+    return [call.args[1]["action"] for call in page.act.await_args_list]
+
+
+LATER_ACTS = [
+    "click 700 600 Old",
+    "double 700 600 Old",
+    "drag 700 600 900 600 Old",
+    "drag 300 900 700 600 Old",
+]
+
+
+def new_page(acts: int) -> Image.Image:
+    """The first act opens another page."""
+    image = Image.new("RGB", (1280, 800), "white")
+    if acts:
+        ImageDraw.Draw(image).rectangle((860, 460, 940, 500), fill="black")
+    return image
+
+
+def new_corner(acts: int) -> Image.Image:
+    """The first act changes only what is around itself."""
+    image = Image.new("RGB", (1280, 800), "white")
+    if acts:
+        ImageDraw.Draw(image).rectangle((100, 60, 180, 100), fill="black")
+    return image
+
+
+@pytest.mark.parametrize("second", LATER_ACTS)
+def test_mac_does_no_later_act_where_the_reply_changed_the_screen(
+    monkeypatch, second: str
+) -> None:
+    """The second click of a reply opened old mails and pressed Compose on a page the model had not seen."""
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, second, new_page)
+    assert acts_of(page) == ["click"]
+    assert "SKIPPED: the screen" in prompts[1]
+
+
+@pytest.mark.parametrize("second", LATER_ACTS)
+def test_mac_does_a_later_act_where_nothing_changed(monkeypatch, second: str) -> None:
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, second, new_corner)
+    assert len(acts_of(page)) == 2
+    assert "SKIPPED" not in prompts[1]
+
+
+def test_mac_checks_a_listed_control_without_a_screenshot(monkeypatch) -> None:
+    control = {"role": "button", "name": "Old", "rect": (850, 450, 950, 510)}
+    page, *_ = two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_page, [control])
+    listed = page.screenshot.await_count
+    assert acts_of(page) == ["click", "click"]
+    page, *_ = two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
+    assert page.screenshot.await_count == listed + 1
+
+
+def test_mac_replies_that_each_get_one_act_done_do_not_end_the_request(
+    monkeypatch,
+) -> None:
+    """Each stroke of a drawing starts where the one before ended."""
+
+    def drawing(acts: int) -> Image.Image:
+        image = Image.new("RGB", (1280, 800), "white")
+        for i in range(acts):
+            ImageDraw.Draw(image).rectangle(
+                (850 + 9 * i, 440, 855 + 9 * i, 520), fill="black"
+            )
+        return image
+
+    stroke = "drag 700 600 720 600 line"
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch, stroke, drawing, replies=[f"{stroke}\n{stroke}\n"] * 5
+    )
+    assert acts_of(page) == ["click"] + ["drag"] * 5
+    assert len(prompts) == 7
+
+
+def test_mac_does_no_later_act_without_a_screenshot(monkeypatch) -> None:
+    done = []
+
+    def broken(acts: int) -> Image.Image:
+        done.append(acts)
+        if acts:
+            raise PlaywrightError("The screen could not be captured")
+        return new_page(0)
+
+    with pytest.raises(PlaywrightError, match="could not be captured"):
+        two_acts_on_a_mac(monkeypatch, "click 700 600 Old", broken)
+    assert max(done) == 1
+
+
+@pytest.mark.parametrize("name", ["Send", "Delete"])
+def test_mac_asks_before_a_later_click_on_a_risky_button(
+    monkeypatch, name: str
+) -> None:
+    """By the name of what is there now, not by the name that the model expects."""
+    page, _, confirm = two_acts_on_a_mac(
+        monkeypatch, "click 700 600 Old", new_corner, hit=name
+    )
+    assert acts_of(page) == ["click"]
+    confirm.assert_awaited_once()
+    assert confirm.await_args.args[0]["target"] == name
+
+
 def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     """The page's controls and its focused field both exist only once the browser has built the tree."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
@@ -2152,11 +2923,15 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
         (["</think>\n\nclick 1 2 Next\n</think>\n\ndone"], ["click"]),
         (["The button is on the right.\n</think>\n\nclick 1 2 Next\n"], ["click"]),
         (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
+        (list(" \n<think>\nclick 1 2 Next\n</think>\ndone ready"), ["done"]),
+        (["<think>\nclick 1 2 Next\n"], []),
     ],
 )
 def test_a_reply_ends_at_think_tag_only_after_an_action(
     monkeypatch: pytest.MonkeyPatch, deltas: list[str], expected: list[str]
 ) -> None:
+    """A click inside a leading think block used to run before the closing tag arrived."""
+
     async def reply(*args: object) -> AsyncIterator[str]:
         for delta in deltas:
             yield delta
@@ -2172,11 +2947,15 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
     assert "think" not in str(actions)
 
 
+@pytest.mark.parametrize("prefix", ["", "<think>\nkey ArrowLeft\n</think>\n"])
 def test_a_reply_with_a_reasoning_effort_is_read_past_the_think_tag(
     monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
 ) -> None:
+    """An explicit think block used to add a key press even with reasoning enabled."""
+
     async def reply(*args: object) -> AsyncIterator[str]:
-        yield "type a\n</think>\nclick 1 2 Next\n"
+        yield prefix + "type a\n</think>\nclick 1 2 Next\n"
 
     async def read() -> list[str]:
         actor = Executor(
@@ -2272,6 +3051,48 @@ def test_select_drops_the_text_of_a_label_around_the_dropdown(
     x, y = 170, 310
     line = f"select {round(x / 1.28)} {round(y / 0.8)} Meal: Vegan\n"
     run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+@pytest.mark.parametrize(
+    "before,option,chosen",
+    [
+        ("Size ", "Size 32 inch", "32 inch"),
+        ("<b>Size:</b> <span>", "size: 32 inch.", "32 inch"),
+        ("<table><tr><td>Size</td><td>", "Size 32 inch", "32 inch"),
+        ("Size ", "Size 32", "All"),
+        ("Size ", "Not 32 inch", "All"),
+        ("尺寸", "尺寸32 inch", "32 inch"),
+        ("1 ", "132 inch", "All"),
+        ("1 ", "1 32 inch", "32 inch"),
+        ("1. ", "1.32 inch", "All"),
+        ("- ", "-32 inch", "All"),
+        ("1. ", "1. 32 inch", "32 inch"),
+    ],
+    ids=[
+        "text",
+        "element",
+        "table cell",
+        "part of an option",
+        "other words",
+        "no space in Chinese",
+        "row number is part of the number",
+        "row number",
+        "row number with a period is part of the number",
+        "dash is a minus sign",
+        "row number with a period",
+    ],
+)
+def test_select_drops_the_plain_text_before_the_dropdown(
+    monkeypatch: pytest.MonkeyPatch, before: str, option: str, chosen: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('select').value") == chosen
+        assert ("the options are" in texts[1]) == (chosen == "All")
+
+    place = "style='position:absolute;left:100px;top:100px;width:200px;height:30px'"
+    line = f"select {round(200 / 1.28)} {round(115 / 0.8)} {option}\n"
+    page = f"<body>{before}<select {place}><option>All<option>32 inch</select></body>"
+    run_script(monkeypatch, [line, "done"], check, page)
 
 
 @pytest.mark.parametrize(
@@ -2431,8 +3252,7 @@ def test_long_json_fits_the_model_request_before_writing_document(
         )
 
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
-    monkeypatch.setattr(executor_browser, "PREFILL", False)
-    monkeypatch.setattr(model, "DRAFT", False)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def run() -> None:
         async with async_playwright() as playwright:
@@ -2515,3 +3335,205 @@ def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
 
     replies = ["click 100 900 Nothing"] * 2 + ["done"]
     run_script(monkeypatch, replies, check, "<p>Still</p>")
+
+
+@pytest.mark.parametrize(
+    "line,expected_dy",
+    [
+        ("scroll 500", 500),
+        ("scroll -1000", -1000),
+        ("scroll DY 500", 500),
+        ("scroll DY -1000", -1000),
+        ("scroll dy=-250", -250),
+    ],
+)
+def test_parse_action_scroll_offset(line: str, expected_dy: int) -> None:
+    assert executor_actions.parse_action(line) == {
+        "action": "scroll",
+        "dy": expected_dy,
+    }
+
+
+@pytest.mark.parametrize("line", ["scroll", "scroll DY", "scroll down"])
+def test_parse_action_scroll_rejects_invalid(line: str) -> None:
+    with pytest.raises(ValueError):
+        executor_actions.parse_action(line)
+
+
+def test_scroll_prompts_document_direction() -> None:
+    assert "positive down, negative up" in executor_prompts.BROWSER_LINES
+    assert "positive down, negative up" in executor_prompts.DESKTOP_LINES
+
+
+@pytest.mark.parametrize(
+    "flags, expected_commands",
+    [
+        ([], {"click", "done"}),
+        (["--desktop"], {"click", "open_app", "done"}),
+        (["--client-screen"], {"click", "done"}),
+    ],
+)
+def test_no_action_note_forbids_tool_calls_and_shows_valid_examples(
+    flags: list[str], expected_commands: set[str]
+) -> None:
+    code = (
+        "import json;"
+        "from gateway import config;"
+        f"config.settings = config.from_command_line({flags!r});"
+        "from gateway.executor import actions, prompts;"
+        "examples = [line.strip() for line in prompts.NO_ACTION_EXAMPLE.splitlines() if line.strip()];"
+        "parsed = [actions.parse_action(line)['action'] for line in examples if actions.is_command(line)];"
+        "print(json.dumps({'note': prompts.NO_ACTION_NOTE, 'examples': examples, 'parsed': parsed}))"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    result = json.loads(run.stdout)
+    assert "tool calls" in result["note"]
+    assert len(result["examples"]) == len(result["parsed"])
+    assert set(result["parsed"]) == expected_commands
+    for line in result["examples"]:
+        assert line in result["note"]
+
+
+@pytest.mark.parametrize(
+    "reply, expected_json_command",
+    [
+        ('type "Quiz\\nquestion 1 of 5"', "type_json"),
+        ('click 500 125 Body\nappend "\\neggs\\nbread"', "append_json"),
+        ('`append "\\neggs\\nbread"`', "append_json"),
+        ('type first line\nappend "\\nsecond line"', "append_json"),
+    ],
+)
+def test_final_plain_text_command_without_trailing_newline_rejects_json_string(
+    reply: str, expected_json_command: str
+) -> None:
+    """A final plain type or append line without a trailing newline used to bypass the JSON string guard."""
+
+    async def collect(stream_reply: str) -> list[tuple[dict[str, object], str]]:
+        runner = Executor(
+            "http://unused/v1", "test", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+        )
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            yield stream_reply
+
+        runner.deltas = deltas
+        runner.step_text = AsyncMock(return_value="step")
+        return [
+            parsed_action
+            async for parsed_action in runner.ask_model(
+                None, "task", [], "", b"screenshot"
+            )
+        ]
+
+    without_newline = asyncio.run(collect(reply))
+    with_newline = asyncio.run(collect(reply + "\n"))
+    assert without_newline == with_newline
+    final_action, _ = without_newline[-1]
+    assert final_action["action"] == "unreadable"
+    message = str(final_action.get("message", ""))
+    assert expected_json_command in message and "literal" in message.lower()
+
+
+@pytest.mark.parametrize(
+    "command, literal_text",
+    [
+        ("type", '"quoted" C:\\notes'),
+        ("append", '"\\\\neggs\\\\nbread"'),
+    ],
+)
+def test_final_plain_text_command_without_trailing_newline_keeps_literal_quotes(
+    command: str, literal_text: str
+) -> None:
+    """Plain literal quotes and backslashes without a trailing newline must still be typed verbatim."""
+
+    async def collect() -> list[tuple[dict[str, object], str]]:
+        runner = Executor(
+            "http://unused/v1", "test", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+        )
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            yield f"{command} {literal_text}"
+
+        runner.deltas = deltas
+        runner.step_text = AsyncMock(return_value="step")
+        return [
+            parsed_action
+            async for parsed_action in runner.ask_model(
+                None, "task", [], "", b"screenshot"
+            )
+        ]
+
+    parsed_actions = asyncio.run(collect())
+    assert parsed_actions == [
+        ({"action": command, "text": literal_text}, f"{command} {literal_text}")
+    ]
+
+
+@pytest.mark.parametrize("command", ["type", "append"])
+def test_final_spaced_text_command_without_trailing_newline_keeps_stuck_detection(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Three spaces in a final type or append line without a trailing newline used to hide NO EFFECT feedback."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 40), (120, 120, 120)).save(buffer, "JPEG")
+    unchanged_frame = buffer.getvalue()
+    prompts: list[str] = []
+    events: list[dict[str, object]] = []
+    typed_payloads: list[str] = []
+
+    async def run() -> None:
+        page = AsyncMock()
+        page.url = "http://site/editor"
+        page.title.return_value = "Editor"
+        page.is_closed = Mock(return_value=False)
+        page.screenshot.return_value = unchanged_frame
+
+        async def emit(event: dict[str, object]) -> None:
+            events.append(event)
+
+        runner = Executor(
+            "http://unused/v1",
+            "test",
+            Tabs([page]),
+            emit,
+            AsyncMock(return_value=True),
+        )
+        runner.may_act.set()
+        runner.read_focus = Mock(return_value=None)
+        runner.laid_out = AsyncMock(return_value=None)
+        runner.read_page_lines = AsyncMock(return_value=None)
+        runner.moved_on = AsyncMock(return_value=False)
+
+        async def record_execute(action: dict[str, object]) -> None:
+            typed_payloads.append(str(action["text"]))
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            yield f"{command} col1   col2"
+
+        runner.execute = record_execute
+        runner.deltas = deltas
+        await runner.run("Type into the editor")
+
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    patch_all(monkeypatch, "executor", "DESKTOP", False)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 6)
+    asyncio.run(run())
+
+    assert typed_payloads == ["col1   col2"] * 3
+    assert len(prompts) == 3
+    assert f"{command} col1 col2   NO EFFECT" in prompts[1]
+    assert events[-1]["type"] == "done" and events[-1]["status"] == "stuck"

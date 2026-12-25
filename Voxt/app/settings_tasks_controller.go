@@ -22,23 +22,13 @@ func (a *app) tasksBusy() bool {
 	return false
 }
 
-func (a *app) setTasksOn(on bool) {
-	if on == a.prefs.Features.TasksOn || (!on && a.tasksBusy()) {
-		return
+// recheckTaskTold forgets what the user agreed to when it was said about the
+// other one of DeepSeek Harness and SGLive.
+// shortcut: one agreement is kept, so going back asks again; keep two if people switch often.
+func (a *app) recheckTaskTold() {
+	if f := a.prefs.Features; f.TaskTold && f.TaskToldSGLive != a.tasks.sglive {
+		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = on })
-	if on {
-		a.openTasks()
-	} else {
-		if a.router.Path() == tasksPath {
-			a.router.Replace("/home")
-			a.pageShown("/home")
-		}
-		a.panel.selected = false
-		a.closeIdleTaskRuns()
-		a.syncTaskPanel()
-	}
-	a.overlaySync()
 }
 
 func (a *app) closeIdleTaskRuns() {
@@ -52,13 +42,7 @@ func (a *app) closeIdleTaskRuns() {
 }
 
 func (a *app) tasksSettingsModel() settingsTasksViewState {
-	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
-	keys := a.prefs.Features.Task.Keys
-	if row := a.settingsForm.taskShortcut; row.custom {
-		keys = row.text
-	}
-	state.Recorder = buildKeyRecorderViewState(i18n.CurrentTranslator(), a.helperRecordsKeys(), keys)
-	state.Recorder.RawKeys = a.prefs.Features.Task.Keys
+	state := buildSettingsTasksViewState(a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
 	state.Busy = a.tasksBusy()
 	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
 	state.Address = a.prefs.Features.TaskModel.BaseURL
@@ -78,17 +62,15 @@ func (a *app) chooseTasksFolder() {
 	})
 }
 
-// setTaskAsk chooses whether tasks ask before they go beyond their
-// folder. It is read as a task's process starts.
-func (a *app) setTaskAsk(on bool) {
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = on })
-}
-
 func (a *app) taskBackupDir() string { return filepath.Join(a.harnessDir(), "Backups") }
 
 func (a *app) setTaskCapsule(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskCapsule = on })
 	a.syncTaskPanel()
+}
+
+func (a *app) setTaskAsk(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = on })
 }
 
 func (a *app) setTaskBackup(on bool) {
@@ -110,27 +92,5 @@ func (a *app) showTaskBackups(versions bool) {
 			}
 			a.openStorageFolder(dir)
 		})
-	})
-}
-
-func (a *app) setTaskKeys(keys string) {
-	// Both recording and typing commit here. Drop AutoFocus so the next
-	// chord goes to global shortcuts, even after reopening Settings.
-	a.settingsForm.taskShortcut = keyRow{}
-	a.updateSettings(func(s *settings.Settings) {
-		if keys == "" {
-			s.Features.Task = settings.Hotkey{}
-			return
-		}
-		s.Features.Task.Keys = keys
-	})
-}
-
-func (a *app) setTaskTrigger(trigger int) {
-	if trigger < 0 || trigger >= len(triggers) || a.prefs.Features.Task.Keys == "" {
-		return
-	}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Task.Trigger = triggers[trigger]
 	})
 }

@@ -5,20 +5,45 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import time
 from contextvars import ContextVar
+from urllib.parse import urlsplit
 
 import websockets
+from gateway.executor.requests import LOOPBACK_HOSTS, screen_upload
 from gateway.session.options import FRONT_WS
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
 FRONT_FRAME_PERIOD_S = 4
 MAX_CANCELLED_RESPONSES = 32
+FRONT_DELEGATE = os.environ.get("FRONT_DELEGATE") == "1"
+DELEGATE_FUNCTION_NAME = "delegate"
+DELEGATE_OUTPUT_MAX_CHARS = 3000
+DELEGATE_TOOL = {
+    "type": "function",
+    "name": DELEGATE_FUNCTION_NAME,
+    "description": "Hand a screen action or browsing task to the browser/desktop executor.",
+    "parameters": {
+        "type": "object",
+        "properties": {"task": {"type": "string"}},
+        "required": ["task"],
+    },
+}
 FRONT_INSTRUCTIONS = (
     "You are the voice of a browser assistant. A separate executor clicks and types for the user; you see the screen. "
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
+MAX_REQUEST_ID_CHARACTERS = 64
+
+
+def valid_request_id(value: object) -> str | None:
+    """The request id that a client sent, or None for a value that counts as no id."""
+    if isinstance(value, str) and 0 < len(value) <= MAX_REQUEST_ID_CHARACTERS:
+        return value
+    else:
+        return None
 
 
 class Front:
@@ -38,6 +63,8 @@ class Front:
             )
         except Exception as exc:
             self.front = None
+            self.front_delegate_ready = False
+            self.delegate_call_id = None
             # Note (Jiaxin Deng): a request that replaces a task can find the front closed; that is not the request's error.
             token = REQUEST_ID.set(None)
             try:
@@ -52,8 +79,59 @@ class Front:
             self.front_task.cancel()
             await asyncio.gather(self.front_task, return_exceptions=True)
             self.front_task = self.front = None
+            self.front_delegate_ready = False
+            self.delegate_call_id = None
             self.front_seq = 0
             self.mic_ms = 0.0
+
+    async def send_delegate_output(self, call_id: str, output: str) -> None:
+        if self.front is None:
+            return
+        cleaned = output.strip() or "Done."
+        clipped = cleaned[:DELEGATE_OUTPUT_MAX_CHARS]
+        await self.front_send(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": clipped,
+                },
+            }
+        )
+
+    async def report_delegate_output(self, call_id: str, output: str) -> None:
+        if self.front is None or self.delegate_call_id != call_id:
+            return
+        self.delegate_call_id = None
+        await self.send_delegate_output(call_id, output)
+
+    def handle_front_function_call(self, event: dict) -> None:
+        if (
+            not self.front_delegate_ready
+            or event.get("name") != DELEGATE_FUNCTION_NAME
+            or event.get("response_id") in self.cancelled_response_ids
+        ):
+            return
+        call_id = event.get("call_id")
+        if not isinstance(call_id, str) or not call_id.strip():
+            return
+        raw_arguments = event.get("arguments", "")
+        if isinstance(raw_arguments, str):
+            try:
+                parsed = json.loads(raw_arguments)
+            except json.JSONDecodeError:
+                return
+        elif isinstance(raw_arguments, dict):
+            parsed = raw_arguments
+        else:
+            return
+        if not isinstance(parsed, dict):
+            return
+        task_text = parsed.get("task")
+        if not isinstance(task_text, str) or not task_text.strip():
+            return
+        self.start_delegated_task(call_id, task_text.strip(), time.perf_counter())
 
     async def front_loop(self) -> None:
         # Note (Jiaxin Deng): exactly one loop per gateway. Two of them fight over the server's single session slot and the
@@ -63,19 +141,25 @@ class Front:
                 await asyncio.sleep(1)
                 continue
             try:
-                async with websockets.connect(FRONT_WS, max_size=None) as front:
+                is_loopback = urlsplit(FRONT_WS).hostname in LOOPBACK_HOSTS
+                async with websockets.connect(
+                    FRONT_WS, max_size=None, proxy=None if is_loopback else True
+                ) as front:
                     self.front_response_id = None
                     self.cancelled_response_ids.clear()
                     self.cancel_pending = False
+                    session_config: dict = {"sglang": {"max_slice_nums": 1}}
+                    if FRONT_DELEGATE:
+                        # Keep Realtime-Venus's own prompt when delegating; overriding instructions suppresses delegate calls.
+                        session_config["tools"] = [DELEGATE_TOOL]
+                    else:
+                        session_config["instructions"] = FRONT_INSTRUCTIONS
                     await front.send(
                         json.dumps(
                             {
                                 "type": "session.update",
                                 "event_id": "gw-cfg",
-                                "session": {
-                                    "instructions": FRONT_INSTRUCTIONS,
-                                    "sglang": {"max_slice_nums": 1},
-                                },
+                                "session": session_config,
                             }
                         )
                     )
@@ -84,7 +168,13 @@ class Front:
                         kind = event.get("type", "")
                         if kind == "session.updated":
                             self.front = front
-                            await self.broadcast({"type": "front_ready"})
+                            self.front_delegate_ready = FRONT_DELEGATE
+                            await self.broadcast(
+                                {
+                                    "type": "front_ready",
+                                    "delegate": self.front_delegate_ready,
+                                }
+                            )
                         elif kind == "response.created":
                             self.front_response_id = (event.get("response") or {}).get(
                                 "id"
@@ -115,6 +205,11 @@ class Front:
                             await self.broadcast(
                                 {"type": "front_text", "text": event["delta"]}
                             )
+                        elif kind == "response.function_call_arguments.done" and (
+                            event.get("response_id") not in self.cancelled_response_ids
+                        ):
+                            if self.front_delegate_ready:
+                                self.handle_front_function_call(event)
                         elif kind == "error" or kind.startswith("session.c"):
                             await self.broadcast(
                                 {"type": "front_event", "event": event}
@@ -125,6 +220,8 @@ class Front:
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
             self.front = None
+            self.front_delegate_ready = False
+            self.delegate_call_id = None
             self.front_seq = 0
             self.mic_ms = 0.0
             await asyncio.sleep(1)
@@ -172,10 +269,11 @@ class Front:
                 )
             if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
                 last_front = time.monotonic()
-                await self.front_send(
-                    {
-                        "type": "sglang.input_image.append",
-                        "image": encoded,
-                        "sglang": {"t_ms": self.mic_ms},
-                    }
-                )
+                async with screen_upload(self.broadcast):
+                    await self.front_send(
+                        {
+                            "type": "sglang.input_image.append",
+                            "image": encoded,
+                            "sglang": {"t_ms": self.mic_ms},
+                        }
+                    )

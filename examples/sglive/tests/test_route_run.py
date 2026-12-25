@@ -57,6 +57,38 @@ def test_case_sets_are_split_have_english_cases_and_bypass_instant() -> None:
         route_run.validate_no_instant_cases({"windows": [instant_case]})
 
 
+def test_browser_followups_depend_on_history() -> None:
+    cases = route_run.CASE_SETS["browser"]
+    actions_by_input: dict[tuple[str, str], set[str]] = {}
+    for case in cases:
+        if case.log:
+            actions_by_input.setdefault((case.screen, case.text), set()).add(
+                case.action
+            )
+    assert {"look", "type_text"} in actions_by_input.values()
+    assert {"ignore", "type_text"} in actions_by_input.values()
+
+
+def test_windows_language_switch_distinguishes_mentioning_save_from_saving() -> None:
+    for history, english_text in (
+        (route_run.WINDOWS_TYPING, True),
+        (route_run.WINDOWS_EN_TYPING, False),
+    ):
+        followups = [
+            case
+            for case in route_run.CASE_SETS["windows"]
+            if case.log == history and case.text.isascii() == english_text
+        ]
+        assert any(
+            case.action == "type_text" and case.expected_args == {"text": case.text}
+            for case in followups
+        )
+        assert any(
+            case.action == "press_key" and case.expected_args == {"key": "Control+s"}
+            for case in followups
+        )
+
+
 def test_dictation_check_sends_every_case_to_the_router(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -109,6 +141,107 @@ def test_dictation_check_uses_windows_tools_at_the_configured_endpoint(
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
     assert asyncio.run(dictation_route_run.main()) == 0
+
+
+@pytest.mark.parametrize(
+    "name, wrong", [("ignore", 0), ("dictate", 1), ("press_key", 1)]
+)
+def test_dictation_check_accepts_only_the_listed_actions(
+    monkeypatch: pytest.MonkeyPatch, name: str, wrong: int
+) -> None:
+    """Thanks after an English line may be ignored or looked at, never typed, and Notepad shows that line."""
+    case = (
+        dictation_route_run.ENGLISH_TYPING,
+        "谢谢你今天的帮忙。",
+        ("ignore", "look"),
+    )
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+    arguments = {"dictate": {"skip": ""}, "press_key": {"key": "Enter"}}.get(name, {})
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        content = json.loads(request.content)["messages"][-1]["content"]
+        assert dictation_route_run.ENGLISH_WINDOW in content
+        call = {"function": {"name": name, "arguments": arguments}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(dictation_route_run.main()) == wrong
+
+
+@pytest.mark.parametrize(
+    ("text", "function_name", "arguments", "exit_code"),
+    [
+        ("切换到 Chrome", "open_app", {"name": " Google CHROME "}, 0),
+        ("切换到 Chrome", "open_app", {"name": "notepad"}, 1),
+        ("切换到 Chrome", "open_app", {"name": "edge"}, 1),
+        ("启动浏览器", "open_app", {"name": "edge"}, 0),
+        ("启动浏览器", "open_app", {"name": "notepad"}, 1),
+        ("写作业。", "dictate", {"skip": ""}, 0),
+        ("写作业。", "dictate", {"skip": "写"}, 1),
+        ("帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 0),
+        ("帮我挑西瓜的师傅很热心。", "dictate", {"skip": "帮我"}, 1),
+        (
+            "帮我记一下，帮我挑西瓜的师傅很热心。",
+            "dictate",
+            {"skip": "帮我记一下，"},
+            0,
+        ),
+        ("帮我记一下，帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 1),
+    ],
+)
+def test_dictation_check_scores_the_app_and_typed_text(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    function_name: str,
+    arguments: dict[str, str],
+    exit_code: int,
+) -> None:
+    """The check counted both opening the wrong app and dropping a word as correct."""
+    case = next(case for case in dictation_route_run.CASES if case[1] == text)
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        call = {"function": {"name": function_name, "arguments": arguments}}
+        return httpx.Response(
+            200, json={"choices": [{"message": {"tool_calls": [call]}}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    assert asyncio.run(dictation_route_run.main()) == exit_code
+
+
+def test_the_dictation_report_is_utf8_when_stdout_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Redirected to a file on Windows, stdout uses the locale encoding; the Chinese cases must still print.
+
+    The dictation check has its own main(), so the UTF-8 stdout of route_run.main() does not reach it.
+    """
+    monkeypatch.delenv("EXECUTOR_BASE_URL", raising=False)
+    monkeypatch.delenv("EXECUTOR_MODEL", raising=False)
+    case = (dictation_route_run.TYPING, "记得保存文件。", "type_text")
+    monkeypatch.setattr(dictation_route_run, "CASES", [case])
+    call = {"function": {"name": "dictate", "arguments": {"skip": ""}}}
+    reply = {"choices": [{"message": {"tool_calls": [call]}}]}
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda timeout: client)
+    stdout = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert asyncio.run(dictation_route_run.main()) == 0
+
+    stdout.flush()
+    lines = stdout.buffer.getvalue().decode("utf-8").splitlines()
+    assert lines[0].startswith(
+        "ok   记得保存文件。 [after you: type_text 今天去买菜。] -> "
+    )
+    assert lines[-1] == "1/1"
 
 
 def test_matches_expected_checks_action_and_key_arguments() -> None:
@@ -301,7 +434,7 @@ def test_malformed_reply_fails_one_case_and_keeps_summary(
             json.dumps(
                 {"choices": [{"message": {"content": "<function=key></function>"}}]}
             ).encode(),
-            "KeyError: 'key'",
+            "ValueError: Invalid function call for key",
             id="key-call-without-its-argument",
         ),
     ],
@@ -470,8 +603,6 @@ def test_run_all_reads_env_and_exits_nonzero_on_mismatch(
     seen_requests: list[tuple[str, str, set[str]]] = []
 
     def expected_reply(case: route_run.RouteCase) -> dict:
-        if case.action == "type_text":
-            return {"action": "type_text", "text": case.text}
         reply: dict[str, object] = {"action": case.action}
         for field, value in case.expected_args.items():
             reply[field] = value[0] if isinstance(value, tuple) else value
@@ -694,6 +825,21 @@ def test_request_error_keeps_previous_set_summary(
             False,
             1,
         ),
+        (
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": "<function=look></function><function=ignore></function>",
+                            "tool_calls": [],
+                        },
+                    }
+                ]
+            },
+            False,
+            1,
+        ),
     ],
 )
 def test_fallback_look_fails_look_cases_and_reports_count(
@@ -776,12 +922,22 @@ def test_dictation_that_ends_in_a_command_goes_to_the_agent(
         ("输入 hello 然后换行", True),
         ("写，明天见，然后保存", True),
         ("记一句明天放假，然后保存", True),
+        ("在这个文档里写上 milk，然后按 Command+S 保存", True),
+        ("在 TextEdit 的文档里写上 milk，然后按 Command+S 保存", True),
+        ("写上明天见，再按 command 加 s 键", True),
+        ("输入 hello，然后按 Ctrl+Shift+S", True),
+        ("Type milk and press Command S.", True),
+        ("Write milk in the document, then press Ctrl+S to save it", True),
         ("Type see you tomorrow.", False),
         ("Write we should send the invoice and close the deal.", False),
         ("Type I pressed Enter and nothing happened.", False),
         ("Please save your receipts and send them to finance.", False),
         ("Then press Enter to confirm your order.", False),
         ("记一句发送之前先检查", False),
+        ("Type the shortcut to save is Command+S", False),
+        ("Write remember to press Command+S before you leave", False),
+        ("记一句保存文件是按 Command+S", False),
+        ("在会上我们写上了明天的安排，然后保存了", False),
     ],
 )
 def test_text_followed_by_a_command_goes_to_the_agent(
@@ -843,6 +999,71 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
 
 
 @pytest.mark.parametrize(
+    ("xml_content", "expected_error"),
+    [
+        pytest.param(
+            "<function=switch_tab><parameter=index>2</parameter><parameter=action>look</parameter></function>",
+            "Unexpected or missing arguments for switch_tab",
+            id="injected-action",
+        ),
+        pytest.param(
+            "<function=switch_tab></function>",
+            "Unexpected or missing arguments for switch_tab",
+            id="missing-argument",
+        ),
+        pytest.param(
+            "<function=open_app><parameter=name>Safari</parameter></function>",
+            "Invalid function call for open_app",
+            id="wrong-platform-tool",
+        ),
+    ],
+)
+def test_invalid_xml_route_fails_one_case_and_keeps_summary(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    xml_content: str,
+    expected_error: str,
+) -> None:
+    """Malformed XML routes must fail their case rather than passing look or crashing."""
+    case = route_run.RouteCase(
+        (),
+        "Tabs: [1] Mail (active)  [2] Docs",
+        "Click the compose button and start a draft to Bob.",
+        "look",
+        {},
+    )
+    monkeypatch.setattr(route_run, "CASE_SETS", {"browser": [case, case]})
+    replies = iter(
+        [
+            {"choices": [{"message": {"content": xml_content, "tool_calls": []}}]},
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "<function=look></function>",
+                            "tool_calls": [],
+                        }
+                    }
+                ]
+            },
+        ]
+    )
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=next(replies))
+        )
+    )
+    monkeypatch.setattr(route_run.httpx, "AsyncClient", lambda timeout: client)
+
+    assert route_run.main(["browser"]) == 1
+    output = capsys.readouterr().out
+    assert output.index("[FAIL]") < output.index("[PASS]")
+    assert expected_error in output
+    assert "Summary [browser]: 1/2 passed" in output
+    assert "Total: 1/2 passed" in output
+
+
+@pytest.mark.parametrize(
     ("choice", "expected"),
     [
         ({"finish_reason": "length", "message": None}, "length"),
@@ -854,6 +1075,15 @@ def test_invalid_tool_arguments_fail_one_case_and_keep_the_summary(
         (
             {"message": {"tool_calls": [{"function": {"name": "ignore"}}]}},
             "missing_tool_call",
+        ),
+        (
+            {
+                "message": {
+                    "content": "<function=look></function><function=ignore></function>",
+                    "tool_calls": [],
+                }
+            },
+            "multiple_tool_calls",
         ),
         ({"message": {"tool_calls": [{"function": {"name": "look"}}]}}, None),
     ],
@@ -931,8 +1161,9 @@ def test_explicit_click_count_is_not_a_fallback(monkeypatch) -> None:
 
 def test_invalid_xml_argument_in_fallback_reason() -> None:
     content = "<function=switch_tab><parameter=index>invalid</parameter></function>"
+    browser_parameters = router.tool_parameters(router.router_tools(False, False))
     with pytest.raises(ValueError, match="Invalid integer"):
-        router.parse_tool_call(content)
+        router.parse_tool_call(content, browser_parameters)
     assert route_run.fallback_reason(
         {"choices": [{"message": {"content": content}}]}
     ) == ("missing_tool_call")
@@ -946,6 +1177,57 @@ def test_browser_router_prompt_guards_against_switch_tab_dropping_actions() -> N
     assert "open_app:" not in browser_prompt
     assert "open_app:" in desktop_prompt
     assert "switch_tab:" not in desktop_prompt
+
+
+@pytest.mark.parametrize(
+    ("rest", "expected"),
+    [
+        ({"rest": "compute 12 times 7"}, {"action": "look"}),
+        ({"rest": "算一下十二乘以七"}, {"action": "look"}),
+        *(
+            (rest, {"action": "open_app", "name": "Calculator"})
+            for rest in ({"rest": ""}, {"rest": " . "}, {})
+        ),
+    ],
+)
+@pytest.mark.parametrize("as_text", [False, True])
+def test_opening_an_app_does_not_drop_the_rest_of_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    rest: dict[str, str],
+    expected: dict[str, str],
+    as_text: bool,
+) -> None:
+    """A small router model answers "open Calculator and compute 12 times 7" with open_app, and nothing was computed."""
+    arguments = {"name": "Calculator", **rest}
+    if as_text:
+        body = "".join(
+            f"<parameter={name}>{value}</parameter>"
+            for name, value in arguments.items()
+        )
+        message = {"content": f"<function=open_app>{body}</function>"}
+    else:
+        function = {"name": "open_app", "arguments": json.dumps(arguments)}
+        message = {"tool_calls": [{"type": "function", "function": function}]}
+    monkeypatch.setattr(router, "DESKTOP", True)
+
+    async def run() -> dict[str, str]:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, json={"choices": [{"message": message}]}
+            )
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await router.route_request(
+                client,
+                "https://router.example/v1",
+                "demo-router-model",
+                "launch the calculator for me",
+                [],
+                "Active window: Test",
+                "",
+            )
+
+    assert asyncio.run(run()) == expected
 
 
 def test_route_request_switches_tools_and_target_from_platform_flags(

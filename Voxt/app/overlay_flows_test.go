@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -248,11 +247,11 @@ func flowSettings(st *settings.Settings) {
 func TestOverlayFlows(t *testing.T) {
 	want := map[string]string{
 		"transcribe":                    "recording working",
-		"transcribe-not-inserted":       "recording working notice",
-		"translate-speech":              "working recording working",
-		"translate-speech-not-inserted": "working recording working notice",
-		"translate-selection":           "working",
-		"translate-selection-readonly":  "working answer",
+		"transcribe-not-inserted":       "recording working answer",
+		"translate-speech":              "recording working",
+		"translate-speech-not-inserted": "recording working answer",
+		"translate-selection":           "recording working answer", // the card's Replace
+		"translate-selection-readonly":  "recording working answer",
 		// Rewrite's input card shows the recording and the work: no pill
 		// (wall 122).
 		"rewrite":           "answer",
@@ -275,14 +274,14 @@ func TestOverlayFlows(t *testing.T) {
 				}
 				if anchor == nil {
 					anchor = &f.steps[i]
-				} else if s.bottom != anchor.bottom || abs(s.centre-anchor.centre) > 1 { // an odd width: half a point
-					t.Errorf("step %v: the anchor moved: bottom %d (was %d), centre %d (was %d)", s, s.bottom, anchor.bottom, s.centre/2, anchor.centre/2)
+				} else if s.bottom-s.h != anchor.bottom-anchor.h || abs(s.centre-anchor.centre) > 1 { // an odd width: half a point
+					t.Errorf("step %v: the anchor moved: top %d (was %d), centre %d (was %d)", s, s.bottom-s.h, anchor.bottom-anchor.h, s.centre/2, anchor.centre/2)
 				}
 				switch s.mode {
 				case ovAnswer:
 					card = true
-					if s.w != layout.AnswerW {
-						t.Errorf("step %v: the card is %d wide, not %d", s, s.w, layout.AnswerW)
+					if s.w != layout.AnswerW && s.w != layout.CardLongW {
+						t.Errorf("step %v: the card is %d wide, not %d or %d", s, s.w, layout.AnswerW, layout.CardLongW)
 					}
 					// Translate's and Rewrite's answers write into the card
 					// (#3644); every other result comes in the card when it
@@ -291,16 +290,25 @@ func TestOverlayFlows(t *testing.T) {
 					if fl.name != "follow-up" && s.state.Live() && !writing {
 						t.Errorf("step %v: a card before the result", s)
 					}
-				case ovRecording, ovWorking:
+				case ovWorking:
 					if card {
 						t.Errorf("step %v: back to the pill after the card", s)
 					}
-					mini := layout.PillW
+					// Spec 4.2: the capsule with only the glowing word.
+					if s.h != layout.WorkH || s.w > layout.PillW+3*layout.Gap+120 {
+						t.Errorf("step %v: the working capsule is %d×%d, want %d high and small", s, s.w, s.h, layout.WorkH)
+					}
+				case ovRecording:
+					if card {
+						t.Errorf("step %v: back to the pill after the card", s)
+					}
+					// The pill's row may be wider than the live line (pillRowMax).
+					mini, most := layout.PillW, pillRowMax+2*layout.LivePadX
 					switch {
 					case s.text == "" && (s.w < mini || s.h != layout.PillH):
 						t.Errorf("step %v: the mini pill is %d×%d, want at least %d×%d", s, s.w, s.h, mini, layout.PillH)
-					case s.text != "" && (s.h != layout.LiveH || s.w < mini || s.w > layout.LiveMaxW):
-						t.Errorf("step %v: the line of text is %d×%d (the pill's rule: %d to %d wide, %d high)", s, s.w, s.h, mini, layout.LiveMaxW, layout.LiveH)
+					case s.text != "" && (s.h != layout.LiveH || s.w < mini || s.w > most):
+						t.Errorf("step %v: the line of text is %d×%d (the pill's rule: %d to %d wide, %d high)", s, s.w, s.h, mini, most, layout.LiveH)
 					}
 				}
 			}
