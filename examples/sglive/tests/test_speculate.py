@@ -14,8 +14,10 @@ from gateway.config import from_command_line
 from gateway.executor import browser, executor, prompts
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from gateway.router import route_request
 from gateway.session import routing
 from gateway.session.gateway import Gateway, ModelClient
+from gateway.session.listen_ahead import ListenAhead
 from patching import patched
 from PIL import Image
 
@@ -284,6 +286,23 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.page.keyboard.type.await_count, 2)
         self.assert_no_leak()
 
+    async def test_instant_look_resets_nonvisual_openings(self) -> None:
+        self.enable_adaptive("https://vision.example.org/v1")
+        await self.adaptive_turn("press_key", text="Press Tab.", early=True)
+        await self.adaptive_turn("press_key", text="Press Escape.", early=True)
+        self.assertEqual(
+            list(self.gateway.memory.nonvisual_openings), ["press", "press"]
+        )
+        self.reply = "done ok"
+        with patch.object(routing, "route_request", route_request):
+            self.utterance("Type Alice then submit")
+            await self.finish()
+        self.assertEqual(self.events("error"), [])
+        self.assertEqual(self.events("task")[-1]["route"], "look")
+        self.assertFalse(self.gateway.memory.nonvisual_openings)
+        await self.adaptive_turn("look", text="Press the amber button.", early=True)
+        self.assert_no_leak()
+
     async def test_new_opening_cannot_bypass_a_busy_queue_or_a_partial_transcript(
         self,
     ) -> None:
@@ -453,6 +472,54 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                     else:
                         await self.finish()
                 run.assert_not_called()
+                self.assertEqual(self.events("error"), [])
+                self.assert_no_leak()
+
+    async def test_forgotten_request_does_not_start_hosted_vision(self) -> None:
+        self.enable_adaptive("https://vision.example.org/v1")
+        self.route = {"action": "ignore"}
+        with (
+            patch.object(routing, "server_busy") as probe,
+            patch.object(Executor, "run", return_value="done") as run,
+        ):
+            self.gateway.start_text("previous client", time.perf_counter())
+            self.gateway.forget_conversations()
+            await asyncio.wait_for(self.routing.wait(), timeout=2)
+            self.route_gate.set()
+            await self.finish()
+        probe.assert_not_awaited()
+        run.assert_not_called()
+        self.assertEqual(self.events("error"), [])
+        self.assert_no_leak()
+
+    async def test_router_answers_while_listen_ahead_checks_a_draft(self) -> None:
+        self.enable_adaptive()
+        listener = self.gateway.listen_ahead = ListenAhead(self.gateway)
+        for action in ("ignore", "look"):
+            with self.subTest(action=action):
+                self.route = {"action": action}
+                self.routing.clear()
+                self.route_gate.clear()
+                finished = asyncio.Event()
+
+                async def idle(*args: object, **kwargs: object) -> bool:
+                    await self.routing.wait()
+                    asyncio.current_task().add_done_callback(lambda _: finished.set())
+                    self.route_gate.set()
+                    return False
+
+                async def settle(text: str) -> None:
+                    await asyncio.wait_for(finished.wait(), timeout=2)
+
+                with (
+                    patch.object(routing, "server_busy", idle),
+                    patch.object(listener, "settle", settle),
+                    patch.object(Executor, "run", return_value="done") as run,
+                ):
+                    self.utterance("打开文档")
+                    await self.finish()
+                self.assertTrue(finished.is_set())
+                self.assertEqual(run.await_count, int(action == "look"))
                 self.assertEqual(self.events("error"), [])
                 self.assert_no_leak()
 
