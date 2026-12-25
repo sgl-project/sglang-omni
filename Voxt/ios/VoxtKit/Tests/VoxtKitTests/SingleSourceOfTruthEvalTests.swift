@@ -46,7 +46,7 @@ struct SingleSourceOfTruthEvalTests {
         #expect(reloaded.speech.localSpeechTarget == .qwen3_17B)
     }
 
-    // MARK: - 2. Shuo #3: Cleanup Off Suppresses Local Cleanup LLM
+    // MARK: - 2. Cleanup Off Suppresses Local Cleanup LLM
 
     @Test func effectiveLocalSpeechSuppressesLocalCleanupWhenTranscribeCleanupOff() {
         var settings = AppSettings()
@@ -191,7 +191,7 @@ struct SingleSourceOfTruthEvalTests {
         #expect(!keyboard.canUseRawNow)
     }
 
-    // MARK: - 5. Aliyun Voice-Chat vs ASR Filter (leb bug) & Simplified UI Contracts
+    // MARK: - 5. Aliyun Voice-Chat vs ASR Filter & Simplified UI Contracts
 
     @Test func speechModelFilterRejectsVoiceChatAndTTSModels() {
         #expect(!ProviderModelDiscovery.isLikelySpeechModel("qwen-audio-3.1-realtime-flash"))
@@ -234,7 +234,7 @@ struct SingleSourceOfTruthEvalTests {
         #expect(!procSlice.contains("useRawButton"), "Keyboard must not add a third button in processingStage")
     }
 
-    // MARK: - 6. Prevent Key Refresh / Discovery From Overwriting Built-In Speech Models (leb regression)
+    // MARK: - 6. Prevent Key Refresh / Discovery From Overwriting Built-In Speech Models
 
     private final class MockAliyunDiscoveryProtocol: URLProtocol, @unchecked Sendable {
         nonisolated(unsafe) static var models: [String] = []
@@ -268,7 +268,7 @@ struct SingleSourceOfTruthEvalTests {
     @Test @MainActor
     func discoverModelsForBuiltInAliyunNeverOverwritesWorkingSpeechModelOrBloatsEnabledModels() async throws {
         let dir = scratchDirectory()
-        let suite = "voxt.leb.disc.\(UUID().uuidString)"
+        let suite = "voxt.aliyun.disc.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer {
             try? FileManager.default.removeItem(at: dir)
@@ -373,7 +373,7 @@ struct SingleSourceOfTruthEvalTests {
     @Test @MainActor
     func setModelEnabledFiltersFallbackByCapabilityOnDualAliyunAccount() async throws {
         let dir = scratchDirectory()
-        let suite = "voxt.leb.fallback.\(UUID().uuidString)"
+        let suite = "voxt.aliyun.fallback.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer {
             try? FileManager.default.removeItem(at: dir)
@@ -458,7 +458,7 @@ struct SingleSourceOfTruthEvalTests {
         #expect(KeyboardRealtimeStreamer.supports(config: validInference, apiKey: "sk-test"))
     }
 
-    // MARK: - 7. Dual-Capability Connection Test & Dated Snapshot Decluttering (leb follow-up)
+    // MARK: - 7. Dual-Capability Connection Test & Dated Snapshot Decluttering
 
     private final class DualTestCore: CoreService, @unchecked Sendable {
         var providerCalls = 0
@@ -539,7 +539,7 @@ struct SingleSourceOfTruthEvalTests {
         #expect(!ProviderModelDiscovery.isDatedModelSnapshot("qwen3-asr-flash"))
 
         let dir = scratchDirectory()
-        let suite = "voxt.leb.order.\(UUID().uuidString)"
+        let suite = "voxt.aliyun.order.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer {
             try? FileManager.default.removeItem(at: dir)
@@ -559,7 +559,7 @@ struct SingleSourceOfTruthEvalTests {
     @Test @MainActor
     func configuredProviderTestFailsLoudWithActionableFixInsteadOfSilentModelSwitch() async throws {
         let dir = scratchDirectory()
-        let suite = "voxt.leb.unsupported.\(UUID().uuidString)"
+        let suite = "voxt.aliyun.unsupported.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer {
             try? FileManager.default.removeItem(at: dir)
@@ -658,7 +658,7 @@ struct SingleSourceOfTruthEvalTests {
     @Test @MainActor
     func resolvedTestSpeechModelIDIgnoresLanguageModelsInCustomIDs() async throws {
         let dir = scratchDirectory()
-        let suite = "voxt.leb.customids.\(UUID().uuidString)"
+        let suite = "voxt.aliyun.customids.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer {
             try? FileManager.default.removeItem(at: dir)
