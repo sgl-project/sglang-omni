@@ -76,7 +76,22 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 On CPU the engine runs eager with no decode, prefill, or encoder graphs, serves no DFlash draft, keeps async decode, and uses the `intel_amx` attention backend. The ASR stage defaults to 64 running requests, and the engine caps the KV pool at one full 1,764-token context for each: 112,896 tokens, or 3.9 GB of host RAM, where the uncapped pool was sized from free host RAM and took 404 GB and 456 GB in two launches on a 1 TB host. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
 
-This has been validated in BF16 on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0. Transcripts of 31 test clips and of FLAC, MP3, OGG, M4A and 48 kHz stereo MP3 uploads are byte-identical to an Intel XPU server, and JSON, text, verbose JSON and streamed responses work unchanged. With the engine on 64 physical cores of one NUMA node, a 4 s clip transcribes in 1.4-1.5 s and a 29 s clip in 3.8-4.4 s, decoding about 28 tokens/s, and the ASR process holds 12.4 GiB.
+This has been validated on two Intel Xeon 6980P (256 physical cores, 512 logical CPUs, AMX BF16/INT8/tile, 1 TB RAM) with Ubuntu 25.04, kernel 6.17, PyTorch 2.14.0+cpu and SGLang 1.0.0, running the model in BF16. Transcripts of 31 test clips and of FLAC, MP3, OGG, M4A and 48 kHz stereo MP3 uploads are byte-identical to an Intel XPU server, and JSON, text, verbose JSON and streamed responses work unchanged.
+
+The engine used only 64 physical cores of NUMA node 1 (`SGLANG_CPU_OMP_THREADS_BIND=128-191`), so these numbers describe that slice and not the whole machine:
+
+| Measure | Main | With the cap |
+|---|---:|---:|
+| Ready time | 102 s | 26-39 s |
+| Process memory | 464.9 GiB | 12.4 GiB |
+| Latency, 4 s clip | 1.48 s | 1.43-1.51 s |
+| Latency, 29 s clip | 3.77 s | 3.84-4.43 s |
+| Decode speed | 28.0 tok/s | 28.3 tok/s |
+| Two concurrent requests | 15-19.5 s | 15-19 s |
+
+Each run used a fresh server on a host checked to be quiet, with the workaround below, and counted ready time from launch to the first HTTP 200 from `/health`, Python imports included. A streaming client sent one cold request and then clips of 3.9, 4.2, 7.7, 19.1 and 29.3 s three times each, calling `/flush_cache` before every request, and counted decoded tokens with the checkpoint tokenizer. It then sent two concurrent pairs twice each. Runs with async decode on and off were interleaved against an unmodified main, and transcripts were identical across repeats and runs.
+
+The cap removes 97% of the process memory and leaves single-request latency where it was. With two rounds per configuration, small differences are not conclusive. The table measures one request at a time: throughput under high concurrency has not been validated, and two overlapping requests are already far slower than two sequential ones, on main as with the cap, so send requests one at a time.
 
 That validation needed a workaround. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` leaves the calling stage thread on the first core it binds, and the pre-LM encoder thread and request-build workers started after it inherit that mask, so a 4 s clip spent more than three minutes in the encoder. The validation bound the engine to the physical cores of one NUMA node, started the server in the background, and widened every server thread left on the first of those cores back to the whole range:
 
@@ -100,8 +115,6 @@ done
 ```
 
 Widen only those threads: SGLang pins each of the engine's other OpenMP threads to its own core.
-
-Overlapping requests are much slower on CPU: the pre-LM encoder of an arriving request runs on the same cores as the running decode, and two concurrent 4-8 s clips usually took 18-19 s together against about 2 s each alone. Send requests one at a time.
 
 ### Ascend NPU
 
