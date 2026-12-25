@@ -23,6 +23,8 @@ class Tabs:
     opening: set[Page | Request] = field(default_factory=set, init=False)
     # The page each of the windows came from, which is in front again once the window closes.
     openers: dict[Page, Page] = field(default_factory=dict, init=False)
+    # The pages that show the answer to a form they sent, which a reload sends again.
+    posted: set[Page] = field(default_factory=set, init=False)
 
     @property
     def page(self) -> Page:
@@ -48,9 +50,16 @@ class Tabs:
         if not request.is_navigation_request():
             return
         try:
-            request.frame
+            frame = request.frame
         except PlaywrightError:
             self.opening.add(request)
+            return
+        if frame.parent_frame is not None:
+            pass
+        elif request.method == "POST":
+            self.posted.add(frame.page)
+        else:
+            self.posted.discard(frame.page)
 
     async def add(self, page: Page) -> None:
         # A window whose link downloaded a file has no address and never loads.
