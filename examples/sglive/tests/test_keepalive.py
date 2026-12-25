@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from gateway import router
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway, ModelClient
@@ -202,6 +203,43 @@ def test_slow_request_is_not_sent_again() -> None:
     with pytest.raises(httpx.ReadTimeout):
         asyncio.run(run())
     assert sent == 1
+
+
+def test_routing_ends_when_the_model_keeps_sending_but_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar said "Understanding your request" for as long as the server sent a space now and then."""
+    monkeypatch.setattr(router, "ROUTE_LIMIT_S", 0.5)
+
+    async def drip(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(ConnectionError):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            while not writer.is_closing():
+                writer.write(b"1\r\n \r\n")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+
+    async def run() -> None:
+        server = await asyncio.start_server(drip, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with ModelClient() as client:
+                request = router.route_request(
+                    client,
+                    f"http://127.0.0.1:{port}/v1",
+                    "m",
+                    "find a cafe",
+                    [],
+                    "",
+                    "",
+                )
+                await asyncio.wait_for(request, 10)
+        finally:
+            server.close()
+
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(run())
 
 
 @pytest.mark.parametrize(
