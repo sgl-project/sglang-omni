@@ -8,7 +8,7 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI and speech",
+        "title": "Models",
         "english": "Speech models AI services download delete install recognition"
       },
       {
@@ -129,7 +129,7 @@
         }
       ],
       "check": {
-        "text": "Anthropic refused the API key. Check it in AI and speech.",
+        "text": "Anthropic refused the API key. Check it in Models.",
         "detail": "llm.auth",
         "retry": true
       },

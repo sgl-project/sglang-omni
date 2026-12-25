@@ -3,8 +3,6 @@ package main
 // Lab: how each feature hears, polishes and delivers, and the settings of each step.
 
 import (
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -62,7 +60,7 @@ func labOverview(c *ui.Context, state *labViewState, actions labActions, local *
 			settingGroup(c, i18n.T("Every feature also reads"), func() {
 				navRow(c, "lab-words", i18n.T("Dictionary"), i18n.T("Hints for hearing, spellings for polishing"), state.Words, func() { actions.navigate("/dictionary") })
 				navRow(c, "lab-notes", i18n.T("Your instructions for every feature"), i18n.T("Added after Voxt’s rules, everywhere"), state.Notes, func() { local.sheet.edit(labNotes) })
-				about := i18n.T("Every speech model gets it")
+				about := i18n.T("Context for hearing you, not a prompt for the language model. Correcting a meeting reads it too")
 				if state.AboutUnused {
 					about = i18n.T("The speech models in use don’t take it, but correcting a meeting does")
 				}
@@ -91,11 +89,15 @@ func labPicture(c *ui.Context, state *labViewState) {
 	groupCard(c.Key("lab-picture")).Padding(px(t, 16), px(t, 18)).Gap(px(t, sp3)).Shrink(0).Children(func() {
 		ui.Text(c, i18n.T("Every feature works the same way")).FontWeight(600)
 		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Stretch).Children(func() {
-			for i, block := range [][3]string{
-				{i18n.X("Lab step", "Start"), i18n.T("You speak"), i18n.T("In any app")},
-				{i18n.T("Hear"), state.Models.ASR, i18n.T("Sound to words")},
-				{i18n.X("Lab step", "Polish"), state.Models.LLM, i18n.T("Tidies, translates or writes")},
-				{i18n.T("Result"), i18n.T("Typed where you are"), i18n.T("Or shown in a card")},
+			for i, block := range []struct {
+				step   string
+				models []labModelUse
+				what   string
+			}{
+				{i18n.X("Lab step", "Start"), []labModelUse{{Name: i18n.T("You speak")}}, i18n.T("In any app")},
+				{i18n.T("Hear"), state.Hears, i18n.T("Sound to words")},
+				{i18n.X("Lab step", "Polish"), state.Polishes, i18n.T("Tidies, translates or writes")},
+				{i18n.T("Result"), []labModelUse{{Name: i18n.T("Typed where you are")}}, i18n.T("Or shown in a card")},
 			} {
 				if i > 0 {
 					ui.Text(c, "→").TextColor(k.Ink(.30)).AlignSelf(ui.Center).Shrink(0)
@@ -104,10 +106,14 @@ func labPicture(c *ui.Context, state *labViewState) {
 					small := func(text string, ink float32) {
 						ui.Text(c, text).FontSize(px(t, fsCaption)).LineHeight(1.35).TextColor(k.Ink(ink))
 					}
-					small(block[0], .4)
-					name, _, _ := strings.Cut(block[1], " (") // "(8bit)" is on the Models page
-					truncText(c, name).FontWeight(600).TextColor(k.Ink(.9))
-					small(block[2], .6)
+					small(block.step, .4)
+					for _, model := range block.models {
+						truncText(c, model.Name).FontWeight(600).TextColor(k.Ink(.9))
+						if model.Features != "" {
+							small(model.Features, .6)
+						}
+					}
+					small(block.what, .6)
 				})
 			}
 		})

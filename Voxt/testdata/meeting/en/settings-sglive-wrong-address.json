@@ -8,7 +8,7 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI and speech",
+        "title": "Models",
         "english": "Speech models AI services download delete install recognition"
       },
       {
@@ -129,7 +129,7 @@
         }
       ],
       "check": {
-        "text": "Nothing answers at the address of Anthropic. Check it in AI and speech.",
+        "text": "Nothing answers at the address of Anthropic. Check it in Models.",
         "detail": "llm.address",
         "retry": true
       },

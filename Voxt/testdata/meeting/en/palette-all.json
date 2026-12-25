@@ -100,7 +100,7 @@
       {
         "id": "go/models",
         "group": "Settings",
-        "title": "AI and speech"
+        "title": "Models"
       },
       {
         "id": "go/settings/general",

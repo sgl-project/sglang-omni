@@ -126,7 +126,7 @@ func (a *app) labSheetModel() *labSheetViewState {
 		state.Title, state.Sub = i18n.T("Your instructions for every feature"), i18n.T("Sent after the rules of Transcribe, Translate, Ask and meetings")
 		state.Placeholder = i18n.T("For example: “Kimi” is the product, “Moonshot” the company")
 	case labAbout:
-		state.Title, state.Sub = i18n.T("About the speech"), i18n.T("A few words about topics and names. Every speech model gets it, online ones too")
+		state.Title, state.Sub = i18n.T("About the speech"), i18n.T("A few words about topics and names. Speech models get it as context for hearing you, online ones too. It is not a prompt for the language model, except that correcting a meeting reads it")
 		state.Placeholder = i18n.T("For example: I work on LLM serving and speak Chinese with English technical terms.")
 	case labCorrection:
 		state.Title, state.Sub = i18n.T("Correction rules"), rules

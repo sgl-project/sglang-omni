@@ -46,6 +46,9 @@ type labLayerViewState struct {
 	Edits string `json:"edits,omitempty"`
 	// Skipped: the test leaves it out.
 	Skipped bool `json:"skipped,omitempty"`
+	// Unsent: it is off or empty, so requests go without it, and Text only
+	// says what it is for.
+	Unsent bool `json:"unsent,omitempty"`
 }
 
 type labLayersInput struct {
@@ -105,13 +108,15 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 	if !prefs.Dictionary.Enabled || !prefs.Dictionary.Glossary {
 		words.Value = off
 	}
+	words.Unsent = len(names) == 0 || words.Value == off
 	notes := labLayerViewState{ID: layerNotes, Title: translator.T("Your instructions"), Value: translator.T("Every feature"), Text: prefs.Dictionary.Notes}
 	if strings.TrimSpace(notes.Text) == "" {
 		notes.Text = translator.T("Sent with every feature’s rules")
 	} else if session.PromptDictionary(prefs) == "" {
 		notes.Value = off
 	}
-	said := labLayerViewState{ID: layerSaid, Title: translator.T("What you said"), Value: translator.T("Each time"), Text: strings.TrimSpace(input.Selected + "\n\n" + input.Said), Fixed: true}
+	notes.Unsent = session.PromptDictionary(prefs) == ""
+	said := labLayerViewState{ID: layerSaid, Title: translator.T("The user’s words"), Value: translator.T("Each time"), Text: strings.TrimSpace(input.Selected + "\n\n" + input.Said), Fixed: true}
 
 	switch input.Feature {
 	case labSummary:
@@ -121,7 +126,7 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 	case labCorrection:
 		about := labLayerViewState{ID: layerAbout, Title: translator.T("About the speech"), Value: translator.T("Every feature"), Text: prefs.Dictionary.SpeechContext}
 		if strings.TrimSpace(about.Text) == "" {
-			about.Text = translator.T("A few words about topics and names")
+			about.Text, about.Unsent = translator.T("A few words about topics and names"), true
 		}
 		add(about)
 		add(words)
@@ -133,7 +138,7 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 		cleanup := labLayerViewState{ID: layerCleanup, Title: translator.T("Clean-up rules"), Value: translator.T("Voxt’s"), Locked: true, Fixed: true,
 			Text: compose.CleanupRules(compose.Input{MainLanguage: session.MainLanguage(prefs, translator.Locale()), OtherLanguages: prefs.General.OtherLanguages})}
 		if !prefs.Features.Transcribe.Cleanup {
-			cleanup.Value = off
+			cleanup.Value, cleanup.Unsent = off, true
 		}
 		add(cleanup)
 	}
@@ -148,12 +153,12 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 
 // labAppLayer is the app rule: the one the test is in, or how many there are.
 func labAppLayer(translator *i18n.Translator, input labLayersInput) labLayerViewState {
-	layer := labLayerViewState{ID: layerApp, Title: translator.T("App rule"), Value: translator.T("None yet"), Text: translator.T("Write differently in the apps you choose")}
+	layer := labLayerViewState{ID: layerApp, Title: translator.T("App rule"), Value: translator.T("None yet"), Text: translator.T("Write differently in the apps you choose"), Unsent: true}
 	switch n := len(input.Groups); {
 	case !input.Settings.AppEnhancement.Enabled:
 		layer.Value = translator.T("Off")
 	case input.Group != nil:
-		layer.Value, layer.Text = input.Group.Name, input.Group.Prompt
+		layer.Value, layer.Text, layer.Unsent = input.Group.Name, input.Group.Prompt, false
 	case n > 0:
 		layer.Value = translator.N(n, "%d app", "%d apps", n)
 		layer.Text = translator.T("Only in the apps that have a rule for %s. Choose one under Test to see it", pageTitleFor(translator, "/"+input.Feature))

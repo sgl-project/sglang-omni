@@ -164,7 +164,7 @@ func TestSGLivePageSetup(t *testing.T) {
 	leads("Choose a model for SGLive in its settings.", "SGLive settings", sgliveSetupPath)
 	a.setSGLiveModel("openai gpt-4.1")
 	fake.ready = false
-	leads("SGLive needs a speech model to hear you.", "Open AI and speech", modelsPath)
+	leads("SGLive needs a speech model to hear you.", "Open Models", modelsPath)
 	fake.ready = true
 	leads("read and allow what it sends", "SGLive settings", sgliveSetupPath)
 	a.allowSGLiveScreen()
@@ -187,7 +187,7 @@ func TestSGLivePageAfterAFailure(t *testing.T) {
 	if !has(tt, "SGLive stopped.") || !has(tt, "The key was refused.") || !has(tt, "Open SGLive") {
 		t.Fatalf("%q", tt.Texts())
 	}
-	clickControl(t, tt, "Open AI and speech")
+	clickControl(t, tt, "Open Models")
 	if b.shownPath() != remotePath {
 		t.Fatalf("went to %s", b.shownPath())
 	}
@@ -209,12 +209,12 @@ func TestSGLivePageDemoActionControls(t *testing.T) {
 		{"open", "Close SGLive", "closeSGLive"},
 		{"listening", "Close SGLive", "closeSGLive"},
 		{"failed", "Open SGLive", "openSGLiveToSpeak"},
-		{"cannot-work", "Open AI and speech", "noticeAction " + actionLanguage},
+		{"cannot-work", "Open Models", "noticeAction " + actionLanguage},
 		{"cannot-work", "Open SGLive", "openSGLiveToSpeak"},
 		{"permission", "Open System Settings", "openPrivacy " + privacyScreenCapture},
 		{"permission", "Open SGLive", "openSGLiveToSpeak"},
 		{"no-model", "SGLive settings", "noticeAction " + actionSGLive},
-		{"no-speech-model", "Open AI and speech", "noticeAction " + actionModels},
+		{"no-speech-model", "Open Models", "noticeAction " + actionModels},
 		{"no-consent", "SGLive settings", "noticeAction " + actionSGLive},
 		{"closed", "SGLive settings", "navigate " + sgliveSetupPath},
 		{"closed", "SGLive ⌃⌥S", "recordKeys sglive/0"},

@@ -5,7 +5,7 @@
     "status": "SGLive stopped.",
     "problem": "Fixture: the service refused the key.",
     "fix": {
-      "label": "Open AI and speech",
+      "label": "Open Models",
       "action": "language"
     },
     "key": {

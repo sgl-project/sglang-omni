@@ -29,15 +29,10 @@ func (a *app) labModel() *labViewState {
 	names[settings.HideMeetings] = names[hotkey.Meeting]
 	names[labTasks] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: taskModelLabel(a.prefs.Features.TaskModel)}
 	folder := homeShort(a.tasksDir(), a.homeDir)
-	automatic := a.prefs
-	automatic.Features.Transcribe.ASR, automatic.Features.Transcribe.LLM = "", ""
-	asr, _ := chooseFeatureModel(automatic, a.installed(local.ASR), local.ASR, hotkey.Transcribe)
-	llm, _ := chooseFeatureModel(automatic, a.installed(local.LLM), local.LLM, hotkey.Transcribe)
-	byDefault := labModels{ASR: asr.Name, LLM: llm.Name}
 	unused := a.speechContextUnused()
-	key := fmt.Sprintf("%s|%t|%d|%d|%d|%v|%v|%s", i18n.Locale(), unused, a.settingsRevision, len(a.glossaryTerms), a.aeSaveSeq, names, byDefault, folder)
+	key := fmt.Sprintf("%s|%t|%d|%d|%d|%v|%s", i18n.Locale(), unused, a.settingsRevision, len(a.glossaryTerms), a.aeSaveSeq, names, folder)
 	if a.lab.viewKey != key || len(a.aeRules.Groups) == 0 {
-		a.lab.view = buildLabViewState(i18n.CurrentTranslator(), labViewStateInput{Settings: a.prefs, Models: names, Default: byDefault, Words: len(a.glossaryTerms), Groups: a.aeRules.Groups, SpeechContextUnused: unused, TaskFolder: folder})
+		a.lab.view = buildLabViewState(i18n.CurrentTranslator(), labViewStateInput{Settings: a.prefs, Models: names, Words: len(a.glossaryTerms), Groups: a.aeRules.Groups, SpeechContextUnused: unused, TaskFolder: folder})
 		a.lab.viewKey = key
 	}
 	return &a.lab.view

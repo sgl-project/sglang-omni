@@ -20,7 +20,7 @@ func settingsSections(features settings.Features) []settingsSectionCatalogEntry 
 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
 	return []settingsSectionCatalogEntry{
-		{"models", translator.T("AI and speech"), "Speech models AI services download delete install recognition"},
+		{"models", translator.T("Models"), "Speech models AI services download delete install recognition"},
 		{"general", translator.T("General"), "General language menu bar login"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
 		{"languages", translator.T("Languages"), "Languages language Chinese English"},

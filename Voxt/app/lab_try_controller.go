@@ -239,7 +239,7 @@ type labTestViewState struct {
 func buildLabTestViewState(translator *i18n.Translator, input labTestStateInput) *labTestViewState {
 	state := &labTestViewState{
 		Layers: buildLabLayers(translator, input.Layers),
-		Models: input.Models, Apps: input.Presets, InputLabel: translator.T("What you said"),
+		Models: input.Models, Apps: input.Presets, InputLabel: translator.T("The user’s words"),
 		// Without what was said there is nothing to send.
 		CanRun:  len(input.Models) > 0 && !input.Test.running && strings.TrimSpace(input.Test.input) != "" && !input.Test.skipped[layerSaid],
 		Running: input.Test.running,

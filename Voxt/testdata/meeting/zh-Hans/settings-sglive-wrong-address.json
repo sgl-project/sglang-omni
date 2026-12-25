@@ -8,7 +8,7 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI 与语音",
+        "title": "模型",
         "english": "Speech models AI services download delete install recognition"
       },
       {
@@ -129,7 +129,7 @@
         }
       ],
       "check": {
-        "text": "Anthropic 的地址没有响应，请到“AI 与语音”中检查",
+        "text": "Anthropic 的地址没有响应，请到“模型”中检查",
         "detail": "llm.address",
         "retry": true
       },

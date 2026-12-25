@@ -38,7 +38,7 @@
     "notice": {
       "text": "Speech recognition failed: The speech model answered something Voxt does not understand.",
       "action": "models",
-      "action_label": "Open AI and speech",
+      "action_label": "Open Models",
       "tone": "error"
     }
   },

@@ -32,7 +32,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "sglive bar add a service", fixture: "en/settings-sglive-no-service", steps: historySteps("Add an AI service…"), want: []string{"navigate " + remotePath}},
 		{name: "sglive bar model", fixture: "en/settings-sglive-no-model", steps: []historyDemoStep{{label: "Model"}, {label: "Anthropic · claude-opus-5-5", click: true}}, want: []string{`setSGLiveModel "anthropic claude-opus-5-5"`}},
 		{name: "sglive bar check again", fixture: "en/settings-sglive-no-connection", steps: historySteps("Try again"), want: []string{"retryPictureCheck"}},
-		{name: "sglive bar speech model", fixture: "en/settings-sglive-no-speech-model", steps: historySteps("Open AI and speech"), want: []string{"navigate " + modelsPath}},
+		{name: "sglive bar speech model", fixture: "en/settings-sglive-no-speech-model", steps: historySteps("Open Models"), want: []string{"navigate " + modelsPath}},
 		{name: "sglive bar screen consent", fixture: "en/settings-sglive-consents", steps: historySteps("Allow: What SGLive sends to the model"), want: []string{"allowSGLiveScreen"}},
 		{name: "sglive bar hearing consent", fixture: "en/settings-sglive-consents", steps: historySteps("Allow: What SGLive sends to the speech service"), want: []string{"allowSGLiveHearing"}},
 		{name: "sglive bar shortcut", fixture: "en/settings-sglive-normal", scroll: "SGLive ⌃⌥S", steps: historySteps("SGLive ⌃⌥S"), want: []string{"recordKeys sglive/0"}},

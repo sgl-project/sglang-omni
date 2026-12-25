@@ -239,7 +239,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Save a note |
 | `features.taskCapsule` | bool | absent (`false`) | Lab → Tasks → Show floating task capsule. When off, an unseen reply or failure appears briefly in the top right. Click a result to open its task, drag to move the group, hover to pause dismissal, or click × at the upper right to dismiss. The task shortcut and approval prompts stay available. |
 | `features.task` | shortcut | absent (off) | Speak a task (shown while Tasks is on). Double tap and long press require Accessibility access |
-| `features.taskModel.provider` | string | absent (official DeepSeek) | General → Model for tasks (shown while Tasks is on). It lists the services saved in AI and speech. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
+| `features.taskModel.provider` | string | absent (official DeepSeek) | General → Model for tasks (shown while Tasks is on). It lists the services saved in Models. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
 | `features.taskModel.baseURL` | string | absent (official endpoint) | The selected API root. Use HTTPS or a loopback HTTP server. If the service is removed or its address changes, select a model again before sending. |
 | `features.taskModel.model` | string | absent (shown as `deepseek-flash`) | The model ID selected for tasks. The built-in and configured official Flash choices share one menu entry. Follow-ups require the same service, address and model as the original task. |
 | `features.taskDir` | string | absent (`~/Voxt Tasks`) | Lab → Tasks → Task folder |
@@ -376,19 +376,19 @@ to Pat. The saved name stays in the meeting.
 | `appEnhancement.enabled` | bool | `true` | Use App enhancement |
 | `appEnhancement.browsers` | array of `{"bundleID": string, "name": string}` | `[]` | Browsers added to the built-in ones, whose tab address Voxt reads |
 
-### Speech models and AI services (Settings → AI and speech)
+### Speech models and AI services (Settings → Models)
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `models.keepLoaded` | string | `""` | `""` (Automatic), `5m`, `15m`, `30m`, `1h`, `quit` | AI and speech → Keep speech models loaded |
+| `models.keepLoaded` | string | `""` | `""` (Automatic), `5m`, `15m`, `30m`, `1h`, `quit` | Models → Keep speech models loaded |
 | `models.hidden` | array of strings | `[]` | speech model ids | In this file only: Lab lists it once changed, and puts it back. The features’ menus leave these out; the model list does not |
 | `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed, `false` leaves it unused | In this file only: Lab lists it once changed, and puts it back |
 | `models.llmWait` | string | `""` | `""` (Automatic: 20 s to a minute, longer for long text), `1m`, `2m`, `5m`, `10m`, `30m`, `60m`, `none` (no limit); another `<n>m` for 1–60 also works; after it the recognised text is inserted | In this file only: Lab lists it once changed, and puts it back |
-| `models.llmSwitch` | bool | `false` | AI and speech → If one fails: on while more than one is in the list |
-| `models.llmSkip` | array of strings | absent | language model ids never switched to | AI and speech → If one fails: the ones not in the list |
-| `models.llmOrder` | array of strings | `[]` | language model ids; models not in it follow in the page's order | AI and speech → If one fails |
-| `providers.llm` | array of providers | `[]` | one entry per language model service | AI and speech → AI services |
-| `providers.asr` | array of providers | `[]` | one entry per speech service | AI and speech → Online speech services |
+| `models.llmSwitch` | bool | `false` | Models → If one fails: on while more than one is in the list |
+| `models.llmSkip` | array of strings | absent | language model ids never switched to | Models → If one fails: the ones not in the list |
+| `models.llmOrder` | array of strings | `[]` | language model ids; models not in it follow in the page's order | Models → If one fails |
+| `providers.llm` | array of providers | `[]` | one entry per language model service | Models → AI services |
+| `providers.asr` | array of providers | `[]` | one entry per speech service | Models → Online speech services |
 
 For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
 

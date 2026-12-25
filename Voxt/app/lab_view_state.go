@@ -44,11 +44,13 @@ type labStepViewState struct {
 
 type labViewState struct {
 	Features []labFeatureViewState `json:"features"`
-	// Models are the models a feature uses when none was chosen for it.
-	Models labModels `json:"models"`
-	Words  string    `json:"words"`
-	Notes  string    `json:"notes"`
-	About  string    `json:"about"`
+	// Hears and Polishes are the models the features use now, one entry for
+	// each model.
+	Hears    []labModelUse `json:"hears"`
+	Polishes []labModelUse `json:"polishes"`
+	Words    string        `json:"words"`
+	Notes    string        `json:"notes"`
+	About    string        `json:"about"`
 	// AboutUnused: every feature's speech model takes no hint.
 	AboutUnused bool   `json:"about_unused,omitempty"`
 	Rules       string `json:"rules"`
@@ -65,10 +67,15 @@ type labModels struct {
 	LLM string `json:"llm"`
 }
 
+// labModelUse is a model and the features that use it, "" when all do.
+type labModelUse struct {
+	Name     string `json:"name"`
+	Features string `json:"features,omitempty"`
+}
+
 type labViewStateInput struct {
 	Settings settings.Settings
 	Models   map[string]labModels
-	Default  labModels
 	Words    int
 	Groups   []appctx.Group
 	// SpeechContextUnused: every feature's speech model takes no hint.
@@ -79,8 +86,7 @@ type labViewStateInput struct {
 
 func buildLabViewState(translator *i18n.Translator, input labViewStateInput) labViewState {
 	prefs := input.Settings
-	missing := translator.T("Not set up")
-	state := labViewState{Models: labModels{ASR: cmp.Or(input.Default.ASR, missing), LLM: cmp.Or(input.Default.LLM, missing)}, AboutUnused: input.SpeechContextUnused, HideApps: prefs.Features.IsHidden(settings.HideAppEnhancement), Changes: buildLabChanges(translator, prefs, input.Models)}
+	state := labViewState{AboutUnused: input.SpeechContextUnused, HideApps: prefs.Features.IsHidden(settings.HideAppEnhancement), Changes: buildLabChanges(translator, prefs, input.Models)}
 	state.Hints = prefs.Dictionary.ASRHints
 	none := translator.X("setting left empty", "None")
 	state.Words = translator.N(input.Words, "%d word", "%d words", input.Words)
@@ -118,7 +124,44 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 		}
 		state.Features = append(state.Features, buildLabFeature(translator, input, feature, state.Changes))
 	}
+	state.Hears = labModelUses(translator, input, func(_ string, model labModels) (string, bool) { return model.ASR, true })
+	state.Polishes = labModelUses(translator, input, func(feature string, model labModels) (string, bool) {
+		return model.LLM, feature != hotkey.Transcribe || prefs.Features.Transcribe.Enhance
+	})
 	return state
+}
+
+// labModelUses groups the features by the model that pick names, without
+// those that pick says use none. Tasks is left out: its model works on its
+// own, and polishes nothing.
+func labModelUses(translator *i18n.Translator, input labViewStateInput, pick func(string, labModels) (string, bool)) []labModelUse {
+	var uses []labModelUse
+	features := map[string][]string{}
+	for _, page := range labFeaturePages {
+		feature := page.path[len("/lab-"):]
+		if feature == labTasks || input.Settings.Features.IsHidden(feature) {
+			continue
+		}
+		name, used := pick(feature, input.Models[feature])
+		if !used {
+			continue
+		}
+		name, _, _ = strings.Cut(name, " (") // "(8bit)" is on the Models page
+		name = cmp.Or(name, translator.T("Not set up"))
+		if features[name] == nil {
+			uses = append(uses, labModelUse{Name: name})
+		}
+		features[name] = append(features[name], pageTitleFor(translator, "/"+feature))
+	}
+	if len(uses) == 0 {
+		return []labModelUse{{Name: translator.T("Not set up")}}
+	}
+	if len(uses) > 1 {
+		for i := range uses {
+			uses[i].Features = strings.Join(features[uses[i].Name], translator.T(", "))
+		}
+	}
+	return uses
 }
 
 func buildLabFeature(translator *i18n.Translator, input labViewStateInput, feature string, changes []labChangeViewState) labFeatureViewState {

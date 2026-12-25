@@ -95,7 +95,7 @@ func labHear(c *ui.Context, lab *labViewState, actions labActions, dialogs *labL
 		if first != nil {
 			first()
 		}
-		navRow(c, "lab-hear-about", i18n.T("About the speech"), i18n.T("The same for every feature"), lab.About, func() { dialogs.sheet.edit(labAbout) })
+		navRow(c, "lab-hear-about", i18n.T("About the speech"), i18n.T("Context for hearing you, not a prompt for the language model. Correcting a meeting reads it too"), lab.About, func() { dialogs.sheet.edit(labAbout) })
 		hints, title := lab.Hints, i18n.T("Use your dictionary as hints")
 		settingRowNote(c, "lab-hints", title, i18n.T("The same for every feature"), func() {
 			if toggle(c.Key("lab-hints-on"), &hints).Label(title).Changed() {

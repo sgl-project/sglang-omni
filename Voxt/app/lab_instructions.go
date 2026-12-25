@@ -56,6 +56,9 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 		full.Children(func() {
 			for i := range state.Layers {
 				layer := &state.Layers[i]
+				if layer.Unsent {
+					continue
+				}
 				block := ui.Column(c.Key(layer.ID)).Gap(px(t, 3))
 				if layer.Skipped {
 					block.Opacity(.4)

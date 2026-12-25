@@ -320,7 +320,7 @@ func TestProblemCards(t *testing.T) {
 	if hasExact(tt, i18n.DateTime(a.notices[0].Time)) {
 		t.Fatal("hovering the problem card shows its timestamp over the sidebar navigation")
 	}
-	click(t, tt, "Open AI and speech")
+	click(t, tt, "Open Models")
 	if a.shownPath() != modelsPath {
 		t.Errorf("its action: %s", a.shownPath())
 	}
@@ -357,7 +357,7 @@ func TestProblemCards(t *testing.T) {
 	// Solved, then wrong again: it shows again, with the new text.
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
 	a.checkModels() // as installing a model does
-	if !hasExact(tt, "No language model") || !has(tt, "Open AI and speech") {
+	if !hasExact(tt, "No language model") || !has(tt, "Open Models") {
 		t.Errorf("language model card: %+v", a.notices)
 	}
 	// The card follows the language.
