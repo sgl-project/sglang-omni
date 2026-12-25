@@ -328,6 +328,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
 
 export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels) {
     let lifetime = new AbortController();
+    let loginBlocked = false;
     let browser, closing, lastRead,
         busy = false;
     const dispose = () => {
@@ -337,6 +338,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
         return closing;
     };
     const close = () => {
+        loginBlocked = false;
         lifetime.abort(Error('Task browser closed'));
         lifetime = new AbortController();
         return dispose();
@@ -363,6 +365,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
             async execute(args, exec) {
                 if (!exec.agent || exec.agent.session.header.parentSession || !exec.callId || busy)
                     throw Error('Browser requires one foreground task action at a time');
+                if (loginBlocked) throw Error('Mailbox sign-in stopped. Wait for a new user request.');
                 const url = new URL(args.url);
                 if (
                     !['https:', 'http:'].includes(url.protocol) ||
@@ -454,6 +457,9 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             return result;
                         }
                         if (!mailbox || new URL(result.login).origin !== url.origin) throw Error('Unexpected mailbox login.');
+                        // Do not let the model repeat a failed sign-in or keep
+                        // asking to resume. Only the host can start another turn.
+                        loginBlocked = true;
                         await dispose();
                         await approve('voxt-mail-login');
                         await start(true);
@@ -461,19 +467,16 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             await browser.run({ action: 'open', url: result.login }, signal);
                             await approve('voxt-mail-resume');
                             let mailbox;
-                            for (let attempt = 0; attempt < 3; attempt++) {
+                            check();
+                            const timer = setTimeout(close, 25000);
+                            try {
+                                mailbox = await browser.resume(url.origin);
                                 check();
-                                const timer = setTimeout(close, 25000);
-                                try {
-                                    mailbox = await browser.resume(url.origin);
-                                    check();
-                                } finally {
-                                    clearTimeout(timer);
-                                }
-                                if (mailbox) break;
-                                if (attempt < 2) await approve('voxt-mail-resume');
+                            } finally {
+                                clearTimeout(timer);
                             }
                             if (!mailbox) throw Error('Mailbox not found. Stop and ask the user to sign in.');
+                            loginBlocked = false;
                             const current = new URL(mailbox);
                             if (
                                 current.search ||
@@ -487,7 +490,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                                 ' before acting. No message has been sent.'
                             );
                         } catch (error) {
-                            close();
+                            await dispose();
                             throw error;
                         }
                     } catch (error) {

@@ -48,7 +48,7 @@ function fixture(start, approve) {
 }
 
 test('login requires an explicit window and a separate return decision', async () => {
-    for (const deny of ['voxt-mail-login', 'voxt-mail-resume', 'none']) {
+    for (const deny of ['voxt-mail-login', 'voxt-mail-resume', 'not-ready', 'none']) {
         const log = [];
         const url = 'https://mail.google.com/';
         const f = fixture(
@@ -57,7 +57,7 @@ test('login requires an explicit window and a separate return decision', async (
                 return {
                     run: async (args) => (args.action === 'read' ? { login: url } : 'Opened'),
                     close: () => log.push('closed'),
-                    resume: async (origin) => origin + '/mail/u/0/#inbox',
+                    resume: async (origin) => deny === 'not-ready' ? false : origin + '/mail/u/0/#inbox',
                 };
             },
             (reason) => {
@@ -68,7 +68,13 @@ test('login requires an explicit window and a separate return decision', async (
         await f.run({ action: 'open', url });
         const reading = f.run({ action: 'read', url });
         if (deny === 'none') assert.match(await reading, /No message has been sent/);
-        else await assert.rejects(reading, /declined/);
+        else {
+            await assert.rejects(reading, deny === 'not-ready' ? /Mailbox not found/ : /declined/);
+            assert.ok(log.filter(r => r === 'voxt-mail-resume').length <= 1);
+            const before = log.length;
+            await assert.rejects(f.run({ action: 'open', url }), /Wait for a new user request/);
+            assert.equal(log.length, before);
+        }
         f.close();
         assert.equal(log.includes('visible'), deny !== 'voxt-mail-login');
         assert.equal(log.filter((x) => x === 'closed').length, deny === 'voxt-mail-login' ? 1 : 2);
