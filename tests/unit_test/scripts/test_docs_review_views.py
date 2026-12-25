@@ -879,6 +879,118 @@ def test_views_list_stale_decisions_as_rescore_does(tmp_path: Path) -> None:
     assert len(views.stale_match_decisions) == 1
 
 
+GROUP_MEMBERS = {
+    "caught": model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
+    # Decided as flag-old, a label the case no longer has.
+    "stale": model("DOCS_MATCH_CODE", 20, FLAG_CLAIM),
+    # On the port label's line, worded unlike its note: the rule leaves it to a person.
+    "undecided": model(
+        "DOCS_MATCH_CODE", 5, "The heading on this line uses title case."
+    ),
+    "false positive": model(
+        "OTHER", 40, "Unrelated wording about caching layers and eviction."
+    ),
+    "another false positive": model(
+        "OTHER", 41, "Unrelated wording about logging levels and rotation."
+    ),
+}
+
+
+def group_row(
+    case: ReplayCase, run: Path, members: tuple[str, ...]
+) -> dict[str, object]:
+    """The model_only row of the case with these members of GROUP_MEMBERS in one confirmed group, apart from the hash of the findings in report order."""
+    keys = {name: finding_key(f) for name, f in GROUP_MEMBERS.items()}
+    group = DuplicateGroup(
+        group_id="g",
+        sample_id=case.sample_id,
+        head_commit_sha=HEAD,
+        finding_ids=[keys[name] for name in members],
+        status="confirmed",
+        decided_by="maintainer",
+    )
+    views = score_views(
+        [case],
+        run,
+        THRESHOLDS,
+        EVIDENCE_V2,
+        decisions={(case.sample_id, HEAD): {keys["stale"]: "flag-old"}},
+        duplicate_groups=[group],
+    )
+    row = views.cases[0]["views"]["model_only"]  # type: ignore[index]
+    return {
+        "matched": row["matched"],
+        "false_positive_ids": sorted(row["false_positive_ids"]),
+        "undecided_ids": sorted(row["undecided_ids"]),
+        "credited_counts": (
+            row["matched_if_credited_count"],
+            row["extra_if_credited_count"],
+        ),
+        "merged_duplicates": row["merged_duplicates"],
+    }
+
+
+def test_the_member_that_stands_for_a_confirmed_group_does_not_follow_report_order(
+    tmp_path: Path,
+) -> None:
+    """The first member in report order stood for a confirmed group, so a group of an undecided finding and a false positive kept the undecided match and its credit in one report order and dropped them in the other."""
+    undecided, false_positive = (
+        GROUP_MEMBERS["undecided"],
+        GROUP_MEMBERS["false positive"],
+    )
+    case = make_case("s")
+    rows = [
+        group_row(
+            case,
+            write_run(tmp_path / name, [(case, make_report(findings))]),
+            ("undecided", "false positive"),
+        )
+        for name, findings in (
+            ("undecided first", [undecided, false_positive]),
+            ("false positive first", [false_positive, undecided]),
+        )
+    ]
+
+    # The group counts once, as the undecided match it holds, in either order.
+    assert (
+        rows[0]
+        == rows[1]
+        == {
+            "matched": [],
+            "false_positive_ids": [finding_key(undecided)],
+            "undecided_ids": [finding_key(undecided)],
+            "credited_counts": (1, 0),
+            "merged_duplicates": {finding_key(false_positive): finding_key(undecided)},
+        }
+    )
+
+
+def test_no_confirmed_group_scores_by_report_order_on_every_small_group(
+    tmp_path: Path,
+) -> None:
+    """Every group of two or more of five findings (caught, stale, undecided, two false positives), in three report orders: the model_only row is the same in each, and no credited or stale member is merged away."""
+    case = make_case("s", labels=PORT_AND_FLAG)
+    names = list(GROUP_MEMBERS)
+    keys = {name: finding_key(f) for name, f in GROUP_MEMBERS.items()}
+    runs = [
+        write_run(
+            tmp_path / str(index),
+            [(case, make_report([GROUP_MEMBERS[name] for name in order]))],
+        )
+        for index, order in enumerate((names, names[::-1], [*names[2:], *names[:2]]))
+    ]
+
+    for size in range(2, len(names) + 1):
+        for members in itertools.combinations(names, size):
+            rows = [group_row(case, run, members) for run in runs]
+
+            assert rows[0] == rows[1] == rows[2], members
+            merged = rows[0]["merged_duplicates"]
+            assert isinstance(merged, dict)
+            assert not {keys["caught"], keys["stale"]} & set(merged), members
+            assert set(merged.values()) <= {keys[name] for name in members}
+
+
 def test_a_confirmed_group_needs_a_person(tmp_path: Path) -> None:
     path = tmp_path / "groups.json"
     path.write_text(

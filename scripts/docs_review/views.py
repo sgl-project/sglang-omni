@@ -325,40 +325,38 @@ def merge_confirmed_duplicates(
 ) -> dict[str, str]:
     """Findings to drop because a confirmed group already counts them: id -> the id that stands for the group.
 
-    A group member that was credited (caught, repeat or neutral) stands for
-    the group; otherwise a member whose person's decision is stale does, and
-    otherwise the first member in report order. The other false positives of
-    the group are dropped. A member whose decision is stale is never dropped:
-    the group was confirmed against labels that have changed since, so it
-    counts as a false positive and an undecided finding until a person
-    decides it again.
+    The member that stands for the group follows what the members scored,
+    never their order in the report: a credited member (caught, repeat or
+    neutral), otherwise a member whose person's decision is stale, otherwise
+    an undecided member, otherwise any; the smallest finding id among equals.
+    The other false positives and undecided findings of the group are
+    dropped. A member whose decision is stale is never dropped: the group was
+    confirmed against labels that have changed since, so it counts as a
+    false positive and an undecided finding until a person decides it again.
     """
     outcome_by_id = {r.finding_id: r.outcome for r in result.match_records}
     stale_ids = {
         r.finding_id for r in result.match_records if r.stale_decision is not None
     }
-    order = [finding_key(f) for f in result.report.findings]
     dropped: dict[str, str] = {}
     for group in groups:
         if group.status != "confirmed":
             continue
         else:
-            members = [i for i in order if i in group.finding_ids and i in kept_ids]
+            members = sorted(kept_ids.intersection(group.finding_ids))
         if len(members) < 2:
             continue
         else:
-            credited = [
-                i
-                for i in members
-                if outcome_by_id.get(i) in ("caught", "repeat", "neutral")
-            ]
-            stale = [i for i in members if i in stale_ids]
-        if credited:
-            representative = credited[0]
-        elif stale:
-            representative = stale[0]
-        else:
-            representative = members[0]
+            # False sorts first: credited, then stale, then undecided, then by id.
+            representative = min(
+                members,
+                key=lambda member: (
+                    outcome_by_id.get(member) not in ("caught", "repeat", "neutral"),
+                    member not in stale_ids,
+                    outcome_by_id.get(member) != "undecided",
+                    member,
+                ),
+            )
         for member in members:
             if (
                 member != representative
