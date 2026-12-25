@@ -276,7 +276,8 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
             assert await page.evaluate("window.clicks") == 2
             assert [item[0] for item in observations[:3]] == [0, 1, 2]
             assert not observations[2][1]
-            assert observations[3][0] == observations[2][2] >= 2
+            assert observations[2][2] >= 2
+            assert observations[3][0] == 0
             assert observations[3][1] and observations[3][3] is VisualChange.WEAK
             assert observations[3][4] > 0
             assert observations[4][1] and observations[4][3] is VisualChange.STRONG
@@ -418,6 +419,7 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
 
 
 def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
     timestamp = 0.0
 
     def now():
@@ -429,6 +431,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
 
     monkeypatch.setattr(wait, "monotonic", now)
     monkeypatch.setattr(wait, "sleep", advance)
+    monkeypatch.setattr(executor, "monotonic", now)
 
     async def run():
         html = """<body style="margin:0;background:#222;color:white">
@@ -450,7 +453,9 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
             expected_times = (0.0, 0.12, 0.32, 0.52)
             capture_times, samples, releases, frames = [], [], [], []
 
-            async def observe(pacing, capture, *, post_action_surface):
+            async def observe(
+                pacing, capture, *, post_action_surface, release_not_before
+            ):
                 assert post_action_surface is not None and not releases
                 assert pacing.remaining_steps == 24
                 entered = now()
@@ -500,7 +505,10 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
                     return sample
 
                 released = await adaptive(
-                    pacing, capture_state, post_action_surface=post_action_surface
+                    pacing,
+                    capture_state,
+                    post_action_surface=post_action_surface,
+                    release_not_before=release_not_before,
                 )
                 assert (
                     pacing.last_wake_change is VisualChange.STRONG
@@ -567,6 +575,108 @@ def test_observed_wait_feedback_does_not_claim_it_is_your_move(monkeypatch, mode
                 mode == "disabled"
             )
             assert ("a new tab is still opening" in prompts[1]) == (mode == "opening")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ready_at_anchor", [False, True])
+def test_mixed_wait_uses_last_dispatch_and_overlaps_settle(
+    monkeypatch, ready_at_anchor
+):
+    timestamp = 0.0
+
+    def now():
+        return timestamp
+
+    async def advance(seconds):
+        nonlocal timestamp
+        timestamp += seconds
+
+    monkeypatch.setattr(wait, "monotonic", now)
+    monkeypatch.setattr(wait, "sleep", advance)
+    monkeypatch.setattr(executor, "monotonic", now)
+    monkeypatch.setattr(browser, "SETTLE_S", 0.4)
+
+    async def run():
+        html = """<body style="margin:0;background:black">
+        <style>
+        button{position:absolute;top:380px;width:100px;height:40px;
+               appearance:none;outline:none;border:0;background:#444;color:white}
+        #open{left:100px} #submit{left:400px}
+        #panel,#dialog{position:absolute;left:760px;right:0;top:0;bottom:0}
+        #panel{background:#3344aa} #dialog{background:red}
+        </style>
+        <button id="open" onclick="document.querySelector('#panel').hidden=false">Open</button>
+        <button id="submit" onclick="document.querySelector('#dialog').hidden=false">Submit</button>
+        <div id="panel" hidden></div><div id="dialog" hidden></div>
+        </body>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            captured, origins, probes, releases, frames = [], [], [], [], []
+            screenshot = page.screenshot
+            succeeded = wait.WaitPace.action_succeeded
+            adaptive = wait.WaitPace.wait
+
+            async def record_screenshot(**options):
+                data = await screenshot(**options)
+                captured.append(data)
+                return data
+
+            def record_origin(pacing, region=None, *, origin, surface):
+                assert origin is not None and origin.data is captured[-1]
+                origins.append(origin)
+                succeeded(pacing, region, origin=origin, surface=surface)
+
+            async def observe(pacing, capture, **options):
+                assert options["release_not_before"] == pytest.approx(0.4)
+                assert pacing.action_origin is origins[1]
+
+                async def capture_state(deadline):
+                    probes.append(now())
+                    if ready_at_anchor or now() >= 0.3:
+                        await page.evaluate(
+                            "document.querySelector('#dialog').style.background='white'"
+                        )
+                    sample = await capture(time.monotonic() + deadline - now())
+                    assert sample is not None
+                    return sample
+
+                released = await adaptive(pacing, capture_state, **options)
+                assert released is not None
+                releases.append(released)
+                return released
+
+            async def unexpected_settle(*args, **kwargs):
+                pytest.fail("Mixed WAIT must not repeat the settle")
+
+            async def deltas(self, client, image, text):
+                frames.append(base64.b64decode(image.split(",", 1)[1]))
+                if len(frames) == 1:
+                    yield "click 117 500 Open\nclick 352 500 Submit\nwait\n"
+                else:
+                    assert frames[-1] == releases[0].data
+                    yield "done finished\n"
+
+            monkeypatch.setattr(page, "screenshot", record_screenshot)
+            monkeypatch.setattr(wait.WaitPace, "action_succeeded", record_origin)
+            monkeypatch.setattr(wait.WaitPace, "wait", observe)
+            monkeypatch.setattr(Executor, "settle", unexpected_settle)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            assert await runner.run("Open the panel, submit, and wait") == "finished"
+            assert probes == pytest.approx([0, 0.4])
+            assert len(origins) == 2 and len(captured) == 6
+            with Image.open(io.BytesIO(origins[0].data)) as first:
+                assert max(first.getpixel((1000, 400))) < 30
+            with Image.open(io.BytesIO(origins[1].data)) as last:
+                red, _, blue = last.getpixel((1000, 400))
+                assert blue > 140 and red < 100
+            with Image.open(io.BytesIO(releases[0].data)) as ready:
+                assert min(ready.getpixel((1000, 400))) > 220
+            assert [metric.action["action"] for metric in runner.metrics] == [
+                "click",
+                "click",
+                "wait",
+            ]
 
     asyncio.run(run())
 
@@ -657,7 +767,12 @@ def test_releasing_frame_is_handed_to_next_decision_once(
     async def run():
         html = '<body style="background:black">'
         if mixed_reply:
-            html += """<style>button{width:45vw;height:780px}</style>
+            html += """<style>
+            button,button:hover,button:active,button:focus{
+                width:45vw;height:780px;box-sizing:border-box;appearance:none;
+                background:#eee;color:#000;border:1px solid #767676;outline:none;box-shadow:none
+            }
+            </style>
             <script>window.clicks=[]</script>
             <button onclick="window.clicks.push(1);this.textContent='Added'">First</button>
             <button onclick="window.clicks.push(2);this.textContent='Added'">Second</button>"""

@@ -564,6 +564,7 @@ class PageChecks:
         acted,
         *,
         check_context: bool = False,
+        dispatch_screenshots: list[bytes] | None = None,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
@@ -575,6 +576,7 @@ class PageChecks:
         # 96 points of the display: its screenshot is 1280 px wide whatever its size, so text on a large one is tiny.
         box_px = 96 * self.image_size[0] / target.size[0] if MACOS else 96
         while True:
+            fresh = None
             if not points:
                 moved = await self.left_field(focused)
                 if not moved and "inserted" in action and "typed" not in action:
@@ -604,6 +606,10 @@ class PageChecks:
                 else:
                     pass
             if self.may_act.is_set():
+                if dispatch_screenshots is not None and fresh is not None and not moved:
+                    dispatch_screenshots.append(fresh)
+                else:
+                    pass
                 return moved
             # The user began to speak during the check: hold the action, then look at the page as it is by now.
             await self.may_act.wait()

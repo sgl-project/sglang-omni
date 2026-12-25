@@ -12,11 +12,13 @@ import time
 from contextlib import AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from typing import Awaitable, Callable, Protocol
 
 import anthropic
 import httpx
 from gateway.config import settings
+from gateway.executor import browser
 from gateway.executor.actions import AIMED, ENDS_STEP, presses_focused, same_action
 from gateway.executor.browser import (
     BrowserActions,
@@ -325,6 +327,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             AsyncExitStack() as frame_scope,
         ):
             needs_settle = False
+            settle_until: float | None = None
             skipped_step, skips = None, 0
             lost_replies = 0
             for step in range(MAX_STEPS):
@@ -352,6 +355,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         last_batch,
                         repetitions,
                     )
+                    settle_until = None
                 if not DESKTOP:
                     self.tabs.follow()
                 else:
@@ -1172,6 +1176,22 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ) or presses_focused(action)
                             recheck = not DESKTOP and (aimed or typed)
                         fresh_look = skipped_step == step - 1
+                        action_surface = (
+                            (self.page, self.tabs.generation)
+                            if wait_pace is not None
+                            else None
+                        )
+                        origin_url = self.page.url if wait_pace is not None else None
+                        action_origin = (
+                            ScreenSample(shot)
+                            if wait_pace is not None
+                            and len(results) == communication_results
+                            and decision_surface == action_surface
+                            else None
+                        )
+                        dispatch_screenshots: list[bytes] | None = (
+                            [] if wait_pace is not None else None
+                        )
                         click_input = (
                             {
                                 key: (
@@ -1191,6 +1211,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if recheck and aimed and len(results) > communication_results:
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
+                            if (
+                                wait_pace is not None
+                                and action_surface == (self.page, self.tabs.generation)
+                                and origin_url == self.page.url
+                            ):
+                                action_origin = ScreenSample(shot)
+                            else:
+                                pass
                         try:
                             if not await self.allowed(action, fence, focus, entry):
                                 return None
@@ -1246,8 +1274,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     and last_successful_click is not None
                                     and same_action(last_successful_click, click_input)
                                 ),
+                                dispatch_screenshots=dispatch_screenshots,
                             )
                         )
+                        if dispatch_screenshots:
+                            action_origin = ScreenSample(dispatch_screenshots[-1])
+                        else:
+                            pass
                         if self.stopped.is_set():
                             return None
                         started = time.perf_counter()
@@ -1414,13 +1447,24 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         )
                                         frame_scope.enter_context(capture.track())
                                         if len(results) > communication_results:
-                                            released = await wait_pace.wait(
-                                                capture.capture,
-                                                post_action_surface=(
-                                                    capture.page,
-                                                    capture.tab_generation,
-                                                ),
-                                            )
+                                            if settle_until is not None:
+                                                released = await wait_pace.wait(
+                                                    capture.capture,
+                                                    post_action_surface=(
+                                                        capture.page,
+                                                        capture.tab_generation,
+                                                    ),
+                                                    release_not_before=settle_until,
+                                                )
+                                            else:
+                                                released = await wait_pace.wait(
+                                                    capture.capture,
+                                                    post_action_surface=(
+                                                        capture.page,
+                                                        capture.tab_generation,
+                                                    ),
+                                                )
+                                            settle_until = None
                                         else:
                                             released = await wait_pace.wait(
                                                 capture.capture
@@ -1462,6 +1506,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             message = str(exc).splitlines()[0][:200]
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
+                        if status == "succeeded" and (
+                            clicked or (not DESKTOP and action["action"] == "enter")
+                        ):
+                            settle_until = monotonic() + browser.SETTLE_S
+                        else:
+                            pass
                         last_screen_result = results[-1]
                         last_screen_history_index = len(history) - 1
                         observed_wait_index = (
@@ -1490,7 +1540,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 )
                             else:
                                 region = None
-                            wait_pace.action_succeeded(region)
+                            wait_pace.action_succeeded(
+                                region,
+                                origin=(
+                                    action_origin
+                                    if action_surface
+                                    == (self.page, self.tabs.generation)
+                                    and origin_url == self.page.url
+                                    else None
+                                ),
+                                surface=action_surface,
+                            )
                         else:
                             pass
                         screen_action_history_indices.append(last_screen_history_index)

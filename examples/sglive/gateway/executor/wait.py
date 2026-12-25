@@ -40,6 +40,7 @@ class WaitPace:
     episode_saved_wait_s: float = 0.0
     remaining_steps: int = 0
     action_origin: ScreenSample | None = None
+    action_surface: Hashable | None = None
     action_region: NormalizedRegion | None = None
     action_effect_sample: ScreenSample | None = None
     progress_credit: bool = False
@@ -48,10 +49,17 @@ class WaitPace:
     def action_attempted(self) -> None:
         self._clear_action()
 
-    def action_succeeded(self, region: NormalizedRegion | None = None) -> None:
+    def action_succeeded(
+        self,
+        region: NormalizedRegion | None = None,
+        *,
+        origin: ScreenSample | None,
+        surface: Hashable,
+    ) -> None:
         self._clear_action()
         self.action_pending = True
-        self.action_origin = self.baseline
+        self.action_origin = origin
+        self.action_surface = surface
         self.action_region = region
 
     def decision(
@@ -70,6 +78,7 @@ class WaitPace:
     def _clear_action(self) -> None:
         self.action_pending = False
         self.action_origin = None
+        self.action_surface = None
         self.action_region = None
         self.action_effect_sample = None
 
@@ -84,6 +93,7 @@ class WaitPace:
         if (
             self.action_effect_sample is None
             and self.action_origin is not None
+            and self.action_surface == self.surface
             and action_visual_effect(self.action_origin, sample, self.action_region)
         ):
             self.action_effect_sample = sample
@@ -95,6 +105,33 @@ class WaitPace:
             self._start_episode()
         elif surface == self.surface:
             self._observe_action_effect(sample)
+            if final and self.action_pending and self.action_surface == surface:
+                if self.baseline is not None and (
+                    classify_wait_change(self.baseline, sample)
+                    is not VisualChange.UNCHANGED
+                ):
+                    self.pressure = 0
+                else:
+                    pass
+                if (
+                    self.action_effect_sample is None
+                    and self.action_origin is not None
+                    and classify_wait_change(
+                        self.action_origin, sample, strong_only=True
+                    )
+                    is VisualChange.STRONG
+                    and action_visual_effect(
+                        self.action_origin,
+                        sample,
+                        self.action_region,
+                        allow_fallback=True,
+                    )
+                ):
+                    self.action_effect_sample = sample
+                else:
+                    pass
+            else:
+                pass
         else:
             pass
         if final and (self.action_pending or self.action_effect_sample is not None):
@@ -111,7 +148,11 @@ class WaitPace:
         return min(max(self.saved_wait_s, repayment_due_s), MAX_WAIT_COMPENSATION_S)
 
     async def wait(
-        self, capture: CaptureSample, *, post_action_surface: Hashable | None = None
+        self,
+        capture: CaptureSample,
+        *,
+        post_action_surface: Hashable | None = None,
+        release_not_before: float | None = None,
     ) -> ScreenSample | None:
         baseline = self.baseline
         assert baseline is not None
@@ -138,12 +179,15 @@ class WaitPace:
                 self._observe(post_action_surface, anchor, final=False)
                 if (
                     same_surface
-                    and self.action_region is not None
+                    and self.action_surface == post_action_surface
+                    and self.action_origin is not None
                     and self.action_effect_sample is None
-                    and classify_wait_change(baseline, anchor, strong_only=True)
+                    and classify_wait_change(
+                        self.action_origin, anchor, strong_only=True
+                    )
                     is VisualChange.STRONG
                 ):
-                    recovery_origin = baseline
+                    recovery_origin = self.action_origin
                 else:
                     pass
                 baseline = anchor
@@ -151,7 +195,9 @@ class WaitPace:
         else:
             pass
         pending_effect = (
-            self.action_origin is not None and self.action_region is not None
+            self.action_pending
+            or self.action_origin is not None
+            or self.action_effect_sample is not None
         )
         first_delay_s = WAIT_FIRST_WAKE_S * 2 ** (
             0 if pending_effect else self.pressure
@@ -174,6 +220,10 @@ class WaitPace:
             next_poll = entered + WAIT_FIRST_WAKE_S
         else:
             pass
+        if release_not_before is not None:
+            next_poll = max(next_poll, release_not_before)
+        else:
+            pass
         released = None
         used_progress_credit = False
         while True:
@@ -182,6 +232,11 @@ class WaitPace:
             if remaining <= 0 or next_poll >= deadline:
                 break
             probe_started = monotonic()
+            if release_not_before is not None and probe_started < release_not_before:
+                next_poll = release_not_before
+                continue
+            else:
+                pass
             strong_only = (
                 fast_probe_pending
                 and probe_started + CREDIT_TOLERANCE_S < regular_first_poll

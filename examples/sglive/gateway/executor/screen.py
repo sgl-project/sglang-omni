@@ -115,27 +115,43 @@ def classify_wait_change(
 
 
 def action_visual_effect(
-    before: ScreenSample, after: ScreenSample, region: NormalizedRegion | None
+    before: ScreenSample,
+    after: ScreenSample,
+    region: NormalizedRegion | None,
+    *,
+    allow_fallback: bool = False,
 ) -> bool:
-    if region is None or before.data == after.data:
+    if before.data == after.data or (region is None and not allow_fallback):
         return False
     else:
-        left, top, right, bottom = region
         difference = ImageChops.difference(
             before.pacing_thumbnail, after.pacing_thumbnail
         )
-        width, height = difference.size
-        local = difference.crop(
-            (
-                floor(left * width),
-                floor(top * height),
-                ceil(right * width),
-                ceil(bottom * height),
-            )
-        )
-        return rgb_mean_difference(local) >= max(
+        minimum = max(
             MIN_ACTION_CHANGE,
             ACTION_TO_BACKGROUND_RATIO * rgb_mean_difference(difference),
+        )
+        if region is not None:
+            left, top, right, bottom = region
+            width, height = difference.size
+            local = difference.crop(
+                (
+                    floor(left * width),
+                    floor(top * height),
+                    ceil(right * width),
+                    ceil(bottom * height),
+                )
+            )
+            if rgb_mean_difference(local) >= minimum:
+                return True
+            else:
+                pass
+        else:
+            pass
+        bounds = difference.getbbox() if allow_fallback else None
+        return (
+            bounds is not None
+            and rgb_mean_difference(difference.crop(bounds)) >= minimum
         )
 
 

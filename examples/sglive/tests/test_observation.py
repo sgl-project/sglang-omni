@@ -235,14 +235,25 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
         pacing.decision("other tab", black, remaining_steps=24)
         counter = box_frame(255, (2, 2, 6, 6), (150, 150, 150))
         assert classify_wait_change(white, counter) is VisualChange.WEAK
-        for observed in (black, white, counter):
-            pacing.action_succeeded(CENTER_REGION)
+        for observed, expected_pressure in ((black, 2), (white, 0), (counter, 0)):
+            pacing.action_succeeded(CENTER_REGION, origin=None, surface="other tab")
             await advance(4)
             pacing.decision("other tab", observed, remaining_steps=24)
-            assert pacing.pressure == 2
+            assert pacing.pressure == expected_pressure
             assert pacing.saved_wait_s == saved
             assert pacing.episode_saved_wait_s == episode_saved
             assert not pacing.progress_credit
+
+        uniform = wait.WaitPace(pressure=3, saved_wait_s=0.5, episode_saved_wait_s=4.0)
+        uniform.decision("tab", black, remaining_steps=24)
+        uniform.action_succeeded(origin=black, surface="tab")
+        uniform.decision("tab", white, remaining_steps=24)
+        assert uniform.pressure == 0
+        assert uniform.saved_wait_s == 0.5 and uniform.episode_saved_wait_s == 4.0
+        assert uniform.action_effect_sample is None and not uniform.progress_credit
+        uniform.pressure = 3
+        uniform.decision("tab", black, remaining_steps=24)
+        assert uniform.pressure == 3 and uniform.episode_saved_wait_s == 4.0
 
         pacing.decision("original tab", baseline, remaining_steps=24)
         assert pacing.pressure == 0
@@ -292,7 +303,7 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
             pressure=wait.MAX_WAIT_PRESSURE, episode_saved_wait_s=4, saved_wait_s=0.5
         )
         pacing.decision("tab", before, remaining_steps=2)
-        pacing.action_succeeded(CENTER_REGION)
+        pacing.action_succeeded(CENTER_REGION, origin=before, surface="tab")
         if not mixed_reply:
             pacing.decision("tab", before, remaining_steps=2)
         starts = []
@@ -429,7 +440,7 @@ def test_long_wait_task_finishes_within_25_steps(
             if refresh_reply and not awaiting_wait_reply:
                 refreshes += 1
                 if adaptive:
-                    pacing.action_succeeded(CENTER_REGION)
+                    pacing.action_succeeded(CENTER_REGION, origin=frame, surface="tab")
                 if not mixed_reply:
                     await advance(0.4)
                     frame = current_frame()
@@ -513,7 +524,7 @@ def test_mixed_wait_probes_before_credit_allows_release(
         pacing = wait.WaitPace()
         pacing.decision("tab", before, remaining_steps=24)
         pacing.episode_saved_wait_s = episode_debt_s
-        pacing.action_succeeded()
+        pacing.action_succeeded(origin=anchor, surface="tab")
         captures = []
 
         async def capture(deadline):
@@ -590,7 +601,7 @@ def test_strong_only_wait_change_skips_full_resolution_comparison(monkeypatch):
         ("local_and_remote", "both", "both", 1.5),
         ("credit_exhausted", "external", "external", 1.5),
         ("surface_changed", "both", "both", 1.5),
-        ("no_action_region", "both", "both", 1.5),
+        ("no_action_region", "both", "both", 0.25),
     ],
 )
 def test_mixed_wait_preserves_unobserved_anchor_change(
@@ -610,7 +621,11 @@ def test_mixed_wait_preserves_unobserved_anchor_change(
         pacing.decision(
             "tab", before, remaining_steps=2 if scenario == "credit_exhausted" else 7
         )
-        pacing.action_succeeded(None if scenario == "no_action_region" else region)
+        pacing.action_succeeded(
+            None if scenario == "no_action_region" else region,
+            origin=before,
+            surface="tab",
+        )
         captures = []
 
         async def capture(deadline):
@@ -671,7 +686,7 @@ def test_mixed_wait_can_confirm_progress_after_anchor_recovery(
     async def run():
         pacing = wait.WaitPace(pressure=3, episode_saved_wait_s=4.0)
         pacing.decision("tab", before, remaining_steps=24)
-        pacing.action_succeeded(region)
+        pacing.action_succeeded(region, origin=before, surface="tab")
         captures = []
 
         async def capture(deadline):
@@ -704,9 +719,101 @@ def test_mixed_wait_can_confirm_progress_after_anchor_recovery(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("reply", ["pure", "mixed", "mixed-delayed"])
+@pytest.mark.parametrize("origin_mode", ["last-action", "none", "other-surface"])
+@pytest.mark.parametrize("ready_at_anchor", [False, True])
+def test_mixed_wait_uses_only_the_last_action_origin(
+    virtual_clock, mixed_wait_frames, origin_mode, ready_at_anchor
+):
+    now, _ = virtual_clock
+    before = mixed_wait_frames["before"]
+    panel = mixed_wait_frames["external"]
+    ready = mixed_wait_frames["ready"]
+
+    async def run():
+        pacing = wait.WaitPace(pressure=3)
+        pacing.decision("tab", before, remaining_steps=7)
+        pacing.action_succeeded(CENTER_REGION, origin=before, surface="tab")
+        pacing.action_attempted()
+        pacing.action_succeeded(
+            CENTER_REGION,
+            origin=None if origin_mode == "none" else panel,
+            surface="other tab" if origin_mode == "other-surface" else "tab",
+        )
+        captures = []
+
+        async def capture(deadline):
+            assert now() < deadline
+            sample = ready if ready_at_anchor or now() >= 1.0 else panel
+            sample = ScreenSample(sample.data)
+            captures.append((now(), sample))
+            return sample
+
+        released = await pacing.wait(capture, post_action_surface="tab")
+        expected = (
+            (0.25 if origin_mode == "last-action" else 1.5) if ready_at_anchor else 1.12
+        )
+        assert now() == pytest.approx(expected)
+        assert captures[0][0] == 0
+        if expected < 1.5:
+            assert released is captures[-1][1] and released.data == ready.data
+        else:
+            assert released is None
+        assert pacing.episode_saved_wait_s == pytest.approx(1.5 - expected)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("entered", "settle_until", "ready_at", "expected"),
+    [
+        (0.0, 0.4, 0.0, 0.4),
+        (0.25, 0.4, 0.0, 0.4),
+        (0.6, 0.4, 0.0, 0.72),
+        (0.0, 0.4, 0.7, 0.8),
+    ],
+)
+def test_mixed_wait_overlaps_settle_without_releasing_early(
+    virtual_clock, entered, settle_until, ready_at, expected
+):
+    now, advance = virtual_clock
+    before, ready = plain_frame(0), plain_frame(255)
+
+    async def run():
+        pacing = wait.WaitPace(progress_credit=True)
+        pacing.decision("tab", before, remaining_steps=24)
+        pacing.action_succeeded(origin=before, surface="tab")
+        await advance(entered)
+        captures = []
+
+        async def capture(deadline):
+            assert deadline == pytest.approx(entered + wait.WAIT_TIMEOUT_S)
+            sample = ready if now() >= ready_at else before
+            captures.append((now(), sample))
+            return sample
+
+        released = await pacing.wait(
+            capture, post_action_surface="tab", release_not_before=settle_until
+        )
+        assert captures[0][0] == pytest.approx(entered)
+        assert all(started >= settle_until for started, _ in captures[1:])
+        assert now() == pytest.approx(expected)
+        assert released is captures[-1][1] is ready
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("reply", "action_kind"),
+    [
+        ("pure", "local"),
+        ("mixed", "local"),
+        ("mixed-delayed", "local"),
+        ("pure", "keyboard"),
+        ("pure", "remote"),
+    ],
+)
 def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
-    virtual_clock, reply
+    virtual_clock, reply, action_kind
 ):
     now, _ = virtual_clock
     mixed_reply = reply != "pure"
@@ -731,7 +838,12 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
         for turn in range(10):
             remaining_steps = mixed_steps - turn if mixed_reply else 20 - 2 * turn
             pacing.decision("tab", frame, remaining_steps=remaining_steps)
-            pacing.action_succeeded(CENTER_REGION)
+            region = {
+                "local": CENTER_REGION,
+                "keyboard": None,
+                "remote": (0.75, 0.15, 0.95, 0.65),
+            }[action_kind]
+            pacing.action_succeeded(region, origin=frame, surface="tab")
             anchor = waiting[turn % 2]
             updated = ready[(turn + 1) % 2]
             if delayed:
@@ -818,7 +930,7 @@ def test_weak_wake_coalesces_only_with_a_provisional_mixed_effect(
     async def run():
         pacing = wait.WaitPace(episode_saved_wait_s=debt_s)
         pacing.decision("tab", before, remaining_steps=24)
-        pacing.action_succeeded(CENTER_REGION)
+        pacing.action_succeeded(CENTER_REGION, origin=before, surface="tab")
         options = {"post_action_surface": "tab"} if reply != "pure" else {}
         if reply == "pure":
             pacing.decision("tab", anchor, remaining_steps=24)
