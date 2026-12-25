@@ -163,6 +163,9 @@ class ModelCalls:
             result = "closed"
             try:
                 yield
+            except GeneratorExit:
+                usage.consumer_closed = True
+                raise
             except asyncio.CancelledError:
                 result = "cancelled"
                 raise
@@ -730,8 +733,12 @@ class ModelCalls:
                                 {
                                     "choices": [],
                                     "usage": {
-                                        "prompt_tokens": getattr(usage, "input_tokens", None),
-                                        "completion_tokens": getattr(usage, "output_tokens", None),
+                                        "prompt_tokens": getattr(
+                                            usage, "input_tokens", None
+                                        ),
+                                        "completion_tokens": getattr(
+                                            usage, "output_tokens", None
+                                        ),
                                     },
                                 }
                             )

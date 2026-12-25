@@ -174,6 +174,48 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
             if call.args[0]["type"] == kind
         ]
 
+    async def test_usage_coverage_is_independent_of_stream_closure(self) -> None:
+        from gateway import server
+
+        agent = Executor("", "test", self.gateway.tabs, AsyncMock(), AsyncMock())
+        agent.speculation = Speculation(self.gateway.speculation)
+
+        # A consumer can close a generator without cancelling its HTTP read.
+        async def response():
+            async with agent.visual_request():
+                agent.read_chunk(
+                    'data: {"choices":[{"delta":{"content":"A"}}],"usage":null}'
+                )
+                yield "A"
+
+        stream = response()
+        await anext(stream)
+        await stream.aclose()
+        async with agent.visual_request():
+            agent.read_chunk('data: {"choices":[{"finish_reason":"stop","delta":{}}]}')
+        async with agent.visual_request():
+            agent.read_chunk(
+                'data: {"choices":[{"finish_reason":"stop","delta":{}}],"usage":{"prompt_tokens":7,"completion_tokens":0}}'
+            )
+        agent.speculation.decide("discarded")
+        with patch.object(server, "gateway", self.gateway):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=server.app), base_url="http://test"
+            ) as client:
+                response = await client.get("/metrics/speculation")
+                response.raise_for_status()
+                counts = response.json()
+                self.assertEqual(
+                    (await client.get("/metrics")).json(), self.gateway.summary()
+                )
+        self.assertEqual(counts["discarded_requests"], 3)
+        self.assertEqual(counts["discarded_consumer_closed"], 1)
+        self.assertEqual(counts["discarded_missing_during_stream"], 1)
+        self.assertEqual(counts["discarded_missing_after_finish"], 1)
+        self.assertEqual(counts["discarded_complete"], 1)
+        self.assertEqual(counts["discarded_completion_tokens"], 0)
+        self.assertNotIn("discarded_cancelled", counts)
+
     async def test_retry_does_not_inherit_usage_and_later_steps_are_excluded(
         self,
     ) -> None:
@@ -252,6 +294,10 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(
                     totals["discarded_missing"], int(phase in ("missing", "failed"))
+                )
+                self.assertEqual(
+                    totals["discarded_missing_before_chunk"],
+                    int(phase in ("missing", "failed")),
                 )
                 self.assertEqual(totals["discarded_failed"], int(phase == "failed"))
                 self.assertEqual(totals["discarded_partial"], int(phase == "partial"))

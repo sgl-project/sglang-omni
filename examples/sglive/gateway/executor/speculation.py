@@ -12,9 +12,20 @@ class Usage:
     prompt: int | None = None
     completion: int | None = None
     final: bool = False
+    saw_chunk: bool = False
+    saw_finish: bool = False
+    consumer_closed: bool = False
 
     def observe(self, data: dict) -> None:
         """Streaming counts are cumulative. A new chunk replaces the previous snapshot."""
+        self.saw_chunk = True
+        choices = data.get("choices")
+        terminal = False
+        if isinstance(choices, list):
+            for choice in choices:
+                if isinstance(choice, dict) and choice.get("finish_reason"):
+                    self.saw_finish = terminal = True
+                    break
         usage = data.get("usage")
         if not isinstance(usage, dict):
             return
@@ -27,18 +38,19 @@ class Usage:
             if type(value) is int and value >= 0:
                 setattr(self, name, value)
                 valid += 1
-        choices = data.get("choices")
-        self.final = (
-            valid == 2
-            and isinstance(choices, list)
-            and (
-                not choices
-                or any(isinstance(c, dict) and c.get("finish_reason") for c in choices)
-            )
-        )
+        self.final = valid == 2 and (choices == [] or terminal)
 
     def add_to(self, totals: Counter) -> None:
+        if self.consumer_closed:
+            totals["consumer_closed"] += 1
         if self.prompt is None and self.completion is None:
+            if self.saw_finish:
+                phase = "after_finish"
+            elif self.saw_chunk:
+                phase = "during_stream"
+            else:
+                phase = "before_chunk"
+            totals[f"missing_{phase}"] += 1
             totals["missing"] += 1
         elif self.final and self.prompt is not None and self.completion is not None:
             totals["complete"] += 1
