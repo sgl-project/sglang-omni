@@ -1848,7 +1848,7 @@ def test_enforce_binds_only_the_formal_view_on_pinned_cases(
     ids=["split unset", "protocol unset", "protocol blank"],
 )
 def test_enforce_binds_only_on_the_split_and_the_protocol_it_pins(
-    tmp_path: Path, pin: str, value: str | None
+    tmp_path: Path, pin: str, value: str | None, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """enforce bound a verdict on whichever split --split named, the calibration split a reviewer may be tuned on included, and on runs of whichever scoring protocol they were scored with, since a configuration could leave both unpinned."""
     fingerprint = dataset_fingerprint(dataset_cases())
@@ -1869,7 +1869,11 @@ def test_enforce_binds_only_on_the_split_and_the_protocol_it_pins(
             "required_cases_sha256": fingerprint,
         }
     )
+    capsys.readouterr()
     assert enforced_gate(tmp_path / "dev", pinned, "--split", "calibration") == 1
+    assert "the gate requires the held_out split, not calibration" in (
+        capsys.readouterr().err
+    )
     assert not (tmp_path / "dev" / "gate").exists()
     assert enforced_gate(tmp_path / "holdout", pinned) == 0
 
