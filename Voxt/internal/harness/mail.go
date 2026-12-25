@@ -13,6 +13,9 @@ type MailReview struct {
 }
 
 func (a *Ask) browserReason(reason string) bool {
+	if origin, ok := strings.CutPrefix(reason, browserReadPrefix); ok {
+		return a.browserRead(origin)
+	}
 	if reason == "voxt-browser-action" {
 		return true
 	}

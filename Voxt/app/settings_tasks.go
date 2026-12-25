@@ -11,7 +11,6 @@ import (
 
 type settingsTasksLocalUI struct {
 	taskShortcut keyRow
-	taskAsk      bool
 	taskBackup   bool
 }
 
@@ -96,16 +95,28 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 			actions.setTaskBackup(local.taskBackup)
 		}
 	})
-	title := i18n.T("Ask before changing other files")
-	settingRowNote(c, "tasks-ask-row", title, i18n.T("When on, tasks ask before changing files outside the task and temporary folders. Voxt saves a local copy before an approved file edit. Approving a command allows the entire command. Tasks can still read files and use the web."), func() {
-		local.taskAsk = state.Ask
-		if ui.Switch(c.Key("tasks-ask"), &local.taskAsk).Label(title).Changed() {
-			actions.setTaskAsk(local.taskAsk)
+	title := i18n.T("Task permissions")
+	settingRowNoteTip(c, "tasks-permission-row", title, i18n.T("Applies from the next turn to text documents in your home folder. Commands, sensitive files and screen confirmations still need approval."), state.PermissionNote, func() {
+		mode := state.Permission
+		if ui.Select(c.Key("tasks-permission"), &mode, settingsLanguageLabels(state.Permissions)).Label(title).Width(px(c.Theme(), 230)).Changed() {
+			for _, option := range state.Permissions {
+				if mode == option.Label {
+					actions.setTaskPermission(option.Code)
+					break
+				}
+			}
 		}
 	})
+	if state.CanRevoke {
+		settingRowNote(c, "tasks-revoke-row", i18n.T("Current turns"), i18n.T("Stop automatic approvals for all current turns."), func() {
+			if ghostButton(c.Key("tasks-revoke"), i18n.T("Revoke access")).Clicked() {
+				actions.revokeTaskPermissions()
+			}
+		})
+	}
 
 	computer := i18n.T("Control Mac apps and browsers")
-	settingRowNote(c, "tasks-computer", computer, i18n.T("Ask to open an exact HTTPS link to launch it directly in a separate, muted Chrome browser. Other links, page reads, clicks, typing and Mac app actions still ask first. Page or app contents may go to your task model."), func() {
+	settingRowNote(c, "tasks-computer", computer, i18n.T("An exact HTTPS link you ask to open can launch directly in separate, muted Chrome. You can allow repeated reads of one site for this turn. Other links, clicks, typing and Mac app actions still ask first. Page or app contents may go to your task model."), func() {
 		if ui.Switch(c.Key("computer"), &state.Computer).Label(computer).Disabled(state.Busy).Changed() && !state.Busy {
 			actions.setTaskComputer(state.Computer)
 		}

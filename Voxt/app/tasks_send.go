@@ -44,11 +44,11 @@ func (a *app) answerToTask() {
 var errTaskBlocked = errors.New("the task cannot start")
 
 // taskConfig is how a task in dir runs now: the runtime, the key, and
-// whether it asks first. It may block, so it runs off the main thread. An
+// the workspace sandbox. It may block, so it runs off the main thread. An
 // error says why none can start, and what of it the user solves is told
 // on the page.
-func (a *app) taskConfig(dir string, ask bool, model settings.TaskModel) (harness.Config, error) {
-	cfg := harness.Config{Dir: dir, Home: a.taskHome(), Approve: ask, Bare: ask}
+func (a *app) taskConfig(dir string, model settings.TaskModel) (harness.Config, error) {
+	cfg := harness.Config{Dir: dir, Home: a.taskHome(), Approve: true, Bare: true}
 	own, home := a.ownTasksDir(), a.homeDir
 	bin, err := a.harnessBinary()
 	var key string
@@ -143,11 +143,11 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 	private := !a.prefs.Privacy.KeepHistory
 	target, field, home, spoken := a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
-	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
+	run, id := item.run, item.snap.ID
 	computer, remember := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail
 	rests := !item.snap.State.Busy()
 	keyVersion := a.tasks.keyVersion
-	fresh := run == nil || item.snap.State == harness.Failed || rests && (item.asks != ask || item.keyVersion != keyVersion)
+	fresh := run == nil || item.snap.State == harness.Failed || rests && item.keyVersion != keyVersion
 	// A turn could finish while the new baseline is being read.
 	var active []*taskFolderScan
 	if rests {
@@ -186,7 +186,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 		if missingFolder {
 			err = errTaskBlocked
 		} else if fresh {
-			cfg, err = a.taskConfig(item.dir, ask, item.model)
+			cfg, err = a.taskConfig(item.dir, item.model)
 			configureTaskBrowser(&cfg, computer, remember)
 		}
 		var before *taskFolderScan
@@ -220,7 +220,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 				}
 				a.leaveTaskRun(item)
 				item.keyVersion = keyVersion
-				item.run, item.asks, item.gone = a.taskRunFor(cfg), ask, make(chan struct{})
+				item.run, item.gone = a.taskRunFor(cfg), make(chan struct{})
 				go a.watchTask(item, item.run, item.gone)
 			}
 			asked := item.asked()
@@ -394,9 +394,9 @@ func (a *app) warmTask() {
 		return
 	}
 	computer, remember := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail
-	dir, ask, model := a.tasksDir(), a.prefs.Features.TaskAsk, a.prefs.Features.TaskModel
+	dir, model := a.tasksDir(), a.prefs.Features.TaskModel
 	a.async(func() {
-		cfg, err := a.taskConfig(dir, ask, model)
+		cfg, err := a.taskConfig(dir, model)
 		configureTaskBrowser(&cfg, computer, remember)
 		a.post(func() {
 			if err != nil || computer != a.prefs.Features.TaskComputer || remember != a.prefs.Features.TaskRememberMail || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {

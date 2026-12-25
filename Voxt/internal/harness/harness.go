@@ -171,7 +171,9 @@ type Step struct {
 // for Step (Allow), or with Questions the user's answers (Answer). Words
 // said meanwhile (Say) answer the questions too.
 type Ask struct {
-	ID string
+	Matched       bool   `json:"-"` // verified tool and top-level session
+	BrowserOrigin string `json:"-"` // eligible read, verified against the plugin
+	ID            string
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.
 	Mail            *MailReview `json:"-"`

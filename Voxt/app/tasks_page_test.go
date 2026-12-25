@@ -331,22 +331,25 @@ func TestTasksPageBackup(t *testing.T) {
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Task settings")
-	if a.shownPath() != tasksSettingsPath || !a.prefs.Features.TaskAsk || !has(tt, "~/Voxt Tasks") {
+	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
 		t.Fatalf("Task settings shows %s, %q", a.shownPath(), tt.Texts())
 	}
-	if err := tt.ClickControl("Ask before changing other files"); err != nil {
-		t.Fatal(err)
-	}
-	frames(tt)
-	if a.prefs.Features.TaskAsk {
-		t.Fatal("could not turn off approval")
-	}
-	if err := tt.ClickControl("Ask before changing other files"); err != nil {
-		t.Fatal(err)
+	for i, key := range []ui.Key{ui.KeyDown, ui.KeyUp} {
+		if err := tt.ClickControl("Task permissions"); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+		tt.Key(0, key)
+		frames(tt)
+		tt.Key(0, ui.KeyEnter)
+		frames(tt)
+		if i == 0 && a.prefs.Features.TaskPermission != settings.TaskCritical {
+			t.Fatal("critical preset was not saved")
+		}
 	}
 	a.settingsOpen = false
 	frames(tt)
-	if !a.prefs.Features.TaskAsk || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
+	if a.prefs.Features.TaskPermission != settings.TaskAutomatic || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
 		t.Fatalf("the switch: %+v, %q", a.prefs.Features, tt.Texts())
 	}
 	item := send(t, a, tt, "write a file")
@@ -532,29 +535,22 @@ func TestTasksAtWorkAreKept(t *testing.T) {
 	}
 }
 
-// TestTasksAskMeFirstReachesATaskAtRest: the setting holds for the next
-// words of a conversation that is there, which goes on.
-func TestTasksAskMeFirstReachesATaskAtRest(t *testing.T) {
+func TestTaskPresetDoesNotRelaxTheSandbox(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
-	a.setTaskAsk(false)
+	a.setTaskPermission(settings.TaskAll)
 	item := send(t, a, tt, "first")
-	if (*runs)[0].cfg.Approve || (*runs)[0].cfg.Bare {
-		t.Fatal("explicit opt-out lost")
+	if !(*runs)[0].cfg.Approve || !(*runs)[0].cfg.Bare || item.permissions.mode != settings.TaskAll {
+		t.Fatal("unsafe process or missing preset")
 	}
-	a.setTaskAsk(true)
+	a.setTaskPermission(settings.TaskCritical)
+	if item.permissions.mode != "" {
+		t.Fatal("preset change left a running grant")
+	}
+	answer(a, item, "done")
 	a.talkToTask(item.id)
-	send(t, a, tt, "also this")
-	if len(*runs) != 1 {
-		t.Fatal("a turn at work was broken off")
-	}
-	answer(a, item, "One.")
-	for _, words := range []string{"second", "third"} {
-		a.talkToTask(item.id)
-		send(t, a, tt, words)
-		answer(a, item, "Yes.")
-	}
-	if len(*runs) != 2 || !(*runs)[1].cfg.Approve || (*runs)[1].cfg.ID != "s1" || !slices.Contains((*runs)[0].did, "close") {
-		t.Errorf("went on with %d: %+v", len(*runs), (*runs)[len(*runs)-1].cfg)
+	send(t, a, tt, "next")
+	if len(*runs) != 1 || item.permissions.mode != settings.TaskCritical {
+		t.Fatal("follow-up missed preset")
 	}
 }
 

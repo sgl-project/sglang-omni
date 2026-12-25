@@ -379,7 +379,7 @@ func (s *Session) askPermission(p *process, m incoming) {
 			return
 		}
 	}
-	ask := Ask{Step: step}
+	ask := Ask{Step: step, Matched: want.SessionID != "" && want.SessionID == now.ID && want.ToolName != ""}
 	if step.Tool == "voxt_browser" {
 		var reason string
 		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil || !ask.browserReason(reason) {

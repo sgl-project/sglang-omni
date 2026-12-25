@@ -292,7 +292,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 		t.Fatalf("runtime after update: %q, %v", got, err)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
-	cfg, err := a.taskConfig(a.ownTasksDir(), false, a.prefs.Features.TaskModel)
+	cfg, err := a.taskConfig(a.ownTasksDir(), a.prefs.Features.TaskModel)
 	if err != nil {
 		t.Fatal(err)
 	}

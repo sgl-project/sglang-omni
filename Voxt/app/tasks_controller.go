@@ -82,13 +82,12 @@ type taskItem struct {
 	unseen             bool            // a result or failure the panel hasn't shown yet
 	sleeping           <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
-	// something; asks tells whether it runs with Ask me first, and gone
-	// ends its watchTask.
-	run        taskRun
-	asks       bool
-	keyVersion uint64
-	gone       chan struct{}
-	pathChecks map[string]*taskPathCheck
+	// something. Closing gone ends its watchTask.
+	run         taskRun
+	permissions taskPermissions
+	keyVersion  uint64
+	gone        chan struct{}
+	pathChecks  map[string]*taskPathCheck
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
 	noDiff       bool // a completed comparison found no changes for this turn
@@ -357,6 +356,15 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 	if a.quitting {
 		return
 	}
+	if !snap.Started.Equal(old.Started) || !snap.State.Busy() {
+		item.permissions = taskPermissions{mode: settings.TaskMode(a.prefs.Features.TaskPermission)}
+		item.pathChecks = nil
+	} else if old.ID != "" && snap.ID != old.ID {
+		// A replacement session must not restore a revoked preset mid-turn.
+		item.permissions = taskPermissions{}
+		item.pathChecks = nil
+	}
+	item.checkBrowserRead()
 	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
 	if snap.State.Busy() || !old.State.Busy() {
@@ -388,15 +396,8 @@ func (a *app) stopTask(id string) {
 		if item.sending {
 			item.sendStopped = true
 		}
+		item.permissions = taskPermissions{}
 		item.run.Stop()
-	}
-}
-
-// replyTask answers the request ask of task id, once. An error is a
-// request gone, which its snapshot tells.
-func (a *app) replyTask(id, ask string, allow bool) {
-	if item := a.task(id); item != nil && item.run != nil && (!allow || item.pathReady(ask)) && item.run.Allow(ask, allow) == nil {
-		a.panelAnswered()
 	}
 }
 
@@ -530,7 +531,7 @@ func (a *app) tasksPageModel(now time.Time) tasksViewState {
 		Query:          a.tasksUI.query, Limit: a.tasksUI.shown, Sent: a.tasksUI.sent, InPanel: a.panel.overList(),
 		Missing: a.tasks.missing, NoKey: a.tasks.noKey, Told: f.TaskTold, SGLive: a.tasks.sglive, Setup: a.tasks.setup,
 		Sending: a.tasks.sending, Problem: a.tasks.problem, Now: now,
-		Dir: a.tasksDir(), Home: a.homeDir, Ask: f.TaskAsk, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
+		Dir: a.tasksDir(), Home: a.homeDir, Ask: settings.TaskMode(f.TaskPermission) == settings.TaskAutomatic, Keys: f.Task.Keys, Trigger: f.Task.Trigger, Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0],
 		Draft: a.tasksUI.draft, To: a.tasks.to, NewDraft: a.tasks.newDraft != nil, Selection: a.tasks.selection,
 	}
 	a.taskModelInput(&input)

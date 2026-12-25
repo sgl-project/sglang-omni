@@ -7,6 +7,14 @@ func TestMailReasons(t *testing.T) {
 		input, reason string
 		want          bool
 	}{
+		{`{"action":"read","url":"https://example.org/page"`, "voxt-browser-read:https://example.org", false},
+		{`{"action":"read","url":"https://example.org/page"}{}`, "voxt-browser-read:https://example.org", false},
+		{`{"action":"read","url":"https://EXAMPLE.org:443/page"}`, "voxt-browser-read:https://example.org", true},
+		{`{"action":"read","url":"http://localhost:8200/page"}`, "voxt-browser-read:http://localhost:8200", true},
+		{`{"action":"read","url":"https://example.org.evil.invalid/"}`, "voxt-browser-read:https://example.org", false},
+		{`{"action":"read","url":"https://example.org:8443/"}`, "voxt-browser-read:https://example.org", false},
+		{`{"action":"read","url":"https://user@example.org/"}`, "voxt-browser-read:https://example.org", false},
+		{`{"action":"click","url":"https://example.org/"}`, "voxt-browser-read:https://example.org", false},
 		{`{"action":"open","url":"https://mail.google.com/"}`, "voxt-mail-login", false},
 		{`{"action":"read","url":"https://mail.google.com.evil.invalid/"}`, "voxt-mail-login", false},
 		{`{"action":"read","url":"https://mail.google.com/"}`, "voxt-mail-login", true},
