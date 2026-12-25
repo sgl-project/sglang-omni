@@ -35,7 +35,7 @@ TEACHER_NORMALIZATION_EPSILON = 1e-7
 TEACHER_FRAME_STACK = 2
 # Each codec frame averages the teacher frames under a centered window this many codec frames wide.
 SEMANTIC_WINDOW_RATIO = 2.0
-# Zero-padding teacher frames kept one for one after the longest clip of a lane batch; they cover the attention's 8 right distances and the last codec frame's window.
+# Zero-padding teacher frames kept one for one after a lane's own frames; they cover the attention's 8 right distances and the last codec frame's window.
 PADDING_GUARD_FRAMES = 16
 # The rest of a lane's zero padding runs as every this many frames of it.
 PADDING_STRIDE = 4
@@ -54,6 +54,11 @@ CONVOLUTION_BLOCK_FRAMES = 64
 # note (zhaochenyang20): with 64-frame blocks, 64 channels and 8 warps ran a layer's GLU and depthwise convolution in 9.0 us against 9.4 us for 4 warps, 9.8-11.2 us for 32 channels and 10.1-33.5 us for 128 (999-frame lane, CUDA graph replay, one H100).
 CONVOLUTION_BLOCK_CHANNELS = 64
 CONVOLUTION_WARPS = 8
+
+
+def ceil_divide(numerators: torch.Tensor, denominator: int) -> torch.Tensor:
+    """The integer quotients rounded up."""
+    return -(-numerators // denominator)
 
 
 class W2vBertSemanticFeatures(nn.Module):
@@ -178,13 +183,13 @@ class W2vBertSemanticFeatures(nn.Module):
     def teacher_states(
         self,
         input_features: torch.Tensor,
-        weighted_start: int,
-        weighted_stride: int,
-        weighted_frame_count: float,
+        weighted_starts: torch.Tensor,
+        attended_frame_counts: torch.Tensor,
+        weighted_log_counts: torch.Tensor,
     ) -> torch.Tensor:
-        """(batch, teacher frames, hidden) float32 last hidden states of (batch, teacher frames, 160) bfloat16 features; frames from weighted_start on lie weighted_stride lane frames apart and each count weighted_frame_count times in the attention.
+        """(batch, teacher frames, hidden) float32 last hidden states of (batch, teacher frames, 160) bfloat16 features. Each row attends its first attended_frame_counts frames; those from its weighted_starts on lie PADDING_STRIDE lane frames apart and each count exp(weighted_log_counts) times.
 
-        The teacher's bf16 autocast pass with every lane frame attended: norms in float32, projections and convolutions in bfloat16, and a residual stream that is bfloat16 in the first layer and float32 after its final norm. Non-CUDA features run the attention and the gated convolution in torch ops.
+        The teacher's bf16 autocast pass: norms in float32, projections and convolutions in bfloat16, and a residual stream that is bfloat16 in the first layer and float32 after its final norm. Non-CUDA features run the attention and the gated convolution in torch ops.
         """
         # note (zhaochenyang20): fused norms, attention and depthwise convolution took one lane's semantic features from 9.6 ms to 3.1 ms of CUDA graph replay on one H100.
         projection = self.teacher.feature_projection
@@ -194,7 +199,6 @@ class W2vBertSemanticFeatures(nn.Module):
         hidden_states = projection.projection(normalized_features)
         batch_size, frame_count, hidden_size = hidden_states.shape
         layers = self.teacher.encoder.layers
-        weighted_log_count = math.log(weighted_frame_count)
         _, normalized_states, _ = residual_layer_norm(
             hidden_states, layers[0].ffn1_layer_norm, torch.bfloat16
         )
@@ -229,9 +233,10 @@ class W2vBertSemanticFeatures(nn.Module):
                     attention_output.stride(0),
                     attention_output.stride(1),
                     attention.scaling,
-                    weighted_start,
-                    weighted_stride,
-                    weighted_log_count,
+                    PADDING_STRIDE,
+                    weighted_starts,
+                    attended_frame_counts,
+                    weighted_log_counts,
                     HEAD_COUNT=attention.num_heads,
                     HEAD_SIZE=attention.head_size,
                     LEFT_DISTANCES=attention.left_max_position_embeddings,
@@ -249,24 +254,29 @@ class W2vBertSemanticFeatures(nn.Module):
                     batch_size, frame_count, 3, attention.num_heads, attention.head_size
                 ).permute(2, 0, 3, 1, 4)
                 positions = torch.arange(frame_count, device=normalized_states.device)
-                lane_positions = positions + (positions - weighted_start).clamp(
-                    min=0
-                ) * (weighted_stride - 1)
+                lane_positions = positions + (
+                    positions - weighted_starts[:, None]
+                ).clamp(min=0) * (PADDING_STRIDE - 1)
                 distance_indices = (
-                    lane_positions[None, :] - lane_positions[:, None]
+                    lane_positions[:, None, None, :] - lane_positions[:, None, :, None]
                 ).clamp(
                     -attention.left_max_position_embeddings,
                     attention.right_max_position_embeddings,
                 ) + attention.left_max_position_embeddings
+                key_log_weights = torch.where(
+                    positions >= weighted_starts[:, None],
+                    weighted_log_counts[:, None],
+                    0.0,
+                ).masked_fill(positions >= attended_frame_counts[:, None], -math.inf)
                 position_bias = (
                     (query @ attention.distance_embedding.weight.T)
                     .float()
-                    .gather(-1, distance_indices.expand(*query.shape[:2], -1, -1))
+                    .gather(-1, distance_indices.expand(-1, query.shape[1], -1, -1))
                 )
                 probabilities = (
                     (query.float() @ key.float().transpose(-1, -2) + position_bias)
                     * attention.scaling
-                    + (positions >= weighted_start) * weighted_log_count
+                    + key_log_weights[:, None, None, :]
                 ).softmax(dim=-1)
                 attention_output = (
                     (probabilities.to(value.dtype) @ value)
@@ -351,9 +361,13 @@ class W2vBertSemanticFeatures(nn.Module):
 
     @torch.inference_mode()
     def forward(
-        self, teacher_waveform: torch.Tensor, frame_count: int, audio_frame_count: int
+        self,
+        teacher_waveform: torch.Tensor,
+        frame_count: int,
+        output_frame_count: int,
+        audio_frame_counts: torch.Tensor,
     ) -> torch.Tensor:
-        """Map (B, samples) 16 kHz device waveforms of frame_count codec frames, silent from audio_frame_count on, to the (B, hidden, audio_frame_count) float32 features of the frames before that.
+        """Map (B, samples) 16 kHz device waveforms of frame_count codec frames, each silent from its audio_frame_counts (B,) on, to the (B, hidden, output_frame_count) float32 features of the frames before output_frame_count, which no row's audio passes.
 
         Each codec frame box-averages the teacher states under a centered window; its edges fall on fractional teacher frames, so boundary frames count in proportion to their overlap, via prefix sums.
         """
@@ -362,25 +376,33 @@ class W2vBertSemanticFeatures(nn.Module):
         input_features = filterbank_features.to(torch.bfloat16)
         lane_teacher_frames = input_features.shape[1]
         ratio = lane_teacher_frames / frame_count
-        # Every attended padding frame past the guard has nearly the same states, so a few of them, each counted several times by the attention, stand for all of them.
-        weighted_start = math.ceil(audio_frame_count * ratio) + PADDING_GUARD_FRAMES
-        padding_frame_count = lane_teacher_frames - weighted_start
-        if padding_frame_count > PADDING_STRIDE:
-            tail_frame_count = math.ceil(padding_frame_count / PADDING_STRIDE)
-            teacher_hidden_states = self.teacher_states(
-                input_features[:, : weighted_start + tail_frame_count].contiguous(),
-                weighted_start,
-                PADDING_STRIDE,
-                padding_frame_count / tail_frame_count,
-            )
-        else:
-            teacher_hidden_states = self.teacher_states(
-                input_features, lane_teacher_frames, 1, 1.0
-            )
+        # Every attended padding frame past the guard has nearly the same states, so a few of them, each counted several times by the attention, stand for all of them. Each row's own audio places them, so its codes do not depend on the rows beside it.
+        weighted_starts = (
+            ceil_divide(audio_frame_counts * lane_teacher_frames, frame_count)
+            + PADDING_GUARD_FRAMES
+        ).clamp(max=lane_teacher_frames)
+        padding_frame_counts = lane_teacher_frames - weighted_starts
+        weighted_frame_counts = ceil_divide(padding_frame_counts, PADDING_STRIDE)
+        # The attended frames of a row whose audio fills the output, the most of any row.
+        longest_weighted_start = min(
+            math.ceil(output_frame_count * ratio) + PADDING_GUARD_FRAMES,
+            lane_teacher_frames,
+        )
+        longest_frame_count = longest_weighted_start + math.ceil(
+            (lane_teacher_frames - longest_weighted_start) / PADDING_STRIDE
+        )
+        teacher_hidden_states = self.teacher_states(
+            input_features[:, :longest_frame_count].contiguous(),
+            weighted_starts,
+            weighted_starts + weighted_frame_counts,
+            (
+                padding_frame_counts.clamp(min=1) / weighted_frame_counts.clamp(min=1)
+            ).log(),
+        )
         teacher_hidden_states = teacher_hidden_states.transpose(1, 2)
         teacher_frame_count = teacher_hidden_states.shape[-1]
         centers = (
-            torch.arange(audio_frame_count, device=device, dtype=torch.float32) + 0.5
+            torch.arange(output_frame_count, device=device, dtype=torch.float32) + 0.5
         ) * ratio
         half_width = 0.5 * SEMANTIC_WINDOW_RATIO * ratio
         window_bounds = torch.stack([centers - half_width, centers + half_width]).clamp(

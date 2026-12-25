@@ -10,11 +10,18 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from transformers import Wav2Vec2BertConfig, Wav2Vec2BertModel
 
-from sglang_omni.models.zonos3.components.codec import CODEBOOK_COUNT
+from sglang_omni.models.zonos3.components.codec import CODEBOOK_COUNT, SAMPLE_RATE_HZ
 from sglang_omni.models.zonos3.components.codec_encoder import (
+    LANE_FRAMES,
+    TEACHER_LANE_SAMPLES,
     ReferenceLane,
     Zonos3CodecEncoder,
+    lane_bucket_frames,
+)
+from sglang_omni.models.zonos3.components.semantic_features import (
+    W2vBertSemanticFeatures,
 )
 from sglang_omni.models.zonos3.prompt import (
     PendingReferenceEncode,
@@ -26,6 +33,8 @@ from tests.unit_test.fixtures.accelerator import require_cuda
 MAX_ENCODE_ROWS = 4
 FRAME_COUNT = 3
 WAIT_SECONDS = 30
+# Placing the padding cutoff by the batch's longest lane moves the random teacher's features by up to 9e-3.
+FEATURE_TOLERANCE = 1e-3
 
 
 def build_lanes(
@@ -129,3 +138,70 @@ def test_references_that_wait_for_an_encode_share_the_next_one(
         for error in errors[encoded_count:]
     )
     assert not hook.pending_encodes and not hook.is_encoding
+
+
+@pytest.fixture(scope="module")
+def semantic_features(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> W2vBertSemanticFeatures:
+    """The teacher's feature extraction around a small random model."""
+    teacher_directory = tmp_path_factory.mktemp("teacher")
+    torch.manual_seed(0)
+    Wav2Vec2BertModel(
+        Wav2Vec2BertConfig(
+            hidden_size=64,
+            num_hidden_layers=2,
+            num_attention_heads=2,
+            intermediate_size=128,
+        )
+    ).save_pretrained(teacher_directory)
+    return W2vBertSemanticFeatures(teacher_directory, SAMPLE_RATE_HZ)
+
+
+def padded_noise(frame_counts: tuple[int, ...]) -> torch.Tensor:
+    """(B, TEACHER_LANE_SAMPLES) lanes: noise for each row's frame count, then silence."""
+    waveforms = torch.zeros(len(frame_counts), TEACHER_LANE_SAMPLES)
+    for waveform, frame_count in zip(waveforms, frame_counts):
+        sample_count = frame_count * TEACHER_LANE_SAMPLES // LANE_FRAMES
+        waveform[:sample_count] = 0.1 * torch.randn(
+            sample_count, generator=torch.Generator().manual_seed(frame_count)
+        )
+    return waveforms
+
+
+@pytest.mark.parametrize("frame_counts", [(45, 150), (36, 36)])
+def test_a_lane_has_the_features_it_has_alone(
+    semantic_features: W2vBertSemanticFeatures, frame_counts: tuple[int, int]
+) -> None:
+    features = semantic_features.cpu()
+    together, alone = (
+        features(
+            padded_noise(counts),
+            LANE_FRAMES,
+            lane_bucket_frames(max(counts), len(counts)),
+            torch.tensor(counts),
+        )[0, :, : frame_counts[0]]
+        for counts in (frame_counts, frame_counts[:1])
+    )
+    torch.testing.assert_close(together, alone, rtol=0, atol=FEATURE_TOLERANCE)
+
+
+@pytest.mark.accelerator
+def test_cuda_teacher_places_each_rows_own_padding(
+    semantic_features: W2vBertSemanticFeatures,
+) -> None:
+    require_cuda()
+    features = semantic_features.cuda()
+    # Lone lanes are not compared here: another batch shape rounds bfloat16 products differently.
+    in_order, swapped = (
+        features(
+            padded_noise(counts).cuda(),
+            LANE_FRAMES,
+            lane_bucket_frames(max(counts), len(counts)),
+            torch.tensor(counts, device="cuda"),
+        )
+        for counts in ((45, 150), (150, 45))
+    )
+    torch.testing.assert_close(
+        in_order, swapped.flip(0), rtol=0, atol=FEATURE_TOLERANCE
+    )

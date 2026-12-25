@@ -13,7 +13,7 @@ def attention_key_block(
     key_pointers,
     value_pointers,
     key_positions,
-    frame_count,
+    key_count,
     position_bias,
     running_max,
     running_sum,
@@ -23,7 +23,7 @@ def attention_key_block(
     key_log_weight,
 ):
     """One key block of the online softmax; position_bias is the block's unscaled bias, or its per-query column. Keys from weighted_start on count exp(key_log_weight) times."""
-    is_key = key_positions < frame_count
+    is_key = key_positions < key_count
     key = tl.load(key_pointers, mask=is_key[None, :], other=0.0)
     scores = (tl.dot(query, key) + position_bias) * scaling + tl.where(
         key_positions >= weighted_start, key_log_weight, 0.0
@@ -51,9 +51,10 @@ def relative_key_attention_kernel(
     output_batch_stride,
     output_frame_stride,
     scaling,
-    weighted_start,
     weighted_stride,
-    key_log_weight,
+    weighted_starts_pointer,
+    key_counts_pointer,
+    key_log_weights_pointer,
     HEAD_COUNT: tl.constexpr,
     HEAD_SIZE: tl.constexpr,
     LEFT_DISTANCES: tl.constexpr,
@@ -64,7 +65,7 @@ def relative_key_attention_kernel(
 ):
     """Softmax((q k^T + bias) * scaling) v for one (batch, head, query block) of fused (frames, 3 * hidden) projections.
 
-    The bias of query i and key j is the query's bfloat16 dot product with the distance embedding at clamp(j - i, -LEFT, RIGHT); key blocks wholly past either clamp add the query's edge logit, and only the band's blocks gather. Keys from weighted_start on each stand for exp(key_log_weight) equal frames.
+    The bias of query i and key j is the query's bfloat16 dot product with the distance embedding at clamp(j - i, -LEFT, RIGHT); key blocks wholly past either clamp add the query's edge logit, and only the band's blocks gather. Each batch row reads its own first key_count frames as keys; those from its weighted_start on lie weighted_stride lane frames apart and each stand for exp(key_log_weight) equal frames.
     """
     query_block = tl.program_id(0)
     batch_head_index = tl.program_id(1)
@@ -76,6 +77,9 @@ def relative_key_attention_kernel(
     block_keys = tl.arange(0, BLOCK_KEYS)
     distances = tl.arange(0, DISTANCE_BLOCK)
     is_query = query_positions < frame_count
+    weighted_start = tl.load(weighted_starts_pointer + batch_index).to(tl.int32)
+    key_count = tl.load(key_counts_pointer + batch_index).to(tl.int32)
+    key_log_weight = tl.load(key_log_weights_pointer + batch_index)
     head_offset = (
         batch_index.to(tl.int64) * states_batch_stride + head_index * HEAD_SIZE
     )
@@ -138,7 +142,7 @@ def relative_key_attention_kernel(
     band_end = tl.minimum(
         tl.cdiv(query_start + BLOCK_QUERIES - 1 + RIGHT_DISTANCES, BLOCK_KEYS)
         * BLOCK_KEYS,
-        tl.cdiv(frame_count, BLOCK_KEYS) * BLOCK_KEYS,
+        tl.cdiv(key_count, BLOCK_KEYS) * BLOCK_KEYS,
     )
     for key_start in range(0, band_start, BLOCK_KEYS):
         running_max, running_sum, accumulator = attention_key_block(
@@ -146,7 +150,7 @@ def relative_key_attention_kernel(
             key_pointers + key_start * states_frame_stride,
             value_pointers + key_start * states_frame_stride,
             key_start + block_keys,
-            frame_count,
+            key_count,
             left_logits[:, None],
             running_max,
             running_sum,
@@ -175,7 +179,7 @@ def relative_key_attention_kernel(
             key_pointers + key_start * states_frame_stride,
             value_pointers + key_start * states_frame_stride,
             key_positions,
-            frame_count,
+            key_count,
             tl.gather(distance_logits, distance_indices, 1),
             running_max,
             running_sum,
@@ -184,13 +188,13 @@ def relative_key_attention_kernel(
             weighted_start,
             key_log_weight,
         )
-    for key_start in range(band_end, frame_count, BLOCK_KEYS):
+    for key_start in range(band_end, key_count, BLOCK_KEYS):
         running_max, running_sum, accumulator = attention_key_block(
             query,
             key_pointers + key_start * states_frame_stride,
             value_pointers + key_start * states_frame_stride,
             key_start + block_keys,
-            frame_count,
+            key_count,
             right_logits[:, None],
             running_max,
             running_sum,

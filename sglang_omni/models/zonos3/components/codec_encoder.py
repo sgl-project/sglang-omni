@@ -114,14 +114,20 @@ class ReferenceLane:
     output_start_frame: int
     output_end_frame: int
 
+    @property
+    def frame_count(self) -> int:
+        """The lane's frames before its padding."""
+        return self.output_end_frame - self.source_frame
+
 
 @dataclass(kw_only=True)
 class ReferenceEncodeGraph:
-    """A captured (row count, lane length bucket): replay reads the rows' waveforms and writes their codes in place."""
+    """A captured (row count, lane length bucket): replay reads the rows' waveforms and frame counts and writes their codes in place."""
 
     graph: ReplayableGraph
     internal_waveform: torch.Tensor
     teacher_waveform: torch.Tensor
+    lane_frame_counts: torch.Tensor
     codes: torch.Tensor
 
 
@@ -269,9 +275,12 @@ class Zonos3CodecEncoder(nn.Module):
         return encoder
 
     def lane_codes(
-        self, internal_waveform: torch.Tensor, teacher_waveform: torch.Tensor
+        self,
+        internal_waveform: torch.Tensor,
+        teacher_waveform: torch.Tensor,
+        lane_frame_counts: torch.Tensor,
     ) -> torch.Tensor:
-        """(B, 10, bucket frames) codes of B lanes' device waveforms; each teacher waveform always spans the whole lane."""
+        """(B, 10, bucket frames) codes of B lanes' device waveforms, whose own frames lane_frame_counts (B,) gives; each teacher waveform always spans the whole lane."""
         device_type = internal_waveform.device.type
         assert self.rotary_cos is not None and self.rotary_signed_sin is not None
         with torch.autocast(device_type, dtype=torch.bfloat16, cache_enabled=False):
@@ -301,7 +310,7 @@ class Zonos3CodecEncoder(nn.Module):
                     uses_flash_attention=self.uses_flash_attention,
                 )
         semantic_states = self.semantic_features(
-            teacher_waveform, LANE_FRAMES, hidden_states.shape[-1]
+            teacher_waveform, LANE_FRAMES, hidden_states.shape[-1], lane_frame_counts
         )
         with torch.autocast(device_type, dtype=torch.bfloat16, cache_enabled=False):
             semantic_states = self.semantic_encoder(semantic_states)
@@ -340,18 +349,26 @@ class Zonos3CodecEncoder(nn.Module):
                     teacher_waveform = torch.zeros(
                         row_count, TEACHER_LANE_SAMPLES, device=device
                     )
+                    lane_frame_counts = torch.full(
+                        (row_count,), bucket_frames, device=device
+                    )
                     graph_stream.wait_stream(current_stream)
                     with device_module.stream(graph_stream):
-                        self.lane_codes(internal_waveform, teacher_waveform)
+                        self.lane_codes(
+                            internal_waveform, teacher_waveform, lane_frame_counts
+                        )
                     current_stream.wait_stream(graph_stream)
                     with graph_backend.capture(
                         pool=graph_pool, stream=graph_stream, thread_local_errors=True
                     ) as graph:
-                        codes = self.lane_codes(internal_waveform, teacher_waveform)
+                        codes = self.lane_codes(
+                            internal_waveform, teacher_waveform, lane_frame_counts
+                        )
                     self.encode_graphs[row_count, bucket_frames] = ReferenceEncodeGraph(
                         graph=graph,
                         internal_waveform=internal_waveform,
                         teacher_waveform=teacher_waveform,
+                        lane_frame_counts=lane_frame_counts,
                         codes=codes,
                     )
             self.max_encode_rows = max(row_counts)
@@ -437,9 +454,13 @@ class Zonos3CodecEncoder(nn.Module):
             teacher_waveform = torch.zeros(
                 lane_count, TEACHER_LANE_SAMPLES, device=device
             )
+            lane_frame_counts = torch.empty(
+                lane_count, dtype=torch.int64, device=device
+            )
         else:
             internal_waveform = encode_graph.internal_waveform
             teacher_waveform = encode_graph.teacher_waveform
+            lane_frame_counts = encode_graph.lane_frame_counts
         for row, lane in enumerate(lanes):
             sample_count = lane.internal_waveform.shape[1]
             internal_waveform[row, :sample_count].copy_(lane.internal_waveform[0])
@@ -448,8 +469,11 @@ class Zonos3CodecEncoder(nn.Module):
             else:
                 pass
             teacher_waveform[row].copy_(lane.teacher_waveform[0])
+            lane_frame_counts[row].fill_(lane.frame_count)
         if encode_graph is None:
-            return self.lane_codes(internal_waveform, teacher_waveform)
+            return self.lane_codes(
+                internal_waveform, teacher_waveform, lane_frame_counts
+            )
         else:
             encode_graph.graph.replay()
             return encode_graph.codes[:lane_count]
