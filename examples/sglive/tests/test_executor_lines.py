@@ -1129,6 +1129,11 @@ SELECT = """<body style="margin:0"><label style="position:absolute;left:540px;to
 <select id=plan><option>Free</option><option>Pro</option></select></label></body>"""
 FIELDS = """<body style="margin:0"><input id=first autofocus><input id=second></body>"""
 SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="left = 1">Unsubscribe</button></body>"""
+SHADOW_SEARCH = """<div id=host></div><script>
+const root = host.attachShadow({mode:'open'});
+root.innerHTML = '<input><button onclick="window.pressed=1">Apply</button>';
+root.querySelector('input').focus();
+</script>"""
 
 
 @pytest.mark.parametrize(
@@ -1147,6 +1152,13 @@ SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="le
         (FIELDS, "second.focus()", "append Ada", "second.value", ""),
         (SEARCH, "leave.focus()", "enter", "window.left || 0", 0),
         (SEARCH, "leave.focus()", "key Enter", "window.left || 0", 0),
+        (
+            SHADOW_SEARCH,
+            "host.shadowRoot.querySelector('button').focus()",
+            "enter",
+            "window.pressed || 0",
+            0,
+        ),
     ],
 )
 @pytest.mark.parametrize("changed", [False, True])
