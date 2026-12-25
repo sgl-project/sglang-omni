@@ -496,6 +496,45 @@ class TestSseParsing:
         }
         assert recorder.error is None
 
+    @pytest.mark.parametrize(
+        "second_done",
+        [b'data: {"type":"speech.audio.done","duration":9}', b"data: [DONE]"],
+    )
+    def test_duplicate_done_preserves_first_completion(
+        self, sender, tmp_path: Path, second_done: bytes
+    ) -> None:
+        """Duplicate completion events must not overwrite the first metadata."""
+        config = make_config(
+            tmp_path, "--stream-format", "sse", "--response-format", "pcm"
+        )
+        recorder = StreamRecorder(
+            config, sequence=0, request_id="r", sample_id="s", text="t", warmup=False
+        )
+        recorder.start_response(200, {})
+        recorder.mark_sent(0.0)
+        audio = base64.b64encode(pcm(1.0))
+        sender.handle_sse_frame(
+            recorder,
+            b'data: {"type":"speech.audio.delta","audio":"' + audio + b'"}',
+            0.1,
+        )
+        sender.handle_sse_frame(
+            recorder,
+            b'data: {"type":"speech.audio.done","duration":1,"usage":{"total_tokens":7}}',
+            0.2,
+        )
+        sender.handle_sse_frame(recorder, b": keepalive", 0.3)
+        sender.handle_sse_frame(recorder, second_done, 0.4)
+        recorder.mark_completed(0.5)
+        record = recorder.finalize(load_start=0.0)
+
+        assert not record.is_success
+        assert record.broken_reasons == ["duplicate_done_event"]
+        assert record.audio_bytes == BYTES_PER_SECOND
+        assert record.server_duration_s == 1
+        assert record.usage == {"total_tokens": 7}
+        assert record.chunk_count == 3
+
     def test_handle_sse_error_and_malformed_frames(
         self, sender, tmp_path: Path
     ) -> None:
