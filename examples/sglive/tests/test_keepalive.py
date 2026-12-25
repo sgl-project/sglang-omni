@@ -54,10 +54,10 @@ def test_pause_between_requests_keeps_the_connection(
     assert connections == 1
 
 
-def test_a_proxy_never_gets_what_is_for_this_mac(
+def test_a_proxy_never_gets_what_is_for_this_machine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With a proxy, the speech and the secret address of the recognizer in Voxt went to it."""
+    """With a proxy, the speech for a recognizer on this machine went to it."""
 
     async def run() -> None:
         def listen(paths: list[str]) -> asyncio.Future[asyncio.Server]:

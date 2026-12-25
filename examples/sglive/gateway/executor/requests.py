@@ -21,10 +21,12 @@ from pydantic import JsonValue
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
 UPLOAD_IDS = itertools.count(1)
-# The mounts of every HTTP client. A proxy, which Python also reads from the settings of macOS, must get neither what is
-# meant for this Mac nor the secret address of a supervisor.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Note (Jiaxin Deng): the mounts of every HTTP client. Python also reads the proxy from the settings of macOS, but not that
+# loopback goes around it, so the proxy got the speech and the screen meant for a server on this machine.
 DIRECT_LOOPBACK: dict[str, None] = {
-    f"all://{host}": None for host in ("127.0.0.1", "localhost", "[::1]")
+    f"all://[{host}]" if ":" in host else f"all://{host}": None
+    for host in LOOPBACK_HOSTS
 }
 
 
