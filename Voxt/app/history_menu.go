@@ -22,7 +22,7 @@ func entryMenu(c *ui.Context, row ui.Element, state *historyRowViewState, action
 		if menu.Item(i18n.T("Show details")).Chosen() {
 			details()
 		}
-		if state.CanReveal && menu.Item(i18n.T("Show recording in Finder")).Chosen() {
+		if state.CanReveal && menu.Item(i18n.Platform("Show recording in Finder", "Show recording in File Explorer")).Chosen() {
 			actions.showHistoryRecording(state.ID)
 		}
 		if state.Retry.Available && menu.Item(state.Retry.Label).Disabled(state.Retry.Disabled).Chosen() {
