@@ -20,6 +20,9 @@ import numpy as np
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.scheduler_components.metrics_reporter import (
+    SchedulerMetricsReporter,
+)
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache import allocation_sizing
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
@@ -60,7 +63,8 @@ VectorT = TypeVar("VectorT", np.ndarray, torch.Tensor)
 
 def reserve_burst_kv() -> None:
     """Have SGLang keep KV allocated for whole bursts past a request's committed tokens.
-    Call before it sizes the pools."""
+    Call before it sizes the pools and before OmniScheduler is imported: its admission
+    checks take the reserve by name."""
     round_reserve = allocation_sizing.get_decode_reserve
     if hasattr(round_reserve, "burst_rounds"):
         return
@@ -174,6 +178,7 @@ class DecodeBurstRunner:
         write_draft_kv: WriteDraftKV,
         req_to_token: torch.Tensor,
         backend: DeviceGraphBackend,
+        metrics_reporter: SchedulerMetricsReporter,
         rounds: int = DECODE_BURST_ROUNDS,
     ) -> None:
         self.target_runner = target_runner
@@ -183,6 +188,7 @@ class DecodeBurstRunner:
         self.write_draft_kv = write_draft_kv
         self.req_to_token = req_to_token
         self.backend = backend
+        self.metrics_reporter = metrics_reporter
         self.rounds = rounds
         self.device = req_to_token.device
         self.draft_count = draft_sampler.gamma
@@ -515,6 +521,8 @@ class DecodeBurstRunner:
         one's last round, whose count is left in correct_drafts: SGLang records the
         result as one verify. A request's last round is the one that ends it."""
         requests, result = self.uncounted.popleft()
+        # The server's counters take the tokens of every row and round.
+        self.metrics_reporter.spec_num_forward_ct += (self.rounds - 1) * len(requests)
         output = result.next_token_ids.view(len(requests), -1).tolist()
         for row, (request, values) in enumerate(zip(requests, output, strict=True)):
             if request.finished():
