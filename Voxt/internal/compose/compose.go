@@ -366,9 +366,6 @@ func Build(in Input) (Output, error) {
 		}
 	}
 	dictionary := addDictionary(in, add)
-	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
-		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
-	}
 	out := Output{Language: set}
 	in.Glossary = in.glossary()
 	g := Glossary(in.Glossary, in.Instruction+"\n"+in.Text+"\n"+in.Typed, set)
@@ -383,6 +380,9 @@ func Build(in Input) (Output, error) {
 		if g != "" {
 			out.Glossary = wrap("glossary", g)
 		}
+	}
+	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
+		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
 	}
 	switch {
 	case in.Task == Rewrite && in.Answer:

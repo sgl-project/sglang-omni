@@ -27,7 +27,6 @@ const (
 	layerRules   = "rules"
 	layerCleanup = "cleanup"
 	layerAbout   = "about"
-	layerNotes   = "notes"
 	layerApp     = "app"
 	layerWords   = "words"
 	layerSaid    = "said"
@@ -94,29 +93,7 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 	}
 	add(rules)
 
-	words := labLayerViewState{ID: layerWords, Title: translator.T("Dictionary"), Text: translator.T("Names and words, spelled the way you want")}
-	var names []string
-	for _, term := range input.Terms {
-		if term.Enabled {
-			names = append(names, term.Term)
-		}
-	}
-	words.Value = translator.N(len(names), "%d word", "%d words", len(names))
-	if len(names) > 0 {
-		words.Text = strings.Join(names, translator.T(", "))
-	}
-	if !prefs.Dictionary.Enabled || !prefs.Dictionary.Glossary {
-		words.Value = off
-	}
-	words.Unsent = len(names) == 0 || words.Value == off
-	words.Value = dictionaryInUse(translator, prefs, words.Value, len(names) > 0 && words.Value != off)
-	notes := labLayerViewState{ID: layerNotes, Title: translator.T("Personal dictionary"), Value: translator.T("Every feature"), Text: prefs.Dictionary.Notes}
-	if strings.TrimSpace(notes.Text) == "" {
-		notes.Text = translator.T("Sent with every feature’s rules")
-	} else if session.PromptDictionary(prefs) == "" {
-		notes.Value = off
-	}
-	notes.Unsent = session.PromptDictionary(prefs) == ""
+	words := labDictionaryLayer(translator, prefs, input.Terms)
 	said := labLayerViewState{ID: layerSaid, Title: translator.T("The user’s words"), Value: translator.T("Each time"), Text: strings.TrimSpace(input.Selected + "\n\n" + input.Said), Fixed: true}
 
 	switch input.Feature {
@@ -131,7 +108,6 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 		}
 		add(about)
 		add(words)
-		add(notes)
 		said.Title = translator.T("The transcript")
 		add(said)
 		return layers
@@ -143,13 +119,37 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 		}
 		add(cleanup)
 	}
-	add(notes)
+	add(words)
 	if !prefs.Features.IsHidden(settings.HideAppEnhancement) {
 		add(labAppLayer(translator, input))
 	}
-	add(words)
 	add(said)
 	return layers
+}
+
+// labDictionaryLayer is both dictionaries, the personal one and the words:
+// what of the two is sent.
+func labDictionaryLayer(translator *i18n.Translator, prefs settings.Settings, terms []store.Term) labLayerViewState {
+	layer := labLayerViewState{ID: layerWords, Title: translator.T("Dictionary"), Text: strings.TrimSpace(session.PromptDictionary(prefs))}
+	var names []string
+	for _, term := range terms {
+		if term.Enabled {
+			names = append(names, term.Term)
+		}
+	}
+	sent := len(enabledTerms(prefs, terms)) > 0
+	if sent {
+		layer.Text = strings.TrimSpace(layer.Text + "\n\n" + strings.Join(names, translator.T(", ")))
+	}
+	layer.Value = translator.N(len(names), "%d word", "%d words", len(names))
+	if !prefs.Dictionary.Enabled || !prefs.Dictionary.Glossary {
+		layer.Value = translator.T("Off")
+	}
+	layer.Value = dictionaryInUse(translator, prefs, layer.Value, sent)
+	if layer.Unsent = layer.Text == ""; layer.Unsent {
+		layer.Text = translator.T("Names and words, spelled the way you want")
+	}
+	return layer
 }
 
 // labAppLayer is the app rule: the one the test is in, or how many there are.

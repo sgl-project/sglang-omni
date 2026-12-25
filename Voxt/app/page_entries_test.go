@@ -22,10 +22,10 @@ func TestPageEntries(t *testing.T) {
 		{"/settings/translate", []string{"Speech model", "AI service", "Instructions, words and app rules"}},
 		{"/settings/rewrite", []string{"Speech model", "AI service", "Instructions, words and app rules"}},
 		{"/settings/meetings", []string{"Speech model", "AI service"}},
-		{"/lab-transcribe", []string{"Rules for Transcribe", "Dictionary", "Personal dictionary"}},
-		{"/lab-translate", []string{"Rules for Translate", "Dictionary", "Personal dictionary"}},
-		{"/lab-rewrite", []string{"Rules for Ask", "Dictionary", "Personal dictionary"}},
-		{"/lab-meetings", []string{"Correction rules", "Dictionary", "Personal dictionary"}},
+		{"/lab-transcribe", []string{"Rules for Transcribe", "Dictionary"}},
+		{"/lab-translate", []string{"Rules for Translate", "Dictionary"}},
+		{"/lab-rewrite", []string{"Rules for Ask", "Dictionary"}},
+		{"/lab-meetings", []string{"Correction rules", "Dictionary"}},
 	}
 	for _, filled := range []bool{false, true} {
 		a, _, tt := newTestApp(t)

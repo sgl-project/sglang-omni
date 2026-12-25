@@ -59,7 +59,7 @@ func TestLabTestLeavesLayersOut(t *testing.T) {
 	a.setRules(appctx.Rules{Groups: []appctx.Group{group}})
 	a.updateSettings(func(s *settings.Settings) { s.AppEnhancement.Enabled = true })
 	u := a.labTestFor("transcribe")
-	if model := a.labTestModel("transcribe"); !slices.Equal(model.Apps, []string{"Any other app", "Chat"}) || len(model.Layers) != 6 {
+	if model := a.labTestModel("transcribe"); !slices.Equal(model.Apps, []string{"Any other app", "Chat"}) || len(model.Layers) != 5 {
 		t.Fatalf("apps %q, layers %+v", model.Apps, model.Layers)
 	}
 	u.preset = "Chat"
@@ -71,7 +71,7 @@ func TestLabTestLeavesLayersOut(t *testing.T) {
 		}
 		return out.System
 	}
-	marks := map[string]string{layerRules: "MY-RULES", layerNotes: "MY-NOTES", layerApp: "MY-APP-RULE", layerWords: "MY-WORD",
+	marks := map[string]string{layerRules: "MY-RULES", layerApp: "MY-APP-RULE", layerWords: "MY-WORD",
 		layerCleanup: strings.SplitN(compose.CleanupRules(compose.Input{MainLanguage: "en"}), "\n", 2)[0]}
 	all := sent()
 	for id, mark := range marks {
@@ -79,7 +79,7 @@ func TestLabTestLeavesLayersOut(t *testing.T) {
 			t.Errorf("%s is not sent: %q", id, all)
 		}
 		u.skipped = map[string]bool{id: true}
-		if got := sent(); strings.Contains(got, mark) {
+		if got := sent(); strings.Contains(got, mark) || id == layerWords && strings.Contains(got, "MY-NOTES") {
 			t.Errorf("%s is sent with its eye off", id)
 		}
 	}
@@ -196,12 +196,12 @@ func TestLabInstructionsList(t *testing.T) {
 	if !has(tt, "NOTES IN FULL") || !has(tt, "Hide the full text") {
 		t.Fatalf("full text: %q", tt.Texts())
 	}
-	clickControl(t, tt, "Include Personal dictionary when testing")
-	if a.lab.ui.sheet.open || !a.labTestFor("transcribe").skipped[layerNotes] {
+	clickControl(t, tt, "Include Rules for Transcribe when testing")
+	if a.lab.ui.sheet.open || !a.labTestFor("transcribe").skipped[layerRules] {
 		t.Error("the eye opened the row, or did nothing")
 	}
-	clickControl(t, tt, "Personal dictionary")
-	if !a.lab.ui.sheet.open || a.lab.ui.sheet.id != labNotes || !has(tt, "Sent after the rules of Transcribe, Translate, Ask and meetings") {
+	clickControl(t, tt, "Rules for Transcribe")
+	if !a.lab.ui.sheet.open || a.lab.ui.sheet.id != labRulesPrefix+"transcribe" {
 		t.Errorf("the row opened %+v", a.lab.ui.sheet)
 	}
 }

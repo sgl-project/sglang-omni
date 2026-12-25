@@ -136,11 +136,8 @@ func (a *app) labTestInput(feature string, u *llmDebugState) compose.Input {
 	if u.skipped[layerCleanup] {
 		in.Cleanup = false
 	}
-	if u.skipped[layerNotes] {
-		in.Dictionary = ""
-	}
 	if u.skipped[layerWords] {
-		in.Glossary = nil
+		in.Dictionary, in.Glossary = "", nil
 	}
 	return in
 }
@@ -155,11 +152,8 @@ func (a *app) runLabMeetingTest(feature string, u *llmDebugState, setup settings
 	if u.skipped[layerAbout] {
 		tc.Speech = ""
 	}
-	if u.skipped[layerNotes] {
-		tc.Notes = ""
-	}
 	if u.skipped[layerWords] {
-		tc.Terms = nil
+		tc.Notes, tc.Terms = "", nil
 	}
 	text, language, tuning := strings.TrimSpace(u.input), uitext.LangLabel(a.prefs.General.MainLanguage), a.prefs.Tuning.Meeting
 	u.running, u.res = true, nil

@@ -159,8 +159,6 @@ func labLayerText(feature, layer, rule string) string {
 			return feature
 		}
 		return labRulesPrefix + feature
-	case layerNotes:
-		return labNotes
 	case layerAbout:
 		return labAbout
 	case layerApp:

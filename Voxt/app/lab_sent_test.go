@@ -50,7 +50,7 @@ func TestLabFullTextIsWhatIsSent(t *testing.T) {
 			t.Errorf("%s is not in the list", layer.ID)
 		}
 	}
-	if unsent != 4 { // the clean-up rules, the user's own, the app rule, the words
+	if unsent != 3 { // the clean-up rules, both dictionaries, the app rule
 		t.Errorf("%d layers are not sent", unsent)
 	}
 
@@ -66,8 +66,57 @@ func TestLabFullTextIsWhatIsSent(t *testing.T) {
 		}
 	}
 	for _, mark := range []string{"MY-NOTES", "MY-WORD", "MY-APP-RULE"} {
-		if !hasExact(tt, mark) || !strings.Contains(request(), mark) {
+		if !has(tt, mark) || !strings.Contains(request(), mark) {
 			t.Errorf("%s does not show, or is not sent", mark)
+		}
+	}
+}
+
+// TestLabOneDictionary: every feature has both dictionaries in one layer,
+// whichever of them is in use, and lists its layers in the order sent.
+func TestLabOneDictionary(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	group := appctx.NewGroup("g1", "Chat")
+	group.Enabled, group.Prompt = true, "MY-APP-RULE"
+	group.Features.Transcribe, group.Features.Translate, group.Features.Rewrite = true, true, true
+	a.setRules(appctx.Rules{Groups: []appctx.Group{group}})
+	a.glossaryTerms = []store.Term{{Term: "MY-WORD", Enabled: true}}
+	for _, test := range []struct {
+		notes string
+		words bool
+		want  string
+	}{{"MY-NOTES", true, "MY-NOTES\n\nMY-WORD"}, {"MY-NOTES", false, "MY-NOTES"}, {"", true, "MY-WORD"}, {"", false, ""}} {
+		a.updateSettings(func(s *settings.Settings) {
+			s.AppEnhancement.Enabled, s.Dictionary.Notes, s.Dictionary.Glossary = true, test.notes, test.words
+		})
+		for _, feature := range []string{"transcribe", "translate", "rewrite", labCorrection} {
+			u := a.labTestFor(feature)
+			a.labTestModel(feature)
+			u.preset, u.input = "Chat", "write MY-WORD"
+			var dictionary []labLayerViewState
+			for _, layer := range a.labTestModel(feature).Layers {
+				if strings.Contains(layer.Title, "ictionary") {
+					dictionary = append(dictionary, layer)
+				}
+			}
+			if len(dictionary) != 1 || dictionary[0].Unsent != (test.want == "") || test.want != "" && dictionary[0].Text != test.want {
+				t.Errorf("%s: dictionary %+v, want %q", feature, dictionary, test.want)
+			}
+			if feature == labCorrection || test.want != "MY-NOTES\n\nMY-WORD" {
+				continue
+			}
+			out, err := compose.Build(a.labTestInput(feature, u))
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := -1
+			for _, mark := range []string{"MY-NOTES", "MY-WORD", "MY-APP-RULE"} {
+				at := strings.Index(out.System, mark)
+				if at <= last {
+					t.Errorf("%s: %s is not sent in the order shown:\n%s", feature, mark, out.System)
+				}
+				last = at
+			}
 		}
 	}
 }
