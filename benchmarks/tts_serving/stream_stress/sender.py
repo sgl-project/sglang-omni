@@ -320,37 +320,25 @@ async def read_raw_stream(
 async def read_sse_stream(
     response: aiohttp.ClientResponse, recorder: StreamRecorder
 ) -> None:
+    """Use the client read that completes each SSE frame as its arrival time."""
     buffer = bytearray()
-    pending_start_at: float | None = None
-    async for network_bytes, end_of_chunk in response.content.iter_chunks():
+    async for network_bytes in response.content.iter_any():
         observed_at = time.perf_counter()
-        if network_bytes:
-            if pending_start_at is None:
-                pending_start_at = observed_at
-            buffer.extend(network_bytes)
-        if not end_of_chunk:
-            continue
-        while True:
-            frame = pop_sse_frame(buffer)
-            if frame is None:
-                break
-            handle_sse_frame(recorder, frame, pending_start_at or observed_at)
-        pending_start_at = None
-    while True:
-        frame = pop_sse_frame(buffer)
-        if frame is None:
-            break
-        handle_sse_frame(recorder, frame, time.perf_counter())
+        search_start_byte = max(0, len(buffer) - 3)
+        buffer.extend(network_bytes)
+        while (frame := pop_sse_frame(buffer, search_start_byte)) is not None:
+            search_start_byte = 0
+            handle_sse_frame(recorder, frame, observed_at)
     if buffer.strip():
         recorder.fail("truncated_sse_frame", f"SSE tail left {len(buffer)} bytes")
 
 
-def pop_sse_frame(buffer: bytearray) -> bytes | None:
+def pop_sse_frame(buffer: bytearray, search_start_byte: int = 0) -> bytes | None:
     """Pop the earliest complete SSE frame, whichever separator ends it."""
     candidates = [
         (index, separator)
         for separator in (b"\r\n\r\n", b"\n\n")
-        if (index := buffer.find(separator)) >= 0
+        if (index := buffer.find(separator, search_start_byte)) >= 0
     ]
     if not candidates:
         return None
