@@ -8,8 +8,8 @@ from typing import Callable
 
 import numpy as np
 import torch
-import whisper
 from torchaudio.compliance import kaldi
+from transformers import WhisperFeatureExtractor
 
 from sglang_omni.models.fun_cosyvoice3.reference_encoders import (
     ReferenceResult,
@@ -89,6 +89,7 @@ class SpeechTokenizerV3:
         self.session = onnxruntime.InferenceSession(
             model_path, sess_options=option, providers=providers
         )
+        self.feature_extractor = WhisperFeatureExtractor(feature_size=128)
 
     def extract_speech_token(
         self, audio: np.ndarray, sample_rate: int = 16000
@@ -123,13 +124,20 @@ class SpeechTokenizerV3:
         else:
             pass
 
-        feat = whisper.log_mel_spectrogram(torch.from_numpy(audio), n_mels=128)
-        feat_len = feat.shape[2]
+        feat = self.feature_extractor(
+            audio[0],
+            sampling_rate=sample_rate,
+            padding=False,
+            truncation=False,
+            return_tensors="np",
+        )["input_features"]
         result = self.session.run(
             None,
             {
-                self.session.get_inputs()[0].name: feat.detach().cpu().numpy(),
-                self.session.get_inputs()[1].name: np.array([feat_len], dtype=np.int32),
+                self.session.get_inputs()[0].name: feat,
+                self.session.get_inputs()[1].name: np.array(
+                    [feat.shape[2]], dtype=np.int32
+                ),
             },
         )[0]
         return ReferenceResult(

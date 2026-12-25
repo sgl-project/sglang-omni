@@ -13,6 +13,7 @@ import torch
 import whisper
 from huggingface_hub import try_to_load_from_cache
 from torchaudio.compliance import kaldi
+from transformers import WhisperFeatureExtractor
 
 from sglang_omni.models.fun_cosyvoice3 import reference_encoders, utils
 from sglang_omni.models.fun_cosyvoice3.sglang_model import (
@@ -147,6 +148,30 @@ def test_cosyvoice3_reference_encoders_pin_onnx_providers(
         ["CPUExecutionProvider"],
     ]
     assert session_configs == [{}, {}, {"session.intra_op.allow_spinning": "0"}]
+
+
+@pytest.mark.parametrize("samples", [720, 64039, 480000])
+def test_onnx_speech_tokenizer_reads_whisper_features(samples: int) -> None:
+    """The features come from transformers because the CPU install leaves openai-whisper out."""
+    fed: dict[str, np.ndarray] = {}
+
+    def run(outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+        fed.update(inputs)
+        return [np.zeros((1, 2), dtype=np.int32)]
+
+    names = [types.SimpleNamespace(name=name) for name in ("feats", "feats_length")]
+    tokenizer = object.__new__(utils.SpeechTokenizerV3)
+    tokenizer.encoder = None
+    tokenizer.feature_extractor = WhisperFeatureExtractor(feature_size=128)
+    tokenizer.session = types.SimpleNamespace(get_inputs=lambda: names, run=run)
+    audio = np.random.default_rng(123).normal(0, 0.08, samples).astype(np.float32)
+
+    tokenizer.extract_speech_token(audio)
+
+    expected = whisper.log_mel_spectrogram(audio, n_mels=128)[None].numpy()
+    assert fed["feats"].dtype == np.float32
+    assert fed["feats_length"].tolist() == [expected.shape[2]]
+    np.testing.assert_allclose(fed["feats"], expected, rtol=0, atol=1e-5)
 
 
 def test_rotary_tables_can_appear_in_reverse_order(tmp_path: Path) -> None:

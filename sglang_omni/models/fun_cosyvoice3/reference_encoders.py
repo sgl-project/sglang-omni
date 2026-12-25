@@ -13,7 +13,7 @@ import torch
 from sglang.srt.utils import async_d2h
 from torch.nn import functional as F
 from torchaudio.compliance.kaldi import get_mel_banks
-from whisper.audio import mel_filters
+from transformers import WhisperFeatureExtractor
 
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph, batch_capture
@@ -284,7 +284,8 @@ class TorchReferenceEncoder:
             self.filters = F.pad(banks, (0, 1)).to(device)
             self.window = torch.hann_window(WINDOW, periodic=False).pow(0.85).to(device)
         else:
-            self.filters = mel_filters(device, 128)
+            filters = WhisperFeatureExtractor(feature_size=128).mel_filters.T
+            self.filters = torch.from_numpy(filters).float().to(device)
             self.window = torch.hann_window(WINDOW).to(device)
         self.graphs: dict[int, ReferenceGraph] = {}
         with batch_capture(
