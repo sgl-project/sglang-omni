@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import math
 import os
 import re
 import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -27,6 +28,8 @@ from tokenizers import Tokenizer
 from transformers.audio_utils import mel_filter_bank
 
 SAMPLE_RATE = 16000
+MAX_PROPOSED_TOKENS = 32
+GUESS_SEARCH_TOKENS = 16
 CORPUS = "XXXXRT/qwen3-asr-test-corpus"
 CORPUS_REVISION = "f9feac766b68130358bc889d97d61cfb58fa3702"
 LENGTH_BUCKETS_SECONDS = ((0, 5), (5, 10), (10, 20), (20, 32), (32, 100))
@@ -36,6 +39,7 @@ MOSS_PROMPT = "Transcribe the audio as plain text without timestamps or speaker 
 @dataclass(kw_only=True)
 class Clip:
     path: Path
+    samples: np.ndarray
     seconds: float
     reference: str
 
@@ -46,12 +50,73 @@ class Transcription:
     encode_ms: float
     prefill_ms: float
     decode_ms: float
-    tokens: int
+    tokens: list[int]
     rounds: int
 
     @property
     def total_ms(self) -> float:
         return self.encode_ms + self.prefill_ms + self.decode_ms
+
+
+@dataclass(kw_only=True)
+class ThinnedWindow:
+    """What MossShortEncoder needs to know about a 30 s window, by where its silence starts."""
+
+    samples: int
+    sources: torch.Tensor
+    positions: torch.Tensor
+    log_counts: torch.Tensor
+
+    @classmethod
+    def with_silence_after(cls, dense_frames: int) -> "ThinnedWindow":
+        """Keep the first dense_frames of 1500 frames and one of every eight after them."""
+        starts = [*range(dense_frames), *range(dense_frames, 1500, 8)]
+        ends = [*starts[1:], 1500]
+        positions = [(start + end) // 2 for start, end in zip(starts, ends)]
+        log_counts = [math.log(end - start) for start, end in zip(starts, ends)]
+        # note (XXXXRT): silence differs from frame to frame only in its position, so 40 frames of it are enough.
+        computed_frames = dense_frames + 40
+        return cls(
+            samples=computed_frames * 320,
+            sources=torch.tensor(positions).clamp(max=computed_frames - 2).cuda(),
+            positions=torch.tensor(positions).cuda(),
+            log_counts=torch.tensor(log_counts, dtype=torch.bfloat16).cuda(),
+        )
+
+
+class Guesses:
+    """Tokens of an earlier transcription, which often differs from the final one in only a few places."""
+
+    def __init__(self, tokens: Sequence[int]) -> None:
+        self.tokens = list(tokens)
+        self.next = 0
+        self.has_failed = False
+
+    def accept(self, proposed: list[int], predicted: list[int]) -> int:
+        """The number of proposed tokens that the model predicted."""
+        accepted = next(
+            (i for i, token in enumerate(proposed) if token != predicted[i]),
+            len(proposed),
+        )
+        self.next += accepted
+        self.has_failed = accepted == 0
+        return accepted
+
+    def propose(self, tokens: list[int], room: int) -> list[int]:
+        """The guesses after the place near the last one used where the last two tokens occur."""
+        # note (XXXXRT): after a proposal of which nothing held, the draft goes first.
+        if self.has_failed:
+            self.has_failed = False
+            return []
+        first = max(1, self.next - GUESS_SEARCH_TOKENS)
+        last = min(len(self.tokens) - 1, self.next + GUESS_SEARCH_TOKENS)
+        matches = [
+            i for i in range(first, last) if self.tokens[i - 1 : i + 1] == tokens[-2:]
+        ]
+        if not matches:
+            return []
+        self.next = min(matches, key=lambda i: abs(i - self.next)) + 1
+        return self.tokens[self.next : self.next + min(MAX_PROPOSED_TOKENS, room)]
 
 
 class LogMel:
@@ -86,7 +151,7 @@ def load_windows_backend() -> None:
 class Recognizer:
     """Greedy transcription with the encode, prefill and round programs of one exported folder."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, uses_cuda_graph: bool = True) -> None:
         settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
         self.is_moss = settings["model"] == "moss-transcribe-diarize"
         self.cache_length: int = settings["cache_length"]
@@ -94,10 +159,10 @@ class Recognizer:
         if sys.platform == "win32":
             load_windows_backend()
         runtime = Runtime.get()
-        for option in (
-            {"weight_sharing_across_methods": True},
-            {"enable_cuda_graph_for_method": "round"},
-        ):
+        options: list[dict[str, bool | str]] = [{"weight_sharing_across_methods": True}]
+        if uses_cuda_graph:
+            options.append({"enable_cuda_graph_for_method": "round"})
+        for option in options:
             runtime.backend_registry.set_option("CudaBackend", option)
         # note (XXXXRT): a method does not keep the program it came from alive.
         self.programs: list[Program] = [
@@ -107,6 +172,14 @@ class Recognizer:
             for name in ("encoder", "decoder")
         ]
         self.encoder = self.programs[0].load_method("encode")
+        # note (XXXXRT): programs exported before encode_short was added do not have this setting.
+        self.short_rows: int = settings.get("short_rows", 0)
+        if self.short_rows:
+            self.short_encoder = self.programs[0].load_method("encode_short")
+            self.thinned_windows = {
+                dense_frames: ThinnedWindow.with_silence_after(dense_frames)
+                for dense_frames in range(40, 4 * self.short_rows + 52, 40)
+            }
         self.prefill = self.programs[1].load_method("prefill")
         self.round = self.programs[1].load_method("round")
 
@@ -125,9 +198,15 @@ class Recognizer:
             f"<|audio_end|>{instruction}<|im_end|>\n<|im_start|>assistant\n"
         )
         self.log_mel = LogMel(80 if self.is_moss else 128)
+        self.forget()
         self.positions = torch.arange(self.cache_length, device="cuda")
         # note (XXXXRT): the programs expect 16-byte aligned inputs, so each position is stored twice.
         self.aligned_positions = self.positions.repeat_interleave(2)
+
+    def forget(self) -> None:
+        """Reuse nothing of the previous recording."""
+        self.held_windows = torch.empty(0)
+        self.held_audio: list[torch.Tensor] = []
 
     def tokenize(self, text: str) -> list[int]:
         return self.tokenizer.encode(text, add_special_tokens=False).ids
@@ -136,38 +215,72 @@ class Recognizer:
         """Run a program; its next call reuses the memory of the output."""
         return method.execute(list(inputs), clone_outputs=False)[0]
 
-    def encoder_inputs(
-        self, samples: np.ndarray
-    ) -> tuple[tuple[torch.Tensor, ...], int]:
-        """Mel windows, for Qwen3-ASR also their row counts, and the number of audio rows."""
-        waveform = torch.from_numpy(samples).cuda()
-        if self.is_moss:
-            window_samples = 30 * SAMPLE_RATE
-            windows = max(1, -(-len(samples) // window_samples))
-            padded = F.pad(waveform, (0, windows * window_samples - len(samples)))
-            last_samples = max(1, len(samples) - (windows - 1) * window_samples)
-            rows = (windows - 1) * 375 + (last_samples - 1) // 1280 + 1
-            return (self.log_mel(padded.view(windows, -1)),), rows
-        mel = self.log_mel(waveform)
-        frames = mel.shape[1]
-        windows = max(1, -(-frames // 800))
-        rows = frames // 100 * 13 + -(-(frames % 100) // 8)
-        mel = F.pad(mel, (0, windows * 800 - frames)).view(128, windows, 800)
-        row_counts = torch.full((windows,), 104, device="cuda")
-        row_counts[-1] = rows - 104 * (windows - 1)
-        return (mel.transpose(0, 1).contiguous(), row_counts), rows
+    def last_moss_window(self, samples: torch.Tensor) -> torch.Tensor:
+        """Audio rows of the last 30 s window, whose silence is left out where that is faster."""
+        rows = max(2, -(-len(samples) // 1280))
+        if rows > self.short_rows:
+            padded = F.pad(samples, (0, 30 * SAMPLE_RATE - len(samples)))
+            return self.run(self.encoder, self.log_mel(padded[None]))[:rows]
+        audio_frames = 4 * rows
+        # note (XXXXRT): at least 12 frames, 0.24 s, of the silence are kept in full.
+        window = self.thinned_windows[-(-(audio_frames + 12) // 40) * 40]
+        padded = F.pad(samples, (0, window.samples - len(samples)))
+        return self.run(
+            self.short_encoder,
+            self.log_mel(padded[None]),
+            window.sources,
+            window.positions,
+            window.log_counts,
+            self.positions[:audio_frames],
+        )
 
-    def encode(self, inputs: tuple[torch.Tensor, ...]) -> torch.Tensor:
-        windows, limit = len(inputs[0]), self.encoder_windows
-        if windows <= limit:
-            return self.run(self.encoder, *inputs)
-        parts = [
+    def encode_moss(self, samples: torch.Tensor) -> tuple[torch.Tensor, int]:
+        """Audio rows of a recording, and how many of them the previous recording had too."""
+        size = 30 * SAMPLE_RATE
+        whole = max(0, len(samples) - 1) // size
+        windows = samples[: whole * size].view(whole, size)
+        held = self.hold(windows)
+        for first in range(held, whole, self.encoder_windows):
+            mel = self.log_mel(windows[first : first + self.encoder_windows])
+            self.held_audio.append(self.run(self.encoder, mel).clone())
+        last = self.last_moss_window(samples[whole * size :])
+        return torch.cat((*self.held_audio, last)), held * 375
+
+    def encode_qwen(self, samples: torch.Tensor) -> tuple[torch.Tensor, int]:
+        """Audio rows of a recording, and how many of them the previous recording had too."""
+        mel = self.log_mel(samples)
+        frames = mel.shape[1]
+        whole = frames // 800
+        last_frames = frames - 800 * whole
+        windows = -(-frames // 800)
+        mel = F.pad(mel, (0, windows * 800 - frames)).view(128, windows, 800)
+        mel = mel.transpose(0, 1).contiguous()
+        held = self.hold(mel[:whole])
+        row_counts = torch.full((windows,), 104, device="cuda")
+        last_rows = last_frames // 100 * 13 + -(-(last_frames % 100) // 8)
+        if last_frames:
+            row_counts[-1] = last_rows
+        encoded = [
             self.run(
-                self.encoder, *(x[first : first + limit].clone() for x in inputs)
+                self.encoder,
+                mel[first : first + self.encoder_windows].clone(),
+                row_counts[first : first + self.encoder_windows].clone(),
             ).clone()
-            for first in range(0, windows, limit)
+            for first in range(held, windows, self.encoder_windows)
         ]
-        return torch.cat(parts)
+        audio = torch.cat((*self.held_audio, *encoded))
+        self.held_audio = [audio[: whole * 104]]
+        return audio[: whole * 104 + last_rows], held * 104
+
+    def hold(self, windows: torch.Tensor) -> int:
+        """Remember the whole windows of a recording and return how many of the first ones are unchanged."""
+        same = min(len(windows), len(self.held_windows))
+        while same and not torch.equal(windows[:same], self.held_windows[:same]):
+            same -= 1
+        rows = same * (375 if self.is_moss else 104)
+        self.held_audio = [torch.cat(self.held_audio)[:rows]] if same else []
+        self.held_windows = windows.clone()
+        return same
 
     def prompt(self, audio_rows: int) -> tuple[list[int], list[int]]:
         """Token ids of the prompt, and for each the audio row that replaces it or -1."""
@@ -184,36 +297,74 @@ class Recognizer:
                     rows += [-1] * len(digits)
         return token_ids + self.prompt_end, rows + [-1] * len(self.prompt_end)
 
+    def prefill_tokens(
+        self,
+        token_ids: list[int],
+        audio: torch.Tensor,
+        audio_rows: list[int],
+        start: int,
+        outputs: int,
+    ) -> list[int]:
+        """Store token_ids from position start on and return the token after each of the last outputs ones."""
+        end = len(token_ids)
+        inputs = torch.tensor([token_ids, audio_rows]).cuda()
+        return self.run(
+            self.prefill,
+            inputs[:1].contiguous(),
+            audio,
+            inputs[1].clone(),
+            self.positions[start : start + end].clone(),
+            self.positions[end - outputs : end].clone(),
+        ).tolist()
+
     @torch.no_grad()
-    def transcribe(self, samples: np.ndarray) -> Transcription:
+    def transcribe(
+        self, samples: np.ndarray, guess: Sequence[int] = ()
+    ) -> Transcription:
+        """Transcribe a recording; guess holds the tokens of an earlier transcription of its beginning."""
         started = time.perf_counter()
-        inputs, audio_rows = self.encoder_inputs(samples)
-        audio = self.encode(inputs)
+        waveform = torch.from_numpy(samples).cuda()
+        encode = self.encode_moss if self.is_moss else self.encode_qwen
+        audio, held_rows = encode(waveform)
         torch.cuda.synchronize()
         encoded = time.perf_counter()
 
-        prompt = torch.tensor(self.prompt(audio_rows)).cuda()
-        prompt_length = prompt.shape[1]
-        first_token = self.run(
-            self.prefill,
-            prompt[:1].contiguous(),
+        prompt, prompt_audio_rows = self.prompt(len(audio))
+        prompt_length = len(prompt)
+        # note (XXXXRT): the caches still hold the prompt of the previous recording up to its last row that is unchanged.
+        start = prompt_audio_rows.index(held_rows - 1) + 1 if held_rows else 0
+        guesses = Guesses(guess[: self.cache_length - prompt_length - 9])
+        predicted = self.prefill_tokens(
+            [*prompt[start:], *guesses.tokens],
             audio,
-            prompt[1].clone(),
-            self.positions[:prompt_length],
+            prompt_audio_rows[start:] + [-1] * len(guesses.tokens),
+            start=start,
+            outputs=len(guesses.tokens) + 1,
         )
-        tokens = [int(first_token)]
+        tokens = predicted[: guesses.accept(guesses.tokens, predicted) + 1]
         prefilled = time.perf_counter()
 
         expected = max(256, int(len(samples) / SAMPLE_RATE * 28) + 64)
         limit = min(expected, self.cache_length - prompt_length - 9)
         rounds = 0
         while tokens[-1] not in self.stop_token_ids and len(tokens) < limit:
-            index = 2 * (prompt_length + len(tokens) - 1)
-            accepted, *predicted = self.run(
-                self.round,
-                torch.tensor([tokens[-1]]).cuda(),
-                self.aligned_positions[index : index + 1],
-            ).tolist()
+            position = prompt_length + len(tokens) - 1
+            proposed = guesses.propose(tokens, self.cache_length - position - 1)
+            if proposed:
+                predicted = self.prefill_tokens(
+                    [tokens[-1], *proposed],
+                    audio,
+                    [-1] * (len(proposed) + 1),
+                    start=position,
+                    outputs=len(proposed) + 1,
+                )
+                accepted = guesses.accept(proposed, predicted)
+            else:
+                accepted, *predicted = self.run(
+                    self.round,
+                    torch.tensor([tokens[-1]]).cuda(),
+                    self.aligned_positions[2 * position : 2 * position + 1],
+                ).tolist()
             rounds += 1
             for token in predicted[: accepted + 1]:
                 tokens.append(token)
@@ -229,21 +380,36 @@ class Recognizer:
             encode_ms=1e3 * (encoded - started),
             prefill_ms=1e3 * (prefilled - encoded),
             decode_ms=1e3 * (decoded - prefilled),
-            tokens=len(tokens),
+            tokens=tokens,
             rounds=rounds,
         )
 
 
-def load_clips(folder: Path) -> Iterator[Clip]:
+def load_clips(every: int) -> list[Clip]:
+    """Every n-th clip of the test corpus, which is downloaded first if it is missing."""
+    folder = Path(
+        snapshot_download(CORPUS, repo_type="dataset", revision=CORPUS_REVISION)
+    )
+    clips = []
     for subset in ("corpus", "joined"):
         metadata = (folder / subset / "metadata.jsonl").read_text(encoding="utf-8")
         for line in metadata.splitlines():
             row = json.loads(line)
-            yield Clip(
-                path=folder / subset / row["file_name"],
-                seconds=row["duration"],
-                reference=row["reference"],
+            path = folder / subset / row["file_name"]
+            clips.append(
+                Clip(
+                    path=path,
+                    samples=soundfile.read(path, dtype="float32")[0],
+                    seconds=row["duration"],
+                    reference=row["reference"],
+                )
             )
+    return clips[::every]
+
+
+def spread_by_length(clips: list[Clip]) -> list[Clip]:
+    """About eight clips from the shortest to the longest, to warm up with."""
+    return sorted(clips, key=lambda clip: clip.seconds)[:: len(clips) // 8 or 1]
 
 
 def split_units(text: str) -> list[str]:
@@ -252,35 +418,59 @@ def split_units(text: str) -> list[str]:
     return re.findall(r"[一-鿿]|[a-z0-9']+", text.lower())
 
 
+def error_rate(clips: list[Clip], texts: list[str]) -> float:
+    """Wrong characters and words in percent of those in the references."""
+    errors = units = 0
+    for clip, text in zip(clips, texts):
+        reference = split_units(clip.reference)
+        units += len(reference)
+        errors += Levenshtein.distance(reference, split_units(text))
+    return 100 * errors / units
+
+
+def gpu_name() -> str:
+    """Name and driver version of the GPU in use."""
+    return subprocess.run(
+        [
+            "nvidia-smi",
+            f"--id=GPU-{torch.cuda.get_device_properties(0).uuid}",
+            "--query-gpu=name,driver_version",
+            "--format=csv,noheader",
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout.strip()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="folder of the exported programs")
+    parser.add_argument(
+        "--no-cuda-graph", action="store_true", help="start every kernel separately"
+    )
     parser.add_argument("--rounds", type=int, default=3, help="passes over the clips")
     parser.add_argument("--every", type=int, default=1, help="use every n-th clip")
     parser.add_argument("--output", type=Path, help="write every result to this JSONL")
     arguments = parser.parse_args()
 
-    corpus = Path(
-        snapshot_download(CORPUS, repo_type="dataset", revision=CORPUS_REVISION)
-    )
-    clips = list(load_clips(corpus))[:: arguments.every]
-    recordings = [soundfile.read(clip.path, dtype="float32")[0] for clip in clips]
+    clips = load_clips(arguments.every)
     free_before, _ = torch.cuda.mem_get_info()
     started = time.perf_counter()
-    recognizer = Recognizer(arguments.folder)
+    recognizer = Recognizer(arguments.folder, not arguments.no_cuda_graph)
     load_seconds = time.perf_counter() - started
     started = time.perf_counter()
-    recognizer.transcribe(recordings[0])
+    recognizer.transcribe(clips[0].samples)
     first_seconds = time.perf_counter() - started
-    for i in sorted(range(len(clips)), key=lambda i: clips[i].seconds)[
-        :: len(clips) // 8 or 1
-    ]:
-        recognizer.transcribe(recordings[i])
+    for clip in spread_by_length(clips):
+        recognizer.transcribe(clip.samples)
 
-    results = [
-        [recognizer.transcribe(samples) for samples in recordings]
-        for _ in range(arguments.rounds)
-    ]
+    results: list[list[Transcription]] = []
+    for _ in range(arguments.rounds):
+        results.append([])
+        for clip in clips:
+            recognizer.forget()
+            results[-1].append(recognizer.transcribe(clip.samples))
     free_after, _ = torch.cuda.mem_get_info()
     if arguments.output:
         with arguments.output.open("w", encoding="utf-8") as file:
@@ -297,23 +487,8 @@ def main() -> None:
         statistics.mean(median_ms(i, stage) for i in range(len(clips)))
         for stage in ("encode_ms", "prefill_ms", "decode_ms")
     ]
-    errors = units = 0
-    for clip, result in zip(clips, results[-1]):
-        reference = split_units(clip.reference)
-        units += len(reference)
-        errors += Levenshtein.distance(reference, split_units(result.text))
-    gpu = subprocess.run(
-        [
-            "nvidia-smi",
-            f"--id=GPU-{torch.cuda.get_device_properties(0).uuid}",
-            "--query-gpu=name,driver_version",
-            "--format=csv,noheader",
-        ],
-        capture_output=True,
-        check=True,
-        text=True,
-    ).stdout.strip()
-    print(f"\n| {arguments.folder.name} | {gpu} |\n|---|---|")
+    errors = error_rate(clips, [result.text for result in results[-1]])
+    print(f"\n| {arguments.folder.name} | {gpu_name()} |\n|---|---|")
     print(
         f"| Mean / median per clip | {statistics.mean(totals):.1f} / {statistics.median(totals):.1f} ms |"
     )
@@ -328,7 +503,7 @@ def main() -> None:
             print(
                 f"| {low}-{high} s of audio | {statistics.mean(bucket):.1f} ms ({len(bucket)} clips) |"
             )
-    print(f"| Error rate | {100 * errors / units:.2f}% |")
+    print(f"| Error rate | {errors:.2f}% |")
     print(f"| Load / first request | {load_seconds:.1f} / {first_seconds:.1f} s |")
     print(f"| GPU memory | {(free_before - free_after) / 2**20:.0f} MiB |")
 

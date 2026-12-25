@@ -6,6 +6,7 @@ import argparse
 import importlib
 import json
 import os
+import platform
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +35,7 @@ from executorch.extension.llm.export.quant.convert import to_default
 from executorch.extension.llm.export.quant.quantize import quantize_weight
 from executorch.extension.llm.export.quant.recipe import QuantConfig
 from huggingface_hub import snapshot_download
-from modules import QwenEncoder, load_checkpoint
+from modules import MossEncoder, MossShortEncoder, QwenEncoder, load_checkpoint
 from torch._inductor import cpp_builder
 from torch._inductor.decomposition import conv1d_to_conv2d
 from torch._inductor.runtime.triton_heuristics import (
@@ -47,8 +48,10 @@ from transformers import Qwen2TokenizerFast
 from triton import Config
 
 CACHE_LENGTH = 2048
-MAX_WINDOWS = 8
+MAX_WINDOWS = 2
 MAX_AUDIO_ROWS = 1500
+# note (XXXXRT): 18 s, above which leaving out silence made the encoder slower on an H100.
+MAX_SHORT_ROWS = 225
 # note (XXXXRT): a kernel on an RTX 30, 40 or 50 has 99 KiB of shared memory, less than on an H100.
 RTX_SHARED_MEMORY_BYTES = 101376
 
@@ -158,7 +161,8 @@ def compile_for_other_machines(is_for_windows: bool) -> None:
 
     By default it uses every instruction of this CPU, such as AVX-512, and asks for an
     executable stack, which glibc 2.41 and newer refuse."""
-    inductor_config.cpp.march = "haswell"
+    if platform.machine() == "x86_64":
+        inductor_config.cpp.march = "haswell"
     if is_for_windows:
         return
     device_options = cpp_builder.get_cpp_torch_device_options
@@ -177,7 +181,7 @@ def lower(
     programs: dict[str, ExportedProgram], name: str, output: Path, is_for_windows: bool
 ) -> None:
     """Compile the programs and write them as one name.pte with their weights in name.ptd."""
-    platform = b"windows" if is_for_windows else b"linux"
+    target_platform = b"windows" if is_for_windows else b"linux"
     started = time.perf_counter()
     partitioners = {
         method: [
@@ -185,7 +189,7 @@ def lower(
                 [
                     CudaBackend.generate_method_name_compile_spec(method),
                     CudaBackend.generate_data_name_compile_spec(name),
-                    CompileSpec("platform", platform),
+                    CompileSpec("platform", target_platform),
                 ]
             )
         ]
@@ -214,6 +218,31 @@ def lower(
         program.write_to_file(file)
     program.write_tensor_data_to_file(str(output))
     print(f"{name}: exported in {time.perf_counter() - started:.0f} s", flush=True)
+
+
+def export_short_encoder(encoder: MossEncoder) -> ExportedProgram:
+    kept = Dim("kept", min=2, max=1500)
+    frame_pairs = Dim("frame_pairs", min=2, max=1500)
+    rows = Dim("rows", min=2, max=MAX_SHORT_ROWS)
+    kept_frames = torch.arange(400, device="cuda")
+    return export(
+        MossShortEncoder(encoder),
+        (
+            torch.zeros(1, 80, 640, dtype=torch.bfloat16, device="cuda"),
+            kept_frames.clamp(max=300),
+            kept_frames.clone(),
+            torch.zeros(400, dtype=torch.bfloat16, device="cuda"),
+            torch.arange(4 * 63, device="cuda"),
+        ),
+        dynamic_shapes=(
+            {2: 2 * frame_pairs},
+            {0: kept},
+            {0: kept},
+            {0: kept},
+            {0: 4 * rows},
+        ),
+        strict=True,
+    )
 
 
 @torch.no_grad()
@@ -250,6 +279,8 @@ def main() -> None:
         "cache_length": CACHE_LENGTH,
         "encoder_windows": MAX_WINDOWS,
     }
+    if arguments.model == "moss-transcribe-diarize":
+        settings["short_rows"] = MAX_SHORT_ROWS
     (output / "settings.json").write_text(json.dumps(settings))
 
     encoder, decoder = load_checkpoint(checkpoint, CACHE_LENGTH)
@@ -268,11 +299,17 @@ def main() -> None:
         dynamic_shapes=tuple({0: windows} for _ in encoder_inputs),
         strict=True,
     )
+    encoder_programs = {"encode": encode}
+    if isinstance(encoder, MossEncoder):
+        encoder_programs["encode_short"] = export_short_encoder(encoder)
     # note (XXXXRT): Triton only has a kernel for two-dimensional convolutions.
-    encode = encode.run_decompositions(
-        {torch.ops.aten.conv1d.default: conv1d_to_conv2d}
-    )
-    lower({"encode": encode}, "encoder", output, arguments.windows)
+    encoder_programs = {
+        name: program.run_decompositions(
+            {torch.ops.aten.conv1d.default: conv1d_to_conv2d}
+        )
+        for name, program in encoder_programs.items()
+    }
+    lower(encoder_programs, "encoder", output, arguments.windows)
     encoder.cpu()
 
     draft = Draft(draft_folder, CACHE_LENGTH)
@@ -282,6 +319,7 @@ def main() -> None:
     draft.cuda()
     rows = Dim("rows", min=2, max=CACHE_LENGTH - 1)
     audio_rows = Dim("audio_rows", min=2, max=MAX_AUDIO_ROWS)
+    output_rows = Dim("output_rows", min=1, max=CACHE_LENGTH - 1)
     hidden_size = decoder.embed_tokens.embedding_dim
     prefill = export(
         Prefill(decoder, draft),
@@ -290,8 +328,15 @@ def main() -> None:
             torch.zeros(208, hidden_size, dtype=torch.bfloat16, device="cuda"),
             torch.zeros(300, dtype=torch.long, device="cuda"),
             torch.arange(300, device="cuda"),
+            torch.arange(260, 300, device="cuda"),
         ),
-        dynamic_shapes=({1: rows}, {0: audio_rows}, {0: rows}, {0: rows}),
+        dynamic_shapes=(
+            {1: rows},
+            {0: audio_rows},
+            {0: rows},
+            {0: rows},
+            {0: output_rows},
+        ),
         strict=True,
     )
     one = torch.zeros(1, dtype=torch.long, device="cuda")

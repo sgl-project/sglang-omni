@@ -7,7 +7,14 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
-from modules import Decoder, DecoderConfig, DecoderLayer, RMSNorm, load_weights
+from modules import (
+    Decoder,
+    DecoderConfig,
+    DecoderLayer,
+    RMSNorm,
+    load_weights,
+    merge_projections,
+)
 from safetensors.torch import load_file
 
 
@@ -32,7 +39,7 @@ class Draft(nn.Module):
         self.lm_head = nn.Linear(size, config["draft_vocab_size"], bias=False)
         offsets = weights.pop("d2t").long()
         weights.pop("t2d")
-        load_weights(self, weights).to(torch.bfloat16)
+        load_weights(self, merge_projections(weights)).to(torch.bfloat16)
         self.register_buffer("target_token_ids", offsets + torch.arange(len(offsets)))
 
 
@@ -63,7 +70,7 @@ class SpeculativeProgram(nn.Module):
 
 
 class Prefill(SpeculativeProgram):
-    """Prompt token ids [1, n], audio [m, hidden size], audio row or -1 per position [n], positions [n] to the first token."""
+    """Token ids [1, n], audio [m, hidden size], audio row or -1 per position [n], positions [n] and output rows [k] to the token after each output row [k]."""
 
     def forward(
         self,
@@ -71,11 +78,12 @@ class Prefill(SpeculativeProgram):
         audio: torch.Tensor,
         audio_rows: torch.Tensor,
         positions: torch.Tensor,
+        output_rows: torch.Tensor,
     ) -> torch.Tensor:
         cos, sin = self.decoder.cos[positions], self.decoder.sin[positions]
         embeddings = self.decoder.embed(token_ids, audio, audio_rows)
         hidden_states = self.run_target(embeddings, positions, cos, sin)
-        return self.decoder.predict(hidden_states[:, -1:])
+        return self.decoder.predict(hidden_states[:, output_rows])[0]
 
 
 class Round(SpeculativeProgram):

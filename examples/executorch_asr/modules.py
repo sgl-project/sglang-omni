@@ -94,9 +94,9 @@ class DecoderAttention(nn.Module):
         self.head_dim = config.head_dim
         query_size = self.heads * self.head_dim
         key_value_size = self.key_value_heads * self.head_dim
-        self.q_proj = nn.Linear(config.hidden_size, query_size, bias=False)
-        self.k_proj = nn.Linear(config.hidden_size, key_value_size, bias=False)
-        self.v_proj = nn.Linear(config.hidden_size, key_value_size, bias=False)
+        self.sizes = (query_size, key_value_size, key_value_size)
+        # note (XXXXRT): one product instead of three, because a draft round is mostly the cost of starting small kernels.
+        self.qkv_proj = nn.Linear(config.hidden_size, sum(self.sizes), bias=False)
         self.o_proj = nn.Linear(query_size, config.hidden_size, bias=False)
         self.q_norm = RMSNorm(self.head_dim, config.rms_norm_eps)
         self.k_norm = RMSNorm(self.head_dim, config.rms_norm_eps)
@@ -108,13 +108,16 @@ class DecoderAttention(nn.Module):
         positions: torch.Tensor,
         cos: torch.Tensor,
         sin: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Write the keys and values of hidden_states to the cache and return the whole cache."""
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Write the keys and values of hidden_states to the cache; return the queries and the whole cache."""
         batch, rows, _ = hidden_states.shape
-        shape = (batch, rows, self.key_value_heads, self.head_dim)
-        keys = self.k_norm(self.k_proj(hidden_states).view(shape)).transpose(1, 2)
-        values = self.v_proj(hidden_states).view(shape).transpose(1, 2)
-        return self.cache.update(positions, apply_rotary(keys, cos, sin), values)
+        queries, keys, values = (
+            x.reshape(batch, rows, -1, self.head_dim)
+            for x in self.qkv_proj(hidden_states).split(self.sizes, -1)
+        )
+        queries = apply_rotary(self.q_norm(queries).transpose(1, 2), cos, sin)
+        keys = apply_rotary(self.k_norm(keys).transpose(1, 2), cos, sin)
+        return queries, *self.cache.update(positions, keys, values.transpose(1, 2))
 
     def forward(
         self,
@@ -125,9 +128,7 @@ class DecoderAttention(nn.Module):
         filled_rows: torch.Tensor,
     ) -> torch.Tensor:
         batch, rows, _ = hidden_states.shape
-        queries = self.q_proj(hidden_states).view(batch, rows, self.heads, -1)
-        queries = apply_rotary(self.q_norm(queries).transpose(1, 2), cos, sin)
-        keys, values = self.store(hidden_states, positions, cos, sin)
+        queries, keys, values = self.store(hidden_states, positions, cos, sin)
         attended = torch.ops.triton.sdpa(
             queries, keys, values, None, 0.0, True, 0.0, True, filled_rows
         )
@@ -137,19 +138,16 @@ class DecoderAttention(nn.Module):
 class GatedMLP(nn.Module):
     def __init__(self, config: DecoderConfig) -> None:
         super().__init__()
-        self.gate_proj = nn.Linear(
-            config.hidden_size, config.intermediate_size, bias=False
-        )
-        self.up_proj = nn.Linear(
-            config.hidden_size, config.intermediate_size, bias=False
+        self.gate_up_proj = nn.Linear(
+            config.hidden_size, 2 * config.intermediate_size, bias=False
         )
         self.down_proj = nn.Linear(
             config.intermediate_size, config.hidden_size, bias=False
         )
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        gate = F.silu(self.gate_proj(hidden_states))
-        return self.down_proj(gate * self.up_proj(hidden_states))
+        gate, up = self.gate_up_proj(hidden_states).chunk(2, -1)
+        return self.down_proj(F.silu(gate) * up)
 
 
 class DecoderLayer(nn.Module):
@@ -216,15 +214,38 @@ class EncoderAttention(nn.Module):
         self.out_proj = nn.Linear(config.d_model, config.d_model)
 
     def forward(
-        self, hidden_states: torch.Tensor, mask: torch.Tensor | None
+        self,
+        hidden_states: torch.Tensor,
+        mask: torch.Tensor | None,
+        log_counts: torch.Tensor | None,
     ) -> torch.Tensor:
         batch, rows, size = hidden_states.shape
         queries, keys, values = (
             projection(hidden_states).view(batch, rows, self.heads, -1).transpose(1, 2)
             for projection in (self.q_proj, self.k_proj, self.v_proj)
         )
+        head_size = size // self.heads
+        if log_counts is not None:
+            queries, keys = self.add_log_counts(queries, keys, log_counts)
+            values = F.pad(values, (0, head_size))
         attended = F.scaled_dot_product_attention(queries, keys, values, attn_mask=mask)
-        return self.out_proj(attended.transpose(1, 2).reshape(batch, rows, size))
+        attended = attended[..., :head_size].transpose(1, 2)
+        return self.out_proj(attended.reshape(batch, rows, size))
+
+    @staticmethod
+    def add_log_counts(
+        queries: torch.Tensor, keys: torch.Tensor, log_counts: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Heads of twice the size whose attention scores have log_counts added for each key."""
+        # note (XXXXRT): Triton's attention kernel takes only boolean masks and is fastest when head sizes are powers of two.
+        doubled_size = 2 * queries.shape[-1]
+        zeros = torch.zeros_like(queries[..., 1:])
+        ones = torch.ones_like(queries[..., :1])
+        scaled_counts = (log_counts * math.sqrt(doubled_size))[None, None, :, None]
+        return (
+            torch.cat((queries * math.sqrt(2), ones, zeros), -1),
+            torch.cat((keys, scaled_counts.expand_as(ones), zeros), -1),
+        )
 
 
 class EncoderLayer(nn.Module):
@@ -237,10 +258,13 @@ class EncoderLayer(nn.Module):
         self.fc2 = nn.Linear(config.encoder_ffn_dim, config.d_model)
 
     def forward(
-        self, hidden_states: torch.Tensor, mask: torch.Tensor | None = None
+        self,
+        hidden_states: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        log_counts: torch.Tensor | None = None,
     ) -> torch.Tensor:
         hidden_states = hidden_states + self.self_attn(
-            self.self_attn_layer_norm(hidden_states), mask
+            self.self_attn_layer_norm(hidden_states), mask, log_counts
         )
         x = F.gelu(self.fc1(self.final_layer_norm(hidden_states)))
         return hidden_states + self.fc2(x)
@@ -343,6 +367,40 @@ class MossEncoder(nn.Module):
         return self.adaptor(self.layer_norm(x).reshape(windows * 375, 4 * size))
 
 
+class MossShortEncoder(nn.Module):
+    """MossEncoder for one window that ends in silence, with most of the silent frames left out.
+
+    Frame i of the kept ones stands for exp(log_counts[i]) frames. It is computed from the
+    spectrogram around frame sources[i] and has the position embedding positions[i]. Only the
+    frames audio_frames, four for each output row, are returned.
+    """
+
+    def __init__(self, encoder: MossEncoder) -> None:
+        super().__init__()
+        # note (XXXXRT): weights with the same names as in MossEncoder are stored and loaded once.
+        self.conv1 = encoder.conv1
+        self.conv2 = encoder.conv2
+        self.embed_positions = encoder.embed_positions
+        self.layers = encoder.layers
+        self.layer_norm = encoder.layer_norm
+        self.adaptor = encoder.adaptor
+
+    def forward(
+        self,
+        mel: torch.Tensor,
+        sources: torch.Tensor,
+        positions: torch.Tensor,
+        log_counts: torch.Tensor,
+        audio_frames: torch.Tensor,
+    ) -> torch.Tensor:
+        x = F.gelu(self.conv2(F.gelu(self.conv1(mel)))).transpose(1, 2)
+        x = x[:, sources] + self.embed_positions.weight[positions]
+        for layer in self.layers:
+            x = layer(x, log_counts=log_counts)
+        x = self.layer_norm(x)[0, audio_frames]
+        return self.adaptor(x.reshape(-1, 4 * x.shape[-1]))
+
+
 def with_prefix(
     weights: Mapping[str, torch.Tensor], prefix: str, replacement: str = ""
 ) -> dict[str, torch.Tensor]:
@@ -351,6 +409,18 @@ def with_prefix(
         for name, weight in weights.items()
         if name.startswith(prefix)
     }
+
+
+def merge_projections(weights: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Join the weights of a decoder layer that are multiplied by the same input."""
+    merged = dict(weights)
+    for parts, name in ((("q", "k", "v"), "qkv"), (("gate", "up"), "gate_up")):
+        suffix = f".{parts[0]}_proj.weight"
+        for first in [key for key in merged if key.endswith(suffix)]:
+            prefix = first.removesuffix(suffix)
+            rows = [merged.pop(f"{prefix}.{part}_proj.weight") for part in parts]
+            merged[f"{prefix}.{name}_proj.weight"] = torch.cat(rows)
+    return merged
 
 
 def load_weights(module: nn.Module, weights: Mapping[str, torch.Tensor]) -> nn.Module:
@@ -400,6 +470,7 @@ def load_checkpoint(
     )
     cos, sin = decoder.cos, decoder.sin
     load_weights(encoder, encoder_weights).to(torch.bfloat16)
+    decoder_weights = merge_projections(decoder_weights)
     load_weights(decoder, decoder_weights | {"lm_head.weight": output_weight})
     decoder.to(torch.bfloat16)
     decoder.cos, decoder.sin = cos, sin
