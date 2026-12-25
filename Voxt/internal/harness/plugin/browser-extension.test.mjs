@@ -79,3 +79,43 @@ test('Chrome extension refuses mismatched replies and never falls back to a diff
     await assert.rejects(invoke('open'), /blocked/);
     assert.equal(approved, 1);
 });
+
+test('Chrome extension asks only for possible actions and stops retrying refusals until the next turn', options, async t => {
+    let tool, asks = 0, opens = 0;
+    await host(t, ({ id, session, action }) => {
+        assert.equal(action, 'open');
+        opens++;
+        return { id, session, ok: opens > 1, result: 'Opened' };
+    });
+    const end = registerBrowser({
+        effect() {}, tools: { register(value) { tool = value; } },
+        async waterfall() {
+            asks++;
+            return asks === 1 || asks === 4 ? 'denied' : 'allowed-once';
+        },
+    }, x => x, x => x, () => assert.fail('fallback'), { extension: 'true' });
+    t.after(end);
+    const invoke = (action, target = url) => tool.execute({ action, url: target }, {
+        callId: 'id', agent: { session: { header: {} } }, signal: AbortSignal.timeout(3500),
+    });
+    await assert.rejects(invoke('read'));
+    await assert.rejects(invoke('open', url + '?private=1'));
+    await assert.rejects(invoke('open', 'http://example.org/'));
+    assert.equal(asks, 0);
+    await assert.rejects(invoke('open'), /declined/);
+    await assert.rejects(invoke('open'), /new user request/);
+    assert.equal(asks, 1);
+    await end();
+    await assert.rejects(invoke('open'), /blocked/);
+    await assert.rejects(invoke('open'), /new user request/);
+    assert.equal(asks, 2);
+    await end();
+    await invoke('open');
+    await assert.rejects(invoke('open'));
+    await assert.rejects(invoke('read', url + 'other'));
+    assert.equal(asks, 3);
+    await assert.rejects(invoke('read'), /declined/);
+    await assert.rejects(invoke('read'), /new user request/);
+    assert.equal(asks, 4);
+    assert.equal(opens, 2);
+});

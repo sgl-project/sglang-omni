@@ -330,7 +330,8 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
     const extension = labels?.extension === 'true';
     if (extension) launchBrowser = async () => (await import('./browser-extension.mjs')).extensionBrowser();
     let lifetime = new AbortController();
-    let loginBlocked = false;
+    let loginBlocked = false, extensionStopped = false;
+    const refusedPages = new Set();
     let browser, closing, lastRead,
         busy = false;
     const dispose = () => {
@@ -341,6 +342,8 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
     };
     const close = () => {
         loginBlocked = false;
+        extensionStopped = false;
+        refusedPages.clear();
         lifetime.abort(Error('Task browser closed'));
         lifetime = new AbortController();
         return dispose();
@@ -381,6 +384,9 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 if (['click', 'fill'].includes(args.action) && (!args.element || !args.label))
                     throw Error('Read the page first and identify a labeled control');
                 if (args.action === 'fill' && !args.value?.trim()) throw Error('Missing field text');
+                if (!extension && !browser && args.action !== 'open') throw Error('Open the task browser first');
+                const pageKey = !extension && (args.action === 'open' || args.action === 'read') && args.action + ' ' + url.href;
+                if (pageKey && refusedPages.has(pageKey)) throw Error('Browser action declined. Wait for a new user request.');
                 const signal = AbortSignal.any([exec.signal, lifetime.signal]);
                 const check = () => signal.throwIfAborted();
                 const start = async (visible) => {
@@ -425,7 +431,10 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             signal.removeEventListener('abort', cancel);
                         }
                         check();
-                        if (decision !== 'allowed-once') throw Error('Browser action declined. Stop here.');
+                        if (decision !== 'allowed-once') {
+                            if (pageKey) refusedPages.add(pageKey);
+                            throw Error('Browser action declined. Stop here.');
+                        }
                     };
                     let review;
                     const mailbox = mailboxOrigin(url);
@@ -445,15 +454,22 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             );
                     }
                     const proof = args.action === 'read' ? await browser?.verify?.(url, signal) : undefined;
+                    if (extension) {
+                        if (extensionStopped) throw Error('Chrome task stopped. Wait for a new user request.');
+                        if (browser) browser.check(args);
+                        else (await import('./browser-extension.mjs')).checkAction(args);
+                        check();
+                        extensionStopped = true;
+                    }
                     await approve(extension ? 'voxt-extension-action' : review ? 'voxt-mail-send:' + review :
                         proof ? 'voxt-browser-read:' + url.origin : 'voxt-browser-action');
                     check();
-                    if (!browser && args.action !== 'open') throw Error('Open the task browser first');
                     if (!browser) await start(false);
                     try {
                         const result = await browser.run(args, signal, review, proof);
                         check();
                         if (!result?.login) {
+                            extensionStopped = false;
                             if (args.action !== 'read') return result;
                             lastRead = { url: url.href, result };
                             if (previous?.url === url.href && previous.result === result)
@@ -501,6 +517,10 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         if (exec.signal.aborted || error.message === 'Task browser closed') close();
                         throw error;
                     }
+                } catch (error) {
+                    // The model must not reopen the popup after either side refuses.
+                    if (extensionStopped && !signal.aborted) await dispose();
+                    throw error;
                 } finally {
                     exec.signal.removeEventListener('abort', close);
                     busy = false;

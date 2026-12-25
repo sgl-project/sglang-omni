@@ -5,7 +5,7 @@ import { registerBrowser } from './browser.mjs';
 test('browser asks before launch and refuses invalid actions without starting Chrome', async () => {
     const decisions = [];
     let tool;
-    registerBrowser(
+    const end = registerBrowser(
         {
             effect() {},
             tools: {
@@ -31,7 +31,12 @@ test('browser asks before launch and refuses invalid actions without starting Ch
     await assert.rejects(tool.execute({ ...open, action: 'fill', element: '3', label: 'Text' }, exec), /Missing/);
     assert.equal(decisions.length, 0);
     await assert.rejects(tool.execute(open, exec), /declined/);
+    await assert.rejects(tool.execute({ ...open, description: 'Try again' }, exec), /new user request/);
+    await assert.rejects(tool.execute({ ...open, action: 'read' }, exec), /Open the task browser first/);
     assert.equal(decisions.length, 1);
+    end();
+    await assert.rejects(tool.execute(open, exec), /declined/);
+    assert.equal(decisions.length, 2);
     assert.equal(decisions[0].reason, 'voxt-browser-action');
     assert.equal(decisions[0].callId, 'offline');
     assert.equal(decisions[0].toolName, 'voxt_browser');

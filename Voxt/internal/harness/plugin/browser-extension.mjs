@@ -9,6 +9,16 @@ import { join } from 'node:path';
 const unavailable = 'Connect the Voxt extension in Chrome, then start a new task.';
 const refused = 'The Chrome task was blocked, paused or stopped. Ask the user before trying again.';
 
+// Use the same checks before showing a Voxt prompt and again at dispatch.
+export function checkAction({ action, url: raw }, target) {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.search ||
+        (url.hash && url.hash !== '#inbox') || url.href.length > 2048 ||
+        !(action === 'open' && !target || action === 'read' && url.href === target)) {
+        throw Error('Chrome extension tasks can only open and read one approved HTTPS page.');
+    }
+}
+
 export async function extensionBrowser() {
     const root = join(await realpath(homedir()), 'Library/Application Support/Voxt/ChromeBridge');
     const path = join(root, 'bridge.sock');
@@ -53,14 +63,9 @@ export async function extensionBrowser() {
     });
     async function run(args, signal) {
         signal.throwIfAborted();
-        const url = new URL(args.url);
+        check(args);
         const action = args.action;
-        if (closed || pending || url.protocol !== 'https:' || url.port || url.username || url.password ||
-            url.search || (url.hash && url.hash !== '#inbox') || url.href.length > 2048 ||
-            !(action === 'open' && !target || action === 'read' && url.href === target)) {
-            throw Error('Chrome extension tasks can only open and read one approved HTTPS page.');
-        }
-        target = url.href;
+        target = new URL(args.url).href;
         return new Promise((resolve, reject) => {
             const id = randomUUID();
             const timer = setTimeout(close, action === 'open' ? 65000 : 20000);
@@ -75,5 +80,9 @@ export async function extensionBrowser() {
             socket.write(JSON.stringify({ session, id, action, url: target }) + '\n');
         });
     }
-    return { run, close };
+    function check(args) {
+        if (closed || pending) throw Error(refused);
+        checkAction(args, target);
+    }
+    return { run, close, check };
 }
