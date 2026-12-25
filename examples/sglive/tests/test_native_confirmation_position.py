@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import queue
+import re
 import sys
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -125,6 +126,85 @@ class NativePanelSession:
     def run(self, scenario: Callable[[], None]) -> None:
         self.application.run.side_effect = scenario
         bar_macos.main()
+
+
+def test_every_text_of_the_capsule_has_both_languages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    click = {"action": "click", "target": "Send", "again": True, "checkout": True}
+    question = {"type": "assistant_message", "kind": "question", "text": "Which one?"}
+    events = [
+        {"type": "session_state", "connected": True},
+        {"type": "mic_state", "active": False, "pending": True},
+        {"type": "mic_state", "active": True},
+        {"type": "speech_started"},
+        {"type": "speech_stopped"},
+        {"type": "phase", "phase": "routing"},
+        {"type": "task", "text": "Send it", "route": "look"},
+        {"type": "action_started", "action": click},
+        {"type": "confirm_request", "action": click},
+        {"type": "declined", "action": click},
+        question | {"id": 1},
+        {"type": "mic_state", "active": False},
+        {"type": "question_answered", "id": 1},
+        {"type": "stopped", "reason": "bar"},
+        {"type": "dictation", "on": True},
+        {"type": "dictation", "on": False},
+        {"type": "ignored", "text": "hm"},
+        {"type": "done", "status": "failed", "answer": ""},
+    ]
+    chinese_character = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
+
+    def texts(session: NativePanelSession) -> list[str]:
+        found = []
+        views = [session.content]
+        while views:
+            view = views.pop()
+            views.extend(view.subviews())
+            found += [view.toolTip(), view.accessibilityLabel()]
+            if isinstance(view, bar_macos.StatusButton):
+                found.append(view.title())
+                room = view.cell().titleRectForBounds_(view.bounds()).size.width
+                fits = view.attributedTitle().size().width <= room
+                assert fits or "Send" in view.title(), view.title()
+            elif isinstance(view, AppKit.NSButton):
+                found.append(view.title())
+            elif isinstance(view, AppKit.NSTextField):
+                found += [view.stringValue(), view.placeholderString()]
+            else:
+                pass
+        if session.subtitle.show.called:
+            shown = session.subtitle.show.call_args
+            found += [*shown.args[:2], shown.kwargs["overflow_hint"]]
+        else:
+            pass
+        return [str(text or "") for text in found]
+
+    def record(chinese: bool) -> list[list[str]]:
+        session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+        session.bar = Bar(chinese=chinese)
+        steps = []
+
+        def scenario() -> None:
+            for event in events:
+                session.event(event)
+                steps.append(texts(session))
+                session.controls.begin_editing()
+                session.panel.editing = True
+                steps.append(texts(session))
+                session.controls.cancel_editing()
+
+        session.run(scenario)
+        return steps
+
+    seen = set()
+    for chinese, english in zip(record(True), record(False), strict=True):
+        assert [text for text in english if chinese_character.search(text)] == []
+        for one, other in zip(chinese, english, strict=True):
+            assert one == other or chinese_character.search(one), (one, other)
+            seen.add((one, other))
+    assert ("正在监听", "Listening") in seen
+    assert len({one for one, other in seen if one != other}) > 30
 
 
 def test_ordinary_refresh_does_not_pull_a_dragged_capsule_back_onscreen(

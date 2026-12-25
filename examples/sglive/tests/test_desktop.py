@@ -3216,7 +3216,17 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             client.accept = AsyncMock()
             client.close = AsyncMock()
             client.send_text = AsyncMock()
-            client.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
+            client.receive = AsyncMock(
+                side_effect=[
+                    {"type": "websocket.receive", "text": json.dumps(hello)}
+                    for hello in (
+                        {"type": "hello", "language": "zh"},
+                        {"type": "hello", "language": "fr"},
+                        {"type": "hello", "frames": True},
+                    )
+                ]
+                + [{"type": "websocket.disconnect"}]
+            )
             gateway.desktop_connected = True
             await server.client_socket(client)
             # A second page is told apart from a failure, so it can say another page is in use.
@@ -3261,6 +3271,11 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
                 cwd=session_options.ROOT,
             )
             bar.wait.assert_called_once()
+            lines = bar.stdin.__enter__.return_value.write.call_args_list
+            events = [json.loads(call.args[0]) for call in lines]
+            assert [event for event in events if event["type"] == "language"] == [
+                {"type": "language", "language": "zh"}
+            ]
             assert desktop.pointer_bar is None and desktop.hidden_process_id is None
             # The capture leaves out the windows of this process, so the model does not see the bar.
             assert hidden == [4242]
