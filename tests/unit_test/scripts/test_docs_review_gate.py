@@ -108,7 +108,10 @@ def test_a_gain_beyond_the_noise_passes(tmp_path: Path) -> None:
     assert report.caught_defects.change == 5
     # 1.645 * sqrt(2 / 2 + 2 / 1)
     assert report.caught_defects.noise == pytest.approx(2.849, abs=0.001)
-    assert "**Pass.**" in render_gate(report)
+    assert (
+        "**Pass.** Nothing on the cases every run scored waits for a person, and "
+        "recall rose by more than the noise while false positives did not."
+    ) in render_gate(report)
 
 
 def test_a_gain_within_the_noise_needs_a_person(tmp_path: Path) -> None:
@@ -196,6 +199,54 @@ def test_repeats_narrow_the_noise(tmp_path: Path) -> None:
     gains = report.smallest_passing_gain_by_run_count
 
     assert gains[1] > gains[2] > gains[3] > gains[5]
+
+
+def test_the_table_of_passing_gains_follows_the_strict_noise(tmp_path: Path) -> None:
+    """The gain a candidate needs with one, two, three or five runs of each version comes from the noise of the strict counts, which a verdict rests on, also while an undecided match would move the credited counts."""
+    runs = [
+        load_scored_run(
+            write_run(
+                tmp_path / "a1",
+                {0, 1, 2, 3, 4},
+                undecided={7},
+                false_positives={7: 1},
+            )
+        ),
+        load_scored_run(write_run(tmp_path / "a2", {0, 1, 2, 5, 6})),
+        load_scored_run(write_run(tmp_path / "c", set(range(10)), prompt="b")),
+    ]
+
+    report = decide_gate(runs[:2], runs[2:], "held_out")
+
+    # The runs disagree on four cases: a run's variance is 2 in the strict counts, 2.5 with the match credited.
+    assert report.smallest_passing_gain_by_run_count == pytest.approx(
+        {count: 1.645 * (2 / count + 2 / count) ** 0.5 for count in (1, 2, 3, 5)}
+    )
+
+
+@pytest.mark.parametrize(
+    ("second", "candidate_variance"),
+    [(set(range(10)), 0), (set(range(6)) | set(range(10, 14)), 4)],
+    ids=["candidate runs that agree", "candidate runs that disagree on eight cases"],
+)
+def test_several_candidate_runs_bring_their_own_noise(
+    tmp_path: Path, second: set[int], candidate_variance: int
+) -> None:
+    """With two or more candidate runs the noise takes the candidate's own run-to-run variance, in every scenario; only a single candidate run, which cannot show it, is taken to be as noisy as the current version."""
+    candidate = [
+        load_scored_run(write_run(tmp_path / "c1", set(range(10)), prompt="b")),
+        load_scored_run(write_run(tmp_path / "c2", second, prompt="b")),
+    ]
+
+    report = decide_gate(baseline_pair(tmp_path), candidate, "held_out")
+
+    # baseline_pair's runs vary by 2; the candidate's own variance is that of its two runs.
+    noise = 1.645 * (2 / 2 + candidate_variance / 2) ** 0.5
+    assert report.caught_defects.change == 5
+    assert {
+        name: scenario.caught_defects.noise
+        for name, scenario in report.scenarios.items()
+    } == pytest.approx(dict.fromkeys(SCENARIO_CREDITS, noise))
 
 
 def test_runs_that_cannot_be_compared_are_refused(tmp_path: Path) -> None:
@@ -1200,6 +1251,52 @@ def test_a_strict_failure_that_credit_would_lift_is_left_to_a_person(
     assert report.reasons == [waiting_reason(0, 3)]
     assert report.pending_adjudication == {"baseline": 0, "candidate": 3}
     assert "every undecided match credited | +5.0" in render_gate(report)
+
+
+def test_each_scenario_row_of_gate_md_shows_its_own_counts(tmp_path: Path) -> None:
+    """gate.md names each scenario beside its own counts: the row that credits the current version's undecided matches holds the least favourable change for the candidate, the row that credits the candidate's the most favourable."""
+    baseline, candidate = view_runs(
+        tmp_path,
+        set(range(8)),
+        baseline={"undecided": {10, 11}, "false_positives": {10: 1, 11: 1}},
+        undecided={8},
+        false_positives={8: 1},
+    )
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+    # Caught: 5 strict and 7 credited per current run, 8 strict and 9 credited for the candidate.
+    lines = render_gate(report).splitlines()
+    for label, change in (
+        ("strict", "+3.0"),
+        ("every undecided match credited", "+2.0"),
+        ("only the current version's undecided matches credited", "+1.0"),
+        ("only the candidate's undecided matches credited", "+4.0"),
+    ):
+        assert any(line.startswith(f"| {label} | {change} (") for line in lines), label
+
+
+def test_a_fixed_limit_alone_keeps_every_scenario_from_passing(tmp_path: Path) -> None:
+    """A scenario whose counts clear the noise but miss a fixed limit does not pass, in gate.json and gate.md as in the verdict."""
+    baseline, candidate = view_runs(tmp_path, set(range(10)))
+
+    report = evaluate_gate(
+        GateConfig(minimum_recall_gain=0.3), baseline, candidate, "held_out"
+    )
+
+    limit = "Recall rose by +0.250, less than the required 0.300."
+    assert (report.verdict, report.reasons) == ("needs_human", [limit])
+    strict = report.scenarios["strict"]
+    assert (strict.noise_failures, strict.limit_failures, strict.passed) == (
+        [],
+        [limit],
+        False,
+    )
+    # With nothing waiting for a person every scenario counts, and fails, the same.
+    assert all(scenario == strict for scenario in report.scenarios.values())
+    assert f"| strict | +5.0 (2.8) | +0.0 (1.0) | +0.250 | +0.000 | {limit} |" in (
+        render_gate(report)
+    )
 
 
 @pytest.mark.parametrize(

@@ -1321,6 +1321,58 @@ def test_credited_counts_bound_every_decision_on_every_small_group(
     assert seen == {"undecided", "merged_undecided", "retired_label"}
 
 
+@pytest.mark.parametrize(
+    "members",
+    [
+        ("caught", "stale", "false positive"),
+        ("neutral", "stale", "on the flag line"),
+        ("stale", "on the flag line", "false positive"),
+        ("on the flag line", "on the port line", "false positive"),
+        ("on the flag line", "on the port line"),
+        ("false positive", "neutral"),
+    ],
+)
+def test_a_group_stands_as_its_credited_then_stale_then_undecided_then_smallest_member(
+    members: tuple[str, ...],
+) -> None:
+    """Which member stands for a confirmed group follows one order: a credited member (caught or neutral), then one whose decision is stale, then an undecided one, then any; the smallest finding id among equals. A stale member is never merged away."""
+    case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
+    report = make_report([PENDING_FINDINGS[name] for name in members])
+    group = DuplicateGroup(
+        group_id="g",
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_ids=[PENDING_IDS[name] for name in members],
+        status="confirmed",
+        decided_by="maintainer",
+    )
+
+    scored = score_view_case(
+        "model_only",
+        case,
+        report,
+        recover_by_marker(report.findings),
+        EVIDENCE_V2,
+        {PENDING_IDS["stale"]: "flag-old"},
+        [group],
+    )
+
+    rank = {
+        "caught": 0,
+        "neutral": 0,
+        "stale": 1,
+        "on the flag line": 2,
+        "on the port line": 2,
+        "false positive": 3,
+    }
+    stands = min(members, key=lambda name: (rank[name], PENDING_IDS[name]))
+    assert scored.merged == {
+        PENDING_IDS[name]: PENDING_IDS[stands]
+        for name in members
+        if name != stands and name != "stale" and rank[name] > 0
+    }
+
+
 def test_a_confirmed_group_needs_a_person(tmp_path: Path) -> None:
     path = tmp_path / "groups.json"
     path.write_text(
