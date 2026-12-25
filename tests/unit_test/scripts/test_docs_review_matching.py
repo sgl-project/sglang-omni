@@ -341,6 +341,76 @@ def test_a_decision_naming_a_label_the_case_no_longer_scores_is_asked_again(
     assert (record.stale_decision, record.stale_reason) == ("gone", reason)
 
 
+def replacing(defect_id: str, *retired: str, line: int = 5) -> ReplayDefect:
+    """A label for the changed meaning, on the finding's lines and with its wording, so only the rule could credit it."""
+    return label(defect_id, PLACEMENT_CLAIM, line).model_copy(
+        update={"replaces": list(retired)}
+    )
+
+
+@pytest.mark.parametrize(
+    ("labels", "decision", "reason"),
+    [
+        ([replacing("new", "old")], "old", "label old was replaced by new"),
+        # a, then b, then c: the last label lists every id it retires.
+        (
+            [replacing("third", "first", "second")],
+            "first",
+            "label first was replaced by third",
+        ),
+        (
+            [replacing("third", "first", "second")],
+            "second",
+            "label second was replaced by third",
+        ),
+        # One meaning split in two: both replacements are named.
+        (
+            [replacing("left", "old"), replacing("right", "old", line=6)],
+            "old",
+            "label old was replaced by left, right",
+        ),
+    ],
+    ids=["replaced", "first of a chain", "second of a chain", "split in two"],
+)
+def test_a_decision_on_a_replaced_label_is_stale_and_names_the_replacement(
+    labels: list[ReplayDefect], decision: str, reason: str
+) -> None:
+    """A decision naming a label retired for a new one used to say the label was not in the case, with no word of what replaced it."""
+    finding = report(PLACEMENT_CLAIM, 5)
+
+    match = match_by_evidence(labels, [finding], [], {finding_key(finding): decision})
+    without_decision = match_by_evidence(labels, [finding], [])
+
+    # The rule alone would credit the new label; the stale decision never does.
+    assert without_decision.matched != []
+    assert match.matched == []
+    assert match.undecided == [finding] and match.extra == [finding]
+    record = match.records[0]
+    assert (record.outcome, record.ambiguity) == ("undecided", "stale_decision")
+    assert (record.stale_decision, record.stale_reason) == (decision, reason)
+
+
+def test_a_re_answered_decision_on_a_replaced_label_names_the_replacement(
+    tmp_path: Path,
+) -> None:
+    """Replacing a decision on a retired label used to record only that the label was not in the case."""
+    finding_id, files = stale_question_files(tmp_path)
+    kinds = {("guide", "a" * 40): {"port": "defect"}}
+    replacements = {("guide", "a" * 40): {"gone": ["port"]}}
+
+    decisions, replaced = resolve_match_decisions(
+        [files["gone"], files["port"]], kinds, replacements
+    )
+
+    assert decisions == {("guide", "a" * 40): {finding_id: "port"}}
+    assert [r.reason for r in replaced] == [
+        "the earlier decision is stale: label gone was replaced by port"
+    ]
+    # A decision naming the retired id still cannot replace a valid one.
+    with pytest.raises(ValueError, match="the later decision is stale"):
+        resolve_match_decisions([files["port"], files["gone"]], kinds, replacements)
+
+
 def test_decisions_need_a_name_and_must_agree(tmp_path: Path) -> None:
     finding = report(PLACEMENT_CLAIM, 5)
     question = MatchQuestion(

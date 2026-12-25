@@ -20,6 +20,7 @@ from scripts.docs_review.adjudicate import (
     draft_labels,
     export_findings,
     judge_finding,
+    needs_decision,
     read_rows,
     write_rows,
 )
@@ -30,6 +31,7 @@ from scripts.docs_review.matching import (
     ReplayDefect,
     ScoringProtocol,
     finding_key,
+    match_record,
 )
 from scripts.docs_review.mine import (
     PullRequestRecord,
@@ -1956,6 +1958,110 @@ def test_labels_without_extensions_serialize_as_in_v1() -> None:
         and dumped["additional_anchors"][0]["line_start"] == 20
     )
     assert ReplayDefect.model_validate(dumped) == extended
+
+
+def test_cases_without_replaced_ids_keep_the_fingerprints_they_had() -> None:
+    """Frozen versions have no replaced ids, so their dataset and label fingerprints must not move."""
+    anchored = anchored_defect().model_copy(update={"origin": "human_review"})
+    nit = ReplayDefect(
+        defect_id="c3",
+        file_path=GUIDE,
+        line_start=9,
+        line_end=9,
+        kind="nit",
+        note="wording",
+    )
+    plain = make_case(BASE_SHA, HEAD_SHA)
+    extended = make_case(BASE_SHA, HEAD_SHA, defects=[anchored, nit])
+
+    # Computed with the code before labels could replace one another.
+    assert (dataset_fingerprint([plain]), labels_fingerprint([plain])) == (
+        "2f165e34b18fc3a17743d5cd2baf06bc68dbbef5d5f9627d1ea3cda26c50c22e",
+        "e80f81d51e015a652dc91b5e4a65126e83927e2fb95ae676df94b2fbc16a4b6c",
+    )
+    assert (dataset_fingerprint([extended]), labels_fingerprint([extended])) == (
+        "881a25c5d46ff7efaabaee55694a34cc97b3c9b88d5f9a009221ab0b65b82fdf",
+        "7fa7450f574dbde8d3a4a898b28bdceffb5ef7d8129f725d612324cb0226debe",
+    )
+    assert all("replaces" not in d.model_dump(mode="json") for d in (anchored, nit))
+
+
+def test_a_replacing_label_keeps_the_link_and_its_retired_ids_out_of_the_case(
+    tmp_path: Path,
+) -> None:
+    """A label whose meaning changed gets a new id; the case records which ids it retired and refuses to keep them."""
+    new = ReplayDefect(
+        defect_id="c1-v3",
+        rule_id=DOCS_MATCH_CODE,
+        file_path=GUIDE,
+        line_start=3,
+        line_end=7,
+        note="The recipe installs the wrong wheel.",
+        replaces=["c1", "c1-v2"],
+    )
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[new])
+    cases_dir = tmp_path / "cases"
+    write_cases(cases_dir, [case])
+
+    [loaded] = load_cases(cases_dir)
+    manifest = freeze_dataset(cases_dir, "v-next", datetime(2026, 12, 25))
+
+    assert loaded == case and loaded.labeled_defects[0].replaces == ["c1", "c1-v2"]
+    assert manifest["cases_sha256"] == dataset_fingerprint([case])
+    # The link is part of the labels, so it shows in both fingerprints.
+    unlinked = make_case(
+        BASE_SHA, HEAD_SHA, defects=[new.model_copy(update={"replaces": []})]
+    )
+    assert labels_fingerprint([case]) != labels_fingerprint([unlinked])
+    assert dataset_fingerprint([case]) != dataset_fingerprint([unlinked])
+    old = new.model_copy(update={"defect_id": "c1", "replaces": []})
+    with pytest.raises(ValueError, match="c1 are replaced by another label"):
+        make_case(BASE_SHA, HEAD_SHA, defects=[new, old])
+    with pytest.raises(ValueError, match="cannot replace itself"):
+        ReplayDefect.model_validate(
+            {**new.model_dump(mode="json"), "replaces": ["c1-v3"]}
+        )
+
+
+def test_neither_mining_nor_the_findings_worksheet_brings_a_retired_label_back() -> (
+    None
+):
+    """A comment or finding whose label was retired for a new one used to be asked and added again under its old id."""
+    finding = make_finding(DOCS_MATCH_CODE, 20, 20, "q")
+    retired_comment = ReplayDefect(
+        defect_id="c11",
+        file_path=GUIDE,
+        line_start=6,
+        line_end=6,
+        kind="unadjudicated",
+        note="r: flag",
+    )
+    replacement = ReplayDefect(
+        defect_id="c11-v2",
+        rule_id=DOCS_MATCH_CODE,
+        file_path=GUIDE,
+        line_start=6,
+        line_end=6,
+        note="The flag is renamed in the parser.",
+        replaces=["c11", f"f{finding_key(finding)}"],
+    )
+    draft = make_case(BASE_SHA, HEAD_SHA, sample_id="pr7-r1", defects=[retired_comment])
+    adjudicated = draft.model_copy(update={"labeled_defects": [replacement]})
+    case = make_case(BASE_SHA, HEAD_SHA, defects=[replacement])
+    row = finding_row("guide", "defect", None).model_copy(
+        update={"finding_id": finding_key(finding)}
+    )
+
+    [merged] = merge_cases([adjudicated], [draft])
+    asked = needs_decision(
+        case, finding, match_record(finding, "false_positive", "none")
+    )
+    calibration = apply_findings([case], [row], "s")
+
+    assert [d.defect_id for d in merged.labeled_defects] == ["c11-v2"]
+    assert asked is False
+    assert [d.defect_id for d in case.labeled_defects] == ["c11-v2"]
+    assert calibration.decided == 0
 
 
 def finding_row(

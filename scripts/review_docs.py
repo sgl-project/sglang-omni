@@ -83,6 +83,7 @@ from scripts.docs_review.replay import (
     dataset_version,
     freeze_dataset,
     label_kinds_by_case,
+    label_replacements_by_case,
     load_cases,
     load_run,
     rescore_run,
@@ -831,7 +832,9 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
     cases = load_cases(parsed.cases)
     # A later file may replace a decision the current labels made stale; rescore records it.
     decisions, replaced = resolve_match_decisions(
-        parsed.match_decisions, label_kinds_by_case(cases)
+        parsed.match_decisions,
+        label_kinds_by_case(cases),
+        label_replacements_by_case(cases),
     )
     rescore_run(
         cases,
@@ -916,7 +919,9 @@ def run_views_command(parsed: argparse.Namespace) -> int:
     cases = load_cases(parsed.cases)
     # The same rule as rescore: a later file may replace a decision the labels made stale.
     decisions, replaced = resolve_match_decisions(
-        parsed.match_decisions, label_kinds_by_case(cases)
+        parsed.match_decisions,
+        label_kinds_by_case(cases),
+        label_replacements_by_case(cases),
     )
     result = score_views(
         cases,
@@ -979,7 +984,9 @@ def run_ablation_command(parsed: argparse.Namespace) -> int:
     cases = load_cases(parsed.cases)
     # As in rescore: a later file may replace a decision the current labels made stale.
     decisions, replaced = resolve_match_decisions(
-        parsed.match_decisions, label_kinds_by_case(cases)
+        parsed.match_decisions,
+        label_kinds_by_case(cases),
+        label_replacements_by_case(cases),
     )
     comparison = compare_arms(
         cases,

@@ -19,7 +19,7 @@ from scripts.docs_review.matching import (
     ReplayDefect,
     finding_key,
 )
-from scripts.docs_review.models import Finding
+from scripts.docs_review.models import Finding, Report
 from scripts.docs_review.replay import (
     ReplayCase,
     ReplayMaterial,
@@ -31,6 +31,7 @@ from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_replay import (
     GUIDE,
     FixedClock,
+    ScriptedModel,
     ScriptedReviewer,
     findings_json,
     guide_repository,
@@ -279,10 +280,9 @@ SAME_FLAG = {"verdict": "same_defect", "defect_id": "flag", "reason": "same flag
     [
         ("defect", (2, 0, 0), None),
         (None, (1, 1, 0), "label flag is not in the case"),
-        ("nit", (1, 1, 0), "label flag is now nit"),
         ("skip", (1, 1, 0), "label flag is now skip"),
     ],
-    ids=["label kept", "label deleted", "label now nit", "label now skip"],
+    ids=["label kept", "label deleted", "label now skip"],
 )
 def test_a_judge_verdict_on_a_changed_label_stays_a_false_positive(
     tmp_path: Path,
@@ -448,6 +448,257 @@ def test_a_stale_decision_is_not_matched_to_another_label_by_the_rule(
     assert without_decision.results[0].matched == ["flag-moved", "port"]
 
 
+def synthetic_run(
+    root: Path,
+    case: ReplayCase,
+    judgements: dict[str, dict[str, object]] | None = None,
+) -> Path:
+    """A saved run of one complete review of the port and flag findings, as replay writes it, with no repository or model."""
+    report = Report(
+        advisory=True,
+        execution="complete",
+        outcome="findings",
+        review_input_sha256="input",
+        policy_version="2026-12-14.1",
+        prompt_version="prompt",
+        repository_identity="repo",
+        base_commit_sha=case.base_commit_sha,
+        head_commit_sha=case.head_commit_sha,
+        merge_base_commit_sha=case.base_commit_sha,
+        reviewed_paths=[GUIDE],
+        findings=[PORT_FINDING, FLAG_FINDING],
+        check_results=[],
+        author_confirmation="",
+        usage_cost_cents=0,
+        incomplete_reason="",
+    )
+    (root / case.sample_id).mkdir(parents=True)
+    (root / case.sample_id / "report.json").write_text(
+        report.model_dump_json(indent=2), encoding="utf-8"
+    )
+    (root / "baseline.json").write_text(
+        json.dumps({"matching": "file and lines", "run_id": "synthetic"}),
+        encoding="utf-8",
+    )
+    row = {
+        "sample_id": case.sample_id,
+        "execution": "complete",
+        "input_sha256": case.input_sha256,
+        "latency_seconds": 1.0,
+        "request_count": 1,
+        "judgements": judgements or {},
+    }
+    (root / "cases.json").write_text(json.dumps([row]), encoding="utf-8")
+    return root
+
+
+OTHER_NOTE = "The install section names the wrong wheel version for this release."
+
+
+def flag_label(
+    defect_id: str = "flag",
+    kind: str = "defect",
+    note: str = FLAG_NOTE,
+    replaces: list[str] | None = None,
+) -> ReplayDefect:
+    return ReplayDefect(
+        defect_id=defect_id,
+        rule_id="DOCS_MATCH_CODE",
+        file_path=GUIDE,
+        line_start=12,
+        line_end=12,
+        kind=kind,  # type: ignore[arg-type]
+        note=note,
+        replaces=replaces or [],
+    )
+
+
+PORT_ONLY = labels(port="defect")
+FLAG_DEFECT = [*PORT_ONLY, flag_label()]
+FLAG_NIT = [*PORT_ONLY, flag_label(kind="nit")]
+FLAG_SKIP = [*PORT_ONLY, flag_label(kind="skip")]
+# The flag label changed meaning: a new id on its line, the old id retired.
+FLAG_REPLACED = [*PORT_ONLY, flag_label("flag-new", note=OTHER_NOTE, replaces=["flag"])]
+FLAG_REPLACED_ONCE = [
+    *PORT_ONLY,
+    flag_label("flag-b", note=OTHER_NOTE, replaces=["flag"]),
+]
+FLAG_REPLACED_TWICE = [
+    *PORT_ONLY,
+    flag_label("flag-c", note=OTHER_NOTE, replaces=["flag", "flag-b"]),
+]
+NOW_SKIP = "label flag is now skip"
+GONE = "label flag is not in the case"
+
+
+@pytest.mark.parametrize(
+    ("then", "now", "decided", "judged"),
+    [
+        pytest.param(
+            FLAG_DEFECT,
+            FLAG_NIT,
+            [((2, 0, 0), None), ((1, 0, 0), None)],
+            [((2, 0, 0), None), ((1, 0, 0), None)],
+            id="defect to nit",
+        ),
+        # The judge is never shown a nit, so no verdict can name one: see the next test.
+        pytest.param(
+            FLAG_NIT,
+            FLAG_DEFECT,
+            [((1, 0, 0), None), ((2, 0, 0), None)],
+            None,
+            id="nit to defect",
+        ),
+        pytest.param(
+            FLAG_DEFECT,
+            FLAG_SKIP,
+            [((2, 0, 0), None), ((1, 1, 0), NOW_SKIP)],
+            [((2, 0, 0), None), ((1, 1, 0), NOW_SKIP)],
+            id="defect to skip",
+        ),
+        pytest.param(
+            FLAG_NIT,
+            FLAG_SKIP,
+            [((1, 0, 0), None), ((1, 1, 0), NOW_SKIP)],
+            [((1, 0, 0), None), ((1, 1, 0), NOW_SKIP)],
+            id="nit to skip",
+        ),
+        pytest.param(
+            FLAG_DEFECT,
+            PORT_ONLY,
+            [((2, 0, 0), None), ((1, 1, 0), GONE)],
+            [((2, 0, 0), None), ((1, 1, 0), GONE)],
+            id="removed",
+        ),
+        pytest.param(
+            FLAG_DEFECT,
+            FLAG_REPLACED,
+            [((2, 0, 0), None), ((1, 1, 1), "label flag was replaced by flag-new")],
+            [((2, 0, 0), None), ((1, 1, 1), "label flag was replaced by flag-new")],
+            id="replaced",
+        ),
+        pytest.param(
+            FLAG_REPLACED_ONCE,
+            FLAG_REPLACED_TWICE,
+            [
+                ((1, 1, 1), "label flag was replaced by flag-b"),
+                ((1, 1, 1), "label flag was replaced by flag-c"),
+            ],
+            [
+                ((1, 1, 1), "label flag was replaced by flag-b"),
+                ((1, 1, 1), "label flag was replaced by flag-c"),
+            ],
+            id="replaced twice",
+        ),
+    ],
+)
+def test_a_label_change_keeps_or_retires_decisions_and_verdicts_by_its_kind(
+    tmp_path: Path,
+    then: list[ReplayDefect],
+    now: list[ReplayDefect],
+    decided: list[tuple[tuple[int, int, int], str | None]],
+    judged: list[tuple[tuple[int, int, int], str | None]] | None,
+) -> None:
+    """A verdict on a label downgraded to a nit used to be a stale false positive, and a decision or verdict on a replaced label said only that the label was gone.
+
+    A severity change keeps a valid match: a nit scores neither way on both paths and an upgraded nit scores the person's decision. A label that is removed, skipped or replaced makes both stale: the finding is a false positive, the decision is asked again, and the label that replaced it gets no credit.
+    """
+    case = make_case("a" * 40, "b" * 40, defects=then)
+    plain = synthetic_run(tmp_path / "plain", case)
+    with_verdict = synthetic_run(tmp_path / "judged", case, {FLAG_KEY: SAME_FLAG})
+    for state, labels_then_or_now in enumerate((then, now)):
+        relabeled = case.model_copy(update={"labeled_defects": labels_then_or_now})
+        out = tmp_path / f"decided{state}"
+        rescore_run(
+            [relabeled],
+            plain,
+            out,
+            THRESHOLDS,
+            scoring=EVIDENCE_V2,
+            decisions=decide(case, "flag"),
+        )
+        expected_figures, reason = decided[state]
+        evaluation = read_json(out / "evaluation.json")
+        coverage = read_json(out / "coverage.json")
+        questions = read_json(out / "undecided.json")
+        assert isinstance(evaluation, dict) and isinstance(coverage, dict)
+        assert isinstance(questions, list)
+        assert figures(evaluation["total"]) == expected_figures
+        assert [e["stale_reason"] for e in coverage["stale_match_decisions"]] == (
+            [] if reason is None else [reason]
+        )
+        # A stale decision is asked again, with the label that replaced the one it named.
+        assert [
+            (q["finding_id"], q["stale_decision"], q["stale_reason"]) for q in questions
+        ] == ([] if reason is None else [(FLAG_KEY, "flag", reason)])
+        if reason is not None and "replaced by " in reason:
+            replacement = reason.rsplit("replaced by ", 1)[1]
+            assert replacement in [
+                label["defect_id"] for label in questions[0]["labels"]
+            ]
+        else:
+            pass
+        for scoring in (LINES_V1, EVIDENCE_V2) if judged is not None else ():
+            out = tmp_path / f"judged{state}-{scoring}"
+            rescore_run([relabeled], with_verdict, out, THRESHOLDS, scoring=scoring)
+            expected_figures, reason = judged[state]
+            evaluation = read_json(out / "evaluation.json")
+            coverage = read_json(out / "coverage.json")
+            rows = read_json(out / "cases.json")
+            assert isinstance(evaluation, dict) and isinstance(coverage, dict)
+            assert isinstance(rows, list)
+            assert figures(evaluation["judged"]["total"]) == expected_figures, scoring
+            assert [e["stale_reason"] for e in coverage["stale_judgements"]] == (
+                [] if reason is None else [reason]
+            ), scoring
+            assert rows[0]["judgements"] == {FLAG_KEY: SAME_FLAG}
+
+
+def test_a_nit_upgraded_to_a_defect_scores_a_person_decision_while_no_verdict_names_it(
+    tmp_path: Path,
+) -> None:
+    """The judge is shown defects only, so a label that was a nit when it answered can be credited after an upgrade by a person's decision, never by a verdict."""
+    base, head = guide_repository(tmp_path / "repo")
+    case = make_case(base, head, defects=FLAG_NIT)
+    judge = ScriptedModel(
+        ['{"verdict": "same_defect", "defect_id": "flag", "reason": "same flag"}']
+    )
+    run_replay(
+        [case],
+        repository=tmp_path / "repo",
+        ledger_path=tmp_path / "ledgers",
+        output_directory=tmp_path / "out",
+        thresholds=THRESHOLDS,
+        model_settings=None,
+        budget=sample_budget(),
+        reviewer=ScriptedReviewer([findings_json(PORT_FINDING, FLAG_FINDING)]),
+        clock=FixedClock(),
+        judge=judge,
+        scoring=LINES_V1,
+    )
+    upgraded = case.model_copy(update={"labeled_defects": FLAG_DEFECT})
+
+    rescore_run([upgraded], tmp_path / "out", tmp_path / "judge", THRESHOLDS)
+    rescore_run(
+        [upgraded],
+        tmp_path / "out",
+        tmp_path / "person",
+        THRESHOLDS,
+        decisions=decide(case, "flag"),
+    )
+
+    [prompt] = judge.prompts
+    assert "- port " in prompt and "- flag " not in prompt
+    rows = read_json(tmp_path / "out/cases.json")
+    assert isinstance(rows, list)
+    assert rows[0]["judgements"][FLAG_KEY]["verdict"] == "unjudged"
+    judged = read_json(tmp_path / "judge/evaluation.json")
+    person = read_json(tmp_path / "person/evaluation.json")
+    assert isinstance(judged, dict) and isinstance(person, dict)
+    assert figures(judged["judged"]["total"]) == (1, 1, 1)
+    assert figures(person["total"]) == (2, 0, 0)
+
+
 def test_valid_and_stale_decisions_in_one_rescore(tmp_path: Path) -> None:
     case, run = saved_two_finding_run(tmp_path)
     port_key = finding_key(PORT_FINDING)
@@ -582,6 +833,64 @@ def test_a_re_answered_stale_decision_replaces_the_old_one_and_is_recorded(
     assert "replaced_decisions" not in read_json(tmp_path / "new_only/coverage.json")
     # The stale decision given last cannot replace the valid one.
     assert rescore_with("reversed", "new.json", "old.json") == 1
+
+
+@pytest.mark.parametrize("command", ["rescore", "views"])
+def test_a_re_answered_decision_on_a_replaced_label_names_the_new_label(
+    tmp_path: Path, command: str
+) -> None:
+    """rescore and views used to record a decision on a replaced label as replaced because the label was simply gone."""
+    case = make_case("a" * 40, "b" * 40, defects=FLAG_DEFECT)
+    run = synthetic_run(tmp_path / "run", case)
+    replaced = case.model_copy(update={"labeled_defects": FLAG_REPLACED})
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([replaced.model_dump(mode="json")]), encoding="utf-8"
+    )
+    rescore_run(
+        [replaced],
+        run,
+        tmp_path / "asked",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decide(case, "flag"),
+    )
+    asked = read_json(tmp_path / "asked/undecided.json")
+    assert isinstance(asked, list)
+    [question] = asked
+    old = {**question, "decision": "flag", "decided_by": "maintainer"}
+    for name in ("stale_decision", "stale_reason"):
+        old.pop(name)
+    new = {**question, "decision": "flag-new", "decided_by": "annotator-a"}
+    (tmp_path / "old.json").write_text(json.dumps([old]), encoding="utf-8")
+    (tmp_path / "new.json").write_text(json.dumps([new]), encoding="utf-8")
+
+    exit_code = main(
+        [
+            command,
+            "--cases",
+            str(cases_file),
+            "--run",
+            str(run),
+            "--output-directory",
+            str(tmp_path / "out"),
+            "--scoring",
+            "evidence-v2",
+            "--match-decisions",
+            str(tmp_path / "old.json"),
+            "--match-decisions",
+            str(tmp_path / "new.json"),
+        ]
+    )
+
+    assert exit_code == 0
+    written = read_json(
+        tmp_path / "out" / ("coverage.json" if command == "rescore" else "views.json")
+    )
+    assert isinstance(written, dict)
+    assert [r["reason"] for r in written["replaced_decisions"]] == [
+        "the earlier decision is stale: label flag was replaced by flag-new"
+    ]
 
 
 def test_a_replay_records_dirty_reviewer_files_and_a_rescore_keeps_them(

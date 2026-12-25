@@ -69,7 +69,9 @@ class ReplayDefect(BaseModel):
     the adjudication decided the comment was. additional_anchors are
     other places where the same defect shows: a finding on any of them
     catches this label, and the label still counts once. origin says
-    where the label came from.
+    where the label came from. replaces names the retired ids of labels
+    whose meaning changed into this one; a decision or verdict naming
+    one of them is stale and never credits this label.
     """
 
     defect_id: str = Field(min_length=1, pattern=r"\S")
@@ -83,12 +85,13 @@ class ReplayDefect(BaseModel):
     source: str = ""
     additional_anchors: list[AnchorRange] = Field(default_factory=list)
     origin: LabelOrigin | None = None
+    replaces: list[str] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def omit_unset_extensions(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, object]:
-        """Labels without anchors or origin serialize as they did in v1."""
+        """Labels without anchors, origin or replaced ids serialize as they did in v1."""
         data: dict[str, object] = handler(self)
         if not data.get("additional_anchors"):
             data.pop("additional_anchors", None)
@@ -98,12 +101,25 @@ class ReplayDefect(BaseModel):
             data.pop("origin", None)
         else:
             pass
+        if not data.get("replaces"):
+            data.pop("replaces", None)
+        else:
+            pass
         return data
 
     @model_validator(mode="after")
     def check_line_order(self) -> ReplayDefect:
         if self.line_end < self.line_start:
             raise ValueError("line_end must not precede line_start")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def check_replaced_ids(self) -> ReplayDefect:
+        if self.defect_id in self.replaces:
+            raise ValueError(f"label {self.defect_id} cannot replace itself")
+        elif any(not retired.strip() for retired in self.replaces):
+            raise ValueError(f"label {self.defect_id} replaces a blank id")
         else:
             return self
 
@@ -147,7 +163,7 @@ MatchOutcome = Literal[
     "caught", "repeat", "neutral", "false_positive", "undecided", "ignored"
 ]
 MatchBasis = Literal["lines", "wording", "person", "none"]
-# Why a person has to look: the finding may report more than one label, shares only the lines of a label, describes a missed defect from other lines, or a person's decision names a label that is no longer a defect or nit of the case.
+# Why a person has to look: the finding may report more than one label, shares only the lines of a label, describes a missed defect from other lines, or a person's decision names a label that is no longer a defect or nit of the case (deleted, now skip, or replaced by a new label).
 Ambiguity = Literal["several_labels", "lines_only", "wording_only", "stale_decision"]
 NO_LABEL = "none"
 # note (onedaydayy): chosen on the dev split of v1.2 only. Below it nearly every pair that merely shared lines was found; raising it sends more clear matches to a person, lowering it credits unrelated findings.
@@ -384,10 +400,11 @@ def match_by_evidence(
 
     Those pairs go through a maximum one-to-one matching. A finding that fits several defects, or that only shares the lines or only the wording of a label, is undecided until a person places it. decisions maps a finding id to a label id or none, and overrides the rule.
 
-    A decision that names a label the case no longer scores (deleted, or now skip) is stale: the finding is undecided again, earns no credit and is not matched to another label by the rule, and its record keeps the old decision and the reason, so that a person decides it again.
+    A decision that names a label the case no longer scores (deleted, now skip, or replaced by a new label) is stale: the finding is undecided again, earns no credit and is not matched to another label by the rule, not even to the label that replaced it, and its record keeps the old decision and the reason, so that a person decides it again. A label downgraded to a nit is still scored, so a decision naming it keeps the finding neutral.
     """
     decided = decisions or {}
     kind_of_any_label = {label.defect_id: label.kind for label in labels}
+    replaced_by = label_replacements(labels)
     stale_by_finding: dict[str, tuple[str, str]] = {}
     scored = sorted(
         (label for label in labels if label.kind in ("defect", "nit")),
@@ -426,23 +443,24 @@ def match_by_evidence(
             or (c.kind == "defect" and c.wording_overlap >= MINIMUM_WORDING_OVERLAP)
         ]
         decision = decided.get(finding_id)
+        reason = (
+            None
+            if decision is None
+            else stale_reason(decision, kind_of_any_label, replaced_by)
+        )
         if decision is None:
             same_problem = {
                 c.defect_id: c.wording_overlap
                 for c in candidates
                 if c.on_label_lines and c.wording_overlap >= MINIMUM_WORDING_OVERLAP
             }
-        elif decision == NO_LABEL:
-            same_problem = {}
-        elif decision in kind_by_id:
-            same_problem = {decision: 2.0}
-        else:
-            if decision in kind_of_any_label:
-                reason = f"label {decision} is now {kind_of_any_label[decision]}"
-            else:
-                reason = f"label {decision} is not in the case"
+        elif reason is not None:
             stale_by_finding[finding_id] = (decision, reason)
             same_problem = {}
+        elif decision == NO_LABEL:
+            same_problem = {}
+        else:
+            same_problem = {decision: 2.0}
         defect_weights = {
             defect_id: weight
             for defect_id, weight in same_problem.items()
@@ -533,10 +551,10 @@ def match_by_evidence(
             finding, outcome, basis, defect_id, candidates
         )
         if is_stale:
-            stale_decision, stale_reason = stale_by_finding[finding_id]
+            old_decision, why_stale = stale_by_finding[finding_id]
             records[finding_id].ambiguity = "stale_decision"
-            records[finding_id].stale_decision = stale_decision
-            records[finding_id].stale_reason = stale_reason
+            records[finding_id].stale_decision = old_decision
+            records[finding_id].stale_reason = why_stale
         elif outcome == "undecided":
             if any(
                 c.on_label_lines and c.wording_overlap >= MINIMUM_WORDING_OVERLAP
@@ -633,26 +651,58 @@ class ReplacedDecision(BaseModel):
     reason: str
 
 
-def stale_reason(decision: str, kinds: dict[str, DefectKind]) -> str | None:
+def label_replacements(labels: list[ReplayDefect]) -> dict[str, list[str]]:
+    """Each retired label id, with the ids of the labels that replace it."""
+    replaced_by: dict[str, list[str]] = defaultdict(list)
+    for label in labels:
+        for retired in label.replaces:
+            replaced_by[retired].append(label.defect_id)
+    return {retired: sorted(set(ids)) for retired, ids in replaced_by.items()}
+
+
+def label_problem(
+    label_id: str,
+    kinds: dict[str, DefectKind],
+    replaced_by: dict[str, list[str]] | None = None,
+) -> str | None:
+    """Why a label id names no defect or nit of the case, or None when it names one.
+
+    The label was deleted, is now skip (or another kind that is not scored), or was retired for a label that replaces it. A downgrade to nit keeps the label scored.
+    """
+    replacements = (replaced_by or {}).get(label_id)
+    if kinds.get(label_id) in ("defect", "nit"):
+        return None
+    elif label_id in kinds:
+        return f"label {label_id} is now {kinds[label_id]}"
+    elif replacements:
+        return f"label {label_id} was replaced by {', '.join(replacements)}"
+    else:
+        return f"label {label_id} is not in the case"
+
+
+def stale_reason(
+    decision: str,
+    kinds: dict[str, DefectKind],
+    replaced_by: dict[str, list[str]] | None = None,
+) -> str | None:
     """Why a decision no longer counts, or None when it names a scored label or none.
 
-    The same rule as match_by_evidence: a label that was deleted, or whose kind is no longer defect or nit, is not scored. A downgrade to nit keeps the label scored, so it does not make a decision stale.
+    The same rule as match_by_evidence: a label that was deleted, replaced, or whose kind is no longer defect or nit, is not scored. A downgrade to nit keeps the label scored, so it does not make a decision stale.
     """
-    if decision == NO_LABEL or kinds.get(decision) in ("defect", "nit"):
+    if decision == NO_LABEL:
         return None
-    elif decision in kinds:
-        return f"label {decision} is now {kinds[decision]}"
     else:
-        return f"label {decision} is not in the case"
+        return label_problem(decision, kinds, replaced_by)
 
 
 def resolve_match_decisions(
     paths: list[Path],
     label_kinds: dict[tuple[str, str], dict[str, DefectKind]],
+    replacements_by_case: dict[tuple[str, str], dict[str, list[str]]] | None = None,
 ) -> tuple[dict[tuple[str, str], dict[str, str]], list[ReplacedDecision]]:
     """load_match_decisions, where a later decision may replace a confirmed stale one.
 
-    Files are read in the order given. A finding decided twice keeps the later decision only when the earlier one is stale against the current labels (it names a label that was deleted or is now skip) and the later one names a label the case scores, or none. Every replacement is returned so the caller can record it. Anything else that decides a finding twice is refused: two decisions that are both still valid, a later decision that names a label the case does not score, or a case whose labels are not given, so staleness cannot be confirmed.
+    Files are read in the order given. A finding decided twice keeps the later decision only when the earlier one is stale against the current labels (it names a label that was deleted, is now skip, or was replaced) and the later one names a label the case scores, or none. Every replacement is returned so the caller can record it; replacements_by_case (retired label ids and the labels that replace them, by case) lets its reason name the new label. Anything else that decides a finding twice is refused: two decisions that are both still valid, a later decision that names a label the case does not score, or a case whose labels are not given, so staleness cannot be confirmed.
     """
     decisions: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
     origin: dict[tuple[str, str, str], tuple[str, str]] = {}
@@ -691,14 +741,15 @@ def resolve_match_decisions(
                 f"{earlier} and {question.decision}"
             )
             kinds = label_kinds.get(case_key)
+            replaced_by = (replacements_by_case or {}).get(case_key)
             if kinds is None:
                 raise ValueError(
                     f"{twice}; the case is not among the cases given, so neither "
                     "decision can be confirmed stale"
                 )
             else:
-                old_reason = stale_reason(earlier, kinds)
-                new_reason = stale_reason(question.decision, kinds)
+                old_reason = stale_reason(earlier, kinds, replaced_by)
+                new_reason = stale_reason(question.decision, kinds, replaced_by)
             if old_reason is not None and new_reason is None:
                 old_by, old_in = origin[key]
                 replaced.append(

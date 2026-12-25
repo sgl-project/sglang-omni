@@ -166,16 +166,7 @@ with `c`.
 
 ## Judge
 
-`replay --judge-model-file judge.json` asks a judge model about every
-unmatched finding: is it the same defect as a labeled one (it then
-counts as caught, which handles a finding on other lines or under another
-rule), a real defect nobody labeled (it is held for human review and
-counts neither way), or not a defect (it stays a false positive)? When
-the request fails, or the answer has no verdict or names a label the case
-does not have, the finding is `unjudged`: it keeps its strict status,
-is counted separately and is left out of every agreement figure. Run the
-same command again with the same `--ledger` to ask the judge again
-without paying for the reviews.
+`replay --judge-model-file judge.json` asks a judge model about every unmatched finding: is it the same defect as a labeled one (it then counts as caught, which handles a finding on other lines or under another rule), a real defect nobody labeled (it is held for human review and counts neither way), or not a defect (it stays a false positive)? The judge is shown only the labels that are defects. When the request fails, or the answer has no verdict or names no defect of the case (a nit included), the finding is `unjudged`: it keeps its strict status, is counted separately and is left out of every agreement figure. Run the same command again with the same `--ledger` to ask the judge again without paying for the reviews.
 
 The judge must be another model than the reviewer; `replay` stops when
 both files name the same one. `--allow-same-judge-model` overrides this,
@@ -321,14 +312,7 @@ A run is reproducible from what it records:
 
 ## Undecided matches
 
-Every run writes `matches.json`, which says what became of each finding,
-why, and which labels were candidates, and `undecided.json`, the questions
-left for a person, each with its `ambiguity`: `several_labels`,
-`lines_only`, `wording_only` or `stale_decision` (an earlier decision names
-a label the case no longer scores; `stale_decision` and `stale_reason` say
-which and why). Most findings are placed automatically; only these need
-anyone. For each, set `decision` to the id of the label the finding
-reports, or to `none`, and `decided_by` to your name, then
+Every run writes `matches.json`, which says what became of each finding, why, and which labels were candidates, and `undecided.json`, the questions left for a person, each with its `ambiguity`: `several_labels`, `lines_only`, `wording_only` or `stale_decision` (an earlier decision names a label the case no longer scores, because it was deleted, is now skip or was replaced by a new label; `stale_decision` and `stale_reason` say which and why, and the question also shows any label that replaced it). Most findings are placed automatically; only these need anyone. For each, set `decision` to the id of the label the finding reports, or to `none`, and `decided_by` to your name, then
 
 ```
 python -m scripts.review_docs rescore --cases scripts/docs_review/replay_cases \
@@ -350,21 +334,30 @@ python -m scripts.review_docs rescore --cases scripts/docs_review/replay_cases \
   --match-decisions undecided.json --output-directory replay-redecided
 ```
 
-A later decision replaces an earlier one only when the earlier one is stale
-against the current labels (its label was deleted, or is now skip) and the
-later one names a label the case scores, or `none`. A label downgraded to a
-nit is still scored, so a decision naming it is not stale. `coverage.json`
-lists every replacement under `replaced_decisions`, with both decisions,
-who made them, the files they came from and why the old one was stale.
-Anything else that decides a finding twice is refused: two decisions that
-are both still valid, a later decision that names a label the case does not
-score (pass the older file first), or a case not among `--cases`. `views`
-and `ablation` read decision files the same way: `views.json` lists the
-replacements under `replaced_decisions`, and `ablation` notes each one.
+A later decision replaces an earlier one only when the earlier one is stale against the current labels (its label was deleted, is now skip, or was replaced by a new label) and the later one names a label the case scores, or `none`. A label downgraded to a nit is still scored, so a decision naming it is not stale. `coverage.json` lists every replacement under `replaced_decisions`, with both decisions, who made them, the files they came from and why the old one was stale. Anything else that decides a finding twice is refused: two decisions that are both still valid, a later decision that names a label the case does not score (pass the older file first), or a case not among `--cases`. `views` and `ablation` read decision files the same way: `views.json` lists the replacements under `replaced_decisions`, and `ablation` notes each one.
 
 The wording threshold was set on the dev split only. Do not tune it on the
 holdout. A label note that names the problem in concrete terms (the flag,
 the value, the file) matches by itself; a vague one always needs a person.
+
+## When a label changes
+
+A label may change after a run was scored, after a person decided which label a finding reports, or after the judge gave its verdicts. A finding nobody decided follows the matching rules on the current labels. What becomes of a decision or a verdict that names the changed label depends on the change:
+
+| change | a person's decision naming the label | a judge verdict naming the label |
+| --- | --- | --- |
+| defect downgraded to nit, same meaning | kept: the finding counts neither way | kept: the finding counts neither way in the judged figures |
+| nit upgraded to defect, same meaning | kept: the finding now catches the defect | cannot happen: the judge is shown only the defects of the case, and an answer naming anything else is saved as `unjudged` |
+| changed to skip, or deleted | stale: the finding is undecided, counts as a false positive and is asked again in `undecided.json` | stale: the finding is a false positive in the judged figures, and the verdict is listed under `stale_judgements` |
+| changed meaning (a new label id replaces it) | stale, as above; the reason names the new label | stale, as above; the reason names the new label |
+
+When a defect is downgraded to a nit without changing its underlying meaning, existing valid human and judge matches are preserved and scored neutrally. Deleted or skipped labels require re-adjudication.
+
+A change of meaning never keeps the id. Give the changed label a new id, list the old id under the new label's `replaces`, and remove the old label from the case: the old id is retired, and there is no revision of a label in place. A decision or verdict that names a retired id is stale and is asked again; its credit never passes to the new label, even when the finding lies on the new label's lines with its wording. A person decides whether the finding reports the new meaning, and the question in `undecided.json` shows the new label next to the finding. When a label that replaced others is replaced in turn, the newest label lists every id the old one retired as well as the old one, so after a → b → c, c `replaces` a and b, and a decision naming either names c as its replacement. A retired id is never used again: a case that keeps a label whose id another label replaces is refused, `mine` does not add a retired comment again, and the `findings` worksheet neither asks about nor adds again a finding whose own label was retired.
+
+`replaces` is part of the label, so a version that uses it has it in its labels and dataset fingerprints. A label without it serializes exactly as before, so the cases of v1 and v1.2, which replace no label, keep their fingerprints.
+
+The two paths differ in one direction. A person may name any defect or nit, so a decision made while a label was a nit scores the defect after an upgrade. The judge judges only against the labels that are defects when it answers, so no verdict can name a label that was then a nit: the judged figures count the upgraded label as missed until a person decides the finding or a new run asks the judge again. A saved verdict that names a label that is a defect now scores it, whatever the label was when the verdict was written.
 
 ## Eval gate (experimental)
 
@@ -572,14 +565,8 @@ scoring setting. `coverage.json` lists
   commits match, but the text cannot be checked. These cases are left out
   unless `--allow-unverified-inputs` is given, and stay listed;
 - `without_output`: cases the run has no report for;
-- `stale_judgements`: saved judge verdicts that name a label the case no
-  longer counts as a defect, because it was deleted or is now a nit or skip.
-  The finding stays a false positive in the judged figures, the verdict is
-  kept in `cases.json`, and the entry says what became of the label;
-- `stale_match_decisions`: a person's match decisions that name a label the
-  case no longer scores (deleted, or now skip). The finding is undecided
-  again and is asked in `undecided.json` with the old decision; it is never
-  matched to another label in its place;
+- `stale_judgements`: saved judge verdicts that name a label the case no longer scores, because it was deleted, is now skip or was replaced (see [When a label changes](#when-a-label-changes)); a verdict on a label downgraded to a nit is kept and counts neither way. The finding stays a false positive in the judged figures, the verdict is kept in `cases.json`, and the entry says what became of the label;
+- `stale_match_decisions`: a person's match decisions that name a label the case no longer scores (deleted, now skip, or replaced). The finding is undecided again and is asked in `undecided.json` with the old decision; it is never matched to another label in its place, not even to the label that replaced it;
 - `replaced_decisions`: stale decisions a later decision file replaced (see
   [Undecided matches](#undecided-matches)); present only when there are any.
 

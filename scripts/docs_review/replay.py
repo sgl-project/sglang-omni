@@ -55,6 +55,8 @@ from scripts.docs_review.matching import (
     ReplayDefect,
     ScoringProtocol,
     finding_key,
+    label_problem,
+    label_replacements,
     match_by_evidence,
     match_by_lines,
 )
@@ -134,10 +136,22 @@ class ReplayCase(BaseModel):
     @model_validator(mode="after")
     def check_distinct_defects(self) -> ReplayCase:
         defect_ids = [defect.defect_id for defect in self.labeled_defects]
+        # A retired id never comes back, so a decision or verdict naming it stays stale.
+        still_present = sorted(set(defect_ids) & self.retired_label_ids)
         if len(defect_ids) != len(set(defect_ids)):
             raise ValueError(f"{self.sample_id}: defect ids must be distinct")
+        elif still_present:
+            raise ValueError(
+                f"{self.sample_id}: labels {', '.join(still_present)} are replaced by "
+                "another label and must leave the case"
+            )
         else:
             return self
+
+    @property
+    def retired_label_ids(self) -> set[str]:
+        """Ids of labels that a label of this case replaces."""
+        return set(label_replacements(self.labeled_defects))
 
     @property
     def defects(self) -> list[ReplayDefect]:
@@ -209,13 +223,14 @@ class CaseResult:
         """The sample with the judge's verdicts applied to the extra findings.
 
         A finding the judge says reports a labeled defect counts as that
-        defect; one it says is a real unlabeled defect is held for human
-        review and counts neither way; the rest stay false positives. An
-        unjudged finding keeps its strict status, so a failing judge cannot
-        improve the judged figures. Nor can a stale verdict: one that names a
-        label the case no longer counts as a defect (deleted, or now a nit or
-        skip) keeps the finding a false positive, and stale_judgements lists
-        it for another look.
+        defect, and one that reports a label since downgraded to a nit counts
+        neither way, as a person's decision naming it does; one it says is a
+        real unlabeled defect is held for human review and counts neither
+        way; the rest stay false positives. An unjudged finding keeps its
+        strict status, so a failing judge cannot improve the judged figures.
+        Nor can a stale verdict: one that names a label the case no longer
+        scores (deleted, now skip, or replaced) keeps the finding a false
+        positive, and stale_judgements lists it for another look.
         """
         predicted = [
             d
@@ -224,6 +239,7 @@ class CaseResult:
         ]
         caught = {d.defect_id for d in predicted}
         defect_by_id = {d.defect_id: d for d in self.case.defects}
+        nit_ids = {d.defect_id for d in self.case.nits}
         unlabeled = 0
         for finding in self.extra:
             judgement = self.judgements.get(finding_key(finding))
@@ -238,7 +254,13 @@ class CaseResult:
                     caught.add(defect.defect_id)
                 else:
                     pass
-            elif judgement is not None and judgement.verdict == "real_defect":
+            elif judgement is not None and (
+                judgement.verdict == "real_defect"
+                or (
+                    judgement.verdict == "same_defect"
+                    and judgement.defect_id in nit_ids
+                )
+            ):
                 pass
             else:
                 unlabeled += 1
@@ -252,32 +274,29 @@ class CaseResult:
         return self.sample.model_copy(update={"predicted_defects": predicted})
 
     def stale_judgements(self) -> list[dict[str, object]]:
-        """same_defect verdicts on the extra findings that name a label the case no longer counts as a defect.
+        """same_defect verdicts on the extra findings that name a label the case no longer scores.
 
-        The verdict itself is kept in the case summary; this says why it no
+        The label was deleted, is now skip, or was replaced by a new label; a
+        downgrade to nit keeps the verdict, which then counts neither way. The
+        verdict itself is kept in the case summary; this says why it no
         longer applies, so a person or the judge can look again.
         """
-        defect_ids = {d.defect_id for d in self.case.defects}
         kind_by_id = {d.defect_id: d.kind for d in self.case.labeled_defects}
+        replaced_by = label_replacements(self.case.labeled_defects)
         stale: list[dict[str, object]] = []
         for finding in self.extra:
             key = finding_key(finding)
             judgement = self.judgements.get(key)
-            if (
-                judgement is None
-                or judgement.verdict != "same_defect"
-                or judgement.defect_id in defect_ids
-            ):
+            if judgement is None or judgement.verdict != "same_defect":
                 continue
-            elif judgement.defect_id in kind_by_id:
-                reason = (
-                    f"label {judgement.defect_id} is now "
-                    f"{kind_by_id[judgement.defect_id]}"
-                )
             elif judgement.defect_id:
-                reason = f"label {judgement.defect_id} is not in the case"
+                reason = label_problem(judgement.defect_id, kind_by_id, replaced_by)
             else:
                 reason = "the verdict names no label"
+            if reason is None:
+                continue
+            else:
+                pass
             stale.append(
                 {
                     "sample_id": self.case.sample_id,
@@ -423,6 +442,16 @@ def label_kinds_by_case(
         (case.sample_id, case.head_commit_sha): {
             label.defect_id: label.kind for label in case.labeled_defects
         }
+        for case in cases
+    }
+
+
+def label_replacements_by_case(
+    cases: list[ReplayCase],
+) -> dict[tuple[str, str], dict[str, list[str]]]:
+    """Each retired label id of each case and the labels that replace it, by sample id and head commit."""
+    return {
+        (case.sample_id, case.head_commit_sha): label_replacements(case.labeled_defects)
         for case in cases
     }
 
@@ -1345,11 +1374,19 @@ def write_match_files(results: list[CaseResult], output_directory: Path) -> None
     for result in results:
         finding_by_id = {finding_key(f): f for f in result.undecided}
         label_by_id = {d.defect_id: d for d in result.case.labeled_defects}
+        replaced_by = label_replacements(result.case.labeled_defects)
         for record in result.match_records:
             if record.ambiguity is None:
                 continue
             else:
                 finding = finding_by_id[record.finding_id]
+            candidate_ids = [c.defect_id for c in record.candidates]
+            # A decision on a replaced label is asked again with the label that replaced it in view.
+            shown_ids = candidate_ids + [
+                defect_id
+                for defect_id in replaced_by.get(record.stale_decision or "", [])
+                if defect_id not in candidate_ids
+            ]
             question = MatchQuestion(
                 sample_id=result.case.sample_id,
                 head_commit_sha=result.case.head_commit_sha,
@@ -1361,7 +1398,7 @@ def write_match_files(results: list[CaseResult], output_directory: Path) -> None
                 quote=finding.quote,
                 claim=finding.claim,
                 ambiguity=record.ambiguity,
-                labels=[label_by_id[c.defect_id] for c in record.candidates],
+                labels=[label_by_id[defect_id] for defect_id in shown_ids],
                 stale_decision=record.stale_decision or "",
                 stale_reason=record.stale_reason or "",
             )
