@@ -9,6 +9,7 @@ import os
 import time
 import wave
 from array import array
+from collections import deque
 from pathlib import Path
 
 import httpx
@@ -153,6 +154,8 @@ class Speech:
                 camera.emit,
                 camera.key_variable,
                 camera=camera,
+                # Each frame uses two keys, so four keys forget the first frame as soon as a third appears.
+                warmed=deque(maxlen=LISTEN_PREFILL_SENDS),
             )
 
     def pause_screen(self) -> None:

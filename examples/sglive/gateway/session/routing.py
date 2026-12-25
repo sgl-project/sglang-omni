@@ -975,21 +975,25 @@ class Routing:
     def look_task(self, text: str) -> str:
         # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
         entries = self.memory.lines()
-        self.record("context_characters", len("\n".join(entries)))
+        session = "\n".join(entries)
+        self.record("context_characters", len(session))
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
         said = [entry for entry in entries if entry.startswith("User")]
-        heard = [name for name in names if name in "\n".join([*said, text])]
+        spoken = "\n".join([*said, text])
+        heard = [name for name in names if name in spoken]
         examples = VOCABULARY
         if heard:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(entries)})'
+        return f'{self.look_head(session)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(entries)})'
 
-    def look_head(self) -> str:
-        """The part of look_task that is known before the user has said anything."""
-        return f'Session so far:\n{self.session_text()}\nThe user now says: "'
+    def look_head(self, session: str | None = None) -> str:
+        """The session prefix shared by speech prefill and the first visual step."""
+        if session is None:
+            session = self.session_text()
+        return f'Session so far:\n{session or "(nothing yet)"}\nThe user now says: "'
 
     def session_text(self) -> str:
         return "\n".join(self.memory.lines()) or "(nothing yet)"
