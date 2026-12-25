@@ -162,7 +162,11 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
-    native_client: bool = option(False, "screen", "macOS desktop without a web page")
+    native_client: bool = option(
+        False,
+        "screen",
+        "macOS desktop without a web page; --desktop turns it on unless another setting needs the page",
+    )
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
     )
@@ -266,6 +270,28 @@ class Settings(BaseModel):
             return self
 
     @model_validator(mode="after")
+    def default_native_client(self) -> Settings:
+        """A macOS desktop needs no web page, except for audio playback, a Voxt client or a setup that the native client refuses."""
+        if (
+            "native_client" not in self.model_fields_set
+            and sys.platform == "darwin"
+            and self.desktop
+            and self.status_bar
+            and self.port != 0
+            and self.has_loopback_name()
+            and not (self.client_screen or self.tts_base_url or self.front_ws)
+            # Voxt starts this mode, and connects itself unless it asks for the native client.
+            and not self.supervised
+        ):
+            return self.model_copy(update={"native_client": True})
+        else:
+            return self
+
+    def has_loopback_name(self) -> bool:
+        host = WILDCARD_TO_LOOPBACK.get(self.host, self.host)
+        return host.lower() in LOOPBACK_HOSTS
+
+    @model_validator(mode="after")
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
@@ -283,9 +309,7 @@ class Settings(BaseModel):
             raise ValueError(
                 "Native audio playback is unsupported; use --front-ws off with --native-client."
             )
-        elif (
-            WILDCARD_TO_LOOPBACK.get(self.host, self.host).lower() not in LOOPBACK_HOSTS
-        ):
+        elif not self.has_loopback_name():
             raise ValueError(
                 "--native-client requires a loopback or wildcard --host "
                 "(127.0.0.1, localhost, ::1, 0.0.0.0, or ::)"
