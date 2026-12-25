@@ -327,7 +327,10 @@ def test_a_hold_keeps_the_microphone_as_it_is(launch) -> None:
     assert gateway.read("microphone.pid") == ""
     gateway.send(hold=False)
     time.sleep(0.5)
-    assert gateway.mics() == [False, False], "a press during the hold opened it afterwards"
+    assert gateway.mics() == [
+        False,
+        False,
+    ], "a press during the hold opened it afterwards"
     gateway.press("toggle_mic")
     wait_for(lambda: gateway.mics() == [False, False, True])
     gateway.send(hold=True)
