@@ -140,6 +140,15 @@ class ClientScreen:
         name = ACTIONS.get(action["action"], action["action"])
         return await self.call("act", {**action, "action": name})
 
+    async def wait_idle(self) -> None:
+        """A follow-up must not ask for a view while the held task still has a client call in flight."""
+        try:
+            async with asyncio.timeout(LOOK_TIMEOUT_S):
+                while self.waiting:
+                    await asyncio.wait(tuple(self.waiting.values()))
+        except TimeoutError:
+            raise PlaywrightError("The previous client call is still running") from None
+
     async def look(self) -> ClientLook:
         try:
             async with asyncio.timeout(LOOK_TIMEOUT_S):

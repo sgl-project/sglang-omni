@@ -288,9 +288,13 @@ def test_progress_phrase_inside_an_instruction_still_routes(
         async with progress_dialogue(monkeypatch) as (gateway, router):
             router.return_value = {"action": "look"}
             gateway.task = original = asyncio.create_task(asyncio.Event().wait())
-            replacement = Mock(
-                may_act=asyncio.Event(), run=AsyncMock(return_value="Done")
-            )
+            replacement = Mock(may_act=asyncio.Event())
+
+            async def execute(task: str) -> str:
+                await replacement.accept_request()
+                return "Done"
+
+            replacement.run = AsyncMock(side_effect=execute)
             gateway.make_executor = Mock(return_value=replacement)
             await submit_reply(gateway, "text", words)
             router.assert_awaited_once()

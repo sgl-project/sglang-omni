@@ -335,7 +335,7 @@ class BrowserActions:
                     self.tabs.follow()
                 else:
                     await asyncio.sleep(0.2)
-        if await self.stop_loading():
+        if self.accept_request is None and await self.stop_loading():
             self.load_stopped = True
         else:
             pass

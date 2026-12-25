@@ -131,6 +131,11 @@ class Ask(Protocol):
         pass
 
 
+class AcceptRequest(Protocol):
+    async def __call__(self) -> None:
+        pass
+
+
 @dataclass
 class StepMetric:
     step: int
@@ -164,6 +169,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     emit: Emit
     confirm: Confirm
     ask: Ask | None = field(default=None, kw_only=True)
+    # A follow-up can be planned while its predecessor is held, but must be adopted before it acts.
+    accept_request: AcceptRequest | None = field(default=None, kw_only=True)
     clarifications: list[tuple[str, str]] = field(default_factory=list, init=False)
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
@@ -255,6 +262,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 return None
             generation = self.may_act.generation
             try:
+                if self.accept_request is not None:
+                    await self.page.wait_idle()
+                    if self.may_act.generation != generation:
+                        continue
+                    else:
+                        pass
+                else:
+                    pass
                 return await self.page.look()
             except TakenOver:
                 return None
@@ -276,6 +291,20 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
 
     async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
+        deferred_progress: list[str] = []
+
+        async def accept() -> None:
+            if self.accept_request is not None:
+                await self.accept_request()
+                self.accept_request = None
+                for text in deferred_progress:
+                    await self.emit(
+                        {"type": "assistant_message", "kind": "progress", "text": text}
+                    )
+                deferred_progress.clear()
+            else:
+                pass
+
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
         if EVENT_DRIVEN and wait_pace is None:
             logger.warning(
@@ -871,8 +900,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     "The model produced an empty user message"
                                 )
                             elif action["action"] == "question":
+                                await accept()
                                 pending_question = text
                                 break
+                            elif self.accept_request is not None:
+                                deferred_progress.append(text)
                             else:
                                 await self.may_act.wait()
                                 if self.stopped.is_set():
@@ -885,11 +917,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             "text": text,
                                         }
                                     )
-                                history.append(line)
-                                communication_history_count += 1
-                                results.append("Progress update displayed")
-                                communication_results += 1
-                                continue
+                            history.append(line)
+                            communication_history_count += 1
+                            results.append("Progress update displayed")
+                            communication_results += 1
+                            continue
                         entry, number = None, None
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
@@ -1000,12 +1032,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                             break
-                        if (
-                            step == 0
-                            and len(calls) == communication_results + 1
-                            and action["action"] == "ignore"
+                        if action["action"] == "ignore" and (
+                            self.accept_request is not None
+                            or (step == 0 and len(calls) == communication_results + 1)
                         ):
                             return IGNORED
+                        await accept()
                         if (
                             action["action"] == "done"
                             and len(results) > communication_results

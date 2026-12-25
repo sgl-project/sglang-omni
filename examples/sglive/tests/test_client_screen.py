@@ -428,7 +428,9 @@ def test_a_task_looks_and_clicks_through_the_client(
 
 @contextmanager
 def scripted_model(
-    *replies: str, loaded: threading.Event | None = None
+    *replies: str,
+    loaded: threading.Event | None = None,
+    remark_route: str | None = None,
 ) -> Iterator[str]:
     """A model that routes every request to the screen and then gives these replies, none of them before it has loaded."""
     waiting = list(replies)
@@ -446,6 +448,19 @@ def scripted_model(
                 text = waiting.pop(0) if asked else "done warm"
                 delta = {"choices": [{"delta": {"content": text}}]}
                 answer = f"data: {json.dumps(delta)}\n\ndata: [DONE]\n\n"
+            elif remark_route is not None and "The train is late" in json.dumps(
+                body.get("messages", [])[-1:]
+            ):
+                answer = json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {"content": remark_route},
+                                "finish_reason": "stop",
+                            }
+                        ]
+                    }
+                )
             else:
                 call = {"name": "look", "arguments": "{}"}
                 calls = [{"id": "1", "type": "function", "function": call}]
@@ -497,6 +512,203 @@ def test_a_real_gateway_works_on_the_clients_screen(tmp_path: Path) -> None:
     ]
     assert calls == [("look", None), ("act", 3), ("look", None)], events
     assert [event["answer"] for event in events if event["type"] == "done"] == ["Sent."]
+
+
+async def play_follow_up(
+    url: str,
+    screen: Voxt,
+    follow_up: str,
+    *,
+    first_text: str = "Send the form",
+    interrupt_after_click: int = 1,
+    latest: str | None = None,
+) -> tuple[list[dict], list[dict]]:
+    async with websockets.connect(url) as connection:
+        client = Client(connection)
+        await greet(client)
+        await client.send(type="text", id="original", text=first_text, app="Mail")
+        events: list[dict] = []
+        ended: set[str] = set()
+        expected = {"original", "follow-up"} | ({"latest"} if latest else set())
+        while ended != expected:
+            event = await client.receive()
+            events.append(event)
+            if event["type"] == "ended":
+                ended.add(event["request"])
+            elif event["type"] == "call":
+                if (
+                    event["name"] == "act"
+                    and len(screen.acts) == interrupt_after_click - 1
+                ):
+                    # Hold the original task before acknowledging its action.
+                    await client.send(
+                        type="text", id="follow-up", text=follow_up, app="Mail"
+                    )
+                elif (
+                    latest
+                    and event["name"] == "look"
+                    and event.get("request") == "follow-up"
+                ):
+                    # Cancel the candidate before it receives its view or can be accepted.
+                    await client.send(type="text", id="latest", text=latest, app="Mail")
+                else:
+                    pass
+                output, image = screen.output(event)
+                await client.send(
+                    type="call_result",
+                    call_id=event["call_id"],
+                    output=output,
+                    **({"image": image} if image else {}),
+                )
+            else:
+                pass
+        return events, screen.acts
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_a_follow_up_is_decided_before_the_original_task_is_ended(
+    tmp_path: Path, replacement: bool
+) -> None:
+    """Force the router to look, even when the executor will ignore the follow-up."""
+    replies = (
+        ("click #2", "click #5", "done Corrected.")
+        if replacement
+        else ("click #2", "ignore", "click #3", "done Sent.")
+    )
+    screen = Voxt(*[{"result": "done", "change": "seen"}] * 2)
+    with scripted_model(*replies) as model, running_gateway(tmp_path, model) as url:
+        events, acts = asyncio.run(
+            play_follow_up(
+                url,
+                screen,
+                (
+                    "Actually change it"
+                    if replacement
+                    else "What are we having for dinner?"
+                ),
+            )
+        )
+    assert [act["control"] for act in acts] == ([2, 5] if replacement else [2, 3])
+    assert [event["answer"] for event in events if event["type"] == "done"] == (
+        ["Corrected."] if replacement else ["Sent."]
+    )
+    assert [event["reason"] for event in events if event["type"] == "stopped"] == (
+        ["superseded"] if replacement else []
+    )
+    assert [event["request"] for event in events if event["type"] == "task"] == (
+        ["original", "follow-up"] if replacement else ["original"]
+    )
+    if not replacement:
+        assert [event["request"] for event in events if event["type"] == "ignored"] == [
+            "follow-up"
+        ]
+    else:
+        pass
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_new_input_cancels_an_unaccepted_follow_up(
+    tmp_path: Path, stop: bool
+) -> None:
+    replies = ("click #2",) if stop else ("click #2", "click #5", "done Corrected.")
+    screen = Voxt(*[{"result": "done", "change": "seen"}] * 2)
+    with scripted_model(*replies) as model, running_gateway(tmp_path, model) as url:
+        events, acts = asyncio.run(
+            play_follow_up(
+                url,
+                screen,
+                "What are we having for dinner?",
+                latest="别动了" if stop else "Actually change it",
+            )
+        )
+    assert [act["control"] for act in acts] == ([2] if stop else [2, 5])
+    assert [event["reason"] for event in events if event["type"] == "stopped"] == (
+        ["voice"] if stop else ["superseded"]
+    )
+    assert [event["request"] for event in events if event["type"] == "task"] == (
+        ["original"] if stop else ["original", "latest"]
+    )
+
+
+@pytest.mark.parametrize("remark_route", [None, "ignore", '{"tool":"ignore"}'])
+def test_an_unrelated_remark_does_not_lose_any_of_ten_checkbox_clicks(
+    tmp_path: Path, remark_route: str | None
+) -> None:
+    class CheckboxScreen(Voxt):
+        def output(self, call: dict) -> tuple[dict, str | None]:
+            output, image = super().output(call)
+            if call["name"] == "look":
+                output["controls"] = [
+                    {
+                        "role": "checkbox",
+                        "name": f"Box {number}",
+                        "state": "",
+                        "rect": [100, number * 40, 120, number * 40 + 20],
+                    }
+                    for number in range(1, 11)
+                ]
+            else:
+                pass
+            return output, image
+
+    replies = [f"click #{number}" for number in range(1, 11)] + ["done All checked."]
+    if remark_route is None:
+        replies.insert(4, "ignore")
+    else:
+        pass
+    screen = CheckboxScreen(*[{"result": "done", "change": "seen"}] * 10)
+    with (
+        scripted_model(*replies, remark_route=remark_route) as model,
+        running_gateway(tmp_path, model) as url,
+    ):
+        events, acts = asyncio.run(
+            play_follow_up(
+                url,
+                screen,
+                "The train is late",
+                first_text="Send the form by checking ten boxes",
+                interrupt_after_click=4,
+            )
+        )
+    assert [act["control"] for act in acts] == list(range(1, 11))
+    assert not [event for event in events if event["type"] == "stopped"]
+    assert [event["request"] for event in events if event["type"] == "ignored"] == [
+        "follow-up"
+    ]
+    assert [event["answer"] for event in events if event["type"] == "done"] == [
+        "All checked."
+    ]
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_cancelled_follow_up_wait_does_not_cancel_the_previous_client_call(
+    monkeypatch: pytest.MonkeyPatch, timeout: bool
+) -> None:
+    async def run() -> None:
+        calls = asyncio.Queue()
+        screen = remote.ClientScreen(calls.put)
+        old_call = asyncio.create_task(screen.act({"action": "click"}))
+        call = await calls.get()
+        if timeout:
+            monkeypatch.setattr(remote, "LOOK_TIMEOUT_S", 0.01)
+        else:
+            pass
+        waiting = asyncio.create_task(screen.wait_idle())
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        if timeout:
+            with pytest.raises(PlaywrightError, match="still running"):
+                await waiting
+        else:
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        assert not old_call.done()
+        screen.answer(call["call_id"], {"result": "done"})
+        assert await old_call == {"result": "done"}
+        await screen.wait_idle()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

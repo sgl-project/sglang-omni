@@ -80,13 +80,27 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ]
 
     async def route(
-        self, message: dict[str, JsonValue], finish: str = "tool_calls"
+        self,
+        message: dict[str, JsonValue],
+        finish: str = "tool_calls",
+        *,
+        text: str = "帮我写，Hello",
+        is_dictation_mode: bool = False,
+        allow_stop: bool = False,
     ) -> dict[str, str | int]:
         reply = {"choices": [{"message": message, "finish_reason": finish}]}
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
         async with httpx.AsyncClient(transport=transport) as client:
             return await route_request(
-                client, "https://example.org/v1", "test", "帮我写，Hello", [], "", ""
+                client,
+                "https://example.org/v1",
+                "test",
+                text,
+                [],
+                "",
+                "",
+                is_dictation_mode=is_dictation_mode,
+                allow_stop=allow_stop,
             )
 
     async def test_repeat_click_is_bounded_and_opt_in(self) -> None:
@@ -607,6 +621,71 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             {"content": "<function=ignore></function>", "tool_calls": []}
         )
         self.assertEqual(route, {"action": "ignore"})
+
+    async def test_text_control_fallback(self) -> None:
+        """A router that writes ignore as text must not start a new screen task."""
+        for content, calls in (
+            ("ignore", {}),
+            (' { "tool": "ignore" } ', {"tool_calls": []}),
+        ):
+            with self.subTest(content=content):
+                message = {"content": content, **calls}
+                self.assertEqual(
+                    await self.route(message, "stop", text="The train is late."),
+                    {"action": "ignore"},
+                )
+
+    async def test_text_stop_fallback_requires_active_stop_tool(self) -> None:
+        """An explicit text stop ends the current task but cannot dispatch an unavailable tool."""
+        for content in ("stop", '{"tool":"stop"}'):
+            with self.subTest(content=content):
+                message = {"content": content, "tool_calls": []}
+                self.assertEqual(
+                    await self.route(
+                        message, "stop", text="That's enough.", allow_stop=True
+                    ),
+                    {"action": "stop"},
+                )
+                self.assertEqual(
+                    await self.route(message, "stop", text="That's enough."),
+                    {"action": "look"},
+                )
+
+    async def test_text_control_fallback_keeps_other_routes(self) -> None:
+        """Unclear or incomplete replies, dictation and structured calls keep their old behavior."""
+        for content in (
+            "I would ignore that",
+            '{"tool":"ignore","extra":true}',
+            "ignore stop",
+            '{"tool":"ignore"}{"tool":"stop"}',
+        ):
+            with self.subTest(content=content):
+                self.assertEqual(
+                    await self.route({"content": content}, "stop"),
+                    {"action": "look"},
+                )
+        self.assertEqual(
+            await self.route({"content": "ignore"}, "length"),
+            {"action": "look"},
+        )
+        self.assertEqual(
+            await self.route(
+                {"content": "ignore"},
+                "stop",
+                text="How does dictation work?",
+                is_dictation_mode=True,
+            ),
+            {"action": "look"},
+        )
+        self.assertEqual(
+            await self.route(
+                {
+                    "content": "ignore",
+                    "tool_calls": [{"function": {"name": "look", "arguments": "{}"}}],
+                }
+            ),
+            {"action": "look"},
+        )
 
     async def test_xml_route_validation_matches_structured_tool_calls(self) -> None:
         """XML routing calls must obey active tool schemas, optional skip, and multi-call fallback."""

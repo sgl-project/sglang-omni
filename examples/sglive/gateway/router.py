@@ -638,6 +638,19 @@ async def route_request(
     calls = message.get("tool_calls")
     if calls is None or calls == []:
         content = message.get("content") or ""
+        text_control = (
+            re.fullmatch(
+                r'\s*(?:(ignore|stop)|\{\s*"tool"\s*:\s*"(ignore|stop)"\s*\})\s*',
+                content,
+            )
+            if isinstance(content, str)
+            else None
+        )
+        if text_control is not None:
+            action = text_control.group(1) or text_control.group(2)
+            return {"action": action if action in active_parameters else "look"}
+        else:
+            pass
         xml_calls = (
             TOOL_CALL.findall(content.split("</think>")[-1])
             if isinstance(content, str)

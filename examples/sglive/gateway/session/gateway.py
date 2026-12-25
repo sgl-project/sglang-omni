@@ -140,6 +140,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.client_process_id: int | None = None
         self.fast_action_id = 0
         self.executor: Executor | None = None
+        self.pending_executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
         self.pending_question: asyncio.Future[str] | None = None
         self.question_replying: asyncio.Future[str] | None = None

@@ -802,7 +802,7 @@ class Routing:
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if self.listen_ahead and progress is None:
+                    if self.listen_ahead and progress is None and not is_busy:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
@@ -888,57 +888,137 @@ class Routing:
                     run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
                     executor = run = None
-                await self.begin_task(
-                    text,
-                    since,
-                    vision=look,
-                    executor=executor if look else None,
-                    draft=draft,
-                    click_count=route.get("click_count") if look else None,
+                staged = (
+                    look
+                    and run is None
+                    and self.task is not None
+                    and not self.task.done()
                 )
-                if not run or draft is not None:
-                    task = self.look_task(text)
-                # note (XinhhD): The instruction must be visible to corrections, but recording it can evict older requests.
-                previous_memory = deepcopy(self.memory) if look else None
-                self.memory.record(EventKind.INSTRUCTION, text)
-                request_number = self.memory.request_number
-                if look and self.track_progress and REQUEST_ID.get() is None:
-                    self.task_progress = TaskProgress(desktop=DESKTOP)
-                else:
-                    pass
-                if route["action"] == "type_text":
-                    self.typed_target = self.request_target
-                else:
-                    pass
-                await self.broadcast(
-                    {"type": "task", "text": text, "route": route["action"]}
-                )
-                if look:
-                    await self.broadcast({"type": "phase", "phase": "observing"})
-                    if draft is not None and self.listen_ahead is not None:
-                        note = await self.listen_ahead.perform(
-                            self.executor, draft, settle=not run
-                        )
-                        task += note
+                task_adopted = False
+                task = ""
+                previous_memory, request_number = None, None
+
+                async def activate() -> None:
+                    nonlocal task, previous_memory, request_number, task_adopted
+                    await self.begin_task(
+                        text,
+                        since,
+                        vision=look,
+                        executor=executor if look else None,
+                        draft=draft,
+                        click_count=route.get("click_count") if look else None,
+                    )
+                    if staged and self.pending_executor is executor:
+                        self.pending_executor = None
                     else:
                         pass
-                    if run:
-                        adopted.set()
-                        if executor.drafted:
-                            executor.drafted.set_result(
-                                draft.action if draft and draft.used else None
-                            )
+                    if not staged and (not run or draft is not None):
+                        task = self.look_task(text)
+                    else:
+                        pass
+                    # Recording an instruction can evict earlier requests, so save memory before it.
+                    previous_memory = deepcopy(self.memory) if look else None
+                    self.memory.record(EventKind.INSTRUCTION, text)
+                    request_number = self.memory.request_number
+                    if look and self.track_progress and REQUEST_ID.get() is None:
+                        self.task_progress = TaskProgress(desktop=DESKTOP)
+                    else:
+                        pass
+                    if route["action"] == "type_text":
+                        self.typed_target = self.request_target
+                    else:
+                        pass
+                    task_adopted = True
+                    await self.broadcast(
+                        {"type": "task", "text": text, "route": route["action"]}
+                    )
+                    if look:
+                        await self.broadcast({"type": "phase", "phase": "observing"})
+                    else:
+                        pass
+
+                if staged:
+                    # Until the first substantive decision, the old executor stays held and its memory is untouched.
+                    failure = None
+
+                    async def emit_candidate(event: dict) -> None:
+                        nonlocal failure
+                        if task_adopted:
+                            await self.on_executor_event(event)
+                        elif event["type"] == "done":
+                            failure = event
+                        else:
+                            pass
+
+                    executor = self.make_executor(True, emit_candidate)
+                    executor.accept_request = activate
+                    executor.click_count = route.get("click_count")
+                    executor.screen = None
+                    self.pending_executor = executor
+                    task = self.look_task(text)
+                    # The client needs permission to look; accept_request still gates every substantive model command.
+                    if not self.composing:
+                        executor.may_act.set()
+                    else:
+                        pass
                     try:
-                        outcome = await (run or self.executor.run(task))
-                    except (httpx.HTTPError, anthropic.APIError, ValueError):
-                        if not (run and draft and draft.used) or executor.metrics:
-                            raise
-                        # Note (Jiaxin Deng): the speculative request failed after the draft had acted, so the rest
-                        # of the request is planned again instead of being lost.
-                        executor.drafted = executor.prefill = None
-                        executor.messages.clear()
-                        await executor.settle("", [], None, None)
                         outcome = await executor.run(task)
+                    finally:
+                        if not task_adopted:
+                            executor.stopped.set()
+                        else:
+                            pass
+                        if self.pending_executor is executor:
+                            self.pending_executor = None
+                        else:
+                            pass
+                    if not task_adopted:
+                        if outcome is IGNORED:
+                            await self.broadcast({"type": "ignored", "text": text})
+                        elif failure is not None:
+                            await self.broadcast(
+                                {
+                                    "type": "error",
+                                    "message": failure["answer"],
+                                    "code": "model",
+                                    "terminal": False,
+                                }
+                            )
+                        else:
+                            await self.broadcast({"type": "ignored", "text": text})
+                        return
+                    else:
+                        pass
+                else:
+                    await activate()
+                if look:
+                    if not staged:
+                        if draft is not None and self.listen_ahead is not None:
+                            note = await self.listen_ahead.perform(
+                                self.executor, draft, settle=not run
+                            )
+                            task += note
+                        else:
+                            pass
+                        if run:
+                            adopted.set()
+                            if executor.drafted:
+                                executor.drafted.set_result(
+                                    draft.action if draft and draft.used else None
+                                )
+                        try:
+                            outcome = await (run or self.executor.run(task))
+                        except (httpx.HTTPError, anthropic.APIError, ValueError):
+                            if not (run and draft and draft.used) or executor.metrics:
+                                raise
+                            # Note (Jiaxin Deng): the speculative request failed after the draft had acted, so the rest
+                            # of the request is planned again instead of being lost.
+                            executor.drafted = executor.prefill = None
+                            executor.messages.clear()
+                            await executor.settle("", [], None, None)
+                            outcome = await executor.run(task)
+                    else:
+                        pass
                     if outcome is IGNORED:
                         if (
                             self.task is asyncio.current_task()
