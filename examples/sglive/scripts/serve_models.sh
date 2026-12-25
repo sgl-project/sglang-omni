@@ -9,10 +9,15 @@ LLM_SPEC=; [ -n "$LLM_PYTHON" ] && LLM_SPEC="--speculative-algorithm EAGLE --spe
 # Note (Yanchuan Tang): sglang 1.0.1 at its default level 2 can drop the cached system prompt after a step on an unchanged
 # screen (sgl-project/sglang#55741, fixed after 1.0.1); level 3 keeps it.
 LLM_CACHE=; [ -n "$LLM_PYTHON" ] && LLM_CACHE="--hybrid-cache-checkpoints-level 3"
+# Note (XXXXRT666): sglang 1.0.1 records the linear-attention prefill in its CUDA graphs only with the Triton kernel, and
+# without an error leaves it out with the default one. cuda_ipc keeps the screenshots on the GPU.
+LLM_FAST= LLM_ENV=
+[ -n "$LLM_PYTHON" ] && LLM_FAST="--linear-attn-prefill-backend triton --mm-feature-transport cuda_ipc" \
+  LLM_ENV="SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND=1 SGLANG_GDN_PREFILL_GRAPH_MAX_SEQS=16"
 mkdir -p $L
 export PATH=$V/bin:$PATH HF_HOME=$W/hf HF_HUB_OFFLINE=1 CUDA_DEVICE_ORDER=PCI_BUS_ID SGLANG_OMNI_STARTUP_TIMEOUT=3600 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8
 cd $REPO
-( CUDA_VISIBLE_DEVICES=2,3,4,5 exec $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --enable-priority-scheduling $LLM_SPEC $LLM_CACHE ) > $L/llm.log 2>&1 &
+( CUDA_VISIBLE_DEVICES=2,3,4,5 exec env $LLM_ENV $LLM_PY -m sglang.launch_server --model-path Qwen/Qwen3.8-27B --tp 4 --host 127.0.0.1 --port 28903 --mem-fraction-static 0.85 --enable-priority-scheduling $LLM_SPEC $LLM_CACHE $LLM_FAST ) > $L/llm.log 2>&1 &
 echo $! > $L/llm.pid
 ( CUDA_VISIBLE_DEVICES=6 exec $V/bin/sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902 --mem-fraction-static 0.25 ) > $L/asr.log 2>&1 &
 echo $! > $L/asr.pid
