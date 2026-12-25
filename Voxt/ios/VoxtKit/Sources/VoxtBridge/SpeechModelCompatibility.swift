@@ -43,6 +43,18 @@ public enum SpeechModelCompatibility {
         return speechModelTokens.contains(where: { lower.contains($0) })
     }
 
+    /// Empirically retired Beijing DashScope ASR snapshots (live probe returned
+    /// `"Model not exist."`), mapped to their canonical live replacements for
+    /// one-time persisted-settings migration only.
+    public static let retiredAliyunSpeechModelReplacements: [String: String] = [
+        "qwen3-asr-flash-realtime-2026-02-10": "qwen3-asr-flash-realtime",
+        "qwen3-asr-flash-realtime-2025-10-27": "qwen3-asr-flash-realtime",
+        "qwen3-asr-flash-2025-09-08": "qwen3-asr-flash",
+        "fun-asr-realtime-2025-11-07": "fun-asr-realtime",
+        "fun-asr-realtime-2025-09-15": "fun-asr-realtime",
+        "paraformer-realtime-v1": "paraformer-realtime-v2",
+    ]
+
     /// Reports whether `id` is supported for live/batch transcription on `providerID`
     /// (filtering out provider-specific batch/file or 8 kHz telephony models that cannot
     /// run over Voxt's 16 kHz WebSocket streaming path).
@@ -61,6 +73,9 @@ public enum SpeechModelCompatibility {
                 return false
             }
             if lower.hasPrefix("sensevoice") {
+                return false
+            }
+            if lower.hasPrefix("qwen-audio-") && lower.contains("asr") && !lower.contains("streaming") && !lower.contains("realtime") {
                 return false
             }
         }

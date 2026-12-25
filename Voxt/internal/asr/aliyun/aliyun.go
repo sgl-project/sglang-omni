@@ -53,23 +53,13 @@ const (
 // they take 8 kHz audio only and Voxt records at 16 kHz (New refuses
 // them).
 var Models = []string{
-	// Qwen3 ASR HTTP (chat/completions with native system context biasing).
-	"qwen3-asr-flash",
-	"qwen3-asr-flash-2025-09-08",
-	// Qwen-Audio ASR streaming (inference protocol, inline hot words).
-	"qwen-audio-3.0-asr-flash-streaming",
-	// Qwen3 ASR realtime (realtime protocol).
-	"qwen3-asr-flash-realtime",
-	"qwen3-asr-flash-realtime-2026-02-10",
-	"qwen3-asr-flash-realtime-2025-10-27",
-	// Fun-ASR realtime (inference protocol).
+	// Live-verified Beijing DashScope models (canonical aliases first).
 	"fun-asr-realtime",
+	"qwen3-asr-flash-realtime",
+	"qwen3-asr-flash",
+	"qwen-audio-3.0-asr-flash-streaming",
 	"fun-asr-realtime-2026-02-28",
-	"fun-asr-realtime-2025-11-07",
-	"fun-asr-realtime-2025-09-15",
-	// Paraformer realtime (inference protocol).
 	"paraformer-realtime-v2",
-	"paraformer-realtime-v1",
 }
 
 // ChatCompletionsDefaultEndpoint is DashScope's OpenAI-compatible HTTP endpoint
@@ -235,6 +225,9 @@ func isNonRealtimeFileModel(name string) bool {
 		return true
 	}
 	if strings.HasPrefix(n, "sensevoice") {
+		return true
+	}
+	if strings.HasPrefix(n, "qwen-audio-") && strings.Contains(n, "asr") && !strings.Contains(n, "streaming") && !strings.Contains(n, "realtime") {
 		return true
 	}
 	return false

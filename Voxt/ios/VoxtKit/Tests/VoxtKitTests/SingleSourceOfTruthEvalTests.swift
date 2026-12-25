@@ -333,6 +333,7 @@ struct SingleSourceOfTruthEvalTests {
         #expect(!ProviderModelDiscovery.isSupportedSpeechModel("sensevoice-v1", forProvider: "aliyun"))
         #expect(!ProviderModelDiscovery.isSupportedSpeechModel("fun-asr-flash-8k-realtime", forProvider: "aliyun"))
         #expect(!ProviderModelDiscovery.isSupportedSpeechModel("qwen-audio-3.1-realtime-flash", forProvider: "aliyun"))
+        #expect(!ProviderModelDiscovery.isSupportedSpeechModel("qwen-audio-3.0-asr-flash", forProvider: "aliyun"))
 
         #expect(ProviderModelDiscovery.isSupportedSpeechModel("fun-asr-realtime", forProvider: "aliyun"))
         #expect(ProviderModelDiscovery.isSupportedSpeechModel("fun-asr-realtime-2026-02-28", forProvider: "aliyun"))
@@ -396,6 +397,39 @@ struct SingleSourceOfTruthEvalTests {
         app.setModelEnabled(false, modelID: "qwen-plus", accountID: acct.id)
         #expect(app.settings.languageModel.model == "qwen-max")
         #expect(app.settings.savedLanguageModels.first(where: { $0.id == "dashscope" })?.model == "qwen-max")
+    }
+
+    @Test @MainActor
+    func retiredAliyunSnapshotsMigrateToCanonicalLiveModels() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var bad = AppSettings()
+        bad.speech.engine = .remote
+        bad.speech.preset = "aliyun"
+        bad.speech.model = "qwen3-asr-flash-realtime-2026-02-10"
+        bad.savedSpeechServices = [
+            SavedProviderProfile(id: "aliyun", preset: "aliyun", endpoint: "", model: "fun-asr-realtime-2025-11-07")
+        ]
+        try SettingsStore(directory: dir).save(bad)
+
+        let app = AppModel(core: AliyunCatalogCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, microphoneAllowed: { true })
+        #expect(app.settings.speech.model == "qwen3-asr-flash-realtime")
+        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-realtime")
+    }
+
+    @Test func keyboardRealtimeStreamerFailsFastOnBareDashScopeErrorFrame() async throws {
+        let cfg = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "remote",
+            speechPreset: "aliyun",
+            speechModel: "qwen3-asr-flash-realtime-2026-02-10",
+            liveStreamingEnabled: true
+        )
+        let streamer = try #require(KeyboardRealtimeStreamer(config: cfg, apiKey: "sk-test", onPartial: { _, _ in }))
+        let bareErr = #"{"code":"InvalidParameter","message":"Model not exist.","request_id":"r1"}"#.data(using: .utf8)!
+        streamer.ingestServerEventForTesting(bareErr)
+        let outcome = await streamer.finish(trailingPCM: Data())
+        #expect(outcome.fallbackReason?.contains("Model not exist.") == true, "Expected bare DashScope error to surface Model not exist., got: \(String(describing: outcome.fallbackReason))")
     }
 
     @Test func keyboardRealtimeStreamerRejectsNonRealtimeAliyunModels() {

@@ -74,7 +74,7 @@ type rtSession struct {
 	InputAudioFormat   string           `json:"input_audio_format"`
 	SampleRate         int              `json:"sample_rate"`
 	InputTranscription *rtTranscription `json:"input_audio_transcription,omitempty"`
-	TurnDetection      rtTurnDetection  `json:"turn_detection"`
+	TurnDetection      *rtTurnDetection `json:"turn_detection"`
 }
 
 type rtEvent struct {
@@ -90,7 +90,9 @@ func (p *realtimeProto) sessionUpdate() []byte {
 		Modalities:       []string{"text"},
 		InputAudioFormat: "pcm",
 		SampleRate:       p.req.SampleRate,
-		TurnDetection:    rtTurnDetection{Type: "server_vad", Threshold: vadThreshold, SilenceDurationMS: vadSilenceMS},
+	}
+	if !p.req.Batch {
+		s.TurnDetection = &rtTurnDetection{Type: "server_vad", Threshold: vadThreshold, SilenceDurationMS: vadSilenceMS}
 	}
 	if l := p.info.lang(p.req.Lang); l != "" {
 		s.InputTranscription = &rtTranscription{Language: l}
@@ -100,13 +102,17 @@ func (p *realtimeProto) sessionUpdate() []byte {
 
 func (p *realtimeProto) start() [][]byte { return [][]byte{p.sessionUpdate()} }
 
-func (p *realtimeProto) waitCreated() bool { return true }
-
 func (p *realtimeProto) audio(frame []byte) (websocket.MessageType, []byte) {
 	return websocket.MessageText, mustJSON(rtEvent{EventID: p.eventID(), Type: "input_audio_buffer.append", Audio: base64.StdEncoding.EncodeToString(frame)})
 }
 
 func (p *realtimeProto) finish() [][]byte {
+	if p.req.Batch {
+		return [][]byte{
+			mustJSON(rtEvent{EventID: p.eventID(), Type: "input_audio_buffer.commit"}),
+			mustJSON(rtEvent{EventID: p.eventID(), Type: "session.finish"}),
+		}
+	}
 	return [][]byte{mustJSON(rtEvent{EventID: p.eventID(), Type: "session.finish"})}
 }
 
@@ -118,6 +124,8 @@ func (p *realtimeProto) language() string { return p.lang }
 
 type rtServerEvent struct {
 	Type       string `json:"type"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
 	ItemID     string `json:"item_id"`
 	Text       string `json:"text"`
 	Stash      string `json:"stash"`
@@ -130,9 +138,13 @@ func (p *realtimeProto) handle(data []byte, finishing bool) (step, error) {
 	if err := json.Unmarshal(data, &ev); err != nil {
 		return stepIgnore, nil
 	}
-	switch strings.ToLower(strings.TrimSpace(ev.Type)) {
-	case "session.created":
-		return stepCreated, nil
+	evType := strings.ToLower(strings.TrimSpace(ev.Type))
+	if evType == "" && (strings.TrimSpace(ev.Code) != "" || strings.TrimSpace(ev.Message) != "") {
+		// DashScope Realtime emits bare {"code":...,"message":...} frames without "type"
+		// (e.g. "Model not exist." on retired snapshots) before dropping the socket with EOF.
+		evType = "error"
+	}
+	switch evType {
 	case "session.updated":
 		return stepStarted, nil
 	case "conversation.item.input_audio_transcription.text":
@@ -160,7 +172,7 @@ func (p *realtimeProto) handle(data []byte, finishing bool) (step, error) {
 			return stepDone, nil
 		}
 		e := serviceError(code, msg)
-		if ev.Type != "error" && e.Kind == asr.KindProtocol {
+		if evType != "error" && e.Kind == asr.KindProtocol {
 			e.Kind, e.Retryable = asr.KindServer, true // recognition of an item failed
 		}
 		return stepIgnore, e

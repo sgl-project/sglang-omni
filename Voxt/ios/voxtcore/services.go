@@ -188,7 +188,8 @@ func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (Tes
 }
 
 func streamFeed(pcm []byte, attempt int) asr.Feed {
-	// Keep attempt 0 at full speed (Pace: 0); only pace retry after a retryable network/server drop.
+	// Keep attempt 0 at full speed (Pace: 0); Batch manual-commit prevents DashScope
+	// Realtime server_vad truncation. Only pace retry after a retryable drop.
 	if attempt > 0 && len(pcm) > 3200 {
 		return asr.Feed{Pace: 6}
 	}
@@ -278,6 +279,7 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 					LanguageHints: req.LanguageHints,
 					Hints:         hints,
 					Prompt:        req.Prompt,
+					Batch:         true,
 				}, pcm, feed)
 			} else {
 				res, err = asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, feed)

@@ -14,20 +14,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
-// sessionCreatedWait bounds how long open() waits for DashScope Realtime's
-// session.created event before sending session.update anyway (for relays that
-// skip session.created).
-var sessionCreatedWait = 1500 * time.Millisecond
-
 // protocol is one of the two wire protocols: it builds the client's
 // messages and reads the server's, keeping the text. Its methods are
 // pure; only handle and current keep state, and only the stream's reader
 // calls them (current also after the reader is done).
 type protocol interface {
-	start() [][]byte // text messages that open the task or session
-	// waitCreated reports whether open() should wait for the server's
-	// session.created event before sending start().
-	waitCreated() bool
+	start() [][]byte                                    // text messages that open the task or session
 	audio(frame []byte) (websocket.MessageType, []byte) // one frame of PCM
 	finish() [][]byte                                   // text messages that end the audio
 	frameSize() int
@@ -44,7 +36,6 @@ type step uint8
 
 const (
 	stepIgnore  step = iota // nothing for the caller
-	stepCreated             // the server initialized the session: start() may be sent
 	stepStarted             // the task or session is accepted: audio may flow
 	stepText                // the text may have changed
 	stepDone                // the final text is in
@@ -61,12 +52,10 @@ type stream struct {
 	key    string // blanked out of errors (asr.HideKey)
 	events chan asr.Event
 
-	createdc    chan struct{} // closed once stepCreated arrives
-	createdOnce sync.Once
-	startc      chan error    // the reader's verdict on the start (buffered)
-	done        chan struct{} // closed by Close
-	readerDone  chan struct{}
-	closeOnce   sync.Once
+	startc     chan error    // the reader's verdict on the start (buffered)
+	done       chan struct{} // closed by Close
+	readerDone chan struct{}
+	closeOnce  sync.Once
 
 	textMu     sync.Mutex
 	latestText string
@@ -96,30 +85,12 @@ func open(ctx context.Context, c *Client, h http.Header, p protocol, req asr.Str
 	s := &stream{
 		ctx: ctx, conn: conn, p: p, model: c.model, rate: req.SampleRate, key: c.key,
 		events:     make(chan asr.Event, 32),
-		createdc:   make(chan struct{}),
 		startc:     make(chan error, 1),
 		done:       make(chan struct{}),
 		readerDone: make(chan struct{}),
 	}
 	s.rechunk.Size = p.frameSize()
 	go s.read()
-	if p.waitCreated() {
-		createdTimer := time.NewTimer(sessionCreatedWait)
-		select {
-		case <-s.createdc:
-			createdTimer.Stop()
-		case err := <-s.startc:
-			createdTimer.Stop()
-			s.Close()
-			return nil, err
-		case <-createdTimer.C:
-			// Relay or older server did not send session.created; proceed with session.update.
-		case <-ctx.Done():
-			createdTimer.Stop()
-			s.Close()
-			return nil, asr.NetError(ctx, ID, ctx.Err())
-		}
-	}
 	for _, m := range p.start() {
 		if err := conn.Write(ctx, websocket.MessageText, m); err != nil {
 			e := asr.WSError(ctx, ID, err)
@@ -184,8 +155,6 @@ func (s *stream) read() {
 			return
 		}
 		switch st {
-		case stepCreated:
-			s.createdOnce.Do(func() { close(s.createdc) })
 		case stepStarted:
 			if !started {
 				started = true

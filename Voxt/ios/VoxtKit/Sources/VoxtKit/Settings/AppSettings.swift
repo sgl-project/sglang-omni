@@ -625,7 +625,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     /// One-time migration for Build 141's `/v1/models` auto-enable corruption bug
     /// (e.g. voice-chat `qwen-audio-3.1-realtime-flash` or file-only `fun-asr-flash-2026-06-15`
-    /// written over the user's working model). Not a general runtime fallback.
+    /// written over the user's working model) and retired DashScope snapshots verified
+    /// to return `"Model not exist."`. Not a general runtime fallback.
     @discardableResult
     public mutating func repairCorruptedAliyunSpeechSelection() -> Bool {
         var changed = false
@@ -633,7 +634,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         if speech.engine == .remote,
            SavedProviderProfile.canonicalPreset(for: speech.preset) == "aliyun" {
             let trimmed = speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
+            if let replacement = SpeechModelCompatibility.retiredAliyunSpeechModelReplacements[trimmed.lowercased()] {
+                speech.model = replacement
+                changed = true
+            } else if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
                 speech.model = fallbackModel
                 changed = true
             }
@@ -644,7 +648,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 continue
             }
             let trimmed = savedSpeechServices[idx].model.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
+            if let replacement = SpeechModelCompatibility.retiredAliyunSpeechModelReplacements[trimmed.lowercased()] {
+                savedSpeechServices[idx].model = replacement
+                changed = true
+            } else if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
                 savedSpeechServices[idx].model = fallbackModel
                 changed = true
             }
