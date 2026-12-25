@@ -271,9 +271,7 @@ def test_the_children_and_the_output_get_no_secret(launch, recognizer) -> None:
     time.sleep(0.5)
     (gateway.folder / "speaking").unlink()
     wait_for(lambda: '"type": "error"' in gateway.read("bar.events"))
-    assert bar_errors(gateway) == [
-        "语音识别失败，请到 Voxt 的“AI 与语音”检查。"
-    ]
+    assert bar_errors(gateway) == ["语音识别失败，请到 Voxt 的“AI 与语音”检查。"]
     assert "Speech recognition answered HTTP 500" in gateway.read("errors")
     for name in ("bar", "microphone"):
         environment = json.loads(gateway.read(f"{name}.environment"))
