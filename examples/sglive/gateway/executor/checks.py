@@ -374,7 +374,10 @@ class PageChecks:
                 in ("type", "type_text", "key", "press_key", "enter", "hold")
             )
             and (
-                self.page.focus(target) != focus
+                (
+                    (current_focus := self.page.focus(target)) != focus
+                    and not self.page.is_rebuilt_focus(focus, current_focus)
+                )
                 or (deletes_text and not self.page.is_text_field(focus))
             )
         ):

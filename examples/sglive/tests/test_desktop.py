@@ -14,6 +14,7 @@ import sys
 import time
 import types
 from array import array
+from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,6 +88,9 @@ class Desktop:
 
     def is_text_field(self, element: object) -> bool:
         return self.editable_focus
+
+    def is_rebuilt_focus(self, before: int, now: int) -> bool:
+        return False
 
     async def page_ready(self, target: int) -> bool:
         return False
@@ -5246,6 +5250,131 @@ def test_typing_keeps_the_field_checked_before_dispatch(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("moment", ["approval", "typing", "paste"])
+@pytest.mark.parametrize(
+    "change,types",
+    [
+        ({}, True),
+        ({"AXSubrole": "AXSearchField"}, True),
+        ({"rebuilt_again": True}, True),
+        ({"old_stays": True}, False),
+        ({"old_is_slow": True}, False),
+        ({"AXDescription": "Recipient"}, False),
+        ({"AXDescription": None, "unnamed_before": True}, False),
+        ({"AXRole": "AXTextArea"}, False),
+        ({"rect": (10, 60, 90, 80)}, False),
+        ({"AXWindow": "other window"}, False),
+        ({"AXURL": "https://shop.test/pay"}, False),
+        ({"AXParent": "reloaded page"}, False),
+        ({"AXSubrole": "AXSecureTextField"}, False),
+        ({"writable": False}, False),
+    ],
+)
+def test_typing_goes_on_in_a_field_that_its_page_rebuilt(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, str | bool | None | tuple[int, int, int, int]],
+    types: bool,
+    moment: str,
+) -> None:
+    """A search box that opened its suggestions and rebuilt itself was never typed into: every look ended in a changed focus."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, events = quartz_page
+    field = {
+        "AXRole": "AXTextField",
+        "AXDescription": None if "unnamed_before" in change else "Search",
+        "AXWindow": "window",
+        "AXParent": "page",
+        "rect": (10, 10, 90, 30),
+        "writable": True,
+    }
+    elements = {
+        "field 0": field,
+        "page": {"AXRole": "AXWebArea", "AXURL": "https://shop.test/"},
+        "reloaded page": {"AXRole": "AXWebArea", "AXURL": "https://shop.test/"},
+    }
+    focused = "field 0"
+
+    def rebuild() -> None:
+        nonlocal focused
+        old = focused
+        focused = f"field {int(old.split()[1]) + 1}"
+        elements[focused] = {**elements[old], **change}
+        if "AXURL" in change:
+            elements["page"]["AXURL"] = change["AXURL"]
+        else:
+            pass
+        if "old_stays" not in change:
+            elements[old] = None
+        else:
+            pass
+
+    def read(element: str, name: str, out: None) -> tuple[int, str | None]:
+        if elements[element] is None:
+            is_slow = "old_is_slow" in change
+            return (
+                ax.AX.kAXErrorCannotComplete
+                if is_slow
+                else ax.AX.kAXErrorInvalidUIElement
+            ), None
+        else:
+            value = elements[element].get(name)
+            return (0 if value else ax.AX.kAXErrorNoValue), value
+
+    def read_focus(pid: int) -> str:
+        if "rebuilt_again" in change and focused != "field 0":
+            rebuild()
+        else:
+            pass
+        return focused
+
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(ax, "focus", read_focus)
+    monkeypatch.setattr(ax, "bounds", lambda element: elements[element]["rect"])
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementIsAttributeSettable",
+        lambda element, name, out: (0, elements[element]["writable"]),
+    )
+    paste = MagicMock()
+    paste.return_value.__enter__.side_effect = (
+        lambda: (rebuild() if moment == "paste" else None) or Mock()
+    )
+    monkeypatch.setattr(ax, "Paste", paste)
+    runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
+    runner.may_act.set()
+    action = {"action": "type", "text": "hello"}
+
+    async def type_text() -> None:
+        focus = page.focus(target)
+        if moment == "approval":
+            rebuild()
+        else:
+            pass
+        assert await runner.allowed(action, target, focus)
+        if moment == "typing":
+            rebuild()
+        else:
+            pass
+        await page.act(
+            target,
+            action,
+            expected_hits=runner.approved_desktop_hits,
+            expected_text_focus=runner.approved_desktop_text_focus,
+        )
+
+    if types:
+        asyncio.run(type_text())
+    else:
+        with pytest.raises(PlaywrightError):
+            asyncio.run(type_text())
+    assert events.count("key") == types
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
     "chromium,attributes,writable,accepts_paste",
     [
@@ -6256,6 +6385,7 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
     target = macos.Target(1, 2, (0, 0, 100, 100), 3, (0, 0, 100, 100), 0)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = Mock(generation=0)
+    page.focused_fields = deque(maxlen=macos.FOCUSED_FIELDS)
     page.check = lambda target, window=True: None
 
     async def sleep(seconds: float) -> None:
