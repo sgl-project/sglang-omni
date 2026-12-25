@@ -1215,40 +1215,28 @@ def test_only_explicit_windows_taskbar_clicks_use_the_shortcut(
     assert router.instant(text) is None
 
 
-@pytest.mark.parametrize(
-    ("text", "history", "name"),
-    [
-        ("点Edge。", ['User: "点开任务栏的Edge浏览器。"'], "Edge"),
-        (
-            "edge，你搞错了。",
-            ['User: "点开任务栏的Edge浏览器。"', 'User: "点Edge。"', "  you: done"],
-            "Edge",
-        ),
-        ("点Edge。", ['User: "点开任务栏的Steam。"'], None),
-        (
-            "点Edge。",
-            ['User: "点开任务栏的Edge浏览器。"', 'User: "打开记事本。"'],
-            None,
-        ),
-        (
-            "点Edge。",
-            ['User: "点开任务栏的Edge浏览器。"', 'User dictated: "点Edge。"'],
-            None,
-        ),
-        ("Click Code", ['User: "Click Code on the taskbar."'], None),
-        ("点任务栏上的Edge，打开文件。", ['User: "点开任务栏的Edge浏览器。"'], None),
-    ],
-)
-def test_same_app_retry_requires_an_explicit_taskbar_request(
-    monkeypatch: pytest.MonkeyPatch, text: str, history: list[str], name: str | None
+@pytest.mark.parametrize("text", ["点Edge。", "edge，你搞错了。"])
+def test_taskbar_history_does_not_turn_followups_into_clicks(
+    monkeypatch: pytest.MonkeyPatch, text: str
 ) -> None:
     monkeypatch.setattr(router, "DESKTOP", True)
     monkeypatch.setattr(router, "CLIENT", False)
     monkeypatch.setattr(router, "MACOS", False)
     monkeypatch.setattr(router.sys, "platform", "win32")
-    assert router.instant(text, history) == (
-        {"action": "click_taskbar_app", "name": name} if name else None
+    http = AsyncMock()
+    http.post.return_value = httpx.Response(
+        200,
+        json={"choices": [{"finish_reason": "length"}]},
+        request=httpx.Request("POST", "http://model.test/v1/chat/completions"),
     )
+    history = ['User: "点开任务栏的Edge浏览器。"', "  you: done"]
+
+    assert asyncio.run(
+        router.route_request(
+            http, "http://model.test/v1", "test-model", text, history, "", ""
+        )
+    ) == {"action": "look"}
+    http.post.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

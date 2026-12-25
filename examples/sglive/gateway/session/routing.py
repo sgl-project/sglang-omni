@@ -751,8 +751,7 @@ class Routing:
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
-            recent_lines = self.memory.recent_lines()
-            shortcut = instant(text, recent_lines)
+            shortcut = instant(text)
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -785,7 +784,7 @@ class Routing:
                     EXECUTOR_URL,
                     EXECUTOR_MODEL,
                     text,
-                    recent_lines,
+                    self.memory.recent_lines(),
                     await self.tabs.describe(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
