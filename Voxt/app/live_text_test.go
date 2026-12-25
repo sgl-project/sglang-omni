@@ -311,7 +311,7 @@ func TestFirstCardKeepsLiveDrag(t *testing.T) {
 				a.showNotice(sessionNotice{text: "Recording finished."})
 				a.closeNotice()
 			} else {
-				a.sess = session.Snapshot{ID: "s1", State: session.Delivering}
+				a.sess = session.Snapshot{ID: "s1", State: session.Delivering, Pasting: true}
 				a.overlaySync()
 				a.sess = session.Snapshot{}
 			}

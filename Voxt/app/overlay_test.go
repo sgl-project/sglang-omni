@@ -577,7 +577,7 @@ func TestOverlayHidesWhileInserting(t *testing.T) {
 	if a.ov.mode != ovWorking || !a.ov.shown {
 		t.Fatalf("composing: %s, shown %v", a.ov.mode, a.ov.shown)
 	}
-	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Partial: "meet at three", Result: "Meet at three."})
+	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Partial: "meet at three", Result: "Meet at three.", Pasting: true})
 	if a.ov.shown {
 		t.Fatalf("delivering: still shown (%s)", a.ov.mode)
 	}
@@ -588,6 +588,28 @@ func TestOverlayHidesWhileInserting(t *testing.T) {
 	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "Meet at three.", Card: true})
 	if a.ov.mode != ovAnswer || !a.ov.shown {
 		t.Errorf("not inserted: %s, shown %v; want the card", a.ov.mode, a.ov.shown)
+	}
+}
+
+// TestOverlayStaysForTheCard: with no place that is sure to take the text,
+// the bar stays as it is until the card takes its place, rather than leaving
+// for as long as the paste is checked.
+func TestOverlayStaysForTheCard(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	new(fakeTimers).install(a)
+	a.updateSettings(func(s *settings.Settings) { s.Overlay.LiveLines = true })
+	snap(a, session.Snapshot{ID: "s1", State: session.Recording, Partial: "meet at three"})
+	moveVoice(a, -200, 100)
+	frame := a.ov.frame
+	for _, state := range []session.State{session.Recognizing, session.Composing, session.Delivering} {
+		snap(a, session.Snapshot{ID: "s1", State: state, Partial: "meet at three", Result: "Meet at three."})
+		if !a.ov.shown || a.ov.mode != ovWorking || a.ov.frame != frame {
+			t.Errorf("%s: %s, shown %v, %+v; was %+v", state, a.ov.mode, a.ov.shown, a.ov.frame, frame)
+		}
+	}
+	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "Meet at three.", Card: true})
+	if !a.ov.shown || a.ov.mode != ovAnswer || !sameTop(a.ov.frame, frame) {
+		t.Errorf("the card: %s, shown %v, %+v; the bar was at %+v", a.ov.mode, a.ov.shown, a.ov.frame, frame)
 	}
 }
 
@@ -622,7 +644,7 @@ func TestOverlayGoesAway(t *testing.T) {
 	if !a.ov.visible {
 		t.Fatal("recording: not on screen")
 	}
-	snap(a, session.Snapshot{ID: "s1", State: session.Delivering})
+	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Pasting: true})
 	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "Hello.", Inserted: true})
 	gone("inserted")
 	// Escape.

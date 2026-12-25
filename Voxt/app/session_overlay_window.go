@@ -94,7 +94,7 @@ func (a *app) overlayModeNow() overlayMode {
 		return ovHidden
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
 		return ovAnswer
-	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering || a.taskVoiceOnCard()):
+	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering && snapshot.Pasting || a.taskVoiceOnCard()):
 		return ovHidden
 	case live && a.box.open && snapshot.ID == a.boxSessionID():
 		// The Rewrite card shows its own session until the answer takes
