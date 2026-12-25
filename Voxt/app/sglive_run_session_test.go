@@ -121,27 +121,31 @@ func TestSGLiveInTheVoicePanel(t *testing.T) {
 	b.said(`{"stop":true}`, 1)
 }
 
-// TestSGLiveTypingBesideACard: a card that waits to replace a selection has C and
-// Return wherever the pointer is, but not while the user types in SGLive's bar.
+// TestSGLiveTypingBesideACard: a card that waits to replace a selection has
+// Return wherever the pointer is, and C too with the pointer on it, but neither
+// while the user types in SGLive's bar.
 func TestSGLiveTypingBesideACard(t *testing.T) {
 	b := newBarApp(t, "")
 	b.openSGLive(false)
 	b.phase(sgliveOpen)
 	b.app.answer = answerCard{open: true, id: "1", kind: store.KindRewrite, text: "an answer", replace: true}
 	b.syncHotkeys()
-	keys := func(want bool) {
+	keys := func(copies, inserts bool) {
 		t.Helper()
 		b.pump("the keys of the card", func() bool {
-			return strings.Contains(b.hotkeysSent, `"card.copy/`) == want && strings.Contains(b.hotkeysSent, `"card.insert/`) == want
+			return strings.Contains(b.hotkeysSent, `"card.copy/`) == copies && strings.Contains(b.hotkeysSent, `"card.insert/`) == inserts
 		})
 	}
-	keys(true)
+	keys(false, true)
 	b.gateway.ClickField(t, b.run(1))
-	keys(false)
+	keys(false, false)
 	b.gateway.ClickField(t, b.run(1))
-	keys(true)
+	keys(false, true)
+	b.ov.cardHover = true
+	b.syncHotkeys()
+	keys(true, true)
 	b.gateway.ClickField(t, b.run(1))
-	keys(false)
+	keys(false, false)
 	b.gateway.Crash(t, b.run(1))
-	keys(true)
+	keys(true, true)
 }
