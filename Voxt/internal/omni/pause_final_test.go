@@ -90,6 +90,25 @@ func TestPauseFinalMissesSpeech(t *testing.T) {
 	finalOfAll(t, f, finish(t, s))
 }
 
+// TestNoPauseFinal: a meeting's pauses start no Final.
+func TestNoPauseFinal(t *testing.T) {
+	f, a := mossWithVAD(t, omnitest.Opts{Text: "p{n}"})
+	a.spec.ASR.PauseFinal = f.asr(t, ASRMoss).spec.ASR.PauseFinal
+	st, err := a.Open(context.Background(), asr.StreamRequest{SampleRate: sampleRate, NoPauseFinal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := st.(*live)
+	sendAll(t, s, append(tone(2*time.Second, 0.3), silence(1500*time.Millisecond)...))
+	waitIdle(t, s)
+	if last := finish(t, s); last.Kind != asr.EventFinal || last.Text != "p1" {
+		t.Errorf("last %+v", last)
+	}
+	if finals := f.records("final"); len(finals) != 1 || finals[0].Fields["preview"] != "" {
+		t.Errorf("finals %+v", finals)
+	}
+}
+
 // TestPauseFinalFails: Stop asks again.
 func TestPauseFinalFails(t *testing.T) {
 	_, s := pausing(t, omnitest.Opts{FailAt: 1})

@@ -27,7 +27,7 @@ type pauseFinal struct {
 // each chunk of audio (s.mu held).
 func (s *live) notePause(silent int) {
 	wait := s.a.spec.ASR.PauseFinal
-	if wait == 0 || s.finished || s.ended || s.req.LiveResult {
+	if wait == 0 || s.finished || s.ended || s.req.LiveResult || s.req.NoPauseFinal {
 		return
 	}
 	start, recognising, language := 0, false, s.language
