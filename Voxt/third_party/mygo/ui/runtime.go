@@ -188,6 +188,8 @@ type engine struct {
 	matched map[any]*matchRec
 	// instantFrame is the frame that DisableAnimations shows at once.
 	instantFrame uint64
+	// stillFrame is the frame that ReduceMotion shows without motion.
+	stillFrame uint64
 	// paints counts the frames painted, those painting the last frame's
 	// elements again included.
 	paints uint64
@@ -895,6 +897,9 @@ func (rt *engine) commitElement(e *node, clip Rect, hidden bool) {
 	s.page = rt.commitPage
 	if e.flags&flagPage != 0 {
 		rt.commitPage = e.id
+	}
+	if e.presses && !e.poseSet {
+		rt.showPress(e)
 	}
 	if e.poseSet {
 		rt.samplePose(e)

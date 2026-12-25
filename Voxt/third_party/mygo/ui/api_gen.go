@@ -417,6 +417,17 @@ func (_handle *Context) ReadClipboard() string {
 	return _ctx.ReadClipboard()
 }
 
+// ReduceMotion shows the frame as while the desktop asks for less motion
+// (Preferences.ReduceMotion), for an app with a setting of its own for it:
+// call it in every frame, before building what animates.
+func (_handle *Context) ReduceMotion() {
+	_ctx := _handle.build()
+	if _ctx == nil {
+		return
+	}
+	_ctx.ReduceMotion()
+}
+
 // Region returns the user's regional formats (mygo.App.Region): the
 // locale of the formats, the first day of the week and the hour cycle,
 // which dates and times follow. A frame follows their changes.
@@ -2438,7 +2449,7 @@ func Toolbar(c *Context, fn func()) Element {
 // TooltipBase shows a tip without a look by anchor: fn styles the tip and
 // builds its content. It shows once the pointer has rested on anchor for
 // 0.6 seconds, at once as anchor gets the keyboard focus from the
-// keyboard, and at once too within 0.4 seconds of another tip going, as
+// keyboard, and at once too within a second of another tip going, as
 // the pointer moves along a toolbar. It goes as the pointer leaves anchor
 // or presses it, and with Escape, until the pointer comes back or the
 // focus does. Over elements inside one another, the innermost one's tip

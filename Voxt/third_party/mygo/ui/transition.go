@@ -39,6 +39,9 @@ type ElementTransition struct {
 	// it, goes there under its siblings, taking neither room, the pointer
 	// nor the focus, and is then gone.
 	Exit *Motion
+	// ExitAnimation, if set, is how it goes there instead: what goes
+	// is best gone sooner than what comes takes to arrive.
+	ExitAnimation *Animation
 	// Match, if set, is an identity the element shares with one that the
 	// frame before showed elsewhere, even in another parent, as a photo's
 	// thumbnail in a grid and the photo in a detail view: the element
@@ -433,8 +436,9 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
 		case r.fresh:
 			r.rest(next, now)
 			// An element appearing in a parent that was there comes in;
-			// whole new parts of the interface, as a page, appear at once.
-			if m := r.t.Enter; m != nil && (!still || m.fades()) && !resized && e.st.born == rt.frame && e.parent.st.born != rt.frame {
+			// whole new parts of the interface, as a page, appear at once. The
+			// layer over the window is there whether it holds anything or not.
+			if m := r.t.Enter; m != nil && (!still || m.fades()) && !resized && e.st.born == rt.frame && (e.parent == c.overlay || e.parent.st.born != rt.frame) {
 				var axis uint8
 				if !still {
 					axis = collapseAxis(m, e.parent)
@@ -611,7 +615,14 @@ func (r *transition) apply(e *node, s tbox) {
 			layoutBox(e, max(s.w, 0), max(s.h, 0))
 		}
 	}
-	e.x, e.y = s.x, s.y
+	if e.attach != 0 {
+		// Its place is its anchor's to say, once more after this.
+		if s.x != e.x || s.y != e.y {
+			e.transform = e.transform.Then(Translation(s.x-e.x, s.y-e.y))
+		}
+	} else {
+		e.x, e.y = s.x, s.y
+	}
 	if s.alpha < 1 {
 		o := float32(1)
 		if e.opacitySet {
@@ -650,6 +661,13 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 			byID = rt.elementsByID(root)
 		}
 		p := byID[r.parent]
+		if p == nil && r.parent == overlayID {
+			// It was the last one over the window: its layer went with it.
+			p = rt.c.overlayRoot()
+			p.w, p.h = root.w, root.h
+			root.add(p)
+			byID[overlayID] = p
+		}
 		if p == nil || p.leaving != 0 {
 			// Its parent went too.
 			delete(rt.trans, id)
@@ -672,6 +690,9 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
 			r.gone, r.collapse = r.shown, 0
 			if !still {
 				r.collapse = collapseAxis(r.t.Exit, p)
+			}
+			if a := r.t.ExitAnimation; a != nil {
+				r.t.Animation = a
 			}
 			// From where it showed, as fast as it went.
 			r.head(r.gone.moved(r.t.Exit, r.collapse, still), moveAll, now)

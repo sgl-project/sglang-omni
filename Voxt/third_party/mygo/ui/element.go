@@ -263,6 +263,8 @@ type node struct {
 	pose     Pose
 	poseAnim Animation
 	poseSet  bool
+	// presses is a button, which shows held down as Theme.PressScale says.
+	presses  bool
 	poseM    scene.Affine
 	poseFade float32
 	reposed  bool

@@ -43,6 +43,11 @@ func (rt *engine) preferences() Preferences {
 		}
 		rt.prefsKnown = true
 	}
+	if rt.stillFrame == rt.frame && rt.frame != 0 {
+		p := rt.prefs
+		p.ReduceMotion = true
+		return p
+	}
 	return rt.prefs
 }
 
