@@ -245,7 +245,7 @@ func (a *app) panelMoved() {
 // panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a
 // card with an answer, as for the answer card (wall 146).
 func (a *app) panelLetterKeys() bool {
-	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || !a.panelVisible() {
+	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || a.protectChat() || !a.panelVisible() {
 		return false
 	}
 	item := a.task(a.panel.current)
