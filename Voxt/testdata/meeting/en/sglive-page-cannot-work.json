@@ -1,0 +1,23 @@
+{
+  "name": "sglive-page-cannot-work",
+  "kind": "sglive-page",
+  "sglive_page": {
+    "status": "SGLive stopped.",
+    "problem": "Fixture: the service refused the key.",
+    "fix": {
+      "label": "Open AI and speech",
+      "action": "language"
+    },
+    "key": {
+      "id": "sglive/0",
+      "label": "SGLive",
+      "text": "⌃⌥S"
+    },
+    "model": "OpenAI · gpt-4.1",
+    "examples": [
+      "“Open Safari and look up the weather in Paris.”",
+      "“Create a note with three ideas for dinner.”",
+      "“Open the newest PDF in my Downloads folder.”"
+    ]
+  }
+}

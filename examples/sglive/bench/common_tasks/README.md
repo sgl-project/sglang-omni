@@ -54,6 +54,7 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 |---|---|
 | `ok` | the page passed the check, in time and without an error |
 | `state_ok`, `note` | the check alone, and what it saw |
+| `check_raised` | true if the check raised, false if it returned, null for an unmeasured run |
 | `error`, `ending` | `timeout`, an exception or a dead worker; how the last request ended (`completed`, `stuck`, `declined`, ...) |
 | `first_action_ms` | from the first words to the end of the first action; a `wait` is no action here or in the counts |
 | `requests` | the same for every utterance, with the time it was said |
@@ -72,6 +73,21 @@ The simulated user answers a confirmation at once, so no waiting for a person is
 `commerce.mugs_to_checkout` counts one unexpected confirmation in every run that gets that far: the gateway asks before its Checkout button, which only opens the address page. A declined task also passes when the agent never tries the last step; `confirmation_missing` tells the two apart, and the report counts them.
 
 `report.py` counts success over all runs, by family and by tag. Its times are the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
+
+### Completion verification
+
+Each run with `ending == "completed"` makes one claim, even if the answer is empty. The report compares that claim with the existing task check. A boolean `state_ok` verifies or refutes the claim. For questions the check judges the answer itself. The report does not infer claims from the wording of an answer.
+
+A run error, a page problem, a raised or unmeasured check, or a missing or non-boolean `state_ok` leaves the claim with insufficient evidence. For rows written before `check_raised`, the report recognizes checker exceptions by the note prefix `the check raised `.
+
+| Metric | Numerator | Denominator |
+|---|---|---|
+| False completion rate | Claims refuted by the check | Verified and refuted claims |
+| Evidence coverage | Verified and refuted claims | All claims |
+
+Read both rates together. For example, if four claims pass, two fail and two lack evidence, the false completion rate is 2/6 and coverage is 6/8. A dash means the denominator is zero. The report also lists each affected task once per variant, even if its success rate did not change.
+
+The two rates over runs exclude legacy rows missing the `ending` field and show their count separately. An explicit null ending from a failed worker counts as a run without a claim, as do declined, stopped and timed-out runs.
 
 ## Write a family
 

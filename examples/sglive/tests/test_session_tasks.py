@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import wave
 from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -18,7 +19,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import websockets
-from gateway import router
+from gateway import config, router
 from gateway.executor import browser as executor_browser
 from gateway.executor import options as executor_options
 from gateway.executor.executor import Executor
@@ -84,6 +85,16 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+    route_request = routing.route_request
+
+    async def route(*args, **options) -> dict:
+        # In dictation mode, words that mention dictation are part of the text unless a test says otherwise.
+        if options.get("is_dictation_mode"):
+            return {"action": "type_words"}
+        else:
+            return await route_request(*args, **options)
+
+    monkeypatch.setattr(routing, "route_request", route)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
@@ -202,6 +213,72 @@ def test_an_order_is_sent_once_across_a_reconnect(
             assert asked == [False, True]
             assert len(client.of("front_ready")) == 2
             assert (orders == ["POST"]) is not is_wrong, orders
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_progress_between_two_clicks(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """Only an active screen task can offer the router a progress tool."""
+    options = config.from_command_line(["--task-progress"] if enabled else [])
+    patch_all(monkeypatch, "session", "settings", options)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    question = "还要多久？"
+
+    def route(name: str) -> httpx.Response:
+        call = {"function": {"name": name, "arguments": "{}"}}
+        message = {"role": "assistant", "tool_calls": [call]}
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", options.executor_base_url),
+            json={"choices": [{"message": message}]},
+        )
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                if f'now says: "{question}"' in prompt:
+                    return "done"
+                elif step == 2:
+                    await hear(gateway)
+                else:
+                    pass
+                return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
+                    step, "done"
+                )
+
+            gateway.transcribe = AsyncMock(return_value=question)
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "route_request", router.route_request)
+            follow_up = route("progress" if enabled else "look")
+            post = AsyncMock(side_effect=[route("look"), follow_up, route("ignore")])
+            monkeypatch.setattr(gateway.http, "post", post)
+            gateway.start_text("press first, then second", 0)
+            original = gateway.pending
+            await asyncio.wait([original], timeout=10)
+            if gateway.pending:
+                await asyncio.wait_for(gateway.pending, timeout=10)
+            else:
+                await asyncio.wait_for(gateway.task, timeout=10)
+            assert await page.evaluate("clicks") == (
+                ["First", "Second"] if enabled else ["First"]
+            )
+            assert (gateway.task is original) == enabled
+            if enabled:
+                (answer,) = client.of("assistant_message")
+                assert answer["kind"] == "progress" and answer["requested"]
+                assert "First" in answer["text"] and not client.of("stopped")
+            else:
+                assert client.of("stopped")[0]["reason"] == "superseded"
+            await ask(gateway, question)
+            tools = [
+                {tool["function"]["name"] for tool in call.kwargs["json"]["tools"]}
+                for call in post.await_args_list
+            ]
+            assert ["progress" in names for names in tools] == [False, enabled, False]
 
     asyncio.run(run())
 
@@ -478,6 +555,68 @@ def test_browser_accepts_the_key_names_of_the_desktop(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "edited"),
+    [
+        ("Control+a", "one two|0-7"),
+        ("ctrl+A", "one two|0-7"),
+        ("Control+x", "one|3-3"),
+        ("Control+z", "one|3-3"),
+    ],
+)
+def test_browser_editing_shortcuts_with_control_work_on_a_mac(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, edited: str
+) -> None:
+    """On a Mac, Control+a did not select the text, and cut and undo with Control did nothing."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = "<textarea autofocus>one</textarea>"
+        async with session(content) as (gateway, _, page):
+            await page.focus("textarea")
+            await page.keyboard.press("End")
+            await page.keyboard.type(" two")
+            if shortcut == "Control+x":
+                await page.keyboard.press("Shift+Home")
+                await page.keyboard.press("Shift+ArrowRight")
+                await page.keyboard.press("Shift+ArrowRight")
+                await page.keyboard.press("Shift+ArrowRight")
+            elif shortcut == "Control+z":
+                pass
+            else:
+                await page.keyboard.press("ArrowLeft")
+            await ask(gateway, f"Press {shortcut}")
+            state = "e=>`${e.value}|${e.selectionStart}-${e.selectionEnd}`"
+            assert await page.locator("textarea").evaluate(state) == edited
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("platform", "shortcut", "pressed"),
+    [
+        ("darwin", "Control+c", "ControlOrMeta+c"),
+        ("darwin", "ctrl+v", "ControlOrMeta+v"),
+        ("darwin", "Ctrl+Shift+z", "ControlOrMeta+Shift+z"),
+        ("darwin", "Shift+Control+Z", "Shift+ControlOrMeta+Z"),
+        # Other shortcuts keep Control: a page may listen for it, and Control+Alt is not an editing shortcut.
+        ("darwin", "Control+k", "Control+k"),
+        ("darwin", "Control+Enter", "Control+Enter"),
+        ("darwin", "Control+Alt+a", "Control+Alt+a"),
+        ("darwin", "Meta+a", "Meta+a"),
+        ("darwin", "a", "a"),
+        ("linux", "Control+a", "Control+a"),
+        ("win32", "ctrl+z", "Control+z"),
+    ],
+)
+def test_control_becomes_command_only_for_editing_shortcuts_on_a_mac(
+    monkeypatch: pytest.MonkeyPatch, platform: str, shortcut: str, pressed: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    assert executor_browser.normalize_shortcut(shortcut, desktop=False) == pressed
+
+
 @pytest.mark.parametrize(
     ("fast", "shortcut", "unknown_key"),
     [
@@ -544,6 +683,48 @@ def test_session_logs_go_to_the_folder_that_was_set(
     )
     assert Path(shown.stdout.strip()) == folder
     assert folder.is_dir()
+
+
+def test_vad_trace_and_its_utterances_go_to_the_folder_that_was_set(
+    tmp_path: Path,
+) -> None:
+    """A trace file in a folder that did not exist was never written, nor were the utterances, and nothing said so."""
+    trace_file = tmp_path / "logs" / "trace.log"
+    chosen = {
+        "vad_trace": str(trace_file),
+        "session_log_dir": str(tmp_path / "sessions"),
+    }
+    code = (
+        "import asyncio\n"
+        "import httpx\n"
+        "from gateway import config\n"
+        f"config.settings = config.Settings(**{chosen!r})\n"
+        "from gateway.session import speech\n"
+        "from gateway.session.gateway import Gateway\n"
+        "speech.trace('rms 1')\n"
+        "async def asr(request):\n"
+        "    return httpx.Response(200, json={'text': '打开记事本'})\n"
+        "async def main():\n"
+        "    gateway = Gateway()\n"
+        "    await gateway.http.aclose()\n"
+        "    gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(asr))\n"
+        f"    await gateway.transcribe(bytes(2 * {speech.MIC_RATE}))\n"
+        "    await gateway.http.aclose()\n"
+        "asyncio.run(main())"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=options.ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = trace_file.read_text(encoding="utf-8").splitlines()
+    assert [line.split(" ", 1)[1] for line in lines] == ["rms 1", "asr '打开记事本'"]
+    utterances = list(trace_file.with_name("utterances").iterdir())
+    assert [utterance.suffix for utterance in utterances] == [".wav"]
+    with wave.open(str(utterances[0]), "rb") as saved:
+        assert saved.getnframes() == speech.MIC_RATE
 
 
 @pytest.mark.parametrize(

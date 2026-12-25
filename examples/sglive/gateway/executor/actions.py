@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
-from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
+from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
 from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
@@ -142,6 +142,22 @@ HELD_CLICK_LINE = re.compile(
     rf"^click\s+((?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*)\s+(?=#?-?\d)", re.IGNORECASE
 )
 
+# Actions the model can mark with "ask" in front, so the user confirms them first.
+ASKABLE = (
+    "click",
+    "double_click",
+    "drag",
+    "long_press",
+    "select",
+    "enter",
+    "key",
+    "hold",
+)
+# Stricter inside a typed text, where "ask key customers" is a line of the text.
+ASK_IN_TEXT = re.compile(
+    r"ask\s+(?:enter[.。]?|key\s+\S+|(?:click|double|drag|hold|select)\s.*\d.*)"
+)
+
 
 def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
@@ -151,7 +167,9 @@ def is_command(line: str, in_text: bool = False) -> bool:
         kind = kind[:-1]
     else:
         pass
-    if kind == "note":
+    if kind == "ask":
+        return bool(ASK_IN_TEXT.fullmatch(cleaned)) if in_text else is_command(rest)
+    elif kind == "note":
         # "note that ..." is ordinary prose, so inside a typed text or a question it stays text.
         return NOTES and not in_text
     elif kind == "drag":
@@ -188,7 +206,13 @@ def split_point(rest: str) -> tuple[str, str, str]:
 def parse_action(line: str) -> dict:
     cleaned = line.strip().strip("`").strip()
     kind, _, payload = cleaned.partition(" ")
-    if kind in ("type_json", "append_json"):
+    if kind == "ask":
+        action = parse_action(payload)
+        if action["action"] not in ASKABLE:
+            raise ValueError(f"nothing to confirm: {line!r}")
+        else:
+            return {**action, "ask": True}
+    elif kind in ("type_json", "append_json"):
         # Note (Jinyan): splitlines also splits valid JSON string characters U+2028 and U+2029.
         text = json.loads(payload)
         if not isinstance(text, str):
@@ -274,7 +298,12 @@ def parse_action(line: str) -> dict:
         return {"action": "tab", "index": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
     elif kind == "key":
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
-        return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
+        key = re.sub(r"(?<=\w)[.。]$", "", rest)
+        if key.lower() in ("enter", "return", "numpadenter"):
+            # The tools format reads key(Enter) as enter too, so the step ends and settles after it as after enter.
+            return {"action": "enter"}
+        else:
+            return {"action": "key", "key": key}
     elif kind == "hold" and (hold_match := HOLD_LINE.match(rest)):
         return {
             "action": "hold",
@@ -329,6 +358,26 @@ def split_shortcut(combo: str) -> tuple[list[str], str]:
         return modifiers, "+" if key == "plus" else key
 
 
+def shortcut_tokens(shortcut: str) -> list[str]:
+    """Split a key or shortcut into lowercase tokens matching browser and desktop dispatch."""
+    normalized = "+".join(shortcut_key_names(shortcut))
+    tokens: list[str] = []
+    current = ""
+    for character in normalized:
+        if character == "+" and current:
+            tokens.append(current)
+            current = ""
+        else:
+            current += character
+    tokens.append(current)
+    return [
+        "+" if token.lower() == "plus" else token.lower() for token in tokens if token
+    ]
+
+
+ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
+
+
 def is_line_delete_key(combo: str) -> bool:
     """Whether combo is plain Command+Backspace, which deletes a line inside a macOS text field."""
     modifiers, key = split_shortcut(combo)
@@ -339,10 +388,18 @@ def is_line_delete_key(combo: str) -> bool:
     )
 
 
+def is_backspace(combo: str) -> bool:
+    """Whether combo is Backspace alone, which outside a text field deletes what is selected, as Delete does."""
+    return split_shortcut(combo) == ([], "backspace")
+
+
 def is_risky_key(combo: str) -> bool:
     """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
-    modifiers, key = split_shortcut(combo)
-    tokens = [*modifiers, key]
+    tokens = shortcut_tokens(combo)
+    if not tokens:
+        return False
+    else:
+        modifiers = tokens[:-1]
     token_set = set(tokens)
     modifier_set = set(modifiers)
     has_command = bool(modifier_set & {"cmd", "command", "meta"})
@@ -353,7 +410,7 @@ def is_risky_key(combo: str) -> bool:
     has_option = bool(modifier_set & {"option", "alt"})
     if any("delete" in token for token in tokens):
         return True
-    elif modifiers and bool(token_set & {"enter", "return", "numpadenter"}):
+    elif modifiers and bool(token_set & ENTER_KEYS):
         return True
     elif "alt" in modifier_set and "f4" in token_set:
         return True
@@ -384,7 +441,7 @@ LEAVES = re.compile(
     re.IGNORECASE,
 )
 # Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.
-ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
+ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| |\n|\r", re.IGNORECASE)
 
 
 def is_checkout(url: str) -> bool:
@@ -409,22 +466,28 @@ def is_checkout(url: str) -> bool:
     )
 
 
-def presses_focused(action: dict) -> bool:
-    if action["action"] == "hold":
+def presses_focused(action: dict[str, object]) -> bool:
+    if action["action"] == "enter":
+        return True
+    elif action["action"] in ("key", "press_key", "hold"):
         return any(
-            ACTIVATE_KEY.fullmatch(part.strip() or " ")
-            for part in action["key"].split("+")
+            ACTIVATE_KEY.fullmatch(token)
+            for token in shortcut_tokens(str(action.get("key", "")))
         )
-    return action["action"] == "enter" or bool(
-        action["action"] in ("key", "press_key")
-        and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")
-    )
+    else:
+        return False
 
 
-def presses_enter(action: dict) -> bool:
+def presses_enter(action: dict[str, object]) -> bool:
     """Whether an action that presses the focused control does so with Enter, which a text field also takes."""
-    key = str(action.get("key", "enter")).lower()
-    return presses_focused(action) and ("enter" in key or "return" in key)
+    if action["action"] == "enter":
+        return True
+    elif action["action"] in ("key", "press_key", "hold"):
+        return any(
+            token in ENTER_KEYS for token in shortcut_tokens(str(action.get("key", "")))
+        )
+    else:
+        return False
 
 
 # Actions that land on a point of the screenshot they were planned on.

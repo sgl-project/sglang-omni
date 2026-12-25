@@ -1,0 +1,247 @@
+{
+  "name": "settings-meetings-normal",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/meetings",
+    "shown_path": "/settings/meetings",
+    "sections": [
+      {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "shortcuts",
+        "title": "Shortcuts",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
+        "id": "appearance",
+        "title": "Appearance",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "privacy",
+        "title": "Privacy",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "History and storage",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "about",
+        "title": "About",
+        "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
+      }
+    ],
+    "choice": {
+      "feature": "meetings",
+      "asr": {
+        "value": "Automatic",
+        "options": [
+          {
+            "label": "Automatic",
+            "value": "",
+            "custom": false
+          }
+        ],
+        "disabled": true
+      },
+      "llm": {
+        "value": "Automatic",
+        "options": [
+          {
+            "label": "Automatic",
+            "value": "",
+            "custom": false
+          }
+        ],
+        "disabled": false,
+        "note": "Corrects each line, writes the summary, answers questions"
+      },
+      "asr_label": "Speech model for meetings",
+      "llm_label": "AI service for meetings"
+    },
+    "meeting": {
+      "shortcut": "Not set",
+      "detect_meetings": true,
+      "auto_start": false,
+      "offer_captions": true,
+      "hide_from_sharing": false,
+      "asr_options": [
+        {
+          "code": "",
+          "label": "Automatic"
+        }
+      ],
+      "asr_selected": "Automatic",
+      "asr_disabled": true,
+      "llm_options": [
+        {
+          "code": "",
+          "label": "Automatic"
+        }
+      ],
+      "llm_selected": "Automatic",
+      "no_llm": true,
+      "correction_style": "1. Fix what recognition got wrong, from the context of the meeting: words and characters that sound like the right ones, misheard names, product names and terms (write the glossary's terms as it gives them), and the punctuation.\n2. Drop only filler sounds (um, uh, 嗯, 呃) and a single word stuttered on the spot (\"I I I\" becomes \"I\"). Keep every other word as it was said, in the language it was said in, even when it looks redundant: repeated words and phrases, false starts, and the words a speaker takes back (\"ten, no, twenty\" stays as it is). Leave numbers in the form recognition wrote them, words or digits. Do not rewrite, shorten, summarize, translate, merge, split, reorder or add anything.\n3. Leave a word you cannot make out as it is.",
+      "correction_style_reset_disabled": true,
+      "speakers": {
+        "value": "Off",
+        "options": [
+          {
+            "label": "Off",
+            "value": "off",
+            "custom": false
+          },
+          {
+            "label": "As they speak",
+            "value": "live",
+            "custom": false
+          },
+          {
+            "label": "After",
+            "value": "after",
+            "custom": false
+          }
+        ],
+        "disabled": false
+      },
+      "spoken": {
+        "value": "Same as you mostly speak (English)",
+        "options": [
+          {
+            "label": "Same as you mostly speak (English)",
+            "value": "",
+            "custom": false
+          },
+          {
+            "label": "Chinese (中文)",
+            "value": "zh",
+            "custom": false
+          },
+          {
+            "label": "English",
+            "value": "en",
+            "custom": false
+          },
+          {
+            "label": "Japanese (日本語)",
+            "value": "ja",
+            "custom": false
+          },
+          {
+            "label": "Korean (한국어)",
+            "value": "ko",
+            "custom": false
+          },
+          {
+            "label": "Cantonese (粵語)",
+            "value": "yue",
+            "custom": false
+          },
+          {
+            "label": "French (Français)",
+            "value": "fr",
+            "custom": false
+          },
+          {
+            "label": "German (Deutsch)",
+            "value": "de",
+            "custom": false
+          },
+          {
+            "label": "Spanish (Español)",
+            "value": "es",
+            "custom": false
+          },
+          {
+            "label": "Portuguese (Português)",
+            "value": "pt",
+            "custom": false
+          },
+          {
+            "label": "Russian (Русский)",
+            "value": "ru",
+            "custom": false
+          },
+          {
+            "label": "Italian (Italiano)",
+            "value": "it",
+            "custom": false
+          },
+          {
+            "label": "Vietnamese (Tiếng Việt)",
+            "value": "vi",
+            "custom": false
+          },
+          {
+            "label": "Thai (ไทย)",
+            "value": "th",
+            "custom": false
+          },
+          {
+            "label": "Indonesian (Indonesia)",
+            "value": "id",
+            "custom": false
+          },
+          {
+            "label": "Arabic (العربية)",
+            "value": "ar",
+            "custom": false
+          }
+        ],
+        "disabled": false,
+        "note": "Pick one when the whole meeting is in it"
+      }
+    }
+  }
+}

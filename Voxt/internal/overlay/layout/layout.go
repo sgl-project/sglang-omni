@@ -22,7 +22,6 @@ import (
 const (
 	ShadowY    = 4
 	ShadowBlur = 12
-	ShadowA    = 0.22
 	Pad        = ShadowBlur + ShadowY + 2
 )
 
@@ -38,42 +37,77 @@ const (
 	// The row: the feature's icon (IconSize) centred in its slot, Gap,
 	// the waveform (its 16 bars, WaveW wide) or the loader centred in its
 	// slot; RowH high.
-	IconSlot  = 16
+	IconSlot  = 22
 	IconSize  = 14
 	Gap       = 10
-	WaveSlotW = 94
+	WaveSlotW = 94 // the meeting overlay's; the voice pill has a thin line instead
 	RowH      = 28
-	RowW      = IconSlot + Gap + WaveSlotW
+	// The pill's row ends in its controls:
+	// cancel and stop, CtrlBtn each, CtrlGap apart (CtrlW); while it works
+	// only cancel. The stop square is StopD wide. Its thin line runs LineY
+	// under the row.
+	CtrlBtn = 24
+	CtrlGap = 4
+	CtrlW   = 2*CtrlBtn + CtrlGap
+	StopD   = 8
+	LineY   = 4
+	// The hint after the mode's name ("Tab to switch mode") and the
+	// language chip of Translate ("中文 → English", ChipPadX either side,
+	// ChipH high).
+	HintSize = 11
+	ChipPadX = 7
+	ChipH    = 20
+	RowW     = IconSlot + Gap + CtrlW
 	// The pill, without text: the row, PillPadX and PillPadY around
-	// it: 148 × 48.
+	// it: 106 × 48.
 	PillPadX = 14
 	PillPadY = 10
 	PillW    = RowW + 2*PillPadX
 	PillH    = RowH + 2*PillPadY
+	// Working, the bar is a capsule WorkH high holding only the glowing
+	// word, WorkPadX in from its left; its
+	// cancel (once it is slow) ends WorkEndPad in from the right, so that its ×
+	// sits WorkPadX in. WorkGap is between its parts.
+	WorkH      = 36
+	WorkPadX   = 18
+	WorkEndPad = WorkPadX - CtrlBtn/2
+	WorkGap    = 8
+	WorkSize   = 13
 	// With live text: the row, LiveGap, one line of the text (LiveSize,
-	// medium, LineH high) as wide as it is up to LiveTextW, the two
-	// centred, LivePadX and LivePadY around them: as wide as the wider
-	// of the two, at most 300, and 76 high.
-	LivePadX   = 20
-	LivePadY   = 12
+	// medium, LineH high) as wide as it is up to LiveTextW, from the
+	// left, the pill's padding around them (one axis): as wide as
+	// the wider of the two, at most 288, and LiveH high.
+	LivePadX   = PillPadX
+	LivePadY   = PillPadY
 	LiveGap    = 8
-	LineH      = 16
-	LiveSize   = 12
-	LiveWeight = 500
+	LineH      = 20
+	LiveSize   = 14
+	LiveWeight = 400
 	LiveTextW  = 260
 	LiveMaxW   = LiveTextW + 2*LivePadX
 	LiveH      = RowH + LiveGap + LineH + 2*LivePadY
 	FadeW      = 16 // the line's left edge fades out over this, scrolled
-	// With Overlay.LiveLines: the text wraps at LinesTextW from the first
-	// word, so the face is LinesW wide, and grows by its lines up to
-	// LinesMax of them (LineH each); past that the newest show.
-	LinesTextW = 480
-	LinesW     = LinesTextW + 2*LivePadX
-	LinesMax   = 10
+	// With Overlay.LiveLines: the capture bar is at least LinesW wide
+	// (330); its text wraps at LinesTextW from the first word, and
+	// the bar grows by its lines up to LinesMax of them (LineH each); past
+	// that they scroll in it, the newest showing. With no text the bar is
+	// its row alone (PillH).
+	LinesW     = 330
+	LinesTextW = LinesW - 2*LivePadX
+	LinesMax   = 3
 	// After the waveform in the row, Gap before the matched group's name
 	// (SceneSize, at most SceneMaxW wide).
 	SceneSize = 11
 	SceneMaxW = 88
+	// The quote of the selection a recording goes over: a chip after the
+	// feature's name, its text (QuoteSize) on one line, QuotePadX either
+	// side, QuoteH high, at most QuoteMaxW wide; the end fades out.
+	QuoteSize  = 11
+	QuotePadX  = 7
+	QuoteH     = 20
+	QuoteMaxW  = 156
+	QuoteIconW = 16 // the quote mark before the text, its gap
+	QuoteMinW  = 56 // where a full row squeezes it (pillRowFit)
 	// A notice: the icon's slot, Gap, its line (NoticeSize), the
 	// arrow of an action, in the pill's padding; NoticeW to NoticeW2
 	// wide.
@@ -85,40 +119,80 @@ const (
 	// FadeStep the fade after an insert (two steps, then hidden).
 	Tick     = 50 * time.Millisecond
 	FadeStep = 50 * time.Millisecond
+	// A result card: opening long, growing by a line, closing; its fade in
+	// with less motion.
+	CardUnfold = 420 * time.Millisecond
+	CardGrow   = 240 * time.Millisecond
+	CardFold   = 200 * time.Millisecond
+	CardAppear = 120 * time.Millisecond
+	// Its lines come in one after another, all within CardLinesIn.
+	CardLineIn    = 320 * time.Millisecond
+	CardLineAfter = 45 * time.Millisecond
+	CardLinesIn   = 600 * time.Millisecond
 )
 
 // Frame is the window's frame for a face of w × h in the work area
 // wa: centred, its anchor edge (the bottom, or the top) Overlay.Margin
 // from the work area's, the shadow's margin around the face.
 func Frame(wa mygo.Rectangle, o settings.Overlay, w, h int) mygo.Rectangle {
-	winW, winH := w+2*Pad, h+2*Pad
-	x, y := Place(wa, o, winW, winH)
-	return mygo.Rectangle{X: x, Y: y, Width: winW, Height: winH}
+	at := DefaultAnchor(wa, o)
+	return at.Frame(at.OpensUp(wa), w, h)
 }
 
-// Place is where a window of w × h goes in the work area wa:
-// centred, Overlay.Margin from its bottom (or top) edge to the face.
-func Place(wa mygo.Rectangle, o settings.Overlay, w, h int) (int, int) {
-	margin := int(math.Round(o.Margin)) - Pad
-	x := wa.X + (wa.Width-w)/2
-	y := wa.Y + wa.Height - h - margin
-	if o.Position == "top" {
-		y = wa.Y + margin
+// Anchor is the voice panel's place: the middle of its top edge while it is
+// a pill. A card opens down from there with the same top edge, or up, with
+// the pill's bottom edge.
+type Anchor struct{ X, Y float64 }
+
+// DefaultAnchor is where the settings have the panel in the work area wa.
+func DefaultAnchor(wa mygo.Rectangle, o settings.Overlay) Anchor {
+	margin := math.Round(o.Margin)
+	at := Anchor{X: float64(wa.X) + float64(wa.Width)/2, Y: float64(wa.Y) + margin}
+	if o.Position != "top" {
+		at.Y = float64(wa.Y+wa.Height-PillH) - margin
 	}
-	return x, y
+	return at
+}
+
+// AnchorOf is the place of a panel whose window has frame.
+func AnchorOf(frame mygo.Rectangle, up bool) Anchor {
+	at := Anchor{X: float64(frame.X) + float64(frame.Width)/2, Y: float64(frame.Y + Pad)}
+	if up {
+		at.Y = float64(frame.Y + frame.Height - Pad - PillH)
+	}
+	return at
+}
+
+// Settle is the place that keeps a window at frame where it is; up is the
+// way it opened so far, which it keeps when the place allows it.
+func Settle(wa, frame mygo.Rectangle, up bool) Anchor {
+	at := AnchorOf(frame, up)
+	if at.OpensUp(wa) != up {
+		return AnchorOf(frame, !up)
+	}
+	return at
+}
+
+// OpensUp says whether a card opens up: under p there is no room for the
+// highest one. It hangs on the place alone, so a card being written never
+// turns round.
+func (p Anchor) OpensUp(wa mygo.Rectangle) bool {
+	return float64(wa.Y+wa.Height)-p.Y < float64(CardLimit(wa.Height))
+}
+
+// Frame is the window's frame for a face of w × h at p, the shadow's margin
+// around the face.
+func (p Anchor) Frame(up bool, w, h int) mygo.Rectangle {
+	const eps = 1e-6 // p comes from parts of the screen: 299.9999… is 300
+	y := int(math.Floor(p.Y + 0.5 + eps))
+	if up {
+		y += PillH - h
+	}
+	return mygo.Rectangle{X: int(math.Floor(p.X-float64(w)/2+eps)) - Pad, Y: y - Pad, Width: w + 2*Pad, Height: h + 2*Pad}
 }
 
 // LoaderDotsW is the working pill's loader: five dots of 5, 4 apart.
 const LoaderDotsW = 5*5 + 4*4
-
-// LoaderSlotW is the loader's slot in the working pill when capsules
-// (capsules DIPs wide, the Gaps between them in) follow it: the room the
-// feature's name (title DIPs wide) and the waveform's slot had in the
-// recording pill, less the capsules', so that the row is as wide as it was;
-// at least the dots.
-func LoaderSlotW(title, capsules float32) float32 {
-	return max(LoaderDotsW, title+WaveSlotW-capsules)
-}
 
 // RowWidth is the width of the pill's row before the recording time: the
 // icon and waveform, then the group's name when one matched (scene DIPs wide,
@@ -178,8 +252,6 @@ const (
 	CardHeadGap = 12 // between the header's items
 	CardRuleTop = 12 // the header to the rule
 	CardRuleGap = 10 // the rule to the text
-	// Where the rule is.
-	CardRuleY = CardPadTop + CardHeadH + CardRuleTop
 	// CardBodyMax is the least text a card shows before it scrolls, on a
 	// work area too short to hold more (Voxt's).
 	CardBodyMax = 220
@@ -188,8 +260,12 @@ const (
 	// CardInset more on its right, which looked off centre).
 	CardInset = 10
 	CardBodyW = AnswerW - 2*CardPadX
-	// CardChrome is the card's height without its text.
-	CardChrome = CardPadTop + CardHeadH + CardRuleTop + 1 + CardRuleGap + CardPadY
+	// The answer card's footer: CardFootGap under the text, its
+	// buttons CardFootH high.
+	CardFootGap = 12
+	CardFootH   = 28
+	// CardChrome is the answer card's height without its text.
+	CardChrome = CardPadTop + CardFootGap + CardFootH + CardPadY
 	// CardSessionsH is how much taller the session row makes the card
 	// (two sessions or more, #4005): the row takes the rule's place and
 	// carries the rule after its last chip.
@@ -205,18 +281,45 @@ const (
 	// text, and a line.
 	CardMaxH = CardChrome + CardBodyMax + CardMsgGap + CardMsgH
 
-	CardIcon       = 20
-	CardTitleSize  = 15
-	CardHeadSize   = 12 // a small face's name (cardHead)
-	CardNoteSize   = 12 // a line about the content (cardNote)
-	CardRowSize    = 13 // a menu's row (cardRow)
-	CardHintSize   = 11 // a count, a hint, a button's word (cardHint)
-	CardTextSize   = 14
-	CardTextWeight = 500
-	CardBtn        = 24
-	CardBtnIcon    = 15
-	CardLangMaxW   = 128 // the language's name in its capsule, at most (Voxt 92: "Simplified Chinese" did not fit)
-	CardWaveW      = 96  // a conversation's waveform
+	CardIcon      = 20
+	CardTitleSize = 15
+	CardHeadSize  = 12 // a small face's name (cardHead)
+	CardNoteSize  = 12 // a line about the content (cardNote)
+	CardRowSize   = 13 // a menu's row (cardRow)
+	CardHintSize  = 11 // a count, a hint, a button's word (cardHint)
+
+	MeetingCaption    = 22 // Subtitles, on the meeting card
+	MeetingCaptionSub = 17 // their translation
+	MeetingMenuHint   = 11.5
+	CardTextSize      = 14
+	CardTextWeight    = 500
+	CardBtn           = 24
+	CardBtnIcon       = 15
+	CardLangMaxW      = 128 // the language's name in its capsule, at most (Voxt 92: "Simplified Chinese" did not fit)
+	CardWaveW         = 96  // a conversation's waveform
+
+	// A long result (longResult) opens as a sheet of paper: CardLongW wide,
+	// its text larger, its paragraphs CardParaGap apart, CardLongPadX from
+	// the left edge and clear of the × at the right.
+	CardLongW     = 560
+	CardLongSize  = 15
+	CardLongLine  = 24 // 1.6 times the size
+	CardParaGap   = 10
+	CardLongPadX  = 20
+	CardLongPadR  = 44
+	CardLongTextW = CardLongW - CardLongPadX - CardLongPadR
+	// CardFadeShare is how much of a text that goes on is faded, from its foot.
+	CardFadeShare = 0.18
+	cardMaxH      = 420 // a card's height at most, and cardMaxShare of the screen's
+	cardMaxShare  = 0.4
+
+	// What the text was translated from, over a long one: a line, and on a
+	// click up to CardSourceLines lines of it.
+	CardSourceH     = 16
+	CardSourceGap   = 8
+	CardSourceSize  = 13
+	CardSourceLine  = 20
+	CardSourceLines = 6
 
 	CaptionSourceSize      = 23
 	CaptionTranslationSize = 21
@@ -246,6 +349,12 @@ type CardSize struct{ W int }
 // card as wide as the screen (the large card was still narrow on a big
 // display).
 var CardSizes = [...]CardSize{{AnswerW}, {600}, {760}, {}}
+
+// CardLimit is the most a card's height grows to in a work area
+// workAreaHeight high; past it the text scrolls.
+func CardLimit(workAreaHeight int) int {
+	return min(cardMaxH, int(cardMaxShare*float64(workAreaHeight)))
+}
 
 // CardFillW is the fill size's width in the work area wa. It never makes
 // the card narrower when the largest fixed size already fits; past that it
@@ -336,12 +445,6 @@ func WaveIdle(i int, v, phase float64) float64 {
 	return quiet * 1.6 * (0.5 + 0.5*math.Sin(2*math.Pi*phase/1.6+float64(i)*0.55))
 }
 
-// WaveGlow is a loud bar's halo, as Voxt's: none when quiet.
-func WaveGlow(v float64) float64 {
-	a := max(0, v-0.05)
-	return min(0.24, 0.26*a)
-}
-
 // LoaderDot is a loader dot's scale and opacity at t seconds: it swells
 // and brightens over the first 30 % of a 1.2 s cycle, shrinks and fades
 // over the next 30 %, and rests.
@@ -393,7 +496,12 @@ const (
 	MicRingMax = RowH - 4
 )
 
-// FaceAlpha is how opaque the face's fill is (Overlay.Opacity).
-func FaceAlpha(o settings.Overlay) float32 {
-	return float32(min(max(o.Opacity, 0.5), 1))
+// PopAlpha is how opaque the design draws the overlays' face.
+const PopAlpha = 0.97
+
+// FaceAlpha is how opaque the face's fill is: the design's at the default
+// Overlay.Opacity, more or less see-through as the user chose, never past
+// solid.
+func FaceAlpha(opacity float64) float32 {
+	return float32(min(max(opacity, 0.5)/settings.DefaultOpacity*PopAlpha, 1))
 }

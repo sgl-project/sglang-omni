@@ -66,7 +66,7 @@
       "aliases": "",
       "note": "",
       "enabled": true,
-      "error": "词条最多 80 个字符。",
+      "error": "词条最多 80 个字符",
       "error_code": "long",
       "saving": false,
       "original": "Voxt",

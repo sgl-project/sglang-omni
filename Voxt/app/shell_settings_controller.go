@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -40,7 +41,8 @@ type settingsState struct {
 // view state (settings_dialog_view_state.go): open, the two paths and the
 // language. The sections' models have their own caches.
 type settingsDialogCacheKey struct {
-	tasksOn         bool
+	hidden          string
+	hideLab         bool
 	open            bool
 	path, shownPath string
 	locale          string
@@ -48,8 +50,13 @@ type settingsDialogCacheKey struct {
 
 // updateSettings changes the settings: at once in the snapshot, and in
 // the service (saved in the background, then announced with Changed).
-// fn must only set fields, as it runs on both.
-func (a *app) updateSettings(fn func(*settings.Settings)) {
+// fn must only set fields, as it runs on both. No two shortcuts keep the
+// same keys (hotkey.Settle).
+func (a *app) updateSettings(change func(*settings.Settings)) {
+	fn := func(s *settings.Settings) {
+		change(s)
+		hotkey.Settle(&s.Features)
+	}
 	a.settingsRevision++
 	a.featureRevision++
 	fn(&a.prefs)
@@ -63,36 +70,36 @@ func (a *app) updateSettings(fn func(*settings.Settings)) {
 
 // settingsChanged applies saved settings to the app.
 func (a *app) settingsChanged(old, new settings.Settings) {
+	hotkey.Settle(&new.Features) // the file may have been written by hand
 	a.settingsRevision++
 	a.featureRevision++
-	if old.Appearance.Palette != new.Appearance.Palette || old.Appearance.WindowTransparency != new.Appearance.WindowTransparency {
+	if old.Appearance.Palette != new.Appearance.Palette {
 		before := old
 		before.Appearance.Palette = new.Appearance.Palette
-		before.Appearance.WindowTransparency = new.Appearance.WindowTransparency
 		if reflect.DeepEqual(before, new) {
 			// A preview save can arrive after other settings were edited.
 			// Apply only the fields it owns to the live settings.
 			palette := a.prefs.Appearance.Palette
-			a.syncSavedAppearancePreview(&a.prefs.Appearance)
-			a.loadAppearancePreview()
+			a.syncSavedPalette(&a.prefs.Appearance)
 			if a.prefs.Appearance.Palette != palette {
 				a.invalidatePaletteOverlays()
 			}
 			return
 		}
 	}
-	if ap := a.prefs.Appearance; ap.Palette != new.Appearance.Palette || ap.WindowTransparency != new.Appearance.WindowTransparency {
-		// An earlier background save can publish after a newer appearance edit.
-		a.syncSavedAppearancePreview(&new.Appearance)
+	if a.paletteSavePending {
+		// An earlier background save can publish after a newer accent.
+		new.Appearance.Palette = a.prefs.Appearance.Palette
 	}
 	// The live detail width moves only on the main thread (a drag save or
 	// a reset); a notification published before a reset must not restore it.
 	new.Appearance.HistoryDetailWidth = a.prefs.Appearance.HistoryDetailWidth
+	new.Panel = a.prefs.Panel               // as the width: a drag or a reset on the main thread
 	new.Overlay.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
 	a.prefs = new
 	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
-	if (old.Dictionary.AutoAdd && !new.Dictionary.AutoAdd) || (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {
+	if (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {
 		a.learner.Stop() // learn_link.go: nothing read from now on, nothing proposed
 	}
 	if old.General.Language != new.General.Language {
@@ -107,9 +114,16 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.General.HideDock != new.General.HideDock {
 		a.applyDock() // tray.go
 	}
+	if old.General.KeepOnTop != new.General.KeepOnTop {
+		if a.win != nil {
+			a.win.SetAlwaysOnTop(new.General.KeepOnTop)
+		}
+		a.buildMenu() // its check mark
+	}
 	if old.Privacy.KeepHistory != new.Privacy.KeepHistory {
 		a.loadTrayRecent() // the Reopen card list exists only with history on
 		a.keepSessions()   // history off: the saved sessions go at once
+		a.persistAskDraft()
 		a.overlaySync()
 		if !new.Privacy.KeepHistory {
 			a.clearTaskResults()
@@ -128,6 +142,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.buildTrayMenu()        // the shortcuts it shows
 		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
 	}
+	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
 	}
@@ -177,22 +192,13 @@ func (a *app) loadSettingsForm() {
 	f.menuBar, f.closeToTray, f.openAtLogin = general.MenuBar, general.CloseToTray, general.OpenAtLogin
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
-	f.theme, f.scale, f.font, f.reduceMotion, f.sidebar = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion, appearance.Sidebar
-	f.opening, f.openingSpeed = appearance.Opening, float64(appearance.OpeningLength)
-	a.loadAppearancePreview() // settings_appearance_controller.go
-	f.strictShortcuts, f.returnFinishes = s.Features.StrictShortcuts, s.Features.ReturnFinishes
-	f.sessionsOn, f.powerSaving = s.Features.SessionsOn, s.Features.Meeting.PowerSaving
-	f.aneModel = aneModelIndex(s.Features.Meeting)
-	f.liveOnly = s.Features.Meeting.PowerSavingLiveOnly
+	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
+	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage
 	f.sendClipboardWithSelection = s.Privacy.SendClipboardImageWithSelection
-	a.histAccessUI.historyAccess, a.histAccessUI.historySelection = s.Privacy.HistoryAccess, s.Privacy.HistorySelection
-	f.skipSilence = !s.Audio.VAD.Off
-	f.liveResult = s.Audio.LiveResult
-	f.cleanSound = !s.Audio.Clean.Off
+	a.histAccessUI.historyAccess = s.Privacy.HistoryAccess
 	f.muteOutput = s.Audio.MuteOn()
-	f.uploadMB, f.maxMinutes = float64(s.Audio.UploadMB), float64(s.Audio.MaxSeconds)/60
 	a.loadOverlayForm() // settings_overlay_controller.go
 }
 
@@ -235,7 +241,7 @@ func (a *app) settingsShown(sub string) {
 	case "/audio":
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go
-	case "/experimental":
+	case "/general":
 		// A service listed on a task card may have exited on its own.
 		for _, item := range a.tasks.items {
 			if s := item.services; s != nil && !s.checking {
@@ -260,29 +266,51 @@ func (a *app) shownPath() string {
 }
 
 func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
-	key := settingsDialogCacheKey{tasksOn: a.prefs.Features.TasksOn, open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
+	key := settingsDialogCacheKey{hidden: strings.Join(a.prefs.Features.Hidden, " "), hideLab: a.prefs.Appearance.HideLab, open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
 	if !a.dialogCache.valid || a.dialogCache.key != key {
-		a.dialogCache.state = buildSettingsDialogViewState(settingsSections(key.tasksOn), key.open, key.path, key.shownPath)
+		a.dialogCache.state = buildSettingsDialogViewState(settingsSections(a.prefs.Features), key.open, key.path, key.shownPath)
+		a.dialogCache.state.HideLab = key.hideLab
 		a.dialogCache.key, a.dialogCache.valid = key, true
 	}
 	state := a.dialogCache.state
 	if !state.Open {
-		a.tasks.askSGLive = false // closing Settings leaves tasks off
 		return state
 	}
-	if a.tasks.askSGLive {
-		state.SGLiveAsk = sgliveNotice(i18n.CurrentTranslator())
-	}
 	switch strings.TrimPrefix(state.Path, "/") {
-	case "general":
-		a.lastSettings = "general"
+	case "general", "languages":
+		a.lastSettings = strings.TrimPrefix(state.Path, "/")
 		section := a.generalSettingsModel()
+		if a.prefs.Features.TasksOn {
+			tasks := a.tasksSettingsModel()
+			section.Tasks = &tasks
+		}
 		state.General = &section
 	case "models":
 		a.lastSettings = "models"
 		state.Models = &settingsModelsViewState{
-			Models: a.modelsPageModel(), BackBar: a.onboardingBackViewState(modelsPath), RemoteCards: a.remoteCardsModel(local.ASR),
+			Models: a.modelsPageModel(), BackBar: a.onboardingBackViewState(modelsPath), RemoteCards: a.remoteCardsModel(local.ASR), Services: a.remoteCardsModel(local.LLM),
 		}
+		state.Models.Fallback = a.fallbackModel()
+	case "transcribe", "translate", "rewrite":
+		a.lastSettings = strings.TrimPrefix(state.Path, "/")
+		section := a.featurePageModel(a.lastSettings)
+		choice := a.featureModelChoice(a.lastSettings)
+		state.Feature, state.Choice = &section, &choice
+	case "meetings":
+		a.lastSettings = "meetings"
+		section := a.meetingSettingsModel()
+		choice := meetingModelChoice(section)
+		section.Shortcut = i18n.T("Not set")
+		var keys []string
+		for _, row := range a.shortcutsSettingsModel().Rows {
+			if row.Feature == hotkey.Meeting && row.HasShortcut {
+				keys = append(keys, row.KeyText)
+			}
+		}
+		if len(keys) > 0 {
+			section.Shortcut = strings.Join(keys, "  ")
+		}
+		state.Meeting, state.Choice = &section, &choice
 	case "language-models":
 		a.lastSettings = "language-models"
 		section := a.remotePageModel()
@@ -302,10 +330,10 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "shortcuts"
 		section := a.shortcutsSettingsModel()
 		state.Shortcuts = &section
-	case "tasks":
-		a.lastSettings = "tasks"
-		section := a.tasksSettingsModel()
-		state.Tasks = &section
+	case "sglive":
+		a.lastSettings = "sglive"
+		section := a.sgliveSettingsModel()
+		state.SGLive = &section
 	case "appearance":
 		a.lastSettings = "appearance"
 		section := a.appearanceSettingsModel()
@@ -320,10 +348,8 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "storage"
 		section := a.storageSettingsModel()
 		state.Storage = &section
-	case "experimental":
-		a.lastSettings = "experimental"
-		section := a.experimentalSettingsModel()
-		state.Experimental = &section
+		privacy := a.privacySettingsModel(now)
+		state.Privacy = &privacy
 	case "about":
 		a.lastSettings = "about"
 		section := a.aboutSettingsModel()

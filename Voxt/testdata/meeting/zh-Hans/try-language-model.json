@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "改写",
+      "提问",
       "更多"
     ],
     "passed": [
@@ -31,7 +31,7 @@
         "present": true,
         "feature_title": "翻译",
         "text": "右 ⌥ ⇧",
-        "how": "按一下开始，再按一下停止。",
+        "how": "按一下开始，再按一下停止",
         "accessibility_warning": false,
         "keyboard": {
           "visible": true,
@@ -50,8 +50,8 @@
       "sample_action": true,
       "hint": "",
       "language_guide": {
-        "text": "还没设置语言模型，设置一个才能翻译。",
-        "more": "在“设置 → 语言模型”里设置一个，设置好后回来再试。也可以跳过这一步。",
+        "text": "还没设置语言模型，设置后才能翻译",
+        "more": "在“设置 › AI 与语音”里设置一个，设置好后回来再试。也可以跳过这一步。",
         "action": "language",
         "action_label": "设置语言模型"
       },

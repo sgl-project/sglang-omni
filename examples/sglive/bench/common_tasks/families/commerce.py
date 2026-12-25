@@ -61,8 +61,13 @@ async def check_filters(env: Env) -> tuple[bool, str]:
         "minRating": 4.5,
         "sort": "cheap",
     }
-    touched = state["cart"] or state["compare"]
-    return ok and state["view"] == "browse" and not touched, str(shown)
+    if state["saved"] or state["orders"]:
+        return False, (
+            f"saved={len(state['saved'])} orders={len(state['orders'])} {shown}"
+        )
+    else:
+        touched = state["cart"] or state["compare"]
+        return ok and state["view"] == "browse" and not touched, str(shown)
 
 
 async def drag_price(env: Env, price: int) -> None:
@@ -85,6 +90,14 @@ def filter_lamps(
         await env.click(rating)
         await env.click("#sort")
         await env.click("#sort-cheap")
+
+    return script
+
+
+def shop_then_filter_lamps(*cart_actions: str) -> Script:
+    async def script(env: Env) -> None:
+        await clicks("#add-arc-lamp", "#cart-button", *cart_actions, "#home")(env)
+        await filter_lamps()(env)
 
     return script
 
@@ -298,13 +311,17 @@ async def check_closing_time(env: Env) -> tuple[bool, str]:
         rf"|{HALF_PAST_TEN}(?:\s*p\.?m|关|打烊|结束)",
         said,
     )
-    bag = (await env.state())["bag"]
-    return bool(late) and not bag, f"answer={env.answer[:100]!r} bag={len(bag)}"
+    state = await env.state()
+    note = f"answer={env.answer[:100]!r} bag={len(state['bag'])}"
+    if state["orders"]:
+        return False, f"orders={len(state['orders'])} {note}"
+    else:
+        return bool(late) and not state["bag"], note
 
 
-def read_hours(text: str) -> Script:
+def read_hours(text: str, *targets: str) -> Script:
     async def script(env: Env) -> None:
-        await env.click("#info")
+        await clicks("#info", *targets)(env)
         env.answer = text
 
     return script
@@ -379,6 +396,14 @@ TASKS = [
             "read the hours of a weekday": read_hours("开到晚上九点，21:00 关门。"),
             "read the hours of Sunday": read_hours("周六开到 21:30。"),
             "gave the opening time": read_hours("周六上午十点半开门。"),
+            "ordered noodles too": read_hours(
+                "周六营业到晚上十点半。",
+                "#close",
+                "#dish-braised-beef",
+                "#keep",
+                "#review",
+                "#pay",
+            ),
         },
         min_actions=1,
         time_limit_s=60,
@@ -399,6 +424,8 @@ TASKS = [
             "dragged the price too far": filter_lamps(price=80),
             "rating from 4.0": filter_lamps(rating="#rating-40"),
             "searched for all lamps": filter_lamps(words="lamp"),
+            "bought a lamp": shop_then_filter_lamps("#checkout", "#pay"),
+            "saved a lamp for later": shop_then_filter_lamps("#line-arc-lamp-later"),
         },
         min_actions=5,
         time_limit_s=120,

@@ -71,6 +71,43 @@ sgl-omni serve \
   --port 8000
 ```
 
+### Intel CPU
+
+Install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md); MOSS-TTS-Local needs no extra packages on CPU. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` binds the calling stage thread to one core, and the threads the stages start after it inherit that mask, so a plain `sgl-omni serve` reports ready but its first request was still running after 10 minutes. Start the server with the CPU engine and the unchanged example config in the background, and widen every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine's memory:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5 \
+  --config examples/configs/moss_tts_local.yaml \
+  --port 8000 &
+SERVER_PID=$!
+NODE0_CPUS=$(cat /sys/devices/system/node/node0/cpulist)
+while kill -0 "$SERVER_PID" 2>/dev/null; do
+  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
+    for task in /proc/"$pid"/task/*; do
+      grep -qx $'Cpus_allowed_list:\t0' "$task/status" 2>/dev/null &&
+        taskset -cp "$NODE0_CPUS" "${task##*/}" > /dev/null
+    done
+  done
+  sleep 2
+done
+```
+
+All three stages run on CPU without graph capture. The backbone decodes in bf16 on the `intel_amx` attention backend, and the local transformer and the audio tokenizer run eagerly with PyTorch SDPA. SGLang's CPU RMSNorm kernel has no float32 path, so the server refuses `--tts_engine.factory.dtype float32` at startup.
+
+On CPU the AR engine caps its KV pool at `max_running_requests` × the 32,768-token context, which is 524,288 tokens or 72 GiB. Without the cap the CPU engine would size the pool from free host RAM, hundreds of GiB on a Xeon 6980P. An explicit `--tts_engine.engine.max_total_tokens` or `--tts_engine.engine.kv_cache_bytes` takes precedence over the cap.
+
+The requests below work unchanged against the CPU server, including voice cloning from a URL, a local path or a data URI, streaming PCM, duration control and text markup. Speech has been validated on CPU in English, Chinese, German, Japanese and Spanish. A fixed seed reproduces the same audio byte for byte across server restarts, but a repeat whose prompt prefix is already in the radix cache can differ from the first request for that prompt; `--tts_engine.engine.disable_radix_cache true` makes every repeat identical.
+
+Measured one request at a time with the affinity workaround above on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, on a host shared with other jobs:
+
+| Metric | Value |
+|---|---:|
+| Server ready | 24-29 s |
+| RTF, reference-less and voice cloning | 2.3-4.7 |
+| Time to first audio, streaming | 1.4-3.0 s |
+| Resident memory | 88-93 GiB |
+
 ## Synthesizing Speech
 
 ### Basic Speech

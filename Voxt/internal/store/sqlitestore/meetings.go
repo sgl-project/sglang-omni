@@ -136,6 +136,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return wrap("meeting segments", err)
 }
 
+func (r *meetingsRepo) ClearSegmentTranslations(ctx context.Context, seq int64) error {
+	if seq <= 0 {
+		return fmt.Errorf("meeting seq: %w", core.ErrInvalid)
+	}
+	_, err := r.db.Execute(ctx, `UPDATE meeting_segments SET translation = '' WHERE meeting_seq = ? AND translation <> ''`, seq)
+	return wrap("clear meeting translations", err)
+}
+
 func (r *meetingsRepo) UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error {
 	return r.updateSegment(ctx, "translation", seq, idx, translation)
 }
@@ -262,6 +270,27 @@ SELECT rowid FROM meeting_segments_fts WHERE meeting_segments_fts MATCH ?))`)
 		out = append(out, scanMeeting(row))
 	}
 	return out, nil
+}
+
+func (r *meetingsRepo) SpeakerCounts(ctx context.Context, seqs []int64) (map[int64]int, error) {
+	counts := map[int64]int{}
+	if len(seqs) == 0 {
+		return counts, nil
+	}
+	args := make([]any, len(seqs))
+	for i, seq := range seqs {
+		args[i] = seq
+	}
+	// "~1" is a live preview's number, and "" a voice without a label.
+	rows, err := r.db.Query(ctx, `SELECT meeting_seq, COUNT(DISTINCT speaker) FROM meeting_segments
+WHERE meeting_seq IN (?`+strings.Repeat(`, ?`, len(seqs)-1)+`) AND speaker <> '' AND speaker NOT LIKE '~%' GROUP BY meeting_seq`, args...)
+	if err != nil {
+		return nil, wrap("meeting speakers", err)
+	}
+	for _, row := range rows.Values {
+		counts[asInt(row[0])] = int(asInt(row[1]))
+	}
+	return counts, nil
 }
 
 func (r *meetingsRepo) DeleteMeeting(ctx context.Context, id string) error {

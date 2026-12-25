@@ -49,6 +49,20 @@ def checkpoint_subdirectory(model_path: str, config_key: str, default: str) -> s
     return str(path) if path.is_dir() else str(checkpoint)
 
 
+def vision_subdirectory(model_path: str) -> str | None:
+    """The vision tower a checkpoint ships beside its thinker (vision/ with visual.safetensors), if any."""
+    checkpoint = Path(resolve_checkpoint(model_path))
+    config_path = checkpoint / "config.json"
+    if config_path.is_file():
+        subdirectory = (
+            json.loads(config_path.read_text()).get("vision_subdir") or "vision"
+        )
+    else:
+        subdirectory = "vision"
+    path = checkpoint / subdirectory
+    return str(path) if (path / "visual.safetensors").is_file() else None
+
+
 def thinker_stage(*, speech: bool) -> EngineStageConfig:
     """The thinker; in the speech pipeline it hands its result to decode and streams its tokens on."""
     if speech:
@@ -86,12 +100,13 @@ class SophonRealtimeThinkerPipelineConfig(PipelineConfig):
     entry_stage: str = THINKER
     stages: list[StageConfig] = [thinker_stage(speech=False)]
 
-    def stage_factory_kwargs(self, stage_name: str) -> dict[str, str]:
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, str | None]:
         if stage_name == THINKER:
             return {
                 "model_path": checkpoint_subdirectory(
                     self.model_path, "thinker_subdir", "thinker"
-                )
+                ),
+                "vision_path": vision_subdirectory(self.model_path),
             }
         else:
             return {}
@@ -162,6 +177,10 @@ class SophonRealtimeSpeechPipelineConfig(Qwen3TTSPipelineConfig):
                     self.model_path, "thinker_subdir", "thinker"
                 )
             }
+            if stage_name == THINKER:
+                kwargs["vision_path"] = vision_subdirectory(self.model_path)
+            else:
+                pass
             # Two processes on one Intel XPU run their kernels in turn, so a talker step that overlaps the thinker's takes 310 to 400 ms on Arc Pro B60 against 23 ms alone, and speech stalls until the reply is written.
             if stage_name == THINKER and current_platform.is_xpu():
                 plan, stages = compile_logical_processes(self)
@@ -206,4 +225,6 @@ EntryClass = SophonRealtimeSpeechPipelineConfig
 Variants = {
     "speech": SophonRealtimeSpeechPipelineConfig,
     "text": SophonRealtimeThinkerPipelineConfig,
+    # note (BKtensor): imported only when a profile names it, so the Sophon Session kinds add nothing to other models' imports.
+    "cascade": "sglang_omni.models.sophon_realtime.cascade:SophonRealtimeCascadePipelineConfig",
 }

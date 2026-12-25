@@ -21,6 +21,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, STYLE
 from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
+from gateway.router import instant
 from gateway.session import phrases
 from playwright.async_api import Error as PlaywrightError
 
@@ -162,7 +163,9 @@ class ListenAhead:
         gateway = self.gateway
         return not (
             gateway.dictating
+            or gateway.held_progress is not None
             or phrases.match_dictation_start(text)
+            or instant(text) is not None
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
             or (gateway.pending_question and not gateway.pending_question.done())
             or len(norm(text)) < MIN_PARTIAL_CHARS

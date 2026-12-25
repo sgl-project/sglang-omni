@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
 
@@ -11,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     ValidationError,
     field_validator,
     model_validator,
@@ -43,6 +45,16 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 WILDCARD_TO_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}
 
 
+class RequestShape(BaseModel):
+    """How one model service wants a Chat Completions request, from a supervisor that knows the service."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    # A JSON merge patch for every request: an object is merged into, and null takes a field out.
+    extra_body: dict[str, JsonValue] = {}
+
+
 class Settings(BaseModel):
     """Each field is a launch argument (max_steps is --max-steps) and a field of the YAML file."""
 
@@ -50,6 +62,16 @@ class Settings(BaseModel):
 
     host: str = option("127.0.0.1", "server", "address to listen on")
     port: int = option(8900, "server", "port to listen on", ge=0, le=65535)
+    supervised: bool = option(
+        False,
+        "server",
+        "for a program that starts the gateway: key and token on standard input, and exit when that ends",
+    )
+    permissions: bool = option(
+        False,
+        "server",
+        "print which macOS permissions --desktop has, as JSON, and exit without asking for them",
+    )
 
     executor_base_url: str = option(
         "http://127.0.0.1:28903/v1", "models", "router and fast path endpoint"
@@ -89,11 +111,24 @@ class Settings(BaseModel):
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
     )
+    task_progress: bool = Field(
+        default=False,
+        description="answer progress questions during native macOS and browser screen tasks",
+        json_schema_extra={"group": "voice"},
+    )
     vad_rms: float = option(
         500,
         "voice",
         "how loud a chunk must be to count as speech",
         gt=0,
+        allow_inf_nan=False,
+    )
+    tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
+    tts_barge_in_min_seconds: float = option(
+        0.0,
+        "voice",
+        "seconds of continuous speech before a spoken reply is interrupted",
+        ge=0,
         allow_inf_nan=False,
     )
 
@@ -196,6 +231,34 @@ class Settings(BaseModel):
     def validate_tts(self) -> Settings:
         if self.tts_ref_text and not self.tts_ref_audio:
             raise ValueError("--tts-ref-text requires --tts-ref-audio")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_client_screen(self) -> Settings:
+        if self.client_screen and self.executor_style == "tools":
+            # Tool calls neither get the list of controls nor can name one of its numbers.
+            raise ValueError("--client-screen requires --executor-style line")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_permissions(self) -> Settings:
+        if self.permissions and sys.platform != "darwin":
+            raise ValueError("--permissions requires macOS")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_supervised(self) -> Settings:
+        if not self.supervised:
+            return self
+        elif not (self.desktop or self.client_screen):
+            raise ValueError("--supervised requires --desktop or --client-screen")
+        elif self.model_fields_set & {"host", "port"}:
+            raise ValueError(
+                "--supervised chooses the address; leave out --host --port"
+            )
         else:
             return self
 
@@ -318,3 +381,5 @@ def read_file(path: str) -> dict[str, object]:
 
 # python -m gateway replaces this before it imports the modules that read it.
 settings = Settings()
+# None leaves the requests as they are, with the fields of an SGLang server.
+request_shape: RequestShape | None = None

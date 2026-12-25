@@ -2,8 +2,6 @@ package main
 
 import (
 	"testing"
-
-	"github.com/egoist/mygo"
 )
 
 // spaceWin is a window on the user's Space or not.
@@ -39,13 +37,5 @@ func TestOverlayShowsAPanelOverAFullScreenApp(t *testing.T) {
 	show, keep, panel = spaceSwap(show, keep, panel, newPanel)
 	if show != ordinary || keep == nil || panel || made != 1 {
 		t.Fatalf("back on a desktop: the ordinary window %v, panel %v, made %d", show == ordinary, panel, made)
-	}
-}
-
-// The pill's own window never takes the front: a non-activating panel,
-// which shows over another app's full screen as an ordinary window does not.
-func TestPillWindowNeverTakesTheFront(t *testing.T) {
-	if opts := pillWindowOptions(mygo.Rectangle{Width: 220, Height: 48}, nil); !opts.NonActivating || opts.Vibrancy != mygo.VibrancyHUD {
-		t.Fatalf("pill window options: non-activating %v, vibrancy %v", opts.NonActivating, opts.Vibrancy)
 	}
 }

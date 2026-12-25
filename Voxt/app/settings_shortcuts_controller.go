@@ -1,27 +1,13 @@
 package main
 
 import (
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// featurePath is the page a shortcut changes on.
-func featurePath(feature string) string {
-	switch feature {
-	case hotkey.Translate:
-		return "/translate"
-	case hotkey.Rewrite:
-		return "/rewrite"
-	case hotkey.Note:
-		return "/notes"
-	}
-	return "/transcribe" // Transcribe, Paste the last result, Cancel transcription
-}
-
 func (a *app) shortcutsSettingsModel() settingsShortcutsViewState {
 	return buildSettingsShortcutsViewState(i18n.CurrentTranslator(), settingsShortcutsStateInput{
-		Features: a.prefs.Features, FamilyConflicts: a.famConflicts, AccessibilityInstalled: a.hotkeys.Installed,
+		Features: a.prefs.Features, AccessibilityInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
 	})
 }
 
@@ -31,14 +17,6 @@ func (a *app) openShortcutPermissions() {
 
 func (a *app) openShortcutFeature(path string) {
 	a.navigate(path)
-}
-
-func (a *app) setStrictShortcuts(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.Features.StrictShortcuts = on })
-}
-
-func (a *app) setReturnFinishes(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.Features.ReturnFinishes = on })
 }
 
 // applyShortcutPreset gives the shortcuts the user did not change preset's

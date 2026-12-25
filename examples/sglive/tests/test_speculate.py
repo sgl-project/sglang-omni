@@ -10,11 +10,13 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from gateway import router
 from gateway.executor import browser, executor, prompts
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
+from gateway.session.listen_ahead import ListenAhead
 from patching import patched
 from PIL import Image
 
@@ -79,6 +81,9 @@ class Desktop:
 
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
+
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
 
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after
@@ -169,6 +174,23 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
             for call in self.gateway.broadcast.await_args_list
             if call.args[0]["type"] == kind
         ]
+
+    async def test_exact_site_waits_for_final_without_visual_planning(self) -> None:
+        self.page.url = "about:blank"
+        self.gateway.listen_ahead = ListenAhead(self.gateway)
+        self.gateway.tabs.describe = AsyncMock()
+        with patch.object(routing, "route_request", router.route_request):
+            final = self.utterance("Open GitHub", final=False)
+            await asyncio.sleep(0)
+            self.page.goto.assert_not_awaited()
+            final.set()
+            await self.finish()
+        self.gateway.tabs.describe.assert_not_awaited()
+        self.page.screenshot.assert_not_awaited()
+        self.assertEqual(self.calls, [])
+        self.page.goto.assert_awaited_once_with(
+            "https://github.com/", wait_until="domcontentloaded", timeout=15000
+        )
 
     async def test_first_model_request_starts_before_route_returns(self) -> None:
         self.utterance("把名字填成 Ada")

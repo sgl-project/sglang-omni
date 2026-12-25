@@ -4,7 +4,7 @@
 // speaks, or both. The local speech models are internal/local's (the
 // Omni native MLX servers of sglang_omni_mlx/native, in internal/omni);
 // the remote speech services' clients are this package's subpackages
-// (openai, doubao, aliyun, gemini, mimo), set up by internal/providers.
+// (openai, doubao, aliyun, gemini, mimo, muse), set up by internal/providers.
 //
 // Audio is what the helper records: 16-bit little-endian PCM, mono, at
 // 16 kHz (SampleRate), sent in frames of about 100 ms. File transcribers
@@ -48,6 +48,9 @@ type Caps struct {
 	// anything is sent.
 	MaxBytes    int64
 	MaxDuration time.Duration
+	// Start bounds a local model's start, which Open waits for (0: none
+	// beyond the recognition limit).
+	Start time.Duration
 }
 
 // Provider is what every speech model has.
