@@ -123,15 +123,21 @@ func (a *app) setSoundSource(src soundSource) {
 		}
 	}
 	a.chooseSounds(start, stop)
-	a.updateSettings(func(s *settings.Settings) {
-		s.Audio.Sounds = src != soundNone
-		if s.Audio.Sounds && s.Audio.SoundVolumeOrDefault() == 0 {
-			s.Audio.SetSoundVolume(settings.DefaultSoundVolume)
-		}
-	})
+	a.setRecordingSounds(src != soundNone)
 	if src != soundNone {
 		a.previewSound(recordStartEvent, start, "")
 	}
+}
+
+// setRecordingSounds turns the sounds of a recording on or off; on, they
+// can be heard.
+func (a *app) setRecordingSounds(on bool) {
+	a.updateSettings(func(s *settings.Settings) {
+		s.Audio.Sounds = on
+		if on && s.Audio.SoundVolumeOrDefault() == 0 {
+			s.Audio.SetSoundVolume(settings.DefaultSoundVolume)
+		}
+	})
 }
 
 func (a *app) chooseSoundSource(sourceID string) {

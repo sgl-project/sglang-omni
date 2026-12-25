@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -28,7 +29,23 @@ type voiceHold struct {
 	on, watched bool
 	up          bool
 	frame, area mygo.Rectangle
+	aligned     voiceAlignment // what the frame lines up with
 }
+
+// voiceAlignment is what of the screen the panel lines up with: its centre
+// line, its sides, its top or bottom.
+type voiceAlignment struct{ centre, side, end bool }
+
+func (a *app) voiceAlignedAt(frame, area mygo.Rectangle, up bool) voiceAlignment {
+	in := a.onScreen(frame, area)
+	return voiceAlignment{
+		centre: math.Abs(layout.Settle(area, in, up).X-(float64(area.X)+float64(area.Width)/2)) <= voiceSnap,
+		side:   in.X != frame.X, end: in.Y != frame.Y,
+	}
+}
+
+// alignmentTick is what the user feels as the panel lines up; tests set it.
+var alignmentTick = macx.AlignmentTick
 
 // screenArea is display's work area, whose name it remembers for the place
 // kept there.
@@ -88,8 +105,15 @@ func (a *app) onScreen(frame, area mygo.Rectangle) mygo.Rectangle {
 // holdVoice takes a window the user drags at frame, in area now; before
 // this move it was in from.
 func (a *app) holdVoice(frame, from, area mygo.Rectangle) {
+	was := a.hold.aligned
 	if !a.hold.on {
 		_, a.hold.up = a.voiceAnchor(from)
+		was = a.voiceAlignedAt(frame, area, a.hold.up) // where it was picked up
+	}
+	now := a.voiceAlignedAt(frame, area, a.hold.up)
+	a.hold.aligned = now
+	if now.centre && !was.centre || now.side && !was.side || now.end && !was.end {
+		alignmentTick()
 	}
 	a.hold.on, a.hold.frame, a.hold.area = true, frame, area
 	a.watchVoiceDrag()

@@ -189,7 +189,7 @@ func (a *app) loadSettingsForm() {
 	general := a.generalSettingsModel()
 	f.language, f.mainLanguage = general.Language, general.MainLanguage
 	f.menuBar, f.closeToTray, f.openAtLogin = general.MenuBar, general.CloseToTray, general.OpenAtLogin
-	f.dock, f.copyResult = general.Dock, general.CopyResult
+	f.dock, f.copyResult, f.sounds = general.Dock, general.CopyResult, general.Sounds
 	appearance := a.appearanceSettingsModel()
 	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
 	f.sessionsOn = s.Features.SessionsOn

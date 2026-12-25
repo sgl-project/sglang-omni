@@ -199,11 +199,12 @@ func (a *app) boxSync() {
 	if a.box.win == nil {
 		a.box.win, a.box.panel = a.newBoxWin(false), false
 	}
-	a.syncBoxMaterial()
-	a.box.win.Invalidate()
 	if !a.box.winShown {
 		a.box.area = a.overlayArea()
 	}
+	_, a.box.ui.face.up = a.voiceAnchor(a.box.area)
+	a.syncBoxMaterial()
+	a.box.win.Invalidate()
 	a.boxDragged() // a frame from a stale place would move it back
 	if frame := a.boxFrame(); frame != a.box.frame {
 		a.box.frame = frame

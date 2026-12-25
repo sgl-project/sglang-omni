@@ -17,6 +17,9 @@ import (
 
 type meetingOverlayLocalUI struct {
 	menu meetingMenu
+	// open is the menu as it was drawn last, leaving the one that fades out.
+	open, leaving meetingMenuShown
+	face          meetingFaceMotion
 	// menuBelow: the menu is under the card, which has no room over it.
 	menuBelow bool
 	question  string // the user's or the quiet's (meetingAskQuiet, …)
@@ -25,6 +28,7 @@ type meetingOverlayLocalUI struct {
 	// controls were drawn, the only part of them that takes clicks.
 	over     bool
 	controls []ui.Rect
+	copied   time.Time // when ⋯ last copied the transcript: it shows a tick
 	// keyed: a control has the keyboard's focus, which keeps a pill open.
 	keyed bool
 	// pointer says whether the pointer is on a pill, by its place on the
@@ -78,6 +82,11 @@ func meetingOverlayView(
 			ui.Box(c).Height(float32(model.MenuH)).Shrink(0)
 		}
 		face := faceStyle(c, ui.Column(c.Key("mt-face")), float32(model.Radius), style.alpha).Width(float32(model.FaceW)).Height(float32(model.FaceH)).Shrink(0).AlignSelf(ui.End).Label(i18n.T("Meeting card"))
+		if model.Moving {
+			size := local.face.size(c.Now())
+			face.Width(size[0]).Height(size[1]).Margin(float32(model.FaceH)-size[1], 0, 0).Clip()
+			c.After(frameTime)
+		}
 		hovered := face.Hovered()
 		if row && local.pointer != nil {
 			if hovered = local.pointer(); hovered != face.Hovered() {
@@ -87,7 +96,7 @@ func meetingOverlayView(
 		over := hovered || face.FocusWithin() || local.menu != meetingMenuNone
 		if strip {
 			over = over || local.over
-			solid := face.Animate("solid", b2f(over), 200*time.Millisecond) // easier to read under the pointer
+			solid := face.Animate("solid", b2f(over), motionQuick) // easier to read under the pointer
 			face.Background(ui.RGB(14, 18, 17).Alpha(.82+.14*solid)).Shadow(0, 0, 0, hairline, ui.RGB(255, 255, 255).Alpha(.14))
 		} else {
 			face.DragWindow()
@@ -96,8 +105,12 @@ func meetingOverlayView(
 			actions.meetingCardPointer(held)
 		}
 		local.keyed = false
+		var inside ui.Element
 		face.Children(func() {
-			meetingCardRow(c, state, model, actions, local, animation, over)
+			inside = ui.Column(c.Key("mt-inside")).Width(float32(model.ContentW - 2*layout.Border)).Height(float32(model.ContentH - 2*layout.Border)).Shrink(0)
+		})
+		inside.Children(func() {
+			meetingCardRow(c, state, actions, local, animation, over)
 			if state.Problem != nil && !row {
 				meetingCardNotice(c, state.Problem, model.NoticeH, actions)
 			}
@@ -116,7 +129,11 @@ func meetingOverlayView(
 			}
 		})
 		if model.MenuH > 0 {
-			meetingCardMenu(c, state, model, actions, local)
+			shown := meetingMenuShown{menu: local.menu, state: state}
+			if local.menu == meetingMenuNone {
+				shown = local.leaving
+			}
+			meetingCardMenu(c, shown, model, actions, local)
 		}
 	})
 }
@@ -138,110 +155,6 @@ func meetingModeIcon(mode string) icons.Icon {
 		return icons.LineWaveform
 	}
 	return icons.LinePeople
-}
-
-// meetingCardRow is the card's one row. Only the dot shows by itself; the
-// rest comes under the pointer, its place kept. A pill has the time and its
-// picture too, and grows by its controls.
-func meetingCardRow(c *ui.Context, state meetingOverlayViewState, model meetingOverlayModel, actions meetingOverlayActions, local *meetingOverlayLocalUI, animation meetingOverlayAnimation, over bool) {
-	k := tok(c.Theme())
-	pill, memo := state.Shape == meetingShapePill, state.Shape == meetingShapeMemo
-	row := ui.Row(c.Key("mt-row")).Height(meetingCardRowH-layout.Border).Shrink(0).Gap(meetingCardRowGap).Padding(0, 8-layout.Border, 0, meetingCardPadX-layout.Border).AlignItems(ui.Center)
-	shown := row.Animate("controls", b2f(over), 150*time.Millisecond)
-	if pill || memo {
-		shown = 1 // they are there, or not
-	}
-	hit := local.controls[:0]
-	row.Children(func() {
-		dot, label := k.Ink(.3), i18n.T("Meeting")
-		switch state.Dot {
-		case meetingDotLive:
-			dot, label = k.Danger, i18n.T("Recording")
-		case meetingDotProblem:
-			dot, label = k.Warning, state.Problem.Short
-		}
-		if state.Paused { // the grey dot, the time that stands still and ▶ say it
-			label = i18n.T("Paused")
-		}
-		ui.Box(c.Key("mt-dot")).Size(8, 8).Radius(4).Background(dot).Shrink(0).Label(label)
-		elapsed := cardRow(c, state.ElapsedText).FontWeight(600).FontFeatures("tnum").SingleLine().Shrink(0).Margin(0, 2, 0, 0)
-		if !state.TimeStays {
-			elapsed.Opacity(shown)
-		}
-		mode := func(title string) {
-			icon := meetingModeIcon(state.Mode)
-			button := meetingCardTextButton(c.Key("mt-mode"), &icon, title, i18n.T("Mode: %s", state.ModeTitle), k.Ink(.7), true).Checked(local.menu == meetingMenuMode)
-			hit = append(hit, button.Bounds())
-			local.keyed = local.keyed || button.FocusVisible()
-			if button.Clicked() {
-				actions.toggleMeetingMenu(meetingMenuMode)
-			}
-		}
-		if state.Controls && !pill && !memo {
-			ui.Row(c).Opacity(shown).Shrink(0).Children(func() { mode(state.ModeTitle) })
-		}
-		if pill && state.Problem != nil {
-			if meetingCardTextButton(c.Key("mt-problem-short"), nil, state.Problem.Short, i18n.T("%s. Show why", state.Problem.Short), k.Warning, false).Clicked() {
-				actions.setMeetingOverlayCollapsed(false)
-			}
-		} else if memo && state.Problem != nil {
-			cardNote(c, state.Problem.Short).TextColor(k.Warning).SingleLine().Shrink(0).Margin(0, 5).Tooltip(state.Problem.Text)
-		}
-		switch {
-		case pill:
-			ui.Icon(c, meetingModeIcon(state.Mode).Linear).Size(13, 13).TextColor(k.Ink(.55)).Shrink(0).Label(state.ModeTitle)
-		case memo:
-			meetingCardWave(c, state, animation)
-		}
-		ui.Box(c).Grow(1).MinWidth(0)
-		if !state.Controls || (pill || memo) && !over {
-			return
-		}
-		actionRow := ui.Row(c.Key("mt-actions")).Gap(meetingCardRowGap).AlignItems(ui.Center).Shrink(0).Opacity(shown)
-		if state.Translates { // the language's name gives way
-			actionRow.Shrink(1).MinWidth(0)
-		}
-		hit = append(hit, actionRow.Bounds())
-		press := func(key string, icon icons.Icon, label string, ink ui.Color) ui.Element {
-			button := meetingCardIconButton(c.Key(key), icon, label, ink)
-			local.keyed = local.keyed || button.FocusVisible()
-			return button
-		}
-		actionRow.Children(func() {
-			if memo {
-				mode("")
-			}
-			if pill && press("mt-unfold", icons.LineUnfold, i18n.T("Expand"), k.Ink(.7)).Clicked() {
-				actions.setMeetingOverlayCollapsed(false)
-			}
-			if state.Translates {
-				ink := k.Ink(.7)
-				if state.TargetTitle != "" {
-					ink = k.AccentInk
-				}
-				icon := icons.LineTranslate
-				if meetingCardTextButton(c.Key("mt-target"), &icon, state.TargetTitle, i18n.T("Translate each line"), ink, false).Shrink(1).Tooltip(i18n.T("Translate each line")).Checked(local.menu == meetingMenuTarget).Clicked() {
-					actions.toggleMeetingMenu(meetingMenuTarget)
-				}
-			}
-			if !state.Starting {
-				label, icon := i18n.T("Pause"), icons.LinePause
-				if state.Paused {
-					label, icon = i18n.T("Resume"), icons.LinePlay
-				}
-				if press("mt-pause", icon, label, k.Ink(.7)).Clicked() {
-					actions.meetingPauseResume()
-				}
-			}
-			if press("mt-end", icons.LineStop, i18n.T("Stop and save"), k.Danger).Clicked() {
-				actions.requestMeetingFinish()
-			}
-			if press("mt-more", icons.LineMore, i18n.T("More"), k.Ink(.7)).Checked(local.menu == meetingMenuMore).Clicked() {
-				actions.toggleMeetingMenu(meetingMenuMore)
-			}
-		})
-	})
-	local.controls = hit
 }
 
 // meetingCardWave is a voice memo's waveform: the microphone's last levels,
@@ -273,28 +186,24 @@ func meetingCardWave(c *ui.Context, state meetingOverlayViewState, animation mee
 }
 
 func meetingCardIconButton(c *ui.Context, icon icons.Icon, label string, ink ui.Color) ui.Element {
-	button := ui.ButtonBase(c).Size(28, 24).Radius(6).Center().Shrink(0).Label(label).Tooltip(label)
-	if button.Hovered() {
-		button.Background(tok(c.Theme()).Ink(.08))
-	}
-	return button.Children(func() { ui.Icon(c, icon.Linear).Size(16, 16).TextColor(ink).Shrink(0) })
+	return meetingCardIconFace(c, label).Children(func() { ui.Icon(c, icon.Linear).Size(16, 16).TextColor(ink).Shrink(0) })
 }
 
-// meetingCardTextButton is a word, or an icon and a word, that opens a menu.
-func meetingCardTextButton(c *ui.Context, icon *icons.Icon, text, label string, ink ui.Color, chevron bool) ui.Element {
+func meetingCardIconFace(c *ui.Context, label string) ui.Element {
+	k := tok(c.Theme())
+	return buttonFace(ui.ButtonBase(c).Size(meetingCardIconW, 24).Radius(6).Center().Shrink(0).Label(label).Tooltip(label), ui.Color{}, k.Ink(.08), k.Ink(.12))
+}
+
+// meetingCardTextButton is a word, or an icon and a word.
+func meetingCardTextButton(c *ui.Context, icon *icons.Icon, text, label string, ink ui.Color) ui.Element {
+	k := tok(c.Theme())
 	button := ui.ButtonBase(c).Height(24).MinWidth(24).Padding(0, 5).Gap(4).Radius(6).Center().Shrink(0).Label(label)
-	if button.Hovered() {
-		button.Background(tok(c.Theme()).Ink(.08))
-	}
-	return button.Children(func() {
+	return buttonFace(button, ui.Color{}, k.Ink(.08), k.Ink(.12)).Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon.Linear).Size(13, 13).TextColor(ink).Shrink(0)
 		}
 		if text != "" {
 			cardNote(c, text).TextColor(ink).SingleLine().Ellipsis("…").MinWidth(0)
-		}
-		if chevron {
-			ui.Icon(c, icons.LineDown.Linear).Size(13, 13).TextColor(ink.Alpha(.6)).Shrink(0)
 		}
 	})
 }
@@ -321,6 +230,8 @@ func meetingCardBody(c *ui.Context, state meetingOverlayViewState, actions meeti
 	switch {
 	case state.Question != nil:
 		meetingCardAsks(c, state.Question, actions)
+	case state.Intro:
+		meetingCardIntro(c, state, actions)
 	case state.Saved:
 		ui.Row(c.Key("mt-saved")).Height(meetingCardBtnH).Shrink(0).Margin(0, 10-layout.Border, 12, meetingCardPadX-layout.Border).Gap(8).AlignItems(ui.Center).Children(func() {
 			cardRow(c, i18n.T("Saved to Meetings")).SingleLine().Grow(1).MinWidth(0)
@@ -382,7 +293,7 @@ func meetingCardNewest(c *ui.Context) (text ui.Element) {
 // meetingCardMemo is a voice memo's last two sentences, under the pointer.
 func meetingCardMemo(c *ui.Context, state meetingOverlayViewState, animation meetingOverlayAnimation, font string) {
 	lines := meetingCardNewest(c.Key("mt-memo")).Gap(meetingMemoGap).Padding(0, meetingMemoPadX-layout.Border, 12-layout.Border).
-		Transition(ui.ElementTransition{Duration: 150 * time.Millisecond, Enter: &ui.Motion{}})
+		Transition(ui.ElementTransition{Duration: motionQuick, Ease: easeOut, Enter: &ui.Motion{}})
 	lines.Children(func() {
 		if len(state.Rows) == 0 {
 			shimmerText(c, state.Note, animation).FontSize(layout.CardRowSize).FixedLineHeight(meetingCardLineH).SingleLine()
@@ -445,7 +356,8 @@ func shimmerText(c *ui.Context, text string, animation meetingOverlayAnimation) 
 }
 
 // meetingCardMenu is the open menu, over the card (or under it, with no room over).
-func meetingCardMenu(c *ui.Context, state meetingOverlayViewState, model meetingOverlayModel, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+func meetingCardMenu(c *ui.Context, shown meetingMenuShown, model meetingOverlayModel, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+	state, going := shown.state, local.menu == meetingMenuNone
 	k := tok(c.Theme())
 	box := ui.Column(c.Key("mt-menu")).Absolute().Width(float32(model.MenuW)).Height(float32(model.MenuH-meetingMenuGap)).
 		Radius(9).Background(k.Pop).Shadow(0, 0, 0, hairline, k.PopLine).Shadow(0, 12, 36, 0, k.Shade(.5))
@@ -454,10 +366,10 @@ func meetingCardMenu(c *ui.Context, state meetingOverlayViewState, model meeting
 	} else {
 		box.Top(layout.Pad)
 	}
-	if local.menu == meetingMenuMode && state.Shape != meetingShapeMemo {
-		box.Left(layout.Pad + meetingCardPadX)
-	} else {
-		box.Right(layout.Pad + 8)
+	box.Right(layout.Pad + 8)
+	menuGrows(box, meetingMenuOrigin(state, shown.menu, model.MenuW), b2f(!local.menuBelow))
+	if gone := box.AnimateTo("gone", b2f(going), ui.Animation{Duration: motionLeave, Ease: easeIn}); going {
+		box.PassThrough().Opacity(1-gone).Scale(1-.04*gone, 1-.04*gone)
 	}
 	row := func(key any, icon *icons.Icon, name, hint string, chosen, danger bool) bool {
 		return meetingMenuRow(c.Key(key), icon, name, hint, chosen, danger).Clicked()
@@ -465,14 +377,7 @@ func meetingCardMenu(c *ui.Context, state meetingOverlayViewState, model meeting
 	box.Children(func() {
 		ui.Scroll(c.Key("mt-menu-scroll")).Fill().TrackScroll(&local.list).Children(func() {
 			ui.Column(c).Padding(meetingMenuPad).Children(func() {
-				switch local.menu {
-				case meetingMenuMode:
-					for _, option := range state.Modes {
-						icon := meetingModeIcon(option.ID)
-						if row("mt-mode-"+option.ID, &icon, option.Title, option.Hint, option.Selected, false) {
-							actions.meetingSetModeID(option.ID)
-						}
-					}
+				switch shown.menu {
 				case meetingMenuTarget:
 					for _, option := range state.Targets {
 						if row("mt-target-"+option.ID, nil, option.Title, "", option.Selected, false) {
@@ -487,7 +392,12 @@ func meetingCardMenu(c *ui.Context, state meetingOverlayViewState, model meeting
 						if option.Rule {
 							meetingMenuRule(c)
 						}
-						if row("mt-"+option.ID, nil, option.Label, "", option.Checked, option.Danger) {
+						var icon *icons.Icon
+						if option.Mode != "" {
+							of := meetingModeIcon(option.Mode)
+							icon = &of
+						}
+						if row("mt-"+option.ID, icon, option.Label, option.Hint, option.Checked, option.Danger) {
 							actions.chooseMeetingMore(option.ID)
 						}
 					}

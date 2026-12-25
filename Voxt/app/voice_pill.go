@@ -115,9 +115,7 @@ func pillLanguage(c *ui.Context, pill *sessionPillViewState, actions sessionOver
 		Radius(vRadiusKey).Border(hairline, k.PopLine).Label(pill.LangText).Disabled(!can)
 	if can {
 		chip.Tooltip(i18n.T("Change language"))
-		if chip.Hovered() {
-			chip.Background(k.Fill)
-		}
+		buttonFace(chip, ui.Color{}, k.Fill, k.Pressed)
 	}
 	if chip.Children(func() {
 		ui.Row(c).Gap(langArrowW - langArrow).AlignItems(ui.Center).Children(func() {
@@ -152,9 +150,7 @@ func pillControls(c *ui.Context, recording bool, cancelTip string, actions sessi
 	button := func(key, label, tip string, body func()) bool {
 		b := ui.ButtonBase(c.Key(key)).Size(layout.CtrlBtn, layout.CtrlBtn).Radius(vRadiusControl).Center().Shrink(0).Label(label)
 		tooltip(c, b, tip)
-		if b.Hovered() {
-			b.Background(k.Fill)
-		}
+		buttonFace(b, ui.Color{}, k.Fill, k.Pressed)
 		return b.Children(body).Clicked()
 	}
 	ui.Row(c.Key("ov-controls")).Height(layout.RowH).Shrink(0).Gap(layout.CtrlGap).AlignItems(ui.Center).Children(func() {

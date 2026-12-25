@@ -61,6 +61,9 @@ func pressedKeys(ev ui.InputEvent) (string, bool) {
 // shake is the refused button's, once.
 var shake = []ui.Keyframe{{}, {At: 75 * time.Millisecond, Value: -3}, {At: 225 * time.Millisecond, Value: 3}, {At: 300 * time.Millisecond}}
 
+// land is the button's as it takes a key, once: the key drops into place.
+var land = []ui.Keyframe{{Value: 1}, {At: motionPress, Value: 1.08, Ease: easeOut}, {At: 250 * time.Millisecond, Value: .985, Ease: easeOut}, {At: motionPanel, Value: 1, Ease: easeOut}}
+
 func keyButton(c *ui.Context, state keyButtonViewState, actions keyActions) ui.Element {
 	t := c.Theme()
 	k := tok(t)
@@ -78,9 +81,14 @@ func keyButton(c *ui.Context, state keyButtonViewState, actions keyActions) ui.E
 		color = k.AccentInk
 		b.Border(2, k.Accent)
 	default:
-		b.Border(hairline, k.Ink(.12)).Background(k.Fill).Tooltip(i18n.T("Click to change"))
-		if b.Hovered() {
-			b.Background(k.Pressed)
+		b.Border(hairline, k.Ink(.12)).Tooltip(i18n.T("Click to change"))
+		buttonFace(b, k.Fill, k.Pressed, k.Pressed)
+		if state.Landed > 0 {
+			b.Border(1.5, k.AccentInk)
+			if !state.Still {
+				scale := b.Keyframes([2]any{"landed", state.Landed}, land)
+				b.Scale(scale, scale)
+			}
 		}
 	}
 	b.Children(func() { ui.Text(c, state.Text).FontSize(px(t, 12)).TextColor(color).SingleLine() })

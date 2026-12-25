@@ -272,12 +272,9 @@ func copyBlock(c *ui.Context, key, label string, copyText, body func()) {
 	block := ui.Column(c.Key(key)).Gap(px(t, 6)).Padding(0, px(t, 26), 0, 0)
 	block.Children(func() {
 		body()
-		b := iconButtonSized(c.Key("copy"), icons.LineCopy, label, 22, 13).Absolute().Right(0).Top(0)
+		b := copyIconButton(c.Key("copy"), label, 22, 13, copyText).Absolute().Right(0).Top(0)
 		if !block.Hovered() && !b.Focused() {
 			b.Opacity(0)
-		}
-		if b.Clicked() {
-			copyText()
 		}
 	})
 }
@@ -303,8 +300,8 @@ func meetingTranscriptCard(c *ui.Context, state *meetingDetailViewState, query s
 				detail.names = map[string]string{}
 			}
 			ui.Spacer(c)
-			if state.HasTranscript && iconButton(c.Key("mt-copy"), icons.LineCopy, i18n.T("Copy transcript")).Clicked() {
-				actions.copyMeetingTranscript(state.ID)
+			if state.HasTranscript {
+				copyIconButton(c.Key("mt-copy"), i18n.T("Copy transcript"), 28, 16, func() { actions.copyMeetingTranscript(state.ID) })
 			}
 		})
 		if detail.names != nil && len(state.Voices) > 0 {

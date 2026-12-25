@@ -330,28 +330,21 @@ func TestReturnReplacesWithThePointerElsewhere(t *testing.T) {
 	}
 }
 
-// TestCopyClosesTheCard: Copy ends a Transcribe or Translate card, wherever
-// it was going: it closes and only Copied shows. An Ask card stays. Off the
-// card C is the app's.
-func TestCopyClosesTheCard(t *testing.T) {
-	for _, tc := range []struct {
-		kind   session.Kind
-		closes bool
-	}{{store.KindTranscribe, true}, {store.KindTranslate, true}, {store.KindRewrite, false}} {
-		t.Run(string(tc.kind), func(t *testing.T) {
+// TestCopyKeepsTheCard: Copy turns into a tick for a moment, and the card
+// stays with no notice. Off the card C is the app's.
+func TestCopyKeepsTheCard(t *testing.T) {
+	for _, kind := range []session.Kind{store.KindTranscribe, store.KindTranslate, store.KindRewrite} {
+		t.Run(string(kind), func(t *testing.T) {
 			a, fs, copied, pasted := newAnswerKeyTest(t)
-			snap(a, session.Snapshot{ID: "c", Kind: tc.kind, State: session.Recording})
-			snap(a, session.Snapshot{ID: "c", Kind: tc.kind, State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonReplace})
+			snap(a, session.Snapshot{ID: "c", Kind: kind, State: session.Recording})
+			snap(a, session.Snapshot{ID: "c", Kind: kind, State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonReplace})
 			copyID, _ := configuredCardKeys(fs)
 			fireAnswerKey(a, copyID)
 			if len(*copied) != 1 || (*copied)[0] != "New text" || len(*pasted) != 0 {
 				t.Fatalf("copied %v, pasted %v", *copied, *pasted)
 			}
-			if a.answer.open == tc.closes {
-				t.Errorf("card open %v after Copy", a.answer.open)
-			}
-			if said := a.notice != nil && a.notice.text == i18n.T("Copied"); said != tc.closes {
-				t.Errorf("notice %+v", a.notice)
+			if !a.answer.open || !a.answer.copied || a.notice != nil {
+				t.Errorf("after Copy: open %v, ticked %v, notice %+v", a.answer.open, a.answer.copied, a.notice)
 			}
 			a.ov.cardHover = false
 			a.syncHotkeys()

@@ -92,5 +92,4 @@ func (a *app) copyFeatureText(text string) {
 	} else {
 		_ = mygo.Clipboard.Write(transfer.TextData(text))
 	}
-	a.toast(i18n.T("Copied"))
 }

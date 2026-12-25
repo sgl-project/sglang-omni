@@ -19,7 +19,8 @@ type shellViewState struct {
 	// the window's root fill (the transparent theme).
 	AccentPalette string      `json:"accent_palette,omitempty"`
 	Transparent   bool        `json:"transparent,omitempty"`
-	Still         bool        `json:"still"` // no animations: tests and snapshots, Reduce motion
+	Still         bool        `json:"still"`                   // no animations: tests and snapshots
+	ReduceMotion  bool        `json:"reduce_motion,omitempty"` // nothing moves, what comes and goes fades
 	Toasts        []string    `json:"toasts,omitempty"`
 	Undos         []undoToast `json:"undos,omitempty"`
 

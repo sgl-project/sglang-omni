@@ -17,7 +17,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if general := state.General; general != nil {
 			host.settingsForm.settingsGeneralLocalUI = settingsGeneralLocalUI{
 				language: general.Language, mainLanguage: general.MainLanguage, copyResult: general.CopyResult,
-				menuBar: general.MenuBar, dock: general.Dock, closeToTray: general.CloseToTray, openAtLogin: general.OpenAtLogin,
+				menuBar: general.MenuBar, dock: general.Dock, closeToTray: general.CloseToTray, openAtLogin: general.OpenAtLogin, sounds: general.Sounds,
 			}
 			host.settingsForm.loginIs = general.OpenAtLogin
 		}
@@ -87,7 +87,10 @@ func (host *meetingDemoHost) removeOtherLanguage(languageCode string) {
 }
 
 func (host *meetingDemoHost) setMenuBar(on bool) { host.record("setMenuBar %t", on) }
-func (host *meetingDemoHost) setDock(on bool)    { host.record("setDock %t", on) }
+func (host *meetingDemoHost) setRecordingSounds(on bool) {
+	host.record("setRecordingSounds %t", on)
+}
+func (host *meetingDemoHost) setDock(on bool) { host.record("setDock %t", on) }
 
 func (host *meetingDemoHost) setOpenAtLogin(on bool)  { host.record("setOpenAtLogin %t", on) }
 func (host *meetingDemoHost) setTheme(theme string)   { host.record("setTheme %s", theme) }

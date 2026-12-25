@@ -124,6 +124,7 @@ func settingsDemoGeneralCases() []settingsDemoCase {
 		{name: "remove language", fixture: "en/settings-languages-normal", steps: historySteps("You also speak", "Remove Japanese (日本語)"), want: []string{"removeOtherLanguage ja"}},
 		{name: "menu bar only", fixture: "en/settings-normal", steps: historySteps("Menu bar"), want: []string{"setMenuBar true", "setDock false"}},
 		{name: "dock only", fixture: "en/settings-normal", steps: historySteps("Dock"), want: []string{"setMenuBar false", "setDock true"}},
+		{name: "recording sounds", fixture: "en/settings-normal", steps: historySteps("Sounds when recording starts and stops"), want: []string{"setRecordingSounds false"}},
 		{name: "open at login", fixture: "en/settings-normal", steps: historySteps("Open Voxt at login"), want: []string{"setOpenAtLogin true"}},
 		{name: "setup guide", fixture: "en/settings-normal", scroll: "Setup guide", steps: historySteps("Setup guide"), want: []string{"openOnboarding"}},
 		{name: "theme", fixture: "en/settings-appearance-normal", steps: historySteps("Dark"), want: []string{"setTheme dark"}},

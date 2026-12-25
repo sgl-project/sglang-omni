@@ -131,18 +131,28 @@ func iconButton(c *ui.Context, ic icons.Icon, tip string) ui.Element {
 // DIPs: a smaller one sits in a row.
 func iconButtonSized(c *ui.Context, ic icons.Icon, tip string, size, glyph float32) ui.Element {
 	t := c.Theme()
+	b := iconFace(c, tip, size)
+	b.Children(func() {
+		ui.Icon(c, ic.Linear).Size(px(t, glyph), px(t, glyph)).TextColor(iconInk(t, b))
+	})
+	return b
+}
+
+// iconFace is iconButtonSized without its icon, and iconInk the icon's colour.
+func iconFace(c *ui.Context, tip string, size float32) ui.Element {
+	t := c.Theme()
 	b := ghostBase(c).Size(px(t, size), px(t, min(size, 24))).Center().Label(tip).Tooltip(tip)
 	if b.Hovered() && !b.Pressed() {
 		b.Background(tok(t).Fill)
 	}
-	b.Children(func() {
-		col := tok(t).Text70
-		if b.Hovered() {
-			col = tok(t).Ink(1)
-		}
-		ui.Icon(c, ic.Linear).Size(px(t, glyph), px(t, glyph)).TextColor(col)
-	})
 	return b
+}
+
+func iconInk(t *ui.Theme, b ui.Element) ui.Color {
+	if b.Hovered() {
+		return tok(t).Ink(1)
+	}
+	return tok(t).Text70
 }
 
 // moreMenu is the "⋯" overflow menu of a view, a card or a row: the

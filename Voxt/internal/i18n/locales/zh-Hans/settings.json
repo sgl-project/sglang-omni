@@ -528,5 +528,6 @@
   "Ask shows a card": "提问始终显示结果卡片",
   "Translate shows a card": "翻译始终显示结果卡片",
   "When you present in Keynote or PowerPoint": "在用 Keynote 或 PowerPoint 演示时询问",
-  "Live text on several lines": "实时文字显示多行"
+  "Live text on several lines": "实时文字显示多行",
+  "Sounds when recording starts and stops": "开始和结束录音时播放提示音"
 }

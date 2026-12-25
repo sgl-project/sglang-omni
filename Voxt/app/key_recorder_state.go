@@ -18,6 +18,7 @@ type keyButtonViewState struct {
 	Window    bool   `json:"window,omitempty"`  // the window hears the keys, not the helper
 	Press     int    `json:"press,omitempty"`   // counts the keys heard: each refusal shakes
 	Still     bool   `json:"still,omitempty"`   // Reduce motion
+	Landed    int    `json:"landed,omitempty"`  // the key was taken just now: counts them, 0 for no
 }
 
 // keyNoticeViewState is a feature's page without a key to start it.
@@ -33,10 +34,18 @@ type keyRecording struct {
 	Window  bool
 	Press   int
 	Still   bool
+
+	// landed is the button whose key was taken just now, "" for none;
+	// landings counts them.
+	landed   string
+	landings int
 }
 
 func buildKeyButtonViewState(translator *i18n.Translator, recording keyRecording, id, label, text string) keyButtonViewState {
 	state := keyButtonViewState{ID: id, Label: label, Text: text}
+	if recording.landed == id {
+		state.Landed, state.Still = recording.landings, recording.Still
+	}
 	if recording.ID != id {
 		return state
 	}

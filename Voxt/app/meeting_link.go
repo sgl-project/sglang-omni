@@ -200,6 +200,7 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 		a.holdMeetingANE(s.State.Active())
 		a.syncCaptionOffer()
 	}
+	a.followMeetingIntro(s)
 	a.syncMicWatch()          // captions look for a presentation (meeting_detect.go)
 	a.followRecordedMeeting() // meeting_detect_end.go: quiet, a sound, or ended in Voxt
 	if s.State == meeting.StateAsking && s.Mistake && (prev.State != meeting.StateAsking || prev.ID != s.ID) {

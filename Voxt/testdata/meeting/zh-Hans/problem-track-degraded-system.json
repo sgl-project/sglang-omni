@@ -25,7 +25,7 @@
       {
         "id": "captions",
         "title": "字幕",
-        "hint": "给演讲、视频或你自己的幻灯片配字幕",
+        "hint": "给演讲、视频或你的幻灯片配字幕",
         "selected": false
       },
       {
@@ -35,6 +35,7 @@
         "selected": true
       }
     ],
+    "can_pause": true,
     "translates": false,
     "target_title": "",
     "targets": [
@@ -161,8 +162,28 @@
     ],
     "more_items": [
       {
+        "id": "mode-meeting",
+        "label": "会议",
+        "mode": "meeting",
+        "hint": "Zoom、Meet 或 Teams 通话"
+      },
+      {
+        "id": "mode-captions",
+        "label": "字幕",
+        "mode": "captions",
+        "hint": "给演讲、视频或你的幻灯片配字幕"
+      },
+      {
+        "checked": true,
+        "id": "mode-recording",
+        "label": "语音备忘",
+        "mode": "recording",
+        "hint": "边想边说，或现场的讲话"
+      },
+      {
         "id": "copy",
-        "label": "复制转录稿"
+        "label": "复制转录稿",
+        "rule": true
       },
       {
         "id": "context",

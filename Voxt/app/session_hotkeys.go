@@ -188,13 +188,17 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			if a.answer.open && !a.cardSessionLive() {
 				a.toggleResultMenu()
 			}
+		case hotkey.CardLanguage:
+			if a.cardTranslates() {
+				a.toggleLangMenu()
+			}
 		case hotkey.CardInsert: // Return copies a read-only selection.
 			if a.answer.open && a.answer.problem == nil && a.answer.text != "" && !a.cardSessionLive() {
+				run := a.insertAnswer
 				if a.answer.readOnly {
-					a.copyAnswer()
-					break
+					run = a.copyAnswer
 				}
-				a.insertAnswer()
+				a.pressCardMain(run)
 			}
 		}
 		return
@@ -368,6 +372,9 @@ func (a *app) syncHotkeys() {
 				}
 				if a.answer.open && a.answer.problem == nil && !a.cardSessionLive() {
 					actions = append(actions, hotkey.CardMore)
+				}
+				if a.cardTranslates() {
+					actions = append(actions, hotkey.CardLanguage)
 				}
 			}
 			bindings = hotkey.ResultBindings(cardGeneration, plan.Cancel, actions...)

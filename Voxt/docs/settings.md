@@ -319,7 +319,7 @@ And their own fields:
 |---|---|---|---|---|
 | `features.meeting.mode` | string | `""` | the mode last picked on the meeting card, for a meeting started by hand: `meeting` (microphone and system audio), `captions` (Subtitles: captions with their translation, microphone and system audio), `recording` (Voice memo: microphone only, the audio kept); `""` = `meeting`. From earlier versions: `translate` (a meeting with each line translated) and `subtitles` (system audio only), kept until you pick another | The meeting card’s mode. A detected call always starts as a meeting, and captions Voxt offers as Subtitles, without saving it |
 | `features.meeting.translateLines` | bool | `false` | `true` translates each line of a meeting | Translate each line, on the meeting card |
-| `features.meeting.captionsTop` | bool | `false` | `true` has Subtitles at the top of the screen | Move to the top, in the captions’ ⋯ menu |
+| `features.meeting.captionsTop` | bool | `false` | `true` has Subtitles at the top of the screen | Move to top, in the captions’ ⋯ menu |
 | `features.meeting.onlyTranslation` | bool | `false` | `true` leaves the original out of Subtitles while they are translated | Only show the translation, in the captions’ menu |
 | `features.meeting.noCaptionOffer` | bool | `false` | | Offer live captions (on while this is `false`). “Don’t offer captions again” on the card saves `true` |
 | `features.meeting.lang` | string | `""` | a language code; `""` = the main language | Spoken language |
@@ -331,7 +331,8 @@ And their own fields:
 | `features.meeting.powerSaving` | bool | `false` | `true` recognises meetings on the Neural Engine with Cohere Transcribe 2 instead of the speech model, with Nemotron 3 telling speakers apart. It can be set only once the chosen model and Nemotron 3 are downloaded and loaded, not during a meeting, and turns off when that model is deleted | Speech model → the one that uses less power |
 | `features.meeting.powerSavingModel` | string | `""` | `ane.cohere-2b`, `ane.cohere-nano`; `""` = 2B. Locked while Power-saving meeting mode is on | In this file only |
 | `features.meeting.powerSavingLiveOnly` | bool | `false` | `true` keeps a power-saving meeting's live transcript when it ends, with no final pass (Reprocess transcript still runs one) | In this file only |
-| `features.meeting.collapsed` | bool | `false` | | Fold into a pill, in the meeting card’s ⋯ menu |
+| `features.meeting.collapsed` | bool | `false` | | Fold into a pill, on the meeting card |
+| `features.meeting.introSeen` | bool | `false` | `true` once the first meeting’s card has introduced the three ways to record; `false` shows it again | Got it, on the first meeting’s card |
 | `features.meeting.cardAt.x`, `features.meeting.cardAt.y` | integer | absent (the bottom right of the screen) | the meeting card’s bottom right corner on the screen, in points from the main display’s top left | Drag the meeting card |
 | `features.meeting.translateTarget` | string | `""` | a language code; `""` = Translate’s until you pick one | Translate each line, on the meeting card |
 | `features.meeting.presentationSeconds` | integer | `0` (3) | `3`, `5`, or `8` (`0` is 3): the phrase length after which a caption ends at its last punctuation; without punctuation it ends at twice this length, at most 8 seconds. Only Subtitles reads it. The meeting language model edits and translates each phrase before it appears in the overlay. | In this file only: Lab lists it once changed, and puts it back |

@@ -252,5 +252,6 @@
   "macOS is asking you something in a system dialog, which only you may answer, so SGLive stopped. Answer it, then try again.": "macOS 正用系统弹窗向你询问，这类弹窗只能由你自己处理，所以 SGLive 停下了。请先处理弹窗，再重试。",
   "%s (SGLive's words for a button without a name, on a checkout page)": "%s（结账页面上一个没有名字的按钮，这是 SGLive 的说法）",
   "a button without a name": "没有名字的按钮",
-  "%s (on a checkout page)": "%s（结账页面）"
+  "%s (on a checkout page)": "%s（结账页面）",
+  "Paused": "已暂停"
 }

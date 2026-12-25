@@ -126,6 +126,7 @@ func segmentedTrack(c *ui.Context, selected *int, labels []string, off []bool, t
 	k := tok(t)
 	parts := ui.SegmentedBase(c, selected, len(labels))
 	tr := parts.Track.AlignItems(ui.Stretch).Padding(px(t, 2)-hairline).Radius(px(t, 7)).Background(k.Line).Border(hairline, k.Ink(.06))
+	var chosen []ui.Element
 	tr.Children(func() {
 		for i, label := range labels {
 			s := parts.Segment(i).Height(px(t, 20)).Padding(0, px(t, 10)).Radius(px(t, 5)).Center().Label(label)
@@ -139,7 +140,6 @@ func segmentedTrack(c *ui.Context, selected *int, labels []string, off []bool, t
 			ink := k.Ink(.80)
 			switch {
 			case i == *selected:
-				s.Background(k.Ink(.20)).Shadow(0, 1, 2, 0, k.Shade(.3))
 				ink = k.Ink(1)
 			case dis:
 				ink = k.Text3
@@ -149,7 +149,12 @@ func segmentedTrack(c *ui.Context, selected *int, labels []string, off []bool, t
 				s.Background(k.Hover)
 			}
 			s.Children(func() { ui.Text(c, label).FontSize(px(t, 12)).TextColor(ink).SingleLine() })
+			chosen = append(chosen, s)
 		}
+	})
+	slidingFace(tr, chosen, *selected, func(p *ui.Painter, r ui.Rect) {
+		p.Shadow(r, px(t, 5), 0, 1, 2, 0, k.Shade(.3))
+		p.Fill(r, k.Ink(.20), px(t, 5))
 	})
 	return tr
 }

@@ -160,7 +160,6 @@ func snapshotsMeetingOverlay(t *testing.T, out string) {
 			{"meeting-overlay-pill-problem", problem, true, meetingMenuNone},
 			{"meeting-overlay-asking", asking, false, meetingMenuNone},
 			{"meeting-overlay-finishing", finishing, false, meetingMenuNone},
-			{"meeting-overlay-menu-mode", rec, false, meetingMenuMode},
 			{"meeting-overlay-menu-more", paused, false, meetingMenuMore},
 		} {
 			a.meetSnap, a.prefs.Features.Meeting.Collapsed, a.meetOvUI.menu = st.s, st.collapsed, st.menu

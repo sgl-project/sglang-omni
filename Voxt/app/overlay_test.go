@@ -154,12 +154,12 @@ func TestAnswerCardButtons(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if a.answer.open || tt.Clipboard() != "Answer c1" || a.ov.mode != ovNotice || !has(tt, "Copied") || len(a.toasts) != 0 {
+	if !a.answer.open || !a.answer.copied || tt.Clipboard() != "Answer c1" || a.ov.mode != ovAnswer || !has(tt, "Copied") || len(a.toasts) != 0 {
 		t.Errorf("copy: %+v %q %v", a.answer, tt.Clipboard(), a.toasts)
 	}
-	ft.advance(okTime)
-	if a.notice != nil {
-		t.Errorf("Copied stays: %+v", a.notice)
+	ft.advance(copyMark)
+	if a.answer.copied {
+		t.Error("the tick stays")
 	}
 	card("c2")
 	frames(tt)

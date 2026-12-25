@@ -7,6 +7,7 @@ type settingsGeneralActions interface {
 	addOtherLanguage(languageCode string)
 	removeOtherLanguage(languageCode string)
 	setMenuBar(on bool)
+	setRecordingSounds(on bool)
 	setDock(on bool)
 	setOpenAtLogin(on bool)
 	openOnboarding()

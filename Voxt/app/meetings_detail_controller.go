@@ -330,7 +330,6 @@ func (a *app) copyMeetingTranscript(id string) {
 	}
 	segments := storeSegmentsToExport(detail.segments)
 	_ = mygo.Clipboard.Write(transfer.TextData(meeting.ExportTxt(segments, meetingViewSpeakerNameMap(detail.meeting.Speakers))))
-	a.toast(i18n.T("Copied"))
 }
 
 // meetingSummaryMarkdown is meeting detail's summary as Markdown; "" with none.
@@ -359,9 +358,7 @@ func (a *app) copyMeetingSummary(id string) {
 	}
 	if err != nil {
 		a.toast(i18n.T("Could not copy: %v", err))
-		return
 	}
-	a.toast(i18n.T("Copied"))
 }
 
 func (a *app) saveMeetingExport(id string, format meetingExportFormat) {

@@ -20,6 +20,7 @@ type settingsGeneralLocalUI struct {
 	dock          bool
 	closeToTray   bool
 	openAtLogin   bool
+	sounds        bool
 	languagesOpen bool // You also speak shows its list
 }
 
@@ -76,6 +77,14 @@ func generalSettings(c *ui.Context, state settingsGeneralViewState, actions sett
 			if segmented(c.Key("show-in-seg"), &where, i18n.Platform("Menu bar", "Tray"), i18n.Platform("Dock", "Taskbar"), i18n.T("Both")).Label(title).Changed() {
 				actions.setMenuBar(where != 1)
 				actions.setDock(where != 0)
+			}
+		})
+	})
+	settingGroup(c, "", func() {
+		title := i18n.T("Sounds when recording starts and stops")
+		settingRow(c, "recording-sounds", title, "", func() {
+			if toggle(c.Key("recording-sounds-switch"), &local.sounds).Label(title).Changed() {
+				actions.setRecordingSounds(local.sounds)
 			}
 		})
 	})

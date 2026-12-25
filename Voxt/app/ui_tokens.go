@@ -159,6 +159,7 @@ func styleThemeTokens(th *ui.Theme, k *tokens) {
 	th.Focus = k.Accent.Alpha(focusAlpha)
 	th.Scrollbar = k.Ink(.14)
 	th.Radius = radiusControl
+	th.PressScale, th.PressWidth, th.ButtonFade = pressScale, pressWidth, motionQuick
 }
 
 // readingWeight lowers medium (500) body text to regular (400) for the serif

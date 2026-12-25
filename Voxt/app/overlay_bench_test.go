@@ -257,7 +257,6 @@ func BenchmarkW0MeetingOverlayStates(b *testing.B) {
 		{name: "meeting-overlay-pill-problem", snapshot: problem, collapsed: true, sentinel: problemText},
 		{name: "meeting-overlay-asking", snapshot: asking, sentinel: "Keep this meeting?"},
 		{name: "meeting-overlay-finishing", snapshot: finishing, sentinel: "Writing the summary"},
-		{name: "meeting-overlay-menu-mode", snapshot: recording, menu: meetingMenuMode, sentinel: "Only your microphone"},
 		{name: "meeting-overlay-menu-more", snapshot: paused, menu: meetingMenuMore, sentinel: "Copy transcript"},
 	}
 	for _, state := range states {

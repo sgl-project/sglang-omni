@@ -254,9 +254,7 @@ func (a *app) copyHistoryText(text string) {
 	}
 	if err != nil {
 		a.toast(i18n.T("Could not copy: %v", err))
-		return
 	}
-	a.toast(i18n.T("Copied"))
 }
 
 func (a *app) historyEntryByID(id string) (store.Entry, bool) {

@@ -26,7 +26,7 @@
       {
         "id": "captions",
         "title": "字幕",
-        "hint": "给演讲、视频或你自己的幻灯片配字幕",
+        "hint": "给演讲、视频或你的幻灯片配字幕",
         "selected": true
       },
       {
@@ -36,6 +36,8 @@
         "selected": false
       }
     ],
+    "can_pause": true,
+    "can_fold": true,
     "translates": true,
     "target_title": "简体中文",
     "targets": [
@@ -162,16 +164,32 @@
     ],
     "more_items": [
       {
-        "id": "only-translation",
-        "label": "只显示译文"
+        "id": "mode-meeting",
+        "label": "会议",
+        "mode": "meeting",
+        "hint": "Zoom、Meet 或 Teams 通话"
+      },
+      {
+        "checked": true,
+        "id": "mode-captions",
+        "label": "字幕",
+        "mode": "captions",
+        "hint": "给演讲、视频或你的幻灯片配字幕"
+      },
+      {
+        "id": "mode-recording",
+        "label": "语音备忘",
+        "mode": "recording",
+        "hint": "边想边说，或现场的讲话"
       },
       {
         "id": "move",
-        "label": "移到顶部"
+        "label": "移到顶部",
+        "rule": true
       },
       {
-        "id": "fold",
-        "label": "收起为小条"
+        "id": "only-translation",
+        "label": "只显示译文"
       },
       {
         "id": "copy",

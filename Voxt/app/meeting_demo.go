@@ -329,10 +329,6 @@ func (host *meetingDemoHost) saveMeetingExport(id string, format meetingExportFo
 	host.record("saveMeetingExport %s %s", id, format)
 }
 func (host *meetingDemoHost) meetingPauseResume() { host.record("meetingPauseResume") }
-func (host *meetingDemoHost) meetingSetModeID(id string) {
-	host.overlayUI.menu = meetingMenuNone
-	host.record("meetingSetModeID %s", id)
-}
 func (host *meetingDemoHost) meetingSetTargetID(code string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetTargetID %s", code)

@@ -116,9 +116,7 @@ func noteRow(c *ui.Context, note notesRowViewState, query, font string, actions 
 			caption(c, note.Meta).SingleLine().Ellipsis("…").MinWidth(0)
 		})
 	}, func() {
-		if ui.Button(c.Key("copy"), i18n.T("Copy")).Label(note.CopyText).Clicked() {
-			actions.copyNote(note.Text)
-		}
+		copyWordButton(c, ui.Button(c.Key("copy"), "").Label(note.CopyText), func() { actions.copyNote(note.Text) })
 		if ui.Button(c.Key("delete"), i18n.T("Delete")).Label(note.DeleteText).Clicked() {
 			actions.deleteDictionaryNote(note.ID, note.Text)
 		}

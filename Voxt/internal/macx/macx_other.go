@@ -10,6 +10,12 @@ func frontmost() App { return App{} }
 
 func mouseButtonDown() bool { return false }
 
+func commandDown() bool { return false }
+
+func alignmentTick() {}
+
+func textFrame(int, int, string) (WindowFrame, bool) { return WindowFrame{}, false }
+
 func systemProxies() Proxies { return Proxies{} }
 
 func windowNumber(uintptr) int { return 0 }

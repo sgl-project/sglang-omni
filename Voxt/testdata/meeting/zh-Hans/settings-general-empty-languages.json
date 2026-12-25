@@ -232,6 +232,7 @@
       "dock": true,
       "close_to_tray": true,
       "open_at_login": false,
+      "sounds": true,
       "tasks": {
         "model": "DeepSeek",
         "models": [

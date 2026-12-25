@@ -44,6 +44,9 @@ type meetingMoreOptionState struct {
 	Label   string `json:"label"`
 	Danger  bool   `json:"danger,omitempty"`
 	Rule    bool   `json:"rule,omitempty"`
+	// Mode is a mode to switch to, with its icon and Hint, what it is for.
+	Mode string `json:"mode,omitempty"`
+	Hint string `json:"hint,omitempty"`
 }
 
 // meetingProblemViewState is what is wrong with the recording: Text over the
@@ -82,11 +85,16 @@ type meetingOverlayViewState struct {
 	Collapsed   bool   `json:"collapsed"` // folded
 	Starting    bool   `json:"starting"`
 	Paused      bool   `json:"paused"`
-	// Controls: the mode, the language, Pause, End and ⋯, seen under the pointer.
-	Controls    bool                     `json:"controls"`
-	TimeStays   bool                     `json:"time_stays"`
-	ModeTitle   string                   `json:"mode_title"`
-	Modes       []meetingModeOptionState `json:"modes"`
+	// Controls: the language, End, ⋯ and Fold, seen under the pointer.
+	Controls  bool                     `json:"controls"`
+	TimeStays bool                     `json:"time_stays"`
+	ModeTitle string                   `json:"mode_title"`
+	Modes     []meetingModeOptionState `json:"modes"`
+	CanPause  bool                     `json:"can_pause,omitempty"` // the dot and the time pause and resume
+	CanFold   bool                     `json:"can_fold,omitempty"`
+	// Intro: the first meeting's card says the three modes in place of its
+	// text, Selected the one picked there.
+	Intro       bool                     `json:"intro,omitempty"`
 	Translates  bool                     `json:"translates"`   // the language can be picked
 	TargetTitle string                   `json:"target_title"` // "": lines are not translated
 	Targets     []meetingModeOptionState `json:"targets"`
@@ -115,12 +123,18 @@ type meetingCardInput struct {
 	After, Saved bool
 	Stopped      bool // it can still go on (meetingStop)
 	Font         string
+	// Intro is the mode picked in the first meeting's introduction, "" once
+	// it was seen.
+	Intro meeting.Mode
 	// AutoTarget is the language Automatic translates into now.
 	AutoTarget string
 }
 
 // meetingTargetAuto is the language list's Automatic.
 const meetingTargetAuto = "auto"
+
+// meetingMoreMode starts the id of a mode in ⋯.
+const meetingMoreMode = "mode-"
 
 // meetingCardLines is how many of the last lines the card shows.
 const meetingCardLines = 3
@@ -133,6 +147,10 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	starting, paused := snapshot.State == meeting.StateStarting, snapshot.State == meeting.StatePaused
 	captions, memo := snapshot.Mode == meeting.ModeCaptions || snapshot.Presenting, snapshot.Mode == meeting.ModeRecording
 	folded := input.Collapsed && !memo // a voice memo is small already
+	intro := input.Intro != "" && (live || starting) && !snapshot.Presenting
+	if intro {
+		captions, memo, folded = false, false, false // the card, whatever is picked
+	}
 	state := meetingOverlayViewState{
 		Visible: snapshot.State.Active() || input.After, ID: snapshot.ID, State: string(snapshot.State), Mode: string(snapshot.Mode),
 		Shape: meetingShapeChat, AtEdge: captions && !folded, CaptionsTop: input.CaptionsTop && captions, OnlyTranslation: input.OnlyTranslation && captions,
@@ -176,7 +194,8 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		state.Shape = meetingShapeStrip
 	}
 	row := memo || folded // the row alone
-	state.Controls, state.TimeStays = true, row || paused
+	state.Controls, state.TimeStays, state.CanPause = true, row || paused, live
+	state.CanFold = !memo && !intro
 	if !paused {
 		state.Dot = meetingDotLive
 	}
@@ -185,8 +204,15 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	}
 	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeCaptions, meeting.ModeRecording} {
 		state.Modes = append(state.Modes, meetingModeOptionState{
-			ID: string(mode), Title: meetingOverlayModeTitle(translator, mode), Hint: meetingOverlayModeHint(translator, mode), Selected: snapshot.Mode == mode,
+			ID: string(mode), Title: meetingOverlayModeTitle(translator, mode), Hint: meetingOverlayModeHint(translator, mode), Selected: snapshot.Mode == mode && !intro || input.Intro == mode && intro,
 		})
+	}
+	if intro {
+		state.Intro, state.TimeStays = true, true
+	} else {
+		for _, mode := range state.Modes {
+			state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: meetingMoreMode + mode.ID, Label: mode.Title, Hint: mode.Hint, Mode: mode.ID, Checked: mode.Selected})
+		}
 	}
 	state.Translates = live && !row && (snapshot.Mode == meeting.ModeMeeting || captions)
 	if snapshot.Translate != "" {
@@ -197,18 +223,15 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	for _, code := range compose.TargetLanguages {
 		state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate && !snapshot.AutomaticTarget})
 	}
-	if state.Shape == meetingShapeStrip && state.TargetTitle != "" {
-		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "only-translation", Label: translator.T("Only show the translation"), Checked: input.OnlyTranslation})
-	}
 	if state.Shape == meetingShapeStrip {
-		move := translator.T("Move to the top")
+		move := translator.T("Move to top")
 		if state.CaptionsTop {
-			move = translator.T("Move to the bottom")
+			move = translator.T("Move to bottom")
 		}
-		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "move", Label: move})
-	}
-	if !folded && !memo {
-		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "fold", Label: translator.T("Fold into a pill")})
+		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "move", Label: move, Rule: true})
+		if state.TargetTitle != "" {
+			state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "only-translation", Label: translator.T("Only show the translation"), Checked: input.OnlyTranslation})
+		}
 	}
 	state.MoreItems = append(state.MoreItems,
 		meetingMoreOptionState{ID: "copy", Label: translator.T("Copy transcript"), Rule: len(state.MoreItems) > 0},
@@ -219,7 +242,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if memo && !paused {
 		state.Levels = snapshot.Levels[meeting.SourceMic]
 	}
-	if folded {
+	if folded || intro {
 		return state
 	}
 	lines := meetingCardLines
@@ -301,7 +324,7 @@ func meetingOverlayModeTitle(translator *i18n.Translator, mode meeting.Mode) str
 func meetingOverlayModeHint(translator *i18n.Translator, mode meeting.Mode) string {
 	switch mode {
 	case meeting.ModeCaptions:
-		return translator.T("Captions for a talk, a video or your own slides")
+		return translator.T("Captions for a talk, a video or your slides")
 	case meeting.ModeRecording:
 		return translator.T("Thinking out loud, or a talk in the room")
 	default:

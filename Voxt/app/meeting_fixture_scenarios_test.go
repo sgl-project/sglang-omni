@@ -131,6 +131,7 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 	translated := meetingFixtureSnapshot()
 	translated.Translate = "zh-Hans"
 	addCard("meeting-card-translated", translated, meetingCardInput{})
+	addCard("meeting-card-intro", meetingFixtureSnapshot(), meetingCardInput{Intro: meeting.ModeMeeting})
 	addCard("meeting-card-stopped", meetingFixtureSnapshot(), meetingCardInput{Stopped: true})
 	addCard("meeting-card-saved", meeting.Snapshot{ID: "meeting", State: meeting.StateDone}, meetingCardInput{After: true, Saved: true})
 

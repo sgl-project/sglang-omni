@@ -9,7 +9,7 @@ import (
 )
 
 // The binding IDs of the cards' keys (#4127): copy the answer, take its
-// main action, ask for changes, open More. They
+// main action, ask for changes, open More, pick another language. They
 // go out as bindings only while the card shows, so the letters reach
 // the app in front at any other time, as the cancel shortcut's key does.
 const (
@@ -17,6 +17,8 @@ const (
 	CardInsert  = "card.insert"
 	CardRewrite = "card.rewrite"
 	CardMore    = "card.more"
+
+	CardLanguage = "card.language"
 )
 
 // CardBindings are the card's keys as the helper's event tap takes
@@ -27,7 +29,7 @@ func CardBindings(generation uint64, cancel *proto.HotkeyBinding) []proto.Hotkey
 }
 
 // resultKeys are the result card's keys: Return is its main action's.
-var resultKeys = map[string]string{CardCopy: "C", CardInsert: "Return", CardRewrite: "R", CardMore: "M"}
+var resultKeys = map[string]string{CardCopy: "C", CardInsert: "Return", CardRewrite: "R", CardMore: "M", CardLanguage: "L"}
 
 // ResultBindings are the result card's keys for actions. The task panel
 // keeps CardBindings'.
@@ -41,7 +43,7 @@ func ResultBindings(generation uint64, cancel *proto.HotkeyBinding, actions ...s
 
 func cardBindings(generation uint64, cancel *proto.HotkeyBinding, keys map[string]string) []proto.HotkeyBinding {
 	out := make([]proto.HotkeyBinding, 0, len(keys))
-	for _, action := range []string{CardCopy, CardInsert, CardRewrite, CardMore} {
+	for _, action := range []string{CardCopy, CardInsert, CardRewrite, CardMore, CardLanguage} {
 		key, ok := keys[action]
 		if !ok {
 			continue
@@ -58,7 +60,7 @@ func cardBindings(generation uint64, cancel *proto.HotkeyBinding, keys map[strin
 
 // CardAction reads a generation-qualified card binding id.
 func CardAction(id string) (action string, generation uint64, ok bool) {
-	for _, action := range []string{CardCopy, CardInsert, CardRewrite, CardMore} {
+	for _, action := range []string{CardCopy, CardInsert, CardRewrite, CardMore, CardLanguage} {
 		rest, found := strings.CutPrefix(id, action+"/")
 		if !found {
 			continue

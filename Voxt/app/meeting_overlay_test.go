@@ -66,9 +66,9 @@ func TestMeetingCardControlsFit(t *testing.T) {
 			a.meetSnap.Problem = &meeting.Problem{Key: meeting.ProblemKeySystemSilent}
 			a.prefs.Features.Meeting.Collapsed = collapsed
 			tt, m := meetingCardTester(t, a, true)
-			labels := []string{"1:12:34", "Mode: Meeting", "Pause", "Stop and save", "More", "Translate each line", "Allow…"}
+			labels := []string{"Recording, 1:12:34. Pause", "Translate each line", "Stop and save", "More", "Fold into a pill", "Allow…"}
 			if collapsed {
-				labels = []string{"1:12:34", "No sound from the other apps. Show why", "Expand", "Pause", "Stop and save", "More"}
+				labels = []string{"Recording, 1:12:34. Pause", "No sound from the other apps. Show why", "Stop and save", "More", "Expand"}
 			}
 			last := float32(0)
 			for i, label := range labels {
@@ -159,11 +159,15 @@ func TestMeetingCaptionsStrip(t *testing.T) {
 	if tt.HasText("一") || !ok || under.Y < text.Y+text.H || text.H > meetingCaptionLineH || under.Y+under.H > float32(m.Height-layout.Pad) || m != empty {
 		t.Fatalf("a long sentence: %+v and %+v in %+v, was %+v", text, under, m, empty)
 	}
-	if a.meetOvView.MoreItems[0].Label != "Only show the translation" || a.meetOvView.MoreItems[0].Checked {
+	only := func() meetingMoreOptionState {
+		at := slices.IndexFunc(a.meetOvView.MoreItems, func(item meetingMoreOptionState) bool { return item.ID == "only-translation" })
+		return a.meetOvView.MoreItems[at]
+	}
+	if only().Label != "Only show the translation" || only().Checked {
 		t.Fatalf("More: %+v", a.meetOvView.MoreItems)
 	}
 	a.chooseMeetingMore("only-translation")
-	if tt, m = meetingCardTester(t, a, false); tt.HasText("Listening…") || !tt.HasText(long+"!") || m.FaceH >= empty.FaceH || !a.meetOvView.MoreItems[0].Checked {
+	if tt, m = meetingCardTester(t, a, false); tt.HasText("Listening…") || !tt.HasText(long+"!") || m.FaceH >= empty.FaceH || !only().Checked {
 		t.Fatalf("only the translation: %q in %+v", tt.Texts(), m)
 	}
 }
@@ -183,7 +187,7 @@ func TestMeetingCaptionsLetClicksThrough(t *testing.T) {
 	if over, through := at("Listening…"); !over || !through {
 		t.Fatal("a click on the words does not go through")
 	}
-	for _, label := range []string{"Mode: Subtitles", "Translate each line", "Pause", "Stop and save", "More"} {
+	for _, label := range []string{"Recording, 12:04. Pause", "Translate each line", "Stop and save", "More", "Fold into a pill"} {
 		if over, through := at(label); !over || through {
 			t.Errorf("a click on %q goes through", label)
 		}
@@ -225,11 +229,11 @@ func TestVoiceMemoPill(t *testing.T) {
 	if _, ok := tt.Find("Input level"); !ok {
 		t.Fatal("no waveform")
 	}
-	if _, ok := tt.Find("Pause"); ok {
+	if _, ok := tt.Find("More"); ok {
 		t.Fatal("the controls show without the pointer")
 	}
 	tt, over := meetingCardTester(t, a, true)
-	for _, label := range []string{"Mode: Voice memo", "Pause", "Stop and save", "More"} {
+	for _, label := range []string{"Recording, 12:04. Pause", "Stop and save", "More"} {
 		if r, ok := tt.Find(label); !ok || r.X < layout.Pad || r.X+r.W > float32(over.Width-layout.Pad) {
 			t.Errorf("%q at %+v (found %v) in %+v", label, r, ok, over)
 		}
@@ -239,7 +243,7 @@ func TestVoiceMemoPill(t *testing.T) {
 			t.Errorf("a voice memo has %q", label)
 		}
 	}
-	if slices.ContainsFunc(a.meetOvView.MoreItems, func(item meetingMoreOptionState) bool { return item.ID == "fold" }) {
+	if a.meetOvView.CanFold {
 		t.Error("a voice memo folds")
 	}
 	if over.FaceW != meetingMemoW || !tt.HasText("The third line.") || !tt.HasText("The fourth line.") || tt.HasText("The second line.") {
@@ -300,7 +304,7 @@ func TestMeetingCardFolds(t *testing.T) {
 	a := recordingCard(t, meeting.ModeCaptions)
 	a.meetSnap.Presenting, a.meetSnap.Translate = true, "en"
 	tt, _ := meetingCardTester(t, a, true)
-	a.chooseMeetingMore("fold")
+	a.setMeetingOverlayCollapsed(true)
 	if frames(tt); !a.prefs.Features.Meeting.Collapsed {
 		t.Fatal("not folded")
 	}
@@ -342,7 +346,7 @@ func TestMeetingCardNoSound(t *testing.T) {
 		t.Fatalf("no sound: %q", tt.Texts())
 	}
 	a.prefs.Features.Meeting.Collapsed = true
-	tt, _ = meetingCardTester(t, a, false)
+	tt, _ = meetingCardTester(t, a, true)
 	if err := tt.ClickControl("No sound from Zoom. Show why"); err != nil {
 		t.Fatalf("%v (controls %q)", err, tt.AccessLabels())
 	}
@@ -417,9 +421,8 @@ func TestMeetingCardMenus(t *testing.T) {
 		}
 		return tt
 	}
-	open("Mode: Meeting", meetingMenuMode, "A call on Zoom, Meet or Teams", "Subtitles", "Captions for a talk, a video or your own slides", "Voice memo", "Thinking out loud, or a talk in the room")
 	open("Translate each line", meetingMenuTarget, "Don’t translate", "Japanese")
-	tt := open("More", meetingMenuMore, "Copy transcript", "Context for this meeting…", "Dictionary…", "Discard meeting…")
+	tt := open("More", meetingMenuMore, "A call on Zoom, Meet or Teams", "Subtitles", "Captions for a talk, a video or your slides", "Voice memo", "Thinking out loud, or a talk in the room", "Copy transcript", "Context for this meeting…", "Dictionary…", "Discard meeting…")
 	if err := tt.ClickControl("Discard meeting…"); err != nil {
 		t.Fatal(err)
 	}

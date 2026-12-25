@@ -15,10 +15,10 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
-var paperEase = ui.CubicBezier(0.22, 1, 0.36, 1)
-
 // sheetFace is a card's face between two sizes. The window has the larger
-// one at once; the face goes there inside it, its top and left edges still.
+// one at once; the face goes there inside it, its left edge still and the
+// edge at the panel's place (up): a card over the Dock whose top stayed
+// jumped up by each new line, and slid back.
 type sheetFace struct {
 	session  string // whose card it is
 	pillFor  string // the session the pill last showed for: its card rises from there
@@ -29,6 +29,9 @@ type sheetFace struct {
 	paperAt  time.Time // when the card took the pill's place; zero: it was there
 	unrolls  bool      // it came long
 	foldAt   time.Time // when it began to close
+	// up: the card opens up from its place, so its foot stays as it grows;
+	// else its top does.
+	up, foot bool
 }
 
 // step moves the face towards w by h, session's card, and says whether it
@@ -45,6 +48,7 @@ func (f *sheetFace) step(now time.Time, session string, w, h int, long, still bo
 			f.from = [2]float32{min(to[0], layout.AnswerW), min(to[1], layout.CardChrome+layout.CardLongLine)}
 			f.at, f.dur = now, layout.CardUnfold
 		}
+		f.foot = false
 	case f.to != to:
 		took := layout.CardGrow
 		if to[0] > f.to[0] {
@@ -52,7 +56,7 @@ func (f *sheetFace) step(now time.Time, session string, w, h int, long, still bo
 		}
 		took = max(took, f.dur-now.Sub(f.at))
 		f.from, f.to = [2]float32{min(f.w, to[0]), min(f.h, to[1])}, to
-		f.at, f.dur = now, took
+		f.at, f.dur, f.foot = now, took, f.up
 	}
 	u := float32(1)
 	if !still && !f.at.IsZero() {
@@ -61,7 +65,7 @@ func (f *sheetFace) step(now time.Time, session string, w, h int, long, still bo
 	if u >= 1 {
 		f.at, f.dur = time.Time{}, 0
 	}
-	e := paperEase(u)
+	e := easeOut(u)
 	f.w, f.h = f.from[0]+(to[0]-f.from[0])*e, f.from[1]+(to[1]-f.from[1])*e
 	return u < 1
 }
@@ -71,14 +75,18 @@ func (f *sheetFace) folded(now time.Time) float32 {
 	if f.foldAt.IsZero() {
 		return 0
 	}
-	return paperEase(min(1, float32(now.Sub(f.foldAt).Seconds()/layout.CardFold.Seconds())))
+	return easeOut(min(1, float32(now.Sub(f.foldAt).Seconds()/layout.CardFold.Seconds())))
 }
 
 // material is style, a w by h face's, kept under the face as it is now.
 func (f *sheetFace) material(style mygo.VibrancyStyle, w, h int) mygo.VibrancyStyle {
 	if f.h > 0 && (!f.at.IsZero() || !f.foldAt.IsZero()) {
 		style.Right += max(0, float64(float32(w)-f.w))
-		style.Bottom += max(0, float64(float32(h)-f.h))
+		if room := max(0, float64(float32(h)-f.h)); f.foot && f.foldAt.IsZero() {
+			style.Top += room
+		} else {
+			style.Bottom += room
+		}
 	}
 	return style
 }
@@ -114,6 +122,9 @@ func paperFace(c *ui.Context, e ui.Element, f *sheetFace, session string, w, h i
 	}
 	c.After(frameTime)
 	e.Width(f.w).Height(f.h)
+	if f.foot && f.foldAt.IsZero() {
+		e.Margin(float32(h)-f.h, 0, 0)
+	}
 	return int(f.h), true
 }
 
@@ -160,7 +171,7 @@ func cardParagraphs(c *ui.Context, f *sheetFace, text ovSized, highlights []text
 				at := 0
 				for _, words := range lines[index] {
 					at += max(strings.Index(part[at:], words), 0)
-					in := paperEase(max(0, min(1, float32((since-time.Duration(line)*stagger).Seconds()/layout.CardLineIn.Seconds()))))
+					in := easeOut(max(0, min(1, float32((since-time.Duration(line)*stagger).Seconds()/layout.CardLineIn.Seconds()))))
 					from := starts[index] + at
 					dictionaryText(c.Key(line), words, within(from, from+len(words))).SingleLine().Opacity(in).Translate(0, 4*(1-in))
 					at += len(words)
@@ -198,7 +209,7 @@ func cardSource(c *ui.Context, card *sessionCardViewState, font string, scroll *
 	if card.SourceOpen {
 		turn = 90
 	}
-	turn = line.Animate("turn", turn, hoverFade)
+	turn = line.Animate("turn", turn, motionQuick)
 	if line.Children(func() {
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, card.SourceLine).FontSize(layout.CardNoteSize).TextColor(k.Ink(.5)).SingleLine()

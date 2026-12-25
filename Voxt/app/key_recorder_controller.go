@@ -17,6 +17,7 @@ import (
 const (
 	keysTimeout   = 15 * time.Second
 	refusalShows  = 1800 * time.Millisecond
+	landingShows  = 900 * time.Millisecond
 	deleteKeys    = "Delete"
 	escapeKeys    = settings.DefaultCancel
 	helperKeyWait = keysTimeout + 5*time.Second
@@ -35,7 +36,7 @@ type keyRecorderState struct {
 // recordKeys starts recording the shortcut of the key button id.
 func (a *app) recordKeys(id string) {
 	a.keyRec.turn++
-	a.keyRec.keyRecording = keyRecording{ID: id, Still: a.prefs.Appearance.ReduceMotion,
+	a.keyRec.keyRecording = keyRecording{ID: id, landings: a.keyRec.landings, Still: a.prefs.Appearance.ReduceMotion,
 		Window: !a.hstatus.Has(proto.MethodHotkeyRecord) || !a.hotkeys.Accessibility}
 	a.keyRec.shown = true
 	a.pauseHotkeys(true)
@@ -80,7 +81,7 @@ func (a *app) stopKeys() {
 	}
 	helper := !a.keyRec.Window
 	a.keyRec.turn++
-	a.keyRec.keyRecording = keyRecording{}
+	a.keyRec.keyRecording = keyRecording{landings: a.keyRec.landings}
 	if helper {
 		helperCall(a, proto.MethodHotkeyCancelRecord, proto.Empty{}, 5*time.Second, func(proto.Empty, error) {})
 	}
@@ -163,8 +164,20 @@ func (a *app) keysOfApp(keys string) string {
 }
 
 func (a *app) saveKeys(feature string, index int, keys string) {
+	id := a.keyRec.ID
 	a.stopKeys()
 	a.updateSettings(func(s *settings.Settings) { hotkey.SetKeys(&s.Features, feature, index, keys) })
+	if keys == "" {
+		return
+	}
+	a.keyRec.landings++
+	a.keyRec.landed, a.keyRec.Still = id, a.prefs.Appearance.ReduceMotion
+	landing := a.keyRec.landings
+	a.later(landingShows, func() {
+		if landing == a.keyRec.landings {
+			a.keyRec.landed = ""
+		}
+	})
 }
 
 // keysOf is the shortcut a key button's id is about.

@@ -210,7 +210,7 @@ func liveLine(c *ui.Context, text string, width float32, motion, preview bool, f
 	target := min(width-measure(text), 0)
 	x := target
 	if motion {
-		x = box.AnimateTo("x", target, ui.Animation{Duration: 180 * time.Millisecond, Ease: ui.EaseOut})
+		x = box.AnimateTo("x", target, arrive(motionQuick))
 	}
 	alpha := float32(ovLiveAlpha)
 	if preview {
