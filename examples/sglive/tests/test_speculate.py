@@ -10,11 +10,12 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from gateway.config import from_command_line
 from gateway.executor import browser, executor, prompts
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
-from gateway.session.gateway import Gateway
+from gateway.session.gateway import Gateway, ModelClient
 from patching import patched
 from PIL import Image
 
@@ -180,6 +181,287 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.route_gate.set()
         await self.finish()
         self.page.keyboard.type.assert_awaited_once_with("hello")
+
+    def enable_adaptive(self, url: str = "http://127.0.0.1:8100/v1") -> None:
+        options = from_command_line(["--adaptive-speculation"])
+        self.enterContext(
+            patch.object(routing, "ADAPTIVE_SPECULATION", options.adaptive_speculation)
+        )
+        self.enterContext(patch.object(routing, "VISION_URL", url))
+
+    async def adaptive_turn(
+        self,
+        action: str,
+        *,
+        early: bool,
+        checked: asyncio.Event | None = None,
+        text: str = "下一步",
+    ) -> None:
+        self.route = {"action": action, "key": "Tab"}
+        self.calls.clear()
+        self.routing.clear()
+        self.route_gate.clear()
+        self.route_returned = False
+        self.model_called.clear()
+        self.utterance(text)
+        await asyncio.wait_for(self.routing.wait(), timeout=2)
+        if checked:
+            await asyncio.wait_for(checked.wait(), timeout=2)
+            checked.clear()
+        else:
+            pass
+        if early:
+            await asyncio.wait_for(self.model_called.wait(), timeout=2)
+        else:
+            self.assertFalse(self.model_called.is_set())
+        self.route_gate.set()
+        await self.finish()
+        self.assertEqual(self.events("error"), [])
+        if early or action == "look":
+            self.assertEqual(self.calls[0][2], not early)
+        else:
+            self.assertEqual(self.calls, [])
+
+    async def test_adaptive_pauses_and_resumes_per_conversation(self) -> None:
+        self.enable_adaptive("https://vision.example.org/v1")
+        load = self.enterContext(patch.object(routing, "server_busy"))
+        await self.adaptive_turn("press_key", early=True)
+        await self.adaptive_turn("ignore", early=True)
+        await self.adaptive_turn("ignore", early=False)
+        await self.gateway.open_conversation("another")
+        await self.adaptive_turn("ignore", early=True)
+        await self.gateway.open_conversation(None)
+        await self.adaptive_turn("look", early=False)
+        await self.adaptive_turn("look", early=True)
+        self.assertEqual(self.page.keyboard.type.await_count, 2)
+        load.assert_not_awaited()
+        self.assert_no_leak()
+
+    async def test_clear_click_can_resume_early_without_bypassing_routing(self) -> None:
+        self.enable_adaptive("https://vision.example.org/v1")
+        await self.adaptive_turn("press_key", early=True)
+        await self.adaptive_turn("ignore", early=True)
+        for text in (
+            "Type Click the Save button.",
+            "Don't click the Save button.",
+            "Click and hold the Save button.",
+            "Click the Save button?",
+            "不要点击保存按钮",
+            "输入点击设置按钮",
+            "Click the button",
+            "点击  按钮",
+            "点击并按住保存按钮",
+            "点击保存按钮然后点击删除按钮",
+        ):
+            with self.subTest(text=text):
+                await self.adaptive_turn("ignore", text=text, early=False)
+        await self.adaptive_turn(
+            "ignore", text="Please click on the Save button.", early=True
+        )
+        self.page.keyboard.type.assert_not_awaited()
+        await self.adaptive_turn("ignore", early=False)
+        await self.adaptive_turn("look", text="请点击下载链接。", early=True)
+        self.page.keyboard.type.assert_awaited_once_with("hello")
+        self.assert_no_leak()
+
+    async def test_clear_click_cannot_bypass_a_busy_queue_or_a_partial_transcript(
+        self,
+    ) -> None:
+        self.enable_adaptive()
+        self.gateway.memory.consecutive_nonvisual_routes = 2
+        load = self.enterContext(
+            patch.object(routing, "server_busy", return_value=True)
+        )
+        final = self.utterance("Click the Ocean button once.", final=False)
+        await asyncio.wait_for(self.routing.wait(), timeout=2)
+        self.route_gate.set()
+        final.set()
+        await self.finish()
+        load.assert_not_awaited()
+        self.assertTrue(self.calls[0][2])
+        self.gateway.memory.consecutive_nonvisual_routes = 2
+        await self.adaptive_turn(
+            "look", text="Click the Ocean button once.", early=False
+        )
+        load.assert_awaited_once()
+        self.assert_no_leak()
+
+    async def test_adaptive_defers_only_while_requests_are_queued(self) -> None:
+        self.enable_adaptive()
+        probes = []
+        checked = asyncio.Event()
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            probes.append((str(request.url), request.headers.get("authorization")))
+            checked.set()
+            if len(probes) == 3:
+                raise httpx.ReadTimeout("load unavailable")
+            else:
+                waiting = int(len(probes) == 1)
+                loads = [None, {"num_running_reqs": 1}, {"num_waiting_reqs": waiting}]
+                return httpx.Response(200, json={"loads": loads})
+
+        with patch.dict(os.environ, VISION_API_KEY="vision-key"):
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as self.gateway.http:
+                await self.adaptive_turn("look", early=False, checked=checked)
+                await self.adaptive_turn("look", early=True, checked=checked)
+                await self.adaptive_turn("look", early=True, checked=checked)
+        self.assertEqual(
+            probes, [("http://127.0.0.1:8100/v1/loads", "Bearer vision-key")] * 3
+        )
+        self.assertEqual(self.page.keyboard.type.await_count, 3)
+        self.assert_no_leak()
+
+    async def test_late_load_reply_cannot_start_a_second_or_cancelled_run(self) -> None:
+        self.enable_adaptive()
+        checking = asyncio.Event()
+
+        async def slow(*args: object, **kwargs: object) -> bool:
+            checking.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return False
+
+        with patch.object(routing, "server_busy", slow):
+            self.utterance("把名字填成 Ada")
+            await asyncio.wait_for(checking.wait(), timeout=2)
+            await self.gateway.stop("button")
+            await self.finish()
+            self.page.screenshot.assert_not_awaited()
+            self.assert_no_leak()
+
+            checking.clear()
+            self.utterance("把名字填成 Ada")
+            await asyncio.wait_for(checking.wait(), timeout=2)
+            self.route_gate.set()
+            await self.finish()
+        self.assertTrue(self.calls[0][2])
+        self.page.keyboard.type.assert_awaited_once_with("hello")
+        self.assert_no_leak()
+
+    async def test_stop_during_load_check_blocks_an_early_step(self) -> None:
+        self.enable_adaptive()
+        stopping = asyncio.Event()
+
+        async def route(*args: object) -> dict:
+            try:
+                return await self.route_request(*args)
+            except asyncio.CancelledError:
+                stopping.set()
+                await self.route_gate.wait()
+                raise
+
+        async def idle(*args: object, **kwargs: object) -> bool:
+            await stopping.wait()
+            self.route_gate.set()
+            return False
+
+        with (
+            patch.object(routing, "route_request", route),
+            patch.object(routing, "server_busy", idle),
+            patch.object(Executor, "run") as run,
+        ):
+            self.utterance("保存草稿")
+            await asyncio.wait_for(self.routing.wait(), timeout=2)
+            await asyncio.wait_for(self.gateway.stop("button"), timeout=2)
+        run.assert_not_called()
+        self.assert_no_leak()
+
+    async def test_window_switch_during_load_check_waits_for_look(self) -> None:
+        self.enable_adaptive()
+        desktop = Desktop()
+        self.gateway.tabs = Tabs([desktop])
+
+        async def idle(*args: object, **kwargs: object) -> bool:
+            await self.routing.wait()
+            desktop.window = 2
+            self.route_gate.set()
+            return False
+
+        with (
+            patch.object(routing, "server_busy", idle),
+            patch.object(Executor, "run", return_value="done") as run,
+            patched("session", "DESKTOP", True),
+        ):
+            self.utterance("保存草稿")
+            await self.finish()
+        run.assert_called_once()
+        run.assert_awaited_once()
+        self.assertEqual(self.events("error"), [])
+        self.assert_no_leak()
+
+    async def test_invalid_route_blocks_a_late_load_reply(self) -> None:
+        self.enable_adaptive()
+        checking = asyncio.Event()
+        answered = asyncio.Event()
+        checked = asyncio.Event()
+
+        async def invalid(*args: object) -> dict:
+            await checking.wait()
+            raise ValueError
+
+        async def idle(*args: object, **kwargs: object) -> bool:
+            checking.set()
+            try:
+                await answered.wait()
+            finally:
+                checked.set()
+            return False
+
+        async def announce(name: str) -> None:
+            answered.set()
+            await checked.wait()
+
+        with (
+            patch.object(routing, "route_request", invalid),
+            patch.object(routing, "server_busy", idle),
+            patch.object(self.gateway, "model_answered", announce),
+            patch.object(Executor, "run") as run,
+        ):
+            self.utterance("保存草稿")
+            await self.finish()
+        run.assert_not_called()
+        self.assert_no_leak()
+
+    async def test_failed_queue_check_is_not_retried(self) -> None:
+        self.enable_adaptive()
+        probes = []
+
+        def unavailable(request: httpx.Request) -> httpx.Response:
+            probes.append(request.url.path)
+            return httpx.Response(503)
+
+        transport = httpx.MockTransport(unavailable)
+        async with ModelClient(transport=transport) as self.gateway.http:
+            await self.adaptive_turn("look", early=True)
+        self.assertEqual(probes, ["/v1/loads"])
+        self.assert_no_leak()
+
+    async def test_discarded_partial_does_not_change_the_route_history(self) -> None:
+        self.enable_adaptive("https://vision.example.org/v1")
+        await self.adaptive_turn("ignore", early=True)
+        self.route_gate.clear()
+        self.model_called.clear()
+        self.utterance("下一步", final=False)
+        await asyncio.wait_for(self.model_called.wait(), timeout=2)
+        self.route_gate.set()
+        await asyncio.sleep(0)
+        await self.gateway.stop("button")
+        await self.finish()
+        await self.adaptive_turn("look", early=True)
+        self.assert_no_leak()
+
+    async def test_no_speculate_disables_adaptive_load_checks(self) -> None:
+        self.enable_adaptive()
+        with (
+            patch.object(routing, "SPECULATE", False),
+            patch.object(routing, "server_busy") as load,
+        ):
+            await self.adaptive_turn("look", early=False)
+        load.assert_not_awaited()
+        self.assert_no_leak()
 
     async def test_a_window_switch_while_routing_plans_on_the_new_window(self) -> None:
         desktop = Desktop()

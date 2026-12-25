@@ -1,4 +1,4 @@
-"""Spoken phrases that need no model: stop, yes, and dictation on and off."""
+"""Spoken phrases the gateway can recognize without a model."""
 
 from __future__ import annotations
 
@@ -19,6 +19,15 @@ def in_simplified(text: str) -> str:
     return text.translate(TO_SIMPLIFIED)
 
 
+# Note (Sicheng): a direct click can start a screenshot early. Only the router can authorize an action.
+DIRECT_CLICK = re.compile(
+    r"(?:(?:please +)?(?:click|tap) +(?:on +)?(?:the +)?"
+    r"(?:(?!(?:the|on|not|and|hold|then|instead)\b)[\w-]+ +){1,6}(?:button|link|tab)(?: +once)?"
+    r"|请?(?:帮我)?(?:点[击擊]|单击|單擊|点一下) *"
+    r"(?![\w -]*(?:按住|然后|然後|不要|别|点[击擊]))\w[\w -]{0,39}(?:按钮|按鈕|链接|鏈接|选项卡|选項卡)(?:一次)?)"
+    r"[.!。！]?",
+    re.IGNORECASE,
+)
 STOP_WORDS = re.compile(
     r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
     re.IGNORECASE,

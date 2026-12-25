@@ -95,6 +95,7 @@ class SessionMemory:
         self.folded: list[FoldedRequest] = []
         self.events: list[Event] = []
         self.request_number = 0
+        self.consecutive_nonvisual_routes = 0
 
     def retains(self, kind: EventKind) -> bool:
         """Whether the current instruction or its pending question still fits in memory."""
@@ -239,6 +240,7 @@ class SessionMemory:
             newest.interruption = event.text
 
     def reset(self) -> None:
+        self.consecutive_nonvisual_routes = 0
         self.folded.clear()
         self.events.clear()
         self.request_number = 0

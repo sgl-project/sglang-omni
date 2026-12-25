@@ -79,6 +79,10 @@ class ModelClient(httpx.AsyncClient):
         )
 
     async def send(self, request: httpx.Request, **options: bool) -> httpx.Response:
+        if request.extensions.get("skip_retries"):
+            return await super().send(request, **options)
+        else:
+            pass
         for pause_s in RETRY_PAUSES_S:
             try:
                 response = await super().send(request, **options)

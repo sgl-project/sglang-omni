@@ -82,7 +82,7 @@ python tests/shared_run.py --base-url http://127.0.0.1:28903/v1 --model Qwen/Qwe
   --sessions 1 2 4 8 16 --modes off speculate draft --rounds 3 --collect-loads
 ```
 
-Each wave starts after all pages are ready. `off` disables speculation, `speculate` runs the first vision step alongside routing, `draft` enables prefill and drafting during the wait after a click, and `both` combines them. The mode order rotates between rounds. Add `--late-change` to change the page 260 ms after the click, when an early screenshot may already have been taken. Drafting checks the server's `/loads` endpoint when available.
+Each wave starts after all pages are ready. `off` disables speculation, `speculate` runs the first vision step alongside routing, `draft` enables prefill and drafting during the wait after a click, and `both` combines them. Add `adaptive` to `--modes` to check the vision queue before starting the first step early. Each session has just one request, so this tests the queue check alone. The mode order rotates between rounds. Add `--late-change` to change the page 260 ms after the click, when an early screenshot may already have been taken. Drafting checks the server's `/loads` endpoint when available.
 
 Each JSON line reports a wave and its individual sessions. Success requires a completed task and exactly one click on the requested button. Times in milliseconds cover routing, submission to the first gateway action event, and submission to task termination. Missing events are excluded from that metric's sample count. Total time includes failures and timeouts. The script counts attempted model POSTs, prefills sent and events using a draft. This measures typed requests without speech, preview streaming or WebSocket transport.
 
