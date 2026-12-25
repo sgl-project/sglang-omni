@@ -896,7 +896,8 @@ class Routing:
                     if MACOS and page.is_text_field(self.input_focus):
                         route = {"action": "look"}
                     elif not DESKTOP and not await page.evaluate(
-                        "document.activeElement === document.body || document.activeElement === document.documentElement"
+                        "document.designMode !== 'on' && !document.activeElement?.isContentEditable && "
+                        "(document.activeElement === document.body || document.activeElement === document.documentElement)"
                     ):
                         route = {"action": "look"}
                     if self.pending is not asyncio.current_task():

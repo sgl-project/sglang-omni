@@ -1592,9 +1592,20 @@ def test_page_commands_do_not_move_an_editors_caret(
             await ask(gateway, "向下翻页")
             await page.focus("textarea")
             await ask(gateway, "向上翻页")
+            await page.evaluate(
+                "() => { document.body.contentEditable = 'true'; document.body.focus() }"
+            )
+            assert await page.evaluate("document.activeElement === document.body")
+            await ask(gateway, "向下翻页")
+            await page.evaluate(
+                "() => { document.body.removeAttribute('contenteditable'); document.designMode = 'on' }"
+            )
+            await ask(gateway, "向上翻页")
             assert await page.evaluate("keys") == ["PageDown"]
             assert [event["route"] for event in client.of("task")] == [
                 "press_key",
+                "look",
+                "look",
                 "look",
             ]
 
