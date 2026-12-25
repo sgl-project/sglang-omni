@@ -1105,8 +1105,8 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(max(sizes), speech.MAX_CARRIED_BYTES)
         self.assertLess(max(sizes), 2 * speech.MAX_CARRIED_BYTES)
 
-    async def test_a_long_sentence_survives_a_sound_right_after_it(self) -> None:
-        """14 s of speech were dropped without a message when a cough came before the transcript."""
+    async def test_a_long_sentence_survives_the_sounds_right_after_it(self) -> None:
+        """14 s of speech were dropped without a message when one cough, or two, came before the transcript."""
         gateway, sizes = self.gateway, []
         loud, silent = array("h", [2000] * 2048).tobytes(), bytes(4096)
         gateway.broadcast = AsyncMock()
@@ -1118,12 +1118,17 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
 
         said = ([loud] * 9 + [silent]) * 11
         with patch.object(gateway, "transcribe", transcribe):
-            for chunk in said + [silent] * 5 + [loud] + [silent] * 5:
+            for chunk in said + [silent] * 5:
                 await gateway.on_mic(chunk)
                 await asyncio.sleep(0)
+            for _ in range(3):
+                sizes.clear()
+                for chunk in [loud] + [silent] * 5:
+                    await gateway.on_mic(chunk)
+                    await asyncio.sleep(0)
+                self.assertGreater(max(sizes), len(b"".join(said)) + len(loud))
         gateway.pending.cancel()
         self.assertGreater(len(b"".join(said)), speech.MAX_CARRIED_BYTES)
-        self.assertGreater(max(sizes), len(b"".join(said)) + len(loud))
 
     async def test_the_last_client_leaving_drops_its_audio(self) -> None:
         self.gateway.carried = self.gateway.pending_audio = b"old"
