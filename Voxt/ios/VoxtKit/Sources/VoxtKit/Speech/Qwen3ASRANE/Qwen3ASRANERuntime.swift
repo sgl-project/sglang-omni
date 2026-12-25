@@ -57,6 +57,22 @@ public actor Qwen3ASRANESingleFlight<Value: Sendable> {
     }
 }
 
+/// Runs one operation at a time, in the order they came. An actor alone does not: it takes the next call at every `await`.
+actor Qwen3ASRANETurns {
+    private var last: Task<Void, Never>?
+
+    func run<Value: Sendable>(_ operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        let before = last
+        let task = Task {
+            await before?.value
+            try Task.checkCancellation()
+            return try await operation()
+        }
+        last = Task { _ = await task.result }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+}
+
 /// Detects runaway autoregressive greedy-decode n-gram loops (e.g. `"那，是同一些人，"` repeated
 /// 20+ times on a language/prompt mismatch) so ANE decoding breaks immediately instead of burning
 /// the remaining KV budget and polluting downstream LLM cleanup.
@@ -537,6 +553,7 @@ public actor Qwen3ASRANERuntime {
     }
 
     private let loader = Qwen3ASRANESingleFlight<LoadedResources>()
+    private let turns = Qwen3ASRANETurns()
     private var idleUnloadTask: Task<Void, Never>?
     private var idleUnloadSeconds: TimeInterval
     private var lastTelemetryValue: Qwen3ASRANETelemetry?
@@ -567,13 +584,15 @@ public actor Qwen3ASRANERuntime {
         let res = try await ensureLoaded(store: store)
         // Warmup 1-second silent pass to finalize ANE execution pipeline.
         let silent = [Float](repeating: 0, count: Qwen3ASRMelSpectrogram.sampleRate)
-        _ = try await runChunkInference(
-            resources: res,
-            samples: silent[...],
-            language: nil,
-            systemPrompt: nil,
-            maxNewTokens: 4
-        )
+        _ = try await turns.run {
+            try await self.runChunkInference(
+                resources: res,
+                samples: silent[...],
+                language: nil,
+                systemPrompt: nil,
+                maxNewTokens: 4
+            )
+        }
         scheduleIdleUnload()
         return CFAbsoluteTimeGetCurrent() - t0
     }
@@ -585,7 +604,17 @@ public actor Qwen3ASRANERuntime {
     }
 
     /// Transcribes a single audio chunk (`<= 14 s`) on Apple Neural Engine.
+    /// Chunks take turns: the app's own recording and the keyboard's share one set of buffers.
     public func transcribeChunk(
+        samples: ArraySlice<Float>,
+        language: String?,
+        systemPrompt: String?,
+        store: Qwen3ASRANEModelStore
+    ) async throws -> (text: String, telemetry: Qwen3ASRANETelemetry) {
+        try await turns.run { try await self.transcribeInTurn(samples: samples, language: language, systemPrompt: systemPrompt, store: store) }
+    }
+
+    private func transcribeInTurn(
         samples: ArraySlice<Float>,
         language: String?,
         systemPrompt: String?,

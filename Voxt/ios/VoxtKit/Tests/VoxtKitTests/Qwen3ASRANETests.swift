@@ -867,6 +867,35 @@ struct Qwen3ASRANETests {
         }
     }
 
+    @Test("Chunks of two recordings take turns, in order, also after one fails or is cancelled")
+    func chunksTakeTurns() async throws {
+        actor Log {
+            var lines: [String] = []
+            func add(_ line: String) { lines.append(line) }
+        }
+        struct Failed: Error {}
+        let turns = Qwen3ASRANETurns(), log = Log()
+        let first = Task {
+            try await turns.run {
+                await log.add("first in")
+                try await Task.sleep(for: .milliseconds(60))
+                await log.add("first out")
+                throw Failed()
+            }
+        }
+        while await log.lines.isEmpty { await Task.yield() }
+        let cancelled = Task { try await turns.run { await log.add("cancelled ran") } }
+        cancelled.cancel()
+        let second = try await turns.run {
+            await log.add("second")
+            return 2
+        }
+        #expect(second == 2)
+        await #expect(throws: Failed.self) { try await first.value }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(await log.lines == ["first in", "first out", "second"])
+    }
+
     @Test("Qwen3ASRANESingleFlight deduplicates concurrent cold loads and recovers cleanly after failure or reset")
     func singleFlightLoaderDeduplicatesConcurrentColdLoads() async throws {
         let loader = Qwen3ASRANESingleFlight<Int>()
