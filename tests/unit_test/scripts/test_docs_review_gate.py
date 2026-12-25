@@ -246,16 +246,17 @@ def test_repeated_rows_and_old_run_files_are_refused(tmp_path: Path) -> None:
 def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
     cases = dataset_cases()
     fingerprint = dataset_fingerprint(cases)
-    write_run(tmp_path / "a1", {0, 1, 2, 3, 4}, dataset=fingerprint)
-    write_run(tmp_path / "a2", {0, 1, 2, 5, 6}, dataset=fingerprint)
-    write_run(tmp_path / "better", set(range(10)), prompt="b", dataset=fingerprint)
-    write_run(tmp_path / "same", {0, 1, 2, 3, 7}, prompt="b", dataset=fingerprint)
+    recorded = fingerprinted(cases)
+    write_view_run(tmp_path / "a1", {0, 1, 2, 3, 4}, **recorded)
+    write_view_run(tmp_path / "a2", {0, 1, 2, 5, 6}, **recorded)
+    write_view_run(tmp_path / "better", set(range(10)), prompt="b", **recorded)
+    write_view_run(tmp_path / "same", {0, 1, 2, 3, 7}, prompt="b", **recorded)
     cases_file = tmp_path / "cases.json"
     cases_file.write_text(
         json.dumps([case.model_dump(mode="json") for case in cases]), encoding="utf-8"
     )
 
-    # enforce binds only with every fixed threshold set and confirmed; the coverage minimum needs --cases.
+    # enforce binds only with every fixed threshold set and confirmed and the formal view and the cases pinned; the coverage minimum needs --cases.
     enforce = tmp_path / "enforce.json"
     enforce.write_text(
         json.dumps(
@@ -266,6 +267,8 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
                 "minimum_recall_gain": 0.1,
                 "maximum_false_positive_rise_per_case": 0.1,
                 "minimum_paired_coverage": 0.9,
+                "required_view": "model_only",
+                "required_cases_sha256": fingerprint,
             }
         ),
         encoding="utf-8",
@@ -283,8 +286,6 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
                 str(tmp_path / candidate),
                 "--output-directory",
                 str(tmp_path / f"gate-{candidate}"),
-                "--view",
-                "legacy",
                 "--cases",
                 str(cases_file),
                 *config,
@@ -1485,6 +1486,14 @@ ENFORCE_THRESHOLDS = {
     "maximum_false_positive_rise_per_case": 0.1,
     "minimum_paired_coverage": 0.9,
 }
+# Who confirmed the thresholds, and the formal view and the cases a binding verdict needs.
+ENFORCE_CONFIRMED = {
+    "mode": "enforce",
+    "thresholds_confirmed_by": "maintainer",
+    "thresholds_confirmed_on": "2027-01-01",
+    "required_view": "model_only",
+    "required_cases_sha256": VIEW_DATASET["cases_sha256"],
+}
 
 
 @pytest.mark.parametrize("unset", [*ENFORCE_THRESHOLDS, "every threshold"])
@@ -1493,11 +1502,7 @@ def test_enforce_is_refused_until_every_fixed_threshold_is_set(
 ) -> None:
     """enforce bound a verdict when a configuration named only who confirmed the thresholds: a binding pass rested on the noise test alone, with no limit on false positives and no measured coverage."""
     view_runs(tmp_path, set(range(10)))
-    confirmed = {
-        "mode": "enforce",
-        "thresholds_confirmed_by": "maintainer",
-        "thresholds_confirmed_on": "2027-01-01",
-    }
+    confirmed = ENFORCE_CONFIRMED
     missing = [
         name for name in ENFORCE_THRESHOLDS if unset in (name, "every threshold")
     ]
@@ -1530,10 +1535,147 @@ def test_enforce_is_refused_until_every_fixed_threshold_is_set(
         ]
     )
     assert (exit_code, (tmp_path / "gate").exists()) == (1, False)
-    # With every threshold set and confirmed, enforce is accepted.
+    # With every threshold set and confirmed, and the view and the cases pinned, enforce is accepted.
     assert GateConfig.model_validate({**confirmed, **ENFORCE_THRESHOLDS}).mode == (
         "enforce"
     )
+
+
+def enforced_gate(
+    tmp_path: Path, config_text: str, *extra: str, view: str = "model_only"
+) -> int:
+    """The gate command under this configuration on the cases of dataset_cases, with runs the view reads that were scored on them."""
+    cases = dataset_cases()
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    if view == "model_only":
+        view_runs(tmp_path, set(range(10)), shared=fingerprinted(cases))
+    else:
+        gate_runs_on(tmp_path, cases, set(range(10)))
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([case.model_dump(mode="json") for case in cases]), encoding="utf-8"
+    )
+    config = tmp_path / "config.json"
+    config.write_text(config_text, encoding="utf-8")
+    return main(
+        [
+            "gate",
+            "--baseline-run",
+            str(tmp_path / "a1"),
+            "--baseline-run",
+            str(tmp_path / "a2"),
+            "--candidate-run",
+            str(tmp_path / "c"),
+            "--view",
+            view,
+            "--cases",
+            str(cases_file),
+            "--config",
+            str(config),
+            "--output-directory",
+            str(tmp_path / "gate"),
+            *extra,
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("pin", "value", "missing"),
+    [
+        ("required_view", None, "required_view model_only"),
+        ("required_view", "legacy", "required_view model_only"),
+        ("required_cases_sha256", None, "required_cases_sha256"),
+        ("required_cases_sha256", " ", "required_cases_sha256"),
+    ],
+    ids=["view unset", "view legacy", "cases unset", "cases blank"],
+)
+def test_enforce_binds_only_the_formal_view_on_pinned_cases(
+    tmp_path: Path, pin: str, value: str | None, missing: str
+) -> None:
+    """enforce bound a verdict read in the legacy view, which counts the audit's findings as the reviewer's, and one on cases no configuration pinned, where the frozen check trusts the version name a manifest gives."""
+    fingerprint = dataset_fingerprint(dataset_cases())
+    settings = {
+        **ENFORCE_CONFIRMED,
+        **ENFORCE_THRESHOLDS,
+        "required_cases_sha256": fingerprint,
+        pin: value,
+    }
+
+    with pytest.raises(ValidationError, match=f"enforce needs {missing};"):
+        GateConfig.model_validate(settings)
+    # Under a configuration that pins both, runs read in legacy are refused before any verdict, and model_only binds.
+    pinned = json.dumps(
+        {
+            **ENFORCE_CONFIRMED,
+            **ENFORCE_THRESHOLDS,
+            "required_cases_sha256": fingerprint,
+        }
+    )
+    assert enforced_gate(tmp_path / "legacy", pinned, view="legacy") == 1
+    assert not (tmp_path / "legacy" / "gate").exists()
+    assert enforced_gate(tmp_path / "formal", pinned) == 0
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("minimum_recall_gain", "NaN"),
+        ("minimum_recall_gain", "-Infinity"),
+        ("minimum_recall_gain", "-0.1"),
+        ("minimum_recall_gain", "1.5"),
+        ("maximum_false_positive_rise_per_case", "NaN"),
+        ("maximum_false_positive_rise_per_case", "Infinity"),
+        ("maximum_false_positive_rise_per_case", "-0.1"),
+        ("minimum_paired_coverage", "NaN"),
+        ("minimum_paired_coverage", "0"),
+        ("minimum_paired_coverage", "1.5"),
+        ("noise_multiplier", "Infinity"),
+        ("noise_multiplier", "NaN"),
+    ],
+)
+def test_a_threshold_that_is_not_a_usable_number_is_refused(
+    tmp_path: Path, setting: str, value: str
+) -> None:
+    """A NaN or infinite threshold counted as set, and every comparison with it is false, so a binding pass rested on the noise test alone while gate.json recorded the threshold as null; an out-of-range one could never hold or never fail."""
+    fingerprint = dataset_fingerprint(dataset_cases())
+    settings = {
+        **ENFORCE_CONFIRMED,
+        **ENFORCE_THRESHOLDS,
+        "required_cases_sha256": fingerprint,
+    }
+    settings.pop(setting, None)
+    # The JSON parser reads the NaN and Infinity literals that json.dumps writes for such floats.
+    text = json.dumps(settings)[:-1] + f', "{setting}": {value}}}'
+
+    with pytest.raises(ValidationError, match=setting):
+        GateConfig.model_validate_json(text)
+    assert enforced_gate(tmp_path, text) == 1
+    assert not (tmp_path / "gate").exists()
+
+
+def test_the_noise_multiplier_on_the_command_line_must_be_finite(
+    tmp_path: Path,
+) -> None:
+    view_runs(tmp_path, set(range(10)))
+
+    def gate(multiplier: str) -> int:
+        return main(
+            [
+                "gate",
+                "--baseline-run",
+                str(tmp_path / "a1"),
+                "--baseline-run",
+                str(tmp_path / "a2"),
+                "--candidate-run",
+                str(tmp_path / "c"),
+                "--noise-multiplier",
+                multiplier,
+                "--output-directory",
+                str(tmp_path / f"gate-{multiplier}"),
+            ]
+        )
+
+    assert (gate("inf"), gate("nan"), gate("2")) == (1, 1, 0)
 
 
 # gate.json as the gate wrote it before it read model_only, for the scenario below.

@@ -150,9 +150,10 @@ class GateConfig(BaseModel):
 
     dry_run reports a verdict and never fails a job. enforce is refused until
     minimum_recall_gain, maximum_false_positive_rise_per_case and
-    minimum_paired_coverage are all set and thresholds_confirmed_by and
+    minimum_paired_coverage are all set, thresholds_confirmed_by and
     thresholds_confirmed_on name who confirmed them (after an independent
-    judge check and an A/A test on the frozen dataset).
+    judge check and an A/A test on the frozen dataset), required_view is
+    model_only and required_cases_sha256 names the cases.
     """
 
     # Written by hand: a misspelled threshold must fail, not silently stay unset.
@@ -162,13 +163,22 @@ class GateConfig(BaseModel):
     mode: GateMode = "dry_run"
     thresholds_confirmed_by: str = ""
     thresholds_confirmed_on: str = ""
-    noise_multiplier: float = Field(default=DEFAULT_NOISE_MULTIPLIER, gt=0)
+    # Every number must be finite: a NaN or infinite one would switch its test off.
+    noise_multiplier: float = Field(
+        default=DEFAULT_NOISE_MULTIPLIER, gt=0, allow_inf_nan=False
+    )
     # Fixed limits on top of the noise test, in rates: recall points and false positives per case.
-    minimum_recall_gain: float | None = None
-    maximum_false_positive_rise_per_case: float | None = None
+    minimum_recall_gain: float | None = Field(
+        default=None, ge=0, le=1, allow_inf_nan=False
+    )
+    maximum_false_positive_rise_per_case: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
     # The share of the dataset's cases in the split that every run must complete;
     # measured against the cases given with --cases, never only those the runs list.
-    minimum_paired_coverage: float | None = Field(default=None, ge=0, le=1)
+    minimum_paired_coverage: float | None = Field(
+        default=None, gt=0, le=1, allow_inf_nan=False
+    )
     required_dataset_version: str | None = None
     required_cases_sha256: str | None = None
     required_scoring_protocol: str | None = None
@@ -176,7 +186,7 @@ class GateConfig(BaseModel):
 
     @model_validator(mode="after")
     def check_enforcement(self) -> GateConfig:
-        # A binding verdict must never rest on the noise test alone or on unmeasured coverage.
+        # A binding verdict must never rest on the noise test alone, on unmeasured coverage, on another view than the formal one or on cases nobody pinned.
         missing = [
             name
             for name, value in (
@@ -188,13 +198,19 @@ class GateConfig(BaseModel):
                     self.maximum_false_positive_rise_per_case,
                 ),
                 ("minimum_paired_coverage", self.minimum_paired_coverage),
+                (
+                    "required_view model_only",
+                    self.required_view if self.required_view == "model_only" else None,
+                ),
+                ("required_cases_sha256", (self.required_cases_sha256 or "").strip()),
             )
             if value is None or value == ""
         ]
         if self.mode == "enforce" and missing:
             raise ValueError(
                 f"enforce needs {', '.join(missing)}; until the team sets and confirms "
-                "every fixed threshold the gate runs as dry_run"
+                "every fixed threshold and pins the formal view and the cases, the "
+                "gate runs as dry_run"
             )
         else:
             return self
