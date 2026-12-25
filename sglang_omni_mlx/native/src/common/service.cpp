@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/service.h"
 
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#define getpid _getpid
+#else
 #include <signal.h>
 #include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -16,6 +22,7 @@
 #include <thread>
 
 #include "common/http.h"
+#include "common/layers.h"
 
 namespace omni_server {
 
@@ -140,6 +147,10 @@ Arguments ParseArguments(int argc, char **argv,
       arguments.port = std::stoi(value());
     } else if (flag == "--supervised") {
       arguments.supervised = true;
+    } else if (flag == "--full-precision") {
+      // Note (XXXXRT666): loads the weights as stored, without the models'
+      // load-time quantization.
+      omni_common::SetLoadTimeQuantization(false);
     } else if (flag == "--model-kind") {
       value(); // Note (khazic): NamedKind already read it.
     } else if (flag == "--startup-timeout-s") {
@@ -196,12 +207,14 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
   const auto started = std::chrono::steady_clock::now();
   // Note (Jiaxin Deng): stop signals go to one waiting thread, not to
   // whichever thread happens to run.
+#ifndef _WIN32
   sigset_t stop_signals;
   sigemptyset(&stop_signals);
   for (const int signal_number : {SIGTERM, SIGINT, SIGHUP, SIGQUIT})
     sigaddset(&stop_signals, signal_number);
   pthread_sigmask(SIG_BLOCK, &stop_signals, nullptr);
   signal(SIGPIPE, SIG_IGN);
+#endif
 
   Arguments arguments;
   try {
@@ -211,11 +224,23 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
     return 2;
   }
   StopSignal stop;
+#ifdef _WIN32
+  // Note (Jiaxin Deng): console control events stand in for POSIX stop signals.
+  static StopSignal *console_stop = nullptr;
+  console_stop = &stop;
+  SetConsoleCtrlHandler(
+      [](DWORD) -> BOOL {
+        console_stop->Set("signal");
+        return TRUE;
+      },
+      TRUE);
+#else
   std::thread([&stop, stop_signals]() {
     int signal_number = 0;
     sigwait(&stop_signals, &signal_number);
     stop.Set("signal");
   }).detach();
+#endif
   if (arguments.supervised) {
     std::thread([&stop]() {
       std::string line;

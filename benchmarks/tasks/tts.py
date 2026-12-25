@@ -29,7 +29,12 @@ import soundfile as sf
 import torch
 from tqdm import tqdm
 
-from benchmarks.benchmarker.data import RequestResult, finish_reason_from_server
+from benchmarks.benchmarker.data import (
+    MixtureWindow,
+    RequestClass,
+    RequestResult,
+    finish_reason_from_server,
+)
 from benchmarks.benchmarker.runner import AfterSendFn, SendFn
 from benchmarks.benchmarker.utils import (
     WAV_HEADER_SIZE,
@@ -102,6 +107,7 @@ def save_wer_results(
                 "audio_duration_s": round(o.audio_duration_s, 4),
                 "latency_s": round(o.latency_s, 4),
                 "is_success": o.is_success,
+                "is_transcribed": o.is_transcribed,
                 "error": o.error or None,
             }
             for o in outputs
@@ -150,10 +156,10 @@ def save_wer_results(
 class SeedttsSimilarityConfig(Protocol):
     """Subset of config fields the shared speaker-similarity pipeline reads.
 
-    Both :class:`OmniSeedttsBenchmarkConfig` and
-    :class:`TtsSeedttsBenchmarkConfig` satisfy this protocol via their
-    dataclass fields; entry-point parsers default ``similarity_checkpoint``
-    to ``None`` when the user does not pass ``--similarity-checkpoint``.
+    Both OmniSeedttsBenchmarkConfig and
+    TtsSeedttsBenchmarkConfig satisfy this protocol via their
+    dataclass fields; entry-point parsers default similarity_checkpoint
+    to None when the user does not pass --similarity-checkpoint.
     """
 
     model: str
@@ -174,15 +180,30 @@ def run_seedtts_similarity(
     generated_path = os.path.join(output_dir, "generated.json")
     with open(generated_path) as f:
         generated: list[dict] = json.load(f)
-    if config.max_samples is not None:
-        generated = generated[: config.max_samples]
-    logger.info(f"Loaded {len(generated)} entries from {generated_path}")
 
     split = config.lang
     ref_audio_by_id = {
         sample.sample_id: sample.ref_audio
         for sample in load_seedtts_samples(config.meta, config.max_samples, split=split)
     }
+    if config.max_samples is not None:
+        # note (db-ol): select by row, since a mixture run lists the repeats of a row in completion order.
+        generated = [
+            entry
+            for entry in generated
+            if (entry.get("sample_id") or "").rsplit("#", 1)[0] in ref_audio_by_id
+        ]
+    else:
+        pass
+    logger.info(f"Loaded {len(generated)} entries from {generated_path}")
+    # note (db-ol): mixture and overshoot runs send a row again under its id plus a suffix after "#", so each repeat takes the reference audio of its row.
+    for entry in generated:
+        sample_id = entry.get("sample_id") or ""
+        dataset_id = sample_id.rsplit("#", 1)[0]
+        if sample_id not in ref_audio_by_id and dataset_id in ref_audio_by_id:
+            ref_audio_by_id[sample_id] = ref_audio_by_id[dataset_id]
+        else:
+            pass
     device = config.device
     if "cuda" in device:
         torch.cuda.set_device(device)
@@ -457,7 +478,7 @@ def run_seedtts_utmos(
 
 
 class ServerEndpointConfig(Protocol):
-    """Subset used by :func:`build_base_url` to resolve a server endpoint."""
+    """Subset used by build_base_url to resolve a server endpoint."""
 
     base_url: str | None
     host: str
@@ -467,8 +488,8 @@ class ServerEndpointConfig(Protocol):
 class SeedttsTranscribeConfig(Protocol):
     """Subset of config fields the shared transcribe pipeline reads.
 
-    Kept narrow on purpose: ``run_seedtts_transcribe`` does not touch any
-    server fields, so callers whose configs lack ``host``/``port`` can still
+    Kept narrow on purpose: run_seedtts_transcribe does not touch any
+    server fields, so callers whose configs lack host/port can still
     satisfy this Protocol.
     """
 
@@ -583,13 +604,13 @@ def run_seedtts_transcribe(
     """Transcribe saved audio, compute WER + ASR-speed metrics, and persist them.
 
     Shared pipeline used by both Qwen3-Omni and S2-Pro seed-tts-eval benchmarks.
-    The caller-specific ``wer_config`` dict is embedded in ``wer_results.json``
+    The caller-specific wer_config dict is embedded in wer_results.json
     to preserve backward-compatible fields.
 
     Returns a dict with keys:
-        - ``wer_summary``: corpus-level WER metrics (see :func:`calculate_wer_metrics`)
-        - ``asr_speed``:   ASR transcription latency/throughput metrics
-        - ``per_sample``:  list[SampleOutput] with per-sample details
+        - wer_summary: corpus-level WER metrics (see calculate_wer_metrics)
+        - asr_speed:   ASR transcription latency/throughput metrics
+        - per_sample:  list[SampleOutput] with per-sample details
     """
     generated_path = os.path.join(config.output_dir, "generated.json")
     with open(generated_path) as f:
@@ -1325,6 +1346,7 @@ def _collect_chat_streaming_audio(
     chunk_times_out: list[float] | None = None,
     text_first_time_holder: list[float] | None = None,
 ) -> tuple[int, int, int] | None:
+    received_at_s = time.perf_counter()
     event = parse_sse_event(line)
     if event is None:
         return pcm_format
@@ -1344,29 +1366,43 @@ def _collect_chat_streaming_audio(
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             continue
-        if text_first_time_holder is not None and not text_first_time_holder:
-            content = delta.get("content")
-            if isinstance(content, str) and content:
-                text_first_time_holder.append(time.perf_counter())
+        content = delta.get("content")
         audio = delta.get("audio")
-        if not isinstance(audio, dict) or not audio.get("data"):
+        has_audio_field = isinstance(audio, dict) and bool(audio.get("data"))
+        content_is_audio = event.get("modality") == "audio" or isinstance(
+            choice.get("audio_metadata"), dict
+        )
+        if (
+            text_first_time_holder is not None
+            and not text_first_time_holder
+            and isinstance(content, str)
+            and content
+            and not content_is_audio
+        ):
+            text_first_time_holder.append(received_at_s)
+        if has_audio_field:
+            encoded_audio = audio["data"]
+        elif content_is_audio and isinstance(content, str) and content:
+            encoded_audio = content
+        else:
             continue
         try:
-            chunk_bytes = base64.b64decode(audio["data"])
-            if len(chunk_bytes) <= WAV_HEADER_SIZE:
-                continue
+            chunk_bytes = base64.b64decode(encoded_audio, validate=not has_audio_field)
             with io.BytesIO(chunk_bytes) as buf:
                 with wave.open(buf, "rb") as wf:
-                    pcm_chunks.append(wf.readframes(wf.getnframes()))
+                    pcm_bytes = wf.readframes(wf.getnframes())
+                    if not pcm_bytes:
+                        continue
+                    pcm_chunks.append(pcm_bytes)
                     if chunk_times_out is not None:
-                        chunk_times_out.append(time.perf_counter())
+                        chunk_times_out.append(received_at_s)
                     if pcm_format is None:
                         pcm_format = (
                             wf.getframerate(),
                             wf.getnchannels(),
                             wf.getsampwidth(),
                         )
-        except (binascii.Error, wave.Error, EOFError) as exc:
+        except (binascii.Error, ValueError, wave.Error, EOFError) as exc:
             logger.debug(f"Skipping malformed chat streaming audio chunk: {exc}")
     return pcm_format
 
@@ -1490,8 +1526,13 @@ def save_speed_results(
     metrics: dict,
     config: dict,
     output_dir: str,
+    *,
+    summary_by_class: dict[RequestClass, dict[str, float | int | None]] | None = None,
+    mixture: MixtureWindow | None = None,
 ) -> None:
-    json_results = build_speed_results(outputs, metrics, config)
+    json_results = build_speed_results(
+        outputs, metrics, config, summary_by_class=summary_by_class, mixture=mixture
+    )
     save_json_results(json_results, output_dir, "speed_results.json")
 
     csv_path = os.path.join(output_dir, "results.csv")

@@ -6,10 +6,16 @@
 #include <map>
 #include <stdexcept>
 
+#ifdef _WIN32
+#include <icu.h>
+#else
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 
 #include "common/audio.h"
+#include "common/generation.h"
 #include "common/text.h"
+#include "common/transcription.h"
 
 namespace sensevoice {
 
@@ -32,9 +38,7 @@ int LanguageQueryId(const std::optional<std::string> &language) {
   } else {
   }
   std::string key = swift_port::TrimWhitespace(*language, true);
-  std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
+  key = omni_common::AsciiLowercase(key);
   const auto found = ids.find(key);
   return found == ids.end() ? 0 : found->second;
 }
@@ -68,6 +72,7 @@ SentencePieceFile(const std::filesystem::path &model_directory) {
   return files.front();
 }
 
+#ifndef _WIN32
 std::string CFStringToUtf8(CFStringRef string) {
   const CFIndex length = CFStringGetLength(string);
   const CFIndex capacity =
@@ -81,6 +86,7 @@ std::string CFStringToUtf8(CFStringRef string) {
   buffer.resize(std::char_traits<char>::length(buffer.c_str()));
   return buffer;
 }
+#endif
 
 // One Swift Character: its text, and its NFC form, under which Swift
 // compares Characters.
@@ -93,6 +99,58 @@ struct Character {
 // public CoreFoundation form of the grapheme clusters Array(String) splits
 // it into in Swift; the two agree on combining marks, Hangul and surrogate
 // pairs.
+#ifdef _WIN32
+std::string Utf8(const UChar *text, int32_t length) {
+  UErrorCode status = U_ZERO_ERROR;
+  int32_t size = 0;
+  u_strToUTF8(nullptr, 0, &size, text, length, &status);
+  std::string out(static_cast<size_t>(size), '\0');
+  status = U_ZERO_ERROR;
+  u_strToUTF8(out.data(), size, nullptr, text, length, &status);
+  return U_SUCCESS(status) ? out : "";
+}
+
+// Note (Jiaxin Deng): ICU's extended grapheme clusters, the Windows form of
+// CoreFoundation's composed character sequences below.
+std::vector<Character> Characters(const std::string &text) {
+  std::vector<Character> characters;
+  UErrorCode status = U_ZERO_ERROR;
+  int32_t length = 0;
+  u_strFromUTF8(nullptr, 0, &length, text.data(),
+                static_cast<int32_t>(text.size()), &status);
+  if (length == 0) {
+    return characters;
+  } else {
+  }
+  std::vector<UChar> wide(static_cast<size_t>(length));
+  status = U_ZERO_ERROR;
+  u_strFromUTF8(wide.data(), length, nullptr, text.data(),
+                static_cast<int32_t>(text.size()), &status);
+  const UNormalizer2 *nfc = unorm2_getNFCInstance(&status);
+  UBreakIterator *breaks =
+      ubrk_open(UBRK_CHARACTER, "", wide.data(), length, &status);
+  if (U_FAILURE(status)) {
+    ubrk_close(breaks);
+    return characters;
+  } else {
+  }
+  std::vector<UChar> canonical;
+  for (int32_t start = ubrk_first(breaks), end = ubrk_next(breaks);
+       end != UBRK_DONE; start = end, end = ubrk_next(breaks)) {
+    UErrorCode normalized = U_ZERO_ERROR;
+    canonical.resize(static_cast<size_t>(4 * (end - start) + 4));
+    const int32_t size = unorm2_normalize(
+        nfc, wide.data() + start, end - start, canonical.data(),
+        static_cast<int32_t>(canonical.size()), &normalized);
+    characters.push_back({Utf8(wide.data() + start, end - start),
+                          U_SUCCESS(normalized)
+                              ? Utf8(canonical.data(), size)
+                              : Utf8(wide.data() + start, end - start)});
+  }
+  ubrk_close(breaks);
+  return characters;
+}
+#else
 std::vector<Character> Characters(const std::string &text) {
   std::vector<Character> characters;
   CFStringRef string = CFStringCreateWithBytes(
@@ -119,6 +177,7 @@ std::vector<Character> Characters(const std::string &text) {
   CFRelease(string);
   return characters;
 }
+#endif
 
 bool SameCharacters(const std::vector<Character> &left, size_t left_start,
                     const std::vector<Character> &right, size_t right_start,
@@ -134,8 +193,14 @@ bool SameCharacters(const std::vector<Character> &left, size_t left_start,
 }
 
 bool IsAlphanumeric(uint32_t code_point) {
+#ifdef _WIN32
+  // Note (Jiaxin Deng): CoreFoundation's AlphaNumeric set is L*, M* and N*.
+  return (U_GET_GC_MASK(static_cast<UChar32>(code_point)) &
+          (U_GC_L_MASK | U_GC_M_MASK | U_GC_N_MASK)) != 0;
+#else
   return CFCharacterSetIsLongCharacterMember(
       CFCharacterSetGetPredefined(kCFCharacterSetAlphaNumeric), code_point);
+#endif
 }
 
 // Note (Dayuxiaoshui): Voxt's
@@ -258,10 +323,10 @@ SenseVoiceTranscriber::TranscribePass(const std::vector<float> &samples,
                                                      {24995, "BGM"},
                                                      {24997, "Laughter"},
                                                      {24999, "Applause"}};
-  const mx::array log_probabilities =
-      model_.LogProbabilities(model_.Features(samples), language_id, use_itn);
-  const mx::array predictions =
-      mx::astype(mx::argmax(log_probabilities, -1), mx::int32);
+  const mx::array predictions = mx::astype(
+      mx::argmax(model_.Logits(model_.Features(samples), language_id, use_itn),
+                 -1),
+      mx::int32);
   mx::eval(predictions);
   const int32_t *ids = predictions.data<int32_t>();
   const int frame_count = static_cast<int>(predictions.size());
@@ -289,16 +354,16 @@ SenseVoiceTranscriber::TranscribePass(const std::vector<float> &samples,
   return pass;
 }
 
-qwen3_asr::TranscriptionResult
+omni_common::TranscriptionResult
 SenseVoiceTranscriber::Transcribe(const std::vector<float> &samples,
                                   const SenseVoiceOptions &options,
                                   const std::atomic<bool> &cancel) const {
   const int language_id = LanguageQueryId(options.language);
   const double sample_rate = model_.config().sample_rate;
-  qwen3_asr::TranscriptionResult result;
-  result.finish_reason = qwen3_asr::FinishReason::kStop;
+  omni_common::TranscriptionResult result;
+  result.finish_reason = omni_common::FinishReason::kStop;
   const auto add_segment = [&](const Pass &pass, size_t start, size_t end) {
-    qwen3_asr::SpeakerSegment segment;
+    omni_common::SpeakerSegment segment;
     segment.start_seconds = static_cast<double>(start) / sample_rate;
     segment.end_seconds = static_cast<double>(end) / sample_rate;
     segment.text = pass.text;
@@ -310,7 +375,7 @@ SenseVoiceTranscriber::Transcribe(const std::vector<float> &samples,
   };
   if (options.voice_activity_detector == nullptr) {
     if (cancel.load()) {
-      throw qwen3_asr::TranscriptionCancelled();
+      throw omni_common::GenerationCancelled();
     } else {
     }
     const Pass pass = TranscribePass(samples, language_id, options.use_itn);
@@ -337,7 +402,7 @@ SenseVoiceTranscriber::Transcribe(const std::vector<float> &samples,
     for (const auto &[chunk_start, chunk_end] :
          SplitRange(start, end, max_samples, overlap_samples)) {
       if (cancel.load()) {
-        throw qwen3_asr::TranscriptionCancelled();
+        throw omni_common::GenerationCancelled();
       } else {
       }
       const Pass pass =

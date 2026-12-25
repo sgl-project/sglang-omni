@@ -1,0 +1,27 @@
+{
+  "name": "history-page-empty-rewrite",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "rewrite",
+    "query": "",
+    "tabs": [
+      "全部",
+      "转录",
+      "翻译",
+      "提问"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [],
+    "empty": {
+      "search": false,
+      "kind": "rewrite",
+      "title": "还没有提问记录",
+      "body": "回答会和你的指令一起显示在这里",
+      "action_label": "设置提问"
+    }
+  }
+}

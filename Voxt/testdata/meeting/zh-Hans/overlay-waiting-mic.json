@@ -1,0 +1,52 @@
+{
+  "name": "overlay-waiting-mic",
+  "kind": "session-overlay",
+  "session": {
+    "revision": 2,
+    "session_id": "shot1",
+    "state": "recording",
+    "mode": "recording",
+    "pill": {
+      "kind": "",
+      "title": "转录",
+      "working_label": "转录中",
+      "waiting_label": "正在启动麦克风…",
+      "live_text": "正在启动麦克风…",
+      "elapsed_text": "0:00",
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "live_hint": true,
+      "heard": false,
+      "starting": true,
+      "waiting": "mic",
+      "can_think": false,
+      "cancel_tip": "取消 Esc"
+    }
+  },
+  "session_ui": {
+    "overlay": {
+      "position": "top",
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 152,
+      "show_time": false,
+      "live_lines": false
+    }
+  }
+}

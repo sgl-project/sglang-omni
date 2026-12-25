@@ -1,0 +1,50 @@
+{
+  "name": "overlay-waiting-model-recognizing",
+  "kind": "session-overlay",
+  "session": {
+    "revision": 2,
+    "session_id": "shot3",
+    "state": "recognizing",
+    "mode": "working",
+    "pill": {
+      "kind": "",
+      "title": "转录",
+      "working_label": "转录中",
+      "waiting_label": "正在加载语音识别模型…",
+      "elapsed_text": "0:00",
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "heard": false,
+      "starting": true,
+      "waiting": "model",
+      "can_think": false,
+      "cancel_tip": "取消 Esc"
+    }
+  },
+  "session_ui": {
+    "overlay": {
+      "position": "top",
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 152,
+      "show_time": false,
+      "live_lines": false
+    }
+  }
+}

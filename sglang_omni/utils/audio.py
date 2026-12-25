@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import functools
-import importlib
+import hashlib
 import io
 import logging
 import math
 import os
+import wave
 from typing import TypedDict
 from urllib.parse import unquote, urlparse
 
@@ -19,7 +20,7 @@ import torch
 import torchaudio
 import xxhash
 from numpy.typing import NDArray
-from sglang.utils import LazyImport
+from sglang import LazyImport
 
 current_platform: LazyImport = LazyImport("sglang_omni.platforms", "current_platform")
 
@@ -42,7 +43,7 @@ _TORCHCODEC_USABLE: bool | None = None
 
 
 def check_torchcodec_ready() -> bool:
-    """Whether the torchcodec decoder backend can be imported and loaded.
+    """Whether the torchcodec decoder backend can be imported and can open a WAV.
 
     torchaudio 2.10+ delegates decoding to torchcodec. CPU-only torch images
     (e.g. Ascend NPU containers) may ship torchcodec wheels that cannot load
@@ -51,11 +52,17 @@ def check_torchcodec_ready() -> bool:
     """
     global _TORCHCODEC_USABLE
     if _TORCHCODEC_USABLE is None:
+        probe_wav = io.BytesIO()
+        with wave.open(probe_wav, "wb") as probe_writer:
+            probe_writer.setnchannels(1)
+            probe_writer.setsampwidth(2)
+            probe_writer.setframerate(16000)
+            probe_writer.writeframes(bytes(32))
         try:
-            # Probe import via importlib so the module name never binds a name
-            # that an unused-import linter would strip (the probe relies on the
-            # import raising for missing/unloadable torchcodec wheels).
-            importlib.import_module("torchcodec.decoders")
+            from torchcodec.decoders import AudioDecoder
+
+            # note (Haoling Pu): torchcodec imports fine on a host without FFmpeg and fails on its first decoder, so only a decoder shows that decoding works.
+            AudioDecoder(probe_wav.getvalue())
         except (ImportError, OSError, RuntimeError) as exc:
             _TORCHCODEC_USABLE = False
             logger.warning(
@@ -201,11 +208,7 @@ def resample_with_scipy(
     return resampled_np.astype(np.float32)
 
 
-def try_fast_wav_decode(
-    data: bytes,
-    target_sample_rate: int,
-    resample_kwargs: ResampleOptions | None = None,
-) -> NDArray[np.float32] | None:
+def try_fast_wav_decode(data: bytes) -> tuple[torch.Tensor, int] | None:
     # Note (akazaakane): Keep unsupported WAV encodings on torchaudio so the fast
     # path never narrows existing format coverage.
     from sglang_omni.preprocessing.audio import parse_wav_bytes
@@ -219,21 +222,7 @@ def try_fast_wav_decode(
         audio = audio.copy()
     else:
         pass
-    if sample_rate == target_sample_rate:
-        return audio
-    else:
-        pass
-
-    if current_platform.supports_torchaudio_resample():
-        resampled = cached_resample(
-            torch.from_numpy(audio),
-            sample_rate,
-            target_sample_rate,
-            resample_kwargs,
-        )
-        return resampled.numpy()
-    else:
-        return resample_with_scipy(audio, sample_rate, target_sample_rate)
+    return torch.from_numpy(audio), sample_rate
 
 
 @functools.lru_cache(maxsize=32)
@@ -265,8 +254,13 @@ def cached_resample(
 ) -> torch.Tensor:
     kwargs = dict(resample_kwargs or {})
     orig_freq, new_freq = int(orig_freq), int(new_freq)
+    gcd = math.gcd(orig_freq, new_freq)
+    # note (XXXXRT): the filter bank grows with the product of the reduced rates. Keep common ratios such as 441:160 in the cache.
+    if max(orig_freq, new_freq) // gcd > 512:
+        return torchaudio.functional.resample(waveform, orig_freq, new_freq, **kwargs)
+    else:
+        pass
     try:
-        gcd = math.gcd(orig_freq, new_freq)
         kernel, width = resample_kernel(
             orig_freq,
             new_freq,
@@ -311,14 +305,13 @@ def audio_request_timeout() -> int:
     return timeout
 
 
-def load_audio(
+def decode_audio(
     source: object,
     source_name: str = "audio",
-    target_sample_rate: int = 16000,
     mono: bool = True,
     trim_top_db: float | None = None,
-    resample_kwargs: ResampleOptions | None = None,
-) -> NDArray[np.float32]:
+) -> tuple[torch.Tensor, int]:
+    """Decode at the input rate so multiple resamplers can share one waveform."""
     if isinstance(source, memoryview):
         source = source.tobytes()
     else:
@@ -348,9 +341,7 @@ def load_audio(
         # Note (akazaakane): The direct WAV/NumPy path avoids torchaudio decoder
         # startup when mono=True without changing channel-preserving loads.
         if mono and trim_top_db is None and is_riff_wav(source):
-            fast = try_fast_wav_decode(
-                source, target_sample_rate, resample_kwargs=resample_kwargs
-            )
+            fast = try_fast_wav_decode(source)
             if fast is not None:
                 return fast
             else:
@@ -381,27 +372,39 @@ def load_audio(
         audio = torch.from_numpy(trimmed)
     else:
         pass
-    if sample_rate != target_sample_rate:
-        if current_platform.supports_torchaudio_resample():
-            audio = torchaudio.functional.resample(
-                audio,
-                int(sample_rate),
-                target_sample_rate,
-                **dict(resample_kwargs or {}),
-            )
-        else:
-            waveform_np = audio.cpu().numpy()
-            resampled_np = resample_with_scipy(
-                waveform_np, int(sample_rate), target_sample_rate
-            )
-            audio = torch.from_numpy(resampled_np).float()
-    else:
-        pass
     if mono:
         audio = audio.squeeze(0)
     else:
         pass
-    return audio.cpu().numpy()
+    return audio, int(sample_rate)
+
+
+def resample_audio(
+    audio: torch.Tensor,
+    sample_rate: int,
+    target_sample_rate: int,
+    resample_kwargs: ResampleOptions | None = None,
+) -> NDArray[np.float32]:
+    if sample_rate == target_sample_rate:
+        return audio.numpy()
+    elif current_platform.supports_torchaudio_resample():
+        return cached_resample(
+            audio, sample_rate, target_sample_rate, resample_kwargs
+        ).numpy()
+    else:
+        return resample_with_scipy(audio.numpy(), sample_rate, target_sample_rate)
+
+
+def load_audio(
+    source: object,
+    source_name: str = "audio",
+    target_sample_rate: int = 16000,
+    mono: bool = True,
+    trim_top_db: float | None = None,
+    resample_kwargs: ResampleOptions | None = None,
+) -> NDArray[np.float32]:
+    audio, sample_rate = decode_audio(source, source_name, mono, trim_top_db)
+    return resample_audio(audio, sample_rate, target_sample_rate, resample_kwargs)
 
 
 def audio_fingerprint(audio: NDArray[np.generic]) -> str:
@@ -411,3 +414,12 @@ def audio_fingerprint(audio: NDArray[np.generic]) -> str:
 
 def audio_fingerprint_int(fingerprint: str) -> int:
     return int(fingerprint[:16], 16)
+
+
+def audio_item_identity(fingerprint: str) -> bytes:
+    """The 32-byte identity of one audio's multimodal item.
+
+    It comes from the waveform fingerprint alone, so an item built without features on an
+    encoder cache hit gets the placeholder ids of the item that filled the cache.
+    """
+    return hashlib.sha256(b"audio\0" + fingerprint.encode()).digest()

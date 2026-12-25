@@ -1,0 +1,244 @@
+{
+  "name": "appenhance-url-duplicate",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "On",
+    "selected": "g-code",
+    "groups": [
+      {
+        "id": "g-chat",
+        "name": "Team chat",
+        "summary": "Slack, WeChat",
+        "enabled": true,
+        "selected": false,
+        "matches": true
+      },
+      {
+        "id": "g-code",
+        "name": "Code review",
+        "summary": "github.com, gitlab.com/acme/*",
+        "enabled": true,
+        "selected": true,
+        "matches": false
+      },
+      {
+        "id": "g-work",
+        "name": "Work browser",
+        "summary": "Google Chrome",
+        "enabled": false,
+        "selected": false,
+        "matches": false
+      }
+    ],
+    "detail": {
+      "id": "g-code",
+      "name": "Code review",
+      "enabled": true,
+      "prompt": "Code review comments: keep identifiers as said, wrap code in backticks.",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "Transcribe",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "Translate",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "Ask",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "github.com",
+          "canonical": "matches github.com/*"
+        },
+        {
+          "text": "gitlab.com/acme/*"
+        }
+      ],
+      "url_input": "GitHub.com/",
+      "url_error": "This rule already has it",
+      "auto_key": {
+        "options": [
+          {
+            "label": "Nothing",
+            "value": ""
+          },
+          {
+            "label": "Return",
+            "value": "Return"
+          },
+          {
+            "label": "⌘Return",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧Return",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃Return",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥Return",
+            "value": "Option+Return"
+          },
+          {
+            "label": "Custom…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "Nothing",
+        "custom_label": "Custom…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Code review",
+      "where": "github.com, gitlab.com/acme/*",
+      "use": "Transcribe, Ask",
+      "facts": [
+        {
+          "name": "Instruction",
+          "text": "“Code review comments: keep identifiers as said, wrap code in backticks.”"
+        },
+        {
+          "name": "Use for",
+          "text": "Transcribe, Ask"
+        },
+        {
+          "name": "AI polish",
+          "text": "Same as Transcribe"
+        },
+        {
+          "name": "Then press",
+          "text": "Nothing"
+        },
+        {
+          "name": "Rule",
+          "text": "On"
+        }
+      ]
+    },
+    "editor": {
+      "id": "g-code",
+      "name": "Code review",
+      "enabled": true,
+      "prompt": "Code review comments: keep identifiers as said, wrap code in backticks.",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "Transcribe",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "Translate",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "Ask",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "github.com",
+          "canonical": "matches github.com/*"
+        },
+        {
+          "text": "gitlab.com/acme/*"
+        }
+      ],
+      "url_input": "GitHub.com/",
+      "url_error": "This rule already has it",
+      "auto_key": {
+        "options": [
+          {
+            "label": "Nothing",
+            "value": ""
+          },
+          {
+            "label": "Return",
+            "value": "Return"
+          },
+          {
+            "label": "⌘Return",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧Return",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃Return",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥Return",
+            "value": "Option+Return"
+          },
+          {
+            "label": "Custom…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "Nothing",
+        "custom_label": "Custom…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Code review",
+      "where": "github.com, gitlab.com/acme/*",
+      "use": "Transcribe, Ask",
+      "facts": [
+        {
+          "name": "Instruction",
+          "text": "“Code review comments: keep identifiers as said, wrap code in backticks.”"
+        },
+        {
+          "name": "Use for",
+          "text": "Transcribe, Ask"
+        },
+        {
+          "name": "AI polish",
+          "text": "Same as Transcribe"
+        },
+        {
+          "name": "Then press",
+          "text": "Nothing"
+        },
+        {
+          "name": "Rule",
+          "text": "On"
+        }
+      ],
+      "heading": "Code review",
+      "sub": "Works when you use github.com, gitlab.com/acme/*",
+      "prompt_placeholder": "For example: this is a team chat; keep it short and casual, no greetings or sign-offs."
+    },
+    "apps": {
+      "group_id": "g-code",
+      "title": "Apps and websites for Code review",
+      "loading": false,
+      "rows": null,
+      "has_catalog": false,
+      "no_matches": false,
+      "query": "",
+      "bundle_input": ""
+    }
+  }
+}

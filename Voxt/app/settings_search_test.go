@@ -1,0 +1,47 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+)
+
+// TestSettingsSearchFindsRows: Find in settings finds a row by its name
+// even when the section's name does not match, and in Chinese by the
+// English name too (#3788: "Dock" found nothing in General).
+func TestSettingsSearchFindsRows(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	t.Cleanup(func() { i18n.SetLocale("en") })
+	a.navigate("/settings/general")
+	frames(tt)
+	for _, c := range []struct{ locale, query, want string }{
+		{"en", "Dock", "Show Voxt in"},
+		{"en", "Setup", "Setup guide"},
+		{"zh-Hans", "Dock", "Voxt 显示在"},
+		{"zh-Hans", "dock", "Voxt 显示在"},
+		{"zh-Hans", "程序坞", "Voxt 显示在"},
+		{"zh-Hans", "菜单栏", "Voxt 显示在"},
+	} {
+		i18n.SetLocale(c.locale)
+		a.settingsForm.search = c.query
+		if !has(tt, c.want) {
+			t.Errorf("%s %q: no %q in %q", c.locale, c.query, c.want, tt.Texts())
+		}
+	}
+	a.settingsForm.search = "Dock"
+	if has(tt, "登录时打开") {
+		t.Errorf(`zh-Hans "Dock" shows rows that do not match: %q`, tt.Texts())
+	}
+	// A section with nothing that matches says so, and shows nothing else.
+	i18n.SetLocale("en")
+	a.navigate("/settings/languages")
+	if !has(tt, "Nothing in this section matches your search.") || has(tt, "Voxt’s language") {
+		t.Errorf(`languages "Dock": %q`, tt.Texts())
+	}
+	// The section's name shows it whole.
+	a.navigate("/settings/storage")
+	a.settingsForm.search = "storage"
+	if !has(tt, "Space used") {
+		t.Errorf(`storage "storage": %q`, tt.Texts())
+	}
+}

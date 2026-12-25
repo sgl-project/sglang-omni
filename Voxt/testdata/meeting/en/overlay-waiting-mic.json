@@ -1,0 +1,52 @@
+{
+  "name": "overlay-waiting-mic",
+  "kind": "session-overlay",
+  "session": {
+    "revision": 2,
+    "session_id": "shot1",
+    "state": "recording",
+    "mode": "recording",
+    "pill": {
+      "kind": "",
+      "title": "Transcribe",
+      "working_label": "Transcribing",
+      "waiting_label": "Starting the microphone…",
+      "live_text": "Starting the microphone…",
+      "elapsed_text": "0:00",
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "live_hint": true,
+      "heard": false,
+      "starting": true,
+      "waiting": "mic",
+      "can_think": false,
+      "cancel_tip": "Cancel Esc"
+    }
+  },
+  "session_ui": {
+    "overlay": {
+      "position": "top",
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 152,
+      "show_time": false,
+      "live_lines": false
+    }
+  }
+}

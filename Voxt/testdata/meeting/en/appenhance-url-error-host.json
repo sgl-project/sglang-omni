@@ -1,0 +1,222 @@
+{
+  "name": "appenhance-url-error-host",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "On",
+    "selected": "g-code",
+    "groups": [
+      {
+        "id": "g-code",
+        "name": "Website rules",
+        "summary": "*",
+        "enabled": true,
+        "selected": true,
+        "matches": false
+      }
+    ],
+    "detail": {
+      "id": "g-code",
+      "name": "Website rules",
+      "enabled": true,
+      "prompt": "",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "Transcribe",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "Translate",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "Ask",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "*",
+          "warning": "Start with a site, as in github.com or *.notion.so. * matches anything.",
+          "warning_code": "host"
+        }
+      ],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "Nothing",
+            "value": ""
+          },
+          {
+            "label": "Return",
+            "value": "Return"
+          },
+          {
+            "label": "⌘Return",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧Return",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃Return",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥Return",
+            "value": "Option+Return"
+          },
+          {
+            "label": "Custom…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "Nothing",
+        "custom_label": "Custom…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Website rules",
+      "where": "*",
+      "use": "Transcribe, Ask",
+      "facts": [
+        {
+          "name": "Instruction",
+          "text": "None"
+        },
+        {
+          "name": "Use for",
+          "text": "Transcribe, Ask"
+        },
+        {
+          "name": "AI polish",
+          "text": "Same as Transcribe"
+        },
+        {
+          "name": "Then press",
+          "text": "Nothing"
+        },
+        {
+          "name": "Rule",
+          "text": "On"
+        }
+      ]
+    },
+    "editor": {
+      "id": "g-code",
+      "name": "Website rules",
+      "enabled": true,
+      "prompt": "",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "Transcribe",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "Translate",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "Ask",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "*",
+          "warning": "Start with a site, as in github.com or *.notion.so. * matches anything.",
+          "warning_code": "host"
+        }
+      ],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "Nothing",
+            "value": ""
+          },
+          {
+            "label": "Return",
+            "value": "Return"
+          },
+          {
+            "label": "⌘Return",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧Return",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃Return",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥Return",
+            "value": "Option+Return"
+          },
+          {
+            "label": "Custom…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "Nothing",
+        "custom_label": "Custom…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Website rules",
+      "where": "*",
+      "use": "Transcribe, Ask",
+      "facts": [
+        {
+          "name": "Instruction",
+          "text": "None"
+        },
+        {
+          "name": "Use for",
+          "text": "Transcribe, Ask"
+        },
+        {
+          "name": "AI polish",
+          "text": "Same as Transcribe"
+        },
+        {
+          "name": "Then press",
+          "text": "Nothing"
+        },
+        {
+          "name": "Rule",
+          "text": "On"
+        }
+      ],
+      "heading": "Website rules",
+      "sub": "Works when you use *",
+      "prompt_placeholder": "For example: this is a team chat; keep it short and casual, no greetings or sign-offs."
+    },
+    "apps": {
+      "group_id": "g-code",
+      "title": "Apps and websites for Website rules",
+      "loading": false,
+      "rows": null,
+      "has_catalog": false,
+      "no_matches": false,
+      "query": "",
+      "bundle_input": ""
+    }
+  }
+}

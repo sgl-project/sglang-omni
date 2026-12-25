@@ -1,0 +1,146 @@
+{
+  "name": "session-markdown-conversation",
+  "kind": "session-overlay",
+  "session": {
+    "revision": 2,
+    "session_id": "second",
+    "state": "done",
+    "mode": "answer",
+    "pill": {
+      "kind": "",
+      "title": "",
+      "working_label": "",
+      "elapsed_text": "",
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "heard": false,
+      "starting": false,
+      "waiting": "",
+      "can_think": false
+    },
+    "card": {
+      "id": "second",
+      "kind": "rewrite",
+      "title": "Release notes",
+      "target_name": "Slack",
+      "thinking": {},
+      "follow_tooltip": "Ask about this R",
+      "copy_tooltip": "Copy C",
+      "main_key": "↵",
+      "close_key": "Esc",
+      "size_step": 0,
+      "long": true,
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "blocks": [
+        {
+          "key": "turn-0-user",
+          "kind": "bubble",
+          "turn": 0,
+          "text": "keep the **stars** and `ticks` as they are",
+          "user": true,
+          "selectable": true
+        },
+        {
+          "key": "turn-0-answer",
+          "kind": "bubble",
+          "turn": 0,
+          "text": "## Plan\n\n- **Bold** step\n- `code` span",
+          "selectable": true,
+          "markdown": true
+        },
+        {
+          "key": "turn-1-user",
+          "kind": "bubble",
+          "turn": 1,
+          "text": "shorter",
+          "user": true,
+          "selectable": true
+        },
+        {
+          "key": "turn-1-answer",
+          "kind": "bubble",
+          "turn": 0,
+          "text": "1. **Ship it** — see `main.go`.",
+          "selectable": true,
+          "markdown": true
+        }
+      ],
+      "live": [
+        {
+          "key": "",
+          "kind": "",
+          "turn": 0,
+          "text": "",
+          "selectable": false
+        },
+        {
+          "key": "",
+          "kind": "",
+          "turn": 0,
+          "text": "",
+          "selectable": false
+        }
+      ],
+      "live_count": 0,
+      "busy": false,
+      "recording": false,
+      "writing": false,
+      "conversation": true,
+      "failed": false,
+      "copied": false,
+      "heard": false,
+      "can_insert": true,
+      "can_copy": true,
+      "can_follow_up": true,
+      "can_stop": false,
+      "can_stop_answer": false,
+      "can_retry": false,
+      "can_language": false,
+      "show_thinking": false,
+      "can_think": false
+    }
+  },
+  "session_ui": {
+    "overlay": {
+      "position": "top",
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 152,
+      "show_time": false,
+      "live_lines": false
+    }
+  }
+}

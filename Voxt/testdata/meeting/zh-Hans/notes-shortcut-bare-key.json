@@ -1,0 +1,54 @@
+{
+  "name": "notes-shortcut-bare-key",
+  "kind": "notes",
+  "notes": {
+    "read": true,
+    "loading": false,
+    "error": "",
+    "count_label": "2 条笔记",
+    "rows": [
+      {
+        "meta": "来自 Slack，1 小时前",
+        "id": "note-2",
+        "text": "call Ana",
+        "time_text": "1 小时前",
+        "app_name": "Slack",
+        "copy_text": "复制：call Ana",
+        "edit_text": "编辑 call Ana",
+        "delete_text": "删除 call Ana"
+      },
+      {
+        "meta": "2 小时前",
+        "id": "note-1",
+        "text": "buy milk",
+        "time_text": "2 小时前",
+        "app_name": "",
+        "copy_text": "复制：buy milk",
+        "edit_text": "编辑 buy milk",
+        "delete_text": "删除 buy milk"
+      }
+    ],
+    "edit": {
+      "id": "",
+      "draft": "",
+      "saving": false
+    },
+    "shortcut": {
+      "page_hint": "在任意应用里说出想法，Voxt 会记到这里",
+      "keys": "K",
+      "problems": [
+        "单独一个键会让所有 App 都用不了这个键，请加上 ⌃、⌥、⇧、⌘ 或 fn"
+      ],
+      "problem_codes": [
+        "bareKey"
+      ],
+      "system_codes": null,
+      "empty_hint": "选一个键，开始记笔记"
+    },
+    "empty_key": {
+      "id": "note/0",
+      "label": "笔记",
+      "text": "K"
+    }
+  }
+}

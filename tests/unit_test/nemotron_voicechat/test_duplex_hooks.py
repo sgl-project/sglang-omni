@@ -167,6 +167,9 @@ class ConstantFrameDecoder:
     samples_per_frame = 1764
     num_quantizers = 1
 
+    def required_context_frames(self, holdback_samples: int) -> int:
+        return (holdback_samples + self.samples_per_frame - 1) // self.samples_per_frame
+
     def __call__(self, code_frames: torch.Tensor) -> torch.Tensor:
         return code_frames[:, 0].float().repeat_interleave(self.samples_per_frame) / 100
 
@@ -176,7 +179,7 @@ def test_codec_matches_offline_samples_including_final_tail() -> None:
     hooks = CodecHooks(decoder, "cpu")
     session_identity = SessionIdentity("codec")
     hooks.open(session_identity, OmniRequest(None))
-    reference = StreamingCodec(decoder, "cpu")
+    reference = StreamingCodec(decoder, "cpu", chunk_frames=(1,))
     output_chunks: list[TimedChunk] = []
     context = SessionContext(
         session_identity=session_identity,
@@ -358,15 +361,32 @@ def test_codec_sessions_keep_history_and_completion_independent() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph requires GPU")
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA graph requires GPU"
+            ),
+        ),
+        pytest.param(
+            "xpu",
+            marks=pytest.mark.skipif(
+                not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+            ),
+        ),
+    ],
+)
 @torch.inference_mode()
-def test_codec_replay_matches_eager_for_changing_codes() -> None:
+def test_codec_replay_matches_eager_for_changing_codes(device: str) -> None:
     def decode_codes(codes: torch.Tensor) -> torch.Tensor:
         return codes.float().sin().sum(-1).repeat_interleave(4)
 
-    hooks = CodecHooks(decode_codes, "cuda")
+    hooks = CodecHooks(decode_codes, device)
     for frame_count in [1, 15, 16, 16, 16]:
-        codes = torch.randint(0, 100, (frame_count, 8), device="cuda")
+        codes = torch.randint(0, 100, (frame_count, 8), device=device)
         torch.testing.assert_close(
             hooks.decode(codes), decode_codes(codes), rtol=0, atol=0
         )
+    assert hooks.decode_graph is not None

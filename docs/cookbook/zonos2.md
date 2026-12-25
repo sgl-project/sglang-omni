@@ -1,6 +1,6 @@
-# ZONOS2
+# Zonos2
 
-[ZONOS2](https://huggingface.co/Zyphra) is a mixture-of-experts (MoE)
+[Zonos2](https://huggingface.co/Zyphra) is a mixture-of-experts (MoE)
 text-to-speech model from Zyphra. A MoE autoregressive decoder predicts
 **9 DAC audio codebooks** scheduled in a **delay pattern**; the codes are then
 decoded back to **44.1 kHz** speech by a DAC vocoder. It clones a voice from a
@@ -12,8 +12,10 @@ vocoder` pipeline and is served through the OpenAI-compatible
 ## Prerequisites
 
 Install `sglang-omni` by following [Installation](../get_started/installation.md).
+On Ascend NPU, follow [Ascend NPU installation](../other_platforms/installation_npu.md) and use the override command below in place of the default one.
+On Intel CPU, follow [Intel CPU installation](../other_platforms/installation_cpu.md) and use the same override command.
 
-ZONOS2 uses the Descript DAC codec, which is not included in the base
+Zonos2 uses the Descript DAC codec, which is not included in the base
 `sglang-omni` package. From the SGLang-Omni repository root, install its
 model-specific dependencies:
 
@@ -21,6 +23,18 @@ model-specific dependencies:
 uv pip install \
   "descript-audiotools==0.7.2" \
   "descript-audio-codec==1.0.0"
+```
+
+**Ascend NPU and Intel CPU:** run this command instead of the one above, so the installed `protobuf`, `torch`, and `torchaudio` are kept.
+Without the override, `descript-audiotools` replaces `protobuf` with 3.19.6.
+Let `uv` resolve the rest of the dependency tree:
+
+```bash
+echo "protobuf" > /tmp/dac-overrides.txt
+uv pip install --overrides /tmp/dac-overrides.txt \
+  "descript-audiotools==0.7.2" \
+  "descript-audio-codec==1.0.0"
+python -c "import dac; print('ok')"
 ```
 
 Then download the model:
@@ -37,7 +51,7 @@ server's `PATH` (e.g. `apt-get install ffmpeg`).
 
 The pipeline is `preprocessing → speaker_encode → tts_engine → vocoder`.
 
-ZONOS2 ships a `params.json` whose `model_type` (`zonos2`) auto-selects the
+Zonos2 ships a `params.json` whose `model_type` (`zonos2`) auto-selects the
 `Zonos2ForCausalLM` architecture, so `serve` needs only `--model-path` — no
 `--config` (mirrors Higgs).
 
@@ -47,13 +61,51 @@ sgl-omni serve \
   --port 8000
 ```
 
+## Intel CPU
+
+Install as in [Prerequisites](#prerequisites), with the `protobuf` override. `pyproject_cpu.toml` does not install `nemo_text_processing`, so on CPU `language` leaves the text unchanged. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` binds the calling stage thread to one core, and the threads the stages start after it inherit that mask, so without the workaround below a first request had not reached prefill after 10 minutes. Start the server with the CPU engine in the background, and widen every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine's memory:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path Zyphra/zonos2 \
+  --port 8000 &
+SERVER_PID=$!
+NODE0_CPUS=$(cat /sys/devices/system/node/node0/cpulist)
+while kill -0 "$SERVER_PID" 2>/dev/null; do
+  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
+    for task in /proc/"$pid"/task/*; do
+      grep -qx $'Cpus_allowed_list:\t0' "$task/status" 2>/dev/null &&
+        taskset -cp "$NODE0_CPUS" "${task##*/}" > /dev/null
+    done
+  done
+  sleep 2
+done
+```
+
+All four stages run on CPU in one process. The backbone decodes eagerly in bf16 on the `intel_amx` attention backend and SGLang's AMX MoE kernel, without decode graphs or backbone `torch.compile`; only the sampler is compiled, during the first request. fp8 experts need SGLang's Triton fused-MoE kernel, so CPU serves bf16 experts. The speaker encoder and DAC run in fp32.
+
+On CPU the engine caps its KV pool at `max_running_requests` × 6,144 tokens, which is 98,304 tokens or 5.25 GiB by default. Without the cap the CPU engine sizes the pool from free host RAM: 4,045,214 tokens or 216 GiB on a Xeon 6980P with 1 TiB of RAM. An explicit `--tts_engine.engine.max_total_tokens` or `--tts_engine.engine.kv_cache_bytes` takes precedence over the cap.
+
+The [voice cloning](#voice-cloning), [streaming](#streaming) and [language](#language) requests below work unchanged against the CPU server. Speech has been validated on CPU in English, Chinese, Japanese, German and Polish.
+
+Measured one request at a time on one NUMA node (128 cores) of an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, on a host shared with other jobs:
+
+| Metric | Value |
+|---|---:|
+| Server ready | 31-42 s |
+| RTF, voice cloning | 4.5-8.0 |
+| Time to first audio, streaming voice cloning | 3.3-3.9 s |
+| Peak resident memory of the pipeline process | 29.6 GiB |
+
+Generation runs four to eight times slower than real time: the backbone decodes 20-23 frames per second, against the 86 frames per second of 44.1 kHz audio. The first request also compiles the sampler, which adds about 7 s.
+
 ## Synthesizing Speech
 
 ### Voice Cloning
 
-ZONOS2 clones a voice from a reference clip. The `references` field accepts `audio_path`
+Zonos2 clones a voice from a reference clip. The `references` field accepts `audio_path`
 (a local path, HTTP URL, or base64 data URI) and `text` (the transcript of that clip).
-The shared speech API accepts the transcript, but ZONOS2 currently conditions only on
+The shared speech API accepts the transcript, but Zonos2 currently conditions only on
 the reference audio.
 
 ```bash
@@ -70,7 +122,7 @@ curl -X POST http://localhost:8000/v1/audio/speech \
 ```
 
 `ref_audio` and `ref_text` are accepted as shorthand for `references[0].audio_path` and
-`references[0].text`. `ref_text` is currently unused by ZONOS2.
+`references[0].text`. `ref_text` is currently unused by Zonos2.
 
 **Python**
 
@@ -101,10 +153,9 @@ URL, or a base64 **data URI** (`data:audio/wav;base64,<...>`, transcoded via `ff
 
 ### Streaming
 
-Set `"stream": true` with `"response_format": "pcm"` to receive raw signed 16-bit
-little-endian PCM bytes. The response is not SSE or base64. ZONOS2 returns mono 44.1 kHz
-audio with `Content-Type: audio/pcm` and the `X-Sample-Rate`, `X-Channels`, and
-`X-Bit-Depth` headers.
+Set `"stream": true` and `"response_format": "pcm"` to receive raw signed 16-bit little-endian PCM bytes. `stream_format` defaults to `"audio"`, and `response_format` defaults to `"wav"`. With PCM selected, Zonos2 returns mono 44.1 kHz audio with `Content-Type: audio/pcm` and the `X-Sample-Rate`, `X-Channels`, and `X-Bit-Depth` headers.
+
+Omit `response_format` or set it to `"wav"` for raw WAV streaming with one header followed by PCM chunks. Set `stream_format="sse"` for SSE events, which can omit `stream=true`. Every HTTP mode defaults to WAV; an explicit `response_format` overrides that default.
 
 ```bash
 curl -sS -D output.headers -X POST http://localhost:8000/v1/audio/speech \
@@ -145,8 +196,9 @@ from the resulting text.
 | `input` | (required) | Text to synthesize |
 | `references` | `null` | Reference clip for cloning; `text` is accepted but currently unused |
 | `ref_audio` / `ref_text` | `null` | Shorthand fields; `ref_text` is currently unused |
-| `response_format` | `wav` | Use `pcm` when `stream=true` |
-| `stream` | `false` | Stream raw mono 44.1 kHz PCM16 bytes; requires `response_format=pcm` |
+| `response_format` | `wav` | Explicit values override the default in every mode. HTTP streaming accepts `pcm` or `wav` |
+| `stream` | `false` | Stream raw mono 44.1 kHz WAV by default; set `response_format="pcm"` for raw PCM16 bytes |
+| `stream_format` | `audio` | Raw audio bytes by default; explicit `sse` enables SSE events even when `stream` is omitted |
 | `language` | `null` | Optional NeMo text-normalization language; `Auto` preserves raw text |
 | `max_new_tokens` | (model default) | Maximum generated frames; an explicit value must be `> 0` |
 | `temperature` | (model default) | Sampling temperature |
@@ -157,18 +209,18 @@ from the resulting text.
 
 ## Benchmarking
 
-ZONOS2 clones from each prompt (`--ref-format references`). Run the seed-tts-eval voice-clone
+Zonos2 clones from each prompt (`--ref-format references`). Run the seed-tts-eval voice-clone
 benchmark against a running server:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
-  --model Zyphra/zonos2 --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+  --model Zyphra/zonos2 \
   --ref-format references \
-  --output-dir results/zonos2_en --lang en --max-concurrency 16
+  --output-dir results/zonos2_en --concurrency 16
+python -m benchmarks score results/zonos2_en --metrics wer
 ```
 
-Use `--lang zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
+Use `tts/seedtts-zh` for the Chinese split. See `benchmarks/README.md` for the full workflow.
 
 ## Benchmark Results
 
@@ -205,18 +257,33 @@ disables the adaptive producer boundary and uses the steady 32-row message size 
 Set `stream_emit_chunk_frames=1` for per-frame streaming. The 2-GPU `multi_gpu` pipeline
 (codec + speaker encoder on `cuda:1`) stacks on top for the best measured streaming RTF (~0.69).
 
-> ZH (`--lang zh`, full 2020) — Qwen3-ASR corpus CER 1.8–3.0% (median 0%; the corpus reflects a
+> ZH (`tts/seedtts-zh`, full 2020) — Qwen3-ASR corpus CER 1.8–3.0% (median 0%; the corpus reflects a
 > 9–16/2020 catastrophic-sample tail, not config differences — excluding those, ~1.4–1.7%).
 > Non-streaming RTF ~0.62–0.64, streaming ~0.65–0.72; coalescing is audio-neutral after the
 > `on_stream_done` tail fix.
 
 ## Known Limitations
 
+### All platforms
+
 - **Reference transcripts are not used.** The shared API accepts `text` / `ref_text`, but
-  ZONOS2 currently conditions only on reference audio.
+  Zonos2 currently conditions only on reference audio.
 - **Language controls text normalization only.** It does not add a separate model-side
   language condition.
 - **Per-request seeds are unsupported.** Requests with `seed` are rejected until sampling
   has an isolated request RNG.
 - **Rare runaway generation.** A small fraction of utterances can loop and generate up to
   `max_new_tokens`; lowering `max_new_tokens` bounds the output.
+
+### CUDA
+
+- The benchmark configuration above runs on CUDA with fp8 MoE experts, replayed decode graphs, asynchronous decode and a compiled sampler.
+- The 2-GPU `multi_gpu` pipeline keeps the decoder on `cuda:0` and places the codec and speaker encoder on `cuda:1`.
+
+### Ascend NPU
+
+- ZONOS2 defaults to bf16 MoE experts on Ascend because no fp8 expert kernel is registered for these SoCs.
+- It also defaults to `torch.compile` off, because the torch_npu inductor backend cannot compile ZONOS2's graphs.
+  Decode graphs stay enabled by default over batch sizes `[1, 2, 4, 8, 16]`.
+- These are platform-derived defaults, not hard guards: an explicit engine override still takes effect.
+- Supported software versions are listed in [Ascend NPU installation](../other_platforms/installation_npu.md).

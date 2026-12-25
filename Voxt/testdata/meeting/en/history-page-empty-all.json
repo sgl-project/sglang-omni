@@ -1,0 +1,27 @@
+{
+  "name": "history-page-empty-all",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "",
+    "query": "",
+    "tabs": [
+      "All",
+      "Transcribe",
+      "Translate",
+      "Ask"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [],
+    "empty": {
+      "search": false,
+      "kind": "",
+      "title": "No history yet",
+      "body": "Transcriptions, translations and answers show up here",
+      "action_label": "Set up Transcribe"
+    }
+  }
+}

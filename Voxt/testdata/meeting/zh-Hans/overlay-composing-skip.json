@@ -1,0 +1,52 @@
+{
+  "name": "overlay-composing-skip",
+  "kind": "session-overlay",
+  "session": {
+    "revision": 2,
+    "session_id": "shot20",
+    "state": "composing",
+    "mode": "working",
+    "pill": {
+      "kind": "transcribe",
+      "title": "转录",
+      "working_label": "转录中",
+      "live_text": "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划",
+      "elapsed_text": "0:00",
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "live_preview": true,
+      "heard": false,
+      "starting": false,
+      "waiting": "",
+      "can_think": false,
+      "slow": true,
+      "cancel_tip": "取消"
+    }
+  },
+  "session_ui": {
+    "overlay": {
+      "position": "top",
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 152,
+      "show_time": false,
+      "live_lines": false
+    }
+  }
+}

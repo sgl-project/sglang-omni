@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SGLang-Omni quantization glue for SGLang-owned quantization.
 
-SGLang owns quantization end-to-end: it parses `quantization_config`,
+SGLang owns quantization end-to-end: it parses quantization_config,
 constructs quantized layers, and executes post-load hooks. This module only
 provides the Qwen3-Omni-specific compatibility SGLang cannot infer by itself:
 stage-local AutoRound config normalization and FP8 scale preprocessing for
@@ -10,6 +10,7 @@ custom weight loaders.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
 else:
     pass
 
-# A weight preprocessor maps `(target_name, loaded_weight) -> loaded_weight`.
+# A weight preprocessor maps (target_name, loaded_weight) -> loaded_weight.
 WeightPreprocessor = Callable[[str, "torch.Tensor"], "torch.Tensor"]
 
 _QUANT_METADATA_KEYS: tuple[str, ...] = ("quantization_config", "compression_config")
@@ -32,6 +33,18 @@ _STAGE_PREFIX_BY_ARCH: dict[str, str] = {
     "Qwen3OmniThinkerForCausalLM": "thinker.",
     "Qwen3ASRForConditionalGeneration": "thinker.",
     "Qwen3OmniTalker": "talker.",
+    "MiniCPMOTalkerForCausalLM": "tts.",
+}
+
+# A stage whose checkpoint prefix names modules it loads under a different
+# runtime root maps that root here, so quant configs written against
+# checkpoint names keep excluding them. The MiniCPM-o talker's loader strips
+# the checkpoint's tts. prefix and feeds the decoder weights to a Llama tree
+# (tts.model.* -> model.*), and SGLang's layer stack registers the decoder
+# layers under that stripped model. root, so the exclusion must name "model"
+# for the dispatch to skip the talker's bf16 decoder.
+_STAGE_RUNTIME_ROOT_BY_ARCH: dict[str, str] = {
+    "MiniCPMOTalkerForCausalLM": "model",
 }
 
 __all__ = [
@@ -42,6 +55,8 @@ __all__ = [
     "get_weight_preprocessor",
     "needs_quant_config_normalization",
     "normalize_quant_config",
+    "normalize_stage_module_exclusions",
+    "rewrite_stage_module_exclusions",
 ]
 
 
@@ -70,7 +85,7 @@ def to_mutable_dict(quant_config: object, metadata_key: str) -> dict[str, object
 
 
 def read_metadata(node: object, key: str) -> object:
-    """Read `key` off an object- or dict-shaped config node, or `None`."""
+    """Read key off an object- or dict-shaped config node, or None."""
     if isinstance(node, dict):
         return node.get(key)
     else:
@@ -79,7 +94,7 @@ def read_metadata(node: object, key: str) -> object:
 
 
 def resolve_quant_config(config: PretrainedConfig | None) -> dict[str, object] | None:
-    """Extract a `quantization_config` dict from a root or sub-model config."""
+    """Extract a quantization_config dict from a root or sub-model config."""
     visited: set[int] = set()
 
     def _search(node: object) -> dict[str, object] | None:
@@ -108,7 +123,7 @@ def resolve_quant_config(config: PretrainedConfig | None) -> dict[str, object] |
 
 
 def quant_method_name(quant_dict: dict[str, object] | None) -> str | None:
-    """Return the checkpoint's normalized quantization method name, or `None`."""
+    """Return the checkpoint's normalized quantization method name, or None."""
     if not quant_dict:
         return None
     else:
@@ -138,7 +153,7 @@ def convert_fp8_weight_scale_inv(
     target_name: str,
     loaded_weight: "torch.Tensor",
 ) -> "torch.Tensor":
-    """Reciprocate a `weight_scale_inv` tensor into the SGLang runtime scale."""
+    """Reciprocate a weight_scale_inv tensor into the SGLang runtime scale."""
     if not target_name.endswith("weight_scale_inv"):
         return loaded_weight
     else:
@@ -190,9 +205,9 @@ def get_weight_preprocessor(
 def needs_quant_config_normalization(
     quant_dict: dict[str, object] | None,
 ) -> bool:
-    """True when the checkpoint's method uses stage-local per-block quant names."""
+    """True when the checkpoint's method uses stage-prefixed quant names."""
     method = quant_method_name(quant_dict)
-    return method == "auto-round"
+    return method in ("auto-round", "compressed-tensors")
 
 
 def strip_stage_prefix(pattern: str, plain_prefix: str, escaped_prefix: str) -> str:
@@ -218,7 +233,7 @@ def strip_stage_prefix(pattern: str, plain_prefix: str, escaped_prefix: str) -> 
 def normalize_extra_config_keys(
     quant_config: dict[str, object], stage_prefix: str
 ) -> bool:
-    """Strip `stage_prefix` from the leading edge of every regex key."""
+    """Strip stage_prefix from the leading edge of every regex key."""
     extra_config = quant_config.get("extra_config")
     if not (isinstance(extra_config, dict) and extra_config):
         return False
@@ -245,7 +260,7 @@ def normalize_extra_config_keys(
 def normalize_block_name_to_quantize(
     quant_config: dict[str, object], stage_prefix: str
 ) -> bool:
-    """Strip `stage_prefix` from every entry of `block_name_to_quantize`."""
+    """Strip stage_prefix from every entry of block_name_to_quantize."""
     blocks = quant_config.get("block_name_to_quantize")
     if isinstance(blocks, str):
         block_list = [b.strip() for b in blocks.split(",") if b.strip()]
@@ -275,12 +290,205 @@ def normalize_block_name_to_quantize(
     return True
 
 
+_CHECKPOINT_STAGE_PREFIXES: tuple[str, ...] = (
+    "thinker.",
+    "talker.",
+    "code2wav.",
+    "tts.",
+)
+_OTHER_STAGE = object()
+
+
+def analyze_regex_structure(pattern: str) -> tuple[bool, int]:
+    """Return whether the regex has a top-level "|" and its first group end."""
+    depth = 0
+    in_class = False
+    class_open = -1
+    first_group_end = -1
+    has_alternation = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            index += 2
+            continue
+        elif in_class:
+            closes_class = (
+                char == "]"
+                and index != class_open + 1
+                and not (index == class_open + 2 and pattern[class_open + 1] == "^")
+            )
+            if closes_class:
+                in_class = False
+            else:
+                pass
+        elif char == "[":
+            in_class = True
+            class_open = index
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0 and first_group_end == -1:
+                first_group_end = index + 1
+            else:
+                pass
+        elif char == "|" and depth == 0:
+            has_alternation = True
+        else:
+            pass
+        index += 1
+    return has_alternation, first_group_end
+
+
+def is_valid_regex(pattern: str) -> bool:
+    try:
+        re.compile(pattern)
+    except re.error:
+        return False
+    else:
+        return True
+
+
+def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
+    """Rewrite a supported stage-scoped regex into the active stage's names.
+
+    Only these shapes are rewritten, where P is a regex-escaped stage prefix
+    and a leading "^" is optional: "P<rest>", ".*P<rest>", "(?:P)?<rest>",
+    and a leading "(?!<one of those>).*" exclusion. A bare active-stage
+    prefix becomes match-all, while a bare prefix for another stage returns
+    _OTHER_STAGE. Every other regex, including unescaped prefixes, top-level
+    alternations, and invalid patterns, is returned unchanged so existing
+    compressed-tensors checkpoints keep their meaning.
+    """
+    if not is_valid_regex(pattern):
+        return pattern
+    else:
+        pass
+    anchor = "^" if pattern.startswith("^") else ""
+    body = pattern[len(anchor) :]
+    has_alternation, first_group_end = analyze_regex_structure(body)
+    if has_alternation:
+        return pattern
+    else:
+        pass
+    if (
+        body.startswith("(?!")
+        and body.endswith(").*")
+        and first_group_end == len(body) - 2
+    ):
+        inner_pattern = body[3:-3]
+        inner = localize_stage_regex(inner_pattern, stage_prefix)
+        if inner is _OTHER_STAGE:
+            return anchor + ".*"
+        elif inner == inner_pattern:
+            return pattern
+        else:
+            return anchor + "(?!" + str(inner) + ").*"
+    else:
+        pass
+    for prefix in _CHECKPOINT_STAGE_PREFIXES:
+        escaped = re.escape(prefix)
+        for scoped in (escaped, ".*" + escaped):
+            if not body.startswith(scoped):
+                continue
+            else:
+                pass
+            rest = body[len(scoped) :]
+            if not rest:
+                return anchor + ".*" if prefix == stage_prefix else _OTHER_STAGE
+            elif not is_valid_regex(rest):
+                return pattern
+            elif prefix != stage_prefix:
+                return _OTHER_STAGE
+            else:
+                return anchor + rest
+        optional = "(?:" + escaped + ")?"
+        if not body.startswith(optional):
+            continue
+        else:
+            pass
+        rest = body[len(optional) :]
+        if not rest or not is_valid_regex(rest):
+            return pattern
+        elif prefix != stage_prefix:
+            return _OTHER_STAGE
+        else:
+            return anchor + rest
+    return pattern
+
+
+def localize_compressed_tensors_name(entry: object, stage_prefix: str) -> object:
+    """Localize one compressed-tensors target or ignore entry to the stage."""
+    if not isinstance(entry, str):
+        return entry
+    elif entry.startswith("re:"):
+        localized = localize_stage_regex(entry[3:], stage_prefix)
+        return localized if localized is _OTHER_STAGE else "re:" + str(localized)
+    else:
+        pass
+    for prefix in _CHECKPOINT_STAGE_PREFIXES:
+        if not entry.startswith(prefix):
+            continue
+        elif prefix != stage_prefix:
+            return _OTHER_STAGE
+        else:
+            return entry[len(prefix) :]
+    return entry
+
+
+def normalize_compressed_tensors_names(
+    quant_config: dict[str, object], stage_prefix: str
+) -> bool:
+    """Make config_groups targets and the ignore list stage-local.
+
+    Omni checkpoints name modules with a stage prefix (thinker., talker.),
+    while each stage matches stage-local runtime names. Entries scoped to the
+    active stage lose the prefix, entries scoped to another stage are dropped,
+    and a leading negative lookahead that names only another stage becomes a
+    catch-all ignore, so a Thinker-only checkpoint leaves the Talker in BF16.
+    """
+    changed = False
+
+    def _localize(entries: object) -> object:
+        nonlocal changed
+        if not isinstance(entries, list):
+            return entries
+        else:
+            pass
+        localized = [
+            entry
+            for entry in (
+                localize_compressed_tensors_name(item, stage_prefix) for item in entries
+            )
+            if entry is not _OTHER_STAGE
+        ]
+        changed = changed or localized != entries
+        return localized
+
+    ignore = quant_config.get("ignore")
+    if isinstance(ignore, list):
+        quant_config["ignore"] = _localize(ignore)
+    else:
+        pass
+    config_groups = quant_config.get("config_groups")
+    if isinstance(config_groups, dict):
+        for group in config_groups.values():
+            if isinstance(group, dict) and isinstance(group.get("targets"), list):
+                group["targets"] = _localize(group["targets"])
+            else:
+                pass
+    else:
+        pass
+    return changed
+
+
 def load_writable_quant_config(
     hf_config: PretrainedConfig,
 ) -> tuple[object, str, dict[str, object], bool] | None:
-    """Return `(owner, metadata_key, quant_config, needs_writeback)` for the
-    quant metadata discovered on `hf_config` or a nested stage sub-config,
-    or `None` if none is found."""
+    """Return (owner, metadata_key, quant_config, needs_writeback) for the
+    quant metadata discovered on hf_config or a nested stage sub-config,
+    or None if none is found."""
     visited: set[int] = set()
 
     def _search(node: object) -> tuple[object, str, dict[str, object], bool] | None:
@@ -324,6 +532,84 @@ def resolve_stage_prefix(hf_config: PretrainedConfig) -> str | None:
     return _STAGE_PREFIX_BY_ARCH.get(architectures[0])
 
 
+def normalize_stage_module_exclusions(
+    quant_config: dict[str, object],
+    stage_prefix: str,
+    runtime_root: str,
+) -> bool:
+    """Rewrite modules_to_not_convert entries naming the stage's checkpoint
+    prefix as the runtime root the stage loads them under.
+
+    An exclusion lists checkpoint module names, but SGLang matches the
+    exclusion list against runtime module names, so a stage that loads
+    prefix-prefixed weights under another root silently quantizes them. Returns
+    whether the list changed; the rewrite mutates the engine's own quant
+    config in place, drops nothing but repeated entries, and is idempotent - a
+    second call finds the prefix already rewritten and returns False.
+
+    Only the exact stage prefix, bare (tts) or dotted (tts.), is rewritten;
+    the real MiniCPM-o AWQ checkpoint lists the talker exactly that way. A
+    nested entry such as tts.model is deliberately left alone: the rewrite is
+    a stage-level boundary, not a prefix mapping, so a checkpoint that names
+    nested talker modules needs its exclusion list fixed at the source. The
+    rewrite also touches only the modules_to_not_convert key - a quant method
+    that records its exclusions under a different key is out of scope.
+    """
+    entries = quant_config.get("modules_to_not_convert")
+    if not isinstance(entries, list):
+        return False
+    else:
+        pass
+    bare_prefix = stage_prefix.rstrip(".")
+    normalized: list[object] = []
+    for entry in entries:
+        rewritten = runtime_root if entry in (bare_prefix, stage_prefix) else entry
+        if rewritten not in normalized:
+            normalized.append(rewritten)
+        else:
+            pass
+    if normalized == entries:
+        return False
+    else:
+        pass
+    quant_config["modules_to_not_convert"] = normalized
+    return True
+
+
+def rewrite_stage_module_exclusions(model_config: ModelConfig) -> bool:
+    """Apply the stage's module-exclusion rewrite to its writable quant config."""
+    hf_config = getattr(model_config, "hf_config", None)
+    if hf_config is None:
+        return False
+    else:
+        pass
+
+    stage_prefix = resolve_stage_prefix(hf_config)
+    runtime_root = _STAGE_RUNTIME_ROOT_BY_ARCH.get(
+        (getattr(hf_config, "architectures", None) or [""])[0]
+    )
+    if not stage_prefix or not runtime_root:
+        return False
+    else:
+        pass
+
+    loaded = load_writable_quant_config(hf_config)
+    if loaded is None:
+        return False
+    else:
+        pass
+    owner, metadata_key, quant_config, needs_writeback = loaded
+    if not normalize_stage_module_exclusions(quant_config, stage_prefix, runtime_root):
+        return False
+    else:
+        pass
+    if needs_writeback:
+        setattr(owner, metadata_key, quant_config)
+    else:
+        pass
+    return True
+
+
 def normalize_quant_config(model_config: ModelConfig) -> None:
     """Strip the active stage's checkpoint prefix from the quant config"""
     hf_config = getattr(model_config, "hf_config", None)
@@ -347,7 +633,8 @@ def normalize_quant_config(model_config: ModelConfig) -> None:
 
     blocks_changed = normalize_block_name_to_quantize(quant_config, stage_prefix)
     extra_changed = normalize_extra_config_keys(quant_config, stage_prefix)
-    if not (blocks_changed or extra_changed):
+    names_changed = normalize_compressed_tensors_names(quant_config, stage_prefix)
+    if not (blocks_changed or extra_changed or names_changed):
         return
     else:
         pass

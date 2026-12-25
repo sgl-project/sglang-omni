@@ -1,0 +1,37 @@
+{
+  "name": "history-settings-export",
+  "kind": "history-settings",
+  "history_settings": {
+    "open": true,
+    "directory": "~/Custom Recordings",
+    "missing_notice": "",
+    "can_use_default": true,
+    "usage_text": "2 段录音，2 KB",
+    "can_delete": false,
+    "can_export": false,
+    "recording_scopes": [
+      "全部录音",
+      "仅转录"
+    ],
+    "recording_scope": "全部录音",
+    "text_scopes": [
+      "全部记录",
+      "仅转录"
+    ],
+    "text_scope": "全部记录",
+    "text_formats": [
+      "Markdown",
+      "JSONL"
+    ],
+    "text_format": "Markdown",
+    "text_busy": false,
+    "busy": true,
+    "busy_label": "正在导出录音… 2 / 3",
+    "progress": 0.6666666666666666,
+    "can_cancel": true,
+    "prune_ask": false,
+    "prune_prompt": "",
+    "prune_detail": "",
+    "delete_audio_ask": false
+  }
+}

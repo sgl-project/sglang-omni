@@ -1,0 +1,100 @@
+{
+  "name": "feature-models-none",
+  "kind": "feature",
+  "feature": {
+    "feature": "transcribe",
+    "prefix": "tr",
+    "title": "Transcribe",
+    "caption": "Speak, and it’s typed where your cursor is",
+    "shortcuts": {
+      "prefix": "tr",
+      "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
+      "hotkeys_installed": true
+    },
+    "models": {
+      "prefix": "tr",
+      "before": [
+        {
+          "key": "tr-no-asr",
+          "text": "Transcribe needs a speech model",
+          "note": "Download one, and your voice stays on this device",
+          "warning": true,
+          "action": "models",
+          "action_label": "Choose a model…"
+        }
+      ],
+      "after": [
+        {
+          "key": "tr-no-llm",
+          "text": "Your words are typed as heard",
+          "note": "Connect an AI service to remove ums and false starts",
+          "warning": false,
+          "action": "language",
+          "action_label": "Set up…"
+        }
+      ],
+      "asr_label": "Speech model for Transcribe",
+      "llm_label": "AI service for Transcribe",
+      "asr": {
+        "value": "Automatic",
+        "options": [
+          {
+            "label": "Automatic",
+            "value": "",
+            "custom": false
+          }
+        ],
+        "disabled": true
+      },
+      "llm": {
+        "value": "Automatic",
+        "options": [
+          {
+            "label": "Automatic",
+            "value": "",
+            "custom": false
+          }
+        ],
+        "disabled": true
+      },
+      "cleanup": {
+        "enhance": true,
+        "cleanup": true,
+        "structure": false,
+        "when": {
+          "value": "Fastest",
+          "options": [
+            {
+              "label": "Fastest",
+              "value": "ahead",
+              "custom": false,
+              "note": "The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests."
+            },
+            {
+              "label": "Balanced",
+              "value": "turns",
+              "custom": false,
+              "note": "Sends each sentence once you finish it. Fewer requests; the result comes a little later."
+            },
+            {
+              "label": "After you stop",
+              "value": "stop",
+              "custom": false,
+              "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."
+            }
+          ],
+          "disabled": false
+        }
+      }
+    },
+    "prompt": {
+      "target_warning": false,
+      "cleanup": false,
+      "card": {
+        "show": false,
+        "size": 0
+      }
+    },
+    "lab_note": "Your voice, typed where your cursor is"
+  }
+}

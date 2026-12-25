@@ -1,0 +1,104 @@
+{
+  "name": "history-detail-translate-speech",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "translate",
+    "query": "",
+    "tabs": [
+      "全部",
+      "转录",
+      "翻译",
+      "提问"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [
+      {
+        "id": "history-translated",
+        "title": "晚上好",
+        "failed_title": false,
+        "meta": "翻译，在 Notes，5 分钟前 · 未输入",
+        "selected": true,
+        "copy_text": "晚上好",
+        "raw_copy_text": "good evening",
+        "can_reveal": true,
+        "retry": {
+          "available": true,
+          "wanted": false,
+          "active": false,
+          "label": "重新识别",
+          "disabled": false,
+          "stage": "",
+          "stage_text": ""
+        }
+      }
+    ],
+    "detail": {
+      "id": "history-translated",
+      "meta": "翻译，在 Notes，5 分钟前",
+      "text_blocks": [
+        {
+          "key": "hist-result",
+          "copy_label": "复制结果",
+          "text": "晚上好",
+          "formatted": true
+        },
+        {
+          "key": "hist-said",
+          "title": "你说",
+          "copy_label": "复制识别原文",
+          "text": "good evening"
+        }
+      ],
+      "note": "由 Fixture speech model 识别，由 Fixture language model 翻译，用时 1.2 s",
+      "copy_text": "晚上好",
+      "can_reveal": true,
+      "retry": {
+        "available": true,
+        "wanted": false,
+        "active": false,
+        "label": "重新识别",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "facts": [
+        {
+          "label": "时间",
+          "value": "1月2日 14:59"
+        },
+        {
+          "label": "目标语言",
+          "value": "简体中文"
+        },
+        {
+          "label": "应用规则",
+          "value": "Fixture rule（网站）"
+        },
+        {
+          "label": "音效",
+          "value": "已滤除低频嗡声"
+        },
+        {
+          "label": "录音",
+          "value": "7.5 s，送去识别 2.5 s"
+        },
+        {
+          "label": "识别",
+          "value": "850 ms"
+        },
+        {
+          "label": "翻译中",
+          "value": "1.2 s"
+        },
+        {
+          "label": "总计",
+          "value": "2.4 s"
+        }
+      ]
+    }
+  }
+}

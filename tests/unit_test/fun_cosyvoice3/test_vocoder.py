@@ -37,6 +37,10 @@ from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
+from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
+    CublasFlagSetter,
+    cublas_flags,
+)
 from tests.unit_test.fun_cosyvoice3.test_flow_batch import FakeFlow as _PackedFlow
 
 HIFT_ROUNDING_ATOL = 1e-6
@@ -198,7 +202,7 @@ def test_packed_dit_compile_warmup_failure_fails_startup() -> None:
     assert leftover_batches == []
 
 
-def test_mps_hift_adapter_moves_f0_to_cpu_before_float64() -> None:
+def test_cpu_f0_hift_adapter_moves_f0_to_cpu_before_float64() -> None:
     calls = []
 
     class Predictor:
@@ -217,7 +221,7 @@ def test_mps_hift_adapter_moves_f0_to_cpu_before_float64() -> None:
 
     hift = SimpleNamespace(f0_predictor=Predictor())
 
-    stages.MpsHiFTAdapter(hift, "mps")
+    stages.CpuF0HiFTAdapter(hift, "mps")
 
     assert calls == [
         ((), {"device": "cpu"}),
@@ -442,6 +446,14 @@ def test_cosyvoice3_vocoder_prepare_and_store_audio_payload() -> None:
         flow_prompt_speech_token=torch.tensor([[5]], dtype=torch.int32),
         flow_embedding=torch.ones(1, 192),
         flow_prompt_speech_feat=reference_features,
+        spec_tokens_details={
+            "spec_accept_rate": 0.5,
+            "spec_accept_length": 2.0,
+            "spec_num_correct_drafts": 1,
+            "spec_num_proposed_drafts": 2,
+            "spec_verify_ct": 1,
+            "spec_correct_drafts_histogram": [0, 1],
+        },
     )
     payload = make_payload(state)
 
@@ -470,6 +482,7 @@ def test_cosyvoice3_vocoder_prepare_and_store_audio_payload() -> None:
     )
     assert result.sample_rate == 24000
     assert result.modality == "audio"
+    assert result.spec_tokens_details == state.spec_tokens_details
 
 
 def test_cosyvoice3_vocoder_rejects_payload_without_audio_codes() -> None:
@@ -1033,7 +1046,7 @@ def prepare_vocoder_startup(
     monkeypatch.setattr(
         stages,
         "load_cosyvoice3_flow_hift",
-        lambda checkpoint_dir, device, fp16, autocast_dtype, enable_flow_estimator_trt=False: (
+        lambda checkpoint_dir, device, fp16, autocast_dtype, enable_flow_estimator_trt=False, load_vocoder_only=False: (
             loaded_flow,
             FakeHiFT(),
         ),
@@ -1332,6 +1345,7 @@ def test_onnx_intra_op_threads_reaches_both_encoders(monkeypatch) -> None:
         def load_weights(self, weights) -> None:
             del weights
 
+    monkeypatch.setattr(engine_builder.os, "cpu_count", lambda: 8)
     monkeypatch.setattr(engine_builder, "SpeechTokenizerV3", fake_tokenizer)
     monkeypatch.setattr(engine_builder, "SpeakerEncoder", fake_encoder)
     monkeypatch.setattr(engine_builder, "CosyVoice3Tokenizer", lambda path: object())
@@ -1567,17 +1581,26 @@ def test_a_pool_of_the_prefix_warmup_blocks_runs_both_warmup_hops(
         "engine_headroom_bytes",
         "expected_share_ceiling_bytes",
         "expected_headroom_bytes",
+        "step_options",
     ),
     [
-        (None, None, 3 * 2**29, None, 3 * 2**29),
-        (2.0, None, 3 * 2**29, None, 3 * 2**29),
-        (None, 0.5, 3 * 2**29, 2**30 + 2**33, 3 * 2**29),
+        (None, None, 3 * 2**29, None, 3 * 2**29, {}),
+        (
+            2.0,
+            None,
+            3 * 2**29,
+            None,
+            3 * 2**29,
+            {"generated_tokens_per_row": 1500},
+        ),
+        (None, 0.5, 3 * 2**29, 2**30 + 2**33, 3 * 2**29, {}),
         (
             None,
             None,
             0,
             None,
             int(2**33 * (1 - FunCosyVoice3EngineBuilder.mem_fraction_static)),
+            {},
         ),
     ],
 )
@@ -1588,6 +1611,7 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
     engine_headroom_bytes: int,
     expected_share_ceiling_bytes: int | None,
     expected_headroom_bytes: int,
+    step_options: dict[str, int],
 ) -> None:
     """A declared share's baseline counted memory an earlier stage had freed but the
     allocator still cached, so the pool took that memory beyond the share."""
@@ -1669,10 +1693,14 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
         flow_batch_admission_frames=3,
         enable_dit_torch_compile=False,
         total_gpu_memory_fraction=vocoder_fraction,
+        **step_options,
     )
 
+    expected_tokens = step_options.get(
+        "generated_tokens_per_row", FunCosyVoice3EngineBuilder.context_length
+    )
     assert events == [
-        ("measure", (4, FunCosyVoice3EngineBuilder.context_length)),
+        ("measure", (4, expected_tokens)),
         (
             "pool",
             (
@@ -1713,7 +1741,9 @@ def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
         fp16: bool,
         autocast_dtype: torch.dtype | None,
         enable_flow_estimator_trt: bool,
+        load_vocoder_only: bool,
     ) -> tuple[stages.FunCosyVoice3Flow, FakeHiFT]:
+        assert not load_vocoder_only
         loaded_bytes.append(load_bytes)
         return flow, FakeHiFT()
 
@@ -1962,10 +1992,10 @@ def make_causal_hift(voiced_threshold: float) -> torch.nn.Module:
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_hift_step_matches_the_whole_history_chain(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
     voiced_threshold = 10.0
     hift = make_causal_hift(voiced_threshold)
     vocoder = stages.CosyVoice3Vocoder(HiftFlowStub(), hift)
@@ -2019,10 +2049,10 @@ def test_hift_step_matches_the_whole_history_chain(
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("is_final", [False, True])
 def test_hift_step_window_equals_the_whole_history_call(
-    monkeypatch: pytest.MonkeyPatch, is_final: bool
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter, is_final: bool
 ) -> None:
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
     vocoder = stages.CosyVoice3Vocoder(HiftFlowStub(), make_causal_hift(10.0))
     torch.manual_seed(1)
     mel = torch.randn(1, 80, 300, device="cuda") * 3
@@ -2052,11 +2082,11 @@ def test_hift_step_window_equals_the_whole_history_call(
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_hift_step_final_equals_its_own_call_beside_finals_of_other_widths(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
     """Each final's samples and cursor equal its own call, whatever it shares a step with and in which order."""
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
     vocoder = stages.CosyVoice3Vocoder(HiftFlowStub(), make_causal_hift(10.0))
     torch.manual_seed(1)
     samples_per_frame = vocoder.hift_samples_per_mel_frame
@@ -2162,9 +2192,9 @@ def test_vocoder_leaves_hift_unpatched_off_nvidia(
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_vocoder_spectra_match_cosyvoice_without_a_host_wait(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
     hift = make_causal_hift(10.0)
     stages.CosyVoice3Vocoder(HiftFlowStub(), hift)
     decode = hift.decode
@@ -2266,10 +2296,10 @@ def test_patched_sine_source_matches_cosyvoice_without_a_host_wait() -> None:
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("finalize", [False, True])
 def test_channels_last_decode_matches_cosyvoice_decode(
-    monkeypatch: pytest.MonkeyPatch, finalize: bool
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter, finalize: bool
 ) -> None:
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
     hift = make_causal_hift(10.0)
     reference_hift = copy.deepcopy(hift)
     stages.CosyVoice3Vocoder(HiftFlowStub(), hift)
@@ -2288,10 +2318,10 @@ def test_channels_last_decode_matches_cosyvoice_decode(
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_hift_decode_replay_equals_each_rows_own_decode(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
     hift = make_causal_hift(10.0)
     vocoder = stages.CosyVoice3Vocoder(HiftFlowStub(), hift)
     samples_per_frame = vocoder.hift_samples_per_mel_frame
@@ -2325,10 +2355,10 @@ def test_hift_decode_replay_equals_each_rows_own_decode(
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_hift_step_through_the_decode_graphs_equals_the_eager_step(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
     vocoder = stages.CosyVoice3Vocoder(HiftFlowStub(), make_causal_hift(10.0))
     samples_per_frame = vocoder.hift_samples_per_mel_frame
     device = torch.device("cuda", torch.cuda.current_device())

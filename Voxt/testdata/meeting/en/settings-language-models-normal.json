@@ -1,0 +1,357 @@
+{
+  "name": "settings-language-models-normal",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/language-models",
+    "shown_path": "/settings/language-models",
+    "sections": [
+      {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "shortcuts",
+        "title": "Shortcuts",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
+        "id": "appearance",
+        "title": "Appearance",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "privacy",
+        "title": "Privacy",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "History and storage",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "about",
+        "title": "About",
+        "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
+      }
+    ],
+    "language_models": {
+      "cards": {
+        "kind": "llm",
+        "groups": [
+          {
+            "key": "remote-here",
+            "title": "On this Mac",
+            "caption": "Free, and the text stays on this Mac.",
+            "cards": [
+              {
+                "kind": "llm",
+                "id": "ollama",
+                "account": "llm.ollama",
+                "name": "Ollama",
+                "model": "qwen3",
+                "where": "",
+                "configured": false,
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "omlx",
+                "account": "llm.omlx",
+                "name": "oMLX",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "lmstudio",
+                "account": "llm.lmstudio",
+                "name": "LM Studio",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              }
+            ]
+          },
+          {
+            "key": "remote-online",
+            "title": "Online services",
+            "cards": [
+              {
+                "kind": "llm",
+                "id": "anthropic",
+                "account": "llm.anthropic",
+                "name": "Anthropic",
+                "model": "claude-haiku-5-5",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "gemini",
+                "account": "llm.gemini",
+                "name": "Google Gemini",
+                "model": "gemini-2.5-flash",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "openai",
+                "account": "llm.openai",
+                "name": "OpenAI",
+                "model": "gpt-4.1-mini",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "deepseek",
+                "account": "llm.deepseek",
+                "name": "DeepSeek",
+                "model": "deepseek-flash",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "openrouter",
+                "account": "llm.openrouter",
+                "name": "OpenRouter",
+                "model": "openai/gpt-4.1-mini",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "xai",
+                "account": "llm.xai",
+                "name": "xAI",
+                "model": "grok-4-1-fast-non-reasoning",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "zhipu",
+                "account": "llm.zhipu",
+                "name": "Zhipu GLM",
+                "model": "glm-4.5-air",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "volcengine",
+                "account": "llm.volcengine",
+                "name": "Volcengine Ark (Doubao)",
+                "model": "doubao-seed-2-0-pro-260215",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "moonshot",
+                "account": "llm.moonshot",
+                "name": "Moonshot (Kimi)",
+                "model": "kimi-k2.5",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "minimax",
+                "account": "llm.minimax",
+                "name": "MiniMax",
+                "model": "MiniMax-M2.5",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "dashscope",
+                "account": "llm.dashscope",
+                "name": "Qwen (Alibaba Cloud Model Studio)",
+                "model": "qwen-plus",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "stepfun",
+                "account": "llm.stepfun",
+                "name": "StepFun",
+                "model": "step-3.5-flash",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "mimo",
+                "account": "llm.mimo",
+                "name": "Xiaomi MiMo",
+                "model": "mimo-v2.5-pro",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "codex",
+                "account": "llm.codex",
+                "name": "ChatGPT (Codex)",
+                "model": "gpt-6.1-sol",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "custom",
+                "account": "llm.custom",
+                "name": "Custom (OpenAI-compatible)",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

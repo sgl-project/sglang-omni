@@ -1,0 +1,244 @@
+{
+  "name": "appenhance-url-duplicate",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "已开启",
+    "selected": "g-code",
+    "groups": [
+      {
+        "id": "g-chat",
+        "name": "Team chat",
+        "summary": "Slack、WeChat",
+        "enabled": true,
+        "selected": false,
+        "matches": true
+      },
+      {
+        "id": "g-code",
+        "name": "Code review",
+        "summary": "github.com、gitlab.com/acme/*",
+        "enabled": true,
+        "selected": true,
+        "matches": false
+      },
+      {
+        "id": "g-work",
+        "name": "Work browser",
+        "summary": "Google Chrome",
+        "enabled": false,
+        "selected": false,
+        "matches": false
+      }
+    ],
+    "detail": {
+      "id": "g-code",
+      "name": "Code review",
+      "enabled": true,
+      "prompt": "Code review comments: keep identifiers as said, wrap code in backticks.",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "转录",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "翻译",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "提问",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "github.com",
+          "canonical": "匹配 github.com/*"
+        },
+        {
+          "text": "gitlab.com/acme/*"
+        }
+      ],
+      "url_input": "GitHub.com/",
+      "url_error": "这条规则里已经有它了",
+      "auto_key": {
+        "options": [
+          {
+            "label": "不按键",
+            "value": ""
+          },
+          {
+            "label": "回车",
+            "value": "Return"
+          },
+          {
+            "label": "⌘回车",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧回车",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃回车",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥回车",
+            "value": "Option+Return"
+          },
+          {
+            "label": "自定义…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "不按键",
+        "custom_label": "自定义…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Code review",
+      "where": "github.com、gitlab.com/acme/*",
+      "use": "转录、提问",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "“Code review comments: keep identifiers as said, wrap code in backticks.”"
+        },
+        {
+          "name": "用于",
+          "text": "转录、提问"
+        },
+        {
+          "name": "AI 整理",
+          "text": "和转录一样"
+        },
+        {
+          "name": "然后按",
+          "text": "不按键"
+        },
+        {
+          "name": "规则",
+          "text": "已开启"
+        }
+      ]
+    },
+    "editor": {
+      "id": "g-code",
+      "name": "Code review",
+      "enabled": true,
+      "prompt": "Code review comments: keep identifiers as said, wrap code in backticks.",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "转录",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "翻译",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "提问",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "github.com",
+          "canonical": "匹配 github.com/*"
+        },
+        {
+          "text": "gitlab.com/acme/*"
+        }
+      ],
+      "url_input": "GitHub.com/",
+      "url_error": "这条规则里已经有它了",
+      "auto_key": {
+        "options": [
+          {
+            "label": "不按键",
+            "value": ""
+          },
+          {
+            "label": "回车",
+            "value": "Return"
+          },
+          {
+            "label": "⌘回车",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧回车",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃回车",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥回车",
+            "value": "Option+Return"
+          },
+          {
+            "label": "自定义…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "不按键",
+        "custom_label": "自定义…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Code review",
+      "where": "github.com、gitlab.com/acme/*",
+      "use": "转录、提问",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "“Code review comments: keep identifiers as said, wrap code in backticks.”"
+        },
+        {
+          "name": "用于",
+          "text": "转录、提问"
+        },
+        {
+          "name": "AI 整理",
+          "text": "和转录一样"
+        },
+        {
+          "name": "然后按",
+          "text": "不按键"
+        },
+        {
+          "name": "规则",
+          "text": "已开启"
+        }
+      ],
+      "heading": "Code review",
+      "sub": "使用github.com、gitlab.com/acme/*时生效",
+      "prompt_placeholder": "例如：这是团队聊天，简短随意，不要问候语和落款"
+    },
+    "apps": {
+      "group_id": "g-code",
+      "title": "“Code review”的 App 和网站",
+      "loading": false,
+      "rows": null,
+      "has_catalog": false,
+      "no_matches": false,
+      "query": "",
+      "bundle_input": ""
+    }
+  }
+}

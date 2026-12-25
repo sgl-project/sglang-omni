@@ -1,0 +1,101 @@
+{
+  "name": "history-detail-sound-both-unchanged",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "transcribe",
+    "query": "",
+    "tabs": [
+      "All",
+      "Transcribe",
+      "Translate",
+      "Ask"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [
+      {
+        "id": "history-inserted",
+        "title": "Weekly plan",
+        "failed_title": false,
+        "meta": "Transcribe in Notes, 5 min ago",
+        "selected": true,
+        "copy_text": "Weekly plan\nI'll send the new agenda tonight.",
+        "raw_copy_text": "weekly plan\nI'll send the new agenda tonight",
+        "can_reveal": true,
+        "retry": {
+          "available": true,
+          "wanted": false,
+          "active": false,
+          "label": "Transcribe again",
+          "disabled": false,
+          "stage": "",
+          "stage_text": ""
+        }
+      }
+    ],
+    "detail": {
+      "id": "history-inserted",
+      "meta": "Transcribe in Notes, 5 min ago",
+      "text_blocks": [
+        {
+          "key": "hist-result",
+          "copy_label": "Copy result",
+          "text": "Weekly plan\nI'll send the new agenda tonight.",
+          "formatted": true
+        },
+        {
+          "key": "hist-said",
+          "title": "You said",
+          "copy_label": "Copy recognised text",
+          "text": "weekly plan\nI'll send the new agenda tonight"
+        }
+      ],
+      "note": "Heard by Fixture speech model, polished by Fixture language model in 1.2 s",
+      "copy_text": "Weekly plan\nI'll send the new agenda tonight.",
+      "can_reveal": true,
+      "retry": {
+        "available": true,
+        "wanted": false,
+        "active": false,
+        "label": "Transcribe again",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "transcript": true,
+      "facts": [
+        {
+          "label": "Time",
+          "value": "Jan 2 14:59"
+        },
+        {
+          "label": "App rule",
+          "value": "Fixture rule (app)"
+        },
+        {
+          "label": "Sound",
+          "value": "Hum filtered, volume unchanged"
+        },
+        {
+          "label": "Recording",
+          "value": "7.5 s, 2.5 s sent"
+        },
+        {
+          "label": "Hearing",
+          "value": "850 ms"
+        },
+        {
+          "label": "Polishing",
+          "value": "1.2 s"
+        },
+        {
+          "label": "Total",
+          "value": "2.4 s"
+        }
+      ]
+    }
+  }
+}

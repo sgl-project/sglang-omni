@@ -1,8 +1,7 @@
 # Fun-CosyVoice3
 
 [Fun-CosyVoice3-0.5B](https://huggingface.co/FunAudioLLM/Fun-CosyVoice3-0.5B-2512) is a lightweight text-to-speech model (0.5B parameters) from the FunAudioLLM team at Alibaba.
-It uses a Qwen2.5-0.5B backbone with FSQ speech tokens (vocab = 6561 + 200 special tokens), conditioned on a CAMPPlus speaker embedding and prompt speech tokens extracted via an ONNX
-speech tokenizer. It supports zero-shot voice cloning, cross-lingual synthesis, and instruction-based style control. The model produces 24 kHz speech at a rate of 25 Hz token frame rate through the `preprocessing → tts_engine → vocoder` pipeline and the OpenAI-compatible `/v1/audio/speech` endpoint.
+It uses a Qwen2.5-0.5B backbone with FSQ speech tokens (vocab = 6561 + 200 special tokens), conditioned on a CAMPPlus speaker embedding and prompt speech tokens extracted by S3. It supports zero-shot voice cloning, cross-lingual synthesis, and instruction-based style control. The model produces 24 kHz speech at a rate of 25 Hz token frame rate through the `preprocessing → tts_engine → vocoder` pipeline and the OpenAI-compatible `/v1/audio/speech` endpoint.
 
 ## Prerequisites
 
@@ -31,7 +30,7 @@ export PYTHONPATH="${COSYVOICE_PATH}:${COSYVOICE_PATH}/third_party/Matcha-TTS:$P
 
 **Do not** run `pip install -r requirements.txt` from the CosyVoice checkout. That file pins `torch`, `torchaudio`, `transformers`, and `diffusers` versions that conflict with the `sglang-omni` core pins. Only the `fun-cosyvoice3` extra above and the two `PYTHONPATH` entries are needed; the CosyVoice Flow and HiFT modules import fine against the `sglang-omni` versions of those shared packages.
 
-The checkpoint includes ONNX models for the speech tokenizer and speaker encoder, which use the `onnxruntime` already pinned in `sglang-omni`'s core dependencies.
+On NVIDIA GPUs, the PyTorch server reads weights directly from `speech_tokenizer_v3.onnx` and `campplus.onnx` with the `onnx` package in the extra. Each new reference is decoded once at its original sampling rate. At startup, the server captures both 16 kHz feature extractors and their encoders in PyTorch CUDA graphs. The CPU prepares the 24 kHz Flow prompt in parallel. Use the original checkpoint, including both ONNX files. Small floating-point differences from ONNX Runtime can change speech tokens near a quantization threshold.
 
 Download the checkpoint:
 
@@ -108,9 +107,66 @@ The native server differs from the CUDA server in that:
 - Started with `--model-name`, it returns 404 for any other `model`; without that flag, `model` is ignored, as on CUDA.
 - Errors are `{"detail": "..."}`. Requests run one at a time and `--max-queued-requests` (default 2) more wait; the rest get 503. A request not finished `--request-timeout-s` (default 600) seconds after it arrives is cancelled with 504, or its stream ends early, and so is one whose client disconnects. A request body over 32 MiB returns 413.
 
+The speech tokenizer's 968 MB of weights are loaded only to encode a reference that is not among the last 16 encoded, and freed after it, so a server that clones no new voice does not hold them. On an Apple M5 Max (128 GB, macOS 27.2, MLX 0.32.5), this lowers the server's idle footprint from 2.33 GB to 1.36 GB and its peak over a mixed sequence of eight requests from 2.90 GB to 2.50 GB, with identical output. A new reference adds about 30 ms to the first audio (about 70 ms when the tokenizer's file is no longer in the page cache), and a repeated one saves about 25 ms. On an Apple M4 MacBook Air (32 GB), a new reference adds about 40 ms, or 0.3 s when the file is no longer in the page cache, and a repeated one saves about 50 ms.
+
 Measured on an Apple M5 (24 GB, macOS 26.3.1), warm, over 8 utterances (76 s of audio): 0.2 s load, real-time factor 0.33, about 2.4 GB peak MLX memory (3.2 GB with a reference). With the same speech tokens, the legacy Python MLX implementation from [#1964](https://github.com/sgl-project/sglang-omni/pull/1964) takes RTF 0.36 on the same MLX build. Transcribed back with Qwen3-ASR-1.7B-8bit, 16 English corpus sentences give 0.62% WER and 16 Chinese ones 0.97% CER. Against the official ONNX front end, the native one gives identical reference speech tokens on 20 of 20 corpus clips (speaker embedding cosine 0.99999, prompt mel within 7e-4), and with the same seed identical cloned speech tokens; cloned output transcribes at 1.03% WER (English) and 5.83% CER (Chinese, mostly digits and Latin names), the same with either front end. Mac CI checks seven seeded requests' speech tokens (English, Chinese, Chinese with instructions, a `max_new_tokens` cap, the default length limit, an English clone and a cross-lingual clone) against `sglang_omni_mlx/native/ci/model_golden/fun-cosyvoice3-0.5b-2512.json`, and on every chip the mel of two of them vocoded from the recorded tokens, within a tolerance.
 
-For Intel GPUs, follow the [Fun-CosyVoice3 XPU recipe](../get_started/installation_xpu.md#fun-cosyvoice3-text-to-speech-single-xpu).
+Both `cosyvoice3_server` and `cosyvoice3_synthesize` also accept `--draft-model-path DIR [--draft-bits 4|6|8] [--draft-policy adaptive|fixed]` to run the Apache-2.0 DSpark draft [`wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark) (`695fbc9d88a99389cbe70a26b81c5fc404dcc83a`), verifying 7 proposed speech tokens per step against the target's exact distribution (including stop suppression, repetition penalty, top-k/top-p and the 10-token repetition-aware redraw). Measured on an Apple M4 (16 GB) with interleaved A/B/B/A runs on fresh processes under default sampling, `--draft-bits 4 --draft-policy fixed` lowers warm 6-utterance English+Chinese `cosyvoice3_server` end-to-end RTF from 0.272 to 0.245 (1.11x, startup 0.98 s to 1.13 s) and raises `cosyvoice3_synthesize` LLM throughput from 258 to 428 tokens/s (1.66x, 3.04 tokens/round, end-to-end RTF 0.286 to 0.244, 1.95 GB to 2.09 GB peak MLX memory).
+
+For Intel GPUs, follow the [Fun-CosyVoice3 XPU recipe](../other_platforms/installation_xpu.md#fun-cosyvoice3-text-to-speech-single-xpu). On Intel XPU the stage also serves its DSpark draft by default; see [speculative decoding on XPU](../other_platforms/installation_xpu.md#speculative-decoding-dflash-and-dspark-drafts).
+
+## Intel CPU
+
+On Intel Xeon CPUs, install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md). The CPU requirements manifest has no `fun-cosyvoice3` extra and omits some core dependencies it imports, so install them directly, then install SoX and clone CosyVoice with its Matcha-TTS submodule as in [Prerequisites](#prerequisites):
+
+```bash
+uv pip install conformer==0.3.2 HyperPyYAML==1.2.3 pyworld==0.3.4 "setuptools<80" \
+  wetext==0.0.4 inflect==7.3.1 gdown==5.1.0 wget==3.2 lightning==2.6.5 matplotlib hydra-core x-transformers diffusers==0.37.0 openai-whisper==20250625
+```
+
+Serve with the CPU engine and the DiT eager:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --vocoder.factory.enable_dit_torch_compile false \
+  --port 8000
+```
+
+On CPU the `tts_engine` decodes without graphs or the DSpark draft, and the vocoder runs the padded DiT without Flow graphs or the prefix cache. The compiled DiT also serves correctly on CPU, but its warmup makes the server take about twice as long to start with no measured latency gain, so the command above turns it off. It has been validated on an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0.
+
+## Ascend NPU
+
+On Ascend NPU, prepare the software stack and SGLang as described in the
+[Ascend NPU installation guide](../other_platforms/installation_npu.md), then
+install the Fun-CosyVoice3 extra with the repository installer:
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+bash scripts/npu/install_npu.sh --extras fun-cosyvoice3
+```
+
+Install SoX and clone CosyVoice with its Matcha-TTS submodule as in
+[Prerequisites](#prerequisites); the editable install there uses the CUDA
+requirements manifest on Linux, so use the installer above instead.
+
+Then serve with the NPU example configuration:
+
+```bash
+sgl-omni serve \
+  --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --config examples/configs/fun_cosyvoice3_0_5b_npu.yaml \
+  --port 8000
+```
+
+That example keeps the three stages colocated on one card with `attention_backend: ascend` and 16 concurrent requests. It has been validated on Ascend910_9362 with PyTorch 2.10.0, torch_npu 2.10.0.post6, and SGLang 0.5.23.
+
+Two paths differ from CUDA on this platform:
+
+- The DiT backbone stays eager. Inductor's value-range analysis fails while compiling its dynamic shapes, so the backbone cannot be `torch.compile`d here.
+- Decode graphs stay on. The pipeline exports `PER_STREAM_QUEUE=1` before the stage process starts; with a shared host task queue a graph replay can overlap the update that rebinds KV lengths, and a multi-row decode bucket stalls after its first step. Any other value brings that deadlock back, so an override must be paired with `disable_cuda_graph: true`, or with both `cuda_graph_max_bs: 1` and `max_running_requests: 1`. That single-row workaround only covers the queue setting; `TASK_QUEUE_ENABLE=2` or `ASCEND_LAUNCH_BLOCKING=1` still fails capture. Startup rejects NPU decode graphs above one row with any other queue setting instead of hanging after the first batch.
+
+HiFT's F0 branch also runs on the CPU, because Ascend has no float64 kernel; the rest of the vocoder stays on the device.
 
 ## Synthesizing Speech
 
@@ -290,7 +346,7 @@ On the other hand, decrease the admission budget to reduce latency and lower pea
 
 Vocoder configuration controls batching, precision, and acceleration. The scheduler accepts `max_batch_size` (16) and `max_batch_wait_ms` (30) to tune batch assembly. Flow uses `dtype` (bfloat16) for autocast, while HiFT uses `hift_dtype` (float32), independent of Flow; bfloat16 shows no speedup on H200 and reduces fidelity. Buffered Flow CUDA Graphs and DiT `torch.compile` are on by default. The Flow prefix cache keeps the keys and values of each stream's completed frames for its later hops. It takes the GPU memory left after the TTS engine and the vocoder's other allocations, within the stage's `gpu_memory_fraction` or `total_reserve_bytes` when one is declared. It leaves free the prefix graphs and the largest step the vocoder admits, both measured at startup (the larger of `max_batch_size` streams, each a 30 s reference prompt and the TTS engine's context length of generated tokens, and the largest non-streaming batch that `flow_batch_admission_frames` lets through), and the runtime headroom (`1 - mem_fraction_static` of the GPU memory free before the TTS engine loaded, or before the vocoder loaded in a process without the engine). The cache's size counts its padding block, each stream's convolution context and the allocator's rounding. `flow_prefix_cache_gb` caps that size, a larger value falls back to it with a warning, and `0` turns the cache off. Streaming hops over the Flow prefix cache replay their Euler solve from CUDA graphs captured per frame tier (one at every whole DiT chunk, from a tier holding the shortest hop up to `max_batch_size` rows of the longest hop). A step above the largest tier runs in eager mode, and `enable_flow_prefix_cuda_graph=false` turns the graphs off. A stream's final step replays its whole-history Euler solve from CUDA graphs captured per frame tier with `max_batch_size` row slots, on the prefill graph ladder up to `flow_batch_admission_frames`. A final step above the largest tier runs eagerly, and `enable_flow_whole_history_cuda_graph=false` turns these graphs off. On SM120 the DiT runs FlashAttention 4, the whole-history graphs stay off. When the largest admitted step does not fit on the device, serving runs without the prefix cache. HiFT's decode replays from CUDA graphs captured per row tier, up to `max_batch_size`, and per frame tier, from a first hop's window to a final's. F0 and the sine source stay eager, and a step wider than the largest frame tier decodes eagerly. The graphs need a float32 HiFT on CUDA with Triton, and `enable_hift_cuda_graph=false` turns them off. `enable_flow_estimator_trt` stays opt-in; enabling it turns the DiT compile default off, and enabling both explicitly is rejected.
 
-The TTS engine stage accepts `onnx_intra_op_threads` (16) for the speech tokenizer and speaker encoder ONNX sessions. Preprocessing takes `max_concurrency` (8) to limit concurrent reference conditioning requests.
+The TTS engine stage accepts `onnx_intra_op_threads` (16) on platforms running the reference encoders in ONNX Runtime. It does not control CUDA graph replay. Preprocessing takes `max_concurrency` (8) to limit concurrent reference conditioning requests.
 
 On CUDA the TTS engine replays prompt prefills from full CUDA graphs captured on the prefill batch ladder, which starts at `1` because a prompt that is already cached prefills a single token. The graphs need the `fa3`, `fa4` or `flashinfer` attention backend, and with any other backend the default prefill runs in eager mode. Opt out with `--tts_engine.engine.cuda_graph_backend_prefill disabled`. Declaring `cuda_graph_bs_prefill` keeps the declared list as is.
 
@@ -351,18 +407,52 @@ This result is only demonstrative, since we have further optimization after the 
 
 ### Speculative Decoding
 
-SpeechSpec's DSpark draft [`yuekai/cosyvoice3_llm_dspark`](https://huggingface.co/yuekai/cosyvoice3_llm_dspark) proposes 7 speech tokens per step from three of the LLM's hidden layers, and the LLM verifies them in one forward pass.
+On one CUDA GPU or Intel XPU card, Fun-CosyVoice3 serves with its DSpark draft [`wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark) (Apache-2.0) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins. This holds when the model path that launches, from `--model-path` or a config file, is `FunAudioLLM/Fun-CosyVoice3-0.5B-2512`, with or without an `@<revision>` pin, or a Hugging Face cache snapshot of it. Apple Silicon, Ascend NPUs and other platforms serve without the draft, and so does a copy outside the Hugging Face cache. To serve without the draft, add `--tts_engine.engine.disable_speculative_decoding true`:
 
 ```bash
 sgl-omni serve \
   --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --tts_engine.engine.disable_speculative_decoding true \
+  --port 8000
+```
+
+The draft proposes 7 speech tokens per step from three of the LLM's hidden layers, and the LLM verifies them in one forward pass. It has the shape of SpeechSpec's draft [`yuekai/cosyvoice3_llm_dspark`](https://huggingface.co/yuekai/cosyvoice3_llm_dspark), which states no license, and is trained on English and Chinese voice-cloning requests labelled by this server's own sampler.
+
+SpeechSpec's draft still serves by its path, which stays pinned to the revision it was measured on, `0b1b28dbb751bac3b74eea5dcc11e0570c91563b`:
+
+```bash
+sgl-omni serve \
+  --model-path FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
+  --tts_engine.engine.speculative_algorithm DSPARK \
   --tts_engine.engine.speculative_draft_model_path yuekai/cosyvoice3_llm_dspark \
   --port 8000
 ```
 
-Verification reproduces CosyVoice3's sampler exactly: temperature, top-k/top-p, the repetition penalty, the minimum-length stop mask and the repetition-aware redraw. The speech tokens therefore follow the same distribution as without the draft. A request's `seed` fixes only its first token, because the draft and verify draws come from the process's random generator, so seeded output is not reproducible while the draft is on.
+Gain over the same server without a draft, on one H200 with SGLang 0.5.23 and the default sampling, streamed, 400 SeedTTS utterances per language, two passes per load, A B B A on fresh servers. Each draft ran on its own GPU of one node against its own server without a draft, with [`examples/configs/fun_cosyvoice3_dspark.yaml`](../../examples/configs/fun_cosyvoice3_dspark.yaml) or the same file naming SpeechSpec's path, and `tts/seedtts-zh` for Chinese. The sweep runs on the one GPU in `CUDA_VISIBLE_DEVICES` and ends every process left on it after each leg, so pick a GPU nothing else uses:
 
-LLM speech-token throughput without the vocoder (Seed-TTS zh, 2,020 utterances, one H200 141GB with SGLang 0.5.22, target and draft on FA3, each batch run to completion), with the default sampling and about 3.0 tokens accepted per verify:
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m benchmarks ab tts/seedtts-en \
+  --draft-config examples/configs/fun_cosyvoice3_dspark.yaml \
+  --output-dir results/fun_cosyvoice3_dspark_en \
+  --repeats 2 --max-samples 400 -- --stream
+```
+
+Each language and draft's `sweep.json` and `summary.md` are in [`evals/2026-11-16_h200`](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark/tree/de7228f28739fd63086fbe461b7694cd0ec5be2a/evals/2026-11-16_h200) of the draft's repository:
+
+| Language | Draft | Concurrency 1 | 2 | 4 | 8 | 16 | Accepted per verify |
+|---|---|---:|---:|---:|---:|---:|---:|
+| English | This draft | 1.41x | 1.42x | 1.35x | 1.29x | 1.19x | 2.95 |
+| English | SpeechSpec | 1.15x | 1.14x | 1.13x | 1.11x | 1.08x | 2.21 |
+| Chinese | This draft | 1.54x | 1.51x | 1.43x | 1.36x | 1.22x | 3.10 |
+| Chinese | SpeechSpec | 1.47x | 1.44x | 1.39x | 1.31x | 1.21x | 2.98 |
+
+In its own throughput this draft is 10–25% faster than SpeechSpec's on English and 1–4% on Chinese. In this sweep, first audio p95 is within 5% of no draft from 1 to 16 requests with either draft; with this one it is at most 1.9% higher on English and 4.2% on Chinese. At 16 requests that margin is thin: an [earlier sweep](https://huggingface.co/wilsonzheng0327/Fun-CosyVoice3-0.5B-2512-dspark/tree/de7228f28739fd63086fbe461b7694cd0ec5be2a/evals/2026-11-14_h200) with the same command measured 6.0% higher on English with this draft and 5.4% on Chinese with SpeechSpec's, while from 1 to 8 requests neither sweep is more than 1.8% higher with either draft. English WER with this draft is 1.21–1.43% across loads, with one 1.92% pass at 2 requests, against 1.10–1.36% without a draft; Chinese CER is 0.18–0.29% against 0.20–0.27%.
+
+Send `return_spec_tokens_details: true` with a speech request to get its acceptance statistics. Buffered audio adds `X-SGLang-Omni-Spec-Accept-Length`, `X-SGLang-Omni-Spec-Accept-Rate`, `X-SGLang-Omni-Spec-Num-Correct-Drafts`, `X-SGLang-Omni-Spec-Num-Proposed-Drafts` and `X-SGLang-Omni-Spec-Verify-Ct` headers; the SSE `speech.audio.done` event and the raw PCM outcome from `GET /v1/audio/speech/{request_id}` carry `sglext.spec_tokens_details`, which also holds the per-verify histogram. `spec_accept_length` is speech tokens per verify, including the token sampled at prefill, so it can read higher than the scheduler log's `accept len`, which counts only verified tokens. `spec_accept_rate` and `spec_num_proposed_drafts`, and their headers, are left out when no drafts were proposed or the draft width is adaptive.
+
+Verification reproduces CosyVoice3's sampler exactly: temperature, top-k/top-p, the repetition penalty, the minimum-length stop mask and the repetition-aware redraw. The speech tokens therefore follow the same distribution as without the draft. A request's `seed` fixes every draft and verify draw, so a seeded request reproduces its speech tokens while the draft is on; they differ from the tokens the same seed gives without the draft, which samples differently.
+
+With SpeechSpec's draft, LLM speech-token throughput without the vocoder (Seed-TTS zh, 2,020 utterances, one H200 141GB with SGLang 0.5.22, target and draft on FA3, each batch run to completion), with the default sampling and about 3.0 tokens accepted per verify:
 
 | Batch | Baseline | DSpark | Speedup |
 |---|---|---|---|
@@ -373,7 +463,7 @@ LLM speech-token throughput without the vocoder (Seed-TTS zh, 2,020 utterances, 
 
 With SpeechSpec's benchmark sampling (`temperature 0.8`, `top_p 0.95`, `top_k 15`, `repetition_penalty 1.1`), the speedups are 1.64x, 1.61x, 1.57x and 1.42x.
 
-End-to-end streaming on the same GPU (`benchmark_tts_seedtts --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
+End-to-end streaming on the same GPU (`python -m benchmarks run tts/seedtts-zh --stream`, all 2,020 Seed-TTS zh utterances, default sampling), baseline → DSpark:
 
 | Concurrency | Throughput | RTF mean | TTFC mean | WER (Qwen3-ASR) |
 |---|---|---|---|---|
@@ -531,14 +621,14 @@ Sampling is repetition-aware, as in upstream CosyVoice: a sampled speech token t
 Measure causal streaming with Seed-TTS-Eval against a running server:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
+python -m benchmarks run tts/seedtts-en \
   --model FunAudioLLM/Fun-CosyVoice3-0.5B-2512 \
-  --port 8000 --lang en --max-concurrency 16 \
-  --use-existing-server --generate-only --stream \
+  --concurrency 16 \
+  --stream \
   --output-dir results/fun_cosyvoice3_en
 ```
 
-Use `--lang zh --no-ref-text` for the Chinese cross-lingual split. See
+Use `tts/seedtts-zh --no-ref-text` for the Chinese cross-lingual split. See
 `benchmarks/README.md` for the full workflow.
 
 ## Model Architecture
@@ -547,7 +637,7 @@ Use `--lang zh --no-ref-text` for the Chinese cross-lingual split. See
 |---|---|
 | LLM Backbone | Qwen2.5-0.5B (24 layers, hidden=896, 14 heads, 2 KV heads GQA) |
 | Speech Tokenizer | FSQ codebook (vocab=6561) + 200 special tokens, 25 Hz frame rate |
-| Speaker Encoder | CAMPPlus (192-dim embedding, ONNX) |
+| Speaker Encoder | CAMPPlus (192-dim embedding) |
 | Flow Model | CausalMaskedDiffWithDiT (DiT depth=22, dim=1024, heads=16) |
 | Vocoder | CausalHiFTGenerator (24 kHz output) |
 | Sample Rate | 24000 Hz |
@@ -555,7 +645,7 @@ Use `--lang zh --no-ref-text` for the Chinese cross-lingual split. See
 ## Known Limitations
 
 - **Reference audio required.** CosyVoice3 requires a reference audio clip for voice cloning; it does not support text-only synthesis without a speaker reference.
-- **30-second limit.** Reference audio must be 30 seconds or shorter for speech token extraction.
+- **Reference duration.** The PyTorch server requires at least 45 ms of audio for the speaker encoder and accepts up to 30 seconds for speech token extraction.
 - **Speaker similarity.** Providing `ref_text` (the transcript) yields better voice similarity than omitting it (cross-lingual mode).
 - **Reference shape.** The endpoint accepts either `ref_audio` plus optional `ref_text`, or one item in `references`; multiple references are rejected for this checkpoint.
 - **Prompt modes.** Provide either `ref_text` or `instructions` for the reference prompt, not both. `instructions` selects CosyVoice3 `instruct2` conditioning.
@@ -564,5 +654,5 @@ Use `--lang zh --no-ref-text` for the Chinese cross-lingual split. See
 - **Voice conversion.** Voice conversion is outside the current zero-shot TTS scope.
 - **Streaming decode.** Causal Flow + HiFT emit PCM after each hop (hop grows 25 → 50 → 100 by default). Quality can differ slightly from the buffered whole-utterance path. Opt-in TensorRT (`enable_flow_estimator_trt`) also accelerates streaming hops; it turns the `enable_dit_torch_compile` default off. TRT freezes DiT attention, so streaming+TRT is not bit-exact with PyTorch streaming. Keep the Module TRT wrapper when streaming: CosyVoice's raw TRT enqueue is incompatible with packed hop-batch CFG shapes.
 - **Flow batch scope.** Flow batching supports the CosyVoice PyTorch estimator and the opt-in TensorRT estimator. Buffered HiFT grouping is independent and uses `hift_max_padding_waste`. Streaming coalesces first/follow-up hops across requests (`_can_batch_stream_chunks`, short peer wait) so TTFP stays low under load.
-- **Speculative decoding.** The DSpark draft runs on CUDA with TP 1, the TTS engine's scheduler steps synchronously while it is on, weight updates are refused while it is loaded, and `seed` does not make output reproducible.
+- **Speculative decoding.** The DSpark draft runs on CUDA with TP 1, the TTS engine's scheduler steps synchronously while it is on, and weight updates are refused while it is loaded.
 - **cosyvoice dependency.** The `cosyvoice` package has no PyPI release and must be installed from GitHub. Matcha-TTS is a required submodule and must also be importable; only the CosyVoice Flow and HiFT paths are used by the vocoder.

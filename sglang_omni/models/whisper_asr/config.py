@@ -15,6 +15,7 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
 
 _PKG = "sglang_omni.models.whisper_asr"
 
@@ -27,6 +28,7 @@ class WhisperASRFactoryArgs(FactoryArgs):
     encoder_attention_backend: Literal["auto", "sdpa", "fa4"] = "auto"
     enable_encoder_cuda_graph: bool | None = None
     enable_dense_prefill_cuda_graph: bool | None = None
+    enable_shared_beam_cross_attention: bool | None = None
     stream_emit_interval_s: float | None = Field(default=None, ge=0)
     pre_lm_pipeline_batches: bool | None = None
     cpu_intra_op_threads: int | None = Field(default=None, ge=1)
@@ -97,6 +99,15 @@ class WhisperASRPipelineConfig(PipelineConfig):
             terminal=True,
         )
     ]
+
+    def stage_factory_kwargs(self, stage_name: str) -> dict[str, float | bool]:
+        if current_platform.is_npu():
+            return {"mem_fraction_static": 0.50}
+        elif current_platform.is_cuda():
+            # note (ericligit05): uniform prompts replay one whole-decoder prefill graph instead of per-layer attention dispatch.
+            return {"enable_dense_prefill_cuda_graph": True}
+        else:
+            return {}
 
 
 EntryClass = WhisperASRPipelineConfig

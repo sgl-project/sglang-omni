@@ -1,0 +1,27 @@
+{
+  "name": "history-page-error-initial",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "fixture read failed",
+    "kind": "transcribe",
+    "query": "",
+    "tabs": [
+      "All",
+      "Transcribe",
+      "Translate",
+      "Ask"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [],
+    "empty": {
+      "search": false,
+      "kind": "transcribe",
+      "title": "No transcriptions yet",
+      "body": "Each result shows up here",
+      "action_label": "Set up Transcribe"
+    }
+  }
+}

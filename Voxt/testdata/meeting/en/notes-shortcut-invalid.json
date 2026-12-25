@@ -1,0 +1,54 @@
+{
+  "name": "notes-shortcut-invalid",
+  "kind": "notes",
+  "notes": {
+    "read": true,
+    "loading": false,
+    "error": "",
+    "count_label": "2 notes",
+    "rows": [
+      {
+        "meta": "From Slack, 1 hour ago",
+        "id": "note-2",
+        "text": "call Ana",
+        "time_text": "1 hour ago",
+        "app_name": "Slack",
+        "copy_text": "Copy: call Ana",
+        "edit_text": "Edit call Ana",
+        "delete_text": "Delete call Ana"
+      },
+      {
+        "meta": "2 hours ago",
+        "id": "note-1",
+        "text": "buy milk",
+        "time_text": "2 hours ago",
+        "app_name": "",
+        "copy_text": "Copy: buy milk",
+        "edit_text": "Edit buy milk",
+        "delete_text": "Delete buy milk"
+      }
+    ],
+    "edit": {
+      "id": "",
+      "draft": "",
+      "saving": false
+    },
+    "shortcut": {
+      "page_hint": "Say a thought in any app, and Voxt keeps it here as a note",
+      "keys": "NotAKey",
+      "problems": [
+        "Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5."
+      ],
+      "problem_codes": [
+        "invalid"
+      ],
+      "system_codes": null,
+      "empty_hint": "Pick a key to start one."
+    },
+    "empty_key": {
+      "id": "note/0",
+      "label": "Notes",
+      "text": "NotAKey"
+    }
+  }
+}

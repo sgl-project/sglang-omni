@@ -1,0 +1,152 @@
+{
+  "name": "meeting-settings-custom-style",
+  "kind": "meeting-settings",
+  "meeting_settings": {
+    "detect_meetings": true,
+    "auto_start": false,
+    "offer_captions": true,
+    "hide_from_sharing": true,
+    "asr_options": [
+      {
+        "code": "",
+        "label": "自动（现在用：Fixture Speech One）"
+      },
+      {
+        "code": "fixture-speech-one",
+        "label": "Fixture Speech One"
+      },
+      {
+        "code": "fixture-speech-two",
+        "label": "Fixture Speech Two"
+      }
+    ],
+    "asr_selected": "Fixture Speech Two",
+    "asr_disabled": false,
+    "llm_options": [
+      {
+        "code": "",
+        "label": "自动"
+      },
+      {
+        "code": "fixture-language-one",
+        "label": "Fixture Language One"
+      },
+      {
+        "code": "fixture-language-two",
+        "label": "Fixture Language Two"
+      }
+    ],
+    "llm_selected": "Fixture Language Two",
+    "no_llm": false,
+    "correction_style": "Keep the conversation's tone. 保留英文产品名。",
+    "correction_style_reset_disabled": false,
+    "speakers": {
+      "value": "关闭",
+      "options": [
+        {
+          "label": "关闭",
+          "value": "off",
+          "custom": false
+        },
+        {
+          "label": "边说边标",
+          "value": "live",
+          "custom": false
+        },
+        {
+          "label": "会后标",
+          "value": "after",
+          "custom": false
+        }
+      ],
+      "disabled": false
+    },
+    "spoken": {
+      "value": "英语（English）",
+      "options": [
+        {
+          "label": "与你常说的语言相同（中文）",
+          "value": "",
+          "custom": false
+        },
+        {
+          "label": "中文",
+          "value": "zh",
+          "custom": false
+        },
+        {
+          "label": "英语（English）",
+          "value": "en",
+          "custom": false
+        },
+        {
+          "label": "日语（日本語）",
+          "value": "ja",
+          "custom": false
+        },
+        {
+          "label": "韩语（한국어）",
+          "value": "ko",
+          "custom": false
+        },
+        {
+          "label": "粤语（粵語）",
+          "value": "yue",
+          "custom": false
+        },
+        {
+          "label": "法语（Français）",
+          "value": "fr",
+          "custom": false
+        },
+        {
+          "label": "德语（Deutsch）",
+          "value": "de",
+          "custom": false
+        },
+        {
+          "label": "西班牙语（Español）",
+          "value": "es",
+          "custom": false
+        },
+        {
+          "label": "葡萄牙语（Português）",
+          "value": "pt",
+          "custom": false
+        },
+        {
+          "label": "俄语（Русский）",
+          "value": "ru",
+          "custom": false
+        },
+        {
+          "label": "意大利语（Italiano）",
+          "value": "it",
+          "custom": false
+        },
+        {
+          "label": "越南语（Tiếng Việt）",
+          "value": "vi",
+          "custom": false
+        },
+        {
+          "label": "泰语（ไทย）",
+          "value": "th",
+          "custom": false
+        },
+        {
+          "label": "印度尼西亚语（Indonesia）",
+          "value": "id",
+          "custom": false
+        },
+        {
+          "label": "阿拉伯语（العربية）",
+          "value": "ar",
+          "custom": false
+        }
+      ],
+      "disabled": false,
+      "note": "整场会议都用一种语言时再选"
+    }
+  }
+}

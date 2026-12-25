@@ -1,0 +1,27 @@
+{
+  "name": "history-page-empty-rewrite",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "rewrite",
+    "query": "",
+    "tabs": [
+      "All",
+      "Transcribe",
+      "Translate",
+      "Ask"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [],
+    "empty": {
+      "search": false,
+      "kind": "rewrite",
+      "title": "No answers yet",
+      "body": "Answers show up here with your instruction",
+      "action_label": "Set up Ask"
+    }
+  }
+}

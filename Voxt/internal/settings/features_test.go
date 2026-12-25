@@ -1,0 +1,86 @@
+package settings
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// TestCardSizeClamp: a saved card size keeps its meaning with the fill
+// size added: 0 to 3 read back as stored, anything outside clamps.
+func TestCardSizeClamp(t *testing.T) {
+	f := Features{CardSizes: map[string]int{"rewrite": 3, "translate": 9, "transcribe": -1}}
+	if got := f.CardSize("rewrite"); got != 3 {
+		t.Errorf("the fill size reads as %d, want 3", got)
+	}
+	if got := f.CardSize("translate"); got != CardSizeSteps-1 {
+		t.Errorf("a size past the last reads as %d, want %d", got, CardSizeSteps-1)
+	}
+	if got := f.CardSize("transcribe"); got != 0 {
+		t.Errorf("a negative size reads as %d, want 0", got)
+	}
+}
+
+// TestStoredCardSizesKeepTheirMeaning: settings written before Fill keep
+// the same small, medium and large widths.
+func TestStoredCardSizesKeepTheirMeaning(t *testing.T) {
+	var features Features
+	if err := json.Unmarshal([]byte(`{"cardSizes":{"rewrite":0,"translate":1,"transcribe":2}}`), &features); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		kind string
+		want int
+	}{{"rewrite", 0}, {"translate", 1}, {"transcribe", 2}} {
+		if got := features.CardSize(test.kind); got != test.want {
+			t.Errorf("%s: size %d, want %d", test.kind, got, test.want)
+		}
+	}
+}
+
+// TestCleanWhen: each clean-up choice survives a save and a load, and
+// documents from before the choice keep their meaning: cleanAfterStop
+// true is After Stop, false or absent the default (with the head start).
+func TestCleanWhen(t *testing.T) {
+	for _, when := range []string{CleanAhead, CleanTurns, CleanAtStop} {
+		s := Defaults()
+		s.Features.Transcribe.SetCleanWhen(when)
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Migrate(data)
+		if err != nil || m.Features.Transcribe.CleanWhen() != when {
+			t.Errorf("%s: read back %q, %v", when, m.Features.Transcribe.CleanWhen(), err)
+		}
+	}
+	for doc, want := range map[string]string{
+		`{"version":3}`: CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true}}}`:                        CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true,"cleanAfterStop":false}}}`: CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true,"cleanAfterStop":true}}}`:  CleanAtStop,
+	} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.Transcribe.CleanWhen() != want {
+			t.Errorf("%s: %q, want %q (%v)", doc, s.Features.Transcribe.CleanWhen(), want, err)
+		}
+	}
+}
+
+func TestTaskApprovalDefaultAndOptOut(t *testing.T) {
+	s, err := Migrate([]byte(`{"features":{"tasksOn":false}}`))
+	if err != nil || !s.Features.TaskAsk || s.Features.TasksOn || s.Features.TaskTold {
+		t.Fatalf("missing approval preference: %v, %v", s.Features, err)
+	}
+	if s, err := Migrate([]byte(`{"features":{}}`)); err != nil || !s.Features.TasksOn {
+		t.Fatalf("a document from before Tasks were on: %v, %v", s.Features.TasksOn, err)
+	}
+	s.Features.TaskAsk = false
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Migrate(b)
+	if err != nil || got.Features.TaskAsk || got.Features.TasksOn {
+		t.Fatalf("explicit opt-out lost: %v", err)
+	}
+}

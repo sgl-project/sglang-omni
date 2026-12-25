@@ -1,0 +1,116 @@
+{
+  "name": "appenhance-preview-browser",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "On",
+    "selected": "g-browser",
+    "groups": [
+      {
+        "id": "g-browser",
+        "name": "Browser work",
+        "summary": "Google Chrome",
+        "enabled": true,
+        "selected": true,
+        "matches": true
+      }
+    ],
+    "detail": {
+      "id": "g-browser",
+      "name": "Browser work",
+      "enabled": true,
+      "prompt": "",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "Transcribe",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "Translate",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "Ask",
+          "checked": true
+        }
+      ],
+      "apps": [
+        {
+          "ref": {
+            "bundle_id": "com.google.Chrome",
+            "name": "Google Chrome"
+          },
+          "browser": true
+        }
+      ],
+      "urls": [],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "Nothing",
+            "value": ""
+          },
+          {
+            "label": "Return",
+            "value": "Return"
+          },
+          {
+            "label": "⌘Return",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧Return",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃Return",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥Return",
+            "value": "Option+Return"
+          },
+          {
+            "label": "Custom…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "Nothing",
+        "custom_label": "Custom…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Browser work",
+      "where": "Google Chrome",
+      "use": "Transcribe, Ask",
+      "facts": [
+        {
+          "name": "Instruction",
+          "text": "None"
+        },
+        {
+          "name": "Use for",
+          "text": "Transcribe, Ask"
+        },
+        {
+          "name": "AI polish",
+          "text": "Same as Transcribe"
+        },
+        {
+          "name": "Then press",
+          "text": "Nothing"
+        },
+        {
+          "name": "Rule",
+          "text": "On"
+        }
+      ]
+    }
+  }
+}

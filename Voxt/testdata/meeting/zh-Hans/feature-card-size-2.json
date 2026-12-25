@@ -1,0 +1,93 @@
+{
+  "name": "feature-card-size-2",
+  "kind": "feature",
+  "feature": {
+    "feature": "rewrite",
+    "prefix": "rw",
+    "title": "提问",
+    "caption": "选中文字说怎么改，或让它写一段",
+    "shortcuts": {
+      "prefix": "rw",
+      "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
+      "hotkeys_installed": true
+    },
+    "models": {
+      "prefix": "rw",
+      "before": null,
+      "after": null,
+      "asr_label": "提问使用的语音识别模型",
+      "llm_label": "提问用的 AI 服务",
+      "asr": {
+        "value": "自动（现在用：Fixture speech model）",
+        "options": [
+          {
+            "label": "自动（现在用：Fixture speech model）",
+            "value": "",
+            "custom": false
+          },
+          {
+            "label": "Fixture speech model",
+            "value": "fixture-speech",
+            "custom": false
+          }
+        ],
+        "disabled": false
+      },
+      "llm": {
+        "value": "自动（现在用：Fixture language model）",
+        "options": [
+          {
+            "label": "自动（现在用：Fixture language model）",
+            "value": "",
+            "custom": false
+          },
+          {
+            "label": "Fixture language model",
+            "value": "fixture-language",
+            "custom": false
+          }
+        ],
+        "disabled": false
+      },
+      "cleanup": {
+        "enhance": true,
+        "cleanup": true,
+        "structure": false,
+        "when": {
+          "value": "最快",
+          "options": [
+            {
+              "label": "最快",
+              "value": "ahead",
+              "custom": false,
+              "note": "停下就有结果。每次停顿都会发送全文，请求最多。"
+            },
+            {
+              "label": "均衡",
+              "value": "turns",
+              "custom": false,
+              "note": "每说完一句就发送。请求较少，结果稍晚一点。"
+            },
+            {
+              "label": "停止后",
+              "value": "stop",
+              "custom": false,
+              "note": "停止后只发一次请求。整理效果最好，请求最少，但等得最久。"
+            }
+          ],
+          "disabled": false
+        }
+      }
+    },
+    "prompt": {
+      "target_warning": false,
+      "cleanup": true,
+      "polish_instruction": true,
+      "card": {
+        "show": true,
+        "size": 2
+      }
+    },
+    "lab_note": "说出怎么改选中的文字，或要写什么"
+  }
+}

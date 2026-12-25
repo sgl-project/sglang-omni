@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, TypedDict
 
+from sglang_omni.scheduling.types import SpecTokensDetailsDict, TranscriptWord
+
 
 class TokenUsageDict(TypedDict):
     prompt_tokens: int | None
@@ -17,6 +19,8 @@ class TokenUsageDict(TypedDict):
 
 class UsageInfoDict(TokenUsageDict, total=False):
     engine_time_s: float
+    speech_input_tokens: int
+    speech_output_tokens: int
 
 
 # note (Yucheng Hu): finish reason reported on speech surfaces when the model
@@ -41,6 +45,19 @@ class DiarizationResult:
     segments: list[DiarizationSegment]
 
 
+@dataclass(frozen=True, kw_only=True)
+class TranscriptHypothesis:
+    """One beam search hypothesis, with its token IDs, per-token and cumulative log-probs, and length-normalized score."""
+
+    text: str
+    cum_logprob: float
+    score: float
+    finish_reason: str
+    token_ids: list[int] = field(default_factory=list)
+    token_logprobs: list[float] = field(default_factory=list)
+    words: list[TranscriptWord] | None = None
+
+
 DiarizationOperation = Literal["open", "append", "finish", "close", "reset"]
 
 
@@ -63,6 +80,8 @@ class UsageInfo:
     completion_tokens: int | None = None
     total_tokens: int | None = None
     engine_time_s: float | None = None
+    speech_input_tokens: int | None = None
+    speech_output_tokens: int | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, object] | None) -> "UsageInfo | None":
@@ -75,6 +94,8 @@ class UsageInfo:
             completion_tokens=data.get("completion_tokens"),
             total_tokens=data.get("total_tokens"),
             engine_time_s=data.get("engine_time_s"),
+            speech_input_tokens=data.get("speech_input_tokens"),
+            speech_output_tokens=data.get("speech_output_tokens"),
         )
 
     def to_dict(self) -> UsageInfoDict:
@@ -85,6 +106,14 @@ class UsageInfo:
         }
         if self.engine_time_s is not None:
             d["engine_time_s"] = self.engine_time_s
+        else:
+            pass
+        if self.speech_input_tokens is not None:
+            d["speech_input_tokens"] = self.speech_input_tokens
+        else:
+            pass
+        if self.speech_output_tokens is not None:
+            d["speech_output_tokens"] = self.speech_output_tokens
         else:
             pass
         return d
@@ -104,6 +133,8 @@ class SamplingParams:
     stop_token_ids: list[int] = field(default_factory=list)
     seed: int | None = None
     max_new_tokens: int | None = None
+    # note (zheyuan-lin): last, so a positional caller keeps the slots it already had.
+    presence_penalty: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         # note (ratish): a field the caller left unset stays out, so the stage
@@ -117,6 +148,7 @@ class SamplingParams:
             "repetition_penalty": self.repetition_penalty,
             "seed": self.seed,
             "max_new_tokens": self.max_new_tokens,
+            "presence_penalty": self.presence_penalty,
         }
         return {
             **{name: value for name, value in values.items() if value is not None},
@@ -148,6 +180,9 @@ class GenerateRequest:
 
     metadata: dict[str, object] = field(default_factory=dict)
 
+    # Replicas from Client.assign_replica_bindings, for requests that must share them.
+    replica_bindings: dict[str, int] | None = None
+
     def to_dict(self) -> dict[str, object]:
         return {
             "model": self.model,
@@ -167,6 +202,7 @@ class GenerateRequest:
             "output_modalities": self.output_modalities,
             "multimodal_train_inputs": self.multimodal_train_inputs,
             "metadata": dict(self.metadata),
+            "replica_bindings": self.replica_bindings,
         }
 
 
@@ -181,11 +217,14 @@ class GenerateChunk:
     logprobs: list[float] | None = None
     output_token_logprobs: list[list[float | int]] | None = None
     omni_rollout: dict[str, object] | None = None
+    # OpenAI-style per-token entries (token, token_id, logprob, top_logprobs) of a model that reports them in its result.
+    text_logprobs: list[dict[str, object]] | None = None
     finish_reason: str | None = None
     # note (Yucheng Hu): None preserves typed producers; empty marks a synthetic terminal reason.
     model_finish_reason: str | None = None
     usage: UsageInfo | None = None
     weight_version: str | None = None
+    spec_tokens_details: SpecTokensDetailsDict | None = None
     stage_id: int | None = None
     stage_name: str | None = None
     modality: str = "text"
@@ -195,6 +234,9 @@ class GenerateChunk:
     sample_rate: int | None = None
     diarization: DiarizationResult | None = None
     image: str | None = None  # base64-encoded PNG from the terminal result
+    n_best: list[TranscriptHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
 
     @property
     def reported_finish_reason(self) -> str:
@@ -344,10 +386,15 @@ class CompletionResult:
     usage: UsageInfo | None = None
     output_token_logprobs: list[list[float | int]] | None = None
     omni_rollout: dict[str, object] | None = None
+    text_logprobs: list[dict[str, object]] | None = None
     weight_version: str | None = None
+    spec_tokens_details: SpecTokensDetailsDict | None = None
     language: str | None = None
     diarization: DiarizationResult | None = None
     image: str | None = None  # base64-encoded PNG
+    n_best: list[TranscriptHypothesis] | None = None
+    no_speech_prob: float | None = None
+    language_probability: float | None = None
 
 
 @dataclass
@@ -360,6 +407,7 @@ class CompletionStreamChunk:
     audio_b64: str | None = None  # already base64-encoded
     finish_reason: str | None = None
     usage: UsageInfo | None = None
+    spec_tokens_details: SpecTokensDetailsDict | None = None
     stage_name: str | None = None
 
 
@@ -389,8 +437,11 @@ class SpeechResult:
     mime_type: str
     format: str
     sample_rate: int | None = None
+    duration_seconds: float | None = None
     usage: UsageInfo | None = None
+    spec_tokens_details: SpecTokensDetailsDict | None = None
     finish_reason: str = UNKNOWN_FINISH_REASON
+    text: str | None = None
 
 
 class ClientError(Exception):

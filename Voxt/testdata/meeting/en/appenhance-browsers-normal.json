@@ -1,0 +1,191 @@
+{
+  "name": "appenhance-browsers-normal",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "On",
+    "selected": "g-chat",
+    "groups": [
+      {
+        "id": "g-chat",
+        "name": "Team chat",
+        "summary": "Slack, WeChat",
+        "enabled": true,
+        "selected": true,
+        "matches": true
+      },
+      {
+        "id": "g-code",
+        "name": "Code review",
+        "summary": "github.com, gitlab.com/acme/*",
+        "enabled": true,
+        "selected": false,
+        "matches": false
+      },
+      {
+        "id": "g-work",
+        "name": "Work browser",
+        "summary": "Google Chrome",
+        "enabled": false,
+        "selected": false,
+        "matches": false
+      }
+    ],
+    "detail": {
+      "id": "g-chat",
+      "name": "Team chat",
+      "enabled": true,
+      "prompt": "This is a team chat: short and casual, no greetings or sign-offs.",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "Transcribe",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "Translate",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "Ask",
+          "checked": true
+        }
+      ],
+      "apps": [
+        {
+          "ref": {
+            "bundle_id": "com.tinyspeck.slackmacgap",
+            "name": "Slack",
+            "path": "/fixtures/Slack.app"
+          },
+          "browser": false
+        },
+        {
+          "ref": {
+            "bundle_id": "com.tencent.xinWeChat",
+            "name": "WeChat"
+          },
+          "browser": false
+        }
+      ],
+      "urls": [],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "Nothing",
+            "value": ""
+          },
+          {
+            "label": "Return",
+            "value": "Return"
+          },
+          {
+            "label": "⌘Return",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧Return",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃Return",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥Return",
+            "value": "Option+Return"
+          },
+          {
+            "label": "Custom…",
+            "value": ""
+          }
+        ],
+        "value": "Return",
+        "current_label": "Return",
+        "custom_label": "Custom…",
+        "custom": false,
+        "text": "Return"
+      },
+      "transcribe_cleanup": "default",
+      "title": "Team chat",
+      "where": "Slack, WeChat",
+      "use": "Transcribe, Ask",
+      "facts": [
+        {
+          "name": "Instruction",
+          "text": "“This is a team chat: short and casual, no greetings or sign-offs.”"
+        },
+        {
+          "name": "Use for",
+          "text": "Transcribe, Ask"
+        },
+        {
+          "name": "AI polish",
+          "text": "Same as Transcribe"
+        },
+        {
+          "name": "Then press",
+          "text": "Return"
+        },
+        {
+          "name": "Rule",
+          "text": "On"
+        }
+      ]
+    },
+    "browsers": {
+      "rows": [
+        {
+          "ref": {
+            "bundle_id": "com.apple.Safari",
+            "name": "Safari",
+            "path": "/fixtures/Safari.app"
+          },
+          "custom": false,
+          "engine": "webkit",
+          "status_text": "Address read",
+          "status_tone": "success"
+        },
+        {
+          "ref": {
+            "bundle_id": "com.google.Chrome",
+            "name": "Google Chrome",
+            "path": "/fixtures/Chrome.app"
+          },
+          "custom": false,
+          "engine": "chromium",
+          "status_text": "No address: app only",
+          "status_tone": "warning"
+        },
+        {
+          "ref": {
+            "bundle_id": "org.mozilla.firefox",
+            "name": "Firefox",
+            "path": "/fixtures/Firefox.app"
+          },
+          "custom": false,
+          "engine": "gecko",
+          "status_text": "Not tried; may be app only",
+          "status_tone": "info"
+        },
+        {
+          "ref": {
+            "bundle_id": "org.example.browser",
+            "name": "Example Browser"
+          },
+          "custom": true,
+          "engine": "",
+          "status_text": "Not tried; may be app only",
+          "status_tone": "info"
+        }
+      ],
+      "others_text": "Also recognised when installed: Safari Technology Preview, Google Chrome Beta, Google Chrome Dev, Google Chrome Canary, Chromium, Microsoft Edge, Microsoft Edge Beta, Microsoft Edge Dev, Microsoft Edge Canary, Brave Browser, Brave Browser Beta, Brave Browser Nightly, Arc, Dia, Vivaldi, Opera, Zen.",
+      "bundle_input": "",
+      "name_input": "",
+      "add_disabled": true
+    }
+  }
+}

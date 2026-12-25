@@ -1,0 +1,55 @@
+{
+  "name": "overlay-error",
+  "kind": "session-overlay",
+  "session": {
+    "revision": 2,
+    "session_id": "shot23",
+    "state": "failed",
+    "problem_code": "asr",
+    "mode": "notice",
+    "pill": {
+      "kind": "",
+      "title": "",
+      "working_label": "",
+      "elapsed_text": "",
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "heard": false,
+      "starting": false,
+      "waiting": "",
+      "can_think": false
+    },
+    "notice": {
+      "text": "语音识别失败：语音识别模型返回了 Voxt 无法解析的内容",
+      "action": "models",
+      "action_label": "打开 AI 与语音",
+      "tone": "error"
+    }
+  },
+  "session_ui": {
+    "overlay": {
+      "position": "top",
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 152,
+      "show_time": false,
+      "live_lines": false
+    }
+  }
+}

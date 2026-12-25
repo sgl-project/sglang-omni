@@ -17,7 +17,10 @@ import torch
 from pydantic import AliasChoices, BaseModel, ValidationError
 
 from sglang_omni.client import ClientError, GenerateRequest, SamplingParams
-from sglang_omni.client.audio import audio_encoding_unavailable_reason
+from sglang_omni.client.audio import (
+    audio_encoding_unavailable_reason,
+    audio_output_sample_rate_error,
+)
 from sglang_omni.config.schema import MAX_SPEECH_INPUT_CHARS, CustomVoiceConfig
 from sglang_omni.preprocessing.base import MediaIO
 from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
@@ -44,6 +47,7 @@ from sglang_omni.serve.speech_errors import (
     speech_generation_error,
 )
 from sglang_omni.serve.speech_limits import MAX_REFERENCE_AUDIO_BYTES
+from sglang_omni.utils.json import JsonValue
 
 if TYPE_CHECKING:
     from sglang_omni.client import Client
@@ -51,7 +55,6 @@ if TYPE_CHECKING:
         SpeakerSampleStore,
         UploadedVoiceReference,
     )
-    from sglang_omni.utils.json import JsonValue
 else:
     pass
 
@@ -91,6 +94,14 @@ class TTSParams(RequiredTTSParams, total=False):
     token_count: int
     duration_tokens: int
     seed: int
+    cfg_value: float
+    inference_timesteps: int
+    min_len: int
+    streaming_prefix_len: int
+    reference_mode: str
+    prepend_silence: bool
+    condition_buckets: dict[str, int | None]
+    condition_values: dict[str, float | None]
 
 
 SpeechReferenceDescriptor = dict[
@@ -110,6 +121,7 @@ class SpeechRequestUpdates(TypedDict, total=False):
     language: str
     ref_audio: str
     references: list[SpeechReference]
+    stage_params: dict[str, dict[str, object]]
 
 
 @dataclass(frozen=True)
@@ -313,7 +325,10 @@ class SpeechRequestValidator:
             uploaded_voice=prepared_references.uploaded_voice,
         )
 
-    def validate_input_text(self, input_text: str) -> None:
+    def validate_input_text(
+        self, input_text: str, *, task_type: str | None = None
+    ) -> None:
+        """Validate text; model overrides may use task_type for audio editing."""
         if not isinstance(input_text, str) or not input_text.strip():
             raise bad_request("input must be a non-empty string", param="input")
         else:
@@ -330,13 +345,14 @@ class SpeechRequestValidator:
     def prepare_generation_updates(
         self, request: CreateSpeechRequest
     ) -> SpeechRequestUpdates:
-        self.validate_input_text(request.input)
+        self.validate_input_text(request.input, task_type=request.task_type)
         updates: SpeechRequestUpdates = {}
-        response_format = normalize_response_format(request.response_format)
         stream = request.stream or request.stream_format == "sse"
-        if stream and response_format != "pcm":
+        response_format = normalize_response_format(request.response_format)
+        validate_output_sample_rate(request.sample_rate, response_format)
+        if stream and response_format not in ("pcm", "wav"):
             raise bad_request(
-                "stream=true requires response_format='pcm'",
+                "Streaming requires response_format='pcm' or 'wav'",
                 param="response_format",
             )
         else:
@@ -357,7 +373,7 @@ class SpeechRequestValidator:
             pass
 
         if request.task_type is not None:
-            updates["task_type"] = normalize_task_type(request.task_type)
+            updates["task_type"] = self.normalize_task_type(request.task_type)
         else:
             pass
         self.validate_custom_voice_request(request, task_type=updates.get("task_type"))
@@ -594,6 +610,13 @@ class SpeechRequestValidator:
             uploaded_voice=uploaded_voice,
         )
 
+    def resolve_encode_speed(self, request: CreateSpeechRequest) -> float:
+        return request.speed
+
+    @staticmethod
+    def normalize_task_type(value: str) -> str:
+        return normalize_task_type(value)
+
     def build_generate_request(
         self,
         request: CreateSpeechRequest,
@@ -619,7 +642,11 @@ class SpeechRequestValidator:
             prompt=build_speech_prompt(request, reference_descriptors),
             sampling=build_sampling_params(request),
             stage_params=request.stage_params,
-            extra_params=build_extra_params(request),
+            extra_params=(
+                {INITIAL_CODEC_CHUNK_FRAMES_PARAM: request.initial_codec_chunk_frames}
+                if request.initial_codec_chunk_frames is not None
+                else {}
+            ),
             stream=request.stream,
             output_modalities=["audio"],
             metadata={
@@ -734,8 +761,9 @@ class SpeechRequestValidator:
                 gen_req,
                 request_id=request_id,
                 response_format=prepared.request.response_format,
-                speed=prepared.request.speed,
+                speed=self.resolve_encode_speed(prepared.request),
                 allow_format_fallback=False,
+                output_sample_rate=prepared.request.sample_rate,
             )
         except ClientError as exc:
             raise speech_generation_error(exc) from exc
@@ -745,7 +773,9 @@ class SpeechRequestValidator:
             audio_data=base64.b64encode(result.audio_bytes).decode("ascii"),
             format=result.format,
             media_type=result.mime_type,
+            sample_rate=result.sample_rate,
             finish_reason=result.finish_reason,
+            text=result.text,
         )
 
     async def prepare_batch_item_request(
@@ -757,7 +787,8 @@ class SpeechRequestValidator:
         ],
         reference_task_lock: asyncio.Lock,
     ) -> PreparedSpeechRequest:
-        updates = self.prepare_generation_updates(request)
+        # note (XXXXRT666): a model's generation updates may load media through the reference connector, so they run off the event loop like the reference fields
+        updates = await asyncio.to_thread(self.prepare_generation_updates, request)
         cache_key = batch_reference_cache_key(request)
         async with reference_task_lock:
             task = reference_tasks.get(cache_key)
@@ -837,6 +868,7 @@ class SpeechRequestValidator:
 
     def validate_batch_defaults(self, batch: CreateSpeechBatchRequest) -> None:
         response_format = normalize_response_format(batch.response_format)
+        validate_output_sample_rate(batch.sample_rate, response_format)
         self.validate_encoder_dependency(response_format)
         if not TTS_SPEED_MIN <= float(batch.speed) <= TTS_SPEED_MAX:
             raise bad_request(
@@ -846,7 +878,7 @@ class SpeechRequestValidator:
         else:
             pass
         task_type = (
-            normalize_task_type(batch.task_type)
+            self.normalize_task_type(batch.task_type)
             if batch.task_type is not None
             else None
         )
@@ -922,7 +954,7 @@ class SpeechRequestValidator:
             pass
         if uploaded_voice is not None:
             task_type = request.task_type
-            if task_type is not None and normalize_task_type(task_type) != "Base":
+            if task_type is not None and self.normalize_task_type(task_type) != "Base":
                 raise bad_request(
                     "uploaded voice requests require task_type='Base'",
                     param="task_type",
@@ -956,11 +988,16 @@ class SpeechRequestValidator:
             else:
                 pass
         for field_name in (
+            "sample_rate",
             "max_new_tokens",
             "initial_codec_chunk_frames",
             "token_count",
             "duration_tokens",
+            "inference_timesteps",
+            "min_len",
+            "streaming_prefix_len",
             "seed",
+            "top_k",
         ):
             if field_name in payload and payload[field_name] is not None:
                 value = payload[field_name]
@@ -968,20 +1005,18 @@ class SpeechRequestValidator:
                     raise bad_request(
                         f"{field_name} must be an integer", param=field_name
                     )
+                elif not -(2**63) <= value < 2**64:
+                    raise bad_request(
+                        f"{field_name} is outside the MessagePack integer range",
+                        param=field_name,
+                    )
                 else:
                     pass
             else:
                 pass
-        if "top_k" in payload and payload["top_k"] is not None:
-            value = payload["top_k"]
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise bad_request("top_k must be an integer", param="top_k")
-            else:
-                pass
-        else:
-            pass
         for field_name in (
             "speed",
+            "cfg_value",
             "temperature",
             "top_p",
             "epsilon_cutoff",
@@ -1222,6 +1257,38 @@ def build_tts_params(
         tts_params["seed"] = request.seed
     else:
         pass
+    if request.cfg_value is not None:
+        tts_params["cfg_value"] = request.cfg_value
+    else:
+        pass
+    if request.inference_timesteps is not None:
+        tts_params["inference_timesteps"] = request.inference_timesteps
+    else:
+        pass
+    if request.min_len is not None:
+        tts_params["min_len"] = request.min_len
+    else:
+        pass
+    if request.reference_mode is not None:
+        tts_params["reference_mode"] = request.reference_mode
+    else:
+        pass
+    if request.streaming_prefix_len is not None:
+        tts_params["streaming_prefix_len"] = request.streaming_prefix_len
+    else:
+        pass
+    if request.prepend_silence is not None:
+        tts_params["prepend_silence"] = request.prepend_silence
+    else:
+        pass
+    if request.condition_buckets is not None:
+        tts_params["condition_buckets"] = request.condition_buckets
+    else:
+        pass
+    if request.condition_values is not None:
+        tts_params["condition_values"] = request.condition_values
+    else:
+        pass
     return tts_params
 
 
@@ -1250,17 +1317,6 @@ def build_speech_prompt(
     else:
         pass
     return request.input
-
-
-def build_extra_params(request: CreateSpeechRequest) -> dict[str, int]:
-    extra_params: dict[str, int] = {}
-    if request.initial_codec_chunk_frames is not None:
-        extra_params[INITIAL_CODEC_CHUNK_FRAMES_PARAM] = (
-            request.initial_codec_chunk_frames
-        )
-    else:
-        pass
-    return extra_params
 
 
 class SpeechReferenceMediaIO(MediaIO[dict[str, str]]):
@@ -1346,6 +1402,14 @@ def media_reference_from_descriptor(descriptor: dict[str, str]) -> str:
     else:
         pass
     return f"data:{descriptor['media_type']};base64,{descriptor['data']}"
+
+
+def validate_output_sample_rate(sample_rate: int | None, response_format: str) -> None:
+    sample_rate_error = audio_output_sample_rate_error(response_format, sample_rate)
+    if sample_rate_error is not None:
+        raise bad_request(sample_rate_error, param="sample_rate")
+    else:
+        pass
 
 
 def normalize_response_format(value: str) -> str:

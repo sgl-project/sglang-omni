@@ -1,6 +1,6 @@
 import math
-import typing as tp
 from dataclasses import dataclass
+from itertools import islice
 
 import torch
 import torch.nn as nn
@@ -10,7 +10,7 @@ from torch.nn.utils.parametrizations import weight_norm
 from torch.nn.utils.parametrize import remove_parametrizations
 
 
-def unpad1d(x: torch.Tensor, paddings: tp.Tuple[int, int]):
+def unpad1d(x: torch.Tensor, paddings: tuple[int, int]):
     """Remove padding from x, handling properly zero padding. Only for 1d!"""
     padding_left, padding_right = paddings
     assert padding_left >= 0 and padding_right >= 0, (padding_left, padding_right)
@@ -22,7 +22,7 @@ def unpad1d(x: torch.Tensor, paddings: tp.Tuple[int, int]):
 def get_extra_padding_for_conv1d(
     x: torch.Tensor, kernel_size: int, stride: int, padding_total: int = 0
 ) -> int:
-    """See `pad_for_conv1d`."""
+    """See pad_for_conv1d."""
     length = x.shape[-1]
     n_frames = (length - kernel_size + padding_total) / stride + 1
     ideal_length = (math.ceil(n_frames) - 1) * stride + (kernel_size - padding_total)
@@ -31,7 +31,7 @@ def get_extra_padding_for_conv1d(
 
 def pad1d(
     x: torch.Tensor,
-    paddings: tp.Tuple[int, int],
+    paddings: tuple[int, int],
     mode: str = "zeros",
     value: float = 0.0,
 ):
@@ -333,10 +333,32 @@ class DownsampleResidualVectorQuantize(nn.Module):
     def encode_codes(
         self, z: torch.Tensor, n_quantizers: int | None = None
     ) -> torch.Tensor:
-        return self.quantize_latents(z, n_quantizers).codes
+        """The codes of quantize_latents by the same operations, minus the losses and
+        the projection after the last codebook, which no code reads."""
+        residual = self.pre_module(self.downsample(z))
+        *leading_quantizers, last_quantizer = (
+            *self.semantic_quantizer.quantizers,
+            *islice(self.quantizer.quantizers, n_quantizers),
+        )
+        codes = []
+        for vector_quantizer in leading_quantizers:
+            projected = vector_quantizer.in_proj(residual)
+            nearest, quantizer_codes = vector_quantizer.decode_latents(projected)
+            codes.append(quantizer_codes)
+            # note (Wenyao Gao): VectorQuantize.forward's straight-through sum rounds
+            # differently from nearest, and the next codebook quantizes what is left.
+            residual = residual - vector_quantizer.out_proj(
+                projected + (nearest - projected)
+            )
+        codes.append(last_quantizer.decode_latents(last_quantizer.in_proj(residual))[1])
+        return torch.stack(codes, dim=1)
 
     def forward(
-        self, z, n_quantizers: int = None, semantic_len: torch.Tensor = None, **kwargs
+        self,
+        z,
+        n_quantizers: int | None = None,
+        semantic_len: torch.Tensor = None,
+        **kwargs,
     ):
         # z: (B, D, T)
         original_shape = z.shape

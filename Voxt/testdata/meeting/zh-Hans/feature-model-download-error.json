@@ -1,0 +1,224 @@
+{
+  "name": "feature-model-download-error",
+  "kind": "feature",
+  "feature": {
+    "feature": "translate",
+    "prefix": "tl",
+    "title": "翻译",
+    "caption": "说话或选中文字，得到另一种语言",
+    "shortcuts": {
+      "prefix": "tl",
+      "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
+      "hotkeys_installed": true
+    },
+    "models": {
+      "prefix": "tl",
+      "before": null,
+      "after": null,
+      "asr_label": "翻译使用的语音识别模型",
+      "llm_label": "翻译用的 AI 服务",
+      "asr": {
+        "value": "自动（现在用：Fixture speech model）",
+        "options": [
+          {
+            "label": "自动（现在用：Fixture speech model）",
+            "value": "",
+            "custom": false
+          },
+          {
+            "label": "Fixture speech model",
+            "value": "fixture-speech",
+            "custom": false
+          }
+        ],
+        "disabled": false
+      },
+      "llm": {
+        "value": "自动（现在用：Fixture language model）",
+        "options": [
+          {
+            "label": "自动（现在用：Fixture language model）",
+            "value": "",
+            "custom": false
+          },
+          {
+            "label": "Fixture language model",
+            "value": "fixture-language",
+            "custom": false
+          }
+        ],
+        "disabled": false
+      },
+      "cleanup": {
+        "enhance": true,
+        "cleanup": true,
+        "structure": false,
+        "when": {
+          "value": "最快",
+          "options": [
+            {
+              "label": "最快",
+              "value": "ahead",
+              "custom": false,
+              "note": "停下就有结果。每次停顿都会发送全文，请求最多。"
+            },
+            {
+              "label": "均衡",
+              "value": "turns",
+              "custom": false,
+              "note": "每说完一句就发送。请求较少，结果稍晚一点。"
+            },
+            {
+              "label": "停止后",
+              "value": "stop",
+              "custom": false,
+              "note": "停止后只发一次请求。整理效果最好，请求最少，但等得最久。"
+            }
+          ],
+          "disabled": false
+        }
+      },
+      "asr_status": {
+        "key": "tl-asr-model",
+        "text": "Qwen3-ASR 1.7B (8bit)，需下载 2.5 GB",
+        "model_id": "asr.accurate",
+        "error": {
+          "message": "下载失败。请检查网络连接后重试。",
+          "detail": "fixture download failure",
+          "retry_label": "重试"
+        }
+      }
+    },
+    "prompt": {
+      "target": {
+        "value": "自动（现在用：英语）",
+        "options": [
+          {
+            "label": "自动（现在用：英语）",
+            "value": "",
+            "custom": false
+          },
+          {
+            "label": "英语",
+            "value": "en",
+            "custom": false
+          },
+          {
+            "label": "简体中文",
+            "value": "zh-Hans",
+            "custom": false
+          },
+          {
+            "label": "繁体中文",
+            "value": "zh-Hant",
+            "custom": false
+          },
+          {
+            "label": "日语",
+            "value": "ja",
+            "custom": false
+          },
+          {
+            "label": "韩语",
+            "value": "ko",
+            "custom": false
+          },
+          {
+            "label": "西班牙语",
+            "value": "es",
+            "custom": false
+          },
+          {
+            "label": "法语",
+            "value": "fr",
+            "custom": false
+          },
+          {
+            "label": "德语",
+            "value": "de",
+            "custom": false
+          },
+          {
+            "label": "意大利语",
+            "value": "it",
+            "custom": false
+          },
+          {
+            "label": "葡萄牙语",
+            "value": "pt",
+            "custom": false
+          },
+          {
+            "label": "俄语",
+            "value": "ru",
+            "custom": false
+          },
+          {
+            "label": "荷兰语",
+            "value": "nl",
+            "custom": false
+          },
+          {
+            "label": "土耳其语",
+            "value": "tr",
+            "custom": false
+          },
+          {
+            "label": "波兰语",
+            "value": "pl",
+            "custom": false
+          },
+          {
+            "label": "乌克兰语",
+            "value": "uk",
+            "custom": false
+          },
+          {
+            "label": "阿拉伯语",
+            "value": "ar",
+            "custom": false
+          },
+          {
+            "label": "希伯来语",
+            "value": "he",
+            "custom": false
+          },
+          {
+            "label": "印地语",
+            "value": "hi",
+            "custom": false
+          },
+          {
+            "label": "泰语",
+            "value": "th",
+            "custom": false
+          },
+          {
+            "label": "越南语",
+            "value": "vi",
+            "custom": false
+          },
+          {
+            "label": "印度尼西亚语",
+            "value": "id",
+            "custom": false
+          },
+          {
+            "label": "马来语",
+            "value": "ms",
+            "custom": false
+          }
+        ],
+        "disabled": false
+      },
+      "target_warning": false,
+      "languages": "中文",
+      "cleanup": true,
+      "card": {
+        "show": false,
+        "size": 0
+      }
+    },
+    "lab_note": "把你的话或选中的文字变成另一种语言"
+  }
+}

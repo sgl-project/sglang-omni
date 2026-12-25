@@ -1,0 +1,77 @@
+{
+  "name": "remote-page-key-spaced",
+  "kind": "remote",
+  "remote": {
+    "cards": {
+      "kind": "llm",
+      "groups": [
+        {
+          "key": "remote-mine",
+          "title": "已设置",
+          "cards": [
+            {
+              "kind": "llm",
+              "id": "fixture",
+              "account": "llm.fixture",
+              "name": "Fixture service",
+              "model": "fixture-model",
+              "used": "用于改写",
+              "where": "远程",
+              "configured": true,
+              "status": "success",
+              "status_text": "就绪",
+              "key_text": "密钥里有空格",
+              "key_status": "warning",
+              "test": {
+                "state": "success",
+                "text": "0.4 秒回复",
+                "long_text": "已连接，0.4 秒回复",
+                "tooltip": "0.4 秒回复",
+                "long_tooltip": "已连接，0.4 秒回复"
+              }
+            }
+          ]
+        },
+        {
+          "key": "remote-here",
+          "title": "本机",
+          "caption": "免费，文字不离开这台 Mac",
+          "cards": [
+            {
+              "kind": "llm",
+              "id": "local-fixture",
+              "account": "llm.local-fixture",
+              "name": "Local fixture",
+              "model": "fixture-model",
+              "where": "",
+              "configured": false,
+              "status": "neutral",
+              "status_text": "未设置",
+              "key_text": "…",
+              "key_status": "neutral"
+            }
+          ]
+        },
+        {
+          "key": "remote-online",
+          "title": "在线服务",
+          "cards": [
+            {
+              "kind": "llm",
+              "id": "online-fixture",
+              "account": "llm.online-fixture",
+              "name": "Online fixture",
+              "model": "fixture-model",
+              "where": "",
+              "configured": false,
+              "status": "neutral",
+              "status_text": "未设置",
+              "key_text": "…",
+              "key_status": "neutral"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -50,6 +50,14 @@ def test_an_oversized_stop_regex_is_a_bad_request() -> None:
     assert is_bad_request_error(error)
 
 
+def test_cfg_capacity_rejection_is_a_bad_request() -> None:
+    error = RuntimeError(
+        "CFG request group requires 3 running requests, but max_running_requests=2"
+    )
+
+    assert generation_error_status_code(error) == 400
+
+
 def test_request_id_conflicts_are_bad_requests() -> None:
     async def conflict_messages() -> list[str]:
         coordinator = Coordinator(
@@ -74,6 +82,25 @@ def test_request_id_conflicts_are_bad_requests() -> None:
 
     for message in asyncio.run(conflict_messages()):
         assert is_bad_request_error(RuntimeError(message))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "voxcpm2 ref_text requires reference audio",
+        "voxcpm accepts at most one reference audio",
+        "ref_continuation requires VoxCPM2, reference audio and ref_text",
+        "VoxCPM min_len must be >= 0 and below max_new_tokens",
+        "VoxCPM inference_timesteps plus one must fit in int64",
+        "VoxCPM temperature must be non-negative and finite in FP32",
+        "VoxCPM cfg_value must be non-negative and finite in FP32",
+        "VoxCPM prompt is too long: 129 > 128",
+        "VoxCPM prompt plus max_new_tokens exceeds model context: 100 + 50 > 128",
+    ],
+)
+def test_voxcpm_request_errors_return_400(message: str) -> None:
+    """Invalid VoxCPM speech parameters surfaced as internal server errors."""
+    assert generation_error_status_code(RuntimeError(message)) == 400
 
 
 def test_an_unrelated_failure_stays_internal() -> None:

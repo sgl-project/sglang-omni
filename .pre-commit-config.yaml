@@ -1,6 +1,6 @@
 default_stages: [pre-commit, pre-push, manual]
 
-exclude: \.(txt|ulaw)$
+exclude: \.(txt|ulaw|patch)$
 
 repos:
   - repo: https://github.com/PyCQA/autoflake
@@ -8,18 +8,16 @@ repos:
     hooks:
     -   id: autoflake
         args: [--remove-all-unused-imports, --in-place]
-        exclude: (^\.claude/skills/|^Voxt/(?!backend/|Config/OmniDev\.xcconfig$|Voxt/VoxtOmniDev\.entitlements$|Voxt/Transcription/Omni))
+        exclude: ^\.claude/skills/
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
       - id: check-symlinks
       - id: destroyed-symlinks
-      # The Voxt/ import stays byte-identical to upstream; Voxt files added
-      # here (backend, Omni bridge, dev build settings) are checked normally.
       - id: trailing-whitespace
-        exclude: ^Voxt/(?!backend/|Config/OmniDev\.xcconfig$|Voxt/VoxtOmniDev\.entitlements$|Voxt/Transcription/Omni)
+        exclude: (^Voxt/third_party/|^Voxt/internal/lang/.*\.tsv$)
       - id: end-of-file-fixer
-        exclude: ^Voxt/(?!backend/|Config/OmniDev\.xcconfig$|Voxt/VoxtOmniDev\.entitlements$|Voxt/Transcription/Omni)
+        exclude: (^Voxt/third_party/)
       - id: check-yaml
         args: [--allow-multiple-documents]
       - id: check-toml
@@ -27,7 +25,7 @@ repos:
       - id: check-added-large-files
       - id: check-merge-conflict
       - id: check-shebang-scripts-are-executable
-        exclude: (?:^\.claude/skills/|^sglang_omni_router/tests/.*\.rs$|^Voxt/(?!backend/|Config/OmniDev\.xcconfig$|Voxt/VoxtOmniDev\.entitlements$|Voxt/Transcription/Omni))
+        exclude: (?:^\.claude/skills/|^sglang_omni_router/tests/.*\.rs$)
       - id: detect-private-key
       - id: debug-statements
       - id: no-commit-to-branch
@@ -35,12 +33,12 @@ repos:
     rev: 5.13.2
     hooks:
       - id: isort
-        exclude: (^\.claude/skills/|^Voxt/(?!backend/|Config/OmniDev\.xcconfig$|Voxt/VoxtOmniDev\.entitlements$|Voxt/Transcription/Omni))
+        exclude: ^\.claude/skills/
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.11.10
+    rev: v0.15.1
     hooks:
       - id: ruff
-        args: [--select=F401, --fixable=F401]
+        args: [--isolated, --select=F401, --fixable=F401]
         files: ^(benchmarks/|docs/|examples/)
         exclude: \.ipynb$
       - id: ruff-check
@@ -48,7 +46,7 @@ repos:
     rev: 24.10.0
     hooks:
       - id: black-jupyter
-        exclude: (^\.claude/skills/|^Voxt/(?!backend/|Config/OmniDev\.xcconfig$|Voxt/VoxtOmniDev\.entitlements$|Voxt/Transcription/Omni))
+        exclude: ^\.claude/skills/
   - repo: https://github.com/pre-commit/mirrors-clang-format
     rev: v18.1.8
     hooks:
@@ -91,6 +89,24 @@ repos:
       - id: if-else-required
         name: if statements must have else
         entry: python3 scripts/check_if_else.py
+        language: system
+        types: [python]
+        files: ^sglang_omni/
+        exclude: ^sglang_omni/vendor/
+      # Check only. Backticks are Markdown/reST syntax and are not allowed in
+      # Python comments or docstrings; see AGENTS.md.
+      - id: no-backticks-in-comments
+        name: no backticks in Python comments or docstrings
+        entry: python3 scripts/check_comment_backticks.py
+        language: system
+        types: [python]
+        files: ^(sglang_omni|tests|benchmarks|examples|scripts|playground)/
+        exclude: ^sglang_omni/vendor/
+      # Check only. Function-local imports that duplicate an unconditional
+      # module-scope import are redundant; see AGENTS.md.
+      - id: duplicate-local-imports
+        name: duplicate local imports shadowing module-scope imports
+        entry: python3 scripts/check_duplicate_local_imports.py
         language: system
         types: [python]
         files: ^sglang_omni/

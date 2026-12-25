@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from transformers.feature_extraction_utils import BatchFeature
 from transformers.generation.utils import GenerateDecoderOnlyOutput
 
-from sglang_omni.models.nemotron3_5_asr import encoder
+from sglang_omni.models.nemotron3_5_asr import encoder, encoder_state_pool, model_runner
 from sglang_omni.models.nemotron3_5_asr.encoder import (
     CapturedEncoderBatch,
     NemotronStreamingEncoderGraphRunner,
@@ -34,6 +34,21 @@ ENCODER_POOL_LAYOUT = EncoderPoolLayout(
     dtype=torch.float32,
     device=torch.device("cpu"),
 )
+XPU_ACCELERATOR_MARKS = [
+    pytest.mark.accelerator,
+    pytest.mark.skipif(not torch.xpu.is_available(), reason="XPU required"),
+]
+CUDA_ACCELERATOR_MARKS = [
+    pytest.mark.accelerator,
+    pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
+]
+NPU_REQUIRED = pytest.mark.skipif(
+    not hasattr(torch, "npu") or not torch.npu.is_available(), reason="NPU required"
+)
+NPU_ACCELERATOR_MARKS = [
+    pytest.mark.accelerator,
+    NPU_REQUIRED,
+]
 
 
 class ProcessorCall(TypedDict):
@@ -238,3 +253,127 @@ def test_streaming_encoder_routes_graph_and_eager_batches(
         graph.replay.assert_not_called()
         eager.assert_called_once()
     pool.close()
+
+
+@pytest.mark.parametrize(
+    "device_type,enable_encoder_cuda_graph,expects_graph",
+    [
+        pytest.param(
+            "cuda", True, True, marks=CUDA_ACCELERATOR_MARKS, id="cuda-enabled"
+        ),
+        pytest.param("xpu", True, True, marks=XPU_ACCELERATOR_MARKS, id="xpu-enabled"),
+        pytest.param(
+            "xpu", False, False, marks=XPU_ACCELERATOR_MARKS, id="xpu-disabled"
+        ),
+        pytest.param(
+            "npu",
+            True,
+            False,
+            marks=NPU_ACCELERATOR_MARKS,
+            id="npu-eager-fallback",
+        ),
+        pytest.param("cpu", True, False, id="cpu-no-backend"),
+    ],
+)
+def test_runner_selects_graph_execution_from_the_device_platform(
+    monkeypatch: pytest.MonkeyPatch,
+    device_type: str,
+    enable_encoder_cuda_graph: bool,
+    expects_graph: bool,
+) -> None:
+    layout = EncoderPoolLayout(
+        attention_shape=(1, 1, 4, 2),
+        convolution_shapes={"conv.0": (2, 2)},
+        dtype=torch.float32,
+        device=torch.device(device_type),
+    )
+    monkeypatch.setattr(
+        model_runner, "resolve_checkpoint", Mock(return_value="/checkpoint")
+    )
+    monkeypatch.setattr(model_runner, "Nemotron3_5AsrProcessor", Mock())
+    monkeypatch.setattr(model_runner, "Nemotron3_5AsrConfig", Mock())
+    monkeypatch.setattr(model_runner, "Nemotron3_5AsrForRNNT", Mock())
+    monkeypatch.setattr(
+        model_runner, "EncoderPoolLayout", Mock(from_model=Mock(return_value=layout))
+    )
+    graph_runner_class = Mock()
+    monkeypatch.setattr(
+        model_runner, "NemotronStreamingEncoderGraphRunner", graph_runner_class
+    )
+
+    runner = Nemotron3_5ASRModelRunner(
+        "checkpoint",
+        device=device_type,
+        enable_encoder_cuda_graph=enable_encoder_cuda_graph,
+        encoder_graph_max_batch_size=2,
+    )
+
+    assert runner.enable_encoder_cuda_graph is expects_graph
+    assert (runner.graph_backend is not None) is expects_graph
+
+    runner.configure_encoder_state_pool(2)
+    if expects_graph:
+        assert runner.encoder_graph_runner is not None
+        assert (
+            graph_runner_class.call_args.kwargs["graph_backend"] is runner.graph_backend
+        )
+    else:
+        assert runner.encoder_graph_runner is None
+        graph_runner_class.assert_not_called()
+    runner.close()
+
+
+@pytest.mark.accelerator
+@NPU_REQUIRED
+def test_streaming_batch_synchronizes_the_stream_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = object.__new__(Nemotron3_5ASRModelRunner)
+    runner.device = torch.device("npu")
+    runner.device_module = Mock()
+    runner.model = Mock()
+    runner.model_lock = threading.Lock()
+    runner.encoder_graph_runner = None
+    runner.processor = Mock()
+    runner.processor.default_num_lookahead_tokens = 3
+    runner.processor.batch_decode.return_value = ["hello <en-US>"]
+    state = Mock()
+    state.tokens = []
+    state.decoder_steps = 0
+    chunk = Mock()
+    chunk.input_features = torch.zeros(1, 1, 1)
+    chunk.prompt_ids = torch.tensor([0])
+    monkeypatch.setattr(
+        model_runner,
+        "encode_pooled_streaming_batch",
+        Mock(return_value=torch.empty(1, 1, 1)),
+    )
+    monkeypatch.setattr(model_runner, "decode_streaming_batch", Mock())
+
+    result = runner.run_streaming_batch([state], [chunk], requested_languages=["auto"])
+
+    assert runner.device_module.synchronize.call_count == 2
+    for synchronize_call in runner.device_module.synchronize.call_args_list:
+        assert synchronize_call.args == (runner.device,)
+    assert result.clean_texts == ["hello"]
+
+
+def test_encoder_pool_close_synchronizes_the_stream_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    layout = EncoderPoolLayout(
+        attention_shape=(1, 1, 4, 2),
+        convolution_shapes={"conv.0": (2, 2)},
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    pool = NemotronEncoderStatePool(layout, 1)
+    device_module = Mock()
+    monkeypatch.setattr(encoder_state_pool, "has_device_streams", lambda device: True)
+    monkeypatch.setattr(
+        encoder_state_pool.torch, "get_device_module", lambda device: device_module
+    )
+
+    pool.close()
+
+    device_module.synchronize.assert_called_once_with(layout.device)

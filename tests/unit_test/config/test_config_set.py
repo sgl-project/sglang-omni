@@ -2,15 +2,15 @@
 """Unit tests for the canonical write surfaces.
 
 There are exactly two ways to set a per-stage value, and they are the same
-path written twice: the YAML ``stages:`` mapping starts from the stage name,
-and a dotted CLI flag starts from the stage name too, with the ``stages.``
+path written twice: the YAML stages: mapping starts from the stage name,
+and a dotted CLI flag starts from the stage name too, with the stages.
 prefix implied. What these tests pin down:
 
 * both spellings resolve through the same patch machinery -- same paths, same
   conflict rules, same provenance;
 * the CLI coerces text by the declared type while YAML values keep their
   native types untouched;
-* the ``engine``/``factory`` groups accept keys beyond their
+* the engine/factory groups accept keys beyond their
   declared fields and pass them through untouched -- whether a key exists is
   the consuming module's call, not the parser's;
 * writing one path twice at the same precedence stays an error rather than
@@ -181,7 +181,7 @@ class TestStagesMapping:
 
 
 class TestStageDefaults:
-    """``shared`` fans one body out to the selected stages."""
+    """shared fans one body out to the selected stages."""
 
     def test_the_selection_expands_to_one_patch_per_stage(self, pipeline_config):
         patches = patches_from_shared_block(
