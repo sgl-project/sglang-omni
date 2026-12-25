@@ -33,7 +33,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -42,7 +41,7 @@
       "title": "Transcription",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "Ask about this ⌃ Right ⌥",
+      "follow_tooltip": "Ask about this R",
       "read_only": true,
       "copy_tooltip": "Copy C",
       "main_key": "C",

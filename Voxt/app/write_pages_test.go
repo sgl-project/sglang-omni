@@ -188,3 +188,14 @@ func TestSessionBlocker(t *testing.T) {
 		}
 	}
 }
+
+// Lab's Tasks page has the switch for asking, on by default.
+func TestTasksAskSwitch(t *testing.T) {
+	a, tt := pageTester(t, labTasksPath)
+	for _, on := range []bool{false, true} {
+		clickControl(t, tt, "Ask before changing other files")
+		if a.prefs.Features.TaskAsk != on {
+			t.Fatalf("the switch is not %v", on)
+		}
+	}
+}

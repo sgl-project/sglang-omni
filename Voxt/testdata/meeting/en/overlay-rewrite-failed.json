@@ -33,7 +33,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -42,7 +41,7 @@
       "title": "Ask",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "Ask about this ⌃ Right ⌥",
+      "follow_tooltip": "Ask about this R",
       "close_key": "Esc",
       "inputs": [
         {

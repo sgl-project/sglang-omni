@@ -102,26 +102,19 @@ func pillRowFit(pill *sessionPillViewState, scene float32, measure func(ovSized)
 }
 
 // workingCapsuleW is the working capsule's width (pillWorkingCapsule): the
-// glowing word from layout.WorkPadX, "Use transcript" after a rule and the
-// cancel once the work is slow, WorkGap apart.
+// glowing word from layout.WorkPadX, and the cancel once the work is slow,
+// WorkGap apart.
 func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32, bool)) (int, bool) {
 	w, exact := measure(glowText(pill.WorkingLabel))
 	row := float32(layout.WorkPadX) + w
-	if !pill.SkipReady {
+	if !pill.Slow {
 		return int(math.Ceil(float64(row + layout.WorkPadX))), exact
-	}
-	if pill.CanSkip {
-		skip, ok := measure(skipText(pill.SkipLabel))
-		row += 2*layout.WorkGap + 1 + skip + 2*10 // the rule, the text button's padding
-		exact = exact && ok
 	}
 	row += layout.WorkGap + layout.CtrlBtn + layout.WorkEndPad
 	return int(math.Ceil(float64(row))), exact
 }
 
 func glowText(text string) ovSized { return ovSized{text, layout.WorkSize, 500, 0, ""} }
-
-func skipText(text string) ovSized { return ovSized{text, 11, 500, 0, ""} }
 
 // pillRowMax is the widest the pill's row is (the row holds the
 // mode, the quote, the hint and the languages; the live line under it
@@ -390,9 +383,6 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 		}
 		if state.Mode == ovWorking {
 			texts = append(texts, glowText(pill.WorkingLabel))
-			if pill.CanSkip {
-				texts = append(texts, skipText(pill.SkipLabel))
-			}
 			break
 		}
 		texts = append(texts, kindTitleText(pill.Title))

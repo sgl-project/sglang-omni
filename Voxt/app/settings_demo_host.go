@@ -139,6 +139,7 @@ func (host *meetingDemoHost) openShortcutPermissions() { host.record("openShortc
 func (host *meetingDemoHost) setTaskModel(id string) { host.record("setTaskModel %s", id) }
 
 func (host *meetingDemoHost) chooseTasksFolder()         { host.record("chooseTasksFolder") }
+func (host *meetingDemoHost) setTaskAsk(on bool)         { host.record("setTaskAsk %t", on) }
 func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskBackup %t", on) }
 func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
 func (host *meetingDemoHost) setSGLiveOn(on bool)        { host.record("setSGLiveOn %t", on) }
@@ -189,6 +190,7 @@ func (host *meetingDemoHost) eraseAll() {
 func (host *meetingDemoHost) setStorageModelBackup(on bool) {
 	host.record("setStorageModelBackup %t", on)
 }
+func (host *meetingDemoHost) saveBundle()               { host.record("saveBundle") }
 func (host *meetingDemoHost) openReport()               { host.record("openReport") }
 func (host *meetingDemoHost) closeReport()              { host.record("closeReport") }
 func (host *meetingDemoHost) reportBug(_ aboutServices) { host.record("reportBug") }

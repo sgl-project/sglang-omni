@@ -643,7 +643,9 @@ func TestAboutAndBundle(t *testing.T) {
 	}
 	bundleDir = t.TempDir()
 	t.Cleanup(func() { bundleDir = "" })
-	a.saveBundle()
+	a.navigate("/settings/general")
+	frames(tt)
+	clickControl(t, tt, "Save diagnostics…")
 	if ents, _ := os.ReadDir(bundleDir); len(ents) != 1 || !strings.HasSuffix(ents[0].Name(), ".zip") {
 		t.Errorf("bundle: %v", ents)
 	}
