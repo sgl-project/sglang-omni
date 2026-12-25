@@ -681,6 +681,94 @@ def test_mixed_wait_uses_last_dispatch_and_overlaps_settle(
     asyncio.run(run())
 
 
+def test_mixed_wait_without_dispatch_origin_ignores_stale_decision(monkeypatch):
+    timestamp = 0.0
+
+    def now():
+        return timestamp
+
+    async def advance(seconds):
+        nonlocal timestamp
+        timestamp += seconds
+
+    monkeypatch.setattr(wait, "monotonic", now)
+    monkeypatch.setattr(wait, "sleep", advance)
+    monkeypatch.setattr(executor, "monotonic", now)
+
+    async def run():
+        html = """<body style="margin:0;background:black">
+        <script>window.keys=[];addEventListener('keydown',e=>keys.push(e.key))</script>
+        </body>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            captured, origins, probes, releases, frames = [], [], [], [], []
+            screenshot = page.screenshot
+            succeeded = wait.WaitPace.action_succeeded
+            adaptive = wait.WaitPace.wait
+
+            async def record_screenshot(**options):
+                data = await screenshot(**options)
+                captured.append(data)
+                return data
+
+            def record_origin(pacing, region=None, *, origin, surface):
+                assert origin is None
+                origins.append(origin)
+                succeeded(pacing, region, origin=origin, surface=surface)
+
+            async def observe(pacing, capture, **options):
+                assert pacing.action_origin is None
+                assert "release_not_before" not in options
+
+                async def capture_state(deadline):
+                    probes.append(now())
+                    if now() >= 1.0:
+                        await page.evaluate("document.body.style.background='white'")
+                    sample = await capture(time.monotonic() + deadline - now())
+                    assert sample is not None
+                    return sample
+
+                released = await adaptive(pacing, capture_state, **options)
+                assert released is not None
+                releases.append(released)
+                return released
+
+            async def unexpected_settle(*args, **kwargs):
+                pytest.fail("A non-Enter key must not settle")
+
+            async def deltas(self, client, image, text):
+                frames.append(base64.b64decode(image.split(",", 1)[1]))
+                if len(frames) == 1:
+                    await page.evaluate("document.body.style.background='#0044aa'")
+                    yield "key ArrowRight\nwait\n"
+                else:
+                    assert frames[-1] == releases[0].data
+                    yield "done finished\n"
+
+            monkeypatch.setattr(page, "screenshot", record_screenshot)
+            monkeypatch.setattr(wait.WaitPace, "action_succeeded", record_origin)
+            monkeypatch.setattr(wait.WaitPace, "wait", observe)
+            monkeypatch.setattr(Executor, "settle", unexpected_settle)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            assert await runner.run("Press the right arrow and wait") == "finished"
+            assert await page.evaluate("window.keys") == ["ArrowRight"]
+            assert origins == [None]
+            assert probes == pytest.approx([0, 0.12, 0.32, 0.52, 0.72, 0.92, 1.12])
+            assert len(captured) == 1 + len(probes)
+            assert frames == [captured[0], captured[-1]]
+            with Image.open(io.BytesIO(captured[1])) as anchor:
+                red, _, blue = anchor.getpixel((1000, 400))
+                assert red < 30 and blue > 140
+            with Image.open(io.BytesIO(releases[0].data)) as ready:
+                assert min(ready.getpixel((1000, 400))) > 220
+            assert [metric.action["action"] for metric in runner.metrics] == [
+                "key",
+                "wait",
+            ]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("mixed_reply", [False, True], ids=["pure", "mixed"])
 def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch, mixed_reply):
     async def run():

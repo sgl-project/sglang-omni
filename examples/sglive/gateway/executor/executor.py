@@ -1182,13 +1182,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             else None
                         )
                         origin_url = self.page.url if wait_pace is not None else None
-                        action_origin = (
-                            ScreenSample(shot)
-                            if wait_pace is not None
-                            and len(results) == communication_results
-                            and decision_surface == action_surface
-                            else None
-                        )
                         dispatch_screenshots: list[bytes] | None = (
                             [] if wait_pace is not None else None
                         )
@@ -1211,14 +1204,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if recheck and aimed and len(results) > communication_results:
                             # This reply's earlier actions have redrawn the page themselves.
                             shot = await self.screenshot()
-                            if (
-                                wait_pace is not None
-                                and action_surface == (self.page, self.tabs.generation)
-                                and origin_url == self.page.url
-                            ):
-                                action_origin = ScreenSample(shot)
-                            else:
-                                pass
                         try:
                             if not await self.allowed(action, fence, focus, entry):
                                 return None
@@ -1277,10 +1262,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 dispatch_screenshots=dispatch_screenshots,
                             )
                         )
-                        if dispatch_screenshots:
-                            action_origin = ScreenSample(dispatch_screenshots[-1])
-                        else:
-                            pass
+                        action_origin = (
+                            ScreenSample(dispatch_screenshots[-1])
+                            if dispatch_screenshots
+                            else None
+                        )
                         if self.stopped.is_set():
                             return None
                         started = time.perf_counter()

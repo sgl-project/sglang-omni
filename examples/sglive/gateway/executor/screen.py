@@ -118,10 +118,8 @@ def action_visual_effect(
     before: ScreenSample,
     after: ScreenSample,
     region: NormalizedRegion | None,
-    *,
-    allow_fallback: bool = False,
 ) -> bool:
-    if before.data == after.data or (region is None and not allow_fallback):
+    if before.data == after.data or region is None:
         return False
     else:
         difference = ImageChops.difference(
@@ -131,28 +129,66 @@ def action_visual_effect(
             MIN_ACTION_CHANGE,
             ACTION_TO_BACKGROUND_RATIO * rgb_mean_difference(difference),
         )
-        if region is not None:
-            left, top, right, bottom = region
-            width, height = difference.size
-            local = difference.crop(
-                (
-                    floor(left * width),
-                    floor(top * height),
-                    ceil(right * width),
-                    ceil(bottom * height),
-                )
+        left, top, right, bottom = region
+        width, height = difference.size
+        local = difference.crop(
+            (
+                floor(left * width),
+                floor(top * height),
+                ceil(right * width),
+                ceil(bottom * height),
             )
-            if rgb_mean_difference(local) >= minimum:
-                return True
-            else:
-                pass
+        )
+        return rgb_mean_difference(local) >= minimum
+
+
+def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
+    """Detect spatial evidence beyond a common luminance shift."""
+    if before.data == after.data:
+        return False
+    else:
+        pass
+
+    a = before.pacing_thumbnail
+    b = after.pacing_thumbnail
+    difference = ImageChops.difference(a, b)
+    bounds = difference.getbbox()
+    if bounds is not None and rgb_mean_difference(difference.crop(bounds)) >= max(
+        MIN_ACTION_CHANGE,
+        ACTION_TO_BACKGROUND_RATIO * rgb_mean_difference(difference),
+    ):
+        return True
+    else:
+        pass
+
+    x = before.thumbnail
+    y = after.thumbnail
+    positive = ImageChops.subtract(y, x)
+    negative = ImageChops.subtract(x, y)
+    positive_histogram = positive.histogram()
+    negative_histogram = negative.histogram()
+    pixels = x.width * x.height
+    histogram = (
+        negative_histogram[:0:-1]
+        + [positive_histogram[0] + negative_histogram[0] - pixels]
+        + positive_histogram[1:]
+    )
+    target = (pixels + 1) // 2
+    shift = 0
+    for index, count in enumerate(histogram):
+        target -= count
+        if target <= 0:
+            shift = index - 255
+            break
         else:
             pass
-        bounds = difference.getbbox() if allow_fallback else None
-        return (
-            bounds is not None
-            and rgb_mean_difference(difference.crop(bounds)) >= minimum
-        )
+    actual = ImageChops.lighter(positive, negative)
+    shifted = ImageChops.lighter(
+        ImageChops.subtract(y, x, offset=-shift),
+        ImageChops.subtract(x, y, offset=shift),
+    )
+    residual = ImageChops.darker(actual, shifted)
+    return ImageStat.Stat(residual).mean[0] >= MIN_ACTION_CHANGE
 
 
 def sequence_feedback(

@@ -14,6 +14,7 @@ from gateway.executor.screen import (
     VisualChange,
     action_visual_effect,
     classify_wait_change,
+    spatial_visual_change,
 )
 
 WAIT_TIMEOUT_S = 1.5
@@ -43,6 +44,7 @@ class WaitPace:
     action_surface: Hashable | None = None
     action_region: NormalizedRegion | None = None
     action_effect_sample: ScreenSample | None = None
+    effect_needs_spatial_change: bool = False
     progress_credit: bool = False
     last_wake_change: VisualChange | None = None
 
@@ -81,6 +83,7 @@ class WaitPace:
         self.action_surface = None
         self.action_region = None
         self.action_effect_sample = None
+        self.effect_needs_spatial_change = False
 
     def _start_episode(self) -> None:
         self.episode_saved_wait_s = 0.0
@@ -113,21 +116,17 @@ class WaitPace:
                     self.pressure = 0
                 else:
                     pass
+                before = self.action_origin or self.baseline
                 if (
                     self.action_effect_sample is None
-                    and self.action_origin is not None
-                    and classify_wait_change(
-                        self.action_origin, sample, strong_only=True
-                    )
+                    and before is not None
+                    and classify_wait_change(before, sample, strong_only=True)
                     is VisualChange.STRONG
-                    and action_visual_effect(
-                        self.action_origin,
-                        sample,
-                        self.action_region,
-                        allow_fallback=True,
-                    )
                 ):
                     self.action_effect_sample = sample
+                    self.effect_needs_spatial_change = not spatial_visual_change(
+                        before, sample
+                    )
                 else:
                     pass
             else:
@@ -269,6 +268,10 @@ class WaitPace:
                     and (
                         evidence is baseline
                         or classify_wait_change(evidence, sample) is VisualChange.STRONG
+                    )
+                    and (
+                        not self.effect_needs_spatial_change
+                        or spatial_visual_change(evidence, sample)
                     )
                 )
             now = monotonic()

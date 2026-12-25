@@ -11,6 +11,7 @@ from gateway.executor.screen import (
     action_visual_effect,
     classify_wait_change,
     looks_same,
+    spatial_visual_change,
 )
 from PIL import Image, ImageDraw
 
@@ -39,6 +40,31 @@ def box_frame(
 def with_ticker(frame: ScreenSample, shade: int) -> ScreenSample:
     image = Image.open(io.BytesIO(frame.data)).convert("RGB")
     ImageDraw.Draw(image).rectangle((2, 2, 6, 6), fill=(shade,) * 3)
+    return jpeg_frame(image)
+
+
+def page_frame(state: int) -> ScreenSample:
+    background, panel, accent, label = (
+        (35, 70, 180, "Queued"),
+        (105, 155, 40, "Loading"),
+        (175, 55, 220, "Ready"),
+    )[state]
+    image = Image.new("RGB", (128, 80), (background,) * 3)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((8, 5, 119, 14), fill=(25,) * 3)
+    draw.text((12, 5), "Dashboard", fill=(240,) * 3)
+    draw.rectangle((8, 18, 119, 70), fill=(panel,) * 3)
+    draw.rectangle((15, 45, 112, 58), fill=(accent,) * 3)
+    draw.text((16, 25), label, fill=(245,) * 3)
+    return jpeg_frame(image)
+
+
+def loading_frame(shade: int) -> ScreenSample:
+    image = Image.new("RGB", (128, 80), (shade, shade + 16, shade + 32))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((24, 20, 103, 59), fill=(30, 30, 30))
+    draw.text((34, 26), "Loading", fill=(230, 230, 230))
+    draw.rectangle((34, 45, 92, 48), fill=(110, 110, 110))
     return jpeg_frame(image)
 
 
@@ -250,10 +276,33 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
         uniform.decision("tab", white, remaining_steps=24)
         assert uniform.pressure == 0
         assert uniform.saved_wait_s == 0.5 and uniform.episode_saved_wait_s == 4.0
-        assert uniform.action_effect_sample is None and not uniform.progress_credit
+        assert (
+            uniform.action_effect_sample is white
+            and uniform.effect_needs_spatial_change
+        )
+        assert not uniform.progress_credit
         uniform.pressure = 3
         uniform.decision("tab", black, remaining_steps=24)
         assert uniform.pressure == 3 and uniform.episode_saved_wait_s == 4.0
+        assert uniform.action_effect_sample is white and not uniform.progress_credit
+        entered = now()
+        spatial = page_frame(1)
+        assert not spatial_visual_change(white, black)
+        assert spatial_visual_change(white, spatial)
+
+        async def uniform_then_content(deadline):
+            assert uniform.episode_saved_wait_s == 4.0
+            assert not uniform.progress_credit
+            if now() - entered < 0.3:
+                return plain_frame(100)
+            else:
+                return spatial
+
+        assert await uniform.wait(uniform_then_content) is spatial
+        assert now() - entered == pytest.approx(0.32)
+        assert uniform.episode_saved_wait_s == 0 and not uniform.progress_credit
+        assert uniform.action_effect_sample is None
+        assert not uniform.effect_needs_spatial_change
 
         pacing.decision("original tab", baseline, remaining_steps=24)
         assert pacing.pressure == 0
@@ -362,6 +411,7 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
         (1, 0.3, 26.5, "alternating"),
         (1, 0.3, 26.5, "local-mixed"),
         (1, 0.3, 26.5, "local-separate"),
+        (1, 0.3, 26.5, "background-separate"),
     ],
     ids=[
         "continuous-68s",
@@ -372,6 +422,7 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
         "alternating-refresh",
         "local-feedback-mixed",
         "local-feedback-separate",
+        "background-animation-separate",
     ],
 )
 @pytest.mark.parametrize("adaptive", [False, True], ids=["fixed", "adaptive"])
@@ -385,6 +436,12 @@ def test_long_wait_task_finishes_within_25_steps(
     refreshes = 0
     probe_times = []
     local_feedback = refresh_reply in ("local-mixed", "local-separate")
+    background_animation = refresh_reply == "background-separate"
+    loading = [loading_frame(shade) for shade in (20, 65, 110, 155)]
+    assert all(
+        not spatial_visual_change(loading[index - 1], frame)
+        for index, frame in enumerate(loading)
+    )
     local_frames = []
     for tile in (50, 180):
         frames = []
@@ -402,6 +459,10 @@ def test_long_wait_task_finishes_within_25_steps(
             return actionable
         if local_feedback:
             return local_frames[refreshes % 2][int(now() / update_s) % 2]
+        elif background_animation:
+            return loading[int(now() / update_s) % len(loading)]
+        else:
+            pass
         frames = refreshed_progress if refreshes % 2 else progress
         return frames[int(now() / update_s) % len(frames)]
 
@@ -457,7 +518,7 @@ def test_long_wait_task_finishes_within_25_steps(
                 assert (
                     pacing.episode_saved_wait_s <= max(previous_debt_s, limit_s) + 1e-9
                 )
-                if local_feedback and released is actionable:
+                if (local_feedback or background_animation) and released is actionable:
                     assert pacing.episode_saved_wait_s == 0
                 else:
                     assert pacing.episode_saved_wait_s == pytest.approx(
@@ -670,8 +731,12 @@ def test_mixed_wait_preserves_unobserved_anchor_change(
 
 @pytest.mark.parametrize("recovery", [False, True], ids=["wide-feedback", "recovery"])
 def test_mixed_wait_can_confirm_progress_after_anchor_recovery(
-    virtual_clock, mixed_wait_frames, recovery
+    virtual_clock, mixed_wait_frames, monkeypatch, recovery
 ):
+    def unexpected_spatial_check(before, after):
+        pytest.fail("Pointer-local evidence must not use the spatial fallback")
+
+    monkeypatch.setattr(wait, "spatial_visual_change", unexpected_spatial_check)
     now, _ = virtual_clock
     frames = mixed_wait_frames
     region = (0.08, 0.14, 0.42, 0.66)
@@ -810,12 +875,57 @@ def test_mixed_wait_overlaps_settle_without_releasing_early(
         ("mixed-delayed", "local"),
         ("pure", "keyboard"),
         ("pure", "remote"),
+        ("pure", "full-page"),
+        ("pure", "full-page-no-origin"),
+        ("pure", "remote-no-origin"),
     ],
 )
 def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
     virtual_clock, reply, action_kind
 ):
     now, _ = virtual_clock
+    if action_kind in ("full-page", "full-page-no-origin", "remote-no-origin"):
+        pages = (
+            [box_frame(20, (78, 15, 115, 50), (shade,) * 3) for shade in (40, 130, 240)]
+            if action_kind == "remote-no-origin"
+            else [page_frame(state) for state in range(3)]
+        )
+
+        async def run_generic():
+            pacing = wait.WaitPace(episode_saved_wait_s=3.0)
+            frame = pages[0]
+            for turn in range(10):
+                pacing.decision("tab", frame, remaining_steps=24 - 2 * turn)
+                anchor = pages[(2 * turn + 1) % 3]
+                ready = pages[(2 * turn + 2) % 3]
+                assert spatial_visual_change(frame, anchor)
+                assert spatial_visual_change(anchor, ready)
+                pacing.action_succeeded(
+                    origin=frame if action_kind == "full-page" else None,
+                    surface="tab",
+                )
+                pacing.decision("tab", anchor, remaining_steps=23 - 2 * turn)
+                assert pacing.action_effect_sample is anchor
+                assert not pacing.effect_needs_spatial_change
+                entered = now()
+                captures = []
+
+                async def capture(deadline):
+                    captures.append(now() - entered)
+                    assert now() < deadline
+                    return ready if now() >= entered + 0.08 else anchor
+
+                frame = await pacing.wait(capture)
+                assert frame is ready
+                assert captures == pytest.approx([0.12])
+                assert now() - (entered + 0.08) == pytest.approx(0.04)
+                assert pacing.last_wake_change is VisualChange.STRONG
+                assert pacing.episode_saved_wait_s <= wait.MAX_SAVED_WAIT_S
+
+        asyncio.run(run_generic())
+        return
+    else:
+        pass
     mixed_reply = reply != "pure"
     delayed = reply == "mixed-delayed"
     # The delayed case must have enough ordinary credit to admit a weak wake on PR 2.3.
