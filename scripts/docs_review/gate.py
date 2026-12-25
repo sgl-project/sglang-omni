@@ -142,8 +142,10 @@ class GateConfig(BaseModel):
     """What the team asks of a candidate; every threshold is unset until the team sets it.
 
     dry_run reports a verdict and never fails a job. enforce is refused until
-    thresholds_confirmed_by names who confirmed the thresholds (after an
-    independent judge check and an A/A test on the frozen dataset).
+    minimum_recall_gain, maximum_false_positive_rise_per_case and
+    minimum_paired_coverage are all set and thresholds_confirmed_by and
+    thresholds_confirmed_on name who confirmed them (after an independent
+    judge check and an A/A test on the frozen dataset).
     """
 
     # Written by hand: a misspelled threshold must fail, not silently stay unset.
@@ -167,13 +169,25 @@ class GateConfig(BaseModel):
 
     @model_validator(mode="after")
     def check_enforcement(self) -> GateConfig:
-        if self.mode == "enforce" and not (
-            self.thresholds_confirmed_by.strip()
-            and self.thresholds_confirmed_on.strip()
-        ):
+        # A binding verdict must never rest on the noise test alone or on unmeasured coverage.
+        missing = [
+            name
+            for name, value in (
+                ("thresholds_confirmed_by", self.thresholds_confirmed_by.strip()),
+                ("thresholds_confirmed_on", self.thresholds_confirmed_on.strip()),
+                ("minimum_recall_gain", self.minimum_recall_gain),
+                (
+                    "maximum_false_positive_rise_per_case",
+                    self.maximum_false_positive_rise_per_case,
+                ),
+                ("minimum_paired_coverage", self.minimum_paired_coverage),
+            )
+            if value is None or value == ""
+        ]
+        if self.mode == "enforce" and missing:
             raise ValueError(
-                "enforce needs thresholds_confirmed_by and thresholds_confirmed_on; "
-                "until the team confirms the thresholds the gate runs as dry_run"
+                f"enforce needs {', '.join(missing)}; until the team sets and confirms "
+                "every fixed threshold the gate runs as dry_run"
             )
         else:
             return self

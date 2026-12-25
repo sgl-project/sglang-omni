@@ -243,10 +243,18 @@ def test_repeated_rows_and_old_run_files_are_refused(tmp_path: Path) -> None:
 
 
 def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
-    baseline_pair(tmp_path)
-    write_run(tmp_path / "better", set(range(10)), prompt="b")
-    write_run(tmp_path / "same", {0, 1, 2, 3, 7}, prompt="b")
+    cases = dataset_cases()
+    fingerprint = dataset_fingerprint(cases)
+    write_run(tmp_path / "a1", {0, 1, 2, 3, 4}, dataset=fingerprint)
+    write_run(tmp_path / "a2", {0, 1, 2, 5, 6}, dataset=fingerprint)
+    write_run(tmp_path / "better", set(range(10)), prompt="b", dataset=fingerprint)
+    write_run(tmp_path / "same", {0, 1, 2, 3, 7}, prompt="b", dataset=fingerprint)
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([case.model_dump(mode="json") for case in cases]), encoding="utf-8"
+    )
 
+    # enforce binds only with every fixed threshold set and confirmed; the coverage minimum needs --cases.
     enforce = tmp_path / "enforce.json"
     enforce.write_text(
         json.dumps(
@@ -254,6 +262,9 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
                 "mode": "enforce",
                 "thresholds_confirmed_by": "the team",
                 "thresholds_confirmed_on": "2027-01-01",
+                "minimum_recall_gain": 0.1,
+                "maximum_false_positive_rise_per_case": 0.1,
+                "minimum_paired_coverage": 0.9,
             }
         ),
         encoding="utf-8",
@@ -273,6 +284,8 @@ def test_the_command_tells_automation_the_verdict(tmp_path: Path) -> None:
                 str(tmp_path / f"gate-{candidate}"),
                 "--view",
                 "legacy",
+                "--cases",
+                str(cases_file),
                 *config,
             ]
         )
@@ -1393,6 +1406,62 @@ def test_enforce_without_confirmed_thresholds_is_refused_by_the_command(
 
     assert exit_code == 1
     assert not (tmp_path / "gate").exists()
+
+
+ENFORCE_THRESHOLDS = {
+    "minimum_recall_gain": 0.1,
+    "maximum_false_positive_rise_per_case": 0.1,
+    "minimum_paired_coverage": 0.9,
+}
+
+
+@pytest.mark.parametrize("unset", [*ENFORCE_THRESHOLDS, "every threshold"])
+def test_enforce_is_refused_until_every_fixed_threshold_is_set(
+    tmp_path: Path, unset: str
+) -> None:
+    """enforce bound a verdict when a configuration named only who confirmed the thresholds: a binding pass rested on the noise test alone, with no limit on false positives and no measured coverage."""
+    view_runs(tmp_path, set(range(10)))
+    confirmed = {
+        "mode": "enforce",
+        "thresholds_confirmed_by": "maintainer",
+        "thresholds_confirmed_on": "2027-01-01",
+    }
+    missing = [
+        name for name in ENFORCE_THRESHOLDS if unset in (name, "every threshold")
+    ]
+    settings = {
+        **confirmed,
+        **{
+            name: value
+            for name, value in ENFORCE_THRESHOLDS.items()
+            if name not in missing
+        },
+    }
+    config = tmp_path / "enforce.json"
+    config.write_text(json.dumps(settings), encoding="utf-8")
+
+    with pytest.raises(ValidationError, match=f"enforce needs {', '.join(missing)};"):
+        GateConfig.model_validate(settings)
+    exit_code = main(
+        [
+            "gate",
+            "--baseline-run",
+            str(tmp_path / "a1"),
+            "--baseline-run",
+            str(tmp_path / "a2"),
+            "--candidate-run",
+            str(tmp_path / "c"),
+            "--config",
+            str(config),
+            "--output-directory",
+            str(tmp_path / "gate"),
+        ]
+    )
+    assert (exit_code, (tmp_path / "gate").exists()) == (1, False)
+    # With every threshold set and confirmed, enforce is accepted.
+    assert GateConfig.model_validate({**confirmed, **ENFORCE_THRESHOLDS}).mode == (
+        "enforce"
+    )
 
 
 # gate.json as the gate wrote it before it read model_only, for the scenario below.
