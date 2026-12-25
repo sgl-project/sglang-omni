@@ -26,7 +26,12 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
-from gateway.session.failures import error_code, failure_log_line, failure_sentence
+from gateway.session.failures import (
+    error_code,
+    failure_log_line,
+    failure_sentence,
+    paused_sentence,
+)
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind
@@ -513,6 +518,7 @@ class Routing:
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         self.task, self.task_text = asyncio.current_task(), text
+        self.is_unheard = False
         self.hooks.on_task(text, since)
         self.task_target = self.input_target, self.input_focus
         self.pending = None
@@ -598,6 +604,10 @@ class Routing:
                     question_id=question_id,
                     from_text=from_text,
                 )
+                if self.pending is asyncio.current_task():
+                    self.is_unheard = False
+                else:
+                    pass
             elif self.pending is asyncio.current_task():
                 await final.wait()
                 await self.broadcast(
@@ -625,8 +635,19 @@ class Routing:
                 message = failure_sentence(exc, is_recognizing, self.chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
+            is_over = (
+                self.task is asyncio.current_task()
+                or self.task is None
+                or self.task.done()
+            )
             if self.task is asyncio.current_task():
                 await self.hooks.on_task_error(message)
+            else:
+                pass
+            # Note (Jiaxin Deng): the task used to go on after a failed request, also when the lost words were a stop.
+            if not is_over and self.pending is asyncio.current_task():
+                self.is_unheard = True
+                message = paused_sentence(message, self.chinese)
             else:
                 pass
             await self.broadcast(
@@ -634,11 +655,7 @@ class Routing:
                     "type": "error",
                     "message": message,
                     "code": error_code(exc),
-                    "terminal": (
-                        self.task is asyncio.current_task()
-                        or self.task is None
-                        or self.task.done()
-                    ),
+                    "terminal": is_over,
                 }
             )
         finally:

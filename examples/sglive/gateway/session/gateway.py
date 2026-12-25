@@ -142,6 +142,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.fast_action_id = 0
         self.executor: Executor | None = None
         self.pending_confirm: asyncio.Future | None = None
+        # Words during a task that no model could read: the task waits, because they may have been a stop.
+        self.is_unheard = False
         self.pending_question: asyncio.Future[str] | None = None
         self.question_replying: asyncio.Future[str] | None = None
         self.question_id = 0
@@ -535,6 +537,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.pending_confirm.set_result(False)
         active = self.task
         self.task = self.task_text = None
+        self.is_unheard = False
         self.task_progress = self.held_progress = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None

@@ -73,6 +73,7 @@ class Speech:
 
     current_progress: CurrentProgress
     input_generation: int
+    is_unheard: bool
 
     def notify_speech_change(self) -> None:
         self.speech_event.set()
@@ -99,10 +100,12 @@ class Speech:
         if self.pending and not keep_transcript:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
-            # Speech meant for one window must not be typed into another.
+            # Speech meant for one window must not be typed into another. Words to a running task belong to no window, and
+            # the task itself changes the window in front.
             moved = (
                 DESKTOP
                 and not CLIENT
+                and (self.dictating or self.task is None or self.task.done())
                 and self.tabs.page.foreground() != self.input_target
             )
             if moved:
@@ -134,10 +137,20 @@ class Speech:
         else:
             pass
         self.held_progress = None
-        if self.executor and not self.composing and self.hooks.may_release():
+        if (
+            self.executor
+            and not self.composing
+            and not self.is_unheard
+            and self.hooks.may_release()
+        ):
             self.executor.may_act.set()
         else:
             pass
+
+    def resume_unheard(self) -> None:
+        """The user has been understood again, so a task that waited for them goes on."""
+        self.is_unheard = False
+        self.release()
 
     def open_screen(self) -> None:
         if (

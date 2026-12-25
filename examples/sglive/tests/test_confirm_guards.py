@@ -1147,3 +1147,27 @@ def test_windows_desktop_modified_space_on_focused_risky_control_asks_first(
         assert confirm.await_count == 2
 
     asyncio.run(run_windows())
+
+
+def test_no_question_opens_while_the_user_speaks() -> None:
+    """A stop said while the risk was judged became the answer to a question that the user had not seen."""
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+
+        async def addresses(action: dict) -> list[str]:
+            runner.may_act.clear()
+            return []
+
+        runner.addresses = addresses
+        await page.focus("#send")
+        asking = asyncio.create_task(runner.allowed({"action": "enter"}, None))
+        await asyncio.sleep(0.3)
+        assert not asking.done() and confirm.await_count == 0
+        runner.stopped.set()
+        runner.may_act.set()
+        assert not await asking and confirm.await_count == 0
+
+    run_on_page(MAIL, check)
