@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
+from prometheus_client import CollectorRegistry, Histogram
 
 from sglang_omni.config.runtime import (
     apply_engine_writes,
@@ -9,6 +10,7 @@ from sglang_omni.config.runtime import (
 )
 from sglang_omni.config.schema import PipelineConfig, ProcessConfig
 from sglang_omni.config.topology import compile_logical_processes
+from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
 from sglang_omni.pipeline.replicas import expand_replica_stages
 
 
@@ -20,18 +22,18 @@ from sglang_omni.pipeline.replicas import expand_replica_stages
             True,
             {
                 "thinker@r0": {
-                    "stage": "thinker",
+                    "omni_stage": "thinker",
                     "stage_replica": "0",
                     "team": "audio",
                 },
                 "thinker@r1": {
-                    "stage": "thinker",
+                    "omni_stage": "thinker",
                     "stage_replica": "1",
                     "team": "audio",
                 },
             },
         ),
-        (1, True, {"thinker": {"stage": "thinker", "team": "audio"}}),
+        (1, True, {"thinker": {"omni_stage": "thinker", "team": "audio"}}),
         (2, False, {"thinker@r0": {"team": "audio"}, "thinker@r1": {"team": "audio"}}),
     ],
     ids=["replicated", "single", "disabled"],
@@ -70,3 +72,55 @@ def test_stage_factory_metrics_labels(
     }
 
     assert labels == expected_labels
+
+
+@pytest.mark.parametrize(
+    "custom_labels",
+    [{}, {"stage": "shared", "omni_stage": "shared", "team": "audio"}],
+    ids=["default", "custom"],
+)
+def test_engine_metrics_do_not_conflict_with_request_stage(
+    custom_labels: dict[str, str],
+) -> None:
+    config = apply_engine_writes(
+        MiniCPMOSpeechPipelineConfig(model_path="openbmb/MiniCPM-o-4_5"),
+        {
+            f"stages.{stage_name}.engine.{field_name}": value
+            for stage_name in ("thinker", "talker")
+            for field_name, value in (
+                ("enable_metrics", True),
+                ("extra_metric_labels", custom_labels),
+            )
+        },
+    )
+    config = apply_engine_writes(config, metrics_label_engine_writes(config))
+    registry = CollectorRegistry()
+    engine_labels = [
+        config.stage_named(stage_name).engine.overrides()["extra_metric_labels"]
+        for stage_name in ("thinker", "talker")
+    ]
+    # SGLang appends its request-phase stage label to the engine's labels.
+    histogram = Histogram(
+        "sglang:per_stage_req_latency_seconds",
+        "Request phase latency",
+        labelnames=["model_name", *engine_labels[0], "stage"],
+        registry=registry,
+    )
+    for labels in engine_labels:
+        histogram.labels(
+            model_name=config.model_path, **labels, stage="prefill_forward"
+        ).observe(0.01)
+    for stage_name in ("thinker", "talker"):
+        expected_labels = {
+            "model_name": config.model_path,
+            "omni_stage": stage_name,
+            "stage": "prefill_forward",
+        }
+        if custom_labels:
+            expected_labels["team"] = "audio"
+        assert (
+            registry.get_sample_value(
+                "sglang:per_stage_req_latency_seconds_count", expected_labels
+            )
+            == 1
+        )
