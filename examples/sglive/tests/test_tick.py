@@ -1,12 +1,21 @@
-"""Exercise the tick policy's request layout, decision parsing and streamed actions without a model server."""
+"""Exercise the tick policy's request layout, decision parsing, streamed actions and place in the gateway without a model server."""
 
+import asyncio
 import json
 import unittest
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
+from gateway.executor.tabs import Tabs
 from gateway.executor.tick_executor import gated
+from gateway.session import gateway as session_gateway
+from gateway.session.gateway import Gateway
 from gateway.tick import TickConfig, TickPolicy, decision, messages, system_prompt
+from patching import patch_all
 
 
 def stream(text: str, step: int = 3) -> str:
@@ -165,6 +174,105 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
         phone.run.assert_not_awaited()
         self.assertEqual(episode.log, [])
         self.assertTrue(episode.requests[0]["held"])
+
+
+CLICK = '<ANSWER>{"action": "CLICK", "point": [500, 300]}</ANSWER>'
+COMPLETE = '<ANSWER>{"action": "COMPLETE"}</ANSWER>'
+
+
+class Screencast:
+    """The DevTools session of a page that shows one frame."""
+
+    def on(self, name: str, listener) -> None:
+        self.listener = listener
+
+    async def send(self, method: str, parameters: dict | None = None) -> None:
+        if method == "Page.startScreencast":
+            self.listener({"data": "", "sessionId": 1, "metadata": {}})
+        else:
+            pass
+
+    async def detach(self) -> None:
+        pass
+
+
+class Client:
+    """A connected client that keeps the events and declines every confirmation."""
+
+    def __init__(self, gateway: Gateway) -> None:
+        self.gateway = gateway
+        self.events: list[dict] = []
+
+    async def send_text(self, text: str) -> None:
+        event = json.loads(text)
+        self.events.append(event)
+        if event["type"] == "confirm_request":
+            asyncio.get_running_loop().call_soon(
+                self.gateway.pending_confirm.set_result, False
+            )
+        else:
+            pass
+
+    def of(self, kind: str) -> list[dict]:
+        return [event for event in self.events if event["type"] == kind]
+
+
+@pytest.fixture(autouse=True)
+def tick_style(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    patch_all(monkeypatch, "session", "STYLE", "tick")
+    patch_all(monkeypatch, "session", "SPECULATE", False)
+    monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+
+
+@asynccontextmanager
+async def session(
+    replies: list[str], label: str = ""
+) -> AsyncIterator[tuple[Gateway, Client, AsyncMock]]:
+    """A gateway whose policy gives these replies, then WAIT, on a page where every control has this label."""
+    page = AsyncMock(
+        frames=[], url="http://phone.test/", viewport_size={"width": 360, "height": 800}
+    )
+    page.context.new_cdp_session.return_value = Screencast()
+    page.evaluate.return_value = [label, False, False]
+    page.is_closed = lambda: False
+    gateway = Gateway()
+    await gateway.http.aclose()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, text=stream(replies.pop(0) if replies else "<ANSWER>WAIT</ANSWER>")
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        gateway.http, gateway.tabs = http, Tabs([page])
+        client = Client(gateway)
+        gateway.clients.add(client)
+        yield gateway, client, page
+
+
+async def finished(gateway: Gateway) -> None:
+    async with asyncio.timeout(5):
+        await gateway.pending
+
+
+def test_the_gateway_plays_a_request_and_reports_its_action() -> None:
+    """The first action used to end the task with a TypeError."""
+
+    async def run() -> None:
+        async with session([CLICK, COMPLETE]) as (gateway, client, page):
+            gateway.start_text("Answer the call", 0.0)
+            await finished(gateway)
+        page.touchscreen.tap.assert_awaited_once_with(180, 240)
+        [action] = client.of("action")
+        assert (action["action"], action["status"]) == (
+            {"action": "click", "x": 500, "y": 300},
+            "succeeded",
+        )
+        [done] = client.of("done")
+        assert done["status"] == "completed"
+        assert client.of("error") == []
+
+    asyncio.run(run())
 
 
 if __name__ == "__main__":
