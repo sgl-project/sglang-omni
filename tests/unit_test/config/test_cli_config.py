@@ -147,6 +147,74 @@ def runner() -> CliRunner:
         return CliRunner(env=env)
 
 
+@pytest.mark.parametrize("source", ["cli", "yaml"])
+@pytest.mark.parametrize("enable_metrics", [True, False], ids=["on", "off"])
+def test_legacy_metrics_stage_label_provenance(
+    runner: CliRunner, tmp_path: Path, source: str, enable_metrics: bool
+) -> None:
+    """Resolve and explain must accept a legacy label and show when it was removed."""
+    config = {
+        "config_cls": "MiniCPMOSpeechPipelineConfig",
+        "model_path": "openbmb/MiniCPM-o-4_5",
+    }
+    labels = {"stage": "old", "team": "audio"}
+    if source == "yaml":
+        config["stages"] = {
+            "thinker": {
+                "engine": {
+                    "enable_metrics": enable_metrics,
+                    "extra_metric_labels": labels,
+                }
+            }
+        }
+        args = []
+    else:
+        args = [
+            "--thinker.engine.enable_metrics",
+            str(enable_metrics).lower(),
+            "--thinker.engine.extra_metric_labels.stage",
+            "old",
+            "--thinker.engine.extra_metric_labels.team",
+            "audio",
+        ]
+    path = tmp_path / "minicpm.yaml"
+    path.write_text(yaml.safe_dump(config))
+    args = ["--config", str(path), *args]
+    resolved = runner.invoke(config_app, ["resolve", *args])
+    assert resolved.exit_code == 0, output_of(resolved)
+    expected = {"omni_stage": "thinker", "team": "audio"} if enable_metrics else labels
+    thinker = yaml.safe_load(resolved.stdout)["stages"]["thinker"]
+    assert thinker["engine"]["extra_metric_labels"] == expected
+
+    explained = runner.invoke(
+        config_app, ["explain", "thinker.engine.extra_metric_labels", *args]
+    )
+    assert explained.exit_code == 0, output_of(explained)
+    assert "'team': 'audio'" in explained.stdout
+    if enable_metrics:
+        assert "'omni_stage': 'thinker'" in explained.stdout
+    else:
+        assert "'stage': 'old'" in explained.stdout
+
+    legacy_path = "stages.thinker.engine.extra_metric_labels.stage"
+    effective_value = None if enable_metrics else "old"
+    commands = [["explain", legacy_path], ["resolve", "--show", "provenance"]]
+    if source == "yaml":
+        commands.append(["explain"])
+    else:
+        pass
+    for command in commands:
+        result = runner.invoke(config_app, [*command, *args])
+        assert result.exit_code == 0, output_of(result)
+        assert f"{legacy_path} = {effective_value!r}" in result.stdout
+        if enable_metrics and len(command) > 1:
+            source_name = "yaml file" if source == "yaml" else "cli dotted"
+            assert f"'old'  <- {source_name}" in result.stdout
+            assert "(resolved to None)" in result.stdout
+        else:
+            pass
+
+
 @pytest.fixture
 def base_config():
     """A shipped pipeline config, so the paths are ones users actually type."""
