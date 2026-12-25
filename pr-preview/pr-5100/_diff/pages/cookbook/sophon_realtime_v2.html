@@ -1,0 +1,294 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/sophon_realtime_v2.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5100 at commit b1701e63f77c. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/sophon_realtime_v2.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/sophon_realtime_v2.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>50 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><p class="empty">This page does not exist in the base build.</p></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-sophon-realtime-v2">
+<h1 class="mk mk-add" data-mk="h-72">Sophon-Realtime v2</h1>
+<p class="mk mk-add" data-mk="h-100"><a class="reference external" href="https://huggingface.co/adventists-ai/Sophon-Realtime-v2-29B">adventists-ai/Sophon-Realtime-v2-29B</a> is a full-duplex speech-to-speech model (Apache-2.0) that thinks while it speaks. One weight, DuplexJev-27B (the Qwen3-ASR encoder, an Ultravox-style projector and the hybrid Qwen3.5 language model, with its vision tower), does three jobs at once:</p>
+<ul class="simple">
+<li><p class="mk mk-add" data-mk="h-517">it answers the turn question at the user’s pauses (“has the user finished?”), which decides when to speak;</p></li>
+<li><p class="mk mk-add" data-mk="h-640">as the thinker, it writes a thought about the user’s turn;</p></li>
+<li><p class="mk mk-add" data-mk="h-715">as the speaker, it writes the reply clause by clause, each clause seeing the thought that has arrived so far.</p></li>
+</ul>
+<p class="mk mk-add" data-mk="h-843">A Qwen3-TTS CustomVoice talker says the reply. Everything runs on one GPU in one server.</p>
+<section id="h-prerequisites">
+<h2 class="mk mk-add" data-mk="h-968">Prerequisites</h2>
+<p class="mk mk-add" data-mk="h-991">The checkpoint holds <code class="docutils literal notranslate"><span class="pre">thinker/</span></code>, <code class="docutils literal notranslate"><span class="pre">talker/</span></code>, <code class="docutils literal notranslate"><span class="pre">prompts/</span></code> and optionally <code class="docutils literal notranslate"><span class="pre">vision/</span></code> (the vision tower, <code class="docutils literal notranslate"><span class="pre">visual.safetensors</span></code> with its <code class="docutils literal notranslate"><span class="pre">config.json</span></code> and image processor). Its root <code class="docutils literal notranslate"><span class="pre">config.json</span></code> names the architecture and the folders, as the released package does:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-1830"><span></span><span class="p">{</span><span class="nt">"model_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sophon_realtime"</span><span class="p">,</span><span class="w"> </span><span class="nt">"architectures"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"SophonRealtimeV2"</span><span class="p">],</span><span class="w"> </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2.0"</span><span class="p">,</span><span class="w"> </span><span class="nt">"thinker_subdir"</span><span class="p">:</span><span class="w"> </span><span class="s2">"thinker"</span><span class="p">,</span><span class="w"> </span><span class="nt">"talker_subdir"</span><span class="p">:</span><span class="w"> </span><span class="s2">"talker"</span><span class="p">,</span><span class="w"> </span><span class="nt">"default_voice"</span><span class="p">:</span><span class="w"> </span><span class="s2">"chelsie"</span><span class="p">,</span><span class="w"> </span><span class="nt">"default_language"</span><span class="p">:</span><span class="w"> </span><span class="s2">"en"</span><span class="p">}</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-3072">The weights take about 60 GB. The example below uses about 73 GB of an H100 80 GB.</p>
+</section>
+<section id="h-serving">
+<h2 class="mk mk-add" data-mk="h-3196">Serving</h2>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-3276"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>adventists-ai/Sophon-Realtime-v2-29B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--enable-realtime<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.78<span class="w"> </span>--thinker.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.76<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--tts_engine.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.13<span class="w"> </span>--tts_engine.engine.mem_fraction_static<span class="w"> </span><span class="m">0</span>.40<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--vocoder.gpu_memory_fraction<span class="w"> </span><span class="m">0</span>.05
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-4263"><code class="docutils literal notranslate"><span class="pre">ws</span> <span class="pre">/v1/realtime</span></code> runs a native full-duplex session per connection. The client streams 16 kHz PCM16 in <code class="docutils literal notranslate"><span class="pre">input_audio_buffer.append</span></code> events without a turn detector of its own; the session decides when to speak and sends the reply as 24 kHz audio with its text. A picture sent with <code class="docutils literal notranslate"><span class="pre">sglang.input_image.append</span></code> is shown to the model with what the user says within 10 s. <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> serves the same pipeline turn by turn (see the thinker options below), and with <code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;]</span></code> it is a plain chat with the thinker, images included.</p>
+</section>
+<section id="h-how-a-session-behaves">
+<h2 class="mk mk-add" data-mk="h-5331">How a session behaves</h2>
+<ul class="simple">
+<li><p class="mk mk-add" data-mk="h-5386"><strong>Taking the turn.</strong> A 20 ms energy detector finds the user’s speech. At 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s of silence the model answers the turn question, and the reply is released once P(finished) reaches 0.8, 0.7, 0.55, 0.4, 0.3 or 0.2 at that point; 1.4 s of silence releases it whatever the model says. The reply is already being prepared from the first pause, so it starts at once. On the thinker, the turn question goes first, the reply’s first clause second and the thought last: the thought’s prefill waits at most <code class="docutils literal notranslate"><span class="pre">thought_yield</span></code> seconds while the others are waiting or running, so the reply speaks before the thought is read.</p></li>
+<li><p class="mk mk-add" data-mk="h-6125"><strong>Barge-in.</strong> 450 ms of the user’s voice over a playing reply stops it; shorter sounds are ignored. If the user goes on within 2 s after the turn was taken, the reply is withdrawn and the next one hears both parts of the utterance. Audio is sent ahead of playback; a client that sets <code class="docutils literal notranslate"><span class="pre">session.sglang.priority_output_control</span></code> to <code class="docutils literal notranslate"><span class="pre">true</span></code> also gets <code class="docutils literal notranslate"><span class="pre">sglang.output.stop</span></code> for a stopped reply or say, and the audio still queued for it is dropped. <code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> stops the reply or say that is speaking; <code class="docutils literal notranslate"><span class="pre">input_audio_buffer.clear</span></code> drops the utterance whose turn has not been taken yet.</p></li>
+<li><p class="mk mk-add" data-mk="h-7100"><strong>Thinking while speaking.</strong> The thinker starts with the reply. The speaker writes ahead of the listener by at most 1.2 s of speech. A clause that states an answer, a verdict or a number before the thought is complete is not said yet: the speaker first says a short lead-in it writes itself (“Let me …”), then waits at most 3 s for the thought.</p></li>
+<li><p class="mk mk-add" data-mk="h-7474"><strong>Tools.</strong> With <code class="docutils literal notranslate"><span class="pre">tools</span></code> in the session, the thinker may call them. The call goes to the client as <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> and closes the response; the client answers with a <code class="docutils literal notranslate"><span class="pre">function_call_output</span></code> item, and the answer comes as a new response. The speaker never reads a call aloud (its instructions leave out the sentences that name a tool or its parameters) and does not claim a result before it has arrived. A tool round writes its call without a thought first (<code class="docutils literal notranslate"><span class="pre">tool_thinking</span></code>); if it then answers in words and calls nothing, it is asked once more with a thought, so a round that needs one still gets it. The call goes out as soon as every declared parameter is written, and a decided call takes the turn once the user has been quiet 300 ms, so a command such as “stop”, which the turn question may read as a pause, does not wait for the fallback. The functions a client may declare are set per deployment (<code class="docutils literal notranslate"><span class="pre">--duplex.tool_names</span></code>).</p></li>
+<li><p class="mk mk-add" data-mk="h-8816"><strong>Words the client gives.</strong> <code class="docutils literal notranslate"><span class="pre">sglang.say</span></code> (<code class="docutils literal notranslate"><span class="pre">text</span></code>) is said verbatim as its own response, after the reply that is speaking; the user’s voice stops it, until its audio has played, and drops those queued behind it. To tell the model something it should know but not say, such as what a tool has done so far, the client sends <code class="docutils literal notranslate"><span class="pre">session.update</span></code> with new <code class="docutils literal notranslate"><span class="pre">instructions</span></code>; the next reply reads them.</p></li>
+<li><p class="mk mk-add" data-mk="h-9527"><strong>History.</strong> The last four exchanges (the user’s speech and what the assistant said) are part of every reply.</p></li>
+</ul>
+</section>
+<section id="h-deployment-options">
+<h2 class="mk mk-add" data-mk="h-9713">Deployment options</h2>
+<p class="mk mk-add" data-mk="h-9741"><code class="docutils literal notranslate"><span class="pre">--duplex.&lt;field&gt;</span></code> on the command line:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="mk mk-add row-odd" data-mk="h-9941"><th class="head"><p>Option</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-add row-even" data-mk="h-10093"><td><p><code class="docutils literal notranslate"><span class="pre">language</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">en</span></code></p></td>
+<td><p>The session’s language when nothing has been said yet.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-10385"><td><p><code class="docutils literal notranslate"><span class="pre">voice</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">chelsie</span></code></p></td>
+<td><p>The talker’s speaker.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-10645"><td><p><code class="docutils literal notranslate"><span class="pre">turn_question_version</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">3</span></code> asks the six-option turn question, which adds “only the conditions so far” and “talking to someone else”.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-11077"><td><p><code class="docutils literal notranslate"><span class="pre">turn_question_language</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code> asks the turn question in the conversation’s language; <code class="docutils literal notranslate"><span class="pre">zh</span></code> or <code class="docutils literal notranslate"><span class="pre">en</span></code> fixes it. The 27B is more decisive with <code class="docutils literal notranslate"><span class="pre">zh</span></code>, whatever the conversation’s language.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-11780"><td><p><code class="docutils literal notranslate"><span class="pre">turn_checks</span></code>, <code class="docutils literal notranslate"><span class="pre">turn_thresholds</span></code></p></td>
+<td><p>see above</p></td>
+<td><p>Seconds of silence at which the turn question is asked, and the P(finished) that takes the turn at each.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-12149"><td><p><code class="docutils literal notranslate"><span class="pre">fallback</span></code>, <code class="docutils literal notranslate"><span class="pre">barge_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">merge_t</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.4</span></code>, <code class="docutils literal notranslate"><span class="pre">450</span></code>, <code class="docutils literal notranslate"><span class="pre">2.0</span></code></p></td>
+<td><p>Silence that always takes the turn; voice that stops a reply; how soon after the turn was taken the user’s voice merges the reply back.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-12851"><td><p><code class="docutils literal notranslate"><span class="pre">side_gate</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p>With the six-option question: backchannels and side talk neither stop a reply nor get answered, and a reply they cut goes on.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-13218"><td><p><code class="docutils literal notranslate"><span class="pre">think_budget</span></code>, <code class="docutils literal notranslate"><span class="pre">lead</span></code>, <code class="docutils literal notranslate"><span class="pre">hold_max</span></code>, <code class="docutils literal notranslate"><span class="pre">end_max</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1600</span></code>, <code class="docutils literal notranslate"><span class="pre">1.2</span></code>, <code class="docutils literal notranslate"><span class="pre">3.0</span></code>, <code class="docutils literal notranslate"><span class="pre">8.0</span></code></p></td>
+<td><p>Thought tokens; speech written ahead; the longest waits for the thought.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-14023"><td><p><code class="docutils literal notranslate"><span class="pre">thought_yield</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.6</span></code></p></td>
+<td><p>Seconds the thought’s prefill lets the turn question and the speaker’s first clause go first; <code class="docutils literal notranslate"><span class="pre">0</span></code> admits them together.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-14459"><td><p><code class="docutils literal notranslate"><span class="pre">tool_thinking</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code>: every tool round thinks before it writes its call. <code class="docutils literal notranslate"><span class="pre">false</span></code>: it thinks only when the round without a thought called nothing.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-14981"><td><p><code class="docutils literal notranslate"><span class="pre">first_min_words</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">6</span></code></p></td>
+<td><p>Words the first clause needs before it ends at a clause mark; <code class="docutils literal notranslate"><span class="pre">2</span></code> lets a short acknowledgment (“On it.”) be said at once.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-15419"><td><p><code class="docutils literal notranslate"><span class="pre">tool_names</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">[&quot;delegate&quot;]</span></code></p></td>
+<td><p>The functions a client may declare as tools.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-15722"><td><p><code class="docutils literal notranslate"><span class="pre">max_sessions</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">8</span></code></p></td>
+<td><p>Concurrent sessions.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="mk mk-add" data-mk="h-16008">A session may set some of them for itself in <code class="docutils literal notranslate"><span class="pre">session.sglang.engine</span></code>: <code class="docutils literal notranslate"><span class="pre">fallback</span></code>, <code class="docutils literal notranslate"><span class="pre">vad_k</span></code> (the voice threshold over the noise floor), <code class="docutils literal notranslate"><span class="pre">long_hold</span></code> (seconds the first sound waits after an utterance of 6 s or more), <code class="docutils literal notranslate"><span class="pre">twait</span></code> (the longest wait for a tool result; keep it above the longest time a client holds a call before it answers, such as SGLive’s <code class="docutils literal notranslate"><span class="pre">SOPHON_CONFIRM_WAIT_S</span></code>), <code class="docutils literal notranslate"><span class="pre">direct_tools</span></code> (tools whose result is the answer: the thinker does not think again), <code class="docutils literal notranslate"><span class="pre">silent_tools</span></code> (nothing more is said after their call; the client speaks for them with <code class="docutils literal notranslate"><span class="pre">sglang.say</span></code> when it has to), <code class="docutils literal notranslate"><span class="pre">fill_hist</span></code> (<code class="docutils literal notranslate"><span class="pre">false</span></code> keeps the engine’s lead-ins out of the history) and <code class="docutils literal notranslate"><span class="pre">fill_once</span></code> (<code class="docutils literal notranslate"><span class="pre">true</span></code>: a lead-in the session has already heard is not said again; the reply waits quietly for the thought). The sophon-realtime engine takes the same options in <code class="docutils literal notranslate"><span class="pre">session.extra_body.engine</span></code>.</p>
+</section>
+<section id="h-sglive">
+<h2 class="mk mk-add" data-mk="h-17922">SGLive</h2>
+<p class="mk mk-add" data-mk="h-17938"><a class="reference external" href="../../../../examples/sglive"><span class="xref myst">SGLive</span></a> runs on this server with Sophon as its voice and its brain: Sophon hears the user and decides by calling <code class="docutils literal notranslate"><span class="pre">computer_task</span></code>, <code class="docutils literal notranslate"><span class="pre">stop_task</span></code> and <code class="docutils literal notranslate"><span class="pre">answer_confirmation</span></code>, and the same server reads the screen for the executor. Declare the three tools at deployment:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-18583"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>adventists-ai/Sophon-Realtime-v2-29B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--enable-realtime<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--duplex.tool_names<span class="w"> </span><span class="s1">'["computer_task", "stop_task", "answer_confirmation"]'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--duplex.first_min_words<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--duplex.turn_thresholds<span class="w"> </span><span class="s1">'[0.7, 0.6, 0.5, 0.35, 0.25, 0.15]'</span><span class="w"> </span>--duplex.turn_question_language<span class="w"> </span>zh<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--duplex.fallback<span class="w"> </span><span class="m">2</span>.0<span class="w"> </span>--duplex.merge_t<span class="w"> </span><span class="m">0</span><span class="w"> </span>...
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-19741"><code class="docutils literal notranslate"><span class="pre">first_min_words</span> <span class="pre">2</span></code> lets the reply say its two- or three-word acknowledgment as soon as it is written, as SGLive’s instructions ask. The turn options on the last two lines are the ones the SGLive timings of this integration were measured with: they take the turn a little sooner than the defaults (<code class="docutils literal notranslate"><span class="pre">turn_thresholds</span></code>), ask the turn question in Chinese whatever the user speaks (<code class="docutils literal notranslate"><span class="pre">turn_question_language</span></code>), leave a turn the model keeps open 2 s of silence before the fallback takes it (<code class="docutils literal notranslate"><span class="pre">fallback</span></code>), and merge a reply back into the utterance the user resumes by how little of it was sent, not by time (<code class="docutils literal notranslate"><span class="pre">merge_t</span> <span class="pre">0</span></code>). They are optional; the defaults work too.</p>
+<p class="mk mk-add" data-mk="h-20817">The gateway sets <code class="docutils literal notranslate"><span class="pre">session.sglang.engine.silent_tools</span></code> to <code class="docutils literal notranslate"><span class="pre">[&quot;computer_task&quot;,</span> <span class="pre">&quot;stop_task&quot;,</span> <span class="pre">&quot;answer_confirmation&quot;]</span></code> and says their answers, the confirmation question and the task’s outcome itself with <code class="docutils literal notranslate"><span class="pre">sglang.say</span></code>; it reports what the executor did by updating the session’s <code class="docutils literal notranslate"><span class="pre">instructions</span></code>. The executor posts screenshots to <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> with <code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;]</span></code>; the model name is not checked, so <code class="docutils literal notranslate"><span class="pre">sophon-v2-executor</span></code>, the name of the hosted engine, works as is.</p>
+</section>
+<section id="h-thinker-and-talker-options">
+<h2 class="mk mk-add" data-mk="h-22018">Thinker and talker options</h2>
+<p class="mk mk-add" data-mk="h-22054">Through <code class="docutils literal notranslate"><span class="pre">stage_params</span></code> on <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code>:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="mk mk-add row-odd" data-mk="h-22361"><th class="head"><p>Parameter</p></th>
+<th class="head"><p>Stage</p></th>
+<th class="head"><p>Effect</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-add row-even" data-mk="h-22514"><td><p><code class="docutils literal notranslate"><span class="pre">enable_thinking</span></code></p></td>
+<td><p>thinker</p></td>
+<td><p>The reply opens with a thought.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-22720"><td><p><code class="docutils literal notranslate"><span class="pre">assistant_reasoning</span></code>, <code class="docutils literal notranslate"><span class="pre">reasoning_open</span></code></p></td>
+<td><p>thinker</p></td>
+<td><p>A thought placed in the reply’s think block: closed, the reply continues after it; open, the thought continues. With <code class="docutils literal notranslate"><span class="pre">assistant_prefix</span></code>, the reply goes on from words already said.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-23241"><td><p><code class="docutils literal notranslate"><span class="pre">tools</span></code></p></td>
+<td><p>thinker</p></td>
+<td><p>Tools in the chat template; calls come back as <code class="docutils literal notranslate"><span class="pre">&lt;tool_call&gt;</span></code> text.</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-23551"><td><p><code class="docutils literal notranslate"><span class="pre">turn_question_version</span></code></p></td>
+<td><p>thinker</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">3</span></code> for the six-option turn question.</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-23841"><td><p><code class="docutils literal notranslate"><span class="pre">text</span></code></p></td>
+<td><p>talker</p></td>
+<td><p>Say this text, without the thinker.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
