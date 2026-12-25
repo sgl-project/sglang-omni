@@ -59,6 +59,13 @@ BROWSER_KEYS: dict[str, str] = {
 }
 # Select all, copy, paste, cut and undo. A model writes them with Control, which does none of them in a page on a Mac.
 MAC_EDIT_KEYS = frozenset("acvxz")
+# The keys of the browser's own Back, Forward and Reload. The page does not see them, so a press alone does nothing.
+PAGE_KEYS = {
+    **dict.fromkeys(("alt+arrowleft", "meta+[", "browserback"), "go_back"),
+    **dict.fromkeys(("alt+arrowright", "meta+]", "browserforward"), "go_forward"),
+    **dict.fromkeys(("f5", "meta+r", "control+r", "browserrefresh"), "reload"),
+}
+EDITS_TEXT = "(e=>!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))(document.activeElement)"
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
@@ -142,6 +149,14 @@ def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
 async def press_shortcut(page: Page, shortcut: str) -> None:
     """Release keys Playwright pressed before it rejected an unknown key."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
+    name = shortcut.lower().replace("controlormeta", "meta")
+    move = None if DESKTOP else PAGE_KEYS.get(name)
+    # In a field, Alt and an arrow key move the caret by a word on a Mac.
+    if move and not ("arrow" in name and await page.evaluate(EDITS_TEXT)):
+        await getattr(page, move)(wait_until="domcontentloaded", timeout=15000)
+        return
+    else:
+        pass
     try:
         await page.keyboard.press(shortcut)
     except PlaywrightError:

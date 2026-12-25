@@ -593,6 +593,59 @@ def test_browser_editing_shortcuts_with_control_work_on_a_mac(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "shown"),
+    [
+        ("Alt+ArrowLeft", "first"),
+        ("alt+left", "first"),
+        ("Command+[", "first"),
+        ("BrowserBack", "first"),
+        ("Alt+ArrowRight", "third"),
+        ("cmd+]", "third"),
+        ("F5", "second again"),
+        ("Control+r", "second again"),
+        ("Command+R", "second again"),
+        # In a field the arrow keys belong to the text.
+        ("Alt+ArrowLeft in a field", "second"),
+        ("F5 in a field", "second again"),
+    ],
+)
+def test_browser_keys_for_back_forward_and_reload(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fast: bool,
+    shortcut: str,
+    shown: str,
+) -> None:
+    """The page never sees these keys of the browser, so the press was reported as done and the page stayed."""
+    shortcut, in_field, _ = shortcut.partition(" in a field")
+    script_shortcut(monkeypatch, fast, shortcut)
+    for name in ("first", "second", "third"):
+        page_text = f"<title>{name}</title><textarea>one two</textarea>"
+        (tmp_path / f"{name}.html").write_text(page_text)
+
+    async def run() -> None:
+        async with session("") as (gateway, _, page):
+            for name in ("first", "second", "third"):
+                await page.goto((tmp_path / f"{name}.html").as_uri())
+            await page.go_back()
+            await page.evaluate("window.kept = true")
+            if in_field:
+                await page.focus("textarea")
+            else:
+                pass
+            await ask(gateway, f"Press {shortcut}")
+            title = await page.title()
+            if title == "second" and not await page.evaluate("window.kept === true"):
+                title += " again"
+            else:
+                pass
+            assert title == shown
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("platform", "shortcut", "pressed"),
     [
