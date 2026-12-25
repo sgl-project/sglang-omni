@@ -318,21 +318,24 @@ def test_a_hold_keeps_the_microphone_as_it_is(launch) -> None:
     gateway = launch()
     gateway.begin()
     gateway.send(hold=True)
+    # Note (Jiaxin Deng): the icon has a pipe of its own, so its press could overtake the hold. The answer comes after it.
+    gateway.send(mic=False)
+    wait_for(lambda: gateway.mics() == [False])
     gateway.press("toggle_mic")
     gateway.send(mic=True)
-    wait_for(lambda: gateway.mics() == [False])
+    wait_for(lambda: gateway.mics() == [False, False])
     assert gateway.read("microphone.pid") == ""
     gateway.send(hold=False)
     time.sleep(0.5)
-    assert gateway.mics() == [False], "a press during the hold opened it afterwards"
+    assert gateway.mics() == [False, False], "a press during the hold opened it afterwards"
     gateway.press("toggle_mic")
-    wait_for(lambda: gateway.mics() == [False, True])
+    wait_for(lambda: gateway.mics() == [False, False, True])
     gateway.send(hold=True)
     gateway.press("toggle_mic")
-    wait_for(lambda: gateway.mics() == [False, True, False])
+    wait_for(lambda: gateway.mics() == [False, False, True, False])
     gateway.send(hold=False)
     time.sleep(0.5)
-    assert gateway.mics() == [False, True, False]
+    assert gateway.mics() == [False, False, True, False]
 
 
 @pytest.mark.parametrize("is_swallowed", [False, True])
