@@ -66,6 +66,7 @@ public enum PermissionName {
     public static let accessibility = "accessibility"
     public static let speechRecognition = "speechRecognition"
     public static let screenRecording = "screenRecording"
+    public static let inputMonitoring = "inputMonitoring"
     public static let systemAudio = "systemAudio"
 }
 
@@ -77,15 +78,18 @@ public struct PermissionsResult: Codable, Sendable {
     public var speechRecognition: String?
     /// Screen Recording (screen.window); nil while not allowed (Go's omitempty).
     public var screenRecording: Bool?
+    /// Input Monitoring; nil while not allowed (Go's omitempty).
+    public var inputMonitoring: Bool?
     /// System Audio Recording as its self-test found it, granted or denied:
     /// in permissions.request {systemAudio}'s answer only, as no call reads it.
     public var systemAudio: String?
 
-    public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false) {
+    public init(microphone: String, accessibility: Bool, speechRecognition: String, screenRecording: Bool = false, inputMonitoring: Bool = false) {
         self.microphone = microphone
         self.accessibility = accessibility
         self.speechRecognition = speechRecognition
         self.screenRecording = screenRecording ? true : nil
+        self.inputMonitoring = inputMonitoring ? true : nil
     }
 }
 
