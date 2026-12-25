@@ -27,6 +27,7 @@ from executorch.exir import (
     ExecutorchBackendConfig,
     to_edge_transform_and_lower,
 )
+from executorch.exir.backend.compile_spec_schema import CompileSpec
 from executorch.exir.passes import MemoryPlanningPass
 from executorch.exir.passes.propagate_device_pass import PropagateDeviceConfig
 from executorch.extension.llm.export.quant.convert import to_default
@@ -34,6 +35,7 @@ from executorch.extension.llm.export.quant.quantize import quantize_weight
 from executorch.extension.llm.export.quant.recipe import QuantConfig
 from huggingface_hub import snapshot_download
 from modules import QwenEncoder, load_checkpoint
+from torch._inductor import cpp_builder
 from torch._inductor.decomposition import conv1d_to_conv2d
 from torch._inductor.runtime.triton_heuristics import (
     CachingAutotuner,
@@ -151,8 +153,31 @@ def target_architecture(architecture: str) -> None:
     CachingAutotuner._precompile_config = load_then_precompile
 
 
-def lower(programs: dict[str, ExportedProgram], name: str, output: Path) -> None:
+def compile_for_other_machines(is_for_windows: bool) -> None:
+    """Keep the host code of the programs to what other PCs can load and run.
+
+    By default it uses every instruction of this CPU, such as AVX-512, and asks for an
+    executable stack, which glibc 2.41 and newer refuse."""
+    inductor_config.cpp.march = "haswell"
+    if is_for_windows:
+        return
+    device_options = cpp_builder.get_cpp_torch_device_options
+
+    def without_executable_stack(*arguments: object, **options: object) -> tuple:
+        definitions, includes, compiler_flags, linker_flags, *rest = device_options(
+            *arguments, **options
+        )
+        linker_flags = [*linker_flags, "Wl,-z,noexecstack"]
+        return definitions, includes, compiler_flags, linker_flags, *rest
+
+    cpp_builder.get_cpp_torch_device_options = without_executable_stack
+
+
+def lower(
+    programs: dict[str, ExportedProgram], name: str, output: Path, is_for_windows: bool
+) -> None:
     """Compile the programs and write them as one name.pte with their weights in name.ptd."""
+    platform = b"windows" if is_for_windows else b"linux"
     started = time.perf_counter()
     partitioners = {
         method: [
@@ -160,6 +185,7 @@ def lower(programs: dict[str, ExportedProgram], name: str, output: Path) -> None
                 [
                     CudaBackend.generate_method_name_compile_spec(method),
                     CudaBackend.generate_data_name_compile_spec(name),
+                    CompileSpec("platform", platform),
                 ]
             )
         ]
@@ -200,8 +226,14 @@ def main() -> None:
         choices=("86", "89", "120"),
         help="package for RTX 30 (86), RTX 40 (89) or RTX 50 (120) instead of the GPU in this machine",
     )
+    parser.add_argument(
+        "--windows",
+        action="store_true",
+        help="compile for Windows, which needs MinGW and WINDOWS_CUDA_HOME",
+    )
     arguments = parser.parse_args()
     source, output = MODELS[arguments.model], arguments.output
+    compile_for_other_machines(arguments.windows)
     patch_long_prefill()
     if arguments.architecture:
         target_architecture(arguments.architecture)
@@ -240,7 +272,7 @@ def main() -> None:
     encode = encode.run_decompositions(
         {torch.ops.aten.conv1d.default: conv1d_to_conv2d}
     )
-    lower({"encode": encode}, "encoder", output)
+    lower({"encode": encode}, "encoder", output, arguments.windows)
     encoder.cpu()
 
     draft = Draft(draft_folder, CACHE_LENGTH)
@@ -264,7 +296,9 @@ def main() -> None:
     )
     one = torch.zeros(1, dtype=torch.long, device="cuda")
     draft_round = export(Round(decoder, draft), (one, one.clone()), strict=True)
-    lower({"round": draft_round, "prefill": prefill}, "decoder", output)
+    lower(
+        {"round": draft_round, "prefill": prefill}, "decoder", output, arguments.windows
+    )
 
 
 if __name__ == "__main__":

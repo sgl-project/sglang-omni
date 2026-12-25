@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
+import os
 import re
 import statistics
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import executorch.runtime
 import numpy as np
 import soundfile
 import torch
@@ -70,14 +74,25 @@ class LogMel:
         return ((mel + 4.0) / 4.0).to(torch.bfloat16)
 
 
+def load_windows_backend() -> None:
+    """Register the CUDA backend, which the Windows wheel of ExecuTorch ships but does not load."""
+    package = Path(executorch.runtime.__file__).parents[1]
+    torch_libraries = Path(torch.__file__).parent / "lib"
+    for folder in (package / "lib", package / "backends" / "cuda", torch_libraries):
+        os.add_dll_directory(str(folder))
+    ctypes.CDLL(str(package / "lib" / "executorch_backend_cuda.dll"))
+
+
 class Recognizer:
     """Greedy transcription with the encode, prefill and round programs of one exported folder."""
 
     def __init__(self, folder: Path) -> None:
-        settings = json.loads((folder / "settings.json").read_text())
+        settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
         self.is_moss = settings["model"] == "moss-transcribe-diarize"
         self.cache_length: int = settings["cache_length"]
         self.encoder_windows: int = settings["encoder_windows"]
+        if sys.platform == "win32":
+            load_windows_backend()
         runtime = Runtime.get()
         for option in (
             {"weight_sharing_across_methods": True},
@@ -221,7 +236,8 @@ class Recognizer:
 
 def load_clips(folder: Path) -> Iterator[Clip]:
     for subset in ("corpus", "joined"):
-        for line in (folder / subset / "metadata.jsonl").read_text().splitlines():
+        metadata = (folder / subset / "metadata.jsonl").read_text(encoding="utf-8")
+        for line in metadata.splitlines():
             row = json.loads(line)
             yield Clip(
                 path=folder / subset / row["file_name"],
@@ -267,7 +283,7 @@ def main() -> None:
     ]
     free_after, _ = torch.cuda.mem_get_info()
     if arguments.output:
-        with arguments.output.open("w") as file:
+        with arguments.output.open("w", encoding="utf-8") as file:
             for clip, *transcriptions in zip(clips, *results):
                 row = {"clip": clip.path.name, "seconds": clip.seconds}
                 row["results"] = [asdict(result) for result in transcriptions]
