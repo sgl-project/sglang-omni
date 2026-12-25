@@ -16,7 +16,7 @@ import torch
 from sglang_omni.models.fun_cosyvoice3.model_runner import COSYVOICE3_RAS_WINDOW_SIZE
 from sglang_omni.models.fun_cosyvoice3.sglang_model import TOTAL_VOCAB_SIZE, VOCAB_SIZE
 from sglang_omni.speculative.dspark_sampling import (
-    draft_sampling_scores,
+    draw_draft_tokens,
     verify_draft_block,
 )
 
@@ -115,11 +115,9 @@ def sample_draft_block(
             stop_suppressed=(output_lengths + step_index) < min_new_tokens,
             repetition_penalties=repetition_penalties,
         )
-        greedy_tokens = step_logits.argmax(dim=1)
-        sampled = draft_sampling_scores(
-            step_logits, greedy_tokens, temperatures, exponential_noise[:, step_index]
-        ).argmax(dim=1)
-        next_tokens = torch.where(greedy, greedy_tokens, sampled)
+        next_tokens = draw_draft_tokens(
+            step_logits, temperatures, greedy, exponential_noise[:, step_index]
+        )
         draft_tokens.append(next_tokens)
         shaped_logits.append(step_logits)
         presence_mask = presence_mask.scatter(1, next_tokens.unsqueeze(1), True)

@@ -54,16 +54,19 @@ def tiled_argmax(values: torch.Tensor) -> torch.Tensor:
     return (winning_tile * tile_size + offsets.gather(-1, winning_tile)).squeeze(-1)
 
 
-def draft_sampling_scores(
+def draw_draft_tokens(
     logits: torch.Tensor,
-    greedy_tokens: torch.Tensor,
     temperatures: torch.Tensor,
+    greedy: torch.Tensor,
     exponential_noise: torch.Tensor,
 ) -> torch.Tensor:
-    """Center the verifier's FP32 scaled scores on their finite row maximum before adding Gumbel noise."""
+    """Draw each row's token from softmax(logits / temperature); greedy rows take the argmax."""
+    greedy_tokens = tiled_argmax(logits)
     scores = logits.float() / temperatures.unsqueeze(1)
-    scores.sub_(scores.gather(1, greedy_tokens.unsqueeze(1)))
-    return scores.sub_(exponential_noise.log())
+    # note (XXXXRT666): a low temperature gives the scores a shared offset that rounds the noise away. Centering after the division keeps the verifier's odds.
+    centered_scores = scores - scores.gather(1, greedy_tokens.unsqueeze(1))
+    sampled_tokens = tiled_argmax(centered_scores - exponential_noise.log())
+    return torch.where(greedy, greedy_tokens, sampled_tokens)
 
 
 def sample_draft_block(
@@ -93,13 +96,9 @@ def sample_draft_block(
         bias = functional.linear(markov_embedding[previous_tokens], markov_projection)
         logits = (base_logits[:, step].float() + bias.float()).to(step_dtype)
 
-        greedy_tokens = tiled_argmax(logits)
-        sampled = tiled_argmax(
-            draft_sampling_scores(
-                logits, greedy_tokens, safe_temperatures, exponential_noise[:, step]
-            )
+        previous_tokens = draw_draft_tokens(
+            logits, safe_temperatures, greedy, exponential_noise[:, step]
         )
-        previous_tokens = torch.where(greedy, greedy_tokens, sampled)
         drafted_tokens.append(previous_tokens)
         corrected_logits.append(logits)
     return torch.stack(drafted_tokens, 1), torch.stack(corrected_logits, 1)
