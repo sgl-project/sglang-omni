@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/historyapi"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -189,7 +188,7 @@ func (a *app) historyAudit(documents store.Documents) func(historyapi.Read) {
 			a.histAccess.reads = document.Reads
 			if isNew {
 				a.notify(core.SeverityInfo, i18n.T("%s read the history", readerLabel(read)),
-					i18n.T("Programs that read the history are listed in Settings → Privacy."), "voxtnew://settings/privacy")
+					i18n.T("Settings › Privacy shows the last program that read it."), "voxtnew://settings/privacy")
 			}
 		})
 	}
@@ -201,26 +200,11 @@ func readerLabel(read historyapi.Read) string {
 
 func (a *app) historyAccessModel(now time.Time) historyAccessViewState {
 	return buildHistoryAccessViewState(i18n.CurrentTranslator(), historyAccessStateInput{
-		On: a.prefs.Privacy.HistoryAccess, Selection: a.histAccessUI.historySelection,
-		Ask: a.histAccessUI.ask, ListOpen: a.histAccessUI.listOpen,
-		Exe: a.histAccess.exe, Reads: a.histAccess.reads, Now: now,
+		On: a.prefs.Privacy.HistoryAccess, Ask: a.histAccessUI.ask, Reads: a.histAccess.reads, Now: now,
 	})
 }
 
 func (a *app) setHistoryAccess(on bool) {
 	a.histAccessUI.historyAccess = on
 	a.updateSettings(func(settings *settings.Settings) { settings.Privacy.HistoryAccess = on })
-}
-
-func (a *app) setHistorySelection(on bool) {
-	a.histAccessUI.historySelection = on
-	a.updateSettings(func(settings *settings.Settings) { settings.Privacy.HistorySelection = on })
-}
-
-func (a *app) copyHistoryAccessCommand() {
-	a.copyHistoryText(a.histAccess.exe + ` history export --day "$(date +%F)"`)
-}
-
-func (a *app) openHistoryAccessDocs() {
-	go mygo.Shell.OpenExternal(historyDocsLink)
 }

@@ -62,15 +62,12 @@ type Ink struct {
 	textL, textR float64
 	// All the face's ink: its left edge and its bottom.
 	inkL, inkB float64
-	// The answer card's header: its ink's top and bottom (the first band
-	// of ink rows), and the rule under it (a row lighter than the fill
-	// across the card; 0: none found).
-	headT, headB, rule float64
+	inkT       float64
 }
 
 func (k Ink) String() string {
-	s := fmt.Sprintf("face %.1f×%.1f; header %.1f–%.1f, rule %.1f; ink: left %.1f, %.1f above the bottom; row: left %.1f, right %.1f, icon middle %.1f, waveform middle %.1f",
-		k.faceW, k.faceH, k.headT, k.headB, k.rule, k.inkL, k.faceH-k.inkB, k.iconL, k.faceW-k.restR, k.iconMid, k.restMid)
+	s := fmt.Sprintf("face %.1f×%.1f; first ink %.1f; ink: left %.1f, %.1f above the bottom; row: left %.1f, right %.1f, icon middle %.1f, waveform middle %.1f",
+		k.faceW, k.faceH, k.inkT, k.inkL, k.faceH-k.inkB, k.iconL, k.faceW-k.restR, k.iconMid, k.restMid)
 	if k.textR > 0 {
 		s += fmt.Sprintf("; text: left %.1f, right %.1f, %.1f wide", k.textL, k.faceW-k.textR, k.textR-k.textL)
 	}
@@ -82,6 +79,9 @@ func (k Ink) String() string {
 const (
 	ovInkTol     = 1.0
 	ovInkSizeTol = 0.6
+	// The mode's icon starts this far inside its tile (its glyph a little
+	// more): the tile, too faint to be ink, is what stands on the axis.
+	ovTileInset = (layout.IconSlot-14)/2 + 4
 )
 
 var ovInkTextTol = 2.0
@@ -130,42 +130,37 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 	// cards resized from their edges (#4800).
 	// shortcut: still left out, as the always-shown scroll thumb can end there; drop it once a long card's check passes without it.
 	corner := int(math.Ceil(32 * scale))
-	il, ib := math.MaxInt, -1
+	il, ib, it := math.MaxInt, -1, math.MaxInt
 	for y := y0 + inset; y <= y1-inset; y++ {
 		for x := x0 + inset; x <= x1-inset; x++ {
 			if bright(x, y) && (x <= x1-corner || y <= y1-corner) {
-				il, ib = min(il, x), max(ib, y)
+				il, ib, it = min(il, x), max(ib, y), min(it, y)
 			}
 		}
 	}
 	if ib >= 0 {
 		k.inkL, k.inkB = float64(il-x0)/scale, float64(ib+1-y0)/scale
 	}
-	k.headT, k.headB, k.rule = measureCardHead(img, scale, x0, y0, x1, y1, bright, light)
+	k.inkT = float64(it-y0) / scale
 	if !row {
 		return k, nil
 	}
 	// The row: its band, the columns that have ink in it, split at the
 	// first gap wider than 6 DIPs (the icon's slot, the gap, the bars'
 	// air: 12 or more; a glyph's own gaps are narrower).
+	// The row's band only: the pill's thin line is under it (LineY).
 	rowTop, rowBottom := y0+int(math.Round(padY*scale)), y0+int(math.Round((padY+layout.RowH)*scale))
-	if !text && !under {
-		rowBottom = y1 + 1 - inset
-	}
-	// note (luojiaxuan): on the light face the waveform's end bars fade to 35 % of the
-	// accent (luma about 200, blue 80 over red), so the row also counts that
-	// lighter blue; the disc behind the icon (luma 233, blue 30 over red)
-	// and the face's grey edge do not.
-	rowInk := bright
-	if light {
-		rowInk = func(x, y int) bool {
-			if bright(x, y) {
-				return true
-			}
-			r, g, bl, a := img.At(x, y).RGBA()
-			blue := (int(bl) - int(r)) * 255 / int(max(a, 1))
-			return a>>8 >= 128 && luma(r, g, bl, a) < 215 && blue > 60
+	// The mode's icon and the stop square are green on
+	// either face, so the row also counts green over red; the tint behind
+	// the icon and the face's edge do not.
+	rowInk := func(x, y int) bool {
+		if bright(x, y) {
+			return true
 		}
+		r, g, bl, a := img.At(x, y).RGBA()
+		over := (int(min(g, bl)) - int(r)) * 255 / int(max(a, 1))
+		l := luma(r, g, bl, a)
+		return a>>8 >= 128 && over > 60 && (light && l < 215 || !light && l > 90)
 	}
 	var cols []int
 	for x := x0 + inset; x <= x1-inset; x++ {
@@ -193,7 +188,7 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 		ya, yb := math.MaxInt, -1
 		for x := xa; x <= xb; x++ {
 			for y := max(rowTop, y0+inset); y < rowBottom; y++ {
-				if bright(x, y) {
+				if rowInk(x, y) {
 					ya, yb = min(ya, y), max(yb, y)
 				}
 			}
@@ -203,7 +198,16 @@ func measureOverlayInk(img image.Image, scale float64, padY float64, row, text, 
 	k.iconL = float64(cols[0]-x0) / scale
 	k.iconMid = mid(cols[0], cols[split-1])
 	k.restR = float64(cols[len(cols)-1]+1-x0) / scale
-	k.restMid = mid(cols[split], cols[len(cols)-1])
+	// The rest's middle is its last stroke's, the controls' (the pill's row
+	// ends in them): the words before them have descenders.
+	last := split
+	for i := len(cols) - 1; i > split; i-- {
+		if float64(cols[i]-cols[i-1]) > 6*scale {
+			last = i
+			break
+		}
+	}
+	k.restMid = mid(cols[last], cols[len(cols)-1])
 	if text {
 		lineTop := rowBottom + int(math.Round(2*scale))
 		tl, tr := math.MaxInt, -1
@@ -246,67 +250,6 @@ func lightFace(img image.Image) bool {
 	return n > 0 && sum/float64(n) > 128
 }
 
-// measureCardHead finds, in the face x0,y0–x1,y1 of img, its first band
-// of ink rows (the answer card's header) and, under it, the rule: the
-// row whose fill is lightest against the rows 2 DIPs over and under it,
-// across the middle of the face. In DIPs from the face's top.
-func measureCardHead(img image.Image, scale float64, x0, y0, x1, y1 int, bright func(x, y int) bool, light bool) (top, bottom, rule float64) {
-	inset := int(math.Ceil(3 * scale))
-	ht, hb := -1, -1
-	for y := y0 + inset; y <= y1-inset; y++ {
-		ink := false
-		for x := x0 + inset; x <= x1-inset && !ink; x++ {
-			ink = bright(x, y)
-		}
-		switch {
-		case ink && ht < 0:
-			ht = y
-		case !ink && ht >= 0:
-			hb = y
-		}
-		if hb >= 0 {
-			break
-		}
-	}
-	if ht < 0 || hb < 0 {
-		return 0, 0, 0
-	}
-	// Each row's mean least channel over the face's middle.
-	mean := func(y int) float64 {
-		var sum float64
-		n := 0
-		for x := x0 + int(30*scale); x <= x1-int(30*scale); x++ {
-			r, g, b, a := img.At(x, y).RGBA()
-			if a == 0 {
-				continue
-			}
-			sum += float64(min(r, g, b)) / float64(a) * 255
-			n++
-		}
-		return sum / float64(max(n, 1))
-	}
-	best, by := 0.0, -1
-	d := int(math.Round(2 * scale))
-	// note (luojiaxuan): the rule sits CardRuleTop under the header's row; the search
-	// stops 8 DIPs past it, since a filled button takes the header's ink to
-	// the row's bottom and 24 DIPs reached the body's first bubble.
-	for y := hb; y <= min(hb+int((layout.CardRuleTop+8)*scale), y1-d); y++ {
-		c := mean(y) - (mean(y-d)+mean(y+d))/2
-		if light {
-			// note (luojiaxuan): the light face's rule is darker than its fill.
-			c = -c
-		}
-		if c > best {
-			best, by = c, y
-		}
-	}
-	top, bottom = float64(ht-y0)/scale, float64(hb-y0)/scale
-	if by >= 0 && best > 3 {
-		rule = float64(by-y0) / scale
-	}
-	return top, bottom, rule
-}
-
 // Check measures img and says what is wrong with it: the
 // face's size, the row's sides, its middle, the text's sides.
 func Check(img image.Image, scale float64, want Want) (Ink, []string) {
@@ -326,18 +269,13 @@ func Check(img image.Image, scale float64, want Want) (Ink, []string) {
 	if want.Card {
 		cardWidth := func(s layout.CardSize) bool { return math.Abs(k.faceW-float64(s.W)) <= ovInkSizeTol }
 		fill := want.CardFill > 0 && math.Abs(k.faceW-float64(want.CardFill)) <= ovInkSizeTol
+		fill = fill || cardWidth(layout.CardSize{W: layout.CardLongW})
 		if !fill && !slices.ContainsFunc(layout.CardSizes[:], cardWidth) {
 			failf("the card is %.1f wide, not a card size's width (%v, fill %d)", k.faceW, layout.CardSizes, want.CardFill)
 		}
-		// The header between the card's top and the rule: as much room
-		// over its ink as under it (10-15).
-		switch {
-		case k.rule == 0:
-			failf("no rule under the header")
-		case math.Abs(k.rule-layout.CardRuleY) > ovInkTol:
-			failf("the rule is %.1f from the top, not %d", k.rule, layout.CardRuleY)
-		case math.Abs((k.headT+k.headB)/2-k.rule/2) > 1.5:
-			failf("the header's ink is %.1f under the top and %.1f over the rule", k.headT, k.rule-k.headB)
+		// The first row now contains the result and the close button.
+		if k.inkT < 7 || k.inkT > layout.CardPadTop+layout.CardBtn/2 {
+			failf("first ink %.1f from the top", k.inkT)
 		}
 		// The icon's glyph sits a little inside its slot.
 		if k.inkL < layout.CardPadX-ovInkTol || k.inkL > layout.CardPadX+4 {
@@ -357,7 +295,7 @@ func Check(img image.Image, scale float64, want Want) (Ink, []string) {
 	// icon's glyph sits a little inside its slot.
 	start := want.Left && (want.Text || want.Lines)
 	switch {
-	case start && (left < layout.LivePadX || left > layout.LivePadX+4):
+	case start && (left < layout.LivePadX || left > layout.LivePadX+ovTileInset):
 		failf("the row's ink starts %.1f from the left edge, not %d", left, layout.LivePadX)
 	case !start && want.Even && math.Abs(left-right) > ovInkTol:
 		failf("the row's ink is %.1f from the left edge, %.1f from the right", left, right)
@@ -391,7 +329,8 @@ func Check(img image.Image, scale float64, want Want) (Ink, []string) {
 		// than its advance), or else as the row and the padding (the
 		// icon's ink a little inside its slot, the bars' in theirs).
 		byText := k.faceW-(k.textR-k.textL+2*layout.LivePadX) <= 2*ovInkTextTol
-		byRow := left <= layout.LivePadX+4 && right <= layout.LivePadX+4
+		// The stop square sits (CtrlBtn-StopD)/2 inside its button.
+		byRow := left <= layout.LivePadX+ovTileInset && right <= layout.LivePadX+(layout.CtrlBtn-layout.StopD)/2+ovInkTol
 		if !byText && !byRow {
 			failf("the face is %.1f wide, wider than its text (%.1f) and its row", k.faceW, k.textR-k.textL)
 		}

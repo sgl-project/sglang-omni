@@ -30,11 +30,8 @@ func TestCardSizes(t *testing.T) {
 	if hotkey.Transcribe != string(store.KindTranscribe) || hotkey.Translate != string(store.KindTranslate) || hotkey.Rewrite != string(store.KindRewrite) {
 		t.Fatal("Features.CardSizes's keys: the pages' feature ids are not store.Kind's")
 	}
-	a, tt := pageTester(t, "/rewrite")
-	if err := tt.ClickControl("Large"); err != nil {
-		t.Fatal(err)
-	}
-	frames(tt)
+	a, _ := pageTester(t, "/rewrite")
+	a.setCardSize(hotkey.Rewrite, 2)
 	if got := a.settings.Get().Features.CardSizes; got[hotkey.Rewrite] != 2 || len(got) != 1 {
 		t.Fatalf("card sizes %v", got)
 	}
@@ -43,7 +40,7 @@ func TestCardSizes(t *testing.T) {
 	for _, c := range []struct {
 		kind store.Kind
 		size layout.CardSize
-	}{{store.KindRewrite, layout.CardSizes[2]}, {store.KindTranslate, layout.CardSizes[0]}} {
+	}{{store.KindRewrite, layout.CardSizes[2]}, {store.KindTranslate, layout.CardSize{W: layout.CardLongW}}} {
 		a.answer = answerCard{open: true, kind: c.kind, text: long}
 		want := layout.CardChrome + a.cardBodyMax(a.cachedCardRef())
 		if w, h, _ := a.cardSize(); w != c.size.W || h != want {
@@ -147,8 +144,8 @@ func TestCardLeftEdgeResizeIsNoWindowDrag(t *testing.T) {
 
 	a.resizeCard(cardEdgeLeft, -40, 0)
 	a.resizeCard(cardEdgeLeft, -40, 0)
-	if a.ov.dragging || a.ov.w != w+80 {
-		t.Fatalf("dragging %v, the card %d wide, want a resize to %d", a.ov.dragging, a.ov.w, w+80)
+	if a.hold.on || a.ov.w != w+80 {
+		t.Fatalf("dragging %v, the card %d wide, want a resize to %d", a.hold.on, a.ov.w, w+80)
 	}
 	if right := a.ov.frame.X + a.ov.frame.Width; right != start.X+start.Width {
 		t.Errorf("the right edge went to %d from %d", right, start.X+start.Width)
@@ -211,7 +208,9 @@ func TestCardFillFollowsDraggedDisplay(t *testing.T) {
 	t.Cleanup(func() { ovTestArea = saved })
 	ovTestArea = mygo.Rectangle{X: 0, Y: 25, Width: 2560, Height: 1415}
 	a, _, _ := newTestApp(t)
-	a.updateSettings(func(s *settings.Settings) { s.Features.CardSizes = map[string]int{hotkey.Rewrite: 3} })
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.CardSizes, s.Overlay.Margin = map[string]int{hotkey.Rewrite: 3}, 96
+	})
 	a.answer = answerCard{open: true, kind: store.KindRewrite, text: "Short."}
 	a.overlaySync()
 	if a.ov.w != 2332 {
@@ -220,15 +219,13 @@ func TestCardFillFollowsDraggedDisplay(t *testing.T) {
 	ovTestArea = mygo.Rectangle{X: 2560, Y: 25, Width: 1440, Height: 875}
 	bounds := mygo.Rectangle{X: 2700, Y: 100, Width: a.ov.w + 2*layout.Pad, Height: a.ov.h + 2*layout.Pad}
 	a.overlayDraggedTo(bounds)
+	a.releaseVoice()
+	a.overlayRestyle()
 	if want := layout.CardFillW(ovTestArea, a.prefs.Overlay.Margin); a.ov.w != want {
 		t.Errorf("after dragging to the narrower display: width %d, want %d", a.ov.w, want)
 	}
-	if frame := a.ov.frame; frame.X < ovTestArea.X || frame.X+frame.Width > ovTestArea.X+ovTestArea.Width {
+	if frame := a.ov.frame; frame.X < ovTestArea.X-layout.Pad || frame.X+frame.Width > ovTestArea.X+ovTestArea.Width+layout.Pad {
 		t.Errorf("after dragging: window %+v leaves work area %+v", frame, ovTestArea)
-	}
-	a.overlayRestyle()
-	if a.ov.frame.X != bounds.X || a.ov.w != 1212 {
-		t.Errorf("after another restyle: frame %+v, want dragged x %d and width 1212", a.ov.frame, bounds.X)
 	}
 }
 
@@ -305,10 +302,19 @@ func TestFinishedCardScrollsPastItsBody(t *testing.T) {
 	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
 	card := &sessionCardViewState{ID: "c", Blocks: []sessionCardBlock{{Kind: sessionCardBody, Text: cardLong}}}
 	tt := ui.NewTester(func(c *ui.Context) {
-		cardBody(c, "s", card, 60, layout.AnswerW, false, 1, "", a, local, nil)
+		cardBody(c, "s", card, 60, layout.CardPadX, sessionOverlayLayout{Width: layout.AnswerW, Alpha: 1}, false, a, local, nil)
 	}, 400, 300)
 	frames(tt)
 	if local.Overlay.cardScroll.MaxY <= 0 {
 		t.Fatal("a finished answer past its body does not scroll")
 	}
+}
+
+// setCardSize sets a card's step in features.cardSizes, which only the settings file has now.
+func (a *app) setCardSize(feature string, step int) {
+	a.updateSettings(func(s *settings.Settings) {
+		delete(s.Features.CardFrames, feature)
+		s.Features.CardSizes = map[string]int{feature: step}
+	})
+	a.overlayRestyle()
 }

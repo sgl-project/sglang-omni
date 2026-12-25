@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -72,7 +72,7 @@
           "text": "No speech model is installed.",
           "more": "",
           "action": "models",
-          "action_label": "Open Speech models"
+          "action_label": "Open AI and speech"
         },
         "failure_text": "",
         "show_result": false,

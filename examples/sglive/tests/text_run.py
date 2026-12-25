@@ -68,4 +68,7 @@ async def main(url, out, n1, n2, first, second=None):
             pathlib.Path(out).write_bytes(base64.b64decode(frame))
 
 
+# The lines quote the gateway's events, Chinese transcripts among them; written to a file or a pipe on Windows, stdout
+# would otherwise use the locale encoding and the first such line would end the log with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(*sys.argv[1:]))

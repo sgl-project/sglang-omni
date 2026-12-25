@@ -122,7 +122,7 @@ func TestW0ResourceBaseline(t *testing.T) {
 		snapshot := meeting.Snapshot{ID: "resource-hour", Mode: meeting.ModeMeeting, State: meeting.StateRecording}
 		a.meetSnap = snapshot
 		model := a.meetingOverlayModel()
-		tester := hudTester(a.meetingOverlayBenchmarkView, model.Layout.Width, meetingOvMaxFaceH+2*layout.Pad)
+		tester := hudTester(a.meetingOverlayBenchmarkView, model.Width, meetingCardMaxH+2*layout.Pad)
 		frames(tester)
 
 		// No real one-hour meeting or model runs; two synthetic tracks commit at the production 8-second cap.

@@ -79,11 +79,10 @@ func blockTexts(view tasksViewState) []string {
 func TestTasksFirstRun(t *testing.T) {
 	a, r := newFirstRunApp(t)
 	view := a.tasksPageModel(time.Now())
-	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]",
-		"Tasks can read files, use the web and send what they read to DeepSeek. They can change or delete files in the task and temporary folders without asking. Other changes need your approval. [Got it]"}; !slices.Equal(blockTexts(view), want) {
+	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
-	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "No shortcut · ~/Voxt Tasks · Asks before changing other files" {
+	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "Task folder: ~/Voxt Tasks" {
 		t.Errorf("examples %q, no keys %v, hint %q, settings %q", view.Examples, view.NoKeys, view.Hint, view.Settings)
 	}
 
@@ -119,9 +118,9 @@ func TestTasksFirstRun(t *testing.T) {
 	if dir != filepath.Join(a.homeDir, "Applications") {
 		t.Errorf("set up in %q", dir)
 	}
-	// Then the key, which the first run of DeepSeek Harness would ask for.
+	// Choose the destination before showing the file access notice.
 	view = a.tasksPageModel(time.Now())
-	if b := blockTexts(view); len(b) != 2 || b[0] != "Tasks need a DeepSeek API key. [Add the key]" {
+	if b := blockTexts(view); len(b) != 1 || b[0] != "The model must support streaming and tool calls. [Choose task model]" {
 		t.Fatalf("after the setup: %q", b)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
@@ -132,8 +131,14 @@ func TestTasksFirstRun(t *testing.T) {
 	if a.tasksUI.draft != "How much free disk space does this Mac have?" || !a.tasksUI.focusDraft || r.run != nil || *a.tasksUI.draftSel != [2]int{44, 44} {
 		t.Errorf("example: draft %q, sent %v, selection %v", a.tasksUI.draft, r.run, a.tasksUI.draftSel)
 	}
-	if start, end := taskExampleSelection(i18n.CurrentTranslator(), view.Examples[0]); view.Examples[0][start:end] != "Tokyo" {
+	if start, end := taskExampleSelection(i18n.CurrentTranslator(), view.Examples[0]); string([]rune(view.Examples[0])[start:end]) != "Beijing" {
 		t.Errorf("the words to change: %d–%d", start, end)
+	}
+	zh := i18n.NewTranslator("zh-Hans")
+	weather := taskExampleList(zh)[0].Text
+	start, end := taskExampleSelection(zh, weather)
+	if weather != "查一下北京这周的天气" || string([]rune(weather)[start:end]) != "北京" {
+		t.Errorf("weather example %q selected %d–%d", weather, start, end)
 	}
 	if a.tasksPageModel(time.Now()).Ready {
 		t.Error("ready before Got it")
@@ -287,7 +292,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 		t.Fatalf("runtime after update: %q, %v", got, err)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
-	cfg, err := a.taskConfig(a.ownTasksDir(), false)
+	cfg, err := a.taskConfig(a.ownTasksDir(), false, a.prefs.Features.TaskModel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +314,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	if snap.State != harness.Failed || snap.Err != harness.ErrDesktopInvalid {
 		t.Fatalf("unsigned desktop launch: %+v", snap)
 	}
-	if problem := taskFailure(i18n.CurrentTranslator(), snap); problem == nil || !problem.Warn || problem.Action == taskFixSetup {
+	if problem := taskFailure(i18n.CurrentTranslator(), snap, false); problem == nil || !problem.Warn || problem.Action == taskFixSetup {
 		t.Fatalf("unsafe fallback after signature failure: %+v", problem)
 	}
 	dir := filepath.Join(a.harnessDir(), "runtime")
@@ -325,17 +330,19 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	}
 }
 
-func TestTasksExperimentalSwitch(t *testing.T) {
+// Tasks shows from the first launch, with no switch in the window; the
+// settings file can leave it out.
+func TestTasksShowsByDefault(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.findHarness = func() (string, error) { return "/dsh", nil }
-	a.setTaskKeys("RightShift")
+	a.saveKeys(hotkey.Task, 0, "RightShift")
 	check := func(on bool) {
 		t.Helper()
 		frames(tt)
 		if a.settings.Get().Features.TasksOn != on || a.pageHidden(tasksPath) == on {
 			t.Fatalf("Tasks switch and sidebar disagree, want enabled=%t", on)
 		}
-		for _, id := range []string{"go/tasks", "go/settings/tasks"} {
+		for _, id := range []string{"go/tasks"} {
 			if slices.ContainsFunc(a.commandList(), func(c command) bool { return c.id == id }) != on {
 				t.Fatalf("%s visibility, want %t", id, on)
 			}
@@ -345,61 +352,28 @@ func TestTasksExperimentalSwitch(t *testing.T) {
 			t.Fatalf("task shortcut registration, want %t", on)
 		}
 	}
-	a.navigate("/settings/experimental")
-	check(false)
-	toggle := func() {
-		t.Helper()
-		if err := tt.ClickControl("Tasks with DeepSeek Harness"); err != nil {
-			t.Fatal(err)
-		}
-		frames(tt)
-	}
-	toggle()
 	check(true)
-	click(t, tt, "Open Tasks")
-	if a.shownPath() != tasksPath {
-		t.Fatal("could not start setup from Experimental")
-	}
-	a.navigate("/settings/experimental")
+	a.navigate(labExperimentsPath)
 	frames(tt)
-	toggle()
+	if _, ok := tt.Find("Sessions"); !ok || a.shownPath() != labExperimentsPath {
+		t.Fatalf("Experiments: %q", tt.Texts())
+	}
+	a.navigate("/home")
+	click(t, tt, "Tasks")
+	if a.shownPath() != tasksPath {
+		t.Fatal("could not start setup from the sidebar")
+	}
+	view := a.tasksPageModel(time.Now())
+	if view.Hint == "" || view.Settings != "Task folder: "+homeShort(a.tasksDir(), a.homeDir) {
+		t.Fatalf("show the shortcut only in the composer: %q, %q", view.Hint, view.Settings)
+	}
+	setTasksOn(a, false)
 	check(false)
-	if a.router.Path() == tasksPath || a.prefs.Features.Task.Keys != "RightShift" {
-		t.Fatal("disabling Tasks must leave the page and keep the shortcut preference")
+	if a.prefs.Features.Task.Keys != "RightShift" {
+		t.Fatal("without Tasks the shortcut's preference is lost")
 	}
-	toggle()
-	check(true)
-}
-
-func TestTasksCannotHidePendingWork(t *testing.T) {
-	a, tt, _ := newTasksApp(t)
-	item := send(t, a, tt, "check the report")
-	a.setTasksOn(false)
-	if !a.prefs.Features.TasksOn || !a.experimentalSettingsModel().TasksBusy {
-		t.Fatal("hid a running task")
-	}
-	run := item.run.(*fakeTask)
-	run.services = []harness.Service{{Name: "node", PID: 4101}}
-	answer(a, item, "done")
-	a.setTasksOn(false)
-	if !a.prefs.Features.TasksOn || !a.experimentalSettingsModel().TasksBusy {
-		t.Fatal("hid the stop button while the task's service was still running")
-	}
-	click(t, tt, "Stop process 4101")
-	a.setTasksOn(false)
-	if a.prefs.Features.TasksOn || len(run.services) != 0 {
-		t.Fatal("could not turn off Tasks after stopping the service")
-	}
-	a.setTasksOn(true)
-	if a.task(item.id) != item {
-		t.Fatal("toggling Tasks lost history")
-	}
-	run.services = []harness.Service{{Name: "node", PID: 4102}}
-	a.checkTaskServices(item.id, nil)
-	run.services = nil
-	a.settingsShown("/experimental")
-	if a.tasksBusy() {
-		t.Fatal("a service that already exited blocked the switch")
+	if a.navigate(tasksPath); a.shownPath() != "/home" {
+		t.Fatalf("the hidden page opens %s", a.shownPath())
 	}
 }
 
@@ -419,7 +393,7 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 		t.Error("the floating panel did not bring the key dialog forward")
 	}
 	frames(tt)
-	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "Tasks · "+harness.TaskModel) ||
+	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "For Tasks") ||
 		slices.Contains(tt.Texts(), "Address") || slices.Contains(tt.Texts(), "Model") || slices.Contains(tt.Texts(), "Test connection") {
 		t.Error("Tasks should offer just the key, without the language model editor")
 	}
@@ -436,7 +410,7 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 	a.provDlg.key = "sk-test"
 	click(t, tt, "Save")
 	lateCheck()
-	if _, exists := a.setupOf(local.LLM, taskKeyProvider); exists || a.taskKey() != "sk-test" {
+	if _, exists := a.setupOf(local.LLM, taskKeyProvider); exists || a.taskKey(a.prefs.Features.TaskModel) != "sk-test" {
 		t.Fatal("saving a task key must not enable a new general language model")
 	}
 	if a.tasks.noKey {
@@ -460,12 +434,12 @@ func TestTaskKeyKeepsLanguageModelSettings(t *testing.T) {
 	custom := settings.Provider{ID: taskKeyProvider, Model: "my-model", Endpoint: "https://example.org/v1"}
 	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{custom} })
 	a.fixTask("", taskFixKey)
-	if !has(tt, "DeepSeek in Language models shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
+	if !has(tt, "DeepSeek in AI and speech shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
 		t.Fatal("missing shared key warning or offered key deletion")
 	}
 	a.provDlg.key = "replacement"
 	click(t, tt, "Save")
-	if got, _ := a.setupOf(local.LLM, taskKeyProvider); !reflect.DeepEqual(got, custom) || a.taskKey() != "replacement" {
+	if got, _ := a.setupOf(local.LLM, taskKeyProvider); !reflect.DeepEqual(got, custom) || a.taskKey(a.prefs.Features.TaskModel) != "replacement" {
 		t.Fatal("updating the task key changed the language model setup or lost the key")
 	}
 	a.navigate(remotePath)
@@ -497,11 +471,11 @@ func TestTasksResetAndResume(t *testing.T) {
 		t.Fatal("reset hid a busy task")
 	}
 	answer(a, item, "done")
-	a.setTasksOn(false)
+	setTasksOn(a, false)
 	if item.run != nil {
 		t.Fatal("disabled feature retained dsh")
 	}
-	a.setTasksOn(true)
+	setTasksOn(a, true)
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
 	a.continueTask(item.id)
 	if item.run != nil || item.sending {
@@ -527,7 +501,7 @@ func TestResetWhileTasksActive(t *testing.T) {
 	}
 	click(t, tt, "Stop process 4402")
 	a.resetSettings()
-	if a.prefs.Features.TasksOn || item.run != nil || !slices.Contains(run.did, "close") {
+	if !a.prefs.Features.TasksOn || item.run != nil || !slices.Contains(run.did, "close") {
 		t.Fatal("reset did not close idle process")
 	}
 }

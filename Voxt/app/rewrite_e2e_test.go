@@ -80,7 +80,7 @@ func TestRewriteShortAnswerInCard(t *testing.T) {
 	}
 	a.insertAnswer()
 	a.pump("the insert", func() bool { return !a.answer.open })
-	if p := a.pasted(); len(p) != 1 || p[0].Text != "Sure: tell me the problem." || a.ov.shown {
+	if p := a.pasted(); len(p) != 1 || p[0].Text != "Sure: tell me the problem." || a.ov.mode != ovHidden {
 		t.Errorf("pasted %+v", p)
 	}
 	a.pump("the history", func() bool { es := a.history(); return len(es) == 1 && es[0].Delivery == "insert" })
@@ -95,7 +95,7 @@ func TestRewriteSelectionInCard(t *testing.T) {
 	if a.sess.Inserted || !a.answer.open || a.answer.input.Selection != "hey all, ship friday" || len(a.pasted()) != 0 {
 		t.Fatalf("end %+v card %+v", a.sess, a.answer)
 	}
-	if v := a.cachedCard(); v.Title != "Rewrite" || !v.CanFollowUp || !v.CanInsert {
+	if v := a.cachedCard(); v.Title != "Ask" || !v.CanFollowUp || !v.CanInsert {
 		t.Errorf("card %+v", v)
 	}
 	msgs := chatMessages(chat.requests()[0])
@@ -131,7 +131,7 @@ func TestRewriteConversation(t *testing.T) {
 	}
 	a.recordFollowUp(t, tr, "shorter")
 	v := a.cachedCard()
-	if !v.Conversation || len(cardBubblesForTest(v)) != 4 || cardBubblesForTest(v)[0].text != "write that I am late" || cardBubblesForTest(v)[1].title != "Late" ||
+	if !v.Conversation || len(cardBubblesForTest(v)) != 4 || cardBubblesForTest(v)[0].text != "write that I am late" || cardBubblesForTest(v)[1].title != "" ||
 		cardBubblesForTest(v)[2].text != "shorter" || cardBubblesForTest(v)[3].text != "Running late." || !v.CanFollowUp || v.Recording {
 		t.Errorf("conversation %+v", v)
 	}

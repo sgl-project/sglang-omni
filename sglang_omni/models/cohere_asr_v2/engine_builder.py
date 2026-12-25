@@ -14,16 +14,16 @@ from transformers.models.cohere_asr.feature_extraction_cohere_asr import (
 )
 
 from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.decode_attention_metadata import (
+    install_decode_host_lengths,
+)
+from sglang_omni.model_runner.decode_graph_indices import (
+    DecodeGraphIndices,
+    install_decode_graph_indices,
+)
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     register_cohere_asr_v2_hf_config,
-)
-from sglang_omni.models.cohere_asr_v2.decode_attention_metadata import (
-    install_cohere_asr_v2_decode_cross_attention_plan_reuse,
-)
-from sglang_omni.models.cohere_asr_v2.decode_graph_indices import (
-    CohereAsrV2DecodeGraphIndices,
-    install_cohere_asr_v2_decode_graph_indices,
 )
 from sglang_omni.models.cohere_asr_v2.decode_greedy_graph import (
     CohereAsrV2GreedyGraphIds,
@@ -149,7 +149,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         # Decode graphs build the self-attention indices (keeping plans that cover
         # the rows) and record the greedy argmax the model runner then reads.
         self.decode_in_graph_metadata = decode_in_graph_metadata
-        self.decode_graph_indices: CohereAsrV2DecodeGraphIndices | None = None
+        self.decode_graph_indices: DecodeGraphIndices | None = None
         self.greedy_graph_ids: CohereAsrV2GreedyGraphIds | None = None
         # Request builds (audio decode, plus resampling and log-mel features where
         # the encoder does not compute them on its device) run on the scheduler
@@ -311,7 +311,7 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             )
         else:
             if self.reuse_decode_cross_attention_plan:
-                self.decode_graph_indices = install_cohere_asr_v2_decode_graph_indices(
+                self.decode_graph_indices = install_decode_graph_indices(
                     sglang_runner, model_name=self.model_name
                 )
             else:
@@ -484,8 +484,10 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         else:
             pass
         if self.reuse_decode_cross_attention_plan:
-            install_cohere_asr_v2_decode_cross_attention_plan_reuse(
-                sglang_runner, self.decode_graph_indices
+            install_decode_host_lengths(
+                sglang_runner,
+                reuse_cross_attention_plan=True,
+                graph_indices=self.decode_graph_indices,
             )
         else:
             pass

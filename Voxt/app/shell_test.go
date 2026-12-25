@@ -82,7 +82,8 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if got := a.router.Path(); got != "/home" {
 		t.Fatalf("starts at %s", got)
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
+	shipSGLive(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn, s.Features.SGLive.On = true, true })
 	// Every page of the sidebar shows (no card under the list: 520 tall,
 	// the list then scrolls).
 	frames(tt)
@@ -95,9 +96,20 @@ func TestSidebarAndShortcuts(t *testing.T) {
 			tt.Scroll(home.X+home.W/2, float32(windowHeight)/2, 0, 200)
 			frames(tt)
 		}
-		click(t, tt, pageTitle(p.path))
+		switch {
+		case p.path == "/logs": // a link's
+			a.openURL("voxtnew://logs")
+		case inLab(p.path):
+			click(t, tt, "Lab")
+			click(t, tt, pageTitle(p.path))
+		default:
+			click(t, tt, pageTitle(p.path))
+		}
 		if a.router.Path() != p.path {
 			t.Fatalf("clicking %s went to %s", p.title, a.router.Path())
+		}
+		if inLab(p.path) {
+			a.navigate("/home") // the everyday sidebar again
 		}
 	}
 	// ⌘1…⌘6.
@@ -115,22 +127,22 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	// page, and is the chosen item while it shows.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	frames(tt)
-	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/app-enhancement" || a.nav != settingsPath {
+	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/lab" || a.nav != settingsPath {
 		t.Fatalf("settings: %v %s over %s, chosen %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav)
 	}
-	tt.Key(0, ui.KeyEscape)
-	frames(tt)
-	if a.nav != "/app-enhancement" {
+	clickControl(t, tt, "Close")
+	if a.nav != "/lab" {
 		t.Errorf("the sidebar chose %s once the settings closed", a.nav)
 	}
 	if a.settingsOpen {
-		t.Error("Escape left the settings open")
+		t.Error("Close left the settings open")
 	}
 	// The rail keeps the pages.
 	click(t, tt, "Show icons only")
 	if !a.prefs.Appearance.Rail {
 		t.Fatal("rail not on")
 	}
+	a.navigate("/home") // App rules, the last shortcut's page, shows Lab's sidebar
 	click(t, tt, "History")
 	if a.router.Path() != "/history" {
 		t.Errorf("rail: %s", a.router.Path())
@@ -206,14 +218,14 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 	// Chinese words find commands too, through their translation.
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.paletteQuery = "翻译"
-	if items := a.paletteItems(); len(items) == 0 || items[0].id != "go/translate" {
+	if items := a.paletteItems(); len(items) == 0 || !slices.ContainsFunc(items, func(c command) bool { return c.id == "go/settings/translate" }) {
 		t.Errorf("zh palette %+v", items)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
 
 	for link, want := range map[string]string{
 		"voxtnew://history":           "/history",
-		"voxtnew:///translate":        "/translate",
+		"voxtnew:///translate":        "/settings/translate",
 		"voxtnew://settings/audio":    "/settings/audio",
 		"/settings/privacy":           "/settings/privacy",
 		"VOXTNEW://app-enhancement/x": "/app-enhancement",
@@ -242,7 +254,7 @@ func TestSettingsPersistAndApply(t *testing.T) {
 	a, _, tt := newTestAppIn(t, dir)
 	a.navigate("/settings/general")
 	frames(tt)
-	for _, title := range []string{"App language", "Main language", "Show in the menu bar", "Keep running when the window closes", "Open at login"} {
+	for _, title := range []string{"Open Voxt at login", "Show Voxt in", "Lab"} {
 		if !has(tt, title) {
 			t.Errorf("general lacks %q", title)
 		}
@@ -260,7 +272,7 @@ func TestSettingsPersistAndApply(t *testing.T) {
 	})
 	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 	// Each section shows.
-	for _, s := range settingsSections(true) {
+	for _, s := range settingsSections(settings.Features{}) {
 		a.navigate("/settings/" + s.id)
 		frames(tt)
 		if a.shownPath() != "/settings/"+s.id || !has(tt, s.title) {
@@ -285,7 +297,7 @@ func TestMainLanguagesAreKnown(t *testing.T) {
 			t.Errorf("%s is not in the language table", code)
 		}
 	}
-	if got := uitext.LangLabel("ja"); got != "Japanese · 日本語" {
+	if got := uitext.LangLabel("ja"); got != "Japanese (日本語)" {
 		t.Errorf("label %q", got)
 	}
 }
@@ -308,7 +320,7 @@ func TestProblemCards(t *testing.T) {
 	if hasExact(tt, i18n.DateTime(a.notices[0].Time)) {
 		t.Fatal("hovering the problem card shows its timestamp over the sidebar navigation")
 	}
-	click(t, tt, "Open Speech models")
+	click(t, tt, "Open AI and speech")
 	if a.shownPath() != modelsPath {
 		t.Errorf("its action: %s", a.shownPath())
 	}
@@ -345,7 +357,7 @@ func TestProblemCards(t *testing.T) {
 	// Solved, then wrong again: it shows again, with the new text.
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
 	a.checkModels() // as installing a model does
-	if !hasExact(tt, "No language model") || !has(tt, "Open Language models") {
+	if !hasExact(tt, "No language model") || !has(tt, "Open AI and speech") {
 		t.Errorf("language model card: %+v", a.notices)
 	}
 	// The card follows the language.
@@ -381,7 +393,7 @@ func TestPermissionsSettings(t *testing.T) {
 	if a.shownPath() != "/settings/permissions" {
 		t.Fatalf("shown %s", a.shownPath())
 	}
-	for _, s := range []string{"Microphone", "Accessibility", "Speech Recognition", "Not asked yet", "Check again"} {
+	for _, s := range []string{"Microphone", "Accessibility", "Speech recognition", "Not asked yet"} {
 		if !has(tt, s) {
 			t.Errorf("section lacks %q", s)
 		}
@@ -427,8 +439,8 @@ func TestPermissionsSettings(t *testing.T) {
 	if slices.ContainsFunc(fs.methods(), func(m string) bool { return strings.HasPrefix(m, "automation.") }) {
 		t.Errorf("asked for Automation: %v", fs.methods())
 	}
-	// Ask: the first is the microphone's, through the helper.
-	click(t, tt, "Ask")
+	// Allow…: the first is the microphone's, through the helper.
+	click(t, tt, "Allow…")
 	if !slices.Contains(fs.methods(), proto.MethodPermissionsRequest) || a.perms.mic != permission.Granted {
 		t.Errorf("microphone after asking: %+v", a.perms)
 	}
@@ -458,7 +470,7 @@ func TestPermissionsAskRequired(t *testing.T) {
 	a, fs, tt := newTestApp(t)
 	a.navigate("/settings/permissions")
 	frames(tt)
-	if !hasExact(tt, "Required") || !hasExact(tt, "Optional") {
+	if !hasExact(tt, "Needed") || !hasExact(tt, "For some features") {
 		t.Fatalf("no groups: %q", tt.Texts())
 	}
 	click(t, tt, "Ask for the required permissions")
@@ -526,10 +538,9 @@ func TestModelsMovedToSettings(t *testing.T) {
 		}
 	}
 	for _, link := range []string{"voxtnew://models/network", "voxtnew://settings/models/network"} {
-		a.netOpen = false
 		a.openURL(link)
-		if a.shownPath() != "/settings/models" || !a.netOpen {
-			t.Errorf("%s → %s, Network open %v", link, a.shownPath(), a.netOpen)
+		if a.shownPath() != "/settings/storage" { // Proxy and Download models from
+			t.Errorf("%s → %s", link, a.shownPath())
 		}
 	}
 	for id, want := range map[string]string{"go/models": "/settings/models", "go/language-models": "/settings/language-models"} {
@@ -547,46 +558,23 @@ func TestModelsMovedToSettings(t *testing.T) {
 	}
 }
 
-// TestPrivacyGoesOnline: Settings → Privacy says what Voxt goes online
-// for: downloading models, Voxt's announcements, and checking for updates
-// only in a build with an update feed (2.0.0 has none).
-func TestPrivacyGoesOnline(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	a.navigate("/settings/privacy")
-	frames(tt)
-	if !has(tt, "Otherwise, Voxt goes online only to check for updates, download models and read its announcements. Reading them sends nothing about you.") {
-		t.Errorf("with an update feed: %q", firstTexts(tt))
-	}
-	a.upd = nil
-	a.navigate("/home")
-	a.navigate("/settings/privacy")
-	frames(tt)
-	if !has(tt, "Otherwise, Voxt goes online only to download models and read its announcements. Reading them sends nothing about you.") || has(tt, "check for updates") {
-		t.Errorf("without an update feed: %q", firstTexts(tt))
-	}
-}
-
 // TestPrivacyNamesSpeechServices: a remote speech service gets the
-// recordings, so Settings → Privacy and the microphone prompts (the app's
-// and the helper's) say so instead of "the audio never leaves the Mac".
+// recordings, so the microphone prompts (the app's in both languages and the
+// helper's) say so instead of "the audio never leaves the Mac". They name
+// SGLive too, whose microphone stays on.
 func TestPrivacyNamesSpeechServices(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	a.navigate("/settings/privacy")
-	frames(tt)
-	if !slices.ContainsFunc(tt.Texts(), func(s string) bool {
-		return strings.Contains(s, "Your recordings") && strings.Contains(s, "speech service")
-	}) {
-		t.Errorf("Privacy: %q", firstTexts(tt))
-	}
-	for file, next := range map[string]int{"mygo.json": 0, "helper/Support/Info.plist": 1} {
+	for file, prompt := range map[string]struct {
+		next    int
+		service string
+	}{"mygo.json": {0, "speech service"}, "helper/Support/Info.plist": {1, "speech service"}, "resources/darwin/zh-Hans.lproj/InfoPlist.strings": {0, "语音服务"}} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.Split(string(b), "\n")
 		i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "NSMicrophoneUsageDescription") })
-		if i < 0 || i+next >= len(lines) || !strings.Contains(lines[i+next], "speech service") {
-			t.Errorf("%s: the microphone prompt does not name the speech service", file)
+		if i += prompt.next; i < prompt.next || i >= len(lines) || !strings.Contains(lines[i], prompt.service) || !strings.Contains(lines[i], "SGLive") {
+			t.Errorf("%s: the microphone prompt does not name the speech service and SGLive", file)
 		}
 	}
 }
@@ -597,13 +585,10 @@ func TestPrivacyClearsHistory(t *testing.T) {
 	for i, id := range []string{"a", "b"} {
 		h.Put(context.Background(), store.Entry{ID: id, Kind: store.KindTranscribe, CreatedAt: time.Now().Add(time.Duration(i) * time.Second), Result: "x"})
 	}
-	// Room for the whole page: a click below the window lands nowhere, and
-	// how far down Clear… is depends on the fonts (CI's wrap more lines).
 	tt.SetSize(windowWidth, 1000)
-	a.navigate("/settings/privacy")
+	a.navigate("/settings/storage")
 	frames(tt)
-	tt.Scroll(500, 500, 0, 400) // the settings dialog's height is capped: Clear… is further down
-	click(t, tt, "Clear…")
+	click(t, tt, "Clear history…")
 	if !a.clearHistoryAsk {
 		t.Fatal("no confirmation")
 	}
@@ -617,7 +602,7 @@ func TestPrivacyClearsHistory(t *testing.T) {
 	// Keeping no history turns the recordings off too.
 	a.settingsForm.keepAudio = true
 	a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepAudio = true })
-	click(t, tt, "Save each result")
+	clickControl(t, tt, "Keep a history")
 	if a.prefs.Privacy.KeepHistory || a.prefs.Privacy.KeepAudio {
 		t.Errorf("privacy %+v", a.prefs.Privacy)
 	}
@@ -654,8 +639,7 @@ func TestNotificationsAndLogs(t *testing.T) {
 func TestAboutAndBundle(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/about")
-	frames(tt)
-	if !has(tt, "Helper protocol") || !has(tt, "0.1.0") || !has(tt, "Source code") || has(tt, "Website") {
+	if !has(tt, "Report a problem") || !has(tt, "Source code") || has(tt, "Website") {
 		t.Errorf("about: %q", firstTexts(tt))
 	}
 	d := a.diagnosticsText()
@@ -664,7 +648,9 @@ func TestAboutAndBundle(t *testing.T) {
 	}
 	bundleDir = t.TempDir()
 	t.Cleanup(func() { bundleDir = "" })
-	a.saveBundle()
+	a.navigate("/settings/general")
+	frames(tt)
+	clickControl(t, tt, "Save diagnostics…")
 	if ents, _ := os.ReadDir(bundleDir); len(ents) != 1 || !strings.HasSuffix(ents[0].Name(), ".zip") {
 		t.Errorf("bundle: %v", ents)
 	}

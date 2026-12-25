@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
@@ -247,17 +248,80 @@ func Written(text, code string) bool {
 // into English and English into Chinese, #3897). Where both share a
 // script (English and French), common words tell them apart; text they do
 // not tell apart keeps target.
-func TranslateInto(target, main, text string) string {
-	if main == "" || !Written(text, target) {
+//
+// others are the other languages the user uses, when the target is
+// Automatic: text in one of them goes into the main language, whatever
+// the target is (Japanese into Chinese for someone who uses Chinese,
+// English and Japanese).
+func TranslateInto(target, main, text string, others ...string) string {
+	if main == "" {
+		return target
+	}
+	if slices.ContainsFunc(others, func(other string) bool { return inOther(text, other, main) }) {
+		return targetCode(main)
+	}
+	if !Written(text, target) {
 		return target
 	}
 	if Written(text, main) && (!LanguageMismatch(text, main) || LanguageMismatch(text, target)) {
 		return target
 	}
-	if lang.Canonical(main) == "zh" {
-		return "zh-Hans" // Translate's code for Chinese (TargetLanguages)
+	return targetCode(main)
+}
+
+// WrittenIn is the language of text among codes, the likeliest first; ""
+// when it reads as none of them.
+func WrittenIn(text string, codes ...string) string {
+	for _, code := range codes {
+		if code != "" && reads(text, code) && !LanguageMismatch(text, code) {
+			return code
+		}
 	}
-	return main
+	return ""
+}
+
+// targetCode is Translate's code (TargetLanguages) for a lang code.
+func targetCode(code string) string {
+	if lang.Canonical(code) == "zh" {
+		return "zh-Hans"
+	}
+	return code
+}
+
+// inOther says whether text is in the language other rather than in main.
+// Text that could be in either is not.
+func inOther(text, other, main string) bool {
+	if lang.Canonical(other) == lang.Canonical(main) || !reads(text, other) {
+		return false
+	}
+	if !reads(text, main) {
+		return true
+	}
+	return isLatin(main) && LanguageMismatch(text, main) && !LanguageMismatch(text, other)
+}
+
+// minHanOnly is the length from which text in Chinese characters alone is
+// taken as Chinese and not as a Japanese word such as 会議室予約: a Japanese
+// sentence has kana.
+const minHanOnly = 6
+
+// reads is Written, but tells Chinese, Japanese and Korean apart, which
+// share the Chinese characters.
+func reads(text, code string) bool {
+	if !Written(text, code) {
+		return false
+	}
+	kana, _ := share(text, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana) })
+	han, n := share(text, func(r rune) bool { return unicode.Is(unicode.Han, r) })
+	switch lang.Canonical(code) {
+	case "ja":
+		return kana >= 0.2 || han*float64(n) < minHanOnly
+	case "ko":
+		return han < 0.5
+	case "zh", "yue":
+		return kana < 0.2
+	}
+	return true
 }
 
 // fold is s without case, spaces and punctuation.

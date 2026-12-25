@@ -27,18 +27,8 @@ func TestRemoteDemoActionControls(t *testing.T) {
 		{name: "open provider", fixture: "en/remote-page-normal", steps: remoteSteps(remoteDemoStep{label: "Fixture service", click: true}), want: []string{"openRemoteProvider llm fixture"}},
 		{name: "test provider", fixture: "en/remote-page-normal", steps: remoteSteps(remoteDemoStep{label: "Test Fixture service"}), want: []string{"testRemoteProvider llm fixture"}},
 		{name: "complete provider", fixture: "en/remote-missing-key", steps: remoteSteps(remoteDemoStep{label: "Complete setup of Fixture service"}), want: []string{"openRemoteProvider llm fixture"}},
-		{name: "open debug", fixture: "en/remote-page-normal", steps: remoteSteps(remoteDemoStep{label: "Try prompts on a model…"}), want: []string{"openLLMDebug"}},
 		{name: "open onboarding", fixture: "en/remote-onboarding-back", steps: remoteSteps(remoteDemoStep{label: "Back to the setup guide"}), want: []string{"openOnboarding"}},
 		{name: "dismiss onboarding", fixture: "en/remote-onboarding-back", steps: remoteSteps(remoteDemoStep{label: "Dismiss"}), want: []string{"dismissOnboardingBack"}},
-		{name: "wait preset", fixture: "en/remote-wait-automatic", steps: remoteSteps(remoteDemoStep{label: "Automatic", click: true}, remoteDemoStep{label: "5 minutes", click: true}), want: []string{`chooseLLMWait "5m"`}},
-		{name: "wait 60 minutes", fixture: "en/remote-wait-automatic", steps: remoteSteps(remoteDemoStep{label: "Automatic", click: true}, remoteDemoStep{label: "60 minutes", click: true}), want: []string{`chooseLLMWait "60m"`}},
-		{name: "translate first", fixture: "en/remote-translate-first", steps: remoteSteps(remoteDemoStep{label: "Model Translate asks first when its language model fails"}, remoteDemoStep{label: "Fixture language model", click: true}), want: []string{`selectFeatureFallback "fixture-language"`}},
-		{name: "model switch", fixture: "en/remote-page-normal", steps: remoteSteps(remoteDemoStep{label: "Switch models when one fails"}), want: []string{"setLLMSwitch true"}},
-		{name: "wait saved custom", fixture: "en/remote-wait-custom", steps: remoteSteps(remoteDemoStep{label: "45 minutes", click: true}), check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
-			if tester.HasText("Custom…") || tester.HasText("Wait for the language model in minutes") {
-				t.Fatal("the select still offers a custom wait")
-			}
-		}},
 		{name: "test dialog", fixture: "en/remote-dialog-normal", steps: remoteSteps(remoteDemoStep{label: "Test connection"}), want: []string{"testDialog"}},
 		{name: "save dialog", fixture: "en/remote-dialog-normal", steps: remoteSteps(remoteDemoStep{label: "Save"}), want: []string{"saveProviderDialog"}},
 		{name: "remove dialog", fixture: "en/remote-dialog-normal", steps: remoteSteps(remoteDemoStep{label: "Remove Fixture service"}), want: []string{"removeProvider"}},
@@ -57,16 +47,6 @@ func TestRemoteDemoActionControls(t *testing.T) {
 		{name: "generation thinking", fixture: "en/remote-generation-think-on", steps: remoteSteps(remoteDemoStep{label: "Thinking on", click: true}, remoteDemoStep{label: "Effort", click: true}), check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			if host.remoteDialogUI.gen.think != "Effort" {
 				t.Fatalf("thinking selection %q", host.remoteDialogUI.gen.think)
-			}
-		}},
-		{name: "generation responses", fixture: "en/remote-generation-api-chat-completions", steps: remoteSteps(remoteDemoStep{label: "API format"}, remoteDemoStep{label: "Responses", click: true}), check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
-			if host.remoteDialogUI.gen.api != "Responses" || tester.HasText("Stop sequences") {
-				t.Fatal("Responses did not hide its unsupported fields")
-			}
-		}},
-		{name: "generation collapse", fixture: "en/remote-dialog-normal", steps: remoteSteps(remoteDemoStep{label: "Advanced", click: true}), check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
-			if host.remoteDialogUI.gen.advanced {
-				t.Fatal("Advanced stayed open")
 			}
 		}},
 		{name: "dismiss dialog error", fixture: "en/remote-dialog-error", steps: remoteSteps(remoteDemoStep{at: func(tester *ui.Tester) {
@@ -97,7 +77,7 @@ func TestRemoteDemoActionControls(t *testing.T) {
 		{name: "chat sign out", fixture: "en/remote-chatgpt-signed-in", steps: remoteSteps(remoteDemoStep{label: "Sign out of ChatGPT"}), want: []string{"signOutChatGPT"}},
 		{name: "chat dismiss error", fixture: "en/remote-chatgpt-problem-denied", steps: remoteSteps(remoteDemoStep{label: "Dismiss"}), want: []string{"dismissChatGPTError"}},
 		{name: "debug close", fixture: "en/remote-debug-empty", steps: remoteSteps(remoteDemoStep{label: "Close"}), want: []string{"openRemoteLanguageModels"}},
-		{name: "debug open models", fixture: "en/remote-debug-empty", steps: remoteSteps(remoteDemoStep{label: "Open Language models"}), want: []string{"openRemoteLanguageModels"}},
+		{name: "debug open models", fixture: "en/remote-debug-empty", steps: remoteSteps(remoteDemoStep{label: "Open AI and speech"}), want: []string{"openRemoteLanguageModels"}},
 		{name: "debug preset", fixture: "en/remote-debug-transcribe", steps: remoteSteps(remoteDemoStep{label: "Request", click: true}, remoteDemoStep{label: "Rewrite", click: true}), check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			saved := ""
 			for _, preset := range host.current().state.RemoteDebug.PresetStates {
@@ -125,6 +105,10 @@ func TestRemoteDemoActionControls(t *testing.T) {
 			}
 			selectMeetingDemoFixture(t, host, test.fixture)
 			tester := newMeetingDemoTester(t, host)
+			if host.current().state.Remote != nil {
+				tester.SetSize(1000, 2400) // the rows under the cards
+				frames(tester)
+			}
 			for _, step := range test.steps {
 				step.label = platformText(step.label)
 				var err error

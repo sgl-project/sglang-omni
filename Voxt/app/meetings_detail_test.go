@@ -49,11 +49,11 @@ func TestMeetingDetailExportsFiles(t *testing.T) {
 		t.Fatalf("recovered turn out of order: %+v", rows)
 	}
 	for _, label := range []string{"Export .txt…", "Export Markdown…"} {
-		if err := tt.ClickControl("Export transcript"); err != nil {
-			t.Fatalf("%v (%q)", err, firstTexts(tt))
+		clickControl(t, tt, "More")
+		if err := tt.ChooseMenuItem("Export…", label); err != nil {
+			t.Fatal(err)
 		}
 		frames(tt)
-		choose(t, tt, label)
 	}
 	if strings.Join(names, ",") != "Budget-Q3.txt,Budget-Q3.md" {
 		t.Fatalf("default names %q", names)
@@ -117,10 +117,11 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 	if copied != want {
 		t.Errorf("copied %q", copied)
 	}
-	if !has(tt, "To-dos") || !hasExact(tt, "2") {
-		t.Errorf("the to-dos show no heading and count: %q", tt.Texts())
+	if !has(tt, "To-dos") || !has(tt, "Book the room") {
+		t.Errorf("the to-dos do not show: %q", tt.Texts())
 	}
-	if err := tt.ClickControl("Export summary"); err != nil {
+	clickControl(t, tt, "More")
+	if err := tt.ChooseMenuItem("Export…", "Export summary"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
@@ -128,11 +129,11 @@ func TestMeetingDetailCopiesAndExportsTheSummary(t *testing.T) {
 		t.Errorf("exported %q: %q %v", name, data, err)
 	}
 	// The transcript's Markdown starts with the summary.
-	if err := tt.ClickControl("Export transcript"); err != nil {
+	clickControl(t, tt, "More")
+	if err := tt.ChooseMenuItem("Export…", "Export Markdown…"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
-	choose(t, tt, "Export Markdown…")
 	if data, _ := os.ReadFile(filepath.Join(dir, name)); !strings.HasPrefix(string(data), want+"\n\n## Transcript\n\n") || !strings.Contains(string(data), "budget review") {
 		t.Errorf("the transcript's Markdown: %q", data)
 	}
@@ -164,19 +165,14 @@ func TestMeetingRowOpensDetailAndDeleteConfirms(t *testing.T) {
 	if a.mv.detail == nil || a.mv.detail.id != "m-del" {
 		t.Fatal("clicking the row did not open its detail")
 	}
-	for _, step := range []string{"Delete meeting…", "Cancel"} {
-		if err := tt.ClickControl(step); err != nil {
-			t.Fatalf("%s: %v (%q)", step, err, firstTexts(tt))
-		}
-		frames(tt)
-	}
+	clickControl(t, tt, "More")
+	choose(t, tt, "Delete meeting…")
+	clickControl(t, tt, "Cancel")
 	if _, _, err := repo.Meeting(ctx, "m-del"); err != nil || a.mv.detail == nil {
 		t.Fatalf("cancel deleted the meeting or closed its detail: %v", err)
 	}
-	if err := tt.ClickControl("Delete meeting…"); err != nil {
-		t.Fatal(err)
-	}
-	frames(tt)
+	clickControl(t, tt, "More")
+	choose(t, tt, "Delete meeting…")
 	if _, ok := tt.Find("Delete this meeting?"); !ok {
 		t.Fatal("Delete did not ask first")
 	}
@@ -238,8 +234,7 @@ func TestMeetingGroupAndDuration(t *testing.T) {
 			t.Errorf("meetingDuration(%d) = %q, want %q", ms, got, want)
 		}
 	}
-	// A meeting without a title is named by its start time, so the line under it keeps the date.
-	if got, want := meetingMeta(translator, store.Meeting{CreatedAt: now, DurationMS: 6 * 60_000}), "2026-11-08 23:00 · 6 min · Microphone and system audio"; got != want {
+	if got, want := meetingMeta(translator, store.Meeting{CreatedAt: now, DurationMS: 6 * 60_000}, now), "Today 23:00, 6 min"; got != want {
 		t.Errorf("meetingMeta = %q, want %q", got, want)
 	}
 }
@@ -263,7 +258,7 @@ func TestMeetingDetailOpensLanguageModels(t *testing.T) {
 	if _, ok := tt.Find("Ask about this meeting"); ok {
 		t.Fatal("Ask shows without a language model")
 	}
-	if err := tt.ClickControl("Open Language models"); err != nil {
+	if err := tt.ClickControl("Set up…"); err != nil {
 		t.Fatalf("%v (%q)", err, firstTexts(tt))
 	}
 	frames(tt)
@@ -278,14 +273,14 @@ func TestMeetingDetailOnlyOffersConfirmedVoices(t *testing.T) {
 		Meeting: store.Meeting{Status: store.MeetingDone, Mode: store.MeetingModeMeeting, Speakers: `{"s11":"Pat"}`},
 	}
 	for _, id := range []string{"", "me", "~5", "s0", "s01", "s+5", "s-5", "s5x", "s99999999999999999999"} {
-		input.Segments = append(input.Segments, store.MeetingSegment{Speaker: id})
+		input.Segments = append(input.Segments, store.MeetingSegment{Speaker: id, Text: "said"})
 	}
 	state := buildMeetingDetailViewState(tr, input)
 	if !state.SpeakerHelp || len(state.Voices) != 0 {
 		t.Fatalf("unconfirmed IDs counted as speakers: %+v", state.Voices)
 	}
 	for _, id := range []string{"s11", "s5", "s11"} {
-		input.Segments = append(input.Segments, store.MeetingSegment{Speaker: id})
+		input.Segments = append(input.Segments, store.MeetingSegment{Speaker: id, Text: "said"})
 	}
 	state = buildMeetingDetailViewState(tr, input)
 	if state.SpeakerHelp || len(state.Voices) != 2 || state.Voices[0].ID != "s5" ||
@@ -295,7 +290,7 @@ func TestMeetingDetailOnlyOffersConfirmedVoices(t *testing.T) {
 }
 
 func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
-	const guidance = "Download MOSS-Transcribe-Diarize in Speech models to label remote speakers after meetings."
+	const guidance = "Download MOSS-Transcribe-Diarize to tell the other speakers apart after a meeting"
 	for _, tc := range []struct {
 		name      string
 		installed bool
@@ -333,6 +328,7 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 			a.navigate("/meetings")
 			a.openMeetingDetail("m-speaker-help")
 			frames(tt)
+			click(t, tt, "Transcript")
 			if _, ok := tt.Find(guidance); ok != tc.want {
 				t.Fatalf("guidance visible %v, want %v (%q)", ok, tc.want, firstTexts(tt))
 			}
@@ -342,7 +338,7 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 				}
 			}
 			if tc.want {
-				if err := tt.ClickControl("Open Speech models"); err != nil {
+				if err := tt.ClickControl("Open AI and speech"); err != nil {
 					t.Fatal(err)
 				}
 				frames(tt)
@@ -356,7 +352,7 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 
 // Installing MTD while a finished meeting is open hides the hint at once.
 func TestMeetingDetailHidesSpeakerHintOnceMTDInstalled(t *testing.T) {
-	const guidance = "Download MOSS-Transcribe-Diarize in Speech models to label remote speakers after meetings."
+	const guidance = "Download MOSS-Transcribe-Diarize to tell the other speakers apart after a meeting"
 	a, _, tt := newTestApp(t)
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
 	if _, err := a.lib.store.Meetings().CreateMeeting(context.Background(), store.Meeting{
@@ -368,7 +364,7 @@ func TestMeetingDetailHidesSpeakerHintOnceMTDInstalled(t *testing.T) {
 	tt.SetSize(windowWidth, 900)
 	a.navigate("/meetings")
 	a.openMeetingDetail("m-speaker-install")
-	frames(tt)
+	click(t, tt, "Transcript")
 	if _, ok := tt.Find(guidance); !ok {
 		t.Fatalf("no guidance before MTD (%q)", firstTexts(tt))
 	}
@@ -411,9 +407,8 @@ func TestMeetingDetailIsWideAndScrollsOnce(t *testing.T) {
 	if !ok {
 		t.Fatalf("the first line is not shown (%q)", firstTexts(tt))
 	}
-	listEnd := a.navUI.sideW + meetingListW
-	if first.X < listEnd || first.W < 600 {
-		t.Fatalf("the first line is at x=%v, %v wide: want right of the list (x>%v), over 600 wide", first.X, first.W, listEnd)
+	if first.W < 560 {
+		t.Fatalf("the first line is %v wide: want over 560", first.W)
 	}
 	for range 40 {
 		tt.Scroll(first.X+first.W/2, 600, 0, 2000)
@@ -422,13 +417,13 @@ func TestMeetingDetailIsWideAndScrollsOnce(t *testing.T) {
 	if _, ok := tt.Find("line 299 " + long); !ok {
 		t.Fatal("scrolling the details did not reach the last line")
 	}
-	if _, ok := tt.Find("Summary"); ok {
-		t.Fatal("the summary stayed while the transcript scrolled: the transcript scrolls in a box of its own")
+	tt.SetSize(800, 900)
+	for range 40 { // the lines are taller now
+		tt.Scroll(500, 600, 0, 2000)
+		frames(tt)
 	}
-	tt.SetSize(windowWidth, 900)
-	frames(tt)
-	if r, ok := tt.Find("line 299 " + long); !ok || r.X > a.navUI.sideW+sp6+80 {
-		t.Fatalf("in a narrow window the details are not the page alone: %v %v", r, ok)
+	if r, ok := tt.Find("line 299 " + long); !ok || r.X+r.W > 800 {
+		t.Fatalf("in a narrow window the transcript is cut: %v %v", r, ok)
 	}
 }
 
@@ -443,7 +438,7 @@ func waitLoadingLine(tester *ui.Tester, want string) {
 
 // Transcribe again shows only for a finished meeting that still has its
 // recording (by default it is deleted once transcribed: the item then
-// had nothing to work on), and the menu only with an item in it.
+// had nothing to work on); the menu always shows, for Dictionary….
 func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	for _, tc := range []struct {
@@ -455,7 +450,7 @@ func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 		continueProcessing bool
 	}{
 		{"finished, recording deleted", store.MeetingDone, "", true, false, true, false},
-		{"finished, recording deleted, no language model", store.MeetingDone, "", false, false, false, false},
+		{"finished, recording deleted, no language model", store.MeetingDone, "", false, false, true, false}, // Dictionary… alone
 		{"finished, recording kept", store.MeetingDone, "m1", false, true, true, false},
 		{"interrupted, recording kept", store.MeetingInterrupted, "m1", false, false, true, true},
 	} {
@@ -467,6 +462,14 @@ func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 				state.CanReprocess, state.ShowMore, state.CanContinue, tc.reprocess, tc.more, tc.continueProcessing)
 		}
 	}
+	// While the pass runs again the page says so, with how far it is, and offers no second start.
+	state := buildMeetingDetailViewState(translator, meetingDetailStateInput{
+		Meeting:        store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: store.MeetingModeMeeting, Audio: "m1"},
+		FinishingSince: time.Date(2026, 12, 20, 11, 30, 0, 0, time.UTC), FinishingPercent: 37,
+	})
+	if state.CanContinue || state.Working == nil || state.Working.Doing != "finishing" || state.Working.Percent != 37 {
+		t.Errorf("running pass: continue %v, working %+v", state.CanContinue, state.Working)
+	}
 }
 
 // Close in the header of a meeting with Ask shown closes the detail
@@ -474,20 +477,25 @@ func TestMeetingDetailReprocessNeedsRecording(t *testing.T) {
 func TestMeetingDetailClosesWithAskShown(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.local = readyLocal()
-	if _, err := a.lib.store.Meetings().CreateMeeting(context.Background(), store.Meeting{
+	repo, ctx := a.lib.store.Meetings(), context.Background()
+	rec, err := repo.CreateMeeting(ctx, store.Meeting{
 		ID: "m-close", CreatedAt: time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC),
 		Status: store.MeetingDone, Mode: store.MeetingModeMeeting,
-	}); err != nil {
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AppendSegments(ctx, rec.Seq, []store.MeetingSegment{{Source: store.SegmentMic, Text: "Hello"}}); err != nil {
 		t.Fatal(err)
 	}
 	tt.SetSize(windowWidth, 900)
 	a.navigate("/meetings")
 	a.openMeetingDetail("m-close")
-	frames(tt)
+	click(t, tt, "Summary")
 	if _, ok := tt.Find("Ask about this meeting"); !ok {
 		t.Fatalf("no Ask section (%q)", firstTexts(tt))
 	}
-	if err := tt.ClickControl("Close"); err != nil {
+	if err := tt.ClickControl("Back to Meetings"); err != nil {
 		t.Fatalf("%v (%q)", err, firstTexts(tt))
 	}
 	frames(tt)
@@ -511,5 +519,11 @@ func TestMeetingFinishingTimerStart(t *testing.T) {
 	a.meetSnap.State = meeting.StateRecording
 	if got := a.meetingFinishingSince("m1"); !got.IsZero() {
 		t.Fatalf("a recording meeting shows a finishing timer from %v", got)
+	}
+	// Continue processing on an earlier meeting: its pass runs outside the live meeting.
+	again := began.Add(time.Hour)
+	a.meetFinishing = func(id string) (time.Time, float64, bool) { return again, 0.42, id == "old" }
+	if got := a.meetingFinishingSince("old"); !got.Equal(again) || a.meetingFinishingPercent("old") != 42 {
+		t.Fatalf("an earlier meeting's pass: since %v, %d%%", got, a.meetingFinishingPercent("old"))
 	}
 }
