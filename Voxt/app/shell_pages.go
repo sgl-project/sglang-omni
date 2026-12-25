@@ -29,13 +29,15 @@ type navGroup struct {
 var navGroups = []navGroup{
 	{"", []navPage{
 		{"/home", "Home", homeIcon},
-		{sglivePath, "SGLive", sgliveIcon},
 	}},
 	{"Saved", []navPage{
 		{"/history", "History", historyIcon},
 		{"/notes", "Notes", notesIcon},
 		{"/meetings", "Meetings", meetingIcon},
+	}},
+	{"Assistants", []navPage{
 		{tasksPath, "Tasks", tasksIcon},
+		{sglivePath, "SGLive", sgliveIcon},
 	}},
 	{"Resources", []navPage{
 		{"/dictionary", "Dictionary", dictionaryIcon},
@@ -135,12 +137,24 @@ func groupTitleFor(translator *i18n.Translator, id string) string {
 	switch id {
 	case "Saved":
 		return translator.T("Saved")
+	case "Assistants":
+		return translator.T("Assistants")
 	case "Resources":
 		return translator.T("Yours")
 	case "System":
 		return translator.T("System")
 	}
 	return id
+}
+
+// Home and History are always reachable. Hiding a link does not hide
+// the feature from the command palette, settings or keyboard shortcuts.
+func sidebarOptional(path string) bool {
+	switch path {
+	case "/notes", "/meetings", tasksPath, sglivePath, "/dictionary", "/snippets":
+		return true
+	}
+	return false
 }
 
 // navBadge is what a page's sidebar item shows after its title: a count

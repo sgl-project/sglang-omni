@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -209,6 +210,7 @@ func (a *app) homePageModel(now time.Time) homeViewState {
 			Readiness: buildHomeReadinessList(i18n.CurrentTranslator(), a.prefs.Features, readiness), Now: now,
 			Activity: a.act.log, ActivityRead: a.act.loaded, Usage: a.hm.usage,
 			Loading: key.loading, Language: key.language, OpenAtLogin: a.prefs.General.LaunchAtLogin, Hidden: a.prefs.Appearance.HomeHidden,
+			SidebarHidden: a.prefs.Appearance.SidebarHidden, SGLiveAvailable: sgliveShipped(),
 		})
 		a.hm.viewKey = key
 	}
@@ -235,6 +237,34 @@ func (a *app) startHomeStep(id string) {
 		a.navigate("/lab-" + id) // where it can be tried
 	default:
 		a.navigate("/" + id)
+	}
+}
+
+// setHomeLink edits only the appearance preference, except for a
+// separate, explicitly named Enable item for a feature disabled in JSON.
+func (a *app) setHomeLink(path string, show, enable bool) {
+	if !sidebarOptional(path) || pageHiddenIn(a.prefs.Features, path) != enable || enable && (!show || path == sglivePath) {
+		return
+	}
+	id := path[1:]
+	a.updateSettings(func(s *settings.Settings) {
+		without := func(ids []string) []string {
+			return slices.DeleteFunc(slices.Clone(ids), func(item string) bool { return item == id })
+		}
+		if enable {
+			if path == tasksPath {
+				s.Features.TasksOn = true
+			} else {
+				s.Features.Hidden = without(s.Features.Hidden)
+			}
+		}
+		s.Appearance.SidebarHidden = without(s.Appearance.SidebarHidden)
+		if !show {
+			s.Appearance.SidebarHidden = append(s.Appearance.SidebarHidden, id)
+		}
+	})
+	if enable && path == tasksPath {
+		a.openTasks()
 	}
 }
 

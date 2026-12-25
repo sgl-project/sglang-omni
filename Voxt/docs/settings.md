@@ -126,7 +126,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `general.keepOnTop` | bool | `false` | `true` keeps the main window above other apps | Menu bar → Window → Keep on Top |
 | `general.closeToTray` | bool | `true` | In this file only: Lab lists it once changed, and puts it back |
 | `general.launchAtLogin` | bool | `false` | General → Open Voxt at login |
-| `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | In this file only. A hidden feature’s shortcut is off |
+| `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | A hidden feature’s shortcut is off. Home → Customize sidebar can re-enable it |
 
 ### Appearance (Settings → Appearance)
 
@@ -145,6 +145,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.railChosen` | bool | `false` | the user chose names and icons | The sidebar’s own button |
 | `appearance.sidebarWidth` | number | `0` | 0 (default) or 170–320 (clamped) | Dragging the sidebar's edge |
 | `appearance.historyDetailWidth` | number | `0` | 0 (default) or 290–350 (clamped) | Dragging the edge of History's detail panel |
+| `appearance.sidebarHidden` | array of strings | absent | Sidebar links hidden by Home → Customize sidebar (`notes`, `meetings`, `tasks`, `sglive`, `dictionary`, `snippets`). Shortcuts and saved data stay available. Pending approvals and an open SGLive bar temporarily restore their links. |
 | `appearance.homeHidden` | array of strings | absent | Suggestions closed on Home, for example `"meetings"` | Home: the × of a suggestion |
 
 ### Privacy (Settings → Privacy)
@@ -274,7 +275,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 
 | Path | Type | Default | On the page |
 |---|---|---|---|
-| `features.tasksOn` | boolean | `true`; there is no switch in the window. `false`, read when Voxt starts, hides Tasks without deleting history or preferences. If the installed DeepSeek Harness is newer than the supported release, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
+| `features.tasksOn` | boolean | `true`; `false` disables Tasks without deleting history or preferences. Home → Customize sidebar → Enable Tasks turns it back on. If the installed DeepSeek Harness is newer than the supported release, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Lab → Experiments → Sessions |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | In this file only |
 | `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | In this file only: Lab lists it once changed, and puts it back |

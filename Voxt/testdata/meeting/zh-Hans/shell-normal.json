@@ -54,7 +54,13 @@
               "title": "会议",
               "keys": "⌘4",
               "selected": false
-            },
+            }
+          ]
+        },
+        {
+          "id": "Assistants",
+          "title": "助手",
+          "pages": [
             {
               "path": "/tasks",
               "title": "任务",

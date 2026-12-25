@@ -54,7 +54,13 @@
               "title": "Meetings",
               "keys": "⌘4",
               "selected": false
-            },
+            }
+          ]
+        },
+        {
+          "id": "Assistants",
+          "title": "Assistants",
+          "pages": [
             {
               "path": "/tasks",
               "title": "Tasks",

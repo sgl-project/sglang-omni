@@ -26,12 +26,6 @@
             "title": "首页",
             "keys": "⌘1",
             "selected": true
-          },
-          {
-            "path": "/sglive",
-            "title": "SGLive",
-            "badge": "已打开",
-            "selected": false
           }
         ]
       },
@@ -55,6 +49,18 @@
             "path": "/meetings",
             "title": "会议",
             "keys": "⌘4",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "id": "Assistants",
+        "title": "助手",
+        "pages": [
+          {
+            "path": "/sglive",
+            "title": "SGLive",
+            "badge": "已打开",
             "selected": false
           }
         ]

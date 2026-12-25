@@ -39,7 +39,15 @@ type homeUsage struct {
 	used  map[string]bool
 }
 
+type homeSidebarState struct {
+	Hidden          []string `json:"hidden,omitempty"`
+	Disabled        []string `json:"disabled,omitempty"`
+	SGLiveAvailable bool     `json:"sglive_available,omitempty"`
+	SGLiveOn        bool     `json:"sglive_on,omitempty"`
+}
+
 type homeViewState struct {
+	Sidebar     homeSidebarState         `json:"sidebar,omitzero"`
 	Recent      []recentViewState        `json:"recent,omitempty"`
 	KeepHistory bool                     `json:"keep_history"`
 	Error       string                   `json:"error,omitempty"`
@@ -57,18 +65,20 @@ type homeViewState struct {
 }
 
 type homeViewStateInput struct {
-	KeepHistory  bool
-	Error        string
-	Features     settings.Features
-	Readiness    []homeReadinessViewState
-	Now          time.Time
-	Activity     activity.Log
-	ActivityRead bool
-	Usage        homeUsage
-	Loading      bool
-	Language     homeModelViewState // the AI service, as its status reads
-	OpenAtLogin  bool
-	Hidden       []string // the suggestions the user hid
+	SidebarHidden   []string
+	SGLiveAvailable bool
+	KeepHistory     bool
+	Error           string
+	Features        settings.Features
+	Readiness       []homeReadinessViewState
+	Now             time.Time
+	Activity        activity.Log
+	ActivityRead    bool
+	Usage           homeUsage
+	Loading         bool
+	Language        homeModelViewState // the AI service, as its status reads
+	OpenAtLogin     bool
+	Hidden          []string // the suggestions the user hid
 }
 
 func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) homeViewState {
@@ -77,6 +87,12 @@ func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) h
 		KeepHistory: input.KeepHistory, Error: input.Error,
 		Slogan: buildHomeSloganViewState(translator, input.Features), Missing: missing, Ready: ready,
 		Loading: input.Loading, Models: buildHomeModels(translator, input),
+	}
+	state.Sidebar = homeSidebarState{Hidden: input.SidebarHidden, SGLiveAvailable: input.SGLiveAvailable, SGLiveOn: input.SGLiveAvailable && input.Features.SGLive.On}
+	for _, id := range []string{"notes", "meetings", "tasks"} {
+		if input.Features.IsHidden(id) {
+			state.Sidebar.Disabled = append(state.Sidebar.Disabled, id)
+		}
 	}
 	if input.KeepHistory && input.Error == "" {
 		for _, item := range input.Usage.recent {

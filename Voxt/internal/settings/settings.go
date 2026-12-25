@@ -99,6 +99,8 @@ type Appearance struct {
 	RailChosen         bool    `json:"railChosen,omitempty"`
 	SidebarWidth       float64 `json:"sidebarWidth,omitempty"`
 	HistoryDetailWidth float64 `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
+	// SidebarHidden only hides navigation links. The features and shortcuts stay available.
+	SidebarHidden []string `json:"sidebarHidden,omitempty"`
 	// HomeHidden are the features Home no longer suggests ("meetings").
 	HomeHidden []string `json:"homeHidden,omitempty"`
 }

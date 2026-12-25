@@ -26,12 +26,6 @@
             "title": "Home",
             "keys": "⌘1",
             "selected": true
-          },
-          {
-            "path": "/sglive",
-            "title": "SGLive",
-            "badge": "Open",
-            "selected": false
           }
         ]
       },
@@ -55,6 +49,18 @@
             "path": "/meetings",
             "title": "Meetings",
             "keys": "⌘4",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "id": "Assistants",
+        "title": "Assistants",
+        "pages": [
+          {
+            "path": "/sglive",
+            "title": "SGLive",
+            "badge": "Open",
             "selected": false
           }
         ]
