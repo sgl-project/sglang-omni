@@ -24,10 +24,13 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import is_stop, only_vocabulary
+from gateway.session.progress import CurrentProgress
 from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000
 VAD_RMS = settings.vad_rms
+TTS_BARGE_IN = settings.tts_barge_in
+TTS_BARGE_IN_MIN_SECONDS = settings.tts_barge_in_min_seconds
 # note (Haoling Pu): people talking nearby stay above VAD_RMS, so an utterance among them never ended. The window is 12 s of the page's 128 ms chunks, and its 6th quietest chunk falls between the user's own words. Both ratios were measured on recordings with 8 to 20 background talkers.
 NOISE_WINDOW_CHUNKS = 94
 NOISE_QUIETEST_CHUNKS = 6
@@ -35,6 +38,11 @@ SPEECH_START_TO_NOISE_RATIO = 8
 SPEECH_CONTINUE_TO_NOISE_RATIO = 3
 VAD_SILENCE_S = 0.6
 VAD_TRACE = settings.vad_trace
+# The trace and its utterances folder would otherwise be lost silently: their writers swallow OSError.
+if VAD_TRACE:
+    Path(VAD_TRACE).parent.mkdir(parents=True, exist_ok=True)
+else:
+    pass
 # After this much silence the utterance is transcribed and its first step is computed speculatively; nothing is
 # committed until VAD_SILENCE_S, and the work is thrown away if the user keeps talking.
 VAD_EARLY_S = 0.25
@@ -61,6 +69,12 @@ def trace(line: str) -> None:
 class Speech:
     """The part of the gateway that listens."""
 
+    current_progress: CurrentProgress
+
+    def notify_speech_change(self) -> None:
+        self.speech_event.set()
+        self.speech_event = asyncio.Event()
+
     def drop_speech(self) -> None:
         """Forget an utterance that is cut off."""
         if len(self.speech) > NOISE_WINDOW_CHUNKS - NOISE_QUIETEST_CHUNKS:
@@ -68,9 +82,17 @@ class Speech:
         else:
             pass
         self.speech.clear()
+        self.notify_speech_change()
 
-    def hold(self) -> None:
-        if self.pending:
+    def hold(self, *, keep_transcript: bool = False) -> None:
+        self.track_progress = (
+            settings.task_progress
+            and not settings.front_ws
+            and (not DESKTOP or (MACOS and settings.native_client))
+        )
+        # Note (Zihao Wang): an utterance begun before a confirmation appeared must not answer it after recognition.
+        self.held_progress = self.current_progress()
+        if self.pending and not keep_transcript:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
             # Speech meant for one window must not be typed into another.
@@ -84,6 +106,9 @@ class Speech:
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
+        else:
+            pass
+        self.checking_stop = keep_transcript
         if DESKTOP and not CLIENT:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
@@ -100,6 +125,7 @@ class Speech:
             self.partials.reset()
         else:
             pass
+        self.held_progress = None
         if self.executor and not self.composing:
             self.executor.may_act.set()
         else:
@@ -157,12 +183,20 @@ class Speech:
         # Note (Jiaxin Deng): joined to the sentence before it, "停" comes back as "打开下一关，停", which is no stop phrase, so
         # the new speech is also heard on its own, and a stop does not wait for the longer transcript.
         joined = asyncio.create_task(self.transcribe(pcm))
+        stopping = False
         try:
             text = await self.transcribe(pcm[carried_bytes:])
-            return text if is_stop(text) else await joined
+            stopping = is_stop(text)
+            return text if stopping else await joined
         finally:
             joined.cancel()
-            await asyncio.gather(joined, return_exceptions=True)
+            if stopping and self.checking_stop:
+                # Note (Zihao Wang): cleanup of the longer request must not run out the typed input's stop check.
+                joined.add_done_callback(
+                    lambda task: task.cancelled() or task.exception()
+                )
+            else:
+                await asyncio.gather(joined, return_exceptions=True)
 
     async def transcribe(self, pcm: bytes, sample: str = "asr_ms") -> str:
         buffer = io.BytesIO()
@@ -219,6 +253,8 @@ class Speech:
         if is_speech:
             starting = not self.speech
             if starting:
+                self.tts_barge_in_speech_seconds = 0.0
+                self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text
                 self.hold()
                 question_id = self.current_question_id()
@@ -245,13 +281,17 @@ class Speech:
                 self.pending.cancel()
                 self.pending = None
             self.speech.append(pcm)
+            self.speech_generation += 1
             if self.screen and not self.screen_task:
                 self.screen_task = asyncio.create_task(self.prefill_screen(self.screen))
             self.silence_s = 0.0
+            self.last_speech_end = None
+            self.notify_speech_change()
             if self.partials:
                 if starting:
                     self.listen_ahead.reset()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
+            utterance = self.speech
             if starting:
                 # Note (Sh-Gao): close only the unstarted text request, before the client starts tracking the new speech.
                 if interrupted_text is not None:
@@ -263,25 +303,72 @@ class Speech:
                     if self.pending_request is not None:
                         event["request"] = self.pending_request
                     await self.broadcast(event)
-                    if not self.speech:
+                    if not utterance or self.speech is not utterance:
                         return
-                if self.tts is not None:
-                    await self.tts.cancel("speech_started")
+                    else:
+                        pass
                 else:
                     pass
+            else:
+                pass
+            if (
+                TTS_BARGE_IN
+                and self.tts is not None
+                and not self.is_tts_interrupted_by_voice
+            ):
+                was_below_minimum = (
+                    self.tts_barge_in_speech_seconds < TTS_BARGE_IN_MIN_SECONDS
+                )
+                self.tts_barge_in_speech_seconds += seconds
+                # Note (sglive): crossing the threshold must cancel a pending replacement even between streams.
+                if self.tts_barge_in_speech_seconds >= TTS_BARGE_IN_MIN_SECONDS and (
+                    starting or was_below_minimum or self.tts.active_state is not None
+                ):
+                    self.is_tts_interrupted_by_voice = True
+                    interrupted = await self.tts.cancel(
+                        "speech_started", stop_queued_audio=True
+                    )
+                    if not utterance or self.speech is not utterance:
+                        return
+                    elif interrupted is None and TTS_BARGE_IN_MIN_SECONDS > 0:
+                        self.is_tts_interrupted_by_voice = False
+                    else:
+                        pass
+                else:
+                    pass
+            else:
+                pass
+            if starting:
                 await self.broadcast({"type": "speech_started"})
+            else:
+                pass
         elif not self.speech:
             self.preroll.append(pcm)
         else:
+            self.tts_barge_in_speech_seconds = 0.0
             self.speech.append(pcm)
             self.silence_s += seconds
             spoken_s = len(self.speech) * seconds - self.silence_s
+            needs_local_asr = (
+                not (self.front_delegate_ready and self.front is not None)
+                or self.dictating
+                or bool(self.pending_confirm and not self.pending_confirm.done())
+                or self.pending_question is not None
+                or bool(self.task and not self.task.done())
+                or self.consumed_speech_reason is not None
+            )
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
-            if self.silence_s >= VAD_EARLY_S and not self.pending and spoken_s >= 0.1:
+            if (
+                needs_local_asr
+                and self.silence_s >= VAD_EARLY_S
+                and not self.pending
+                and spoken_s >= 0.1
+            ):
                 # Note (Jiaxin Deng): from here a capture or a new prefill would delay the router and step 0.
                 self.pause_screen()
                 self.utterance_final = asyncio.Event()
                 self.pending_audio = b"".join(self.speech)
+                self.checking_stop = self.held_progress is not None
                 # Latencies are measured from the true end of speech, not from the end of the silence.
                 self.pending = asyncio.create_task(
                     self.handle_utterance(
@@ -293,6 +380,7 @@ class Speech:
                     )
                 )
             if self.silence_s >= VAD_SILENCE_S:
+                self.last_speech_end = time.perf_counter() - self.silence_s
                 self.speech = []
                 self.preroll.clear()
                 if self.pending:
@@ -301,6 +389,7 @@ class Speech:
                         self.pending = None
                 self.release()
                 await self.broadcast({"type": "speech_stopped"})
+            self.notify_speech_change()
 
         if self.front:
             await self.front_send(

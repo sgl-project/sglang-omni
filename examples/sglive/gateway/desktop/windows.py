@@ -16,6 +16,8 @@ from pynput import keyboard, mouse
 
 # Windows animates menus and window switches; a screenshot taken sooner shows the old state and the model repeats itself.
 SETTLE_S = 0.4
+# How long a cancelled paste keeps its text on the clipboard for a Control+V still in flight.
+PASTE_GRACE_S = 0.5
 VK_OEM_PLUS = 0xBB
 MODIFIERS = {
     "control": keyboard.Key.ctrl,
@@ -84,6 +86,20 @@ user32.SetClipboardData.restype, user32.SetClipboardData.argtypes = wintypes.HAN
 ]
 user32.RegisterClipboardFormatW.restype = wintypes.UINT
 user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.GetClipboardSequenceNumber.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetForegroundWindow.argtypes = []
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetWindowThreadProcessId.argtypes = [
+    wintypes.HWND,
+    ctypes.POINTER(wintypes.DWORD),
+]
+GA_ROOT = 2
 UNICODE_TEXT = 13
 DWORD_ZERO = b"\x00\x00\x00\x00"
 # Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
@@ -112,7 +128,10 @@ def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
 
 
 def swap_clipboard(
-    text: str | None, *, exclude_from_history: bool = False
+    text: str | None,
+    *,
+    exclude_from_history: bool = False,
+    expected_sequence: int | None = None,
 ) -> str | None:
     """Puts text on the clipboard (None empties it) and returns the text that was there."""
     for _ in range(20):
@@ -122,6 +141,11 @@ def swap_clipboard(
     else:
         raise PlaywrightError("the clipboard is busy")
     try:
+        if (
+            expected_sequence is not None
+            and user32.GetClipboardSequenceNumber() != expected_sequence
+        ):
+            return None
         previous = None
         if handle := user32.GetClipboardData(UNICODE_TEXT):
             locked = kernel32.GlobalLock(handle)
@@ -224,10 +248,10 @@ class DesktopKeyboard:
         unknown = [name for name in names if name not in KEYS and len(name) != 1]
         if unknown:
             raise PlaywrightError(f"unknown key {unknown[0]!r}")
+        non_modifiers = [name for name in modifiers if name not in MODIFIERS]
+        if non_modifiers:
+            raise PlaywrightError(f"unknown modifier {non_modifiers[0]!r}")
         if modifiers and key_name == "+":
-            non_modifiers = [name for name in modifiers if name not in MODIFIERS]
-            if non_modifiers:
-                raise PlaywrightError(f"unknown modifier {non_modifiers[0]!r}")
             keys = [MODIFIERS[name] for name in modifiers]
             if keyboard.Key.shift not in keys:
                 keys.append(keyboard.Key.shift)
@@ -261,14 +285,49 @@ class DesktopKeyboard:
             else SETTLE_S
         )
 
+    async def check_focus(self) -> tuple[int, tuple[int, ...]]:
+        """Verify that an editable, non-password control has focus and return its identity."""
+        from gateway.desktop import uia
+
+        window = user32.GetForegroundWindow() or 0
+        try:
+            target = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.focused_target
+            )
+        except Exception:
+            return window, ()
+        if target is None:
+            raise PlaywrightError("No focused text target")
+        if target.get("password"):
+            raise PlaywrightError("Secure input is active; take over manually")
+        if not uia.accepts_text(target):
+            raise PlaywrightError(
+                "No editable field has focus. Check the app and click the intended field before typing."
+            )
+        return window, tuple(target.get("runtime_id") or ())
+
     async def type(self, text: str) -> None:
         # Note (Jiaxin Deng): pasted, not keyed. Key presses pass through an active Chinese input method ("SGLang Omni"
         # came out as "SGL昂O模拟") and injected Unicode packets lost characters in Notepad ("SGLang 示示").
+        before_window, before_runtime_id = await self.check_focus()
         previous = swap_clipboard(text, exclude_from_history=True)
+        # CloseClipboard synthesizes legacy text formats and bumps the sequence number, so read it after swap_clipboard.
+        owned_sequence = user32.GetClipboardSequenceNumber()
         try:
+            after_window, after_runtime_id = await self.check_focus()
+            if (before_window and after_window != before_window) or (
+                before_runtime_id
+                and after_runtime_id
+                and after_runtime_id != before_runtime_id
+            ):
+                raise PlaywrightError("Text focus changed before paste")
             await self.press("control+v")
+        except asyncio.CancelledError:
+            # The posted Control+V can still be queued in a busy app; restoring at once can paste the user's own clipboard.
+            await asyncio.sleep(PASTE_GRACE_S)
+            raise
         finally:
-            swap_clipboard(previous)
+            swap_clipboard(previous, expected_sequence=owned_sequence or None)
 
     async def type_keys(self, text: str) -> None:
         self.controller.type(text)
@@ -281,18 +340,19 @@ class DesktopPage:
     def __init__(self) -> None:
         # Per-monitor DPI awareness, so screenshot pixels and pointer coordinates are the same pixels.
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        width, height = ImageGrab.grab().size
+        self.mouse = DesktopMouse()
+        width, height = self.mouse.size
         # The model sees the screen at its own aspect ratio, 1280 wide.
         VIEWPORT["height"] = round(VIEWPORT["width"] * height / width)
-        self.mouse = DesktopMouse()
         self.keyboard = DesktopKeyboard()
         # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
         self.no_controls: set[int] = set()
+        self.monitor: InputListeners | None = None
 
     async def screenshot(
         self, type: str = "jpeg", quality: int = 70, timeout: float = 0
     ) -> bytes:
-        def grab() -> bytes:
+        def grab() -> tuple[bytes, tuple[int, int]]:
             try:
                 screen = ImageGrab.grab()
             except OSError as error:
@@ -302,15 +362,17 @@ class DesktopPage:
             )
             buffer = io.BytesIO()
             image.save(buffer, "JPEG", quality=quality)
-            return buffer.getvalue()
+            return buffer.getvalue(), screen.size
 
-        return await asyncio.to_thread(grab)
+        # Note (Damon1934): a cancelled capture can finish in the worker after a newer frame has arrived.
+        jpeg, self.mouse.size = await asyncio.to_thread(grab)
+        return jpeg
 
     async def wait_for_load_state(self, state: str, timeout: float = 0) -> None:
         pass
 
     def foreground(self) -> int:
-        return ctypes.windll.user32.GetForegroundWindow()
+        return user32.GetForegroundWindow() or 0
 
     async def title(self) -> str:
         buffer = ctypes.create_unicode_buffer(256)
@@ -405,25 +467,67 @@ def is_user_pointer(event) -> bool:
     )
 
 
-def on_physical_input(callback) -> tuple:
-    """Call callback(is_escape) for physical key presses, mouse clicks, taps and scrolling."""
+def window_process_id(window: int | None) -> int | None:
+    if not window:
+        return None
+    # WebView2 child windows belong to msedgewebview2.exe; the host client owns the top-level window.
+    root = user32.GetAncestor(window, GA_ROOT) or window
+    process_id = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(root, ctypes.byref(process_id))
+    return process_id.value or None
+
+
+def process_at(x: int, y: int) -> int | None:
+    """The process whose window takes a click at this point; transparent windows do not count."""
+    return window_process_id(user32.WindowFromPoint(wintypes.POINT(x, y)))
+
+
+class InputListeners(tuple):
+    """Started Windows input listeners that can exempt one client process during prompts."""
+
+    client_process_id: int | None
+
+    def __new__(cls, keyboard_listener, mouse_listener):
+        instance = super().__new__(cls, (keyboard_listener, mouse_listener))
+        instance.client_process_id = None
+        return instance
+
+
+def on_physical_input(callback) -> InputListeners:
+    """Call callback(is_escape[, is_client_input]) for physical key presses, mouse clicks, taps and scrolling."""
 
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
-            callback(data.vkCode == 0x1B)
+            is_escape = data.vkCode == 0x1B
+            if listeners.client_process_id is not None:
+                is_client = (
+                    not is_escape
+                    and window_process_id(user32.GetForegroundWindow())
+                    == listeners.client_process_id
+                )
+                callback(is_escape, is_client)
+            else:
+                callback(is_escape)
         else:
             pass
         return True
 
     def mouse_filter(message: int, data) -> bool:
         if message in MOUSE_INTERRUPTS and is_user_pointer(data):
-            callback(False)
+            if listeners.client_process_id is not None:
+                is_client = (
+                    process_at(data.pt.x, data.pt.y) == listeners.client_process_id
+                )
+                callback(False, is_client)
+            else:
+                callback(False)
         else:
             pass
         return True
 
-    listeners = keyboard.Listener(win32_event_filter=key_filter), mouse.Listener(
-        win32_event_filter=mouse_filter
+    listeners = InputListeners(
+        keyboard.Listener(win32_event_filter=key_filter),
+        mouse.Listener(win32_event_filter=mouse_filter),
     )
     for listener in listeners:
         listener.start()

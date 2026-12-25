@@ -11,7 +11,9 @@ from gateway import router
 from gateway.executor.executor import IGNORED, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
+from gateway.tool_calls import tool_parameters
 from patching import patch_all
+from pydantic import JsonValue
 
 
 @pytest.mark.parametrize(
@@ -124,6 +126,45 @@ LONG = "Buy milk. " * 30
 
 
 @pytest.mark.parametrize(
+    ("words", "xml"), [("还要多久才能弄好？", False), ("Are you done yet?", True)]
+)
+def test_progress_is_available_only_for_the_current_task(words: str, xml: bool) -> None:
+    """A progress question could replace the task when its wording was unfamiliar."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        tools = tool_parameters(body["tools"])
+        assert ("progress:" in body["messages"][0]["content"]) == ("progress" in tools)
+        assert not tools.get("progress")
+        message: dict[str, JsonValue]
+        if xml:
+            message = {"content": "<function=progress></function>"}
+        else:
+            message = {
+                "tool_calls": [{"function": {"name": "progress", "arguments": "{}"}}]
+            }
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", words
+            route = await router.route_request(
+                *request, [], "", "", allow_progress=True
+            )
+            assert route == {"action": "progress"}
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(*request, [], "", "")
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(
+                    *request, [], "", "", is_dictation_mode=True, allow_progress=True
+                )
+            with pytest.raises(ValueError, match="Invalid function call for progress"):
+                await router.route_request(*request, TYPED, "", "", allow_progress=True)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     ("log", "dictating"),
     [
         (TYPED, True),
@@ -177,6 +218,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             self.wait_for_load_state = AsyncMock()
             self.evaluate = AsyncMock(return_value=["Text editor", False, False])
             self.buttons_within, self.frames = Mock(return_value=[]), []
+            self.security_switch = Mock(return_value=None)
 
         @property
         def url(self) -> str:
@@ -215,7 +257,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             pass
         if words == "帮我换一行":
             function = {"name": "press_key", "arguments": '{"key": " Return "}'}
-        elif words == "Thanks for your help.":
+        elif words in ("Thanks for your help.", "谢谢"):
             function = {"name": "ignore", "arguments": "{}"}
         elif words in ("Coffee for you?", "Tea for you?"):
             function = {"name": "look", "arguments": "{}"}
@@ -254,6 +296,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
             )
             await say("Thanks for your help.")
             page.window = 2
+            await say("谢谢")
             await say("new line", "What does it cost?", "Three pears.")
             await gateway.stop("button")
             await say("Where is it?", "Four figs.")
@@ -281,6 +324,7 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         "Two lemons.": True,
         "帮我换一行": True,
         "Thanks for your help.": True,
+        "谢谢": False,
         "What does it cost?": False,
         "Three pears.": True,
         "Where is it?": False,
@@ -298,6 +342,9 @@ def test_a_dictation_has_its_own_rules_until_a_stop_or_a_change_of_window(
         "How so?": desktop,
     }
     dictating, other = prompts["Who called?"], prompts["What does it cost?"]
+    assert router.MESSAGE_THANKS_RULE in prompts["Thanks for your help."]
+    assert router.MESSAGE_THANKS_RULE not in dictating
+    assert router.MESSAGE_THANKS_RULE not in prompts["谢谢"]
     assert "a remark, thanks" in other and "a remark, thanks" not in dictating
     assert "could answer" in other and "could answer" not in dictating
     assert router.SKIP_RULE in dictating

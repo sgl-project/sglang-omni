@@ -4,7 +4,10 @@ import asyncio
 import html
 import io
 import json
+import subprocess
+import sys
 from collections.abc import AsyncIterator
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -17,7 +20,7 @@ from gateway.executor import screen, targets
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
-from PIL import Image
+from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -46,6 +49,7 @@ def run_script(
     requested_clicks: int | None = None,
     group_width: int = 1,
     on_request=None,
+    start_url: str | None = None,
 ) -> None:
     """Runs one request whose model turns are replies, then check(page, runner, answer, texts)."""
     texts: list[str] = []
@@ -67,7 +71,10 @@ def run_script(
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
             page = await browser.new_page(viewport=options.VIEWPORT)
-            await page.set_content(content)
+            if start_url is None:
+                await page.set_content(content)
+            else:
+                await page.goto(start_url)
 
             async def emit(event: dict) -> None:
                 if events is not None:
@@ -98,6 +105,18 @@ def test_malformed_line_is_a_failed_step(
         assert "not a valid command" in texts[1]
 
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
+
+
+def test_an_open_line_in_the_browser_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The browser prompt has no open, yet the line was accepted, and the error it ran into ended the task."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "fixed"
+        assert "open Gmail   FAILED: there is no open in the browser" in texts[1]
+
+    run_script(monkeypatch, ["open Gmail\n", "done fixed"], check)
 
 
 def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -817,7 +836,7 @@ def test_key_with_the_full_stop_of_a_sentence(
     run_script(monkeypatch, [f"key {key}\n", "done"], check, content)
 
 
-@pytest.mark.parametrize("key", [".", "Control+.", "Enter"])
+@pytest.mark.parametrize("key", [".", "Control+.", "Escape"])
 def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
     assert executor_actions.parse_action(f"key {key}") == {"action": "key", "key": key}
 
@@ -854,15 +873,20 @@ def test_a_command_with_an_unreadable_number_is_not_an_action(line: str) -> None
         executor_actions.parse_action(line)
 
 
+@pytest.mark.parametrize("key", ["Enter", "enter", "Return", "NumpadEnter", "Enter."])
+def test_key_enter_is_the_enter_command(key: str) -> None:
+    assert executor_actions.parse_action(f"key {key}") == {"action": "enter"}
+
+
 SAVE = """<body style="margin:0;background:#fee"><p style="position:absolute;left:20px;top:10px" id=clock>0</p>
 <script>setInterval(()=>clock.textContent=performance.now().toFixed(0),30)</script>
 <button id=b style="position:absolute;left:540px;top:360px;width:200px;height:80px" onclick="window.clicks=(window.clicks||0)+1">Save</button></body>"""
 OTHER = SAVE.replace("#fee", "#eef").replace(">Save<", ">Settings<")
 
 
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("change", ["none", "button", "reload", "navigation"])
 def test_a_click_on_a_page_that_changed_under_it_is_skipped(
-    monkeypatch: pytest.MonkeyPatch, changed: bool
+    monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     texts: list[str] = []
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
@@ -879,9 +903,18 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
             async def deltas(self, client, image: str, text: str):
                 texts.append(text)
                 if len(texts) == 1:
-                    if changed:
+                    if change == "button":
                         # The page changes after the screenshot, while the model answers.
                         await page.set_content(OTHER)
+                    elif change == "reload":
+                        await page.reload()
+                        await page.set_content(SAVE)
+                    elif change == "navigation":
+                        # A different project can have an identical Save button at the same position.
+                        await page.goto("data:text/html,Project B")
+                        await page.set_content("<title>Project B</title>" + SAVE)
+                    else:
+                        pass
                     yield "click 500 500 Save\n"
                 else:
                     yield "done looked again"
@@ -897,13 +930,41 @@ def test_a_click_on_a_page_that_changed_under_it_is_skipped(
             finally:
                 await browser.close()
         assert answer == "looked again"
-        if changed:
+        if change != "none":
             assert clicks == 0
             assert "changed" in texts[1]
+            assert ("different page" in texts[1]) == (change == "navigation")
         else:
             assert clicks == 1
 
     asyncio.run(run())
+
+
+def test_next_click_in_the_same_reply_can_change_the_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The first Next takes us to page two. Aim again there to reach page three."""
+    for number in (1, 2, 3):
+        (tmp_path / f"{number}.html").write_text(
+            f'<title>Page {number}</title><button style="position:absolute;left:540px;top:360px;width:200px;height:80px" '
+            f"""onclick="location.href='{number + 1}.html'">Next</button>""",
+            encoding="utf-8",
+        )
+
+    click = "click 500 500 Next\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "Page 3"
+        assert "SKIPPED: the screen changed" in texts[1]
+        assert "different page" not in texts[1]
+        assert "aim again" in texts[1]
+
+    run_script(
+        monkeypatch,
+        [click + click, click, "done reached page three"],
+        check,
+        start_url=(tmp_path / "1.html").as_uri(),
+    )
 
 
 BUTTON = """<body style="margin:0"><button style="position:absolute;left:540px;top:360px;width:200px;height:80px"
@@ -1103,7 +1164,10 @@ def test_other_actions_on_a_page_that_changed_under_them_are_skipped(
     async def check(page, runner, answer, texts) -> None:
         if changed:
             assert await page.evaluate(effect) == untouched
-            assert f"changed before {reply.split()[0]}" in texts[1]
+            assert (
+                f"changed before {executor_actions.parse_action(reply)['action']}"
+                in texts[1]
+            )
             assert "write done" in texts[1]  # the way out when the target is gone
             # A small model copies an old line from the history, so its old place must not be there.
             assert reply == "enter" or reply not in texts[1]
@@ -2125,6 +2189,29 @@ def test_a_dead_click_followed_by_a_wait_is_stuck(
     run_script(monkeypatch, [turn] * 6 + ["done"], check, html, events=events)
 
 
+def test_a_dead_button_is_stuck_while_text_out_of_view_ticks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    html = """<p style="position:absolute;left:40%;top:36%">Add</p><b id=clock style="position:absolute;top:3000px">0</b>
+    <script>window.clicks = 0; onclick = () => clicks++
+    let n = 0; setInterval(() => clock.textContent = ++n, 50)</script>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("clicks") == 3
+        assert "NEW ON THE PAGE" in texts[-1]
+        assert events[-1]["status"] == "stuck"
+
+    events: list[dict] = []
+    run_script(
+        monkeypatch,
+        ["click 420 420 Add"] * 9 + ["done"],
+        check,
+        html,
+        events=events,
+        reply_s=0.1,
+    )
+
+
 def test_a_skipped_action_is_not_said_to_have_had_no_effect() -> None:
     data = io.BytesIO()
     Image.new("RGB", (64, 40)).save(data, "PNG")
@@ -2255,6 +2342,31 @@ def test_enter_settles_before_the_next_screenshot(
     monkeypatch.setattr(Executor, "settle", settle)
     monkeypatch.setattr(Executor, "screenshot", capture)
     reply = "click 500 625 Name\ntype Ada\nenter\n"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+@pytest.mark.parametrize("press", ["enter", "key Enter"])
+def test_key_enter_ends_the_step_and_settles_like_enter(
+    monkeypatch: pytest.MonkeyPatch, press: str
+) -> None:
+    """The lines after Enter were planned on a screenshot the key press may have replaced."""
+    settle = AsyncMock()
+    screenshot = Executor.screenshot
+    frames: list[tuple[int, int]] = []
+
+    async def capture(self: Executor) -> bytes:
+        frames.append((await self.page.evaluate("window.enters"), settle.await_count))
+        return await screenshot(self)
+
+    async def check(page, runner, answer, texts) -> None:
+        values = await page.evaluate(READ_FIELDS)
+        assert (values[0], values[2], values[3]) == ("", "Ada", 1)
+        assert [frame for frame in frames if frame[0]] == [(1, 1)]
+        assert "click 500 125 Body" not in texts[1]
+
+    monkeypatch.setattr(Executor, "settle", settle)
+    monkeypatch.setattr(Executor, "screenshot", capture)
+    reply = f"click 500 625 Name\ntype Ada\n{press}\nclick 500 125 Body\ntype Late\n"
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
 
 
@@ -2608,6 +2720,151 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
 
 
+def two_acts_on_a_mac(
+    monkeypatch, second: str, draw, controls=(), hit: str = "", replies=()
+) -> tuple[Mock, list[str], AsyncMock]:
+    """Runs a reply that clicks at 100 100 and then does second. draw(acts) is the screen after so many acts."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    page, prompts = Mock(), []
+    page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.apps_on_other_screens.return_value = []
+    page.title = AsyncMock(return_value="Mail")
+    page.act = AsyncMock(return_value=None)
+    page.page_ready = AsyncMock(return_value=False)
+    page.elements = AsyncMock(return_value=list(controls))
+    page.in_place = Mock(return_value=True)
+    page.action_hits = AsyncMock(
+        side_effect=lambda *_: (("element", hit),) if page.act.await_count else ()
+    )
+    page.security_switch.return_value = None
+    page.buttons_within.return_value = []
+    page.presses_checkout.return_value = False
+    page.same_hits.return_value = True
+
+    async def screenshot(**_) -> bytes:
+        output = io.BytesIO()
+        draw(page.act.await_count).save(output, "JPEG")
+        return output.getvalue()
+
+    page.screenshot = AsyncMock(side_effect=screenshot)
+    lines = iter([f"click 100 100 Mail\n{second}\n", *replies, "done over\n"])
+
+    async def deltas(self, *args):
+        prompts.append(str(args[-1]))
+        yield next(lines)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    confirm = AsyncMock(return_value=False)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), confirm)
+    actor.may_act.set()
+    asyncio.run(actor.run("read the mail"))
+    return page, prompts, confirm
+
+
+def acts_of(page: Mock) -> list[str]:
+    return [call.args[1]["action"] for call in page.act.await_args_list]
+
+
+LATER_ACTS = [
+    "click 700 600 Old",
+    "double 700 600 Old",
+    "drag 700 600 900 600 Old",
+    "drag 300 900 700 600 Old",
+]
+
+
+def new_page(acts: int) -> Image.Image:
+    """The first act opens another page."""
+    image = Image.new("RGB", (1280, 800), "white")
+    if acts:
+        ImageDraw.Draw(image).rectangle((860, 460, 940, 500), fill="black")
+    return image
+
+
+def new_corner(acts: int) -> Image.Image:
+    """The first act changes only what is around itself."""
+    image = Image.new("RGB", (1280, 800), "white")
+    if acts:
+        ImageDraw.Draw(image).rectangle((100, 60, 180, 100), fill="black")
+    return image
+
+
+@pytest.mark.parametrize("second", LATER_ACTS)
+def test_mac_does_no_later_act_where_the_reply_changed_the_screen(
+    monkeypatch, second: str
+) -> None:
+    """The second click of a reply opened old mails and pressed Compose on a page the model had not seen."""
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, second, new_page)
+    assert acts_of(page) == ["click"]
+    assert "SKIPPED: the screen" in prompts[1]
+
+
+@pytest.mark.parametrize("second", LATER_ACTS)
+def test_mac_does_a_later_act_where_nothing_changed(monkeypatch, second: str) -> None:
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, second, new_corner)
+    assert len(acts_of(page)) == 2
+    assert "SKIPPED" not in prompts[1]
+
+
+def test_mac_checks_a_listed_control_without_a_screenshot(monkeypatch) -> None:
+    control = {"role": "button", "name": "Old", "rect": (850, 450, 950, 510)}
+    page, *_ = two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_page, [control])
+    listed = page.screenshot.await_count
+    assert acts_of(page) == ["click", "click"]
+    page, *_ = two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
+    assert page.screenshot.await_count == listed + 1
+
+
+def test_mac_replies_that_each_get_one_act_done_do_not_end_the_request(
+    monkeypatch,
+) -> None:
+    """Each stroke of a drawing starts where the one before ended."""
+
+    def drawing(acts: int) -> Image.Image:
+        image = Image.new("RGB", (1280, 800), "white")
+        for i in range(acts):
+            ImageDraw.Draw(image).rectangle(
+                (850 + 9 * i, 440, 855 + 9 * i, 520), fill="black"
+            )
+        return image
+
+    stroke = "drag 700 600 720 600 line"
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch, stroke, drawing, replies=[f"{stroke}\n{stroke}\n"] * 5
+    )
+    assert acts_of(page) == ["click"] + ["drag"] * 5
+    assert len(prompts) == 7
+
+
+def test_mac_does_no_later_act_without_a_screenshot(monkeypatch) -> None:
+    done = []
+
+    def broken(acts: int) -> Image.Image:
+        done.append(acts)
+        if acts:
+            raise PlaywrightError("The screen could not be captured")
+        return new_page(0)
+
+    with pytest.raises(PlaywrightError, match="could not be captured"):
+        two_acts_on_a_mac(monkeypatch, "click 700 600 Old", broken)
+    assert max(done) == 1
+
+
+@pytest.mark.parametrize("name", ["Send", "Delete"])
+def test_mac_asks_before_a_later_click_on_a_risky_button(
+    monkeypatch, name: str
+) -> None:
+    """By the name of what is there now, not by the name that the model expects."""
+    page, _, confirm = two_acts_on_a_mac(
+        monkeypatch, "click 700 600 Old", new_corner, hit=name
+    )
+    assert acts_of(page) == ["click"]
+    confirm.assert_awaited_once()
+    assert confirm.await_args.args[0]["target"] == name
+
+
 def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     """The page's controls and its focused field both exist only once the browser has built the tree."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
@@ -2782,6 +3039,48 @@ def test_select_drops_the_text_of_a_label_around_the_dropdown(
     x, y = 170, 310
     line = f"select {round(x / 1.28)} {round(y / 0.8)} Meal: Vegan\n"
     run_script(monkeypatch, [line, "done"], check, TRACK)
+
+
+@pytest.mark.parametrize(
+    "before,option,chosen",
+    [
+        ("Size ", "Size 32 inch", "32 inch"),
+        ("<b>Size:</b> <span>", "size: 32 inch.", "32 inch"),
+        ("<table><tr><td>Size</td><td>", "Size 32 inch", "32 inch"),
+        ("Size ", "Size 32", "All"),
+        ("Size ", "Not 32 inch", "All"),
+        ("尺寸", "尺寸32 inch", "32 inch"),
+        ("1 ", "132 inch", "All"),
+        ("1 ", "1 32 inch", "32 inch"),
+        ("1. ", "1.32 inch", "All"),
+        ("- ", "-32 inch", "All"),
+        ("1. ", "1. 32 inch", "32 inch"),
+    ],
+    ids=[
+        "text",
+        "element",
+        "table cell",
+        "part of an option",
+        "other words",
+        "no space in Chinese",
+        "row number is part of the number",
+        "row number",
+        "row number with a period is part of the number",
+        "dash is a minus sign",
+        "row number with a period",
+    ],
+)
+def test_select_drops_the_plain_text_before_the_dropdown(
+    monkeypatch: pytest.MonkeyPatch, before: str, option: str, chosen: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("document.querySelector('select').value") == chosen
+        assert ("the options are" in texts[1]) == (chosen == "All")
+
+    place = "style='position:absolute;left:100px;top:100px;width:200px;height:30px'"
+    line = f"select {round(200 / 1.28)} {round(115 / 0.8)} {option}\n"
+    page = f"<body>{before}<select {place}><option>All<option>32 inch</select></body>"
+    run_script(monkeypatch, [line, "done"], check, page)
 
 
 @pytest.mark.parametrize(
@@ -3052,3 +3351,38 @@ def test_parse_action_scroll_rejects_invalid(line: str) -> None:
 def test_scroll_prompts_document_direction() -> None:
     assert "positive down, negative up" in executor_prompts.BROWSER_LINES
     assert "positive down, negative up" in executor_prompts.DESKTOP_LINES
+
+
+@pytest.mark.parametrize(
+    "flags, expected_commands",
+    [
+        ([], {"click", "done"}),
+        (["--desktop"], {"click", "open_app", "done"}),
+        (["--client-screen"], {"click", "done"}),
+    ],
+)
+def test_no_action_note_forbids_tool_calls_and_shows_valid_examples(
+    flags: list[str], expected_commands: set[str]
+) -> None:
+    code = (
+        "import json;"
+        "from gateway import config;"
+        f"config.settings = config.from_command_line({flags!r});"
+        "from gateway.executor import actions, prompts;"
+        "examples = [line.strip() for line in prompts.NO_ACTION_EXAMPLE.splitlines() if line.strip()];"
+        "parsed = [actions.parse_action(line)['action'] for line in examples if actions.is_command(line)];"
+        "print(json.dumps({'note': prompts.NO_ACTION_NOTE, 'examples': examples, 'parsed': parsed}))"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    result = json.loads(run.stdout)
+    assert "tool calls" in result["note"]
+    assert len(result["examples"]) == len(result["parsed"])
+    assert set(result["parsed"]) == expected_commands
+    for line in result["examples"]:
+        assert line in result["note"]

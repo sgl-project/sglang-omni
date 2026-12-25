@@ -14,6 +14,7 @@ from gateway.executor.requests import (
     executor_headers,
     request_key,
     screen_upload,
+    sse_lines,
     sse_payload,
 )
 
@@ -105,7 +106,7 @@ class FramePrefill:
                 ) as reply,
             ):
                 reply.raise_for_status()
-                async for raw in reply.aiter_lines():
+                async for raw in sse_lines(reply):
                     lines.append(raw)
             self.warmed.append(key)
             # Note (Jiaxin Deng): the server also sends [DONE] after an error or an abort.

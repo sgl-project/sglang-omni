@@ -400,7 +400,7 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	switch s.Reason {
 	case harness.ReasonPath:
 		return fix(translator.T("Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components."), "", "")
-	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveError:
+	case reasonSGLiveAway, reasonSGLiveOld, reasonSGLiveInUse, reasonSGLiveModel, reasonSGLiveScreen, reasonSGLiveMoved, reasonSGLivePrompt, reasonSGLiveError:
 		problem := again(sgliveProblem(translator, s.Reason))
 		if s.Err != nil {
 			problem.Detail = s.Err.Error()

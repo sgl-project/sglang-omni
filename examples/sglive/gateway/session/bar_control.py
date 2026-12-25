@@ -11,12 +11,16 @@ from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import ROOT
+from gateway.session.progress import CurrentProgress, TaskProgress
 
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
 
 class BarControl:
     """The part of the gateway that runs the status bar."""
+
+    current_progress: CurrentProgress
+    bar_progress: TaskProgress | None
 
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
@@ -66,11 +70,16 @@ class BarControl:
             if self.executor:
                 self.executor.may_act.clear()
         else:
+            self.bar_progress = None
             self.release()
 
     def schedule_bar_command(self, command: str) -> None:
         if command in ("compose", "cancel_compose"):
             if self.desktop_connected and not self.desktop_ending and self.clients:
+                if command == "compose" and not self.composing:
+                    self.bar_progress = self.current_progress()
+                else:
+                    pass
                 self.set_composing(command == "compose")
             return
         asyncio.create_task(self.handle_bar_command(command))
@@ -88,11 +97,12 @@ class BarControl:
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:
             return
-        # Note (Jinyan): the Windows bar is read-only, so the browser receives the clicks and keys used to answer.
+        # Note (Jinyan): the Windows bar is read-only, so a browser client without hello.pid receives the clicks and keys used to answer.
         if (
             DESKTOP
             and not MACOS
             and not is_escape
+            and self.client_process_id is None
             and self.pending_confirm is None
             and self.pending_question is not None
             and self.owns_question(self.question_id, self.pending_question)
@@ -154,6 +164,10 @@ class BarControl:
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
             had_speech = bool(self.speech)
+            if self.dictating:
+                self.mark_speech_consumed(
+                    "Dictation ended when the microphone was muted."
+                )
             self.drop_speech()
             self.preroll.clear()
             self.carried = self.pending_audio = b""

@@ -180,7 +180,7 @@ func TestTaskProgramLifecycle(t *testing.T) {
 				panel := openListedTask(t, a, tt, item)
 				click(t, panel, "Stop program")
 			case "follow-up":
-				a.sayToTask(item, "continue", "")
+				a.sayToTask(item, "continue", "", false)
 			case "quit":
 				a.closeTasks()
 			case "delete":

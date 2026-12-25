@@ -407,7 +407,9 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		a.loadNotes() // notes_page.go: the page shows it
 	}
 	if s.Task && s.State == session.Done && s.Result != "" {
+		home := s.Target
 		if s.ID != "" && s.ID == a.panel.micSession {
+			home = a.panel.micHome
 			if a.tasks.to == "" && a.tasks.spoken {
 				s.Target, s.TaskField = a.tasks.target, a.tasks.field
 			} else if item := a.task(a.tasks.heardFor); item != nil {
@@ -417,7 +419,7 @@ func (a *app) sessionEnded(s session.Snapshot) {
 				}
 			}
 		}
-		a.taskSpoken(s.Result, s.Selection, s.Target, s.TaskField, a.tasks.heardFor) // tasks_controller.go: the user checks it first
+		a.taskHeard(taskSpeech{s.Result, s.Selection, s.Target, s.TaskField, home}, a.tasks.heardFor) // tasks_controller.go: the user checks it first
 	}
 	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) {
 		text, more, action := sessionProblemText(p)

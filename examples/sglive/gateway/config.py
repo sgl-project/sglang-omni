@@ -89,11 +89,24 @@ class Settings(BaseModel):
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
     )
+    task_progress: bool = Field(
+        default=False,
+        description="answer progress questions during native macOS and browser screen tasks",
+        json_schema_extra={"group": "voice"},
+    )
     vad_rms: float = option(
         500,
         "voice",
         "how loud a chunk must be to count as speech",
         gt=0,
+        allow_inf_nan=False,
+    )
+    tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
+    tts_barge_in_min_seconds: float = option(
+        0.0,
+        "voice",
+        "seconds of continuous speech before a spoken reply is interrupted",
+        ge=0,
         allow_inf_nan=False,
     )
 
@@ -196,6 +209,14 @@ class Settings(BaseModel):
     def validate_tts(self) -> Settings:
         if self.tts_ref_text and not self.tts_ref_audio:
             raise ValueError("--tts-ref-text requires --tts-ref-audio")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_client_screen(self) -> Settings:
+        if self.client_screen and self.executor_style == "tools":
+            # Tool calls neither get the list of controls nor can name one of its numbers.
+            raise ValueError("--client-screen requires --executor-style line")
         else:
             return self
 

@@ -88,17 +88,17 @@ func experimentalSettings(c *ui.Context, state settingsExperimentalViewState, ac
 }
 
 // sgliveSettings lists what macOS must allow the app that runs the SGLive
-// gateway: it captures and controls the screen, not Voxt.
+// gateway, or Voxt if the gateway leaves the screen to it. Only a connection tells which.
 func sgliveSettings(c *ui.Context, state sgliveSettingsViewState, actions settingsExperimentalActions) {
 	t := c.Theme()
 	ui.Divider(c).Margin(px(t, sp1), 0)
 	sectionTitle(c, "SGLive")
-	caption(c, i18n.T("The SGLive gateway reads and controls the screen, not Voxt. These permissions belong to the app that started the gateway, such as Terminal. A gateway that only uses its own browser does not need them."))
-	settingRow(c, "ex-sglive-screen", i18n.T("Screen Recording"), i18n.T("Lets the gateway take pictures of the screen."), func() {
+	caption(c, i18n.T("Usually the SGLive gateway reads and controls the screen, and the app that started it, such as Terminal, needs these permissions. If the gateway leaves the screen to Voxt, Voxt needs them. A gateway that only uses its own browser needs neither."))
+	settingRow(c, "ex-sglive-screen", i18n.T("Screen Recording"), i18n.T("To take pictures of the screen."), func() {
 		permissionBadge(c, state.ScreenRecording)
 		permissionOpen(c, "ex-sglive-screen-open", state.ScreenRecording, actions)
 	})
-	settingRow(c, "ex-sglive-access", i18n.T("Accessibility"), i18n.T("Lets the gateway read what is on the screen, click and type."), func() {
+	settingRow(c, "ex-sglive-access", i18n.T("Accessibility"), i18n.T("To read what is on the screen, click and type."), func() {
 		permissionBadge(c, state.Accessibility)
 		permissionOpen(c, "ex-sglive-access-open", state.Accessibility, actions)
 	})

@@ -41,6 +41,11 @@ QUESTION_REPLACEMENT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
+# A sentence with one of these that is not one of the exact phrases below goes to the router model, so a new wording does
+# not need a new pattern. 记录 is left out: it is too common in ordinary text.
+DICTATION_MENTION = re.compile(
+    r"\bdictat(?:ion|ing)\b|记笔记|做笔记|听写|口述", re.IGNORECASE | re.ASCII
+)
 DICTATION_SPACE = r"[^\S\r\n]+"
 DICTATION_PAUSE = r"[ \t,，]+"
 # Spoken particles and thanks around a Chinese command are not dictated text: 开始听写吧, 结束听写，谢谢。

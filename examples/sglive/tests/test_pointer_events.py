@@ -122,6 +122,7 @@ def test_a_scroll_at_a_place_on_a_moving_page(
         apps_on_other_screens=Mock(return_value=[]),
         action_hits=AsyncMock(return_value=(None,)),
         buttons_within=Mock(return_value=[]),
+        security_switch=Mock(return_value=None),
         act=AsyncMock(return_value={"desktop_point": (850, 600)}),
     )
     emit = AsyncMock()
