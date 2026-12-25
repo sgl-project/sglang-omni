@@ -59,7 +59,7 @@ func labOverview(c *ui.Context, state *labViewState, actions labActions, local *
 		ui.Column(c).Gap(px(t, sp2)).Shrink(0).Children(func() {
 			settingGroup(c, i18n.T("Every feature also reads"), func() {
 				navRow(c, "lab-words", i18n.T("Dictionary"), i18n.T("Hints for hearing, spellings for polishing"), state.Words, func() { actions.navigate("/dictionary") })
-				navRow(c, "lab-notes", i18n.T("Your instructions for every feature"), i18n.T("Added after Voxt’s rules, everywhere"), state.Notes, func() { local.sheet.edit(labNotes) })
+				navRow(c, "lab-notes", i18n.T("Personal dictionary"), i18n.T("Added after Voxt’s rules, everywhere"), state.Notes, func() { local.sheet.edit(labNotes) })
 				about := i18n.T("Context for hearing you, not a prompt for the language model. Correcting a meeting reads it too")
 				if state.AboutUnused {
 					about = i18n.T("The speech models in use don’t take it, but correcting a meeting does")

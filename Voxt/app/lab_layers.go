@@ -109,7 +109,8 @@ func buildLabLayers(translator *i18n.Translator, input labLayersInput) []labLaye
 		words.Value = off
 	}
 	words.Unsent = len(names) == 0 || words.Value == off
-	notes := labLayerViewState{ID: layerNotes, Title: translator.T("Your instructions"), Value: translator.T("Every feature"), Text: prefs.Dictionary.Notes}
+	words.Value = dictionaryInUse(translator, prefs, words.Value, len(names) > 0 && words.Value != off)
+	notes := labLayerViewState{ID: layerNotes, Title: translator.T("Personal dictionary"), Value: translator.T("Every feature"), Text: prefs.Dictionary.Notes}
 	if strings.TrimSpace(notes.Text) == "" {
 		notes.Text = translator.T("Sent with every feature’s rules")
 	} else if session.PromptDictionary(prefs) == "" {

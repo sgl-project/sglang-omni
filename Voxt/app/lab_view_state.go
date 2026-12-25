@@ -11,6 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -90,9 +91,13 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 	state.Hints = prefs.Dictionary.ASRHints
 	none := translator.X("setting left empty", "None")
 	state.Words = translator.N(input.Words, "%d word", "%d words", input.Words)
-	if input.Words == 0 {
+	used := prefs.Dictionary.Enabled && (prefs.Dictionary.Glossary || prefs.Dictionary.ASRHints)
+	if !used {
+		state.Words = translator.T("Off")
+	} else if input.Words == 0 {
 		state.Words = none
 	}
+	state.Words = dictionaryInUse(translator, prefs, state.Words, used && input.Words > 0)
 	state.Notes, state.About = "", firstWords(prefs.Dictionary.SpeechContext, 26)
 	if notes := strings.TrimSpace(prefs.Dictionary.Notes); notes != "" {
 		lines := strings.Count(notes, "\n") + 1
@@ -100,7 +105,7 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 	}
 	if state.Notes == "" {
 		state.Notes = none
-	} else if prefs.Dictionary.NotesOff {
+	} else if session.PromptDictionary(prefs) == "" {
 		state.Notes = translator.T("Off")
 	}
 	if state.About == "" {
@@ -162,6 +167,19 @@ func labModelUses(translator *i18n.Translator, input labViewStateInput, pick fun
 		}
 	}
 	return uses
+}
+
+// dictionaryInUse is what a Dictionary row says: words, and the personal
+// dictionary too when requests carry it, so that the row is not "Off" or
+// "None" while one of the two is in use.
+func dictionaryInUse(translator *i18n.Translator, prefs settings.Settings, words string, wordsInUse bool) string {
+	switch personal := strings.TrimSpace(session.PromptDictionary(prefs)) != ""; {
+	case personal && wordsInUse:
+		return translator.T("%s and personal dictionary", words)
+	case personal:
+		return translator.T("Personal dictionary")
+	}
+	return words
 }
 
 func buildLabFeature(translator *i18n.Translator, input labViewStateInput, feature string, changes []labChangeViewState) labFeatureViewState {
@@ -251,7 +269,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 	add(strings.TrimSpace(meeting.Prompt) != "", settings.HideMeetings, "template", "/lab-meetings", translator.T("Your own summary template"), "")
 	add(meeting.PowerSaving, settings.HideMeetings, "powersaving", "/settings/meetings", translator.T("Use less power"), onOff(true))
 	add(!prefs.Dictionary.ASRHints, hotkey.Transcribe, "hints", "/lab-transcribe", translator.T("Use your dictionary as hints"), onOff(false))
-	add(prefs.Dictionary.NotesOff, hotkey.Transcribe, "notes", "/lab-transcribe", translator.T("Your instructions for every feature"), onOff(false))
+	add(prefs.Dictionary.NotesOff, hotkey.Transcribe, "notes", "/lab-transcribe", translator.T("Personal dictionary"), onOff(false))
 	add(!prefs.AppEnhancement.Enabled, hotkey.Transcribe, "apprules", "/lab-transcribe", translator.T("App rules"), onOff(false))
 	add(!prefs.Dictionary.Glossary, hotkey.Transcribe, "glossary", "/lab-transcribe", translator.T("Dictionary in the instructions"), onOff(false))
 	return append(changes, fileOnlyChanges(translator, prefs)...)
