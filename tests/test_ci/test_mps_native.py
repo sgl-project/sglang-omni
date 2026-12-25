@@ -3,7 +3,7 @@
 
 Author: Jiaxin Deng
 
-Codifies the lifecycle contract of ``--mps`` end to end on real hardware:
+Codifies the lifecycle contract of --mps end to end on real hardware:
 auto activation on a colocated pipeline, attach verification, a real request,
 recovery after a hard kill, the shared daemon across two serve commands, and
 zero residue after teardown. Quality and throughput are out of scope here;
@@ -334,7 +334,7 @@ def operator_cleanup(session_ids: int | Iterable[int]) -> None:
     daemon_pids: dict[Path, int] = {}
     try:
         for pipe_dir in pipe_dirs:
-            daemon_pids[pipe_dir] = control.read_daemon_identity(pipe_dir)
+            daemon_pids[pipe_dir] = control.read_daemon_process_identity(pipe_dir).pid
             control.snapshot(pipe_dir)
     finally:
         signal_test_sessions(live_sessions, signal.SIGKILL)

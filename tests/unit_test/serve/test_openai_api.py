@@ -7,23 +7,33 @@ import base64
 import json
 import logging
 import os
+import struct
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
+import numpy as np
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from starlette.types import Message
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client import Client, ClientError, GenerateChunk
-from sglang_omni.client.audio import encode_pcm
+from sglang_omni.client.audio import encode_audio, encode_pcm
 from sglang_omni.client.client import StreamedStopTrimmer, extract_inputs
-from sglang_omni.client.types import GenerateRequest, UsageInfo
+from sglang_omni.client.types import (
+    CompletionResult,
+    GenerateRequest,
+    TranscriptHypothesis,
+    UsageInfo,
+)
+from sglang_omni.config import ResolvedAudioChunking
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
-from sglang_omni.serve import create_app
+from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.serve import create_app, transcriptions
 from sglang_omni.serve.openai_api import (
     ServerStatus,
     _ClosableStreamingResponse,
@@ -33,16 +43,27 @@ from sglang_omni.serve.openai_api import (
     chat_stream,
     speech_audio_response,
 )
-from sglang_omni.serve.protocol import ChatCompletionRequest, CreateSpeechRequest
+from sglang_omni.serve.protocol import (
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    CreateSpeechRequest,
+    SpeechStreamOutcome,
+    TranscriptionHypothesis,
+)
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
+from sglang_omni.serve.speech_streaming import SpeechAudioStream
 from sglang_omni.serve.speech_to_text import complete_speech_to_text_request
+from sglang_omni.serve.transcription_adapters.whisper_asr import WhisperASRAdapter
+from sglang_omni.serve.transcription_chunking import ChunkPlan, ChunkSpan
 from sglang_omni.serve.transcriptions import (
     _first_transcription_chunk,
     _transcription_stream,
     build_transcription_generate_request,
+    transcribe_audio_chunks,
 )
 from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
+from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
 
 MODEL_FAMILIES = {"qwen3-omni": "code2wav"}
 
@@ -189,10 +210,15 @@ def fault_client(
 
 class SuccessfulSpeechClient:
     def __init__(
-        self, *, sample_rate: int = 24000, finish_reason: str = "stop"
+        self,
+        *,
+        sample_rate: int = 24000,
+        finish_reason: str = "stop",
+        spec_tokens_details: SpecTokensDetailsDict | None = None,
     ) -> None:
         self.sample_rate = sample_rate
         self.finish_reason = finish_reason
+        self.spec_tokens_details = spec_tokens_details
         self.generate_requests: list[GenerateRequest] = []
         self.speech_requests: list[GenerateRequest] = []
 
@@ -215,6 +241,7 @@ class SuccessfulSpeechClient:
         *,
         request_id: str,
         response_format: str = "wav",
+        output_sample_rate: int | None = None,
         speed: float = 1.0,
         allow_format_fallback: bool = True,
     ):
@@ -231,6 +258,7 @@ class SuccessfulSpeechClient:
                 completion_tokens=2,
                 total_tokens=7,
             ),
+            spec_tokens_details=self.spec_tokens_details,
             finish_reason=self.finish_reason,
         )
 
@@ -268,6 +296,7 @@ class FailingSpeechGenerateClient:
         *,
         request_id: str,
         response_format: str = "wav",
+        output_sample_rate: int | None = None,
         speed: float = 1.0,
         allow_format_fallback: bool = True,
     ):
@@ -301,6 +330,11 @@ class EmptyDeltaStreamingSpeechClient:
 
 
 class TerminalChunkStreamingSpeechClient:
+    def __init__(
+        self, *, spec_tokens_details: SpecTokensDetailsDict | None = None
+    ) -> None:
+        self.spec_tokens_details = spec_tokens_details
+
     def health(self) -> dict[str, bool]:
         return {"running": True}
 
@@ -321,6 +355,7 @@ class TerminalChunkStreamingSpeechClient:
             sample_rate=24000,
             finish_reason="length",
             usage=UsageInfo(prompt_tokens=7, completion_tokens=120),
+            spec_tokens_details=self.spec_tokens_details,
         )
 
 
@@ -346,47 +381,6 @@ class PrefetchedBlockingStreamingSpeechClient:
         self.aborted.append(request_id)
 
 
-class TwoChunkStreamingSpeechClient:
-    def __init__(
-        self, *, fail_after_first_chunk: bool = False, usage_first: bool = False
-    ) -> None:
-        self.fail_after_first_chunk = fail_after_first_chunk
-        self.usage_first = usage_first
-        self.aborted: list[str] = []
-
-    async def generate(
-        self, request: GenerateRequest, request_id: str | None = None
-    ) -> AsyncIterator[GenerateChunk]:
-        usage = UsageInfo(prompt_tokens=3, completion_tokens=2, total_tokens=5)
-        if self.usage_first:
-            yield GenerateChunk(
-                request_id=request_id or "speech-1", modality="audio", usage=usage
-            )
-        yield GenerateChunk(
-            request_id=request_id or "speech-1",
-            modality="audio",
-            audio_data=[0.0, 0.1],
-            sample_rate=24000,
-        )
-        if self.fail_after_first_chunk:
-            raise RuntimeError("vocoder failed")
-        yield GenerateChunk(
-            request_id=request_id or "speech-1",
-            modality="audio",
-            audio_data=[-0.1, 0.0],
-            sample_rate=24000,
-        )
-        yield GenerateChunk(
-            request_id=request_id or "speech-1",
-            modality="audio",
-            finish_reason="stop",
-            usage=None if self.usage_first else usage,
-        )
-
-    async def abort(self, request_id: str) -> None:
-        self.aborted.append(request_id)
-
-
 class BlockingFirstAudioStreamingSpeechClient:
     def __init__(self) -> None:
         self.started = asyncio.Event()
@@ -397,6 +391,28 @@ class BlockingFirstAudioStreamingSpeechClient:
         self.started.set()
         await asyncio.Future()
         yield GenerateChunk(request_id="speech-1")
+
+    async def abort(self, request_id: str) -> None:
+        self.aborted.append(request_id)
+
+
+class ScriptedStreamingSpeechClient:
+    def __init__(self, chunks: list[GenerateChunk | RuntimeError | ValueError]) -> None:
+        self.chunks = chunks
+        self.aborted: list[str] = []
+        self.closed = False
+
+    async def generate(
+        self, request: GenerateRequest, request_id: str | None = None
+    ) -> AsyncIterator[GenerateChunk]:
+        try:
+            for chunk in self.chunks:
+                if isinstance(chunk, (RuntimeError, ValueError)):
+                    raise chunk
+                else:
+                    yield chunk
+        finally:
+            self.closed = True
 
     async def abort(self, request_id: str) -> None:
         self.aborted.append(request_id)
@@ -416,6 +432,7 @@ class BlockingNonStreamingSpeechClient:
         *,
         request_id: str,
         response_format: str = "wav",
+        output_sample_rate: int | None = None,
         speed: float = 1.0,
         allow_format_fallback: bool = True,
     ):
@@ -460,11 +477,18 @@ class ConnectedRequest:
 
 
 class SuccessfulTranscriptionClient:
-    def __init__(self) -> None:
+    def __init__(
+        self, *, spec_tokens_details: SpecTokensDetailsDict | None = None
+    ) -> None:
         self.requests: list[GenerateRequest] = []
+        self.spec_tokens_details = spec_tokens_details
 
     def health(self) -> dict[str, Any]:
         return {"running": True}
+
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        del request_id
+        return None
 
     async def completion(
         self,
@@ -477,7 +501,11 @@ class SuccessfulTranscriptionClient:
 
         del request_id, audio_format
         self.requests.append(request)
-        return CompletionResult(request_id="transcription-1", text="hello world")
+        return CompletionResult(
+            request_id="transcription-1",
+            text="hello world",
+            spec_tokens_details=self.spec_tokens_details,
+        )
 
     async def generate(
         self,
@@ -492,6 +520,7 @@ class SuccessfulTranscriptionClient:
             request_id="transcription-1",
             text="hello world",
             finish_reason="stop",
+            spec_tokens_details=self.spec_tokens_details,
         )
 
 
@@ -798,6 +827,11 @@ def test_non_streaming_queue_full_returns_503(endpoint: str) -> None:
     [
         (QueueFullError.MESSAGE, "server_error", 503),
         (
+            "Zonos3 request: top_logprobs must be an integer in [0, 100]",
+            "invalid_request_error",
+            400,
+        ),
+        (
             "Media URL returned HTTP 404: https://example.com/missing.png",
             "invalid_request_error",
             400,
@@ -957,14 +991,14 @@ def test_speech_endpoint_rejects_invalid_request_with_openai_error() -> None:
             "input": "hello",
             "voice": "default",
             "stream": True,
-            "response_format": "wav",
+            "response_format": "mp3",
         },
     )
 
     assert response.status_code == 400
     assert response.json() == {
         "error": {
-            "message": "stream=true requires response_format='pcm'",
+            "message": "Streaming requires response_format='pcm' or 'wav'",
             "type": "BadRequestError",
             "param": "response_format",
             "code": 400,
@@ -978,10 +1012,7 @@ def test_speech_endpoint_returns_binary_audio() -> None:
 
     response = client.post(
         "/v1/audio/speech",
-        json={
-            "input": "hello",
-            "response_format": "wav",
-        },
+        json={"input": "hello"},
     )
 
     assert response.status_code == 200
@@ -1226,12 +1257,24 @@ class TextDeltaCoordinator:
     A None delta is an audio chunk that finishes the audio.
     """
 
-    def __init__(self, deltas: list[str | None]) -> None:
+    def __init__(
+        self,
+        deltas: list[str | None],
+        spec_tokens_details: SpecTokensDetailsDict | None = None,
+        text_logprobs: list[dict[str, object]] | None = None,
+    ) -> None:
         self.deltas = deltas
+        self.spec_tokens_details = spec_tokens_details
+        self.text_logprobs = text_logprobs
 
     async def submit(self, request_id: str, omni_request: OmniRequest) -> object:
         text = "".join(delta for delta in self.deltas if delta is not None)
-        return {"text": text, "finish_reason": "stop"}
+        return {
+            "text": text,
+            "finish_reason": "stop",
+            "spec_tokens_details": self.spec_tokens_details,
+            "text_logprobs": self.text_logprobs,
+        }
 
     async def stream(
         self, request_id: str, omni_request: OmniRequest
@@ -1245,6 +1288,7 @@ class TextDeltaCoordinator:
                 pass
             if delta is None or index == len(self.deltas) - 1:
                 chunk["finish_reason"] = "stop"
+                chunk["spec_tokens_details"] = self.spec_tokens_details
             else:
                 pass
             yield StreamMessage(
@@ -1256,6 +1300,176 @@ class TextDeltaCoordinator:
             )
 
 
+SPEC_TOKENS_DETAILS: SpecTokensDetailsDict = {
+    "spec_accept_rate": 0.5,
+    "spec_accept_length": 2.5,
+    "spec_num_correct_drafts": 3,
+    "spec_num_proposed_drafts": 6,
+    "spec_verify_ct": 2,
+    "spec_correct_drafts_histogram": [0, 1, 1],
+}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("return_spec_tokens_details", [False, True])
+def test_chat_returns_spec_tokens_details_only_when_requested(
+    stream: bool, return_spec_tokens_details: bool
+) -> None:
+    coordinator = TextDeltaCoordinator(["1, 2", ", 3"], SPEC_TOKENS_DETAILS)
+    app = create_app(Client(coordinator), model_name="qwen3-omni")
+    body = {
+        "messages": [{"role": "user", "content": "count"}],
+        "stream": stream,
+        "return_spec_tokens_details": return_spec_tokens_details,
+    }
+
+    response = TestClient(app).post("/v1/chat/completions", json=body)
+
+    assert response.status_code == 200
+    if stream:
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.iter_lines()
+            if line and line != "data: [DONE]"
+        ]
+        sglext_events = [event["sglext"] for event in events if "sglext" in event]
+        sglext = sglext_events[0] if sglext_events else None
+        assert len(sglext_events) <= 1
+    else:
+        sglext = response.json().get("sglext", None)
+    expected = (
+        {"spec_tokens_details": SPEC_TOKENS_DETAILS}
+        if return_spec_tokens_details
+        else None
+    )
+    assert sglext == expected
+
+
+@pytest.mark.parametrize(
+    ("return_spec_tokens_details", "enable_speech_sse_named_events"),
+    [(False, False), (True, False), (True, True)],
+)
+def test_speech_returns_spec_tokens_details_only_when_requested(
+    return_spec_tokens_details: bool,
+    enable_speech_sse_named_events: bool,
+) -> None:
+    body = {
+        "input": "hello",
+        "return_spec_tokens_details": return_spec_tokens_details,
+    }
+    buffered = TestClient(
+        create_app(
+            SuccessfulSpeechClient(spec_tokens_details=SPEC_TOKENS_DETAILS),
+            model_name="tts",
+        )
+    ).post("/v1/audio/speech", json=body)
+    streaming_client = TestClient(
+        create_app(
+            TerminalChunkStreamingSpeechClient(spec_tokens_details=SPEC_TOKENS_DETAILS),
+            model_name="tts",
+            enable_speech_sse_named_events=enable_speech_sse_named_events,
+        )
+    )
+    sse = streaming_client.post(
+        "/v1/audio/speech",
+        json={**body, "stream": True, "response_format": "pcm", "stream_format": "sse"},
+    )
+    pcm = streaming_client.post(
+        "/v1/audio/speech",
+        json={**body, "stream": True, "response_format": "pcm"},
+    )
+    outcome = streaming_client.get(
+        f"/v1/audio/speech/{pcm.headers['x-sglang-omni-speech-id']}"
+    )
+
+    assert buffered.status_code == sse.status_code == pcm.status_code == 200
+    assert outcome.status_code == 200
+    done_event = parse_speech_sse_events(sse.text, enable_speech_sse_named_events)[-1]
+    assert done_event["type"] == "speech.audio.done"
+    if return_spec_tokens_details:
+        assert buffered.headers["x-sglang-omni-spec-accept-length"] == "2.5"
+        assert buffered.headers["x-sglang-omni-spec-accept-rate"] == "0.5"
+        assert buffered.headers["x-sglang-omni-spec-num-correct-drafts"] == "3"
+        assert buffered.headers["x-sglang-omni-spec-num-proposed-drafts"] == "6"
+        assert buffered.headers["x-sglang-omni-spec-verify-ct"] == "2"
+        expected = {"spec_tokens_details": SPEC_TOKENS_DETAILS}
+        assert done_event["sglext"] == expected
+        assert outcome.json()["sglext"] == expected
+    else:
+        assert not any(
+            name.startswith("x-sglang-omni-spec-") for name in buffered.headers
+        )
+        assert "sglext" not in done_event
+        assert "sglext" not in outcome.json()
+
+
+def test_spec_tokens_details_without_a_rate_omit_the_rate_fields() -> None:
+    details: SpecTokensDetailsDict = {
+        "spec_accept_length": 2.5,
+        "spec_num_correct_drafts": 3,
+        "spec_verify_ct": 2,
+        "spec_correct_drafts_histogram": [0, 1, 1],
+    }
+    chat = TestClient(
+        create_app(
+            Client(TextDeltaCoordinator(["1, 2", ", 3"], details)),
+            model_name="qwen3-omni",
+        )
+    ).post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "count"}],
+            "return_spec_tokens_details": True,
+        },
+    )
+    speech = TestClient(
+        create_app(
+            SuccessfulSpeechClient(spec_tokens_details=details), model_name="tts"
+        )
+    ).post(
+        "/v1/audio/speech",
+        json={"input": "hello", "return_spec_tokens_details": True},
+    )
+
+    assert chat.json()["sglext"] == {"spec_tokens_details": details}
+    assert speech.headers["x-sglang-omni-spec-accept-length"] == "2.5"
+    assert "x-sglang-omni-spec-accept-rate" not in speech.headers
+    assert "x-sglang-omni-spec-num-proposed-drafts" not in speech.headers
+
+
+def test_responses_without_sglext_serialize_with_exclude_none() -> None:
+    chat = ChatCompletionResponse(id="chat-1", created=0, model="m", choices=[])
+    outcome = SpeechStreamOutcome(request_id="speech-1", finish_reason="stop")
+
+    assert "sglext" not in chat.model_dump(exclude_none=True)
+    assert "sglext" not in outcome.model_dump(exclude_none=True)
+
+
+def test_chat_returns_token_logprobs_in_message_order() -> None:
+    entries = [
+        {
+            "token": token,
+            "logprob": -0.1,
+            "top_logprobs": [{"token": token, "logprob": -0.1}],
+        }
+        for token in ("Hello", "!", "")
+    ]
+    coordinator = TextDeltaCoordinator(["Hello", "!"], text_logprobs=entries)
+    app = create_app(Client(coordinator), model_name="tts")
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Say hello"}],
+            "stage_params": {"preprocessing": {"top_logprobs": 1}},
+        },
+    )
+
+    assert response.status_code == 200
+    choice = response.json()["choices"][0]
+    assert choice["message"]["content"] == "Hello!"
+    assert choice["logprobs"] == {"content": entries}
+
+
 def test_chat_answer_excludes_the_matched_stop_string() -> None:
     coordinator = TextDeltaCoordinator(["1, 2", ", 3"])
     app = create_app(Client(coordinator), model_name="qwen3-omni")
@@ -1265,6 +1479,7 @@ def test_chat_answer_excludes_the_matched_stop_string() -> None:
 
     assert response.status_code == 200
     assert response.json()["choices"][0]["message"]["content"] == "1, 2"
+    assert response.json()["choices"][0].get("logprobs") is None
 
 
 @pytest.mark.parametrize(
@@ -1618,6 +1833,7 @@ def test_chat_request_leaves_unset_sampling_fields_out_of_params(
         "top_k",
         "min_p",
         "repetition_penalty",
+        "presence_penalty",
         "seed",
     } & set(params)
 
@@ -1660,6 +1876,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
         top_k=-1,
         min_p=0.0,
         repetition_penalty=1.0,
+        presence_penalty=0.5,
         seed=7,
     )
 
@@ -1673,6 +1890,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
             "top_k",
             "min_p",
             "repetition_penalty",
+            "presence_penalty",
             "seed",
         )
     } == {
@@ -1681,6 +1899,7 @@ def test_chat_request_keeps_every_set_sampling_value() -> None:
         "top_k": -1,
         "min_p": 0.0,
         "repetition_penalty": 1.0,
+        "presence_penalty": 0.5,
         "seed": 7,
     }
 
@@ -1699,7 +1918,11 @@ def test_chat_request_ignores_undeclared_fields() -> None:
     assert "max_new_tokens" not in params
 
 
-def test_speech_stream_defaults_to_raw_pcm() -> None:
+@pytest.mark.parametrize("response_format", [None, "wav", "pcm"])
+def test_speech_stream_defaults_to_audio_with_wav_or_pcm(
+    response_format: Literal["wav", "pcm"] | None,
+) -> None:
+    """Audio streaming defaults to WAV and honors explicit WAV or PCM."""
     client = TestClient(
         create_app(SuccessfulSpeechClient(), model_name="higgs-audio-v2")
     )
@@ -1709,19 +1932,41 @@ def test_speech_stream_defaults_to_raw_pcm() -> None:
         "input": "hello",
         "voice": "default",
         "stream": True,
-        "response_format": "pcm",
     }
+    if response_format is not None:
+        payload["response_format"] = response_format
+    else:
+        pass
     response = client.post(
         "/v1/audio/speech", json=payload, headers={"x-request-id": "caller-1"}
     )
 
+    selected_format = response_format or "wav"
     expected = encode_pcm([0.0, 0.1, -0.1, 0.0], sample_rate=24000)
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("audio/pcm")
+    assert response.headers["content-type"].startswith(f"audio/{selected_format}")
     assert response.headers["x-sample-rate"] == "24000"
     assert response.headers["x-channels"] == "1"
     assert response.headers["x-bit-depth"] == "16"
-    assert response.content == expected
+    if selected_format == "wav":
+        assert struct.unpack("<4sI4s4sIHHIIHH4sI", response.content[:44]) == (
+            b"RIFF",
+            0xFFFFFFFF,
+            b"WAVE",
+            b"fmt ",
+            16,
+            1,
+            1,
+            24000,
+            48000,
+            2,
+            16,
+            b"data",
+            0xFFFFFFFF,
+        )
+        assert response.content[44:] == expected
+    else:
+        assert response.content == expected
     outcome_id = response.headers["x-sglang-omni-speech-id"]
     assert client.get(f"/v1/audio/speech/{outcome_id}").json() == {
         "request_id": outcome_id,
@@ -1752,6 +1997,28 @@ def test_speech_outcome_identity_is_independent_of_reused_correlation_ids() -> N
     assert len(outcome_ids) == 2
 
 
+def test_speech_stream_keeps_pcm16_samples_and_only_appends_the_terminal_tail() -> None:
+    stream = SpeechAudioStream(output_sample_rate=None, speed=1.0)
+    prefix = struct.pack("<hhh", -32768, 1, 32767)
+    middle = struct.pack("<hh", 0, -1)
+    tail = struct.pack("<h", 12345)
+    for packet in (prefix, middle):
+        assert stream.push(GenerateChunk(request_id="r", audio_data=packet)) == packet
+    terminal = GenerateChunk(
+        request_id="r", audio_data=prefix + middle + tail, finish_reason="stop"
+    )
+    assert stream.push(terminal) == tail
+    assert stream.emitted_samples == 6
+    assert stream.push(terminal) is None
+    assert stream.finish() is None
+
+
+def test_speech_stream_rejects_an_incomplete_pcm16_sample() -> None:
+    stream = SpeechAudioStream(output_sample_rate=None, speed=1.0)
+    with pytest.raises(ValueError, match="Incomplete PCM16"):
+        stream.push(GenerateChunk(request_id="r", audio_data=b"\x01"))
+
+
 def test_speech_stream_headers_use_chunk_sample_rate() -> None:
     client = TestClient(
         create_app(SuccessfulSpeechClient(sample_rate=44100), model_name="s2-pro")
@@ -1764,20 +2031,25 @@ def test_speech_stream_headers_use_chunk_sample_rate() -> None:
             "input": "hello",
             "voice": "default",
             "stream": True,
-            "response_format": "pcm",
+            "response_format": "wav",
         },
     )
 
     expected = encode_pcm([0.0, 0.1, -0.1, 0.0], sample_rate=44100)
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("audio/pcm")
+    assert response.headers["content-type"].startswith("audio/wav")
     assert response.headers["x-sample-rate"] == "44100"
     assert response.headers["x-channels"] == "1"
     assert response.headers["x-bit-depth"] == "16"
-    assert response.content == expected
+    assert response.content[:4] == b"RIFF"
+    assert struct.unpack("<I", response.content[24:28]) == (44100,)
+    assert response.content[44:] == expected
 
 
-def test_speech_stream_records_terminal_state_from_a_later_chunk() -> None:
+@pytest.mark.parametrize("response_format", ["wav", "pcm"])
+def test_speech_stream_records_terminal_state_from_a_later_chunk(
+    response_format: Literal["wav", "pcm"],
+) -> None:
     client = TestClient(
         create_app(TerminalChunkStreamingSpeechClient(), model_name="s2-pro")
     )
@@ -1789,10 +2061,16 @@ def test_speech_stream_records_terminal_state_from_a_later_chunk() -> None:
             "input": "hello",
             "voice": "default",
             "stream": True,
-            "response_format": "pcm",
+            "response_format": response_format,
         },
     )
     assert response.status_code == 200
+    expected_audio = encode_pcm([0.0, 0.1, -0.1, 0.0], sample_rate=24000)
+    if response_format == "wav":
+        assert response.content[:4] == b"RIFF"
+        assert response.content[44:] == expected_audio
+    else:
+        assert response.content == expected_audio
 
     outcome = client.get(
         f"/v1/audio/speech/{response.headers['x-sglang-omni-speech-id']}"
@@ -1804,8 +2082,8 @@ def test_speech_stream_records_terminal_state_from_a_later_chunk() -> None:
 
 def test_store_evicts_the_oldest_outcome_past_max_entries() -> None:
     outcomes = SpeechStreamOutcomes(max_entries=1)
-    outcomes.record("speech-1", "stop", None)
-    outcomes.record("speech-2", "length", UsageInfo(completion_tokens=120))
+    outcomes.record("speech-1", "stop", None, None)
+    outcomes.record("speech-2", "length", UsageInfo(completion_tokens=120), None)
 
     assert outcomes.get("speech-1") is None
     newest = outcomes.get("speech-2")
@@ -1814,7 +2092,12 @@ def test_store_evicts_the_oldest_outcome_past_max_entries() -> None:
     assert newest.usage is not None and newest.usage.completion_tokens == 120
 
 
-def test_raw_pcm_response_close_aborts_inner_speech_stream() -> None:
+@pytest.mark.parametrize("response_format", ["wav", "pcm"])
+def test_raw_audio_send_failure_aborts_inner_speech_stream(
+    response_format: Literal["wav", "pcm"],
+) -> None:
+    """A disconnect while sending the WAV header must release generation."""
+
     async def drive() -> None:
         client = PrefetchedBlockingStreamingSpeechClient()
         speech_stream_outcomes = SpeechStreamOutcomes(max_entries=8)
@@ -1824,12 +2107,34 @@ def test_raw_pcm_response_close_aborts_inner_speech_stream() -> None:
             gen_req=GenerateRequest(model="s2-pro", prompt="hello", stream=True),
             request_id="req-1",
             speed=1.0,
+            response_format=response_format,
             speech_stream_outcomes=speech_stream_outcomes,
             stream_format="audio",
+            enable_speech_sse_named_events=False,
+            return_spec_tokens_details=False,
         )
-        body = response.body_iterator
-        assert await anext(body) == encode_pcm([0.0, 0.1, -0.1, 0.0], 24000)
-        await body.aclose()
+
+        async def receive() -> Message:
+            await asyncio.Event().wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.body" and message.get("body"):
+                if response_format == "wav":
+                    assert message["body"][:4] == b"RIFF"
+                    assert len(message["body"]) == 44
+                else:
+                    assert message["body"] == encode_pcm([0.0, 0.1, -0.1, 0.0], 24000)
+                raise RuntimeError("client disconnected during audio send")
+            else:
+                pass
+
+        with pytest.raises(RuntimeError, match="client disconnected during audio send"):
+            await response(
+                http_scope(path="/v1/audio/speech", spec_version="2.4"),
+                receive,
+                send,
+            )
         assert client.aborted == ["req-1"]
         assert speech_stream_outcomes.get("req-1") is None
 
@@ -1847,8 +2152,11 @@ def test_raw_pcm_response_disconnect_before_first_chunk_aborts_request() -> None
                 gen_req=GenerateRequest(model="s2-pro", prompt="hello", stream=True),
                 request_id="req-1",
                 speed=1.0,
+                output_sample_rate=None,
                 speech_stream_outcomes=SpeechStreamOutcomes(max_entries=8),
                 stream_format="audio",
+                enable_speech_sse_named_events=False,
+                return_spec_tokens_details=False,
             )
         )
         await client.started.wait()
@@ -1860,66 +2168,6 @@ def test_raw_pcm_response_disconnect_before_first_chunk_aborts_request() -> None
     asyncio.run(drive())
 
 
-@pytest.mark.parametrize("usage_first", [False, True])
-def test_speech_sse_stream_sends_deltas_then_done_with_usage(
-    usage_first: bool,
-) -> None:
-    client = TestClient(
-        create_app(
-            TwoChunkStreamingSpeechClient(usage_first=usage_first), model_name="tts"
-        )
-    )
-
-    response = client.post(
-        "/v1/audio/speech",
-        json={"input": "hello", "response_format": "pcm", "stream_format": "sse"},
-    )
-
-    events = [
-        json.loads(line.removeprefix("data: "))
-        for line in response.iter_lines()
-        if line
-    ]
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/event-stream")
-    assert response.headers["x-sample-rate"] == "24000"
-    assert [event["type"] for event in events] == [
-        "speech.audio.delta",
-        "speech.audio.delta",
-        "speech.audio.done",
-    ]
-    assert base64.b64decode(events[0]["audio"]) == encode_pcm([0.0, 0.1], 24000)
-    assert base64.b64decode(events[1]["audio"]) == encode_pcm([-0.1, 0.0], 24000)
-    assert events[2]["finish_reason"] == "stop"
-    assert "x-sglang-omni-speech-id" not in response.headers
-    assert events[2]["usage"] == {
-        "input_tokens": 3,
-        "output_tokens": 2,
-        "total_tokens": 5,
-    }
-
-
-def test_speech_sse_stream_failure_ends_with_error_event() -> None:
-    speech_client = TwoChunkStreamingSpeechClient(fail_after_first_chunk=True)
-    client = TestClient(create_app(speech_client, model_name="tts"))
-
-    response = client.post(
-        "/v1/audio/speech",
-        json={"input": "hello", "response_format": "pcm", "stream_format": "sse"},
-    )
-
-    events = [
-        json.loads(line.removeprefix("data: "))
-        for line in response.iter_lines()
-        if line
-    ]
-    assert response.status_code == 200
-    assert [event["type"] for event in events] == ["speech.audio.delta", "error"]
-    assert events[1]["error"]["type"] == "server_error"
-    assert "vocoder failed" in events[1]["error"]["message"]
-    assert len(speech_client.aborted) == 1
-
-
 def test_sse_speech_response_close_aborts_inner_speech_stream() -> None:
     async def drive() -> None:
         client = PrefetchedBlockingStreamingSpeechClient()
@@ -1929,13 +2177,486 @@ def test_sse_speech_response_close_aborts_inner_speech_stream() -> None:
             gen_req=GenerateRequest(model="s2-pro", prompt="hello", stream=True),
             request_id="req-1",
             speed=1.0,
+            output_sample_rate=None,
             stream_format="sse",
+            response_format="pcm",
             speech_stream_outcomes=SpeechStreamOutcomes(max_entries=8),
+            enable_speech_sse_named_events=False,
+            return_spec_tokens_details=False,
         )
         body = response.body_iterator
         assert (await anext(body)).startswith("data: ")
         await body.aclose()
         assert client.aborted == ["req-1"]
+
+    asyncio.run(drive())
+
+
+def parse_speech_sse_events(
+    response_text: str, enable_speech_sse_named_events: bool
+) -> list[dict[str, object]]:
+    events = []
+    for event_block in response_text.strip().split("\n\n"):
+        frame_lines = event_block.splitlines()
+        data_line = frame_lines[-1]
+        assert data_line.startswith("data: ")
+        event = json.loads(data_line.removeprefix("data: "))
+        if enable_speech_sse_named_events:
+            assert frame_lines == [f"event: {event['type']}", data_line]
+        else:
+            assert frame_lines == [data_line]
+        events.append(event)
+    return events
+
+
+@pytest.mark.parametrize(
+    (
+        "response_format",
+        "usage_first",
+        "usage_kind",
+        "finish_reason",
+        "enable_speech_sse_named_events",
+    ),
+    [
+        (None, False, "speech", "length", False),
+        ("wav", True, "pipeline", "stop", False),
+        ("pcm", False, "missing", "unknown", False),
+        ("pcm", False, "zero", "stop", False),
+        ("wav", True, "pipeline", "stop", True),
+    ],
+)
+def test_speech_sse_preserves_audio_and_reports_terminal_usage(
+    response_format: Literal["wav", "pcm"] | None,
+    usage_first: bool,
+    usage_kind: Literal["speech", "pipeline", "missing", "zero"],
+    finish_reason: Literal["stop", "length", "unknown"],
+    enable_speech_sse_named_events: bool,
+) -> None:
+    """SSE preserves audio, terminal state, and absent or explicitly zero usage."""
+    usage = UsageInfo(prompt_tokens=3, completion_tokens=2, total_tokens=5)
+    if usage_kind == "speech":
+        usage.speech_input_tokens = 7
+        usage.speech_output_tokens = 11
+        expected_usage = {"input_tokens": 7, "output_tokens": 11, "total_tokens": 18}
+    elif usage_kind == "pipeline":
+        expected_usage = {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}
+    elif usage_kind == "zero":
+        usage.speech_input_tokens = 0
+        usage.speech_output_tokens = 0
+        expected_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+    else:
+        usage = None
+        expected_usage = None
+    audio_samples = [[0.0, 0.1] * 1200, [-0.1, 0.0] * 2400]
+    chunks = [
+        GenerateChunk(
+            request_id="speech-contract",
+            modality="audio",
+            audio_data=samples,
+            sample_rate=24000,
+        )
+        for samples in audio_samples
+    ]
+    if usage is not None:
+        usage_chunk = GenerateChunk(
+            request_id="speech-contract",
+            modality="audio",
+            usage=usage,
+            spec_tokens_details=SPEC_TOKENS_DETAILS if usage_kind == "speech" else None,
+        )
+        if usage_first:
+            chunks.insert(0, usage_chunk)
+        else:
+            chunks.append(usage_chunk)
+    else:
+        pass
+    chunks.append(
+        GenerateChunk(
+            request_id="speech-contract",
+            modality="audio",
+            finish_reason=None if finish_reason == "unknown" else "stop",
+            model_finish_reason="length" if finish_reason == "length" else None,
+        )
+    )
+    speech_client = ScriptedStreamingSpeechClient(chunks)
+    client = TestClient(
+        create_app(
+            speech_client,
+            model_name="tts",
+            enable_speech_sse_named_events=enable_speech_sse_named_events,
+        )
+    )
+    request_body = {
+        "input": "hello",
+        "stream_format": "sse",
+        "return_spec_tokens_details": usage_kind == "speech",
+    }
+    if response_format is not None:
+        request_body["response_format"] = response_format
+    else:
+        pass
+
+    response = client.post("/v1/audio/speech", json=request_body)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["x-sample-rate"] == "24000"
+    assert response.headers["x-channels"] == "1"
+    assert response.headers["x-bit-depth"] == "16"
+    events = parse_speech_sse_events(response.text, enable_speech_sse_named_events)
+    selected_format = response_format or "wav"
+    delta_events = events[:-1]
+    for event in delta_events:
+        assert event["type"] == "speech.audio.delta"
+        assert event["response_format"] == selected_format
+    audio_bytes = b"".join(base64.b64decode(event["audio"]) for event in delta_events)
+    if selected_format == "wav":
+        wav_header = audio_bytes[:44]
+        audio_bytes = audio_bytes[44:]
+        assert len(wav_header) == 44
+        assert wav_header[:4] == b"RIFF"
+        assert struct.unpack("<I", wav_header[4:8]) == (0xFFFFFFFF,)
+        assert wav_header[8:16] == b"WAVEfmt "
+        assert struct.unpack("<HHIIHH", wav_header[20:36]) == (
+            1,
+            1,
+            24000,
+            48000,
+            2,
+            16,
+        )
+        assert wav_header[36:40] == b"data"
+        assert struct.unpack("<I", wav_header[40:44]) == (0xFFFFFFFF,)
+    else:
+        pass
+    assert audio_bytes == b"".join(
+        encode_pcm(samples, 24000) for samples in audio_samples
+    )
+    assert events[-1]["type"] == "speech.audio.done"
+    assert events[-1]["duration"] == pytest.approx(0.3)
+    assert events[-1]["finish_reason"] == finish_reason
+    assert events[-1]["usage"] == expected_usage
+    if usage_kind == "speech":
+        assert events[-1]["sglext"] == {"spec_tokens_details": SPEC_TOKENS_DETAILS}
+    else:
+        assert "sglext" not in events[-1]
+    assert "[DONE]" not in response.text
+    assert "x-sglang-omni-speech-id" not in response.headers
+    assert speech_client.closed is True
+    assert speech_client.aborted == []
+
+
+@pytest.mark.parametrize(
+    ("response_format", "speed", "expected_samples", "expected_duration_seconds"),
+    [("wav", 0.25, 19200, 0.8), ("pcm", 4.0, 1200, 0.05)],
+)
+def test_speech_sse_speed_changes_audio_length_and_duration(
+    response_format: Literal["wav", "pcm"],
+    speed: float,
+    expected_samples: int,
+    expected_duration_seconds: float,
+) -> None:
+    """SSE duration describes the speed-adjusted PCM and excludes the WAV header."""
+    speech_client = ScriptedStreamingSpeechClient(
+        [
+            GenerateChunk(
+                request_id="speech-speed",
+                modality="audio",
+                audio_data=[0.1] * 4800,
+                sample_rate=24000,
+                finish_reason="stop",
+            )
+        ]
+    )
+    client = TestClient(create_app(speech_client, model_name="tts"))
+
+    response = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "hello",
+            "stream_format": "sse",
+            "response_format": response_format,
+            "speed": speed,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["x-sample-rate"] == "24000"
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.iter_lines()
+        if line.startswith("data: ")
+    ]
+    audio_bytes = b"".join(base64.b64decode(event["audio"]) for event in events[:-1])
+    if response_format == "wav":
+        assert audio_bytes[:4] == b"RIFF"
+        audio_bytes = audio_bytes[44:]
+    else:
+        pass
+    assert len(audio_bytes) == expected_samples * 2
+    assert audio_bytes == encode_pcm([0.1] * expected_samples, 24000)
+    assert events[-1]["type"] == "speech.audio.done"
+    assert events[-1]["duration"] == pytest.approx(expected_duration_seconds)
+    assert events[-1]["finish_reason"] == "stop"
+    assert events[-1]["usage"] is None
+
+
+@pytest.mark.parametrize(
+    (
+        "failure",
+        "has_partial_audio",
+        "expected_message",
+        "expected_error_type",
+        "expected_status_code",
+        "expected_error_code",
+        "enable_speech_sse_named_events",
+        "expected_error_event_type",
+    ),
+    [
+        (
+            "before-audio",
+            False,
+            "vocoder failed",
+            "server_error",
+            500,
+            None,
+            False,
+            "error",
+        ),
+        (
+            "empty-audio",
+            False,
+            "No audio output generated",
+            "server_error",
+            500,
+            None,
+            False,
+            "error",
+        ),
+        (
+            "after-audio",
+            True,
+            "vocoder failed",
+            "server_error",
+            200,
+            500,
+            False,
+            "error",
+        ),
+        (
+            "sample-rate-change",
+            True,
+            "sample rate changed",
+            "server_error",
+            200,
+            500,
+            False,
+            "error",
+        ),
+        (
+            "after-audio",
+            True,
+            "vocoder failed",
+            "server_error",
+            200,
+            500,
+            True,
+            "speech.audio.error",
+        ),
+        (
+            "sample-rate-change",
+            True,
+            "sample rate changed",
+            "server_error",
+            200,
+            500,
+            True,
+            "speech.audio.error",
+        ),
+        (
+            "invalid-input",
+            False,
+            "Unsupported Qwen3-TTS CustomVoice speaker 'unknown'",
+            "BadRequestError",
+            400,
+            400,
+            False,
+            "error",
+        ),
+        (
+            "queue-full",
+            False,
+            QueueFullError.MESSAGE,
+            "server_error",
+            503,
+            None,
+            False,
+            "error",
+        ),
+    ],
+)
+def test_speech_sse_generation_errors_preserve_http_and_stream_contracts(
+    failure: Literal[
+        "before-audio",
+        "empty-audio",
+        "after-audio",
+        "sample-rate-change",
+        "invalid-input",
+        "queue-full",
+    ],
+    has_partial_audio: bool,
+    expected_message: str,
+    expected_error_type: Literal["BadRequestError", "server_error"],
+    expected_status_code: int,
+    expected_error_code: int | None,
+    enable_speech_sse_named_events: bool,
+    expected_error_event_type: Literal["error", "speech.audio.error"],
+) -> None:
+    """Failures retain HTTP errors before audio and terminal events after audio."""
+    first_chunk = GenerateChunk(
+        request_id="speech-contract",
+        modality="audio",
+        audio_data=[0.0, 0.1],
+        sample_rate=24000,
+    )
+    if failure == "before-audio":
+        chunks = [RuntimeError("vocoder failed")]
+    elif failure == "invalid-input":
+        chunks = [ValueError("Unsupported Qwen3-TTS CustomVoice speaker 'unknown'")]
+    elif failure == "queue-full":
+        chunks = [QueueFullError("backend overloaded")]
+    elif failure == "empty-audio":
+        chunks = [
+            GenerateChunk(
+                request_id="speech-contract",
+                modality="audio",
+                audio_data=[],
+                sample_rate=24000,
+                finish_reason="stop",
+            )
+        ]
+    elif failure == "after-audio":
+        chunks = [first_chunk, RuntimeError("vocoder failed")]
+    else:
+        chunks = [
+            first_chunk,
+            GenerateChunk(
+                request_id="speech-contract",
+                modality="audio",
+                audio_data=[0.2],
+                sample_rate=44100,
+            ),
+        ]
+    speech_client = ScriptedStreamingSpeechClient(chunks)
+    client = TestClient(
+        create_app(
+            speech_client,
+            model_name="tts",
+            enable_speech_sse_named_events=enable_speech_sse_named_events,
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "hello",
+            "stream": True,
+            "stream_format": "sse",
+            "response_format": "pcm",
+        },
+    )
+
+    assert response.status_code == expected_status_code
+    if has_partial_audio:
+        assert response.headers["content-type"].startswith("text/event-stream")
+        events = parse_speech_sse_events(response.text, enable_speech_sse_named_events)
+        assert [event["type"] for event in events] == [
+            "speech.audio.delta",
+            expected_error_event_type,
+        ]
+        assert base64.b64decode(events[0]["audio"]) == encode_pcm([0.0, 0.1], 24000)
+        error = events[-1]["error"]
+        assert error["partial_audio"] is True
+        assert error["action"] == "discard"
+    else:
+        assert response.headers["content-type"] == "application/json"
+        error = response.json()["error"]
+    assert expected_message in error["message"]
+    assert error["type"] == expected_error_type
+    assert error["param"] is None
+    assert error["code"] == expected_error_code
+    assert "[DONE]" not in response.text
+    assert speech_client.closed is True
+    assert len(speech_client.aborted) == (0 if failure == "empty-audio" else 1)
+
+
+@pytest.mark.parametrize("disconnect_after_audio", [False, True])
+def test_speech_sse_disconnect_aborts_generation(
+    disconnect_after_audio: bool,
+) -> None:
+    """Disconnects before or after audio must release the active request."""
+
+    async def drive() -> None:
+        if disconnect_after_audio:
+            speech_client = PrefetchedBlockingStreamingSpeechClient()
+        else:
+            speech_client = BlockingFirstAudioStreamingSpeechClient()
+        application = create_app(speech_client, model_name="tts")
+        request_bytes = json.dumps(
+            {
+                "input": "hello",
+                "stream": True,
+                "stream_format": "sse",
+                "response_format": "pcm",
+            }
+        ).encode()
+        request_received = False
+        response_started = asyncio.Event()
+        audio_sent = asyncio.Event()
+        disconnected = asyncio.Event()
+        response_bodies: list[bytes] = []
+
+        async def receive() -> Message:
+            nonlocal request_received
+            if not request_received:
+                request_received = True
+                return {
+                    "type": "http.request",
+                    "body": request_bytes,
+                    "more_body": False,
+                }
+            else:
+                await disconnected.wait()
+                return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                assert message["status"] == 200
+                response_started.set()
+            elif message["type"] == "http.response.body" and message.get("body"):
+                response_bodies.append(message["body"])
+                audio_sent.set()
+            else:
+                pass
+
+        scope = http_scope(path="/v1/audio/speech", spec_version="2.3")
+        scope["headers"] = [(b"content-type", b"application/json")]
+        response_task = asyncio.create_task(application(scope, receive, send))
+        if disconnect_after_audio:
+            await response_started.wait()
+            await audio_sent.wait()
+            disconnected.set()
+            await response_task
+        else:
+            await speech_client.started.wait()
+            disconnected.set()
+            with pytest.raises(asyncio.CancelledError):
+                await response_task
+            assert not response_started.is_set()
+
+        assert len(speech_client.aborted) == 1
+        assert b"speech.audio.done" not in b"".join(response_bodies)
+        assert b'"type": "error"' not in b"".join(response_bodies)
 
     asyncio.run(drive())
 
@@ -1981,6 +2702,7 @@ def test_speech_response_disconnect_aborts_active_request() -> None:
                 request_id="req-1",
                 response_format="wav",
                 speed=1.0,
+                output_sample_rate=None,
             )
         )
         await client.started.wait()
@@ -2797,7 +3519,7 @@ def run_chunks(
         adapter = DefaultTranscriptionAdapter()
 
     async def texts_only() -> list[str]:
-        texts, _finish_reason = await transcribe_audio_chunks(
+        chunked_result = await transcribe_audio_chunks(
             client,
             plan,
             request_id="req",
@@ -2812,7 +3534,7 @@ def run_chunks(
             condition_on_previous_text=condition_on_previous_text,
             adapter=adapter,
         )
-        return texts
+        return chunked_result.texts
 
     return asyncio.wait_for(texts_only(), timeout=10.0)
 
@@ -2856,7 +3578,7 @@ def test_chunked_transcription_reports_length_when_any_chunk_stops_there() -> No
         )
 
         plan = tiny_plan(3)
-        texts, finish_reason = await asyncio.wait_for(
+        chunked_result = await asyncio.wait_for(
             transcribe_audio_chunks(
                 ReasonClient(["stop", "length", "stop"]),
                 plan,
@@ -2874,6 +3596,8 @@ def test_chunked_transcription_reports_length_when_any_chunk_stops_there() -> No
             ),
             timeout=10.0,
         )
+        texts = chunked_result.texts
+        finish_reason = chunked_result.finish_reason
         assert texts == ["part0", "part1", "part2"]
         assert finish_reason == "length"
         response = assemble_chunked_response(
@@ -2909,7 +3633,7 @@ def test_chunked_transcription_reports_length_when_any_chunk_stops_there() -> No
         assert text_response.body == b"part0 part1 part2"
         assert text_response.headers["x-finish-reason"] == "length"
 
-        quiet_texts, quiet_reason = await asyncio.wait_for(
+        quiet_result = await asyncio.wait_for(
             transcribe_audio_chunks(
                 ReasonClient(["stop", "stop"]),
                 tiny_plan(2),
@@ -2927,6 +3651,8 @@ def test_chunked_transcription_reports_length_when_any_chunk_stops_there() -> No
             ),
             timeout=10.0,
         )
+        quiet_texts = quiet_result.texts
+        quiet_reason = quiet_result.finish_reason
         assert quiet_texts == ["part0", "part1"]
         assert quiet_reason is None
         quiet = assemble_chunked_response(
@@ -2942,6 +3668,196 @@ def test_chunked_transcription_reports_length_when_any_chunk_stops_there() -> No
         assert "x-finish-reason" not in {name.lower() for name in quiet.headers}
 
     asyncio.run(scenario())
+
+
+class SpecDetailsChunkClient:
+    """Answers each chunk request, in arrival order, with the next scripted text and statistics."""
+
+    def __init__(
+        self, responses: list[tuple[str, SpecTokensDetailsDict | None]]
+    ) -> None:
+        self.responses = responses
+        self.request_ids: list[str] = []
+
+    def health(self) -> dict[str, Any]:
+        return {"running": True}
+
+    async def completion(self, request, *, request_id, **kwargs):
+        from sglang_omni.client.types import CompletionResult
+
+        text, spec_tokens_details = self.responses[
+            len(self.request_ids) % len(self.responses)
+        ]
+        self.request_ids.append(request_id)
+        return CompletionResult(
+            request_id=request_id, text=text, spec_tokens_details=spec_tokens_details
+        )
+
+
+async def chunked_spec_tokens_details_of(
+    client: SpecDetailsChunkClient,
+    num_chunks: int,
+    *,
+    condition_on_previous_text: bool = False,
+    architectures: list[str] | None = None,
+) -> SpecTokensDetailsDict | None:
+    from sglang_omni.serve.transcription_adapters import resolve_adapter
+    from sglang_omni.serve.transcriptions import transcribe_audio_chunks
+
+    chunked_result = await asyncio.wait_for(
+        transcribe_audio_chunks(
+            client,
+            tiny_plan(num_chunks),
+            request_id="req",
+            model="asr",
+            filename=None,
+            language=None,
+            prompt=None,
+            temperature=None,
+            repetition_penalty=None,
+            max_new_tokens=None,
+            # One at a time, so the scripted responses meet the chunks in span order.
+            max_concurrent=1,
+            condition_on_previous_text=condition_on_previous_text,
+            adapter=resolve_adapter(architectures),
+        ),
+        timeout=10.0,
+    )
+    return chunked_result.spec_tokens_details
+
+
+def test_chunked_transcription_sums_its_chunks_spec_tokens_details() -> None:
+    """A chunked upload dropped every chunk's statistics; its accept length is all output tokens over all verifies, not a mean of chunk means."""
+    longer_histogram_details: SpecTokensDetailsDict = {
+        "spec_accept_rate": 1.0,
+        "spec_accept_length": 4.0,
+        "spec_num_correct_drafts": 9,
+        "spec_num_proposed_drafts": 9,
+        "spec_verify_ct": 3,
+        "spec_correct_drafts_histogram": [0, 0, 0, 3],
+    }
+
+    async def scenario() -> None:
+        # The third chunk reports none, as one that no verify decoded does.
+        summed = await chunked_spec_tokens_details_of(
+            SpecDetailsChunkClient(
+                [
+                    ("part0", SPEC_TOKENS_DETAILS),
+                    ("part1", longer_histogram_details),
+                    ("part2", None),
+                ]
+            ),
+            3,
+        )
+        assert summed == {
+            "spec_accept_rate": 0.8,
+            "spec_accept_length": 3.4,
+            "spec_num_correct_drafts": 12,
+            "spec_num_proposed_drafts": 15,
+            "spec_verify_ct": 5,
+            "spec_correct_drafts_histogram": [0, 1, 1, 3],
+        }
+        assert (
+            await chunked_spec_tokens_details_of(
+                SpecDetailsChunkClient([("part", None)]), 2
+            )
+            is None
+        )
+
+    asyncio.run(scenario())
+
+
+def test_chunked_spec_tokens_details_omit_the_rate_a_chunk_does_not_report() -> None:
+    """Under an adaptive draft width a chunk counts no proposals, so the upload cannot report a rate either."""
+    adaptive_width_details: SpecTokensDetailsDict = {
+        "spec_accept_length": 4.0,
+        "spec_num_correct_drafts": 9,
+        "spec_verify_ct": 3,
+        "spec_correct_drafts_histogram": [0, 0, 0, 3],
+    }
+
+    async def scenario() -> None:
+        summed = await chunked_spec_tokens_details_of(
+            SpecDetailsChunkClient(
+                [("part0", SPEC_TOKENS_DETAILS), ("part1", adaptive_width_details)]
+            ),
+            2,
+        )
+        assert summed == {
+            "spec_accept_length": 3.4,
+            "spec_num_correct_drafts": 12,
+            "spec_verify_ct": 5,
+            "spec_correct_drafts_histogram": [0, 1, 1, 3],
+        }
+
+    asyncio.run(scenario())
+
+
+def test_chunked_spec_tokens_details_count_a_retried_chunk_once() -> None:
+    """The transcript keeps a retried chunk's second decode, so the statistics describe that decode alone."""
+    retry_details: SpecTokensDetailsDict = {
+        "spec_accept_rate": 1.0,
+        "spec_accept_length": 4.0,
+        "spec_num_correct_drafts": 9,
+        "spec_num_proposed_drafts": 9,
+        "spec_verify_ct": 3,
+        "spec_correct_drafts_histogram": [0, 0, 0, 3],
+    }
+
+    async def scenario() -> None:
+        loop = "the decoder keeps repeating this terminal phrase " * 3
+        retried_client = SpecDetailsChunkClient(
+            [(loop, SPEC_TOKENS_DETAILS), ("clean0", retry_details)]
+        )
+        summed = await chunked_spec_tokens_details_of(
+            retried_client,
+            1,
+            condition_on_previous_text=True,
+            architectures=["WhisperForConditionalGeneration"],
+        )
+        assert retried_client.request_ids == ["req-chunk-0", "req-chunk-0-retry"]
+        assert summed == retry_details
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+@pytest.mark.parametrize("return_spec_tokens_details", [False, True])
+def test_long_audio_returns_spec_tokens_details_only_when_requested(
+    response_format: str, return_spec_tokens_details: bool
+) -> None:
+    """A long upload answered return_spec_tokens_details=true without sglext, though a short one on the same server returned it."""
+    transcription_client = SpecDetailsChunkClient([("part", SPEC_TOKENS_DETAILS)])
+    client = chunking_test_client(
+        transcription_client, architectures=["Qwen3ASRForConditionalGeneration"]
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "response_format": response_format,
+            "return_spec_tokens_details": str(return_spec_tokens_details).lower(),
+        },
+        files={"file": ("long.wav", wav_upload(2.5), "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    chunk_count = len(transcription_client.request_ids)
+    assert chunk_count > 1
+    if return_spec_tokens_details:
+        assert response.json()["sglext"] == {
+            "spec_tokens_details": {
+                "spec_accept_rate": 0.5,
+                "spec_accept_length": 2.5,
+                "spec_num_correct_drafts": 3 * chunk_count,
+                "spec_num_proposed_drafts": 6 * chunk_count,
+                "spec_verify_ct": 2 * chunk_count,
+                "spec_correct_drafts_histogram": [0, chunk_count, chunk_count],
+            }
+        }
+    else:
+        assert "sglext" not in response.json()
 
 
 def test_chunks_run_concurrently() -> None:
@@ -3733,6 +4649,32 @@ def test_transcription_endpoint_maps_unsupported_language_error_to_400() -> None
     assert "Use a supported language code" in response.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    "model_name", ["Qwen/Qwen3-ASR-1.7B", "OpenMOSS-Team/MOSS-Transcribe-Diarize"]
+)
+@pytest.mark.parametrize("temperature", [-1.0, 0.0])
+def test_transcription_temperature_is_validated_before_generation(
+    model_name: str, temperature: float
+) -> None:
+    """Negative temperature reached generation and produced length-limited nonsense."""
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(create_app(transcription_client, model_name=model_name))
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": model_name, "temperature": str(temperature)},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    if temperature < 0:
+        assert response.status_code == 422
+        assert transcription_client.requests == []
+    else:
+        assert response.status_code == 200
+        assert len(transcription_client.requests) == 1
+        assert transcription_client.requests[0].sampling.temperature == temperature
+
+
 def test_transcription_endpoint_passes_explicit_max_new_tokens() -> None:
     transcription_client = SuccessfulTranscriptionClient()
     client = TestClient(
@@ -3885,6 +4827,49 @@ def test_transcription_stream_emits_delta_done_and_sentinel() -> None:
     assert '"text":"hello world"' in body
 
 
+@pytest.mark.parametrize(
+    "endpoint", ["/v1/audio/transcriptions", "/v1/audio/translations"]
+)
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("return_spec_tokens_details", [False, True])
+def test_speech_to_text_returns_spec_tokens_details_only_when_requested(
+    endpoint: str, stream: bool, return_spec_tokens_details: bool
+) -> None:
+    client = TestClient(
+        create_app(
+            SuccessfulTranscriptionClient(spec_tokens_details=SPEC_TOKENS_DETAILS),
+            model_name="openai/whisper-large-v3",
+            supports_audio_translation=True,
+        )
+    )
+
+    response = client.post(
+        endpoint,
+        data={
+            "language": "en",
+            "stream": str(stream).lower(),
+            "return_spec_tokens_details": str(return_spec_tokens_details).lower(),
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    if stream:
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in response.iter_lines()
+            if line and line != "data: [DONE]"
+        ]
+        body = events[-1]
+        assert body["type"] == "transcript.text.done"
+    else:
+        body = response.json()
+    if return_spec_tokens_details:
+        assert body["sglext"] == {"spec_tokens_details": SPEC_TOKENS_DETAILS}
+    else:
+        assert "sglext" not in body
+
+
 def test_transcription_stream_maps_input_length_error_to_400() -> None:
     transcription_client = FailingTranscriptionClient(
         "Input length (140000 tokens) exceeds the maximum allowed length "
@@ -4014,6 +4999,1144 @@ class WhisperTimestampTranscriptionClient(SuccessfulTranscriptionClient):
         )
 
 
+class WhisperProbabilityTranscriptionClient(SuccessfulTranscriptionClient):
+    def __init__(
+        self,
+        *,
+        spec_tokens_details: SpecTokensDetailsDict | None = None,
+        no_speech_prob: float | None = 0.0125,
+        language_probability: float | None = 0.875,
+    ) -> None:
+        super().__init__(spec_tokens_details=spec_tokens_details)
+        self.no_speech_prob = no_speech_prob
+        self.language_probability = language_probability
+
+    async def completion(
+        self,
+        request: GenerateRequest,
+        *,
+        request_id: str,
+        audio_format: str = "wav",
+    ) -> CompletionResult:
+        assert audio_format == "wav"
+        self.requests.append(request)
+        return CompletionResult(
+            request_id=request_id,
+            text="hello there.",
+            spec_tokens_details=self.spec_tokens_details,
+            no_speech_prob=self.no_speech_prob,
+            language_probability=self.language_probability,
+        )
+
+    async def generate(
+        self,
+        request: GenerateRequest,
+        request_id: str | None = None,
+    ) -> AsyncIterator[GenerateChunk]:
+        self.requests.append(request)
+        resolved_request_id = request_id or "transcription-1"
+        yield GenerateChunk(
+            request_id=resolved_request_id,
+            text="hello ",
+            modality="text",
+            spec_tokens_details=self.spec_tokens_details,
+        )
+        yield GenerateChunk(
+            request_id=resolved_request_id,
+            text="there.",
+            modality="text",
+        )
+        yield GenerateChunk(
+            request_id=resolved_request_id,
+            text="hello there.",
+            modality="text",
+            finish_reason="stop",
+            no_speech_prob=self.no_speech_prob,
+            language_probability=self.language_probability,
+        )
+
+
+class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
+    async def completion(self, request, *, request_id, audio_format="wav"):
+        from sglang_omni.client.types import CompletionResult
+
+        del request_id, audio_format
+        self.requests.append(request)
+        timestamps = request.extra_params.get("return_word_timestamps", False)
+        return CompletionResult(
+            request_id="transcription-1",
+            text="<|0.00|>hello there.<|1.20|>",
+            n_best=[
+                TranscriptHypothesis(
+                    text="<|0.00|>hello there.<|1.20|>",
+                    cum_logprob=-1.25,
+                    score=-0.25,
+                    finish_reason="stop",
+                    token_ids=[50364, 10, 20, 50424],
+                    token_logprobs=[-0.1, -0.4, -0.5, -0.25],
+                    words=(
+                        [
+                            {"word": " hello", "start": 0.0, "end": 0.4},
+                            {"word": " there.", "start": 0.4, "end": 1.2},
+                        ]
+                        if timestamps
+                        else None
+                    ),
+                ),
+                TranscriptHypothesis(
+                    text="<|0.00|>hello, there.<|1.20|>",
+                    cum_logprob=-2.5,
+                    score=-0.42,
+                    finish_reason="stop",
+                    token_ids=[50364, 10, 11, 20, 50424],
+                    token_logprobs=[-0.2, -0.6, -0.7, -0.5, -0.5],
+                    words=(
+                        [
+                            {"word": " hello,", "start": 0.0, "end": 0.5},
+                            {"word": " there.", "start": 0.6, "end": 1.2},
+                        ]
+                        if timestamps
+                        else None
+                    ),
+                ),
+            ],
+            no_speech_prob=0.0125,
+            language_probability=0.875,
+        )
+
+
+class LanguageDetectingTranscriptionClient(SuccessfulTranscriptionClient):
+    def __init__(self, *, fail_detection: bool = False) -> None:
+        super().__init__()
+        self.fail_detection = fail_detection
+
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int] | None:
+        del request_id
+        return {"asr": 1}
+
+    async def completion(self, request, *, request_id, audio_format="wav"):
+        from sglang_omni.client import ClientError
+        from sglang_omni.client.types import CompletionResult
+
+        if not request.extra_params.get("detect_language"):
+            return await super().completion(
+                request, request_id=request_id, audio_format=audio_format
+            )
+        else:
+            self.requests.append(request)
+        if self.fail_detection:
+            raise ClientError("cuda out of memory")
+        else:
+            return CompletionResult(request_id=request_id, text="fr")
+
+
+def whisper_test_client(transcription_client: Any) -> TestClient:
+    return TestClient(
+        create_app(
+            transcription_client,
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {"beam_width": "5", "response_format": "verbose_json"},
+        {"return_language_probability": "true"},
+        {"stream": "true"},
+    ],
+)
+def test_whisper_transcription_without_a_language_detects_it_first(
+    form: dict[str, str],
+) -> None:
+    """An unset language was transcribed as English whatever the audio held."""
+    transcription_client = LanguageDetectingTranscriptionClient()
+
+    response = whisper_test_client(transcription_client).post(
+        "/v1/audio/transcriptions",
+        data={"model": "openai/whisper-large-v3", **form},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    detection, transcription = transcription_client.requests
+    assert detection.extra_params["detect_language"] is True
+    assert "beam_width" not in detection.extra_params
+    assert transcription.extra_params["language"] == "fr"
+    assert transcription.extra_params.get("beam_width") == (
+        5 if "beam_width" in form else None
+    )
+    assert detection.replica_bindings == transcription.replica_bindings == {"asr": 1}
+    if "response_format" in form:
+        assert response.json()["language"] == "french"
+    elif "return_language_probability" in form:
+        assert response.json()["sglext"] == {"language": "french"}
+    else:
+        pass
+
+
+def test_a_failed_language_detection_does_not_fall_back_to_english() -> None:
+    transcription_client = LanguageDetectingTranscriptionClient(fail_detection=True)
+
+    response = whisper_test_client(transcription_client).post(
+        "/v1/audio/transcriptions",
+        data={"model": "openai/whisper-large-v3"},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 500
+    assert len(transcription_client.requests) == 1
+
+
+class LanguageDetectingChunkClient(ChunkRecordingTranscriptionClient):
+    async def completion(self, request, *, request_id, audio_format="wav"):
+        from sglang_omni.client.types import CompletionResult
+
+        if not request.extra_params.get("detect_language"):
+            return await super().completion(
+                request, request_id=request_id, audio_format=audio_format
+            )
+        else:
+            self.requests.append((request_id, request))
+            return CompletionResult(request_id=request_id, text="fr")
+
+
+def test_long_audio_detects_its_language_once_on_the_first_speech() -> None:
+    import numpy as np
+
+    from sglang_omni.serve.transcription_chunking import encode_wav
+
+    rng = np.random.default_rng(0)
+    floor = rng.uniform(-3e-4, 3e-4, 16000).astype(np.float32)
+    loud = rng.uniform(-0.5, 0.5, 24000).astype(np.float32)
+    transcription_client = LanguageDetectingChunkClient()
+    client = chunking_test_client(
+        transcription_client, architectures=["WhisperForConditionalGeneration"]
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "response_format": "verbose_json"},
+        files={"file": ("long.wav", encode_wav(np.concatenate([floor, loud]), 16000))},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["language"] == "french"
+    (_, detection), *chunks = transcription_client.requests
+    assert detection.extra_params["detect_language"] is True
+    assert len(chunks) > 1
+    first_speech = min(
+        chunks, key=lambda chunk: transcription_client.chunk_index(chunk[0])
+    )
+    assert transcription_client.chunk_index(first_speech[0]) > 0
+    assert detection.prompt["audio_bytes"] == first_speech[1].prompt["audio_bytes"]
+    assert {chunk.extra_params["language"] for _, chunk in chunks} == {"fr"}
+
+
+@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+def test_beam_transcription_returns_words_for_each_hypothesis(
+    response_format: str,
+) -> None:
+    backend = WhisperBeamTranscriptionClient()
+    client = TestClient(
+        create_app(
+            backend,
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "beam_width": "2",
+            "response_format": response_format,
+            "return_word_timestamps": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+    assert response.status_code == 200
+    first, second = response.json()["sglext"]["n_best"]
+    assert first["words"][0] == {"word": " hello", "start": 0.0, "end": 0.4}
+    assert second["words"][0] == {"word": " hello,", "start": 0.0, "end": 0.5}
+    assert second["token_logprobs"] == [-0.2, -0.6, -0.7, -0.5, -0.5]
+
+
+@pytest.mark.parametrize("beam_width", [2, 16])
+def test_transcription_returns_the_n_best_in_sglext(beam_width: int) -> None:
+    transcription_client = WhisperBeamTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "beam_width": str(beam_width),
+            "beam_search_diversity_rate": "0.3",
+            "beam_search_diversity_mode": "rank",
+            "beam_search_length_penalty": "0",
+            "beam_search_early_stopping": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "hello there."
+    assert response.json()["sglext"] == {
+        "n_best": [
+            {
+                "text": "hello there.",
+                "cum_logprob": -1.25,
+                "score": -0.25,
+                "finish_reason": "stop",
+                "token_ids": [50364, 10, 20, 50424],
+                "token_logprobs": [-0.1, -0.4, -0.5, -0.25],
+            },
+            {
+                "text": "hello, there.",
+                "cum_logprob": -2.5,
+                "score": -0.42,
+                "finish_reason": "stop",
+                "token_ids": [50364, 10, 11, 20, 50424],
+                "token_logprobs": [-0.2, -0.6, -0.7, -0.5, -0.5],
+            },
+        ]
+    }
+    extra_params = transcription_client.requests[0].extra_params
+    assert extra_params["beam_width"] == beam_width
+    assert extra_params["beam_search_diversity_rate"] == 0.3
+    assert extra_params["beam_search_diversity_mode"] == "rank"
+    assert extra_params["beam_search_length_penalty"] == 0.0
+    assert extra_params["beam_search_early_stopping"] == "true"
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["/v1/audio/transcriptions", "/v1/audio/translations"]
+)
+@pytest.mark.parametrize(
+    ("form", "expected_sglext"),
+    [
+        ({}, None),
+        ({"return_no_speech_prob": "true"}, {"no_speech_prob": 0.0125}),
+        (
+            {"return_language_probability": "true"},
+            {"language_probability": 0.875, "language": "english"},
+        ),
+        (
+            {"return_no_speech_prob": "true", "return_language_probability": "true"},
+            {
+                "no_speech_prob": 0.0125,
+                "language_probability": 0.875,
+                "language": "english",
+            },
+        ),
+    ],
+)
+def test_speech_to_text_returns_start_of_transcript_probabilities_only_when_requested(
+    endpoint: str, form: dict[str, str], expected_sglext: dict[str, float] | None
+) -> None:
+    client = TestClient(
+        create_app(
+            WhisperProbabilityTranscriptionClient(),
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+            supports_audio_translation=True,
+        )
+    )
+
+    response = client.post(
+        endpoint,
+        data={"model": "openai/whisper-large-v3", "language": "en", **form},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert response.json().get("sglext") == expected_sglext
+
+
+def test_beam_transcription_returns_the_probabilities_next_to_the_n_best() -> None:
+    client = TestClient(
+        create_app(
+            WhisperBeamTranscriptionClient(),
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "openai/whisper-large-v3",
+            "beam_width": "5",
+            "return_no_speech_prob": "true",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    sglext = response.json()["sglext"]
+    assert len(sglext["n_best"]) == 2
+    assert (sglext["no_speech_prob"], sglext["language_probability"]) == (0.0125, 0.875)
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["/v1/audio/transcriptions", "/v1/audio/translations"]
+)
+@pytest.mark.parametrize("response_format", ["json", "text"])
+@pytest.mark.parametrize(
+    ("form", "expected_sglext"),
+    [
+        ({}, None),
+        ({"return_no_speech_prob": "true"}, {"no_speech_prob": 0.0125}),
+        (
+            {"return_language_probability": "true"},
+            {"language_probability": 0.875, "language": "english"},
+        ),
+        (
+            {"return_no_speech_prob": "true", "return_language_probability": "true"},
+            {
+                "no_speech_prob": 0.0125,
+                "language_probability": 0.875,
+                "language": "english",
+            },
+        ),
+    ],
+)
+def test_streaming_speech_to_text_returns_start_of_transcript_probabilities(
+    endpoint: str,
+    response_format: str,
+    form: dict[str, str],
+    expected_sglext: dict[str, float | str] | None,
+) -> None:
+    client = TestClient(
+        create_app(
+            WhisperProbabilityTranscriptionClient(),
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+            supports_audio_translation=True,
+        )
+    )
+
+    response = client.post(
+        endpoint,
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "response_format": response_format,
+            "stream": "true",
+            **form,
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    assert [event["type"] for event in events] == [
+        "transcript.text.delta",
+        "transcript.text.delta",
+        "transcript.text.done",
+    ]
+    assert events[-1]["text"] == "hello there."
+    assert events[-1].get("sglext") == expected_sglext
+
+
+def test_streaming_speech_to_text_omits_sglext_when_backend_reports_no_probabilities() -> (
+    None
+):
+    client = TestClient(
+        create_app(
+            WhisperProbabilityTranscriptionClient(
+                no_speech_prob=None, language_probability=None
+            ),
+            model_name="Qwen/Qwen3-ASR",
+            architectures=["Qwen3ASRForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "Qwen/Qwen3-ASR",
+            "stream": "true",
+            "return_no_speech_prob": "true",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    assert "sglext" not in events[-1]
+
+
+def test_streaming_speech_to_text_merges_spec_details_and_probabilities() -> None:
+    spec_details: SpecTokensDetailsDict = {
+        "spec_accept_length": 2.5,
+        "spec_num_correct_drafts": 3,
+        "spec_verify_ct": 2,
+        "spec_correct_drafts_histogram": [0, 1, 1],
+    }
+    client = TestClient(
+        create_app(
+            WhisperProbabilityTranscriptionClient(spec_tokens_details=spec_details),
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "stream": "true",
+            "return_spec_tokens_details": "true",
+            "return_no_speech_prob": "true",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.text.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    done = events[-1]
+    assert done["sglext"] == {
+        "spec_tokens_details": spec_details,
+        "no_speech_prob": 0.0125,
+        "language_probability": 0.875,
+        "language": "english",
+    }
+
+
+@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+@pytest.mark.parametrize(
+    ("form", "expected_fields"),
+    [
+        ({}, None),
+        ({"return_no_speech_prob": "true"}, ("no_speech_prob",)),
+        ({"return_language_probability": "true"}, ("language_probability",)),
+        (
+            {"return_no_speech_prob": "true", "return_language_probability": "true"},
+            ("no_speech_prob", "language_probability"),
+        ),
+    ],
+)
+def test_chunked_transcription_returns_per_chunk_probabilities(
+    response_format: str,
+    form: dict[str, str],
+    expected_fields: tuple[str, ...] | None,
+) -> None:
+    class PerChunkProbabilityClient(SuccessfulTranscriptionClient):
+        async def completion(
+            self,
+            request: GenerateRequest,
+            *,
+            request_id: str,
+            audio_format: str = "wav",
+        ) -> CompletionResult:
+            assert audio_format == "wav"
+            self.requests.append(request)
+            chunk_index = int(request_id.rsplit("-chunk-", 1)[-1])
+            return CompletionResult(
+                request_id=request_id,
+                text=f"chunk {chunk_index}",
+                no_speech_prob=0.01 * (chunk_index + 1),
+                language_probability=0.95 - 0.05 * chunk_index,
+            )
+
+    transcription_client = PerChunkProbabilityClient()
+    app = chunking_app(
+        transcription_client,
+        architectures=["WhisperForConditionalGeneration"],
+    )
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "language": "en",
+            "response_format": response_format,
+            **form,
+        },
+        files={"file": ("sample.wav", wav_upload(2.5), "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(transcription_client.requests) > 1
+    if expected_fields is None:
+        assert "sglext" not in body
+    else:
+        sglext = body["sglext"]
+        assert "no_speech_prob" not in sglext
+        assert "language_probability" not in sglext
+        if "language_probability" in expected_fields:
+            assert sglext["language"] == "english"
+        else:
+            assert "language" not in sglext
+        chunk_probabilities = sglext["chunk_probabilities"]
+        assert len(chunk_probabilities) == len(transcription_client.requests)
+        if response_format == "verbose_json":
+            assert len(body["segments"]) == len(chunk_probabilities)
+        else:
+            pass
+        for chunk_index, chunk_probability in enumerate(chunk_probabilities):
+            assert chunk_probability["end"] > chunk_probability["start"]
+            if "no_speech_prob" in expected_fields:
+                assert chunk_probability["no_speech_prob"] == pytest.approx(
+                    0.01 * (chunk_index + 1)
+                )
+            else:
+                assert "no_speech_prob" not in chunk_probability
+            if "language_probability" in expected_fields:
+                assert chunk_probability["language_probability"] == pytest.approx(
+                    0.95 - 0.05 * chunk_index
+                )
+            else:
+                assert "language_probability" not in chunk_probability
+
+
+def test_chunked_transcription_probabilities_skip_silent_chunks_and_keep_empty_decoded_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = ChunkPlan(
+        sample_rate=16000,
+        duration_s=3.0,
+        spans=[
+            ChunkSpan(
+                index=0,
+                start_sample=0,
+                end_sample=16000,
+                start_s=0.0,
+                end_s=1.0,
+                has_speech=True,
+            ),
+            ChunkSpan(
+                index=1,
+                start_sample=16000,
+                end_sample=32000,
+                start_s=1.0,
+                end_s=2.0,
+                has_speech=False,
+            ),
+            ChunkSpan(
+                index=2,
+                start_sample=32000,
+                end_sample=48000,
+                start_s=2.0,
+                end_s=3.0,
+                has_speech=True,
+            ),
+        ],
+        waveform=np.zeros(48000, dtype=np.float32),
+    )
+
+    async def fake_plan(
+        audio_bytes: bytes, chunking: ResolvedAudioChunking
+    ) -> ChunkPlan:
+        assert audio_bytes
+        assert chunking.allow_audio_chunking
+        return plan
+
+    monkeypatch.setattr(transcriptions, "plan_admitted_upload", fake_plan)
+
+    class MixedChunkClient(SuccessfulTranscriptionClient):
+        async def completion(
+            self,
+            request: GenerateRequest,
+            *,
+            request_id: str,
+            audio_format: str = "wav",
+        ) -> CompletionResult:
+            assert audio_format == "wav"
+            self.requests.append(request)
+            if request_id.endswith("-chunk-0"):
+                return CompletionResult(
+                    request_id=request_id,
+                    text="spoken part",
+                    no_speech_prob=0.02,
+                    language_probability=0.98,
+                )
+            else:
+                return CompletionResult(
+                    request_id=request_id,
+                    text="",
+                    no_speech_prob=0.96,
+                    language_probability=0.62,
+                )
+
+    app = chunking_app(
+        MixedChunkClient(),
+        architectures=["WhisperForConditionalGeneration"],
+    )
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "language": "en",
+            "response_format": "verbose_json",
+            "return_no_speech_prob": "true",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", wav_upload(2.5), "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["segments"]) == 1
+    assert body["segments"][0]["text"] == "spoken part"
+    assert body["sglext"] == {
+        "language": "english",
+        "chunk_probabilities": [
+            {
+                "start": 0.0,
+                "end": 1.0,
+                "no_speech_prob": 0.02,
+                "language_probability": 0.98,
+            },
+            {
+                "start": 2.0,
+                "end": 3.0,
+                "no_speech_prob": 0.96,
+                "language_probability": 0.62,
+            },
+        ],
+    }
+
+
+def test_streaming_and_chunked_without_language_return_detected_language_in_sglext() -> (
+    None
+):
+    class AutoDetectProbabilityClient(WhisperProbabilityTranscriptionClient):
+        async def completion(
+            self,
+            request: GenerateRequest,
+            *,
+            request_id: str,
+            audio_format: str = "wav",
+        ) -> CompletionResult:
+            if request.extra_params.get("detect_language"):
+                assert audio_format == "wav"
+                self.requests.append(request)
+                return CompletionResult(request_id=request_id, text="fr")
+            else:
+                return await super().completion(
+                    request, request_id=request_id, audio_format=audio_format
+                )
+
+    stream_client = AutoDetectProbabilityClient()
+    stream_app = create_app(
+        stream_client,
+        model_name="openai/whisper-large-v3",
+        architectures=["WhisperForConditionalGeneration"],
+    )
+    stream_response = TestClient(stream_app).post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "openai/whisper-large-v3",
+            "stream": "true",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+    assert stream_response.status_code == 200
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in stream_response.text.splitlines()
+        if line.startswith("data: ") and line != "data: [DONE]"
+    ]
+    assert events[-1]["sglext"] == {
+        "language_probability": 0.875,
+        "language": "french",
+    }
+
+    chunk_client = AutoDetectProbabilityClient()
+    chunk_app = chunking_app(
+        chunk_client,
+        architectures=["WhisperForConditionalGeneration"],
+    )
+    chunk_response = TestClient(chunk_app).post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", wav_upload(2.5), "audio/wav")},
+    )
+    assert chunk_response.status_code == 200
+    sglext = chunk_response.json()["sglext"]
+    assert sglext["language"] == "french"
+    assert len(sglext["chunk_probabilities"]) > 1
+
+
+def test_chunked_transcription_omits_empty_probability_entries_and_merges_spec_details() -> (
+    None
+):
+    spec_details: SpecTokensDetailsDict = {
+        "spec_accept_length": 2.0,
+        "spec_num_correct_drafts": 2,
+        "spec_verify_ct": 1,
+        "spec_correct_drafts_histogram": [0, 0, 1],
+    }
+    english_only_client = WhisperProbabilityTranscriptionClient(
+        spec_tokens_details=spec_details,
+        no_speech_prob=0.04,
+        language_probability=None,
+    )
+    app = chunking_app(
+        english_only_client,
+        architectures=["WhisperForConditionalGeneration"],
+    )
+    client = TestClient(app)
+
+    language_only_response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "language": "en",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", wav_upload(2.5), "audio/wav")},
+    )
+    assert language_only_response.status_code == 200
+    assert language_only_response.json()["sglext"] == {"language": "english"}
+
+    combined_response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "language": "en",
+            "return_spec_tokens_details": "true",
+            "return_no_speech_prob": "true",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", wav_upload(2.5), "audio/wav")},
+    )
+    assert combined_response.status_code == 200
+    sglext = combined_response.json()["sglext"]
+    assert sglext["language"] == "english"
+    assert sglext["spec_tokens_details"]["spec_accept_length"] == pytest.approx(2.0)
+    assert len(sglext["chunk_probabilities"]) > 1
+    assert all(
+        chunk_probability["no_speech_prob"] == pytest.approx(0.04)
+        and "language_probability" not in chunk_probability
+        for chunk_probability in sglext["chunk_probabilities"]
+    )
+
+
+def test_chunked_transcription_retry_replaces_chunk_probabilities() -> None:
+    class RetryProbabilityClient:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def completion(
+            self,
+            request: GenerateRequest,
+            *,
+            request_id: str,
+            audio_format: str = "wav",
+        ) -> CompletionResult:
+            assert request.model == "asr"
+            assert audio_format == "wav"
+            self.calls.append(request_id)
+            if request_id.endswith("-chunk-0"):
+                return CompletionResult(
+                    request_id=request_id,
+                    text="first chunk",
+                    no_speech_prob=0.01,
+                    language_probability=0.99,
+                )
+            elif request_id.endswith("-chunk-1"):
+                return CompletionResult(
+                    request_id=request_id,
+                    text="looping phrase looping phrase looping phrase ",
+                    no_speech_prob=0.45,
+                    language_probability=0.55,
+                )
+            else:
+                return CompletionResult(
+                    request_id=request_id,
+                    text="clean retry",
+                    no_speech_prob=0.03,
+                    language_probability=0.94,
+                )
+
+    retry_client = RetryProbabilityClient()
+    result = asyncio.run(
+        transcribe_audio_chunks(
+            retry_client,
+            tiny_plan(2),
+            request_id="req",
+            model="asr",
+            filename=None,
+            language="en",
+            prompt=None,
+            temperature=None,
+            repetition_penalty=None,
+            max_new_tokens=None,
+            max_concurrent=1,
+            condition_on_previous_text=True,
+            adapter=WhisperASRAdapter(),
+        )
+    )
+
+    assert retry_client.calls == ["req-chunk-0", "req-chunk-1", "req-chunk-1-retry"]
+    assert result.texts == ["first chunk", "clean retry"]
+    assert [
+        (
+            chunk_probability.start,
+            chunk_probability.end,
+            chunk_probability.no_speech_prob,
+            chunk_probability.language_probability,
+        )
+        for chunk_probability in result.chunk_probabilities
+    ] == [
+        (0.0, 0.1, 0.01, 0.99),
+        (0.1, 0.2, 0.03, 0.94),
+    ]
+
+
+def test_chunked_transcription_omits_sglext_when_backend_reports_no_probabilities() -> (
+    None
+):
+    app = chunking_app(
+        SuccessfulTranscriptionClient(),
+        architectures=["Qwen3ASRForConditionalGeneration"],
+    )
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "return_no_speech_prob": "true",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", wav_upload(2.5), "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert "sglext" not in response.json()
+
+
+def test_chunked_transcription_text_format_accepts_probability_flags() -> None:
+    app = chunking_app(
+        WhisperProbabilityTranscriptionClient(),
+        architectures=["WhisperForConditionalGeneration"],
+    )
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "asr",
+            "language": "en",
+            "response_format": "text",
+            "return_no_speech_prob": "true",
+            "return_language_probability": "true",
+        },
+        files={"file": ("sample.wav", wav_upload(2.5), "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "hello there." in response.text
+
+
+def test_client_default_stream_builder_extracts_float_probabilities() -> None:
+    valid_chunk = Client.default_stream_builder(
+        "req-1",
+        StreamMessage(
+            request_id="req-1",
+            from_stage="asr",
+            chunk={
+                "text": "hello",
+                "no_speech_prob": 0.05,
+                "language_probability": 0.91,
+            },
+        ),
+    )
+    assert valid_chunk.no_speech_prob == pytest.approx(0.05)
+    assert valid_chunk.language_probability == pytest.approx(0.91)
+
+    invalid_chunk = Client.default_stream_builder(
+        "req-2",
+        StreamMessage(
+            request_id="req-2",
+            from_stage="asr",
+            chunk={
+                "text": "hello",
+                "no_speech_prob": "not-a-float",
+                "language_probability": 1,
+            },
+        ),
+    )
+    assert invalid_chunk.no_speech_prob is None
+    assert invalid_chunk.language_probability is None
+
+
+@pytest.mark.parametrize(
+    ("hypothesis_payload", "expected_token_ids", "expected_token_logprobs"),
+    [
+        (
+            {
+                "text": "hello",
+                "cum_logprob": -0.5,
+                "score": -0.25,
+                "finish_reason": "stop",
+                "token_ids": [101, 50257],
+                "token_logprobs": [-0.3, -0.2],
+            },
+            [101, 50257],
+            [-0.3, -0.2],
+        ),
+        (
+            {
+                "text": "hello",
+                "cum_logprob": -0.5,
+                "score": -0.25,
+                "finish_reason": "stop",
+            },
+            [],
+            [],
+        ),
+    ],
+    ids=["with_token_logprobs", "legacy_server_without_token_logprobs"],
+)
+def test_client_default_result_builder_decodes_n_best_token_logprobs(
+    hypothesis_payload: dict[str, object],
+    expected_token_ids: list[int],
+    expected_token_logprobs: list[float],
+) -> None:
+    stage_result = {
+        "text": "hello",
+        "n_best": [hypothesis_payload],
+    }
+
+    chunk = Client.default_result_builder("transcription-2", stage_result)
+
+    assert chunk.n_best == [
+        TranscriptHypothesis(
+            text="hello",
+            cum_logprob=-0.5,
+            score=-0.25,
+            finish_reason="stop",
+            token_ids=expected_token_ids,
+            token_logprobs=expected_token_logprobs,
+        )
+    ]
+    protocol_hypothesis = TranscriptionHypothesis.model_validate(hypothesis_payload)
+    assert protocol_hypothesis.token_ids == expected_token_ids
+    assert protocol_hypothesis.token_logprobs == expected_token_logprobs
+
+
+@pytest.mark.parametrize(
+    "form,upload,architectures,message",
+    [
+        (
+            {"stream": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "final transcripts only",
+        ),
+        ({}, None, ["WhisperForConditionalGeneration"], "split into chunks"),
+        (
+            {"beam_width": "1", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"response_format": "text", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"response_format": "srt", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"beam_width": "17"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "at most 16",
+        ),
+        (
+            {"temperature": "0.7"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "needs temperature 0",
+        ),
+        (
+            {},
+            b"RIFF",
+            ["MossTranscribeDiarizeForConditionalGeneration"],
+            "beam-search capability",
+        ),
+    ],
+)
+def test_transcription_rejects_beam_requests_it_cannot_serve(
+    form: dict[str, str],
+    upload: bytes | None,
+    architectures: list[str],
+    message: str,
+) -> None:
+    transcription_client = WhisperBeamTranscriptionClient()
+    app = chunking_app(
+        transcription_client,
+        architectures=architectures,
+        max_concurrent_long_audio_requests=1,
+    )
+    # A full long-audio slot must not turn the 400 into a 503 that the caller retries.
+    app.state.long_audio_admission.active = app.state.long_audio_admission.limit
+    client = TestClient(app)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "beam_width": "5", **form},
+        files={
+            "file": (
+                "sample.wav",
+                wav_upload(2.5) if upload is None else upload,
+                "audio/wav",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+    assert message in response.json()["detail"]
+    assert transcription_client.requests == []
+
+
 def test_transcription_srt_returns_whisper_timestamp_segments() -> None:
     transcription_client = WhisperTimestampTranscriptionClient()
     client = TestClient(
@@ -4026,7 +6149,11 @@ def test_transcription_srt_returns_whisper_timestamp_segments() -> None:
 
     response = client.post(
         "/v1/audio/transcriptions",
-        data={"model": "openai/whisper-large-v3", "response_format": "srt"},
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "response_format": "srt",
+        },
         files={"file": ("sample.wav", b"RIFF", "audio/wav")},
     )
 
@@ -4084,6 +6211,138 @@ def test_transcription_srt_returns_diarized_segments() -> None:
         "00:00:01,300 --> 00:00:03,000\n"
         "[S02]bye.\n\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("form_fields", "expected_keyterms", "expected_applied_keyterms"),
+    [
+        ({}, None, None),
+        ({"keyterms": json.dumps([" RadixArk ", "赵晨阳"])}, ["RadixArk", "赵晨阳"], 2),
+        (
+            {
+                "keyterms": json.dumps(["SGLang"]),
+                "response_format": "verbose_json",
+            },
+            ["SGLang"],
+            1,
+        ),
+        ({"keyterms[]": ["RadixArk", "SGLang"]}, ["RadixArk", "SGLang"], 2),
+    ],
+)
+def test_moss_transcription_forwards_keyterms_and_reports_how_many_applied(
+    form_fields: dict[str, str | list[str]],
+    expected_keyterms: list[str] | None,
+    expected_applied_keyterms: int | None,
+) -> None:
+    """Clients detect a server without keyterms by applied_keyterms being absent."""
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="moss-transcribe-diarize",
+            architectures=["MossTranscribeDiarizeForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "moss-transcribe-diarize", **form_fields},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert (
+        transcription_client.requests[0].extra_params.get("keyterms")
+        == expected_keyterms
+    )
+    assert response.json().get("applied_keyterms") == expected_applied_keyterms
+
+
+def test_streamed_moss_transcription_forwards_keyterms() -> None:
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="moss-transcribe-diarize",
+            architectures=["MossTranscribeDiarizeForConditionalGeneration"],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "moss-transcribe-diarize",
+            "stream": "true",
+            "keyterms": json.dumps(["SGLang"]),
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 200
+    assert transcription_client.requests[0].extra_params["keyterms"] == ["SGLang"]
+
+
+@pytest.mark.parametrize(
+    ("architecture", "form_fields", "detail"),
+    [
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": "RadixArk"},
+            "JSON array",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": '["SGLang", 7]'},
+            "non-empty",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms[]": ["SGLang", " "]},
+            "non-empty",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": json.dumps([f"term{index}" for index in range(21)])},
+            "the limit is 20",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms[]": ["x" * 31]},
+            "longer than 30 characters",
+        ),
+        (
+            "MossTranscribeDiarizeForConditionalGeneration",
+            {"keyterms": '["SGLang"]', "keyterms[]": ["RadixArk"]},
+            "not both",
+        ),
+        (
+            "WhisperForConditionalGeneration",
+            {"keyterms": '["SGLang"]'},
+            "takes hotwords",
+        ),
+    ],
+)
+def test_transcription_rejects_keyterms_before_inference(
+    architecture: str, form_fields: dict[str, str | list[str]], detail: str
+) -> None:
+    transcription_client = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            transcription_client,
+            model_name="asr",
+            architectures=[architecture],
+        )
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", **form_fields},
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+
+    assert response.status_code == 400
+    assert detail in response.json()["detail"]
+    assert transcription_client.requests == []
 
 
 def test_transcription_subtitle_format_requires_model_timestamps() -> None:
@@ -4442,3 +6701,105 @@ def test_speech_empty_generation_error_allows_next_request(stream: bool) -> None
     response = client.post("/v1/audio/speech", json=body)
     assert response.status_code == 200
     assert response.content
+
+
+@pytest.mark.parametrize(
+    ("output_sample_rate", "transport", "response_format", "sample_count"),
+    [
+        (None, "buffered", "wav", 24001),
+        (24000, "audio", "pcm", 24001),
+        (8000, "buffered", "pcm", 24001),
+        (8000, "audio", "wav", 24001),
+        (8000, "sse", "pcm", 24001),
+        (44100, "buffered", "wav", 24001),
+        (44100, "audio", "pcm", 24001),
+        (44100, "sse", "wav", 24001),
+        (7350, "audio", "pcm", 24),
+        (7350, "sse", "wav", 24),
+    ],
+)
+def test_speech_output_sample_rate_matches_buffered_and_streamed_audio(
+    output_sample_rate: int | None,
+    transport: Literal["buffered", "audio", "sse"],
+    response_format: Literal["pcm", "wav"],
+    sample_count: int,
+) -> None:
+    """Chunk boundaries and cumulative terminal audio must not change the resampled output."""
+    audio = np.linspace(-0.5, 0.5, sample_count, dtype=np.float32)
+    speech_client = FixedSpeechClient(audio)
+    client = TestClient(create_app(speech_client, model_name="tts"))
+    payload = {
+        "input": "Hello.",
+        "response_format": response_format,
+        "sample_rate": output_sample_rate,
+        "stream": transport != "buffered",
+        "stream_format": "sse" if transport == "sse" else "audio",
+    }
+    response = client.post("/v1/audio/speech", json=payload)
+    sample_rate = output_sample_rate or 24000
+    assert response.status_code == 200, response.text
+    assert response.headers["x-sample-rate"] == str(sample_rate)
+    expected_pcm = encode_audio(
+        audio, response_format="pcm", output_sample_rate=output_sample_rate
+    ).audio_bytes
+    if transport == "sse":
+        events = parse_speech_sse_events(response.text, False)
+        assert events[-1]["type"] == "speech.audio.done"
+        assert events[-1]["duration"] == round(len(expected_pcm) / (2 * sample_rate), 3)
+        audio_bytes = b"".join(
+            base64.b64decode(event["audio"]) for event in events[:-1]
+        )
+    else:
+        audio_bytes = response.content
+    if response_format == "wav":
+        assert audio_bytes[:4] == b"RIFF"
+        assert struct.unpack("<I", audio_bytes[24:28]) == (sample_rate,)
+        audio_bytes = audio_bytes[44:]
+    else:
+        pass
+    assert audio_bytes == expected_pcm
+    assert len(audio_bytes) == round(sample_count * sample_rate / 24000) * 2
+
+
+@pytest.mark.parametrize(
+    ("response_format", "sample_rate"),
+    [("wav", 1), ("wav", "16000"), ("wav", True), ("wav", 192001), ("flac", 65536)],
+)
+def test_speech_rejects_invalid_output_sample_rate_before_generation(
+    response_format: Literal["wav", "flac"],
+    sample_rate: int | str | bool,
+) -> None:
+    speech_client = FixedSpeechClient(np.zeros(2400, dtype=np.float32))
+    client = TestClient(create_app(speech_client, model_name="tts"))
+    response = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "Hello.",
+            "response_format": response_format,
+            "sample_rate": sample_rate,
+        },
+    )
+    assert response.status_code == 400
+    assert speech_client.requests == []
+
+
+def test_resampled_stream_rate_change_fails_before_first_output() -> None:
+    """A source-rate change while the resampler still buffers audio must fail the request, not flush or record success."""
+    first = GenerateChunk(
+        request_id="resampled-error", audio_data=[0.1] * 24, sample_rate=24000
+    )
+    terminal = GenerateChunk(
+        request_id="resampled-error", audio_data=[0.1] * 24, sample_rate=16000
+    )
+    speech_client = ScriptedStreamingSpeechClient([first, terminal])
+    app = create_app(speech_client, model_name="tts")
+    client = TestClient(app)
+    response = client.post(
+        "/v1/audio/speech",
+        json={"input": "Hello.", "stream": True, "sample_rate": 8000},
+    )
+    assert response.status_code == 500
+    assert response.json()["error"]["type"] == "server_error"
+    assert speech_client.closed is True
+    assert len(speech_client.aborted) == 1
+    assert app.state.speech_stream_outcomes.get(speech_client.aborted[0]) is None

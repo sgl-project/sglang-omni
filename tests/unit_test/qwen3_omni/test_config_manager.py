@@ -11,6 +11,7 @@ from sglang_omni.config import build_stage_placement_plan, resolve_stage_factory
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.qwen3_omni import config as qwen3_omni_config
 from sglang_omni.models.qwen3_omni.config import (
+    TALKER_START_MIN_CHUNKS,
     Qwen3OmniPipelineConfig,
     Qwen3OmniSpeechColocatedPipelineConfig,
     Qwen3OmniSpeechPipelineConfig,
@@ -211,33 +212,27 @@ def test_qwen3_omni_talker_stage_env_defaults(
     is_rocm: bool,
     expected_env: dict[str, str],
 ) -> None:
-    """The talker stage disables aiter greedy sampling on ROCm only."""
+    """The talker stage disables aiter greedy sampling on ROCm only, and only the
+    colocated thinker runs at below-normal MPS client priority."""
     monkeypatch.setattr(qwen3_omni_config.current_platform, "is_rocm", lambda: is_rocm)
 
-    for config_cls in (
-        Qwen3OmniSpeechPipelineConfig,
-        Qwen3OmniSpeechColocatedPipelineConfig,
+    for config_cls, thinker_env in (
+        (Qwen3OmniSpeechPipelineConfig, {}),
+        (Qwen3OmniSpeechColocatedPipelineConfig, {"CUDA_MPS_CLIENT_PRIORITY": "1"}),
     ):
         config = config_cls(model_path="dummy")
 
         assert make_stage(config, "talker_ar").env == expected_env
-        assert make_stage(config, "thinker").env == {}
+        assert make_stage(config, "thinker").env == thinker_env
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_talker_start_topology_reaches_bootstrap(monkeypatch, enabled):
+def test_colocated_one_chunk_start_reaches_bootstrap(monkeypatch):
     from sglang.srt import runtime_context
 
     from sglang_omni.models.qwen3_omni import bootstrap, stages
 
     manager = ConfigManager(Qwen3OmniSpeechColocatedPipelineConfig(model_path="dummy"))
-    config = manager.merge_config(
-        {
-            "talker_ar.factory.enable_talker_start_topology": enabled,
-            "talker_ar.factory.enable_partial_start": True,
-            "talker_ar.engine.disable_cuda_graph": True,
-        }
-    )
+    config = manager.merge_config({"talker_ar.engine.disable_cuda_graph": True})
     args = resolve_stage_factory_args(make_stage(config, "talker_ar"), config)
     monkeypatch.setattr(stages, "avail_gpu_mem", lambda *_: 0)
     monkeypatch.setattr(stages, "get_process_gpu_memory_bytes", lambda *_: 0)
@@ -251,9 +246,8 @@ def test_talker_start_topology_reaches_bootstrap(monkeypatch, enabled):
         lambda: SimpleNamespace(mem_fraction_static=0.5),
     )
     received = stages.create_talker_ar_executor_from_config(**args)
-    assert received["enable_talker_start_topology"] is enabled
     assert received["enable_partial_start"] is True
-    assert received["partial_start_min_chunks"] == 5
+    assert received["partial_start_min_chunks"] == TALKER_START_MIN_CHUNKS
 
 
 @pytest.mark.parametrize(

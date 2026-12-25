@@ -39,6 +39,14 @@ from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.utils import channels_last_conv, snake_beta
 from sglang_omni.utils.channels_last_conv import channels_last_weight
+from tests.unit_test.fixtures.qwen3_tts_codec import (
+    CausalConv,
+    CausalTransConv,
+    Decoder,
+    Transformer,
+    TransformerLayer,
+    full_transformer,
+)
 
 if find_spec("cutlass") is not None:
     from sglang_omni.models.qwen3_tts.cutedsl.conv1d import pointwise_conv
@@ -128,269 +136,6 @@ def test_codec_arena_index_ring_survives_queued_copies() -> None:
             actual.append(arena.stage_index([index % 5]).clone())
     stream.synchronize()
     assert [int(index.item()) for index in actual] == [index % 5 for index in range(12)]
-
-
-class CausalConv(nn.Module):
-    def __init__(
-        self,
-        in_channels: int,
-        out_channels: int,
-        kernel_size: int,
-        *,
-        dilation: int = 1,
-        groups: int = 1,
-    ) -> None:
-        super().__init__()
-        self.conv = nn.Conv1d(
-            in_channels,
-            out_channels,
-            kernel_size,
-            dilation=dilation,
-            groups=groups,
-        )
-        self.padding = (kernel_size - 1) * dilation
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.conv(F.pad(hidden_states, (self.padding, 0))).contiguous()
-
-
-class CausalTransConv(nn.Module):
-    def __init__(
-        self,
-        in_channels: int,
-        out_channels: int,
-        kernel_size: int,
-        stride: int,
-    ) -> None:
-        super().__init__()
-        self.conv = nn.ConvTranspose1d(
-            in_channels, out_channels, kernel_size, stride=stride
-        )
-        self.right_pad = kernel_size - stride
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        output = self.conv(hidden_states)
-        return output[..., : -self.right_pad] if self.right_pad else output
-
-
-class RotaryEmbedding(nn.Module):
-    def __init__(self, head_dim: int) -> None:
-        super().__init__()
-        self.head_dim = head_dim
-
-    def forward(
-        self, hidden_states: torch.Tensor, position_ids: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        del hidden_states
-        frequencies = position_ids.to(torch.float32).unsqueeze(-1)
-        frequencies = frequencies / torch.arange(
-            1, self.head_dim // 2 + 1, device=position_ids.device
-        )
-        embeddings = torch.cat((frequencies, frequencies), dim=-1)
-        return embeddings.cos(), embeddings.sin()
-
-
-class Attention(nn.Module):
-    def __init__(self, hidden_size: int, head_dim: int, window_size: int) -> None:
-        super().__init__()
-        self.head_dim = head_dim
-        self.num_key_value_groups = 2
-        self.scaling = head_dim**-0.5
-        self.sliding_window = window_size
-        self.q_proj = nn.Linear(hidden_size, hidden_size, bias=False)
-        self.k_proj = nn.Linear(hidden_size, hidden_size // 2, bias=False)
-        self.v_proj = nn.Linear(hidden_size, hidden_size // 2, bias=False)
-        self.o_proj = nn.Linear(hidden_size, hidden_size, bias=False)
-        self.q_norm = nn.Identity()
-        self.k_norm = nn.Identity()
-
-
-class TransformerLayer(nn.Module):
-    def __init__(self, hidden_size: int, head_dim: int, window_size: int) -> None:
-        super().__init__()
-        self.input_layernorm = nn.LayerNorm(hidden_size)
-        self.self_attn = Attention(hidden_size, head_dim, window_size)
-        self.self_attn_layer_scale = nn.Identity()
-        self.post_attention_layernorm = nn.LayerNorm(hidden_size)
-        self.mlp = nn.Sequential(
-            nn.Linear(hidden_size, hidden_size * 2),
-            nn.GELU(),
-            nn.Linear(hidden_size * 2, hidden_size),
-        )
-        self.mlp_layer_scale = nn.Identity()
-
-
-class Transformer(nn.Module):
-    def __init__(self, latent_dim: int = 2, hidden_size: int = 4) -> None:
-        super().__init__()
-        self.input_proj = nn.Linear(latent_dim, hidden_size)
-        self.layers = nn.ModuleList([TransformerLayer(hidden_size, 2, 4)])
-        self.norm = nn.LayerNorm(hidden_size)
-        self.output_proj = nn.Linear(hidden_size, latent_dim)
-        self.rotary_emb = RotaryEmbedding(2)
-        self.window_size = 4
-
-
-class Quantizer(nn.Module):
-    def __init__(self) -> None:
-        super().__init__()
-        self.register_buffer("scale", torch.tensor(1 / 16))
-
-    def decode(self, codes: torch.Tensor) -> torch.Tensor:
-        return codes[:, :2].to(self.scale.dtype) * self.scale
-
-
-class SnakeBeta(nn.Module):
-    def __init__(self, channels: int) -> None:
-        super().__init__()
-        self.alpha = nn.Parameter(torch.randn(channels) * 0.1)
-        self.beta = nn.Parameter(torch.randn(channels) * 0.1)
-        self.no_div_by_zero = 1e-9
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        alpha = torch.exp(self.alpha).view(1, -1, 1)
-        beta = torch.exp(self.beta).view(1, -1, 1)
-        return hidden_states + torch.sin(hidden_states * alpha).pow(2) / (
-            beta + self.no_div_by_zero
-        )
-
-
-class ConvNeXt(nn.Module):
-    def __init__(self, channels: int) -> None:
-        super().__init__()
-        self.dwconv = CausalConv(channels, channels, 7, groups=channels)
-        self.norm = nn.LayerNorm(channels)
-        self.pwconv1 = nn.Linear(channels, channels * 4)
-        self.act = nn.GELU()
-        self.pwconv2 = nn.Linear(channels * 4, channels)
-        self.gamma = nn.Parameter(torch.full((channels,), 1e-3))
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        residual = hidden_states
-        hidden_states = self.dwconv(hidden_states).permute(0, 2, 1)
-        hidden_states = self.pwconv2(self.act(self.pwconv1(self.norm(hidden_states))))
-        hidden_states = self.gamma * hidden_states
-        return residual + hidden_states.permute(0, 2, 1)
-
-
-class ResidualUnit(nn.Module):
-    def __init__(self, channels: int, dilation: int) -> None:
-        super().__init__()
-        self.act1 = SnakeBeta(channels)
-        self.conv1 = CausalConv(channels, channels, 7, dilation=dilation)
-        self.act2 = SnakeBeta(channels)
-        self.conv2 = CausalConv(channels, channels, 1)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        residual = hidden_states
-        hidden_states = self.conv1(self.act1(hidden_states))
-        hidden_states = self.conv2(self.act2(hidden_states))
-        return hidden_states + residual
-
-
-class DecoderBlock(nn.Module):
-    def __init__(self, in_channels: int, out_channels: int) -> None:
-        super().__init__()
-        self.block = nn.ModuleList(
-            [
-                SnakeBeta(in_channels),
-                CausalTransConv(in_channels, out_channels, 4, 2),
-                ResidualUnit(out_channels, 1),
-                ResidualUnit(out_channels, 3),
-                ResidualUnit(out_channels, 9),
-            ]
-        )
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        for module in self.block:
-            hidden_states = module(hidden_states)
-        return hidden_states
-
-
-class Decoder(nn.Module):
-    total_upsample = 4
-
-    def __init__(self, block_channels: tuple[int, int] = (8, 4)) -> None:
-        super().__init__()
-        in_channels, out_channels = block_channels
-        self.quantizer = Quantizer()
-        self.pre_conv = CausalConv(2, 2, 3)
-        self.pre_transformer = Transformer()
-        self.upsample = nn.ModuleList(
-            [nn.ModuleList([CausalTransConv(2, 2, 2, 2), ConvNeXt(2)])]
-        )
-        self.decoder = nn.ModuleList(
-            [
-                CausalConv(2, in_channels, 7),
-                DecoderBlock(in_channels, out_channels),
-                SnakeBeta(out_channels),
-                CausalConv(out_channels, 1, 7),
-            ]
-        )
-
-    def forward(self, codes: torch.Tensor) -> torch.Tensor:
-        hidden_states = self.quantizer.decode(codes)
-        hidden_states = self.pre_conv(hidden_states).transpose(1, 2)
-        hidden_states = full_transformer(self.pre_transformer, hidden_states).permute(
-            0, 2, 1
-        )
-        return self.conv_stack(hidden_states)
-
-    def conv_stack(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        for modules in self.upsample:
-            for module in modules:
-                hidden_states = module(hidden_states)
-        for module in self.decoder:
-            hidden_states = module(hidden_states)
-        return hidden_states.clamp(min=-1, max=1)
-
-
-def full_transformer(
-    transformer: Transformer, hidden_states: torch.Tensor
-) -> torch.Tensor:
-    hidden_states = transformer.input_proj(hidden_states)
-    length = int(hidden_states.shape[1])
-    positions = torch.arange(length, device=hidden_states.device)
-    cos, sin = transformer.rotary_emb(hidden_states, positions.unsqueeze(0))
-    for layer in transformer.layers:
-        residual = hidden_states
-        normalized = layer.input_layernorm(hidden_states)
-        attention = layer.self_attn
-        shape = normalized.shape[:-1]
-        query = attention.q_proj(normalized).view(*shape, -1, 2).transpose(1, 2)
-        key = attention.k_proj(normalized).view(*shape, -1, 2).transpose(1, 2)
-        value = attention.v_proj(normalized).view(*shape, -1, 2).transpose(1, 2)
-
-        def rotate_half(item: torch.Tensor) -> torch.Tensor:
-            first, second = item.chunk(2, dim=-1)
-            return torch.cat((-second, first), dim=-1)
-
-        rope_cos = cos.unsqueeze(1)
-        rope_sin = sin.unsqueeze(1)
-        query = query * rope_cos + rotate_half(query) * rope_sin
-        key = key * rope_cos + rotate_half(key) * rope_sin
-        key = key.repeat_interleave(attention.num_key_value_groups, dim=1)
-        value = value.repeat_interleave(attention.num_key_value_groups, dim=1)
-        scores = torch.matmul(query, key.transpose(2, 3)) * attention.scaling
-        key_positions = positions.unsqueeze(0)
-        query_positions = positions.unsqueeze(1)
-        allowed = key_positions <= query_positions
-        allowed &= key_positions > query_positions - attention.sliding_window
-        scores = scores.masked_fill(
-            ~allowed.view(1, 1, length, length),
-            torch.finfo(scores.dtype).min,
-        )
-        probabilities = F.softmax(scores, dim=-1, dtype=torch.float32).to(query)
-        attended = torch.matmul(probabilities, value)
-        attended = attended.transpose(1, 2).reshape(*shape, -1)
-        hidden_states = residual + layer.self_attn_layer_scale(
-            attention.o_proj(attended)
-        )
-        residual = hidden_states
-        hidden_states = layer.post_attention_layernorm(hidden_states)
-        hidden_states = layer.mlp(hidden_states)
-        hidden_states = residual + layer.mlp_layer_scale(hidden_states)
-    return transformer.output_proj(transformer.norm(hidden_states))
 
 
 @pytest.mark.parametrize("partitions", [[9], [1] * 9, [1, 8], [8, 1], [3, 2, 4]])
@@ -1117,6 +862,24 @@ def make_arena(
     return incremental, arena
 
 
+def test_codec_state_arena_never_hands_out_reserved_slots() -> None:
+    arena = Qwen3TTSCodecStateArena(
+        Qwen3TTSIncrementalDecoder(Decoder()),
+        num_slots=2,
+        reserved_slots=3,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+
+    assert [arena.acquire(), arena.acquire(), arena.acquire()] == [0, 1, None]
+    assert list(arena.reserved_slots) == [2, 3, 4]
+    assert arena.scratch_slot == 5
+    assert arena.describe()["slots"] == 2
+    arena.release(1)
+    arena.retire(3)
+    assert arena.active_slots() == 1
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not current_platform.is_npu(), reason="Ascend NPU is required")
 def test_codec_state_arena_stages_indices_on_npu() -> None:
@@ -1410,7 +1173,7 @@ def test_first_decode_from_its_reach_matches_the_whole_reference(
     )
 
 
-@pytest.fixture(params=("cuda", "npu"))
+@pytest.fixture(params=("cuda", "npu", "xpu"))
 def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
     if request.param == "npu":
         if not current_platform.is_npu():
@@ -1427,8 +1190,13 @@ def codec_graph_device(request: pytest.FixtureRequest) -> torch.device:
             )
         )
         torch.npu.config.allow_internal_format = False
+    elif request.param == "xpu":
+        if not current_platform.is_xpu():
+            pytest.skip("XPU platform is required")
+        else:
+            pass
     else:
-        if not current_platform.is_cuda():
+        if current_platform.device_type != "cuda":
             pytest.skip("CUDA platform is required")
         else:
             pass
@@ -1585,10 +1353,12 @@ def test_incremental_codec_cuda_graph_alternates_shared_pool_keys(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_incremental_codec_cuda_graph_runners_alternate_in_one_pool() -> None:
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
+def test_incremental_codec_cuda_graph_runners_alternate_in_one_pool(
+    codec_graph_device: torch.device,
+) -> None:
     torch.manual_seed(19)
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = codec_graph_device
     decoder = Decoder().to(device).eval()
     incremental = Qwen3TTSIncrementalDecoder(decoder)
     arena = Qwen3TTSCodecStateArena(
@@ -1636,7 +1406,7 @@ def test_incremental_codec_cuda_graph_runners_alternate_in_one_pool() -> None:
         expected = incremental.decode(codes, eager_state)
         waveform = runner.decode_slots(codes, slots)
         assert waveform is not None
-        torch.cuda.synchronize(device)
+        torch.get_device_module(device).synchronize(device)
         torch.testing.assert_close(waveform, expected, rtol=2e-4, atol=2e-5)
     graph_state = arena.gather(slots)
     for graph_mapping, eager_mapping in zip(
@@ -1767,8 +1537,10 @@ def test_incremental_decoder_routes_only_precompiled_shapes_to_the_kernel(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_arena_bound_graph_replays_match_eager_and_advance_the_arena() -> None:
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
+def test_arena_bound_graph_replays_match_eager_and_advance_the_arena(
+    codec_graph_device: torch.device,
+) -> None:
     """A captured graph gathers, decodes and scatters arena rows exactly like the eager path."""
     from sglang_omni.models.qwen3_tts.codec_state_arena import Qwen3TTSCodecStateArena
     from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
@@ -1776,7 +1548,7 @@ def test_arena_bound_graph_replays_match_eager_and_advance_the_arena() -> None:
     )
 
     torch.manual_seed(7)
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = codec_graph_device
     decoder = Decoder().to(device)
     incremental = Qwen3TTSIncrementalDecoder(decoder)
     arena = Qwen3TTSCodecStateArena(
@@ -1814,7 +1586,7 @@ def test_arena_bound_graph_replays_match_eager_and_advance_the_arena() -> None:
         waveform = runner.decode_slots(codes[..., i : i + 2], slots)
         assert waveform is not None
         actual.append(waveform.clone())
-    torch.cuda.synchronize()
+    torch.get_device_module(device).synchronize()
     torch.testing.assert_close(
         torch.cat(actual, dim=-1), expected, rtol=2e-4, atol=2e-5
     )
@@ -1835,7 +1607,7 @@ def test_arena_bound_graph_replays_match_eager_and_advance_the_arena() -> None:
     # lands on scratch
     single = runner.decode_slots(codes[:1, :, :2], slots[:1])
     assert single is not None and single.shape[0] == 1
-    torch.cuda.synchronize()
+    torch.get_device_module(device).synchronize()
     assert arena.gather(slots).frame_positions.tolist() == [8, 6]
     scratch_pools = (
         *arena.storage.conv_histories.values(),
@@ -2152,9 +1924,9 @@ def test_decoder_keeps_the_channels_first_path_off_the_cuda_platform(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
 def test_windowed_replays_match_one_eager_decode_and_its_arena_state(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, codec_graph_device: torch.device
 ) -> None:
     """A bootstrap split across captured windows, with one window replayed twice, leaves
     the waveform and every arena row where a single eager decode of the width would."""
@@ -2169,7 +1941,7 @@ def test_windowed_replays_match_one_eager_decode_and_its_arena_state(
 
     torch.manual_seed(23)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = codec_graph_device
     decoder = Decoder().to(device).eval()
     incremental = Qwen3TTSIncrementalDecoder(decoder)
     arena = Qwen3TTSCodecStateArena(
@@ -2229,7 +2001,7 @@ def test_windowed_replays_match_one_eager_decode_and_its_arena_state(
     deltas, waveform = scheduler.decode_incremental_windows(
         codes, plans, batch, runner, split
     )
-    torch.cuda.synchronize(device)
+    torch.get_device_module(device).synchronize(device)
 
     assert runner.stats()["runtime"]["replays"] == 4
     torch.testing.assert_close(waveform, eager_waveform[:, 0])
@@ -2255,13 +2027,13 @@ def test_windowed_replays_match_one_eager_decode_and_its_arena_state(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
 def test_tail_graph_replays_match_eager_tail_decodes_and_reuse_their_buffers(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, codec_graph_device: torch.device
 ) -> None:
     torch.manual_seed(43)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = codec_graph_device
     decoder = Decoder().to(device).eval()
     incremental = Qwen3TTSIncrementalDecoder(decoder)
     arena = Qwen3TTSCodecStateArena(
@@ -2297,7 +2069,7 @@ def test_tail_graph_replays_match_eager_tail_decodes_and_reuse_their_buffers(
 
         waveform = runner.decode_slots(codes, slots, valid_frames=widths)
         assert waveform is not None
-        torch.cuda.synchronize(device)
+        torch.get_device_module(device).synchronize(device)
         torch.testing.assert_close(waveform, expected, rtol=2e-4, atol=2e-5)
         graph_state = arena.gather(slots)
         eager_state = arena.gather(reference_slots)
@@ -2313,9 +2085,11 @@ def test_tail_graph_replays_match_eager_tail_decodes_and_reuse_their_buffers(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
-def test_tail_graph_runner_keeps_only_widths_that_hold_a_tail() -> None:
-    device = torch.device("cuda", torch.cuda.current_device())
+@pytest.mark.parametrize("codec_graph_device", ("cuda", "xpu"), indirect=True)
+def test_tail_graph_runner_keeps_only_widths_that_hold_a_tail(
+    codec_graph_device: torch.device,
+) -> None:
+    device = codec_graph_device
     incremental = Qwen3TTSIncrementalDecoder(Decoder().to(device).eval())
     arena = Qwen3TTSCodecStateArena(
         incremental, num_slots=2, device=device, dtype=torch.float32

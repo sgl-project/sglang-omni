@@ -1,0 +1,106 @@
+{
+  "name": "history-detail-rewrite-scratch",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "rewrite",
+    "query": "",
+    "tabs": [
+      "All",
+      "Transcribe",
+      "Translate",
+      "Ask"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [
+      {
+        "id": "history-rewritten",
+        "title": "A formal answer",
+        "failed_title": false,
+        "meta": "Ask in Notes, 5 min ago",
+        "selected": true,
+        "copy_text": "A formal answer",
+        "raw_copy_text": "Rewrite formally",
+        "can_reveal": true,
+        "retry": {
+          "available": true,
+          "wanted": false,
+          "active": false,
+          "label": "Transcribe again",
+          "disabled": false,
+          "stage": "",
+          "stage_text": ""
+        }
+      }
+    ],
+    "detail": {
+      "id": "history-rewritten",
+      "meta": "Ask in Notes, 5 min ago",
+      "text_blocks": [
+        {
+          "key": "hist-result",
+          "copy_label": "Copy result",
+          "text": "A formal answer",
+          "formatted": true
+        },
+        {
+          "key": "hist-said",
+          "title": "You said",
+          "copy_label": "Copy instruction",
+          "text": "Rewrite formally"
+        },
+        {
+          "key": "hist-typed",
+          "title": "Typed text",
+          "copy_label": "Copy typed text",
+          "text": "make this formal"
+        }
+      ],
+      "note": "Heard by Fixture speech model, answered by Fixture language model in 1.2 s",
+      "copy_text": "A formal answer",
+      "can_reveal": true,
+      "retry": {
+        "available": true,
+        "wanted": false,
+        "active": false,
+        "label": "Transcribe again",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "facts": [
+        {
+          "label": "Time",
+          "value": "Jan 2 14:59"
+        },
+        {
+          "label": "App rule",
+          "value": "Fixture rule (browser)"
+        },
+        {
+          "label": "Sound",
+          "value": "Volume +2.0 dB"
+        },
+        {
+          "label": "Recording",
+          "value": "7.5 s, 2.5 s sent"
+        },
+        {
+          "label": "Hearing",
+          "value": "850 ms"
+        },
+        {
+          "label": "Answering",
+          "value": "1.2 s"
+        },
+        {
+          "label": "Total",
+          "value": "2.4 s"
+        }
+      ]
+    }
+  }
+}

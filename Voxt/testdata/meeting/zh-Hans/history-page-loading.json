@@ -1,0 +1,20 @@
+{
+  "name": "history-page-loading",
+  "kind": "history",
+  "history": {
+    "read": false,
+    "error": "",
+    "kind": "transcribe",
+    "query": "",
+    "tabs": [
+      "全部",
+      "转录",
+      "翻译",
+      "提问"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": []
+  }
+}

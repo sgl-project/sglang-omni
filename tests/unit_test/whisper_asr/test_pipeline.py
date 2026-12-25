@@ -2,20 +2,32 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import sys
+from collections.abc import Mapping
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+import torch
+from sglang.srt.arg_groups import memory_hook
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.hardware_backend.npu import utils as npu_utils
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
+from sglang.srt.server_args import ServerArgs
+from transformers import WhisperConfig
 
-import sglang_omni.model_runner.base as model_runner_base
+import sglang_omni.models.whisper_asr.config as whisper_asr_config
 import sglang_omni.models.whisper_asr.stages as whisper_asr_stages
 import sglang_omni.scheduling.bootstrap as bootstrap
+import sglang_omni.scheduling.engine_factory as engine_factory
 import sglang_omni.scheduling.omni_scheduler as omni_scheduler
 import sglang_omni.scheduling.sglang_backend as sglang_backend
 import sglang_omni.utils.cuda_graph_batch_validator as cuda_graph_batch_validator
 from sglang_omni import platforms
+from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.model_runner.whisper_prefill_cuda_graph_runner import (
     WhisperPrefillCudaGraphRunner,
 )
@@ -33,6 +45,9 @@ from sglang_omni.models.whisper_asr.text_streaming import (
 )
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.musa import MUSAOmniPlatform
+from sglang_omni.platforms.npu import NPUOmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -58,6 +73,39 @@ def encoder_graph_builder(**kwargs):
     )
     builder.encoder_token_count = 1500
     return builder
+
+
+def test_decode_host_lengths_do_not_require_encoder_or_prefill_graphs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    builder = encoder_graph_builder(
+        enable_encoder_cuda_graph=False, enable_dense_prefill_cuda_graph=False
+    )
+    builder.sglang_runner = Mock()
+    install = Mock()
+    monkeypatch.setattr(whisper_asr_builder, "is_flashinfer_available", lambda: True)
+    monkeypatch.setattr(
+        whisper_asr_builder,
+        "envs",
+        SimpleNamespace(
+            SGLANG_ENABLE_METADATA_GLUE_GRAPH=SimpleNamespace(get=lambda: False)
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        whisper_asr_builder, "install_decode_host_lengths", install, raising=False
+    )
+
+    builder.setup_model_resources(
+        None, SimpleNamespace(), generation_cuda_graph_enabled=False
+    )
+    install.assert_not_called()
+    builder.setup_model_resources(
+        None, SimpleNamespace(), generation_cuda_graph_enabled=True
+    )
+    install.assert_called_once_with(
+        builder.sglang_runner, reuse_cross_attention_plan=False
+    )
 
 
 def test_whisper_encoder_cuda_graph_setup_is_ordered_after_generation_graphs(
@@ -201,6 +249,97 @@ def test_whisper_encoder_decoder_attention_backend_defaults(
         assert defaults["attention_backend"] == expected_backend
 
 
+@pytest.mark.parametrize(
+    ("platform_type", "memory_fraction", "expected_memory_fraction"),
+    [
+        (NPUOmniPlatform, None, 0.50),
+        (CUDAOmniPlatform, None, 0.85),
+        (NPUOmniPlatform, 0.85, 0.85),
+        (CUDAOmniPlatform, 0.50, 0.50),
+    ],
+)
+def test_whisper_config_memory_default_and_overrides_reach_server_args(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    platform_type: type[OmniPlatform],
+    memory_fraction: float | None,
+    expected_memory_fraction: float,
+) -> None:
+    platform = platform_type()
+    monkeypatch.setattr(whisper_asr_config, "current_platform", platform)
+    monkeypatch.setattr(whisper_asr_builder, "current_platform", platform)
+    monkeypatch.setattr(platforms, "current_platform", platform)
+    monkeypatch.setattr(
+        memory_hook, "get_device_memory_capacity", lambda device: 64 * 1024
+    )
+    monkeypatch.setattr(npu_utils, "get_npu_memory_capacity", lambda: 64 * 1024)
+    WhisperConfig(architectures=["WhisperForConditionalGeneration"]).save_pretrained(
+        tmp_path
+    )
+    config = WhisperASRPipelineConfig(model_path=str(tmp_path))
+    if memory_fraction is not None:
+        config.stage_named("asr").engine.mem_fraction_static = memory_fraction
+    else:
+        pass
+
+    def build_server_args(
+        builder: WhisperASREngineBuilder,
+        checkpoint_dir: str,
+        *,
+        device: str | None,
+        gpu_id: int | None,
+        dtype: str,
+        server_args_overrides: Mapping[str, object] | None,
+    ) -> ServerArgs:
+        builder.encoder_token_count = 1500
+        overrides = build_generation_batch_overrides(
+            **builder.generation_defaults(dtype=dtype),
+            server_args_overrides=server_args_overrides,
+        )
+        builder.adjust_overrides(overrides)
+        return sglang_backend.build_sglang_server_args(
+            checkpoint_dir, context_length=1988, **overrides
+        )
+
+    monkeypatch.setattr(WhisperASREngineBuilder, "build", build_server_args)
+    server_args = whisper_asr_stages.create_sglang_whisper_asr_executor(
+        **resolve_stage_factory_args(config.stage_named("asr"), config)
+    )
+    assert resolved_view(server_args).mem_fraction_static == expected_memory_fraction
+
+
+@pytest.mark.parametrize(
+    "platform_type,explicit,expected",
+    [
+        (CUDAOmniPlatform, None, True),
+        (CUDAOmniPlatform, False, False),
+        (NPUOmniPlatform, None, False),
+        (ROCMOmniPlatform, None, False),
+        (MUSAOmniPlatform, None, False),
+    ],
+)
+def test_whisper_dense_prefill_defaults_on_for_cuda_only(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+    explicit: bool | None,
+    expected: bool,
+) -> None:
+    """CUDA serves the dense prefill graph by default, and an explicit setting still wins."""
+    monkeypatch.setattr(whisper_asr_config, "current_platform", platform_type())
+    config = WhisperASRPipelineConfig(model_path="openai/whisper-large-v3")
+    if explicit is not None:
+        config.stage_named("asr").factory.enable_dense_prefill_cuda_graph = explicit
+    else:
+        pass
+    args = resolve_stage_factory_args(config.stage_named("asr"), config)
+    factory_default = (
+        inspect.signature(whisper_asr_stages.create_sglang_whisper_asr_executor)
+        .parameters["enable_dense_prefill_cuda_graph"]
+        .default
+    )
+    assert args.get("enable_dense_prefill_cuda_graph", factory_default) is expected
+
+
 def test_whisper_breakable_prefill_graph_policy() -> None:
     builder = whisper_asr_builder.WhisperASREngineBuilder(
         encoder_attention_backend="auto",
@@ -229,6 +368,76 @@ def test_whisper_breakable_prefill_graph_policy() -> None:
     assert merged["cuda_graph_bs_prefill"] == build_default_prefill_cuda_graph_bs(
         expected_cap
     )
+
+
+@pytest.mark.parametrize("platform_type", [CUDAOmniPlatform, NPUOmniPlatform])
+@pytest.mark.parametrize(
+    "explicit_overrides",
+    [
+        {},
+        {"disable_decode_cuda_graph": False},
+        {"disable_decode_cuda_graph": True},
+        {"cuda_graph_backend_decode": "full"},
+        {"cuda_graph_config": {"decode": {"backend": "full"}}},
+        {"enable_torch_compile": True},
+    ],
+)
+def test_whisper_decode_graph_policy_reaches_server_args(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+    explicit_overrides: dict[str, object],
+) -> None:
+    """NPU defaults must avoid decode capture without disabling prefill or hiding overrides."""
+    platform = platform_type()
+    monkeypatch.setattr(whisper_asr_builder, "current_platform", platform)
+    monkeypatch.setattr(platforms, "current_platform", platform)
+    monkeypatch.setattr(
+        memory_hook, "get_device_memory_capacity", lambda device: 64 * 1024
+    )
+    monkeypatch.setattr(npu_utils, "get_npu_memory_capacity", lambda: 64 * 1024)
+    WhisperConfig(architectures=["WhisperForConditionalGeneration"]).save_pretrained(
+        tmp_path
+    )
+    builder = whisper_asr_builder.WhisperASREngineBuilder(
+        encoder_attention_backend="auto",
+        max_running_requests=4,
+        max_new_tokens=32,
+        mem_fraction_static=0.50,
+    )
+    builder.encoder_token_count = 1500
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="float16"),
+        server_args_overrides=explicit_overrides,
+    )
+    builder.adjust_overrides(overrides)
+    server_args = sglang_backend.build_sglang_server_args(
+        str(tmp_path), context_length=1988, **overrides
+    )
+    resolved = resolved_view(server_args)
+    assert resolved.device == platform.device_type
+    has_decode_override = any(
+        key in explicit_overrides
+        for key in (
+            "disable_decode_cuda_graph",
+            "cuda_graph_backend_decode",
+            "cuda_graph_config",
+        )
+    )
+    if has_decode_override:
+        expected_decode = (
+            "disabled"
+            if explicit_overrides.get("disable_decode_cuda_graph") is True
+            else "full"
+        )
+    else:
+        expected_decode = "disabled" if platform.is_npu() else "full"
+    assert resolved.cuda_graph_config.decode.backend == expected_decode
+    assert resolved.cuda_graph_config.prefill.backend == "breakable"
+    assert resolved.enable_torch_compile is bool(
+        explicit_overrides.get("enable_torch_compile", False)
+    )
+    assert resolved.mem_fraction_static == 0.50
 
 
 def test_whisper_prefill_graph_cap_covers_shorter_request_batches() -> None:
@@ -353,6 +562,11 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
         tokenizer=object(),
         feature_extractor=SimpleNamespace(nb_max_frames=3000),
     )
+    fake_generation_config = SimpleNamespace(
+        from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+            no_timestamps_token_id=50364, lang_to_id={"<|en|>": 50259}
+        )
+    )
     monkeypatch.setitem(
         sys.modules,
         "transformers",
@@ -365,18 +579,17 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
             AutoProcessor=SimpleNamespace(
                 from_pretrained=lambda *args, **kwargs: fake_processor
             ),
-            GenerationConfig=SimpleNamespace(
-                from_pretrained=lambda *args, **kwargs: object()
-            ),
+            GenerationConfig=fake_generation_config,
         ),
     )
+    monkeypatch.setattr(whisper_asr_builder, "GenerationConfig", fake_generation_config)
     monkeypatch.setattr(
         whisper_request_builders,
         "make_whisper_scheduler_adapters",
         lambda **kwargs: (object(), object()),
     )
     monkeypatch.setattr(
-        model_runner_base,
+        engine_factory,
         "ModelRunner",
         lambda *args, **kwargs: object(),
     )
@@ -429,7 +642,18 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
         return server_args
 
     def fake_create_infrastructure(server_args, gpu_id, **kwargs):
-        model_worker = SimpleNamespace(model_runner=SimpleNamespace(model=object()))
+        model = SimpleNamespace(
+            model=SimpleNamespace(
+                decoder=SimpleNamespace(
+                    embed_tokens=SimpleNamespace(weight=torch.empty(0))
+                )
+            )
+        )
+        model_worker = SimpleNamespace(
+            model_runner=SimpleNamespace(
+                model=model, attn_backend=None, decode_cuda_graph_runner=None
+            )
+        )
         return True, (
             model_worker,
             object(),
@@ -489,6 +713,7 @@ def test_whisper_asr_threads_explicit_cuda_graph_bs(
     assert build_kwargs["chunked_prefill_size"] == 0
     assert build_kwargs["enable_custom_logit_processor"] is True
     assert build_kwargs["max_prefill_tokens"] == 6144
+    assert build_kwargs["mem_fraction_static"] == 0.85
     assert scheduler_kwargs["enable_async_decode"] is False
     assert scheduler_kwargs["async_decode_min_batch_size"] == 4
     assert build_kwargs["cuda_graph_backend_prefill"] == CudaGraphBackend.BREAKABLE
@@ -535,7 +760,10 @@ def test_dense_prefill_capture_is_cuda_only_and_bounded_by_capacity(
     graph_runner = object.__new__(WhisperPrefillCudaGraphRunner)
     graph_runner.dense_prefill_runner = None
     builder.sglang_runner = SimpleNamespace(
-        prefill_cuda_graph_runner=graph_runner, token_to_kv_pool=object()
+        prefill_cuda_graph_runner=graph_runner,
+        token_to_kv_pool=object(),
+        attn_backend=None,
+        decode_cuda_graph_runner=None,
     )
     model = SimpleNamespace(
         model=SimpleNamespace(

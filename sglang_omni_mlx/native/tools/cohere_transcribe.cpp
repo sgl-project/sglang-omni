@@ -7,18 +7,26 @@
 //     [--min-chunk-duration S] [--vad-model-directory DIR --vad-threshold P
 //     --vad-min-speech-ms MS --vad-min-silence-ms MS --vad-speech-pad-ms MS
 //     --vad-merge-gap-seconds S --vad-max-chunk-seconds S] a.wav...
+//
+// --full-precision loads the weights as stored, without load-time
+// quantization.
+
 #include <atomic>
 #include <chrono>
 #include <fstream>
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "cohere/cohere_transcriber.h"
 #include "common/audio.h"
+#include "common/cohere_language.h"
 #include "common/form.h"
+#include "common/generation.h"
+#include "common/layers.h"
 #include "nlohmann/json.hpp"
 #include "silero_vad/speech_segments.h"
 
@@ -30,6 +38,11 @@ int main(int argc, char **argv) {
   std::vector<std::string> files;
   for (int i = 1; i < argc; ++i) {
     const std::string argument = argv[i];
+    if (argument == "--full-precision") {
+      omni_common::SetLoadTimeQuantization(false);
+      continue;
+    } else {
+    }
     if (argument.rfind("--", 0) == 0 &&
         (i + 1 >= argc || std::string(argv[i + 1]).rfind("--", 0) == 0)) {
       std::cerr << argv[0] << ": missing value for " << argument << "\n";
@@ -81,6 +94,12 @@ int main(int argc, char **argv) {
     std::cerr << argv[0] << ": all six --vad-* settings are required\n";
     return 2;
   }
+  try {
+    options.language = omni_common::CohereLanguageCode(options.language);
+  } catch (const std::invalid_argument &error) {
+    std::cerr << error.what() << "\n";
+    return 2;
+  }
   const auto load_started = std::chrono::steady_clock::now();
   const cohere_transcribe::CohereTranscriber transcriber(model_path);
   std::optional<silero_vad::SileroVAD> voice_activity_detector;
@@ -109,7 +128,7 @@ int main(int argc, char **argv) {
                          ? nlohmann::json(*result.language)
                          : nlohmann::json()},
         {"generated_token_count", result.generated_token_count},
-        {"finish_reason", qwen3_asr::FinishReasonName(result.finish_reason)},
+        {"finish_reason", omni_common::FinishReasonName(result.finish_reason)},
         {"seconds", std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - started)
                         .count()},

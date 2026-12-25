@@ -21,6 +21,7 @@ import soundfile
 import torch
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.runtime_context import get_context, get_exec, publish
+from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fishaudio_s2_pro import stages as s2pro_stages
 from sglang_omni.models.fishaudio_s2_pro.config import S2ProPipelineConfig
@@ -45,6 +46,7 @@ from sglang_omni.models.fishaudio_s2_pro.tokenizer import (
     S2ProTokenizerAdapter,
 )
 from sglang_omni.scheduling.reference_encoder import ReferenceEncodeService
+from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.fixtures.fish_fakes import (
     FakeFishTokenizer,
     make_s2pro_payload,
@@ -53,6 +55,8 @@ from tests.unit_test.fixtures.fish_fakes import (
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 from tests.unit_test.pipeline.helpers import build_compiled_process_topology
 from tests.unit_test.scheduling.test_reference_encoder import wait_for_merged
+
+REAL_SAMPLING_VERIFY = SamplingParams.verify
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +86,12 @@ def cuda_platform_for_engine_builder_tests(
     monkeypatch.setattr(
         fish_engine,
         "current_platform",
-        SimpleNamespace(is_npu=lambda: False),
+        SimpleNamespace(
+            is_cpu=lambda: False,
+            is_musa=lambda: False,
+            is_npu=lambda: False,
+            is_xpu=lambda: False,
+        ),
     )
 
 
@@ -232,8 +241,8 @@ def test_fish_preprocessing_uses_bounded_cpu_threads(
 def run_configure_preprocessing_threads(
     env_overrides: dict[str, str], *, worker_count: int = 8
 ) -> tuple[int, int, int]:
-    """Run ``_configure_preprocessing_threads`` in a fresh interpreter and return
-    ``(returned_value, real_get_num_threads, cap)``."""
+    """Run _configure_preprocessing_threads in a fresh interpreter and return
+    (returned_value, real_get_num_threads, cap)."""
     snippet = (
         "import torch\n"
         "from sglang_omni.models.fishaudio_s2_pro.stages import (\n"
@@ -590,7 +599,7 @@ def test_fish_direct_builder_resolves_tokenizer_invariants(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "sglang.srt.utils.hf_transformers_utils.attach_additional_stop_token_ids",
+        "sglang_omni.models.fishaudio_s2_pro.request_builders.attach_additional_stop_token_ids",
         attach_recording_stop_token_ids,
     )
     tokenizer = RecordingFishTokenizer()
@@ -610,7 +619,7 @@ def test_fish_scheduler_reuses_caller_supplied_im_end_token_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "sglang.srt.utils.hf_transformers_utils.attach_additional_stop_token_ids",
+        "sglang_omni.models.fishaudio_s2_pro.request_builders.attach_additional_stop_token_ids",
         attach_recording_stop_token_ids,
     )
     tokenizer = RecordingFishTokenizer()
@@ -644,13 +653,20 @@ def test_fish_direct_builder_normalizes_explicit_tokenizer_invariants() -> None:
     assert all(type(token_id) is int for token_id in req_data.req.eos_token_ids)
 
 
-@pytest.mark.parametrize("top_k", [0, 31])
-def test_fish_tts_rejects_top_k_outside_graph_width(top_k: int) -> None:
+@pytest.mark.parametrize("top_k", [-2, 0, 31])
+def test_fish_tts_rejects_top_k_outside_graph_width(
+    top_k: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(SamplingParams, "verify", REAL_SAMPLING_VERIFY)
     tokenizer = FakeFishTokenizer()
     state = make_s2pro_state(top_k=top_k)
 
-    with pytest.raises(ValueError, match="S2-Pro top_k must be -1 or between 1 and 30"):
+    with pytest.raises(
+        ValueError, match="S2-Pro top_k must be -1 or between 1 and 30"
+    ) as refusal:
         build_sglang_tts_request(state, tokenizer, request_id="bad-top-k")
+
+    assert is_bad_request_error(RuntimeError(str(refusal.value)))
 
     with pytest.raises(ValueError, match="S2-Pro top_k must be -1 or between 1 and 30"):
         S2ProSGLangRequestData(
@@ -905,6 +921,7 @@ def run_s2pro_engine_with_fake_buffers(
     sm_version: int | None = 90,
     flashinfer_available: bool = True,
     server_args_overrides: dict[str, object] | None = None,
+    enable_async_decode: bool = False,
 ) -> SimpleNamespace:
     stages = importlib.import_module("sglang_omni.models.fishaudio_s2_pro.stages")
     from sglang_omni.models.fishaudio_s2_pro import bootstrap as fish_bootstrap
@@ -944,6 +961,7 @@ def run_s2pro_engine_with_fake_buffers(
         def init_cuda_graphs(self) -> None:
             assert get_exec().graph.enable_torch_compile is False
             assert get_exec().graph.torch_compile_max_bs == 64
+            assert self.model.async_decode_state_enabled is enable_async_decode
             init_graph_calls.append(True)
 
     class FakeWorker:
@@ -1079,6 +1097,7 @@ def run_s2pro_engine_with_fake_buffers(
         device="cuda",
         gpu_id=0,
         server_args_overrides=server_args_overrides,
+        enable_async_decode=enable_async_decode,
     )
     return SimpleNamespace(
         scheduler=scheduler,
@@ -1089,16 +1108,20 @@ def run_s2pro_engine_with_fake_buffers(
     )
 
 
+@pytest.mark.parametrize("enable_async_decode", [False, True])
 def test_s2pro_engine_disables_generic_compile_after_local_compile(
     run_s2pro_engine,
+    enable_async_decode: bool,
 ) -> None:
-    result = run_s2pro_engine()
+    result = run_s2pro_engine(enable_async_decode=enable_async_decode)
     scheduler = result.scheduler
     build_kwargs = result.build_kwargs
 
     # note (Gaokai): the Fish migration hinges on make_adapters() saving the
     # third adapter and extra_scheduler_kwargs() passing it into OmniScheduler.
     assert callable(scheduler.stream_output_builder)
+    assert scheduler.enable_async_decode is enable_async_decode
+    assert scheduler.async_decode_resolve_before_prefill is True
     assert build_kwargs["attention_backend"] == "fa3"
     assert build_kwargs["enable_torch_compile"] is True
     assert build_kwargs["max_running_requests"] == 64
@@ -1580,6 +1603,66 @@ def test_fast_ar_rejects_unsupported_capability(
 
     with pytest.raises(RuntimeError, match="Fast-AR does not support SM80"):
         audio_decoder.fast_ar_uses_fa3(0)
+
+
+@pytest.mark.accelerator
+def test_fa3_fast_ar_attends_over_the_rows_it_appends() -> None:
+    """Fast-AR on SM90 raises at its first attention call when the kernel is asked to append the new rows."""
+    from sglang.kernels.ops.attention.flash_attention_v3 import flash_attn_with_kvcache
+
+    from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.text2semantic import (
+        audio_decoder,
+    )
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (9, 0):
+        pytest.skip("FA3 Fast-AR attention runs on SM90 only")
+    else:
+        pass
+    audio_decoder.fast_ar_uses_fa3.cache_clear()
+    torch.manual_seed(3)
+    device = torch.device("cuda", 0)
+    batch, cache_rows, query_heads, kv_heads, head_dim = 3, 12, 8, 2, 64
+    lengths = torch.tensor([0, 4, 7], dtype=torch.int32, device=device)
+    k_cache = torch.randn(
+        batch, cache_rows, kv_heads, head_dim, device=device, dtype=torch.bfloat16
+    )
+    v_cache = torch.randn_like(k_cache)
+    q = torch.randn(
+        batch, 1, query_heads, head_dim, device=device, dtype=torch.bfloat16
+    )
+    k = torch.randn(batch, 1, kv_heads, head_dim, device=device, dtype=torch.bfloat16)
+    v = torch.randn_like(k)
+    requests = torch.arange(batch, device=device)
+    extended_k, extended_v = k_cache.clone(), v_cache.clone()
+    extended_k[requests, lengths.long()] = k[:, 0]
+    extended_v[requests, lengths.long()] = v[:, 0]
+    over_extended_cache = flash_attn_with_kvcache(
+        q=q,
+        k_cache=extended_k,
+        v_cache=extended_v,
+        cache_seqlens=lengths + 1,
+        causal=True,
+        num_splits=1,
+    )
+
+    output = audio_decoder.cuda_kvcache_attention(
+        q=q,
+        k_cache=k_cache,
+        v_cache=v_cache,
+        k=k,
+        v=v,
+        cache_seqlens=lengths,
+        causal=True,
+        num_splits=1,
+        cache_position=-1,
+    )
+
+    assert torch.equal(k_cache, extended_k)
+    assert torch.equal(v_cache, extended_v)
+    assert torch.equal(output, over_extended_cache)
+    torch.testing.assert_close(
+        output[0, 0], v[0, 0].repeat_interleave(query_heads // kv_heads, dim=0)
+    )
 
 
 def test_flashinfer_fast_ar_updates_kv_cache(

@@ -1,0 +1,51 @@
+{
+  "name": "overlay-working-scene",
+  "kind": "session-overlay",
+  "session": {
+    "revision": 2,
+    "session_id": "shot17",
+    "state": "composing",
+    "mode": "working",
+    "pill": {
+      "kind": "",
+      "title": "转录",
+      "working_label": "转录中",
+      "scene_text": "Code review",
+      "scene_label": "github.com · Code review",
+      "elapsed_text": "0:00",
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "heard": false,
+      "starting": false,
+      "waiting": "",
+      "can_think": false,
+      "cancel_tip": "取消 Esc"
+    }
+  },
+  "session_ui": {
+    "overlay": {
+      "position": "top",
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 152,
+      "show_time": false,
+      "live_lines": false
+    }
+  }
+}

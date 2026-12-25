@@ -8,6 +8,8 @@ import torch
 
 from sglang_omni.client import Client
 from sglang_omni.config import resolve_stage_factory_args
+from sglang_omni.config.runtime import resolve_stage_typed_kwargs
+from sglang_omni.config.schema import StageConfig
 from sglang_omni.models.zonos2 import callbacks
 from sglang_omni.models.zonos2 import engine_builder as eb
 from sglang_omni.models.zonos2 import stages
@@ -30,6 +32,7 @@ from sglang_omni.models.zonos2.streaming_contract import (
     DEFAULT_ZONOS2_PRODUCER_FIRST_FLUSH_ROWS,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -306,7 +309,7 @@ def test_zonos2_bf16_experts_keep_the_stage_default_where_no_floor_is_measured(
 def test_zonos2_fp8_experts_leave_the_stage_default_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(eb, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(eb, "current_platform", CUDAOmniPlatform())
     builder = Zonos2EngineBuilder(fp8=True)
 
     defaults = builder.generation_defaults(dtype="bfloat16")
@@ -315,7 +318,10 @@ def test_zonos2_fp8_experts_leave_the_stage_default_alone(
     assert defaults["mem_fraction_static"] == ZONOS2_DEFAULT_MEM_FRACTION_STATIC
 
 
-def test_zonos2_engine_builder_keeps_power_of_two_cuda_graph_buckets() -> None:
+def test_zonos2_engine_builder_keeps_power_of_two_cuda_graph_buckets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(eb, "current_platform", CUDAOmniPlatform())
     overrides = {"cuda_graph_max_bs": 16}
     Zonos2EngineBuilder(cuda_graph_max_bs=16).adjust_overrides(overrides)
     assert overrides["cuda_graph_bs"] == [1, 2, 4, 8, 16]
@@ -336,6 +342,55 @@ def test_zonos2_factories_reject_unknown_config_options() -> None:
             {"max_new_tokens": 100},
             stage_name="tts_engine",
         )
+
+
+def test_factory_config_reaches_the_speaker_encoder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    speaker_encoder_kwargs: dict[str, str | int | bool | None] = {}
+
+    class Recorder:
+        def __init__(
+            self,
+            *,
+            device: str,
+            cache_max_items: int,
+            compile_forward: bool,
+            speaker_embedding_model_name_or_path: str | None,
+        ) -> None:
+            speaker_encoder_kwargs.update(
+                {
+                    "device": device,
+                    "cache_max_items": cache_max_items,
+                    "compile_forward": compile_forward,
+                    "speaker_embedding_model_name_or_path": (
+                        speaker_embedding_model_name_or_path
+                    ),
+                }
+            )
+
+    monkeypatch.setattr(
+        "sglang_omni.models.zonos2.components.speaker_encoder.SpeakerEncoder",
+        Recorder,
+    )
+    stage = StageConfig(
+        name="speaker_encode",
+        factory_path="sglang_omni.models.zonos2.stages.create_speaker_encode_executor",
+        factory={
+            "speaker_embedding_model_name_or_path": ("/models/qwen3_voice_embedding")
+        },
+    )
+
+    stages.create_speaker_encode_executor(
+        "/models/zonos2",
+        device="cpu",
+        **resolve_stage_typed_kwargs(stage),
+    )
+
+    assert (
+        speaker_encoder_kwargs["speaker_embedding_model_name_or_path"]
+        == "/models/qwen3_voice_embedding"
+    )
 
 
 TENSOR_REFERENCE = torch.zeros(4)

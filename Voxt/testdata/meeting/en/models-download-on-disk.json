@@ -1,0 +1,356 @@
+{
+  "name": "models-download-on-disk",
+  "kind": "models",
+  "models": {
+    "asr": [
+      {
+        "key": "family-qwen3-asr",
+        "family_name": "Qwen3-ASR",
+        "languages": "30 languages and 22 Chinese dialects, including Chinese, English, Cantonese, Japanese and Korean",
+        "rows": [
+          {
+            "id": "asr.accurate",
+            "kind": "asr",
+            "name": "Qwen3-ASR 1.7B (8bit)",
+            "default": true,
+            "installed": true,
+            "size_text": "2.5 GB on disk",
+            "status_text": "Installed",
+            "used": "Used by Transcribe, Translate, Ask, Meetings",
+            "family_text": "Shared with AudioSmith",
+            "actions": [
+              {
+                "kind": "delete",
+                "model_id": "asr.accurate",
+                "label": "Delete",
+                "accessibility_label": "Delete Qwen3-ASR 1.7B (8bit)…"
+              },
+              {
+                "kind": "assign",
+                "model_id": "asr.accurate",
+                "model_kind": "asr",
+                "label": "Apply to",
+                "accessibility_label": "Apply Qwen3-ASR 1.7B (8bit) to features"
+              }
+            ],
+            "draft": {
+              "model_id": "asr.accurate.draft",
+              "parent_id": "asr.accurate",
+              "help": "Uses speculative decoding: a small draft model (725.7 MB) proposes several words at a time, and the speech model checks them. It needs the draft downloaded.",
+              "installed": false,
+              "needs_download": false,
+              "size_text": "725.7 MB download",
+              "on": false,
+              "switch_label": "",
+              "actions": [
+                {
+                  "kind": "download",
+                  "model_id": "asr.accurate.draft",
+                  "label": "Download",
+                  "accessibility_label": "Download Qwen3-ASR 1.7B DFlash draft"
+                }
+              ]
+            }
+          },
+          {
+            "id": "asr.fast",
+            "kind": "asr",
+            "name": "Qwen3-ASR 0.6B (4bit)",
+            "default": false,
+            "installed": false,
+            "size_text": "712.8 MB on disk",
+            "family_text": "Installed by AudioSmith",
+            "actions": [
+              {
+                "kind": "use",
+                "model_id": "asr.fast",
+                "label": "Use it",
+                "accessibility_label": "Use Qwen3-ASR 0.6B (4bit)"
+              }
+            ]
+          },
+          {
+            "id": "asr.qwen3-6bit",
+            "kind": "asr",
+            "name": "Qwen3-ASR 1.7B (6bit)",
+            "default": false,
+            "installed": false,
+            "size_text": "2.0 GB download",
+            "status_text": "Not downloaded",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.qwen3-6bit",
+                "label": "Download",
+                "accessibility_label": "Download Qwen3-ASR 1.7B (6bit)"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "model-asr.moss",
+        "rows": [
+          {
+            "id": "asr.moss",
+            "kind": "asr",
+            "name": "MOSS-Transcribe-Diarize",
+            "default": false,
+            "installed": false,
+            "size_text": "1.8 GB download",
+            "status_text": "Not downloaded",
+            "languages": "Chinese and English",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.moss",
+                "label": "Download",
+                "accessibility_label": "Download MOSS-Transcribe-Diarize"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "family-whisper",
+        "family_name": "Whisper",
+        "languages": "About 100 languages, including Chinese, English, Cantonese, Japanese and Korean",
+        "rows": [
+          {
+            "id": "asr.whisper-turbo",
+            "kind": "asr",
+            "name": "Whisper Large v3 Turbo",
+            "default": false,
+            "installed": false,
+            "size_text": "1.6 GB download",
+            "status_text": "Not downloaded",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.whisper-turbo",
+                "label": "Download",
+                "accessibility_label": "Download Whisper Large v3 Turbo"
+              }
+            ]
+          },
+          {
+            "id": "asr.whisper-large",
+            "kind": "asr",
+            "name": "Whisper Large v3",
+            "default": false,
+            "installed": false,
+            "size_text": "3.1 GB download",
+            "status_text": "Not downloaded",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.whisper-large",
+                "label": "Download",
+                "accessibility_label": "Download Whisper Large v3"
+              }
+            ]
+          },
+          {
+            "id": "asr.whisper-small",
+            "kind": "asr",
+            "name": "Whisper Small",
+            "default": false,
+            "installed": false,
+            "size_text": "481.3 MB download",
+            "status_text": "Not downloaded",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.whisper-small",
+                "label": "Download",
+                "accessibility_label": "Download Whisper Small"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "model-asr.parakeet",
+        "rows": [
+          {
+            "id": "asr.parakeet",
+            "kind": "asr",
+            "name": "Parakeet TDT 0.6B v3",
+            "default": false,
+            "installed": false,
+            "size_text": "2.5 GB download",
+            "status_text": "Not downloaded",
+            "languages": "25 European languages, including English, German, French, Spanish and Russian",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.parakeet",
+                "label": "Download",
+                "accessibility_label": "Download Parakeet TDT 0.6B v3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "model-asr.sensevoice",
+        "rows": [
+          {
+            "id": "asr.sensevoice",
+            "kind": "asr",
+            "name": "SenseVoice Small",
+            "default": false,
+            "installed": false,
+            "size_text": "936.5 MB download",
+            "status_text": "Not downloaded",
+            "languages": "Chinese, Cantonese, English, Japanese and Korean",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.sensevoice",
+                "label": "Download",
+                "accessibility_label": "Download SenseVoice Small"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "model-asr.cohere",
+        "rows": [
+          {
+            "id": "asr.cohere",
+            "kind": "asr",
+            "name": "Cohere Transcribe 03-2026 (fp16)",
+            "default": false,
+            "installed": false,
+            "size_text": "4.1 GB download",
+            "status_text": "Not downloaded",
+            "languages": "14 languages, including Chinese, English, Japanese and Korean",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.cohere",
+                "label": "Download",
+                "accessibility_label": "Download Cohere Transcribe 03-2026 (fp16)"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "model-asr.nemotron",
+        "rows": [
+          {
+            "id": "asr.nemotron",
+            "kind": "asr",
+            "name": "Nemotron 3.5 ASR 0.6B (8bit)",
+            "default": false,
+            "installed": false,
+            "size_text": "755.8 MB download",
+            "status_text": "Not downloaded",
+            "languages": "28 languages, including Chinese, English, Japanese and Korean",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.nemotron",
+                "label": "Download",
+                "accessibility_label": "Download Nemotron 3.5 ASR 0.6B (8bit)"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "dictation": {
+      "key": "model-asr.system",
+      "rows": [
+        {
+          "id": "asr.system",
+          "kind": "asr",
+          "name": "System dictation",
+          "default": false,
+          "installed": false,
+          "size_text": "Built into macOS",
+          "status_text": "Ready",
+          "languages": "The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)",
+          "actions": [
+            {
+              "kind": "assign",
+              "model_id": "asr.system",
+              "model_kind": "asr",
+              "label": "Apply to",
+              "accessibility_label": "Apply System dictation to features"
+            }
+          ]
+        }
+      ]
+    },
+    "llm": [
+      {
+        "key": "model-llm.translate",
+        "rows": [
+          {
+            "id": "llm.translate",
+            "kind": "llm",
+            "name": "Hy-MT2 1.8B (Q4_K_M)",
+            "default": false,
+            "installed": true,
+            "size_text": "1.1 GB on disk",
+            "status_text": "Installed",
+            "languages": "Translates between 33 languages, including Chinese, English, Japanese, Korean and Cantonese",
+            "actions": [
+              {
+                "kind": "delete",
+                "model_id": "llm.translate",
+                "label": "Delete",
+                "accessibility_label": "Delete Hy-MT2 1.8B (Q4_K_M)…"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "show_llm": true,
+    "hidden": null,
+    "hidden_open": false,
+    "advanced": {
+      "open": false,
+      "locale": "en",
+      "value": "",
+      "selection": "Automatic",
+      "options": [
+        {
+          "label": "Automatic",
+          "value": ""
+        },
+        {
+          "label": "5 minutes",
+          "value": "5m"
+        },
+        {
+          "label": "15 minutes",
+          "value": "15m"
+        },
+        {
+          "label": "30 minutes",
+          "value": "30m"
+        },
+        {
+          "label": "1 hour",
+          "value": "1h"
+        },
+        {
+          "label": "Until Voxt quits",
+          "value": "quit"
+        }
+      ]
+    },
+    "delete": {},
+    "network": {
+      "open": false
+    },
+    "speech_context": "",
+    "speech_context_unused": false
+  }
+}

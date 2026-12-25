@@ -1,0 +1,103 @@
+{
+  "name": "appenhance-group-empty",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "On",
+    "selected": "g-empty",
+    "groups": [
+      {
+        "id": "g-empty",
+        "name": "Untitled",
+        "summary": "No apps yet",
+        "enabled": false,
+        "selected": true,
+        "matches": false
+      }
+    ],
+    "detail": {
+      "id": "g-empty",
+      "name": "",
+      "enabled": false,
+      "prompt": "",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "Transcribe",
+          "checked": false
+        },
+        {
+          "id": "translate",
+          "label": "Translate",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "Ask",
+          "checked": false
+        }
+      ],
+      "apps": [],
+      "urls": [],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "Nothing",
+            "value": ""
+          },
+          {
+            "label": "Return",
+            "value": "Return"
+          },
+          {
+            "label": "⌘Return",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧Return",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃Return",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥Return",
+            "value": "Option+Return"
+          },
+          {
+            "label": "Custom…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "Nothing",
+        "custom_label": "Custom…",
+        "custom": false,
+        "text": ""
+      },
+      "title": "Untitled",
+      "where": "No apps yet",
+      "use": "No feature yet",
+      "facts": [
+        {
+          "name": "Instruction",
+          "text": "None"
+        },
+        {
+          "name": "Use for",
+          "text": "No feature yet"
+        },
+        {
+          "name": "Then press",
+          "text": "Nothing"
+        },
+        {
+          "name": "Rule",
+          "text": "Off"
+        }
+      ]
+    }
+  }
+}

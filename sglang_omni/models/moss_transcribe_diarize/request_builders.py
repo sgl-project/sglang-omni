@@ -34,6 +34,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.utils.audio import audio_item_identity
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,8 @@ _AUDIO_PAD = "<|audio_pad|>"
 _AUDIO_START = "<|audio_start|>"
 _AUDIO_END = "<|audio_end|>"
 _SPECIAL_TOKEN_RE = re.compile(r"<\|(?:im_start|im_end|endoftext)\|>")
+# note (Wilson Zheng): CJK Unified Ideographs and Extension A pick the Chinese hotword label.
+HAN_CHARACTER_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _WHISPER_ENCODER_STRIDE = 2
 DEFAULT_TEMPERATURE = 0.0
 DEFAULT_TOP_P = 0.95
@@ -100,8 +103,8 @@ def only_audio(value: object) -> object:
 
 def audio_source_from_payload(payload: StagePayload) -> object:
     """Extended source resolver: MOSS accepts more sources than the shared
-    default (``audio_data``, single-item ``audios`` lists, metadata fallbacks,
-    and ``{"data"|"path"|"url": ...}`` dict entries)."""
+    default (audio_data, single-item audios lists, metadata fallbacks,
+    and {"data"|"path"|"url": ...} dict entries)."""
     inputs = payload.request.inputs
     if isinstance(inputs, dict):
         for key in ("audio_bytes", "bytes", "file", "audio_data"):
@@ -247,6 +250,8 @@ def prompt_from_payload(
     else:
         pass
 
+    keyterms: object = params.get("keyterms", [])
+    assert isinstance(keyterms, list), keyterms
     input_text: object = params.get("prompt")
     if isinstance(inputs, dict):
         input_text = inputs.get("prompt", inputs.get("text", input_text))
@@ -260,17 +265,30 @@ def prompt_from_payload(
     else:
         pass
     input_text = input_text or ""
-    if _AUDIO_PAD in input_text:
+    if _AUDIO_PAD in input_text and keyterms:
+        raise ValueError(
+            "keyterms cannot extend a prompt that already holds the audio placeholder"
+        )
+    elif _AUDIO_PAD in input_text:
         return str(input_text)
     else:
         pass
 
     if not str(input_text).strip():
-        if default_prompt is not None:
+        if default_prompt is not None and not keyterms:
             return default_prompt
         else:
             pass
         input_text = DEFAULT_TRANSCRIBE_DIARIZE_PROMPT
+    else:
+        pass
+    if keyterms:
+        hotword_label = (
+            "热词提示："
+            if HAN_CHARACTER_PATTERN.search(str(input_text))
+            else " Hotwords: "
+        )
+        input_text = f"{input_text}{hotword_label}{', '.join(keyterms)}"
     else:
         pass
 
@@ -516,7 +534,6 @@ def make_moss_transcribe_diarize_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "audio_feature_lengths": audio_feature_lengths,
@@ -524,7 +541,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 "audio_fingerprint": fingerprint,
             },
         )
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         audio_item.offsets = offsets
 
         if audio_encoder_service is not None:
@@ -674,6 +691,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 "usage": {"engine_time_s": engine_time_s},
                 "finish_reason": data.finish_reason,
                 "weight_version": getattr(data, "weight_version", None),
+                "spec_tokens_details": data.spec_tokens_details,
                 "modality": "text",
             },
         )

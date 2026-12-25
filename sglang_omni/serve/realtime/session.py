@@ -28,6 +28,7 @@ from sglang_omni.serve.realtime.events import (
     make_event,
     parse_conversation_client_event,
 )
+from sglang_omni.serve.realtime.task_cleanup import close_websocket
 from sglang_omni.serve.realtime.turn_detector import TurnDetector, build_turn_detector
 
 DEFAULT_INSTRUCTIONS = (
@@ -88,14 +89,14 @@ class ResponseOutput:
 class RealtimeSession:
     """Owns one WebSocket and one OpenAI-Realtime audio-in session.
 
-    Per turn (VAD ``speech_stopped`` → auto-commit):
-      1. ``run_response`` consumes the audio + prior conversation, streams
-         ``response.*`` events to the client. User sees their reply fast.
-      2. ``run_transcription`` re-consumes the audio with a verbatim-transcribe
-         prompt, streams ``conversation.item.input_audio_transcription.*`` for
+    Per turn (VAD speech_stopped → auto-commit):
+      1. run_response consumes the audio + prior conversation, streams
+         response.* events to the client. User sees their reply fast.
+      2. run_transcription re-consumes the audio with a verbatim-transcribe
+         prompt, streams conversation.item.input_audio_transcription.* for
          history/UI/log.
       3. The transcript and completed assistant response are appended to
-         ``self.conversation``. Cancelled assistant output is omitted, and a
+         self.conversation. Cancelled assistant output is omitted, and a
          client truncate event removes completed output interrupted in playback.
     """
 
@@ -166,7 +167,7 @@ class RealtimeSession:
         self.utterance_item_id: str | None = None
 
     async def run(self) -> None:
-        """Drive the WebSocket loop; ``websocket.disconnect`` arrives in-band."""
+        """Drive the WebSocket loop; websocket.disconnect arrives in-band."""
         await self.send(
             make_event(
                 "session.created",
@@ -1200,8 +1201,8 @@ class RealtimeSession:
     ) -> None:
         """Cancel the owning turn, abort its engine request, absorb the result.
 
-        ``asyncio.gather(..., return_exceptions=True)`` is used instead of
-        ``.exception()`` because the latter re-raises ``CancelledError`` on a
+        asyncio.gather(..., return_exceptions=True) is used instead of
+        .exception() because the latter re-raises CancelledError on a
         cancelled task, turning a normal disconnect into a handler exception.
         """
         if task is None or task.done():
@@ -1235,7 +1236,4 @@ class RealtimeSession:
         else:
             pass
         await self.cancel_and_abort(self.queue_drainer, None)
-        if self.websocket.client_state == WebSocketState.CONNECTED:
-            await self.websocket.close()
-        else:
-            pass
+        await close_websocket(self.websocket)

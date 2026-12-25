@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/http.h"
 
+#ifndef _WIN32
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#endif
 
 #include <array>
 #include <cerrno>
@@ -19,6 +21,17 @@ namespace {
 // The most one disconnect check reads of what a client sent after its request,
 // so a client that keeps sending cannot hold the check.
 constexpr size_t kMaxUnreadBytesPerCheck = 64 * 1024;
+
+// Note (Felix Jing): civetweb's mg_read never answers Expect: 100-continue.
+// Note (XXXXRT666): an HTTP/1.0 client cannot read a 100 response.
+void SendContinueIfExpected(mg_connection *connection) {
+  const char *expect = mg_get_header(connection, "Expect");
+  if (expect != nullptr && mg_strcasecmp(expect, "100-continue") == 0 &&
+      std::strcmp(mg_get_request_info(connection)->http_version, "1.0") != 0) {
+    mg_printf(connection, "HTTP/1.1 100 Continue\r\n\r\n");
+  } else {
+  }
+}
 
 } // namespace
 
@@ -44,6 +57,7 @@ int BadRequest(mg_connection *connection, const std::string &detail) {
 }
 
 std::string ReadBody(mg_connection *connection) {
+  SendContinueIfExpected(connection);
   std::string body;
   char buffer[65536];
   int read = 0;
@@ -70,6 +84,7 @@ std::optional<std::string> ReadBody(mg_connection *connection,
     return too_large();
   } else {
   }
+  SendContinueIfExpected(connection);
   std::string body;
   char buffer[65536];
   int read = 0;
@@ -83,6 +98,16 @@ std::optional<std::string> ReadBody(mg_connection *connection,
   return body;
 }
 
+std::string EncodeBase64(const std::string &bytes) {
+  std::string base64(4 * ((bytes.size() + 2) / 3) + 1, '\0');
+  size_t base64_length = base64.size();
+  mg_base64_encode(reinterpret_cast<const unsigned char *>(bytes.data()),
+                   bytes.size(), base64.data(), &base64_length);
+  // Note (XXXXRT666): civetweb counts the terminating NUL it writes.
+  base64.resize(base64_length - 1);
+  return base64;
+}
+
 bool IsPost(mg_connection *connection) {
   return std::strcmp(mg_get_request_info(connection)->request_method, "POST") ==
          0;
@@ -91,6 +116,12 @@ bool IsPost(mg_connection *connection) {
 // The socket civetweb accepted for connection's client, found by the client's
 // address and port since civetweb does not expose it, or -1.
 int ClientSocket(const mg_connection *connection) {
+#ifdef _WIN32
+  // Note (Jiaxin Deng): Windows has no /dev/fd to find the socket by, so a
+  // request is served without watching its client.
+  (void)connection;
+  return -1;
+#else
   const mg_request_info *request_info = mg_get_request_info(connection);
   // Note (Minyi Tang): a listing that fails, as it does in a process out of
   // descriptors, ends the search, and the request is then served without
@@ -132,6 +163,7 @@ int ClientSocket(const mg_connection *connection) {
     }
   }
   return -1;
+#endif
 }
 
 // Whether the client of client_socket closed it, which its socket shows by
@@ -147,6 +179,9 @@ bool ClientLeft(int client_socket) {
     return false;
   } else {
   }
+#ifdef _WIN32
+  return false;
+#else
   std::array<char, 4096> unread{};
   size_t dropped_bytes = 0;
   while (dropped_bytes < kMaxUnreadBytesPerCheck) {
@@ -161,6 +196,7 @@ bool ClientLeft(int client_socket) {
     }
   }
   return false;
+#endif
 }
 
 std::optional<std::string>
@@ -172,6 +208,14 @@ Field(const std::map<std::string, omni_common::FormField> &form,
   } else {
     return found->second.value;
   }
+}
+
+bool SendWebSocketText(mg_connection *connection, const std::string &text) {
+  mg_lock_connection(connection);
+  const int written = mg_websocket_write(connection, MG_WEBSOCKET_OPCODE_TEXT,
+                                         text.data(), text.size());
+  mg_unlock_connection(connection);
+  return written > 0;
 }
 
 } // namespace omni_server

@@ -1,0 +1,222 @@
+{
+  "name": "appenhance-url-error-scheme",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "已开启",
+    "selected": "g-code",
+    "groups": [
+      {
+        "id": "g-code",
+        "name": "Website rules",
+        "summary": "ftp://example.com",
+        "enabled": true,
+        "selected": true,
+        "matches": false
+      }
+    ],
+    "detail": {
+      "id": "g-code",
+      "name": "Website rules",
+      "enabled": true,
+      "prompt": "",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "转录",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "翻译",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "提问",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "ftp://example.com",
+          "warning": "只支持网页地址（http 和 https）",
+          "warning_code": "scheme"
+        }
+      ],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "不按键",
+            "value": ""
+          },
+          {
+            "label": "回车",
+            "value": "Return"
+          },
+          {
+            "label": "⌘回车",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧回车",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃回车",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥回车",
+            "value": "Option+Return"
+          },
+          {
+            "label": "自定义…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "不按键",
+        "custom_label": "自定义…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Website rules",
+      "where": "ftp://example.com",
+      "use": "转录、提问",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "无"
+        },
+        {
+          "name": "用于",
+          "text": "转录、提问"
+        },
+        {
+          "name": "AI 整理",
+          "text": "和转录一样"
+        },
+        {
+          "name": "然后按",
+          "text": "不按键"
+        },
+        {
+          "name": "规则",
+          "text": "已开启"
+        }
+      ]
+    },
+    "editor": {
+      "id": "g-code",
+      "name": "Website rules",
+      "enabled": true,
+      "prompt": "",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "转录",
+          "checked": true
+        },
+        {
+          "id": "translate",
+          "label": "翻译",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "提问",
+          "checked": true
+        }
+      ],
+      "apps": [],
+      "urls": [
+        {
+          "text": "ftp://example.com",
+          "warning": "只支持网页地址（http 和 https）",
+          "warning_code": "scheme"
+        }
+      ],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "不按键",
+            "value": ""
+          },
+          {
+            "label": "回车",
+            "value": "Return"
+          },
+          {
+            "label": "⌘回车",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧回车",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃回车",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥回车",
+            "value": "Option+Return"
+          },
+          {
+            "label": "自定义…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "不按键",
+        "custom_label": "自定义…",
+        "custom": false,
+        "text": ""
+      },
+      "transcribe_cleanup": "default",
+      "title": "Website rules",
+      "where": "ftp://example.com",
+      "use": "转录、提问",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "无"
+        },
+        {
+          "name": "用于",
+          "text": "转录、提问"
+        },
+        {
+          "name": "AI 整理",
+          "text": "和转录一样"
+        },
+        {
+          "name": "然后按",
+          "text": "不按键"
+        },
+        {
+          "name": "规则",
+          "text": "已开启"
+        }
+      ],
+      "heading": "Website rules",
+      "sub": "使用ftp://example.com时生效",
+      "prompt_placeholder": "例如：这是团队聊天，简短随意，不要问候语和落款"
+    },
+    "apps": {
+      "group_id": "g-code",
+      "title": "“Website rules”的 App 和网站",
+      "loading": false,
+      "rows": null,
+      "has_catalog": false,
+      "no_matches": false,
+      "query": "",
+      "bundle_input": ""
+    }
+  }
+}

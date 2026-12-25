@@ -1,0 +1,103 @@
+{
+  "name": "appenhance-group-empty",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "已开启",
+    "selected": "g-empty",
+    "groups": [
+      {
+        "id": "g-empty",
+        "name": "未命名",
+        "summary": "还没有应用",
+        "enabled": false,
+        "selected": true,
+        "matches": false
+      }
+    ],
+    "detail": {
+      "id": "g-empty",
+      "name": "",
+      "enabled": false,
+      "prompt": "",
+      "features": [
+        {
+          "id": "transcribe",
+          "label": "转录",
+          "checked": false
+        },
+        {
+          "id": "translate",
+          "label": "翻译",
+          "checked": false
+        },
+        {
+          "id": "rewrite",
+          "label": "提问",
+          "checked": false
+        }
+      ],
+      "apps": [],
+      "urls": [],
+      "url_input": "",
+      "auto_key": {
+        "options": [
+          {
+            "label": "不按键",
+            "value": ""
+          },
+          {
+            "label": "回车",
+            "value": "Return"
+          },
+          {
+            "label": "⌘回车",
+            "value": "Command+Return"
+          },
+          {
+            "label": "⇧回车",
+            "value": "Shift+Return"
+          },
+          {
+            "label": "⌃回车",
+            "value": "Control+Return"
+          },
+          {
+            "label": "⌥回车",
+            "value": "Option+Return"
+          },
+          {
+            "label": "自定义…",
+            "value": ""
+          }
+        ],
+        "value": "",
+        "current_label": "不按键",
+        "custom_label": "自定义…",
+        "custom": false,
+        "text": ""
+      },
+      "title": "未命名",
+      "where": "还没有应用",
+      "use": "还没有功能",
+      "facts": [
+        {
+          "name": "指令",
+          "text": "无"
+        },
+        {
+          "name": "用于",
+          "text": "还没有功能"
+        },
+        {
+          "name": "然后按",
+          "text": "不按键"
+        },
+        {
+          "name": "规则",
+          "text": "已关闭"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "name": "history-detail-cancelled-retry",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "transcribe",
+    "query": "",
+    "tabs": [
+      "All",
+      "Transcribe",
+      "Translate",
+      "Ask"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [
+      {
+        "id": "history-retry",
+        "title": "weekly plan",
+        "failed_title": false,
+        "meta": "Transcribe in Notes, 5 min ago · Cancelled",
+        "selected": true,
+        "copy_text": "weekly plan\nI'll send the new agenda tonight",
+        "raw_copy_text": "",
+        "can_reveal": true,
+        "retry": {
+          "available": true,
+          "wanted": false,
+          "active": false,
+          "label": "Transcribe again",
+          "disabled": false,
+          "stage": "",
+          "stage_text": ""
+        }
+      }
+    ],
+    "detail": {
+      "id": "history-retry",
+      "meta": "Transcribe in Notes, 5 min ago",
+      "text_blocks": [
+        {
+          "key": "hist-said",
+          "title": "You said",
+          "copy_label": "Copy recognised text",
+          "text": "weekly plan\nI'll send the new agenda tonight"
+        }
+      ],
+      "note": "Heard by Fixture speech model, polished by Fixture language model in 1.2 s. Done, but with a problem: recognition failed",
+      "copy_text": "weekly plan\nI'll send the new agenda tonight",
+      "can_reveal": true,
+      "retry": {
+        "available": true,
+        "wanted": false,
+        "active": false,
+        "label": "Transcribe again",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "transcript": true,
+      "facts": [
+        {
+          "label": "Time",
+          "value": "Jan 2 14:59"
+        },
+        {
+          "label": "App rule",
+          "value": "Fixture rule (app)"
+        },
+        {
+          "label": "Sound",
+          "value": "Hum filtered, volume +1.5 dB"
+        },
+        {
+          "label": "Recording",
+          "value": "7.5 s, 2.5 s sent"
+        },
+        {
+          "label": "Hearing",
+          "value": "850 ms"
+        },
+        {
+          "label": "Polishing",
+          "value": "1.2 s"
+        },
+        {
+          "label": "Total",
+          "value": "2.4 s"
+        }
+      ]
+    }
+  }
+}

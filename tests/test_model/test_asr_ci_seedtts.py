@@ -16,17 +16,16 @@ Aaron Tian: https://github.com/db-ol
 
 from __future__ import annotations
 
-import asyncio
 import json
 
 import pytest
 
+from benchmarks.benchmarker.options import RunOptions
+from benchmarks.benchmarker.results import Results
+from benchmarks.benchmarker.run import run
 from benchmarks.dataset.prepare import DATASETS
-from benchmarks.dataset.seedtts import SampleInput, load_seedtts_samples
-from benchmarks.eval.benchmark_asr_seedtts import run_asr_seedtts_once
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.wer import print_asr_speed_summary, print_asr_wer_summary
-from benchmarks.tasks.asr import DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
 from tests.test_model.asr_ci_config import select_asr_ci_preset
 from tests.test_model.omni_router_utils import (
     CiRouterTopology,
@@ -39,7 +38,7 @@ from tests.utils import MetricCheckCollector
 MODEL_NAME, PRESET = select_asr_ci_preset()
 THRESHOLDS = PRESET.thresholds
 
-ASR_CI_CONCURRENCY = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
+ASR_CI_CONCURRENCY = 96
 ASR_CI_WARMUP_REQUESTS = ASR_CI_CONCURRENCY * 2
 SEEDTTS_ASR_EN_SAMPLES = 1088
 SEEDTTS_ASR_ZH_SAMPLES = 2020
@@ -59,21 +58,26 @@ def require_cuda() -> None:
         pytest.skip("CUDA is required for ASR correctness CI")
 
 
-@pytest.fixture(scope="module")
-def seedtts_en_samples() -> list[SampleInput]:
-    return load_seedtts_samples(
-        DATASETS["seedtts"],
-        max_samples=SEEDTTS_ASR_EN_SAMPLES,
-        split="en",
-    )
-
-
-@pytest.fixture(scope="module")
-def seedtts_zh_samples() -> list[SampleInput]:
-    return load_seedtts_samples(
-        DATASETS["seedtts"],
-        max_samples=SEEDTTS_ASR_ZH_SAMPLES,
-        split="zh",
+def run_seedtts_asr(
+    language: str,
+    router: ManagedRouterHandle,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Results:
+    # note (wilsonzheng0327): every setting the calibrated thresholds depend on is named here, so a change of benchmark defaults cannot move this stage.
+    return run(
+        f"asr/seedtts-{language}",
+        RunOptions(
+            base_url=f"http://127.0.0.1:{router.port}",
+            model=PRESET.model_path,
+            concurrency=[ASR_CI_CONCURRENCY],
+            repeats=1,
+            warmup=ASR_CI_WARMUP_REQUESTS,
+            inputs=None,
+            cache="shared",
+            monitor=False,
+            progress=True,
+            output_dir=tmp_path_factory.mktemp(f"asr_seedtts_{language}"),
+        ),
     )
 
 
@@ -106,10 +110,10 @@ def format_high_wer_sample(sample: dict) -> str:
     )
 
 
-def collect_high_wer_samples(results: dict, threshold: float) -> list[str]:
+def collect_high_wer_samples(results: Results, threshold: float) -> list[str]:
     return [
         format_high_wer_sample(sample)
-        for sample in results["per_sample"]
+        for sample in results.requests
         if sample["is_success"]
         and sample["wer"] is not None
         and sample["wer"] > threshold
@@ -125,38 +129,19 @@ def print_report_only_notice(split: str) -> None:
 
 @pytest.mark.benchmark
 def test_asr_matches_seedtts_reference_text_en(
-    seedtts_en_samples: list[SampleInput],
     asr_router_server: ManagedRouterHandle,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     require_cuda()
     checks = MetricCheckCollector(f"{PRESET.display_name} EN correctness and speed")
-    checks.check(
-        len(seedtts_en_samples) == SEEDTTS_ASR_EN_SAMPLES,
-        f"Expected {SEEDTTS_ASR_EN_SAMPLES} SeedTTS samples, "
-        f"got {len(seedtts_en_samples)}",
-    )
-    if not seedtts_en_samples:
-        checks.assert_all()
-
     with router_worker_traffic_guard(
         asr_router_server,
         label=f"{PRESET.display_name} SeedTTS EN",
     ) as router_guard:
-        results = asyncio.run(
-            run_asr_seedtts_once(
-                seedtts_en_samples,
-                host="127.0.0.1",
-                port=asr_router_server.port,
-                model_path=PRESET.model_path,
-                lang="en",
-                concurrency=ASR_CI_CONCURRENCY,
-                warmup=ASR_CI_WARMUP_REQUESTS,
-                disable_tqdm=False,
-            )
-        )
-    summary = results["summary"]
-    speed = results["speed"]
+        results = run_seedtts_asr("en", asr_router_server, tmp_path_factory)
+    repeat = results.loads[0].repeats[0]
+    summary = repeat.details["summary"]
+    speed = repeat.details["speed"]
 
     high_wer_samples = collect_high_wer_samples(results, THRESHOLDS.en_sample_wer_max)
 
@@ -233,7 +218,7 @@ def test_asr_matches_seedtts_reference_text_en(
     else:
         print_report_only_notice("EN")
     router_guard.assert_served(
-        min_total_requests=len(seedtts_en_samples),
+        min_total_requests=SEEDTTS_ASR_EN_SAMPLES,
         min_worker_share=0.40,
     )
     checks.assert_all()
@@ -241,38 +226,19 @@ def test_asr_matches_seedtts_reference_text_en(
 
 @pytest.mark.benchmark
 def test_asr_matches_seedtts_reference_text_zh(
-    seedtts_zh_samples: list[SampleInput],
     asr_router_server: ManagedRouterHandle,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     require_cuda()
     checks = MetricCheckCollector(f"{PRESET.display_name} ZH correctness")
-    checks.check(
-        len(seedtts_zh_samples) == SEEDTTS_ASR_ZH_SAMPLES,
-        f"Expected {SEEDTTS_ASR_ZH_SAMPLES} SeedTTS samples, "
-        f"got {len(seedtts_zh_samples)}",
-    )
-    if not seedtts_zh_samples:
-        checks.assert_all()
-
     with router_worker_traffic_guard(
         asr_router_server,
         label=f"{PRESET.display_name} SeedTTS ZH",
     ) as router_guard:
-        results = asyncio.run(
-            run_asr_seedtts_once(
-                seedtts_zh_samples,
-                host="127.0.0.1",
-                port=asr_router_server.port,
-                model_path=PRESET.model_path,
-                lang="zh",
-                concurrency=ASR_CI_CONCURRENCY,
-                warmup=ASR_CI_WARMUP_REQUESTS,
-                disable_tqdm=False,
-            )
-        )
-    summary = results["summary"]
-    speed = results["speed"]
+        results = run_seedtts_asr("zh", asr_router_server, tmp_path_factory)
+    repeat = results.loads[0].repeats[0]
+    summary = repeat.details["summary"]
+    speed = repeat.details["speed"]
 
     high_wer_samples = collect_high_wer_samples(results, THRESHOLDS.zh_sample_wer_max)
 
@@ -318,7 +284,7 @@ def test_asr_matches_seedtts_reference_text_zh(
     else:
         print_report_only_notice("ZH")
     router_guard.assert_served(
-        min_total_requests=len(seedtts_zh_samples),
+        min_total_requests=SEEDTTS_ASR_ZH_SAMPLES,
         min_worker_share=0.40,
     )
     checks.assert_all()

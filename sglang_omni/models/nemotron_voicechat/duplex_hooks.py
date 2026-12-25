@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -19,12 +20,16 @@ from sglang_omni.models.nemotron_voicechat.conformer import (
     GraphPerception,
     StreamingPerception,
 )
-from sglang_omni.models.nemotron_voicechat.cuda_graph import capture_cuda_graph
+from sglang_omni.models.nemotron_voicechat.cuda_graph import (
+    GRAPH_DEVICE_TYPES,
+    capture_cuda_graph,
+)
 from sglang_omni.models.nemotron_voicechat.payload_types import (
     OUTPUT_SAMPLE_RATE,
     TOOL_CALLS,
     VOICECHAT_FORMAT,
 )
+from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import (
@@ -35,6 +40,8 @@ from sglang_omni.proto.streams import (
     control_type,
 )
 from sglang_omni.scheduling.session import SessionContext, SessionHooks
+
+logger = logging.getLogger(__name__)
 
 PCM16_SAMPLE_BYTES = 2
 PCM16_INPUT_SCALE = 32768.0
@@ -52,7 +59,7 @@ class PerceptionState:
 class PerceptionHooks(SessionHooks):
     def __init__(self, model: AudioPerception, *, max_open_sessions: int) -> None:
         self.available_streams = [
-            GraphPerception(model) for _ in range(max_open_sessions)
+            GraphPerception(model, batch_size=1) for _ in range(max_open_sessions)
         ]
         self.states: dict[SessionIdentity, PerceptionState] = {}
 
@@ -63,7 +70,7 @@ class PerceptionHooks(SessionHooks):
 
     def warm_up(self) -> None:
         for stream in self.available_streams:
-            stream.push(torch.zeros(SAMPLES_PER_FRAME, device=stream.device))
+            stream.push(torch.zeros(1, SAMPLES_PER_FRAME, device=stream.device))
             stream.reset()
 
     @torch.inference_mode()
@@ -97,7 +104,9 @@ class PerceptionHooks(SessionHooks):
             waveform = torch.from_numpy(
                 np.frombuffer(raw, dtype="<i2").astype(np.float32)
             )
-            acoustic_features = state.stream.push(waveform / PCM16_INPUT_SCALE).cpu()
+            acoustic_features = state.stream.push(
+                waveform[None] / PCM16_INPUT_SCALE
+            ).cpu()
         else:
             pass
         state.is_ended = chunk.eos
@@ -167,24 +176,42 @@ class CodecState:
 
 
 class CodecHooks(SessionHooks):
-    def __init__(self, decoder: RVQVAEDecoder, device: str | torch.device) -> None:
+    def __init__(
+        self,
+        decoder: RVQVAEDecoder,
+        device: str | torch.device,
+        *,
+        capture_graph: bool = True,
+    ) -> None:
         self.decoder, self.device = decoder, device
+        self.capture_graph = capture_graph
         self.states: dict[SessionIdentity, CodecState] = {}
-        self.decode_graph: torch.cuda.CUDAGraph | None = None
+        self.decode_graph: ReplayableGraph | None = None
         self.decode_input: torch.Tensor | None = None
         self.decode_output: torch.Tensor | None = None
 
     @torch.inference_mode()
     def decode(self, codes: torch.Tensor) -> torch.Tensor:
-        if codes.device.type != "cuda" or codes.shape[0] != DECODE_WINDOW_FRAMES:
+        if (
+            not self.capture_graph
+            or codes.device.type not in GRAPH_DEVICE_TYPES
+            or codes.shape[0] != DECODE_WINDOW_FRAMES
+        ):
             return self.decoder(codes)
         else:
             pass
         if self.decode_graph is None:
             self.decode_input = codes.clone()
-            self.decode_graph, self.decode_output = capture_cuda_graph(
-                lambda: self.decoder(self.decode_input), codes.device
-            )
+            try:
+                self.decode_graph, self.decode_output = capture_cuda_graph(
+                    lambda: self.decoder(self.decode_input), codes.device
+                )
+            except RuntimeError as error:
+                logger.warning(
+                    f"Nemotron codec decode runs eagerly on {codes.device}: {error}"
+                )
+                self.capture_graph = False
+                return self.decoder(codes)
         else:
             pass
         assert self.decode_input is not None and self.decode_output is not None

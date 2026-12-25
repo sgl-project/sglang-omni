@@ -1,0 +1,9 @@
+{
+  "name": "history-access-ask",
+  "kind": "history-access",
+  "history_access": {
+    "on": false,
+    "ask": true,
+    "last_read": "1月2日 15:03，1 条记录，daily-editor (fixture-shell)"
+  }
+}

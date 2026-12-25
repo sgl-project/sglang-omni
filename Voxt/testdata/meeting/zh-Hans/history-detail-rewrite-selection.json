@@ -1,0 +1,112 @@
+{
+  "name": "history-detail-rewrite-selection",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "rewrite",
+    "query": "",
+    "tabs": [
+      "全部",
+      "转录",
+      "翻译",
+      "提问"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [
+      {
+        "id": "history-rewritten",
+        "title": "A formal answer",
+        "failed_title": false,
+        "meta": "提问，在 Notes，5 分钟前",
+        "selected": true,
+        "copy_text": "A formal answer",
+        "raw_copy_text": "Rewrite formally",
+        "can_reveal": true,
+        "retry": {
+          "available": true,
+          "wanted": false,
+          "active": false,
+          "label": "重新识别",
+          "disabled": false,
+          "stage": "",
+          "stage_text": ""
+        }
+      }
+    ],
+    "detail": {
+      "id": "history-rewritten",
+      "meta": "提问，在 Notes，5 分钟前",
+      "text_blocks": [
+        {
+          "key": "hist-result",
+          "copy_label": "复制结果",
+          "text": "A formal answer",
+          "formatted": true
+        },
+        {
+          "key": "hist-said",
+          "title": "你说",
+          "copy_label": "复制指令",
+          "text": "Rewrite formally"
+        },
+        {
+          "key": "hist-source",
+          "title": "选中的文字",
+          "copy_label": "复制选中的文字",
+          "text": "an informal source"
+        },
+        {
+          "key": "hist-typed",
+          "title": "输入的文字",
+          "copy_label": "复制输入的文字",
+          "text": "make this formal"
+        }
+      ],
+      "note": "由 Fixture speech model 识别，由 Fixture language model 回答，用时 1.2 s",
+      "copy_text": "A formal answer",
+      "can_reveal": true,
+      "retry": {
+        "available": true,
+        "wanted": false,
+        "active": false,
+        "label": "重新识别",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "facts": [
+        {
+          "label": "时间",
+          "value": "1月2日 14:59"
+        },
+        {
+          "label": "应用规则",
+          "value": "Fixture rule（浏览器）"
+        },
+        {
+          "label": "音效",
+          "value": "音量 +2.0 dB"
+        },
+        {
+          "label": "录音",
+          "value": "7.5 s，送去识别 2.5 s"
+        },
+        {
+          "label": "识别",
+          "value": "850 ms"
+        },
+        {
+          "label": "回答",
+          "value": "1.2 s"
+        },
+        {
+          "label": "总计",
+          "value": "2.4 s"
+        }
+      ]
+    }
+  }
+}

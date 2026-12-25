@@ -13,7 +13,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from types import ModuleType
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 import torch
@@ -24,10 +24,18 @@ from numpy.typing import ArrayLike
 from sglang.srt.arg_groups.cuda_graph_hook import (
     generate_prefill_cuda_graph_batch_sizes,
 )
-from sglang.srt.utils.common import async_d2h, is_pin_memory_available
-from torch._inductor.runtime.compile_tasks import _set_triton_libdevice_path
+from sglang.srt.utils import async_d2h, is_pin_memory_available
 from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 from x_transformers.x_transformers import apply_rotary_pos_emb
+
+# The libdevice pinning in set_dit_compile_config needs a private inductor
+# helper that only exists in torch builds linked against CUDA's libdevice.
+try:
+    from torch._inductor.runtime.compile_tasks import _set_triton_libdevice_path
+
+    _LIBDEVICE_PINNING_AVAILABLE = True
+except ImportError:  # pragma: no cover - depends on the torch build
+    _LIBDEVICE_PINNING_AVAILABLE = False
 
 if TYPE_CHECKING:
     from cosyvoice.flow.flow import CausalMaskedDiffWithDiT
@@ -150,8 +158,8 @@ class HiFTDecode(Protocol):
     ) -> torch.Tensor: ...
 
 
-class MpsHiFTAdapter:
-    """Keep HiFT's float64 F0 branch on CPU while decoding on MPS."""
+class CpuF0HiFTAdapter:
+    """Keep HiFT's float64 F0 branch on CPU when the device lacks float64."""
 
     upsample_rates: list[int]
     istft_params: dict[str, int]
@@ -164,8 +172,8 @@ class MpsHiFTAdapter:
         self.hift = hift
         self.device = torch.device(device)
         self.f0_predictor = hift.f0_predictor
-        # Note (yexiaodong): MPS rejects float64 transfers; keep the F0 branch
-        # on CPU while the remaining vocoder runs on MPS.
+        # Note (yexiaodong): devices without float64 reject the F0 branch's
+        # casts; keep it on CPU while the remaining vocoder runs on device.
         self.f0_predictor.to(device="cpu")
         self.f0_predictor.to(dtype=torch.float64)
 
@@ -547,7 +555,6 @@ class FlowCudaGraphRunner:
         stream = self.device_module.Stream(self.device)
         stream.wait_stream(current_stream)
         with (
-            current_platform.graph_capture_attention(),
             self.device_module.device(self.device),
             self.device_module.stream(stream),
         ):
@@ -1189,37 +1196,42 @@ def load_cosyvoice3_flow_hift(
     *,
     autocast_dtype: torch.dtype | None,
     enable_flow_estimator_trt: bool = False,
-) -> "tuple[FunCosyVoice3Flow, CausalHiFTGenerator | MpsHiFTAdapter]":
+    load_vocoder_only: bool = False,
+) -> "tuple[FunCosyVoice3Flow, CausalHiFTGenerator | CpuF0HiFTAdapter]":
     if torch.device(device).type == "mps":
         return load_cosyvoice3_flow_hift_lightweight(checkpoint_dir, device=device)
     else:
         pass
-    # note (db-ol): the first modelscope import sets every root StreamHandler
-    # to ERROR once torch.distributed is initialized, which silences the stage
-    # process that hosts both the engine and this vocoder. Undo that change.
-    saved = [(handler, handler.level) for handler in logging.getLogger().handlers]
-    try:
-        importlib.import_module("modelscope")
-    except ImportError:
-        pass
-    for handler, level in saved:
-        if handler.level != level:
-            handler.setLevel(level)
-            logger.info(
-                "Restored root log handler level to %s after the modelscope "
-                "import changed it",
-                logging.getLevelName(level),
-            )
-        else:
+    if load_vocoder_only:
+        flow, hift = load_vocoder_weights(checkpoint_dir)
+    else:
+        # note (db-ol): the first modelscope import sets every root StreamHandler
+        # to ERROR once torch.distributed is initialized, which silences the stage
+        # process that hosts both the engine and this vocoder. Undo that change.
+        saved = [(handler, handler.level) for handler in logging.getLogger().handlers]
+        try:
+            importlib.import_module("modelscope")
+        except ImportError:
             pass
-    try:
-        from cosyvoice.cli.cosyvoice import CosyVoice3
-    except ImportError as exc:
-        raise RuntimeError(COSYVOICE_INSTALL_HINT) from exc
+        for handler, level in saved:
+            if handler.level != level:
+                handler.setLevel(level)
+                logger.info(
+                    "Restored root log handler level to %s after the modelscope "
+                    "import changed it",
+                    logging.getLevelName(level),
+                )
+            else:
+                pass
+        try:
+            from cosyvoice.cli.cosyvoice import CosyVoice3
+        except ImportError as exc:
+            raise RuntimeError(COSYVOICE_INSTALL_HINT) from exc
 
-    cv = CosyVoice3(checkpoint_dir, fp16=fp16)
-    flow = cv.model.flow
-    hift = cv.model.hift
+        cv = CosyVoice3(checkpoint_dir, fp16=fp16)
+        flow = cv.model.flow
+        hift = cv.model.hift
+        del cv.model.llm
     flow.to(device).eval()
     hift.to(device).eval()
     keep_hift_constants_on_device(hift, device)
@@ -1241,7 +1253,12 @@ def load_cosyvoice3_flow_hift(
         "parametrizations)",
         folded,
     )
-    del cv.model.llm
+    if not current_platform.is_float64_supported():
+        # The F0 branch is cast to float64 on purpose; devices without float64
+        # support would keep float32 weights and reject the double input.
+        hift = CpuF0HiFTAdapter(hift, device)
+    else:
+        pass
     if autocast_dtype is not None and torch.device(device).type == "cuda":
         # note(ratish): autocast caches no weight cast under inference mode, so
         # each Linear and Conv1d would recast its weights on every Euler step.
@@ -1356,8 +1373,13 @@ def keep_hift_constants_on_device(hift: "CausalHiFTGenerator", device: str) -> N
     sine_gen.rand_ini = sine_gen.rand_ini.to(device)
     sine_gen.sine_waves = sine_gen.sine_waves.to(device)
     # note(ratish): HiFT.inference casts the f0 predictor to float64 on every
-    # call; done once here the per-call cast finds nothing to convert.
-    hift.f0_predictor.to(torch.float64)
+    # call; done once here the per-call cast finds nothing to convert. Devices
+    # without float64 keep it on the host instead, and the CPU adapter casts
+    # there after moving F0 off the device.
+    if current_platform.is_float64_supported():
+        hift.f0_predictor.to(torch.float64)
+    else:
+        pass
 
 
 def patch_sine_harmonics(hift: "CausalHiFTGenerator", device: str) -> None:
@@ -1386,12 +1408,10 @@ def patch_sine_harmonics(hift: "CausalHiFTGenerator", device: str) -> None:
     sine_generator.forward = forward
 
 
-def load_cosyvoice3_flow_hift_lightweight(
+def load_vocoder_weights(
     checkpoint_dir: str,
-    *,
-    device: str,
-) -> "tuple[FunCosyVoice3Flow, CausalHiFTGenerator | MpsHiFTAdapter]":
-    """Load only Flow and HiFT for CPU/MPS without constructing a second LLM."""
+) -> tuple[CausalMaskedDiffWithDiT, CausalHiFTGenerator]:
+    """Load Flow and HiFT without building another language model or text frontend."""
     try:
         from hyperpyyaml import load_hyperpyyaml
     except ImportError as exc:
@@ -1427,16 +1447,25 @@ def load_cosyvoice3_flow_hift_lightweight(
         ).items()
     }
     hift.load_state_dict(hift_state, strict=True)
+    return flow, hift
+
+
+def load_cosyvoice3_flow_hift_lightweight(
+    checkpoint_dir: str,
+    *,
+    device: str,
+) -> "tuple[FunCosyVoice3Flow, CausalHiFTGenerator | CpuF0HiFTAdapter]":
+    """Load only Flow and HiFT for CPU/MPS without constructing a second LLM."""
+    flow, hift = load_vocoder_weights(checkpoint_dir)
     flow.to(device).eval()
     hift.to(device).eval()
     if (
         torch.device(device).type == "mps"
         and not current_platform.is_float64_supported()
     ):
-        hift = MpsHiFTAdapter(hift, device)
+        hift = CpuF0HiFTAdapter(hift, device)
     else:
         pass
-    del configs
     return (
         FunCosyVoice3Flow(
             flow, packed_estimator=PackedDiT(flow.decoder.estimator, device=device)
@@ -1450,6 +1479,12 @@ def set_dit_compile_config() -> None:
     inductor_config.fx_graph_cache = True
     dynamo.config.cache_size_limit = 1024
     dynamo.config.accumulated_cache_size_limit = 1024
+    # The libdevice helper only exists in builds that compile against CUDA's
+    # libdevice, so keep the pinning optional.
+    if not _LIBDEVICE_PINNING_AVAILABLE:
+        return
+    else:
+        pass
     # note(ratish): Inductor picks CUDA's libdevice on its first kernel build;
     # cache entries record the file, so a warm boot's first lookups would miss.
     with inductor_config.patch({"eager_numerics.use_pytorch_libdevice": True}):
@@ -1830,7 +1865,7 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
     def __init__(
         self,
         flow: FunCosyVoice3Flow | CausalMaskedDiffWithDiT,
-        hift: "CausalHiFTGenerator | MpsHiFTAdapter",
+        hift: "CausalHiFTGenerator | CpuF0HiFTAdapter",
         autocast_dtype: torch.dtype | None = None,
         hift_dtype: str = "float32",
         hift_max_padding_waste: float = 1.5,
@@ -1993,11 +2028,15 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
                     for (request, _), wav in zip(group, wavs, strict=True):
                         results[request.index] = (wav, request.sample_rate)
 
-        if any(result is None for result in results):
-            raise RuntimeError("Fun-CosyVoice3 vocoder did not decode every request")
-        else:
-            pass
-        return [cast(tuple[torch.Tensor, int], result) for result in results]
+        decoded: list[tuple[torch.Tensor, int]] = []
+        for result in results:
+            if result is None:
+                raise RuntimeError(
+                    "Fun-CosyVoice3 vocoder did not decode every request"
+                )
+            else:
+                decoded.append(result)
+        return decoded
 
     async def decode_payload(self, payload: StagePayload) -> StagePayload:
         results = await self.decode_payloads([payload])
@@ -2457,7 +2496,10 @@ def create_vocoder_executor(
     dtype: str | None = None,
     max_batch_size: int | None = None,
     max_batch_wait_ms: int = 30,
+    generated_tokens_per_row: int = FunCosyVoice3EngineBuilder.context_length,
     flow_batch_admission_frames: int = DEFAULT_FLOW_BATCH_ADMISSION_FRAMES,
+    flow_prefix_extra_frames: tuple[int, ...] = (),
+    prioritize_ready_continuations: bool = False,
     flow_merge_max_gap_frames: int = 384,
     flow_merge_pad_budget_percent: float = 25.0,
     enable_dit_torch_compile: bool = True,
@@ -2467,6 +2509,7 @@ def create_vocoder_executor(
     enable_hift_cuda_graph: bool,
     flow_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] | None = None,
     enable_flow_estimator_trt: bool = False,
+    load_vocoder_only: bool = False,
     hift_dtype: str = "float32",
     hift_max_padding_waste: float = 1.5,
     token_hop_len: int = TOKEN_HOP_LEN,
@@ -2479,6 +2522,10 @@ def create_vocoder_executor(
         FunCosyVoice3StreamingVocoderScheduler,
     )
 
+    if generated_tokens_per_row <= 0:
+        raise ValueError("generated_tokens_per_row must be greater than zero")
+    else:
+        pass
     if flow_batch_admission_frames <= 0:
         raise ValueError("flow_batch_admission_frames must be greater than zero")
     else:
@@ -2556,6 +2603,7 @@ def create_vocoder_executor(
         fp16=(dtype == "float16"),
         autocast_dtype=autocast_dtype,
         enable_flow_estimator_trt=enable_flow_estimator_trt,
+        load_vocoder_only=load_vocoder_only,
     )
 
     flow.is_buffered_packed = has_ragged_attention
@@ -2567,11 +2615,11 @@ def create_vocoder_executor(
     elif (
         enable_flow_cuda_graph
         and enable_dit_torch_compile
-        and current_platform.get_graph_capture_sdpa_backends()
+        and not current_platform.enable_compiled_dit_flow_graph()
     ):
         logger.info(
-            f"Fun-CosyVoice3 Flow graphs stay off on {device_obj}: the compiled DiT "
-            "keeps an SDPA kernel this platform cannot record"
+            f"Fun-CosyVoice3 Flow graphs stay off on {device_obj}: they replay no "
+            "faster than the compiled DiT"
         )
         enable_flow_cuda_graph = False
     else:
@@ -2579,6 +2627,19 @@ def create_vocoder_executor(
 
     patch_chunk_mask()
 
+    dit_compile_requested = enable_dit_torch_compile
+    if dit_compile_requested and device_obj.type == "npu":
+        # The model that compiles on NPU lets dynamo infer its dynamic dims.
+        # This backbone marks batch and length itself, where inductor's
+        # value-range analysis folds inf * 0 into nan and raises
+        # Invalid NaN comparison.
+        enable_dit_torch_compile = False
+        logger.info(
+            f"Fun-CosyVoice3 DiT stays eager on {device_obj}: the compiled "
+            "backbone is not usable on this platform"
+        )
+    else:
+        pass
     # note (ratish): the packed route leaves the padded DiT only the fallback decode,
     # which runs it eagerly, so its compile and graphs would serve no request.
     if enable_dit_torch_compile and flow.is_buffered_packed:
@@ -2621,6 +2682,8 @@ def create_vocoder_executor(
         token_hop_len=token_hop_len,
         token_max_hop_len=token_max_hop_len,
         disable_hop_growth=disable_hop_growth,
+        prioritize_ready_continuations=prioritize_ready_continuations
+        and current_platform.is_cuda(),
     )
     packed_estimator = vocoder.flow.packed_estimator
     if packed_estimator is not None:
@@ -2745,6 +2808,9 @@ def create_vocoder_executor(
             hop_frames=longest_hop_tokens * token_mel_ratio,
             min_hop_frames=token_hop_len * token_mel_ratio,
             max_frames=flow.decoder.rand_noise.shape[2],
+            extra_tier_frames=(
+                flow_prefix_extra_frames if current_platform.is_cuda() else ()
+            ),
         )
 
     if has_prefix_pool:
@@ -2757,13 +2823,13 @@ def create_vocoder_executor(
         else:
             prefix_forward = forward_prefix
         # note (ratish): the pool takes what is free, so it leaves the largest step
-        # the scheduler admits: max_batch_size rows of at most the AR's context each.
+        # the scheduler admits: max_batch_size rows of generated_tokens_per_row each.
         step_bytes: int | None
         try:
             step_bytes = scheduler.measure_peak_step_bytes(
                 device_obj,
                 row_count=max_batch_size,
-                generated_tokens_per_row=FunCosyVoice3EngineBuilder.context_length,
+                generated_tokens_per_row=generated_tokens_per_row,
             )
         except torch.OutOfMemoryError:
             # note (emre): the pool sits under this step's reserve, so no block fits.

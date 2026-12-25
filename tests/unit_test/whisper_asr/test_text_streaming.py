@@ -5,7 +5,7 @@ from array import array
 from typing import Literal
 
 import pytest
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.schedule_batch import FINISH_LENGTH, Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from tokenizers.pre_tokenizers import ByteLevel
 from transformers import WhisperTokenizer
@@ -114,20 +114,15 @@ def test_interleaved_requests_keep_independent_stream_state(
     assert first.exact_text_stream_state is not second.exact_text_stream_state
 
 
-@pytest.mark.parametrize("mode", ["nonstream", "language", "timestamps", "prefill"])
+@pytest.mark.parametrize("mode", ["nonstream", "language", "timestamps"])
 def test_unsupported_modes_retain_the_final_only_path(
     tokenizer: WhisperTokenizer,
-    mode: Literal["nonstream", "language", "timestamps", "prefill"],
+    mode: Literal["nonstream", "language", "timestamps"],
 ) -> None:
     builder = ExactWhisperStreamOutputBuilder(tokenizer)
     current = request_data(stream=mode != "nonstream")
     current.detect_language = mode == "language"
     current.segment_timestamps = mode == "timestamps"
-    if mode == "prefill":
-        assert current.req is not None
-        current.req.inflight_middle_chunks = 1
-    else:
-        pass
     token_id = tokenizer.encode("a", add_special_tokens=False)[0]
     assert builder("request", current, RequestOutput("request", token_id)) == []
     assert current.exact_text_stream_state is None
@@ -148,3 +143,23 @@ def test_terminal_flush_keeps_native_replacement_text(
 def test_negative_stream_interval_is_rejected(tokenizer: WhisperTokenizer) -> None:
     with pytest.raises(ValueError, match="nonnegative"):
         ExactWhisperStreamOutputBuilder(tokenizer, interval_seconds=-1)
+
+
+def test_a_finished_speculative_round_streams_split_characters_whole(
+    tokenizer: WhisperTokenizer,
+) -> None:
+    """A draft's last round arrives token by token after the request finished; the stream must not end on its first byte token."""
+    builder = ExactWhisperStreamOutputBuilder(tokenizer, interval_seconds=0)
+    current = request_data()
+    assert current.req is not None
+    current.req.finished_reason = FINISH_LENGTH(length=6)
+    token_ids = tokenizer.encode("你好", add_special_tokens=False)
+
+    messages = [
+        message
+        for token_id in token_ids
+        for message in builder("request", current, RequestOutput("request", token_id))
+    ]
+    messages += builder.flush("request", current)
+
+    assert "".join(message.data["text"] for message in messages) == "你好"

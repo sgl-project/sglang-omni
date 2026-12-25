@@ -59,6 +59,7 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from qwen_tts import Qwen3TTSModel, Qwen3TTSTokenizer
+    from sglang.srt.sampling.sampling_params import SamplingParams
 
     from sglang_omni.models.qwen3_tts.prompt_frontend import Qwen3TTSPromptFrontend
     from sglang_omni.models.qwen3_tts.sglang_model import Qwen3TTSTalker
@@ -151,6 +152,68 @@ def resolve_subtalker_sampling(gen_kwargs: Mapping[str, object]) -> SubtalkerSam
     )
 
 
+@dataclass(frozen=True)
+class Qwen3TTSSampling:
+    params: SamplingParams
+    temperature: float
+    semantic_sampling_seed: int
+    subtalker: SubtalkerSampling
+    subtalker_sampling_seed: int
+
+
+def build_qwen3_tts_sampling(
+    gen_kwargs: Mapping[str, object],
+    *,
+    seed: int | None,
+    request_generation_kwargs: Mapping[str, object],
+    max_new_tokens: int,
+    codec_eos_token_id: int,
+    vocab_size: int,
+) -> Qwen3TTSSampling:
+    """The semantic and subtalker sampling of one request; a request seed seeds both, and a greedy request without subtalker options keeps the subtalker greedy too."""
+    from sglang.srt.sampling.sampling_params import SamplingParams
+
+    do_sample = bool(gen_kwargs.get("do_sample", True))
+    temperature = float(gen_kwargs.get("temperature", 0.9)) if do_sample else 0.0
+    if seed is None:
+        semantic_sampling_seed = new_qwen3_tts_sampling_seed()
+        subtalker_sampling_seed = new_qwen3_tts_sampling_seed()
+        # note (ratish): only a request seed takes the seeded draw; the private seed
+        # fills this row when it shares a batch with a seeded request.
+        request_sampling_seed = None
+    else:
+        semantic_sampling_seed, subtalker_sampling_seed = (
+            derive_qwen3_tts_sampling_seeds(seed)
+        )
+        request_sampling_seed = semantic_sampling_seed
+    params = SamplingParams(
+        max_new_tokens=max_new_tokens,
+        temperature=temperature,
+        top_p=float(gen_kwargs.get("top_p", 1.0)),
+        top_k=int(gen_kwargs.get("top_k", 50)),
+        repetition_penalty=float(gen_kwargs.get("repetition_penalty", 1.05)),
+        stop_token_ids=[codec_eos_token_id],
+        sampling_seed=request_sampling_seed,
+    )
+    params.normalize(None)
+    params.verify(vocab_size)
+    if (
+        temperature == 0.0
+        and "subtalker_dosample" not in request_generation_kwargs
+        and "subtalker_temperature" not in request_generation_kwargs
+    ):
+        subtalker_kwargs = {**gen_kwargs, "subtalker_dosample": False}
+    else:
+        subtalker_kwargs = gen_kwargs
+    return Qwen3TTSSampling(
+        params=params,
+        temperature=temperature,
+        semantic_sampling_seed=semantic_sampling_seed,
+        subtalker=resolve_subtalker_sampling(subtalker_kwargs),
+        subtalker_sampling_seed=subtalker_sampling_seed,
+    )
+
+
 @dataclass
 class Qwen3TTSSGLangRequestData(SGLangARRequestData):
     """Qwen3-TTS scheduler-owned request state."""
@@ -165,6 +228,8 @@ class Qwen3TTSSGLangRequestData(SGLangARRequestData):
     mask_leading_silence: bool = False
     ref_code: torch.Tensor | None = None
     ref_code_len: int = 0
+    speech_input_tokens: int | None = None
+    speech_output_tokens: int = 0
     prompt_input_embeds: torch.Tensor | None = None
     semantic_sampling_seed: int = field(default_factory=new_qwen3_tts_sampling_seed)
     subtalker_dosample: bool = True
@@ -222,6 +287,12 @@ _ADHOC_REFERENCE_SERVICE_ENTRY: (
     | None
 ) = None
 _PREPARED_REQUESTS_LOCK = threading.Lock()
+
+
+def get_qwen3_tts_preprocessing_context() -> Qwen3TTSPreprocessingContext | None:
+    """The engine's prompt model and prompt constants, for stages that build their own prompts."""
+    with _PREPARED_REQUESTS_LOCK:
+        return _PREPROCESSING_CONTEXT
 
 
 def set_qwen3_tts_preprocessing_context(
@@ -805,7 +876,7 @@ def resolve_x_vector_only_mode(
 
 
 def text_length_budget(text_tokens: int) -> int:
-    """The codec frames a target text of `text_tokens` tokens may take without an explicit max_new_tokens."""
+    """The codec frames a target text of text_tokens tokens may take without an explicit max_new_tokens."""
     return min(
         QWEN3_TTS_DEFAULT_MAX_NEW_TOKENS,
         math.ceil(
@@ -885,6 +956,7 @@ def qwen3_tts_uploaded_voice_cache_key(state: Qwen3TTSState) -> SpeakerCacheKey 
 class OptionalVoicePrompt(TypedDict, total=False):
     ref_code: list[torch.Tensor | None]
     x_vector_only_mode: list[bool]
+    reference_audio_frame_count: list[int]
 
 
 class VoicePrompt(OptionalVoicePrompt):
@@ -894,6 +966,7 @@ class VoicePrompt(OptionalVoicePrompt):
 
 class OptionalCachedVoicePrompt(TypedDict, total=False):
     ref_code: tuple[torch.Tensor, ...]
+    reference_audio_frame_count: int
 
 
 class CachedVoicePrompt(OptionalCachedVoicePrompt):
@@ -922,6 +995,12 @@ def cacheable_qwen3_tts_voice_prompt(
         artifact["ref_code"] = tuple(
             cacheable_qwen3_tts_tensor(code) for code in ref_codes
         )
+    else:
+        pass
+    if "reference_audio_frame_count" in voice_clone_prompt:
+        artifact["reference_audio_frame_count"] = voice_clone_prompt[
+            "reference_audio_frame_count"
+        ][0]
     else:
         pass
     return artifact
@@ -958,6 +1037,12 @@ def qwen3_tts_voice_prompt_from_cache(
     }
     if "ref_code" in artifact:
         prompt["ref_code"] = [code.detach().clone() for code in artifact["ref_code"]]
+    else:
+        pass
+    if "reference_audio_frame_count" in artifact:
+        prompt["reference_audio_frame_count"] = [
+            artifact["reference_audio_frame_count"]
+        ]
     else:
         pass
     ref_text = artifact.get("ref_text")
@@ -1299,6 +1384,15 @@ class Qwen3TTSAdhocReferenceHook(
             "ref_spk_embedding": [speaker_embedding],
             "x_vector_only_mode": [item.x_vector_only_mode],
             "icl_mode": [not item.x_vector_only_mode],
+            "reference_audio_frame_count": [
+                (
+                    math.ceil(
+                        len(waveform) / sample_rate * QWEN3_TTS_CODEC_FRAMES_PER_S
+                    )
+                    if not item.x_vector_only_mode
+                    else 0
+                )
+            ],
         }
         return voice_clone_prompt, item.ref_text
 
@@ -1523,6 +1617,17 @@ def prepare_qwen3_tts_base_request(
             ),
         )
 
+    if state.speech_input_tokens is not None and voice_clone_prompt["icl_mode"][0]:
+        reference_frames = voice_clone_prompt.get("reference_audio_frame_count")
+        if reference_frames is None:
+            reference_codes = voice_clone_prompt["ref_code"][0]
+            reference_frame_count = int(reference_codes.shape[0])
+        else:
+            reference_frame_count = reference_frames[0]
+        state.speech_input_tokens += reference_frame_count
+    else:
+        pass
+
     input_id = wrapper._tokenize_texts([wrapper._build_assistant_text(state.text)])[
         0
     ]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -1606,6 +1711,28 @@ def prepare_qwen3_tts_request(
     )
 
     validate_qwen3_tts_model_task(model, state)
+    target_ids = wrapper._tokenize_texts([state.text])[
+        0
+    ]  # noqa: leading-underscore  # The model wrapper owns text tokenization.
+    state.speech_input_tokens = int(target_ids.numel()) if state.text else 0
+    tts_params = payload.request.metadata.get("tts_params") or {}
+    if not isinstance(tts_params, dict):
+        tts_params = {}
+    else:
+        pass
+    instructions = (
+        tts_params.get("instructions")
+        or tts_params.get("instruct")
+        or payload.request.params.get("instructions")
+        or payload.request.params.get("instruct")
+    )
+    if isinstance(instructions, str) and instructions.strip():
+        instruction_ids = wrapper._tokenize_texts([instructions])[
+            0
+        ]  # noqa: leading-underscore  # The model wrapper owns text tokenization.
+        state.speech_input_tokens += int(instruction_ids.numel())
+    else:
+        pass
     # note (ratish): the text budget fitted to Base clones cuts slow CustomVoice and VoiceDesign speech far more often than these tasks run away, so they take the checkpoint's generation_config limit, which the scheduler clamps to the context and the KV pool.
     if (
         "max_new_tokens" in state.generation_kwargs
@@ -1614,9 +1741,6 @@ def prepare_qwen3_tts_request(
         generation_kwargs = state.generation_kwargs
     else:
         # note (luojiaxuan): The default budget counts the target text only; reference text and instructions are prompt, not speech.
-        target_ids = wrapper._tokenize_texts([state.text])[
-            0
-        ]  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         generation_kwargs = {
             **state.generation_kwargs,
             "max_new_tokens": text_length_budget(target_ids.shape[-1]),
@@ -1847,7 +1971,6 @@ def build_sglang_qwen3_tts_request(
     del wrapper
 
     from sglang.srt.managers.schedule_batch import Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
 
     prepared = pop_prepared_qwen3_tts_request(payload)
     if prepared is None:
@@ -1868,32 +1991,18 @@ def build_sglang_qwen3_tts_request(
 
     gen_kwargs = prepared.gen_kwargs
     state = prepared.state
-    do_sample = bool(gen_kwargs.get("do_sample", True))
-    temperature = float(gen_kwargs.get("temperature", 0.9)) if do_sample else 0.0
-    if state.seed is None:
-        semantic_sampling_seed = new_qwen3_tts_sampling_seed()
-        subtalker_sampling_seed = new_qwen3_tts_sampling_seed()
-        # note (ratish): only a request seed takes the seeded draw; the private seed
-        # fills this row when it shares a batch with a seeded request.
-        request_sampling_seed = None
-    else:
-        semantic_sampling_seed, subtalker_sampling_seed = (
-            derive_qwen3_tts_sampling_seeds(state.seed)
-        )
-        request_sampling_seed = semantic_sampling_seed
-    sampling_params = SamplingParams(
+    sampling = build_qwen3_tts_sampling(
+        gen_kwargs,
+        seed=state.seed,
+        request_generation_kwargs=state.generation_kwargs,
         max_new_tokens=int(
             gen_kwargs.get("max_new_tokens", QWEN3_TTS_DEFAULT_MAX_NEW_TOKENS)
         ),
-        temperature=temperature,
-        top_p=float(gen_kwargs.get("top_p", 1.0)),
-        top_k=int(gen_kwargs.get("top_k", 50)),
-        repetition_penalty=float(gen_kwargs.get("repetition_penalty", 1.05)),
-        stop_token_ids=[int(model.config.codec_eos_token_id)],
-        sampling_seed=request_sampling_seed,
+        codec_eos_token_id=int(model.config.codec_eos_token_id),
+        vocab_size=int(model.config.vocab_size),
     )
-    sampling_params.normalize(None)
-    sampling_params.verify(int(model.config.vocab_size))
+    temperature = sampling.temperature
+    sampling_params = sampling.params
 
     req = Req(
         rid=payload.request_id,
@@ -1914,7 +2023,7 @@ def build_sglang_qwen3_tts_request(
     ref_code_len = (
         int(prepared.ref_code.shape[0]) if prepared.ref_code is not None else 0
     )
-    subtalker = resolve_subtalker_sampling(gen_kwargs)
+    subtalker = sampling.subtalker
     data = Qwen3TTSSGLangRequestData(
         input_ids=prepared.input_ids,
         attention_mask=prepared.attention_mask,
@@ -1926,14 +2035,15 @@ def build_sglang_qwen3_tts_request(
         req=req,
         ref_code=prepared.ref_code,
         ref_code_len=ref_code_len,
+        speech_input_tokens=state.speech_input_tokens,
         prompt_input_embeds=prepared.prompt_input_embeds,
         prefill_input_embeds=prepared.prompt_input_embeds,
-        semantic_sampling_seed=semantic_sampling_seed,
+        semantic_sampling_seed=sampling.semantic_sampling_seed,
         subtalker_dosample=subtalker.do_sample,
         subtalker_temperature=subtalker.temperature,
         subtalker_top_p=subtalker.top_p,
         subtalker_top_k=subtalker.top_k,
-        subtalker_sampling_seed=subtalker_sampling_seed,
+        subtalker_sampling_seed=sampling.subtalker_sampling_seed,
         stream_codec_output=state.stream_codec_output,
         suppress_bootstrap_silence=state.suppress_bootstrap_silence,
         # note (luojiaxuan): only x-vector-only clones start cold; an ICL clone's
@@ -1995,6 +2105,15 @@ def apply_sglang_qwen3_tts_result(
     payload: StagePayload,
     data: Qwen3TTSSGLangRequestData,
 ) -> StagePayload:
+    finish_reason = qwen3_tts_finish_reason(data)
+    completion_frames = len(data.output_codes)
+    if finish_reason == "length":
+        logger.info(
+            f"qwen3_tts_codec_budget_exhausted request_id={payload.request_id} "
+            f"finish_reason={finish_reason} completion_frames={completion_frames}"
+        )
+    else:
+        pass
     code_parts: list[torch.Tensor] = []
     if data.ref_code is not None and data.ref_code_len:
         code_parts.append(data.ref_code.to(dtype=torch.long))
@@ -2016,18 +2135,24 @@ def apply_sglang_qwen3_tts_result(
     else:
         codes = torch.empty((0, 0), dtype=torch.long)
 
+    result: dict[str, object] = {
+        "audio_codes": codes,
+        "ref_code_len": data.ref_code_len,
+        "prompt_tokens": data.ref_code_len,
+        "completion_tokens": completion_frames,
+        "engine_time_s": time.perf_counter() - data.engine_start_s,
+        "sample_rate": 24000,
+        "finish_reason": finish_reason,
+    }
+    if data.speech_input_tokens is not None:
+        result["speech_input_tokens"] = data.speech_input_tokens
+        result["speech_output_tokens"] = data.speech_output_tokens
+    else:
+        pass
     return StagePayload(
         request_id=payload.request_id,
         request=payload.request,
-        data={
-            "audio_codes": codes,
-            "ref_code_len": data.ref_code_len,
-            "prompt_tokens": data.ref_code_len,
-            "completion_tokens": len(data.output_codes),
-            "engine_time_s": time.perf_counter() - data.engine_start_s,
-            "sample_rate": 24000,
-            "finish_reason": qwen3_tts_finish_reason(data),
-        },
+        data=result,
     )
 
 

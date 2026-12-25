@@ -46,6 +46,7 @@ from sglang_omni.scheduling.engine_factory import (
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
+from sglang_omni.vendor.sglang.server_args import override_server_args
 
 TALKER_SPEAKER = "Aria"
 TALKER_PROMPT_FRAMES = 37
@@ -107,8 +108,8 @@ def talker_config(source: Path) -> dict:
 class VoiceChatEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     scheduler_class: type
     # note (Lushali): thinker decode graphs flip greedy text where bf16 logits
-    # tie, so only the talker captures by default, and only on CUDA where it was
-    # validated; engine.disable_cuda_graph overrides either way.
+    # tie, so only the talker captures by default, and only on CUDA and XPU where
+    # it was validated; engine.disable_cuda_graph overrides either way.
     disable_cuda_graph = True
 
     def __init__(self, *, max_running_requests: int = 1) -> None:
@@ -117,7 +118,7 @@ class VoiceChatEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         defaults: GenerationDefaults = {
             "disable_cuda_graph": self.disable_cuda_graph
-            or not current_platform.is_cuda(),
+            or not (current_platform.is_cuda() or current_platform.is_xpu()),
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
             "enable_torch_compile": False,
@@ -247,6 +248,14 @@ class NemotronVoiceChatTalkerEngineBuilder(VoiceChatEngineBuilder):
         else:
             pass
         return defaults
+
+    def customize_server_args(self, server_args):
+        # note (ratish): the talker's Gemma3 config would split its pool into window and full KV; it keeps one full pool.
+        override_server_args(
+            server_args,
+            "sglang_omni.nemotron_voicechat.talker_kv",
+            disable_hybrid_swa_memory=True,
+        )
 
     def resolve_checkpoint(self, model_path):
         source = Path(resolve_model_path(model_path))

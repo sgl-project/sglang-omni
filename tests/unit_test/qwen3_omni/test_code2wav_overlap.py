@@ -5,7 +5,7 @@ The depth-2 pipeline is CUDA-only in production, so CPU tests force it on and
 stub the pinned allocation and CUDA event to reach every branch device-free.
 Byte-identity tests always compare against a kill-switch control scheduler fed
 the identical stream, so a drift in the shared code shows up as a failure in
-both arms rather than a false pass. The ``accelerator`` cases run real pinned
+both arms rather than a false pass. The accelerator cases run real pinned
 buffers and events: eager/graph parity, in-flight completion queries, abort
 recovery, and cross-device use.
 """
@@ -183,7 +183,7 @@ def make_gpu_scheduler(
 
 
 def stage_chunks(device: torch.device, n_chunks: int) -> list[torch.Tensor]:
-    """Frames already on ``device``: ``validate_chunk``'s blocking ``.to()``
+    """Frames already on device: validate_chunk's blocking .to()
     from pageable memory synchronizes the decode stream, which would drain an
     in-flight copy before the probe."""
     chunks = [make_chunk(i).to(device) for i in range(n_chunks)]
@@ -234,7 +234,7 @@ def make_scheduler(
 def force_pipeline(scheduler: Code2WavScheduler, monkeypatch) -> list:
     """Enable the CUDA-only pipeline branch on a CPU scheduler.
 
-    Returns the list of devices the launch asked ``torch.cuda.current_stream``
+    Returns the list of devices the launch asked torch.cuda.current_stream
     for, one entry per pipelined window.
     """
     scheduler.pipeline_active = True
@@ -1385,10 +1385,11 @@ def test_overlap_gpu_abort_holds_chunks_while_a_queued_window_reads_them() -> No
 
 
 @pytest.mark.accelerator
+@pytest.mark.multi_gpu
 def test_overlap_gpu_slot_on_other_device_than_process_current() -> None:
-    """Slots live on ``cuda:1``; warm-up, probes, waits, flushes, reap and
-    shutdown drain run from ``cuda:0`` and leave it current. (``forward_codes``
-    pins ``cuda:1`` by design.)"""
+    """Slots live on cuda:1; warm-up, probes, waits, flushes, reap and
+    shutdown drain run from cuda:0 and leave it current. (forward_codes
+    pins cuda:1 by design.)"""
     require_cuda(min_devices=2)
     previous_device = torch.cuda.current_device()
     try:

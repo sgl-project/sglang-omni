@@ -1,0 +1,110 @@
+{
+  "name": "history-detail-translate-selection",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "translate",
+    "query": "",
+    "tabs": [
+      "All",
+      "Transcribe",
+      "Translate",
+      "Ask"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [
+      {
+        "id": "history-translated",
+        "title": "晚上好",
+        "failed_title": false,
+        "meta": "Translate in Notes, 5 min ago · Not typed",
+        "selected": true,
+        "copy_text": "晚上好",
+        "raw_copy_text": "good evening",
+        "can_reveal": true,
+        "retry": {
+          "available": true,
+          "wanted": false,
+          "active": false,
+          "label": "Transcribe again",
+          "disabled": false,
+          "stage": "",
+          "stage_text": ""
+        }
+      }
+    ],
+    "detail": {
+      "id": "history-translated",
+      "meta": "Translate in Notes, 5 min ago",
+      "text_blocks": [
+        {
+          "key": "hist-result",
+          "copy_label": "Copy result",
+          "text": "晚上好",
+          "formatted": true
+        },
+        {
+          "key": "hist-said",
+          "title": "You said",
+          "copy_label": "Copy recognised text",
+          "text": "good evening"
+        },
+        {
+          "key": "hist-source",
+          "title": "Selected text",
+          "copy_label": "Copy selected text",
+          "text": "selected source"
+        }
+      ],
+      "note": "Heard by Fixture speech model, translated by Fixture language model in 1.2 s",
+      "copy_text": "晚上好",
+      "can_reveal": true,
+      "retry": {
+        "available": true,
+        "wanted": false,
+        "active": false,
+        "label": "Transcribe again",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "facts": [
+        {
+          "label": "Time",
+          "value": "Jan 2 14:59"
+        },
+        {
+          "label": "Target language",
+          "value": "Simplified Chinese"
+        },
+        {
+          "label": "App rule",
+          "value": "Fixture rule (website)"
+        },
+        {
+          "label": "Sound",
+          "value": "Hum filtered"
+        },
+        {
+          "label": "Recording",
+          "value": "7.5 s, 2.5 s sent"
+        },
+        {
+          "label": "Hearing",
+          "value": "850 ms"
+        },
+        {
+          "label": "Translating",
+          "value": "1.2 s"
+        },
+        {
+          "label": "Total",
+          "value": "2.4 s"
+        }
+      ]
+    }
+  }
+}

@@ -38,7 +38,7 @@ Five stages run under `MultiProcessPipelineRunner` (preprocessing, Mimi encode, 
 - Prompt plus reply must fit the LM context, 8192 positions by default (about 10.8 minutes); a longer recording is rejected with the limit in the message and needs `--lm.engine.context_length`.
 - The reply text is the model's inner monologue with the frame markers (`PAD`, `EPAD`, `BOS`, `EOS`) removed.
 
-For Intel GPUs, follow the [PersonaPlex XPU recipe](../get_started/installation_xpu.md#personaplex-speech-to-speech-single-xpu).
+For Intel GPUs, follow the [PersonaPlex XPU recipe](../other_platforms/installation_xpu.md#personaplex-speech-to-speech-single-xpu).
 
 ## Serving over HTTP
 
@@ -60,7 +60,7 @@ curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -
 
 ## Native Full-Duplex Ability
 
-PersonaPlex also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full Duplex Interactive Model](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex).
+PersonaPlex also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex).
 
 ### Duplex serving benchmark
 
@@ -89,9 +89,7 @@ python -m benchmarks.eval.benchmark_duplex_serving sweep \
 
 The serving report counts input units at 24 kHz, measures lag from input-send completion, and excludes empty end-of-input units. Inspect `serving.json` and `SERVING.md` for the 80 ms serving deadline verdict. FDB `reference-export` requires 16 kHz recorded input and rejects this profile.
 
-For long-call serving measurements, pass a finite `--timeout` longer than the complete input plus drain time after the sweep's `--` separator, for example `--timeout 600` for a 360-second input. The FDB recorder accepts deadlines above 230 seconds for `personaplex`; other profiles retain their existing ceiling. Repeated audio supplies a reproducible serving load for long-call measurements.
-
-See the [H100 serving baseline](https://github.com/yaourt137/sglang-omni/issues/1) for measured deadline misses, latency, cold and warm behavior, and the MPS comparison.
+For 360-second PersonaPlex inputs, add `--timeout 600` after the sweep command's `--` separator. Choose a finite, positive timeout that covers the input and the time needed to drain the final output. Other profiles retain the 230-second limit.
 
 ## Request parameters
 
@@ -119,6 +117,23 @@ request values. Stage sampling also takes precedence for `seed`.
 The fixed caller-frame budget still determines the number of generated frames.
 
 
+## Opt-in FP8 inference
+
+BF16 is the default. Two LM engine flags switch the backbone to FP8, separately or together; the text head, embeddings, Depformer and Mimi keep their precision.
+
+| Flags | Backbone weights | KV positions in 8 GiB | Audio s/s, C1 / C8 | First audio, C1 / C8 |
+|---|---:|---:|---:|---:|
+| None (BF16) | 13.15 GB | 16,384 | 6.95 / 44.40 | 58.2 / 172.7 ms |
+| `--lm.engine.quantization fp8` | 6.58 GB | 16,384 | 8.23 / 50.66 | 66.5 / 179.1 ms |
+| `--lm.engine.kv_cache_dtype fp8_e4m3` | 13.15 GB | 32,768 | 6.82 / 44.68 | 59.8 / 171.8 ms |
+| Both | 6.58 GB | 32,768 | 7.89 / 50.14 | 69.3 / 176.6 ms |
+
+*Offline requests on one H100 with FA3, SGLang 0.5.22, `--lm.engine.max_running_requests 8`.*
+
+FP8 weights are the speed option: they halve the weight memory and raise throughput by 14–18%, at 6–10 ms more first-audio latency. On A100 they run as weight-only Marlin and raise C1 throughput by 27%. FP8 KV is the capacity option: a KV budget holds twice the positions, with no speed gain. On 416 English prompts at C8, every FP8 option stayed within 0.10 UTMOS and 1 WER point of BF16.
+
+These results cover offline requests, not full-duplex sessions. FP8 KV was tested only on H100 with FA3, and its scales are fixed at 1.0.
+
 ## Known limitations
 
 ### All platforms
@@ -141,6 +156,10 @@ The fixed caller-frame budget still determines the number of generated frames.
 
 - On Ascend NPU the backbone graph is off by default; pass `--lm.engine.disable_cuda_graph false` to replay the backbone's NPU graph.
 - On Ascend NPU, the platform enables the same Mimi graph ladder; the capture temporarily disables internal formats so Mimi's convolutions run through [aclnn](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850/API/aolapi/context/ops-math/op_api_list.md).
+
+### Intel XPU
+
+- On Intel XPU the backbone's decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA.
 
 ## Tests
 

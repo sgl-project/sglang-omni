@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import ClassVar
 
@@ -37,6 +38,7 @@ QWEN3_ASR_TORCH_MPS_MAX_AUDIO_SECONDS = 60.0
 class Qwen3ASRFactoryArgs(FactoryArgs):
     """Qwen3-ASR's own constructor knobs, typed like the shared ones."""
 
+    enable_encoder_cuda_graph: bool | None = None
     enable_pre_lm_encoder: bool | None = None
     pre_lm_cache_max_entries: int | None = Field(default=None, ge=1)
     pre_lm_cache_size_bytes: int | None = Field(default=None, ge=1)
@@ -90,7 +92,6 @@ class Qwen3ASRPipelineConfig(PipelineConfig):
                 prefill_coalesce_wait_ms=40,
                 prefill_coalesce_when_idle=True,
                 prefill_coalesce_requires_pending_builds=True,
-                prefill_coalesce_after_builds_during_decode=True,
             ),
             engine=EngineArgs(
                 max_running_requests=64,
@@ -102,6 +103,12 @@ class Qwen3ASRPipelineConfig(PipelineConfig):
         )
     ]
 
+    def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
+        if stage_name == "asr" and current_platform.is_cpu():
+            return {"enable_encoder_cuda_graph": False}
+        else:
+            return super().stage_factory_kwargs(stage_name)
+
     def resolved_env_defaults(self) -> dict[str, str]:
         # Set before worker startup: torch_npu caches its Host queue settings.
         if current_platform.is_npu():
@@ -112,6 +119,13 @@ class Qwen3ASRPipelineConfig(PipelineConfig):
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         env_defaults = super().resolved_stage_env_defaults(stage_name)
         env_defaults.setdefault("SGLANG_ENABLE_METADATA_GLUE_GRAPH", "1")
+        # note (ratish): max-autotune races each kernel's configs at boot; the post-attention norm times 5 to 15 us per boot whatever the config, so a slower config can win and serve until restart.
+        env_defaults.setdefault("SGLANG_TORCH_COMPILE_MODE", "default")
+        if current_platform.is_cuda():
+            # note (ratish): a graph load whose batch and token count are not padded skips the reset pass over its input slots, and its dense integer inputs copy in one launch.
+            env_defaults.setdefault("SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH", "1")
+        else:
+            pass
         return env_defaults
 
     @property

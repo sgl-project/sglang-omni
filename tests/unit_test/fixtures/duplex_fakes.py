@@ -248,6 +248,7 @@ PeerMode = Literal[
     "nonfinite",
     "linger",
     "close_without_update",
+    "deadline_after_rejection",
 ]
 
 
@@ -255,6 +256,8 @@ class DuplexPeer:
     def __init__(
         self,
         mode: PeerMode = "healthy",
+        rejected_updates: int = 0,
+        rejection_code: str = "admission_rejected",
         *,
         input_sample_rate: int = 16000,
         output_sample_rate: int = 22050,
@@ -272,6 +275,8 @@ class DuplexPeer:
         self.granted["input_audio_format"]["rate"] = input_sample_rate
         self.granted["output_audio_format"]["rate"] = output_sample_rate
         self.mode = mode
+        self.rejected_updates = rejected_updates
+        self.rejection_code = rejection_code
         self.received: list[dict[str, JsonValue]] = []
         self.sent: list[dict[str, JsonValue]] = []
         self.pcm = bytearray()
@@ -297,7 +302,10 @@ class DuplexPeer:
                 {
                     "type": "response.created",
                     "sglang": {
-                        "media_time": {"t_start_ms": 0, "duration_ms": PACKET_MS}
+                        "media_time": {
+                            "t_start_ms": self.frames * PACKET_MS,
+                            "duration_ms": PACKET_MS,
+                        },
                     },
                     "response": {
                         "id": "response_0",
@@ -338,7 +346,12 @@ class DuplexPeer:
         self.chunk_seq += 1
 
     async def emit_error(
-        self, websocket: ServerConnection, event_id: str, *, fatal: bool
+        self,
+        websocket: ServerConnection,
+        event_id: str | None,
+        *,
+        fatal: bool,
+        code: str = "fixture_failure",
     ) -> None:
         await self.send(
             websocket,
@@ -347,7 +360,7 @@ class DuplexPeer:
                 "sglang": {"fatal": fatal},
                 "error": {
                     "type": "server_error" if fatal else "invalid_request_error",
-                    "code": "fixture_failure",
+                    "code": code,
                     "message": "deliberate peer failure",
                     "event_id": event_id,
                     "param": None,
@@ -448,6 +461,24 @@ class DuplexPeer:
             self.received.append(event)
             kind = event["type"]
             if kind == "session.update":
+                if self.rejected_updates:
+                    self.rejected_updates -= 1
+                    await self.emit_error(
+                        websocket,
+                        event["event_id"],
+                        fatal=False,
+                        code=self.rejection_code,
+                    )
+                    if self.mode == "deadline_after_rejection":
+                        await self.emit_error(
+                            websocket, None, fatal=True, code="session_update_timeout"
+                        )
+                        await self.close_session(websocket, "server_error", None)
+                        return
+                    else:
+                        continue
+                else:
+                    pass
                 if self.mode == "close_without_update":
                     await self.close_session(
                         websocket, "client_closed", event["event_id"]
@@ -464,6 +495,11 @@ class DuplexPeer:
                             "type": "realtime",
                             "model": "fixture",
                             "output_modalities": ["audio"],
+                            "audio": {
+                                "output": {
+                                    "format": self.granted["output_audio_format"]
+                                }
+                            },
                             "sglang": {"granted": self.granted},
                         },
                     },

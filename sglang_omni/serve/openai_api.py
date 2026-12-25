@@ -30,7 +30,9 @@ from contextlib import aclosing, suppress
 from dataclasses import asdict, replace
 from enum import Enum
 from typing import AsyncGenerator, AsyncIterator, Literal
+from urllib.parse import quote
 
+import anyio
 from fastapi import (
     Depends,
     FastAPI,
@@ -40,6 +42,7 @@ from fastapi import (
     Request,
     UploadFile,
     WebSocket,
+    WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -60,18 +63,11 @@ from sglang_omni.client import (
     SamplingParams,
     SpeechResult,
 )
-from sglang_omni.client.audio import (
-    DEFAULT_SAMPLE_RATE,
-    apply_speed,
-    encode_pcm,
-    select_audio_delta,
-)
 from sglang_omni.client.types import (
     UNKNOWN_FINISH_REASON,
     UMMCompletionResult,
     UMMCompletionStreamChunk,
     UMMGenerateChunk,
-    UsageInfo,
 )
 from sglang_omni.config import (
     CustomVoiceConfig,
@@ -84,8 +80,16 @@ from sglang_omni.http.admin_auth import (
     resolve_admin_api_key,
 )
 from sglang_omni.http.favicon import register_favicon
-from sglang_omni.proto.admin import AdminResponse
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminErrorResponse,
+    AdminResponse,
+    AdminTimeoutError,
+)
 from sglang_omni.proto.session import SessionLimits
+from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.serve.audio_metrics import AudioMetrics
 from sglang_omni.serve.diarizations import register_diarizations
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import (
@@ -113,11 +117,13 @@ from sglang_omni.serve.protocol import (
     RolloutGenerateRequest,
     RolloutSamplingParams,
     SpeechBatchResponse,
+    SpeechStreamOutcome,
     UpdateWeightFromDiskRequest,
     UpdateWeightsFromDistributedRequest,
     UsageResponse,
     VoiceListResponse,
     WeightsCheckerRequest,
+    build_sglext,
 )
 from sglang_omni.serve.realtime.manager import RealtimeDeployment
 from sglang_omni.serve.realtime.schema import CapabilityResponse
@@ -134,8 +140,14 @@ from sglang_omni.serve.speech_limits import (
     MAX_VOICE_UPLOAD_BODY_BYTES,
     MAX_VOICE_UPLOAD_BYTES,
 )
+from sglang_omni.serve.speech_metrics import SpeechMetricsMiddleware
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
+from sglang_omni.serve.speech_streaming import (
+    SpeechAudioStream,
+    create_speech_sse_response,
+    create_streaming_wav_header,
+)
 from sglang_omni.serve.speech_to_text import complete_unless_disconnected
 from sglang_omni.serve.speech_voices import SpeakerSampleStore
 from sglang_omni.serve.speech_ws import SpeechWebSocketSession
@@ -230,6 +242,7 @@ def create_app(
     speaker_embedding_size: int | None = None,
     speech_reference_text_required: bool = False,
     speech_reference_text_excludes_instructions: bool = False,
+    speech_request_validator_cls: type[SpeechRequestValidator] | None = None,
     additional_speech_languages: frozenset[str] = frozenset(),
     max_speech_input_chars: int | None = MAX_SPEECH_INPUT_CHARS,
     supported_speech_fields: frozenset[str] | None = None,
@@ -241,9 +254,11 @@ def create_app(
     allowed_media_domains: list[str] | None = None,
     admin_api_key: str | None = None,
     tts_batch_max_items: int = DEFAULT_TTS_BATCH_MAX_ITEMS,
+    enable_speech_sse_named_events: bool = False,
     architectures: list[str] | None = None,
     audio_chunking: ResolvedAudioChunking | None = None,
     interleaved_output: bool = False,
+    audio_metrics: AudioMetrics | None = None,
 ) -> FastAPI:
     """Create a FastAPI application with OpenAI-compatible endpoints.
 
@@ -260,7 +275,7 @@ def create_app(
         custom_voice_config: Checkpoint speaker names and task type for CustomVoice.
             When present, reference inputs and uploaded-voice resolution are disabled.
         supports_audio_translation: Whether the configured pipeline supports
-            ``/v1/audio/translations``.
+            /v1/audio/translations.
         required_speech_reference_count: Exact reference count required before
             dispatching a speech request to the backend.
         speaker_embedding_size: Number of values a precomputed speaker
@@ -270,31 +285,34 @@ def create_app(
             a transcript.
         speech_reference_text_excludes_instructions: Whether a reference
             transcript and style instructions are mutually exclusive.
+        speech_request_validator_cls: Model-specific speech validation and encoding policy.
         additional_speech_languages: Pipeline-specific accepted languages.
-        max_speech_input_chars: Maximum accepted input characters, or ``None``
+        max_speech_input_chars: Maximum accepted input characters, or None
             to defer length validation to model-specific context checks.
         supported_speech_fields: Speech request fields the pipeline accepts;
             other and unknown fields are refused before parsing. None accepts
             every protocol field and ignores unknown ones.
-        enable_realtime: If True, mount the WebSocket ``/v1/realtime``
+        enable_realtime: If True, mount the WebSocket /v1/realtime
             endpoint (OpenAI Realtime API) and the Session protocol on
-            ``/v1/session``.
+            /v1/session.
         supports_realtime_audio_output: Whether the mounted realtime endpoint
             can request streamed audio from the configured pipeline.
         realtime_transcription: Pipeline-owned live-ASR strategy declaration.
         allowed_local_media_path: Directory that local media references in TTS
-            requests must resolve inside. ``file://`` references are disabled
+            requests must resolve inside. file:// references are disabled
             when omitted; bare local paths remain allowed by default but are
             also restricted to this directory once it is configured.
         allowed_media_domains: Domains allowed for remote TTS reference audio.
         admin_api_key: Optional API key for admin-control endpoints.
         tts_batch_max_items: Maximum items accepted by
-            ``/v1/audio/speech/batch``.
-        audio_chunking: Long-audio chunking policy for ``/v1/audio/transcriptions``,
+            /v1/audio/speech/batch.
+        enable_speech_sse_named_events: Add event names to speech SSE frames
+            and report stream failures as speech.audio.error.
+        audio_chunking: Long-audio chunking policy for /v1/audio/transcriptions,
             declared by the pipeline config. None keeps chunking off.
         interleaved_output: Whether results are ordered interleaved (UMM)
-            segments, which ``/generate`` streams. Other pipelines refuse
-            ``stream=true`` on ``/generate``.
+            segments, which /generate streams. Other pipelines refuse
+            stream=true on /generate.
 
     Returns:
         Configured FastAPI application.
@@ -312,6 +330,10 @@ def create_app(
         VoiceUploadBodyLimitMiddleware,
         max_bytes=MAX_VOICE_UPLOAD_BODY_BYTES,
     )
+    if audio_metrics is not None:
+        app.add_middleware(SpeechMetricsMiddleware, metrics=audio_metrics)
+    else:
+        pass
 
     # Store references in app state for access from route handlers
     app.state.client = client
@@ -332,7 +354,8 @@ def create_app(
     app.state.speech_stream_outcomes = SpeechStreamOutcomes(
         max_entries=MAX_SPEECH_STREAM_OUTCOMES
     )
-    app.state.speech_service = SpeechRequestValidator(
+    app.state.enable_speech_sse_named_events = enable_speech_sse_named_events
+    app.state.speech_service = (speech_request_validator_cls or SpeechRequestValidator)(
         default_model=app.state.model_name,
         custom_voice_config=custom_voice_config,
         requires_uploaded_voice_for_named_voice=(
@@ -383,6 +406,7 @@ def create_app(
                 if realtime_deployment is not None
                 else SessionLimits()
             ),
+            readiness_denial=lambda: session_readiness_denial(app),
         )
     else:
         pass
@@ -796,6 +820,44 @@ def register_models(app: FastAPI) -> None:
 def register_admin(app: FastAPI, admin_api_key: str | None = None) -> None:
     _auth = make_admin_auth_dependency(admin_api_key)
 
+    @app.exception_handler(AdminTimeoutError)
+    async def handle_admin_timeout(
+        request: Request, exc: AdminTimeoutError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=504, content={"detail": exc.response})
+
+    @app.post(
+        "/flush_cache",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def flush_cache() -> JSONResponse:
+        """Flush the reusable caches of every stage and the API server process."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
+        )
+
+    @app.get(
+        "/cache_stats",
+        dependencies=[Depends(_auth)],
+        response_model=AdminResponse,
+        responses={
+            400: {"model": AdminErrorResponse},
+            504: {"model": AdminErrorResponse},
+        },
+    )
+    async def cache_stats() -> JSONResponse:
+        """Snapshot cache counters and sizes. Stages without a prefix cache report null."""
+        client: Client = app.state.client
+        return admin_response(
+            await client.admin(ADMIN_CACHE_STATS, include_api_process_caches=True)
+        )
+
     @app.get("/model_info", dependencies=[Depends(_auth)])
     async def model_info_get() -> JSONResponse:
         client: Client = app.state.client
@@ -1160,9 +1222,15 @@ async def chat_non_stream(
                 index=0,
                 message=message,
                 finish_reason=result.finish_reason,
+                logprobs=(
+                    None
+                    if result.text_logprobs is None
+                    else {"content": result.text_logprobs}
+                ),
             )
         ],
         usage=usage,
+        sglext=build_sglext(req.return_spec_tokens_details, result.spec_tokens_details),
     )
 
     return JSONResponse(content=response.model_dump())
@@ -1231,6 +1299,7 @@ async def chat_stream_events(
     requested_modalities = req.modalities or ["text"]
     finish_reason: str | None = None
     final_usage: UsageResponse | None = None
+    spec_tokens_details: SpecTokensDetailsDict | None = None
 
     chunk_stream = client.completion_stream(
         gen_req,
@@ -1242,6 +1311,10 @@ async def chat_stream_events(
             # Capture finish info for the dedicated finish chunk after the loop.
             # Some pipelines only emit a final aggregate chunk; do not drop its
             # text/audio just because it already carries a finish reason.
+            if chunk.spec_tokens_details is not None:
+                spec_tokens_details = chunk.spec_tokens_details
+            else:
+                pass
             if chunk.finish_reason is not None:
                 finish_reason = chunk.finish_reason
                 if chunk.usage is not None:
@@ -1353,6 +1426,19 @@ async def chat_stream_events(
         choice.setdefault("finish_reason", None)
     yield f"data: {json.dumps(data)}\n\n"
 
+    sglext = build_sglext(req.return_spec_tokens_details, spec_tokens_details)
+    if sglext is not None:
+        sglext_resp = ChatCompletionStreamResponse(
+            id=response_id,
+            created=created,
+            model=model,
+            choices=[],
+            sglext=sglext,
+        )
+        yield f"data: {sglext_resp.model_dump_json(exclude_none=True)}\n\n"
+    else:
+        pass
+
     yield f"data: {STREAM_DONE_SENTINEL}\n\n"
 
 
@@ -1374,6 +1460,7 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         top_k=req.top_k,
         min_p=req.min_p,
         repetition_penalty=req.repetition_penalty,
+        presence_penalty=req.presence_penalty,
         stop=stop,
         seed=req.seed,
         max_new_tokens=req.effective_max_tokens,
@@ -1780,6 +1867,15 @@ def realtime_unavailable_response(message: str) -> JSONResponse:
     )
 
 
+def session_readiness_denial(app: FastAPI) -> JSONResponse | None:
+    if app.state.server_status is ServerStatus.UP and app.state.client.health().get(
+        "running", False
+    ):
+        return None
+    else:
+        return realtime_unavailable_response("instance is not ready")
+
+
 def register_realtime(app: FastAPI) -> None:
     """Mount the OpenAI-compatible WebSocket Realtime endpoint."""
     from sglang_omni.audio.smart_turn import load_smart_turn
@@ -1814,8 +1910,9 @@ def register_realtime(app: FastAPI) -> None:
 
         @app.get("/v1/realtime/capabilities", response_model=None)
         async def realtime_capabilities() -> CapabilityResponse | JSONResponse:
-            if not client.health().get("running", False):
-                return realtime_unavailable_response("instance is not ready")
+            denial = session_readiness_denial(app)
+            if denial is not None:
+                return denial
             else:
                 return {
                     "model": model_name,
@@ -1828,7 +1925,10 @@ def register_realtime(app: FastAPI) -> None:
 
     @app.websocket("/v1/realtime")
     async def realtime(websocket: WebSocket) -> None:
-        if deployment is not None and len(manager.sessions) >= (
+        denial = session_readiness_denial(app)
+        if denial is not None:
+            await websocket.send_denial_response(denial)
+        elif deployment is not None and len(manager.sessions) >= (
             deployment.max_connections
         ):
             await websocket.send_denial_response(
@@ -1863,6 +1963,10 @@ def register_realtime(app: FastAPI) -> None:
                 try:
                     await websocket.accept()
                     await session.run()
+                except WebSocketDisconnect:
+                    logger.info(
+                        f"Realtime client left during a send: {session.session_id}"
+                    )
                 finally:
                     await manager.close(session.session_id)
 
@@ -1914,6 +2018,7 @@ def register_speech(app: FastAPI) -> None:
         except SpeechAPIError as exc:
             return speech_error_response(exc)
 
+        request.state.audio_streaming = req.stream
         if req.stream:
             try:
                 return await speech_audio_response(
@@ -1921,9 +2026,13 @@ def register_speech(app: FastAPI) -> None:
                     client=client,
                     gen_req=gen_req,
                     request_id=request_id,
-                    speed=req.speed,
+                    speed=speech_service.resolve_encode_speed(req),
+                    output_sample_rate=req.sample_rate,
                     speech_stream_outcomes=app.state.speech_stream_outcomes,
                     stream_format=req.stream_format,
+                    response_format="wav" if req.response_format == "wav" else "pcm",
+                    enable_speech_sse_named_events=app.state.enable_speech_sse_named_events,
+                    return_spec_tokens_details=req.return_spec_tokens_details,
                 )
             except ClientError as exc:
                 return speech_generation_failure_response(request_id, exc)
@@ -1943,7 +2052,8 @@ def register_speech(app: FastAPI) -> None:
                 gen_req=gen_req,
                 request_id=request_id,
                 response_format=req.response_format,
-                speed=req.speed,
+                speed=speech_service.resolve_encode_speed(req),
+                output_sample_rate=req.sample_rate,
             )
         except ClientError as exc:
             return speech_generation_failure_response(request_id, exc)
@@ -1961,6 +2071,15 @@ def register_speech(app: FastAPI) -> None:
             # travels in the same X- header channel as usage.
             "X-Finish-Reason": result.finish_reason,
         }
+        request.state.audio_duration_s = result.duration_seconds
+        if result.sample_rate is not None:
+            headers["X-Sample-Rate"] = str(result.sample_rate)
+        else:
+            pass
+        if result.text:
+            headers["X-Gen-Text"] = quote(result.text)
+        else:
+            pass
         if result.usage is not None:
             headers.update(
                 {
@@ -1983,6 +2102,30 @@ def register_speech(app: FastAPI) -> None:
             )
             if result.usage.engine_time_s is not None:
                 headers["X-Engine-Time"] = str(result.usage.engine_time_s)
+            else:
+                pass
+        else:
+            pass
+        if req.return_spec_tokens_details and result.spec_tokens_details is not None:
+            details = result.spec_tokens_details
+            headers.update(
+                {
+                    "X-SGLang-Omni-Spec-Accept-Length": str(
+                        details["spec_accept_length"]
+                    ),
+                    "X-SGLang-Omni-Spec-Num-Correct-Drafts": str(
+                        details["spec_num_correct_drafts"]
+                    ),
+                    "X-SGLang-Omni-Spec-Verify-Ct": str(details["spec_verify_ct"]),
+                }
+            )
+            if "spec_accept_rate" in details:
+                headers["X-SGLang-Omni-Spec-Accept-Rate"] = str(
+                    details["spec_accept_rate"]
+                )
+                headers["X-SGLang-Omni-Spec-Num-Proposed-Drafts"] = str(
+                    details["spec_num_proposed_drafts"]
+                )
             else:
                 pass
         else:
@@ -2095,66 +2238,54 @@ def register_speech_ws(app: FastAPI) -> None:
         await session.run()
 
 
-def speech_pcm_chunk_bytes(
-    chunk: GenerateChunk,
-    *,
-    emitted_samples: int,
-    speed: float,
-) -> tuple[bytes | None, int, int]:
-    sample_rate = chunk.sample_rate or DEFAULT_SAMPLE_RATE
-    audio_data, emitted_samples = select_audio_delta(
-        chunk.audio_data,
-        emitted_samples=emitted_samples,
-        is_terminal=chunk.finish_reason is not None,
-    )
-    if audio_data is None:
-        return None, emitted_samples, sample_rate
-    else:
-        pass
-
-    if speed != 1.0:
-        audio_data, sample_rate = apply_speed(audio_data, speed, sample_rate)
-    else:
-        pass
-    audio_bytes = encode_pcm(audio_data, sample_rate)
-    if not audio_bytes:
-        return None, emitted_samples, sample_rate
-    else:
-        pass
-    return audio_bytes, emitted_samples, sample_rate
-
-
 async def speech_audio_response(
     request: Request,
     client: Client,
     gen_req: GenerateRequest,
     request_id: str,
     speed: float,
-    stream_format: Literal["audio", "sse"],
+    stream_format: Literal["audio", "sse"] = "audio",
+    response_format: Literal["pcm", "wav"] = "pcm",
     *,
     speech_stream_outcomes: SpeechStreamOutcomes,
+    enable_speech_sse_named_events: bool,
+    return_spec_tokens_details: bool,
+    output_sample_rate: int | None = None,
 ) -> StreamingResponse:
-    """Stream raw PCM or SSE events once the first audio chunk sets the headers."""
-    emitted_samples = 0
-    finish_reason = UNKNOWN_FINISH_REASON
-    final_usage: UsageInfo | None = None
+    """Stream PCM/WAV bytes or SSE after the first audio sets the headers."""
+    gen_req = replace(
+        gen_req,
+        metadata={
+            **gen_req.metadata,
+            "accept_pcm16": output_sample_rate is None and speed == 1.0,
+        },
+    )
+    audio_stream = SpeechAudioStream(output_sample_rate=output_sample_rate, speed=speed)
+    stream_outcome = SpeechStreamOutcome(
+        request_id=request_id, finish_reason=UNKNOWN_FINISH_REASON
+    )
 
     def record_terminal_chunk_state(chunk: GenerateChunk) -> None:
         # note (Yucheng Hu): the terminal chunk carries these; the last reported
         # value wins so the outcome can be served once the stream has ended.
-        nonlocal finish_reason, final_usage
         if chunk.reported_finish_reason:
-            finish_reason = chunk.reported_finish_reason
+            stream_outcome.finish_reason = chunk.reported_finish_reason
         else:
             pass
         if chunk.usage is not None:
-            final_usage = chunk.usage
+            stream_outcome.usage = chunk.usage
+        else:
+            pass
+        chunk_sglext = build_sglext(
+            return_spec_tokens_details, chunk.spec_tokens_details
+        )
+        if chunk_sglext is not None:
+            stream_outcome.sglext = chunk_sglext
         else:
             pass
 
     chunk_stream = client.generate(gen_req, request_id=request_id)
     first_audio_bytes: bytes | None = None
-    stream_sample_rate: int | None = None
     stream_completed = False
     stream_closed = False
     disconnect_task = asyncio.create_task(wait_for_request_disconnect(request))
@@ -2182,6 +2313,7 @@ async def speech_audio_response(
                 chunk = next_chunk_task.result()
             except StopAsyncIteration:
                 stream_completed = True
+                first_audio_bytes = audio_stream.finish()
                 break
             record_terminal_chunk_state(chunk)
             if chunk.audio_data is None:
@@ -2189,19 +2321,13 @@ async def speech_audio_response(
             else:
                 pass
 
-            first_audio_bytes, emitted_samples, stream_sample_rate = (
-                speech_pcm_chunk_bytes(
-                    chunk,
-                    emitted_samples=emitted_samples,
-                    speed=speed,
-                )
-            )
+            first_audio_bytes = audio_stream.push(chunk)
             if first_audio_bytes is not None:
                 break
             else:
                 pass
 
-        if first_audio_bytes is None or stream_sample_rate is None:
+        if first_audio_bytes is None:
             raise RuntimeError("No audio output generated from the pipeline.")
         else:
             pass
@@ -2228,9 +2354,12 @@ async def speech_audio_response(
             pass
 
     async def _body() -> AsyncGenerator[bytes, None]:
-        nonlocal emitted_samples
         active_request = True
         try:
+            if stream_format == "audio" and response_format == "wav":
+                yield create_streaming_wav_header(audio_stream.sample_rate)
+            else:
+                pass
             yield first_audio_bytes
 
             async for chunk in chunk_stream:
@@ -2240,82 +2369,56 @@ async def speech_audio_response(
                 else:
                     pass
 
-                audio_bytes, emitted_samples, sample_rate = speech_pcm_chunk_bytes(
-                    chunk,
-                    emitted_samples=emitted_samples,
-                    speed=speed,
-                )
+                audio_bytes = audio_stream.push(chunk)
                 if audio_bytes is None:
                     continue
                 else:
                     pass
-                if sample_rate != stream_sample_rate:
-                    raise RuntimeError(
-                        "Raw PCM speech stream sample rate changed from "
-                        f"{stream_sample_rate} to {sample_rate}"
-                    )
-                else:
-                    pass
                 yield audio_bytes
+            final_audio_bytes = audio_stream.finish()
+            if final_audio_bytes:
+                yield final_audio_bytes
+            else:
+                pass
             active_request = False
             if stream_format == "audio":
-                speech_stream_outcomes.record(request_id, finish_reason, final_usage)
+                speech_stream_outcomes.record(
+                    request_id,
+                    stream_outcome.finish_reason,
+                    stream_outcome.usage,
+                    stream_outcome.sglext,
+                )
             else:
                 pass
         finally:
-            if active_request:
-                await abort_and_close_speech_stream(client, request_id, chunk_stream)
-            else:
-                await _close_async_iterator_if_supported(chunk_stream)
-
-    async def _sse_body() -> AsyncIterator[str]:
-        try:
-            async with aclosing(_body()) as pcm_chunks:
-                async for pcm_bytes in pcm_chunks:
-                    delta = {
-                        "type": "speech.audio.delta",
-                        "audio": base64.b64encode(pcm_bytes).decode("ascii"),
-                    }
-                    yield f"data: {json.dumps(delta)}\n\n"
-        except Exception as exc:
-            logger.exception(f"Speech SSE stream failed for request {request_id}")
-            error = speech_generation_error(exc)
-            payload = openai_error_payload(
-                error.message,
-                error_type=error.error_type,
-                param=error.param,
-                code=error.code,
-            )
-            yield f"data: {json.dumps({'type': 'error', **payload})}\n\n"
-        else:
-            if final_usage is None:
-                usage = None
-            else:
-                usage = {
-                    "input_tokens": final_usage.prompt_tokens,
-                    "output_tokens": final_usage.completion_tokens,
-                    "total_tokens": final_usage.total_tokens,
-                }
-            done = {
-                "type": "speech.audio.done",
-                "usage": usage,
-                "finish_reason": finish_reason,
-            }
-            yield f"data: {json.dumps(done)}\n\n"
+            with anyio.CancelScope(shield=True):
+                if active_request:
+                    await abort_and_close_speech_stream(
+                        client, request_id, chunk_stream
+                    )
+                else:
+                    await _close_async_iterator_if_supported(chunk_stream)
 
     headers = {
         "X-Request-Id": request_id,
-        "X-Sample-Rate": str(stream_sample_rate),
+        "X-Sample-Rate": str(audio_stream.sample_rate),
         "X-Channels": "1",
         "X-Bit-Depth": "16",
     }
     if stream_format == "sse":
-        return _ClosableStreamingResponse(
-            _sse_body(), media_type="text/event-stream", headers=headers
+        return create_speech_sse_response(
+            _body(),
+            stream_outcome=stream_outcome,
+            sample_rate=audio_stream.sample_rate,
+            response_format=response_format,
+            enable_speech_sse_named_events=enable_speech_sse_named_events,
+            headers=headers,
         )
     else:
         headers["X-SGLang-Omni-Speech-Id"] = request_id
-        return StreamingResponse(_body(), media_type="audio/pcm", headers=headers)
+        return _ClosableStreamingResponse(
+            _body(), media_type=f"audio/{response_format}", headers=headers
+        )
 
 
 async def await_speech_response(
@@ -2326,6 +2429,7 @@ async def await_speech_response(
     request_id: str,
     response_format: str,
     speed: float,
+    output_sample_rate: int | None,
 ) -> SpeechResult:
     speech_task = asyncio.create_task(
         client.speech(
@@ -2334,6 +2438,7 @@ async def await_speech_response(
             response_format=response_format,
             speed=speed,
             allow_format_fallback=False,
+            output_sample_rate=output_sample_rate,
         )
     )
     disconnect_task = asyncio.create_task(wait_for_request_disconnect(request))

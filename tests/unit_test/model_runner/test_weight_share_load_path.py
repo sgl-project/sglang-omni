@@ -12,7 +12,6 @@ Requires sglang to be importable.
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest import mock
 
@@ -104,6 +103,7 @@ def test_env_unset_is_stock_path(tmp_path, monkeypatch):
 
 def test_distributed_update_reports_a_receive_without_an_update_group():
     runner = bare_runner()
+    runner.model = SmallModel(fill=1.0)
     runner.weight_updater = WeightUpdater(
         tp_rank=0,
         device="cpu",
@@ -242,73 +242,25 @@ def test_graph_capture_finalizes_post_capture_kv_pool():
     assert calls == ["capture", "resize"]
 
 
-def test_graph_capture_pins_sdpa_around_the_upstream_capture():
-    from sglang_omni.platforms import current_platform
-
-    runner = bare_runner()
-    calls = []
-
-    @contextmanager
-    def fake_pin():
-        calls.append("pin_enter")
-        try:
-            yield
-        finally:
-            calls.append("pin_exit")
-
-    with (
-        get_context().override_server_args(),
-        mock.patch.object(current_platform, "is_xpu", lambda: True),
-        mock.patch.object(current_platform, "graph_capture_attention", fake_pin),
-        mock.patch.object(
-            ModelRunner,
-            "init_cuda_graphs",
-            lambda self, capture_decode_cuda_graph=True: calls.append("capture"),
-        ),
-    ):
-        runner.init_cuda_graphs()
-
-    assert calls == ["pin_enter", "capture", "pin_exit"]
-
-
-def test_a_non_xpu_platform_captures_unwrapped():
-    from sglang_omni.platforms import current_platform
-
-    runner = bare_runner()
-    calls = []
-
-    def fail_if_entered():
-        raise AssertionError("the pin must not be built off XPU")
-
-    with (
-        get_context().override_server_args(),
-        mock.patch.object(current_platform, "is_xpu", lambda: False),
-        mock.patch.object(current_platform, "graph_capture_attention", fail_if_entered),
-        mock.patch.object(
-            ModelRunner,
-            "init_cuda_graphs",
-            lambda self, capture_decode_cuda_graph=True: calls.append("capture"),
-        ),
-    ):
-        runner.init_cuda_graphs()
-
-    assert calls == ["capture"]
-
-
-def test_graph_capture_reseeds_torch_compile_from_the_exec_bag():
-    runner = bare_runner()
+def test_runner_construction_reseeds_torch_compile_before_the_pool_is_built():
+    compile_flags_at_base_init = []
 
     with get_context().override_server_args(enable_torch_compile=True):
         assert get_flags().capture.enable_torch_compile is True
         get_context().override("test-engine-builder", enable_torch_compile=False)
-        with mock.patch.object(
-            ModelRunner,
-            "init_cuda_graphs",
-            lambda self, capture_decode_cuda_graph=True: None,
+        with (
+            mock.patch.object(SGLModelRunner, "register_omni_model", lambda self: None),
+            mock.patch.object(
+                ModelRunner,
+                "__init__",
+                lambda self, **kwargs: compile_flags_at_base_init.append(
+                    get_flags().capture.enable_torch_compile
+                ),
+            ),
         ):
-            runner.init_cuda_graphs()
+            SGLModelRunner(model_config=None, server_args=None, gpu_id=0, nccl_port=0)
 
-        assert get_flags().capture.enable_torch_compile is False
+    assert compile_flags_at_base_init == [False]
 
 
 def test_follower_requires_explicit_kv_cap(tmp_path, monkeypatch):

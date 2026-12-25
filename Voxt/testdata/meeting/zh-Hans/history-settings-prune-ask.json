@@ -1,0 +1,37 @@
+{
+  "name": "history-settings-prune-ask",
+  "kind": "history-settings",
+  "history_settings": {
+    "open": true,
+    "directory": "~/Custom Recordings",
+    "missing_notice": "",
+    "can_use_default": true,
+    "usage_text": "2 段录音，2 KB",
+    "can_delete": true,
+    "can_export": true,
+    "recording_scopes": [
+      "全部录音",
+      "仅转录"
+    ],
+    "recording_scope": "全部录音",
+    "text_scopes": [
+      "全部记录",
+      "仅转录"
+    ],
+    "text_scope": "全部记录",
+    "text_formats": [
+      "Markdown",
+      "JSONL"
+    ],
+    "text_format": "Markdown",
+    "text_busy": false,
+    "busy": false,
+    "busy_label": "",
+    "progress": 0,
+    "can_cancel": false,
+    "prune_ask": true,
+    "prune_prompt": "现在删除 12 条记录？",
+    "prune_detail": "这会立即删除 12 条记录和对应的录音，以后超出限制的记录也会删除。无法撤销。",
+    "delete_audio_ask": false
+  }
+}
