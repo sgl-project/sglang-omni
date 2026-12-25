@@ -250,10 +250,16 @@ func buildSessionNoticeViewState(translator *i18n.Translator, notice sessionNoti
 	}
 }
 
-// pillSessionFor applies the overlay's privacy switch and temporary pill note.
+// pillSessionFor applies the overlay's privacy switch and temporary pill
+// note. While it records, the live text ends without its last punctuation: a
+// speech model closes each unfinished phrase with a full stop, which its next
+// words take back.
 func pillSessionFor(snapshot session.Snapshot, hideLiveText bool, noteID, noteText string) session.Snapshot {
 	if hideLiveText {
 		snapshot.Partial, snapshot.Draft, snapshot.Selection = "", "", ""
+	}
+	if snapshot.State == session.Recording {
+		snapshot.Partial = strings.TrimRight(snapshot.Partial, " \n。．.！!？?，,、；;：:…")
 	}
 	if noteText != "" && noteID == snapshot.ID && snapshot.State == session.Recording {
 		snapshot.Partial = noteText

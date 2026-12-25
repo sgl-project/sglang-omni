@@ -22,6 +22,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Changed
 - **Resize the recording bar**: with live text in lines, drag its edges or corners to change its size, as with the answer card. Voxt keeps the size for the next recording.
 - **The recording bar grows smoothly**: when the live text wraps to a new line, the bar grows to it instead of jumping, and it does not lose a line again when the last words are rewritten.
+- **The live text only goes on**: while you speak, the recording bar leaves out the punctuation at the very end, which the model guesses and then takes back with the next words.
 - **The live text stays while Voxt works on it**: the recording bar shows up to ten lines again, not three, and scrolls back to earlier ones. Its text is 480 points wide again, not 302. After you stop, it keeps its size and words until the result is in, instead of shrinking to a small capsule.
 - **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
 - **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
@@ -85,6 +86,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 变更
 - **录音浮窗可以拖动改大小**：实时文字分行显示时，拖动浮窗的边或角就能改变大小，和结果卡片一样。松手后会记住，下次录音沿用。
 - **录音浮窗平滑长高**：实时文字换行时，浮窗会平滑地长高，不再一下跳高；末尾几个字被改写时，也不会忽高忽低。
+- **实时文字只往后接**：说话时，录音浮窗不再显示句末的标点。模型会先猜一个标点，等后面的字出来又改掉，看起来像原地改写。
 - **转录中保留实时预览**：录音浮窗重新最多显示十行（之前只有三行），可以往回滚动看前面的内容。文字宽度也恢复到 480（之前是 302）。停止录音后，浮窗的大小和文字保持不变，直到结果出来，不再缩成一个小胶囊。
 - **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
 - **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。
