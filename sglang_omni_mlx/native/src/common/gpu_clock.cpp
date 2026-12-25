@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <stdexcept>
@@ -50,10 +49,10 @@ struct Pipeline {
   uint32_t iterations_per_buffer = 0;
 };
 
-// What every hold shares.
+// What every hold shares; never destroyed, as a completion handler may still
+// run while the process exits.
 struct Keeper {
   std::mutex mutex;
-  std::condition_variable drained;
   int hold_count = 0;
   int pause_count = 0;
   int buffers_in_flight = 0;
@@ -63,6 +62,12 @@ struct Keeper {
 Keeper &SharedKeeper() {
   static Keeper *keeper = new Keeper();
   return *keeper;
+}
+
+// Whether the clock is to be kept up now; the keeper's mutex is held.
+bool KeepsClock(const Keeper &keeper) {
+  return keeper.hold_count > 0 && keeper.pause_count == 0 &&
+         std::chrono::steady_clock::now() - keeper.last_touch < kIdleTimeout;
 }
 
 // One command buffer of the kernel, autoreleased.
@@ -119,32 +124,23 @@ const Pipeline &SharedPipeline() {
   return shared;
 }
 
-// Commits a buffer that, once complete, commits the next one while a hold
-// has had audio recently and no worker has paused it, so the kernel stays
-// queued without a thread.
+// Commits a buffer that, once complete, commits the next one while the clock
+// is to be kept up, so the kernel stays queued without a thread.
 void CommitBuffer() {
-  const Pipeline &pipeline = SharedPipeline();
   NS::AutoreleasePool *pool = NS::AutoreleasePool::alloc()->init();
+  const Pipeline &pipeline = SharedPipeline();
   MTL::CommandBuffer *buffer =
       EncodeBuffer(pipeline, pipeline.iterations_per_buffer);
   buffer->addCompletedHandler([](MTL::CommandBuffer *) {
     Keeper &keeper = SharedKeeper();
     bool keeps_clock;
-    bool became_empty = false;
     {
       const std::lock_guard<std::mutex> lock(keeper.mutex);
-      keeps_clock =
-          keeper.hold_count > 0 && keeper.pause_count == 0 &&
-          std::chrono::steady_clock::now() - keeper.last_touch < kIdleTimeout;
+      keeps_clock = KeepsClock(keeper);
       if (!keeps_clock) {
         --keeper.buffers_in_flight;
-        became_empty = keeper.buffers_in_flight == 0;
       } else {
       }
-    }
-    if (became_empty) {
-      keeper.drained.notify_all();
-    } else {
     }
     if (keeps_clock) {
       CommitBuffer();
@@ -155,80 +151,34 @@ void CommitBuffer() {
   pool->release();
 }
 
-void CommitBuffers(int count) {
-  for (int i = 0; i < count; ++i) {
-    try {
-      CommitBuffer();
-    } catch (...) {
-      Keeper &keeper = SharedKeeper();
-      bool became_empty = false;
-      {
-        const std::lock_guard<std::mutex> lock(keeper.mutex);
-        keeper.buffers_in_flight -= count - i;
-        became_empty = keeper.buffers_in_flight == 0;
-      }
-      if (became_empty) {
-        keeper.drained.notify_all();
-      } else {
-      }
-      throw;
-    }
+// Fills the queue up to kBuffersInFlight if the clock is to be kept up.
+void FillQueue() {
+  Keeper &keeper = SharedKeeper();
+  int missing_count;
+  {
+    const std::lock_guard<std::mutex> lock(keeper.mutex);
+    missing_count =
+        KeepsClock(keeper) ? kBuffersInFlight - keeper.buffers_in_flight : 0;
+    keeper.buffers_in_flight += missing_count;
+  }
+  for (int i = 0; i < missing_count; ++i) {
+    CommitBuffer();
   }
 }
 
-// Marks audio now and fills the queue up to kBuffersInFlight when unpaused.
+// Marks audio now and fills the queue.
 void TouchKeeper(bool adds_hold) {
+  SharedPipeline();
   Keeper &keeper = SharedKeeper();
-  int missing_count = 0;
   {
     const std::lock_guard<std::mutex> lock(keeper.mutex);
     keeper.hold_count += adds_hold ? 1 : 0;
     keeper.last_touch = std::chrono::steady_clock::now();
-    if (keeper.hold_count > 0 && keeper.pause_count == 0) {
-      missing_count = kBuffersInFlight - keeper.buffers_in_flight;
-      keeper.buffers_in_flight += missing_count;
-    } else {
-    }
   }
-  try {
-    CommitBuffers(missing_count);
-  } catch (...) {
-    if (adds_hold) {
-      const std::lock_guard<std::mutex> lock(keeper.mutex);
-      --keeper.hold_count;
-    } else {
-    }
-    throw;
-  }
+  FillQueue();
 }
 
 } // namespace
-
-GpuClockHold::Pause::Pause() {
-  Keeper &keeper = SharedKeeper();
-  std::unique_lock<std::mutex> lock(keeper.mutex);
-  ++keeper.pause_count;
-  keeper.drained.wait(lock, [&] { return keeper.buffers_in_flight == 0; });
-}
-
-GpuClockHold::Pause::~Pause() {
-  Keeper &keeper = SharedKeeper();
-  int missing_count = 0;
-  {
-    const std::lock_guard<std::mutex> lock(keeper.mutex);
-    --keeper.pause_count;
-    if (keeper.pause_count == 0 && keeper.hold_count > 0 &&
-        std::chrono::steady_clock::now() - keeper.last_touch < kIdleTimeout) {
-      missing_count = kBuffersInFlight - keeper.buffers_in_flight;
-      keeper.buffers_in_flight += missing_count;
-    } else {
-    }
-  }
-  try {
-    CommitBuffers(missing_count);
-  } catch (...) {
-  }
-}
 
 GpuClockHold::GpuClockHold() { TouchKeeper(true); }
 
@@ -239,6 +189,21 @@ GpuClockHold::~GpuClockHold() {
 }
 
 void GpuClockHold::Touch() { TouchKeeper(false); }
+
+GpuClockHold::Pause::Pause() {
+  Keeper &keeper = SharedKeeper();
+  const std::lock_guard<std::mutex> lock(keeper.mutex);
+  ++keeper.pause_count;
+}
+
+GpuClockHold::Pause::~Pause() {
+  Keeper &keeper = SharedKeeper();
+  {
+    const std::lock_guard<std::mutex> lock(keeper.mutex);
+    --keeper.pause_count;
+  }
+  FillQueue();
+}
 
 } // namespace omni_common
 
@@ -251,6 +216,8 @@ namespace omni_common {
 GpuClockHold::GpuClockHold() {}
 GpuClockHold::~GpuClockHold() {}
 void GpuClockHold::Touch() {}
+GpuClockHold::Pause::Pause() {}
+GpuClockHold::Pause::~Pause() {}
 
 } // namespace omni_common
 

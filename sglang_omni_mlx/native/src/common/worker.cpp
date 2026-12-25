@@ -49,7 +49,6 @@ TranscriptionWorker::~TranscriptionWorker() {
 void TranscriptionWorker::Run(std::promise<void> loaded,
                               std::function<void()> load,
                               std::function<void()> release_idle_memory) {
-  std::optional<omni_common::GpuClockHold::Pause> clock_pause(std::in_place);
   try {
     load();
     loaded.set_value();
@@ -57,6 +56,8 @@ void TranscriptionWorker::Run(std::promise<void> loaded,
     loaded.set_exception(std::current_exception());
     return;
   }
+  // The GPU clock hold runs only while the worker waits for a job.
+  std::optional<omni_common::GpuClockHold::Pause> clock_pause;
   while (true) {
     std::vector<Job> jobs;
     {
