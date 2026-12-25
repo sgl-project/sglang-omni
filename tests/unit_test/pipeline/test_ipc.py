@@ -37,6 +37,7 @@ from sglang_omni.config.topology import (
 )
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, StageWorkerProcessSpec
 from sglang_omni.profiler.event_recorder import get_recorder
+from sglang_omni.profiler.profiler_control import ProfilerControlClient
 from sglang_omni.proto.admin import (
     ADMIN_CACHE_STATS,
     ADMIN_FLUSH_CACHE,
@@ -578,10 +579,11 @@ async def run_launcher_with_fake_runner(
 
     class FakeProfilerControl:
         def __init__(self, stage_control_endpoints: dict[str, str]) -> None:
-            del stage_control_endpoints
+            self.stage_names = list(stage_control_endpoints)
 
-        async def broadcast_start(self, **kwargs) -> None:
+        async def broadcast_start(self, **kwargs) -> list[str]:
             profiler_calls.starts.append(kwargs)
+            return list(self.stage_names)
 
         async def broadcast_stop(self, **kwargs) -> None:
             profiler_calls.stops.append(kwargs)
@@ -1227,8 +1229,9 @@ def test_start_profile_request_only_mode_does_not_require_trace_template(
         def __init__(self) -> None:
             self.starts: list[dict] = []
 
-        async def broadcast_start(self, **kwargs) -> None:
+        async def broadcast_start(self, **kwargs) -> list[str]:
             self.starts.append(kwargs)
+            return []
 
     app = FastAPI()
     ctl = FakeProfilerControl()
@@ -1298,8 +1301,9 @@ def test_profiler_start_routes_pass_event_buffer_capacity(
             sampling_unit: str | None = None,
             sample_rate: float | None = None,
             max_event_file_bytes: int | None = None,
-        ) -> None:
+        ) -> list[str]:
             self.capacities.append(event_buffer_capacity)
+            return ["asr"]
 
     recorder = FakeRecorder()
     control = FakeProfilerControl()
@@ -1324,7 +1328,11 @@ def test_profiler_start_routes_pass_event_buffer_capacity(
     assert recorder.capacities == [1500]
     assert control.capacities == [1500]
     if endpoint == "/start_request_profile":
-        assert response.json() == {"run_id": "capacity-test", "event_dir": event_dir}
+        assert response.json() == {
+            "run_id": "capacity-test",
+            "event_dir": event_dir,
+            "stages": ["coordinator", "asr"],
+        }
     else:
         pass
 
@@ -1363,8 +1371,9 @@ def test_profiler_start_routes_reject_invalid_event_buffer_capacity(
             event_dir: str | None = None,
             enable_torch: bool = True,
             event_buffer_capacity: int | None = None,
-        ) -> None:
+        ) -> list[str]:
             self.starts += 1
+            return []
 
     recorder = FakeRecorder()
     control = FakeProfilerControl()
@@ -1406,8 +1415,9 @@ def test_runtime_profile_route_forwards_runtime_configuration(
         def __init__(self) -> None:
             self.configurations: list[dict[str, object]] = []
 
-        async def broadcast_start(self, **configuration: object) -> None:
+        async def broadcast_start(self, **configuration: object) -> list[str]:
             self.configurations.append(configuration)
+            return ["audio_encoder", "decoder"]
 
     recorder = FakeRecorder()
     control = FakeProfilerControl()
@@ -1431,6 +1441,7 @@ def test_runtime_profile_route_forwards_runtime_configuration(
     assert response.status_code == 200
     assert response.json()["mode"] == "runtime"
     assert response.json()["max_event_file_bytes"] == 268435456
+    assert response.json()["stages"] == ["coordinator", "audio_encoder", "decoder"]
     assert recorder.configurations[0]["mode"] == "runtime"
     assert recorder.configurations[0]["sampling_unit"] == "session"
     assert recorder.configurations[0]["sample_rate"] == 0.01
@@ -1470,11 +1481,52 @@ class RecordingProfilerControl:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def broadcast_start(self, **kwargs: object) -> None:
+    async def broadcast_start(self, **kwargs: object) -> list[str]:
         self.calls.append("start")
+        return []
 
     async def broadcast_stop(self, **kwargs: object) -> None:
         self.calls.append("stop")
+
+
+@pytest.mark.asyncio
+async def test_profiler_control_broadcast_start_returns_signaled_stages() -> None:
+    """broadcast_start returns the connected target stages it actually signaled."""
+
+    class RecordingSocket:
+        def __init__(self) -> None:
+            self.messages: list[object] = []
+
+        async def send(self, message: object) -> None:
+            self.messages.append(message)
+
+    encoder_socket = RecordingSocket()
+    decoder_socket = RecordingSocket()
+    control = ProfilerControlClient(
+        stage_endpoints={"encoder": "ipc://encoder", "decoder": "ipc://decoder"},
+        socks={"encoder": encoder_socket, "decoder": decoder_socket},
+    )
+
+    signaled_all = await control.broadcast_start(
+        run_id="run-all",
+        trace_path_template="",
+        event_dir="/tmp/events",
+        enable_torch=False,
+    )
+    assert signaled_all == ["encoder", "decoder"]
+    assert len(encoder_socket.messages) == 1
+    assert len(decoder_socket.messages) == 1
+
+    signaled_subset = await control.broadcast_start(
+        run_id="run-subset",
+        trace_path_template="",
+        stages=["decoder", "unknown"],
+        event_dir="/tmp/events",
+        enable_torch=False,
+    )
+    assert signaled_subset == ["decoder"]
+    assert len(encoder_socket.messages) == 1
+    assert len(decoder_socket.messages) == 2
 
 
 @pytest.mark.parametrize("busy", [False, True])
@@ -1616,7 +1668,7 @@ def test_start_profile_torch_mode_still_requires_trace_template() -> None:
     from sglang_omni.serve import launcher
 
     class FakeProfilerControl:
-        async def broadcast_start(self, **kwargs) -> None:
+        async def broadcast_start(self, **kwargs) -> list[str]:
             raise AssertionError("start_profile should fail before broadcasting")
 
     app = FastAPI()

@@ -19,6 +19,7 @@ import os
 import subprocess
 import threading
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +32,12 @@ from sglang_omni.profiler.event_recorder_types import (
     DEFAULT_EVENT_BUFFER_CAPACITY,
     DEFAULT_FINALIZATION_TIMEOUT_SECONDS,
 )
-from sglang_omni.profiler.views import EVENT_FILENAME_RE, ProfilerReport, build_report
+from sglang_omni.profiler.views import (
+    EVENT_FILENAME_RE,
+    STATUS_FILENAME_RE,
+    ProfilerReport,
+    build_report,
+)
 
 _NO_PROXIES = {"http": None, "https": None}
 _PROFILE_TIMEOUT_S = 30
@@ -51,16 +57,47 @@ def event_buffer_capacity_for_samples(sample_count: int) -> int:
 async def wait_for_profile_flush(
     event_dir: str,
     *,
+    expected_stages: Sequence[str] | None = None,
     timeout_seconds: float = DEFAULT_FINALIZATION_TIMEOUT_SECONDS,
 ) -> bool:
-    """Wait until every events file present so far has its run_status sidecar; processes that have not yet created an events file are not awaited."""
+    """Wait until all expected stages and discovered event files have status sidecars."""
     directory = Path(event_dir).expanduser()
     if not directory.is_dir():
         return True
     else:
         pass
+    expected_counts = Counter(expected_stages or ())
     deadline = time.monotonic() + timeout_seconds
-    while time.monotonic() < deadline:
+    while True:
+        status_pids: set[str] = set()
+        observed_stages: Counter[str] = Counter()
+        for status_path in directory.glob("run_status_*.json"):
+            match = STATUS_FILENAME_RE.match(status_path.name)
+            if match is None:
+                continue
+            else:
+                pass
+            try:
+                payload = json.loads(status_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            else:
+                pass
+            if not isinstance(payload, dict):
+                continue
+            else:
+                pass
+            status_pids.add(match.group("pid"))
+            if expected_counts:
+                stages = payload.get("stages")
+                if isinstance(stages, list):
+                    for stage in {stage for stage in stages if isinstance(stage, str)}:
+                        observed_stages[stage] += 1
+                else:
+                    pass
+            else:
+                pass
+
         event_pids: set[str] = set()
         for event_path in directory.glob("events_*.jsonl"):
             match = EVENT_FILENAME_RE.match(event_path.name)
@@ -68,14 +105,27 @@ async def wait_for_profile_flush(
                 event_pids.add(match.group("pid"))
             else:
                 pass
-        if event_pids and all(
-            (directory / f"run_status_{pid}.json").is_file() for pid in event_pids
-        ):
+
+        events_flushed = event_pids.issubset(status_pids)
+        if expected_counts:
+            stages_covered = all(
+                observed_stages[stage] >= count
+                for stage, count in expected_counts.items()
+            )
+            ready = stages_covered and events_flushed
+        else:
+            ready = bool(event_pids) and events_flushed
+
+        if ready:
             return True
         else:
             pass
-        await asyncio.sleep(FLUSH_POLL_INTERVAL_S)
-    return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        else:
+            pass
+        await asyncio.sleep(min(FLUSH_POLL_INTERVAL_S, remaining))
 
 
 def start_request_profile(
@@ -141,15 +191,24 @@ async def run_profiled_pass(
     error_stream: TextIO | None = None,
 ) -> dict[str, Any] | None:
     """Run one pass inside a scoped request-profiling lifecycle."""
-    started: list[str] = []
+    started: list[tuple[str, list[str]]] = []
     try:
         for url in profile_urls:
-            start_request_profile(
+            response = start_request_profile(
                 url, run_id, event_dir, event_buffer_capacity=event_buffer_capacity
             )
-            started.append(url)
+            stages: list[str] = []
+            if isinstance(response, dict):
+                raw_stages = response.get("stages")
+                if isinstance(raw_stages, list):
+                    stages = [stage for stage in raw_stages if isinstance(stage, str)]
+                else:
+                    pass
+            else:
+                pass
+            started.append((url, stages))
     except requests.RequestException as exc:
-        for url in started:
+        for url, _ in started:
             try:
                 stop_request_profile(url, run_id)
             except requests.RequestException as stop_exc:
@@ -163,10 +222,11 @@ async def run_profiled_pass(
         )
         return None
 
+    expected_stages: list[str] = []
     try:
         pass_metrics = await run_pass()
     finally:
-        for url in started:
+        for url, stages in started:
             try:
                 stop_request_profile(url, run_id)
             except requests.RequestException as stop_exc:
@@ -175,9 +235,14 @@ async def run_profiled_pass(
                     f"{log_prefix} failed to stop profiling on {url}: {stop_exc}",
                     file=error_stream,
                 )
+            else:
+                expected_stages.extend(stages)
 
     # note (evanderfff123-boop): /stop_request_profile returns before each process's background writer finishes flushing events_*.jsonl and run_status_<pid>.json.
-    flushed = await wait_for_profile_flush(event_dir)
+    flushed = await wait_for_profile_flush(
+        event_dir,
+        expected_stages=expected_stages or None,
+    )
     if not flushed:
         print(
             f"{log_prefix} timed out waiting for profile flush in {event_dir}",

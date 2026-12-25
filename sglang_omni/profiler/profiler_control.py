@@ -51,7 +51,7 @@ class ProfilerControlClient:
         sampling_unit: Literal["request", "session"] | None = None,
         sample_rate: float | None = None,
         max_event_file_bytes: int | None = None,
-    ) -> None:
+    ) -> list[str]:
         await self.start()
         assert self.socks is not None
         targets = stages or list(self.socks.keys())
@@ -66,6 +66,7 @@ class ProfilerControlClient:
             sample_rate=sample_rate,
             max_event_file_bytes=max_event_file_bytes,
         )
+        signaled_stages: list[str] = []
         for s in targets:
             sock = self.socks.get(s)
             if sock is None:
@@ -73,13 +74,15 @@ class ProfilerControlClient:
             else:
                 pass
             await sock.send(msg)
+            signaled_stages.append(s)
         logger.info(
             "Broadcast profiler_start run_id=%s event_dir=%s torch=%s to stages=%s",
             run_id,
             event_dir,
             enable_torch,
-            targets,
+            signaled_stages,
         )
+        return signaled_stages
 
     async def broadcast_stop(
         self, run_id: str | None = None, stages: list[str] | None = None

@@ -7,6 +7,7 @@ import asyncio
 import io
 import json
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -390,3 +391,230 @@ async def test_wait_for_profile_flush_waits_for_all_status_sidecars(
     await publisher
     assert flushed is True
     assert (tmp_path / "run_status_102.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_wait_for_profile_flush_waits_for_late_stage_events_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wait for late stage processes that have not yet created events files when coordinator finishes."""
+    (tmp_path / "events_coordinator_100.jsonl").write_text("")
+    (tmp_path / "run_status_100.json").write_text(
+        json.dumps({"stages": ["coordinator"]})
+    )
+    poll_steps = 0
+
+    async def advance_late_stage(delay_seconds: float) -> None:
+        nonlocal poll_steps
+        assert delay_seconds >= 0.0
+        poll_steps += 1
+        if poll_steps == 1:
+            (tmp_path / "events_asr_101.jsonl").write_text("")
+        elif poll_steps == 2:
+            (tmp_path / "run_status_101.json").write_text(
+                json.dumps({"stages": ["asr"]})
+            )
+        else:
+            pass
+
+    monkeypatch.setattr(asr_profiling.asyncio, "sleep", advance_late_stage)
+
+    flushed = await asr_profiling.wait_for_profile_flush(
+        str(tmp_path),
+        expected_stages=["coordinator", "asr"],
+        timeout_seconds=5.0,
+    )
+
+    assert flushed is True
+    assert poll_steps == 2
+    assert (tmp_path / "run_status_101.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_wait_for_profile_flush_covers_colocated_stages_and_multi_worker_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sidecar stage counts satisfy co-located stages, multi-worker duplicates, and extra discovered event files."""
+    colocated_dir = tmp_path / "colocated"
+    colocated_dir.mkdir()
+    (colocated_dir / "events_coordinator_100.jsonl").write_text("")
+    (colocated_dir / "run_status_100.json").write_text(
+        json.dumps({"stages": ["coordinator"]})
+    )
+    (colocated_dir / "events_preprocess_101.jsonl").write_text("")
+    (colocated_dir / "run_status_101.json").write_text(
+        json.dumps({"stages": ["encoder", "preprocess"]})
+    )
+    colocated_polls = 0
+
+    async def fail_if_colocated_sleeps(delay_seconds: float) -> None:
+        nonlocal colocated_polls
+        assert delay_seconds >= 0.0
+        colocated_polls += 1
+
+    monkeypatch.setattr(asr_profiling.asyncio, "sleep", fail_if_colocated_sleeps)
+    assert (
+        await asr_profiling.wait_for_profile_flush(
+            str(colocated_dir),
+            expected_stages=["coordinator", "preprocess", "encoder"],
+            timeout_seconds=5.0,
+        )
+        is True
+    )
+    assert colocated_polls == 0
+
+    multi_worker_dir = tmp_path / "multi_worker"
+    multi_worker_dir.mkdir()
+    (multi_worker_dir / "events_coordinator_100.jsonl").write_text("")
+    (multi_worker_dir / "run_status_100.json").write_text(
+        json.dumps({"stages": ["coordinator"]})
+    )
+    (multi_worker_dir / "events_asr_101.jsonl").write_text("")
+    (multi_worker_dir / "run_status_101.json").write_text(
+        json.dumps({"stages": ["asr"]})
+    )
+    multi_polls = 0
+
+    async def advance_second_worker(delay_seconds: float) -> None:
+        nonlocal multi_polls
+        assert delay_seconds >= 0.0
+        multi_polls += 1
+        if multi_polls == 1:
+            (multi_worker_dir / "events_coordinator_200.jsonl").write_text("")
+            (multi_worker_dir / "run_status_200.json").write_text(
+                json.dumps({"stages": ["coordinator"]})
+            )
+            (multi_worker_dir / "events_asr_201.jsonl").write_text("")
+            (multi_worker_dir / "run_status_201.json").write_text(
+                json.dumps({"stages": ["asr"]})
+            )
+            (multi_worker_dir / "events_asr_202.jsonl").write_text("")
+        elif multi_polls == 2:
+            (multi_worker_dir / "run_status_202.json").write_text(
+                json.dumps({"stages": ["asr"]})
+            )
+        else:
+            pass
+
+    monkeypatch.setattr(asr_profiling.asyncio, "sleep", advance_second_worker)
+    flushed = await asr_profiling.wait_for_profile_flush(
+        str(multi_worker_dir),
+        expected_stages=["coordinator", "asr", "coordinator", "asr"],
+        timeout_seconds=5.0,
+    )
+
+    assert flushed is True
+    assert multi_polls == 2
+
+
+@pytest.mark.asyncio
+async def test_wait_for_profile_flush_times_out_when_expected_stage_never_flushes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Return False on timeout when an expected stage never publishes its status sidecar."""
+    (tmp_path / "events_coordinator_100.jsonl").write_text("")
+    (tmp_path / "run_status_100.json").write_text(
+        json.dumps({"stages": ["coordinator"]})
+    )
+    monkeypatch.setattr(asr_profiling, "FLUSH_POLL_INTERVAL_S", 0.005)
+
+    flushed = await asr_profiling.wait_for_profile_flush(
+        str(tmp_path),
+        expected_stages=["coordinator", "asr"],
+        timeout_seconds=0.02,
+    )
+
+    assert flushed is False
+
+
+@pytest.mark.asyncio
+async def test_profiled_pass_forwards_expected_stages_to_wait_for_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """run_profiled_pass aggregates stages from start_request_profile responses for stopped workers."""
+    observed_expected_stages: list[list[str] | None] = []
+
+    def fake_start(
+        url: str,
+        run_id: str,
+        event_dir: str,
+        *,
+        event_buffer_capacity: int | None,
+    ) -> dict[str, object]:
+        assert event_buffer_capacity is None
+        return {
+            "run_id": run_id,
+            "event_dir": event_dir,
+            "stages": ["coordinator", f"stage_{url.rsplit(':', 1)[-1]}"],
+        }
+
+    async def fake_wait(
+        event_dir: str,
+        *,
+        expected_stages: list[str] | None = None,
+        timeout_seconds: float = asr_profiling.DEFAULT_FINALIZATION_TIMEOUT_SECONDS,
+    ) -> bool:
+        assert event_dir == "/tmp/profile/run-1"
+        assert timeout_seconds > 0
+        observed_expected_stages.append(
+            list(expected_stages) if expected_stages is not None else None
+        )
+        return True
+
+    async def run_pass() -> dict[str, float]:
+        return {"wall_clock_s": 1.0}
+
+    monkeypatch.setattr(asr_profiling, "start_request_profile", fake_start)
+    monkeypatch.setattr(
+        asr_profiling,
+        "stop_request_profile",
+        lambda url, run_id: {"run_id": run_id},
+    )
+    monkeypatch.setattr(asr_profiling, "wait_for_profile_flush", fake_wait)
+    monkeypatch.setattr(
+        asr_profiling,
+        "build_stage_breakdown",
+        lambda event_dir: {
+            "request_count": 1,
+            "stage_breakdown": [],
+            "hop_breakdown": [],
+        },
+    )
+
+    await run_profiled_pass(
+        run_id="run-1",
+        event_dir="/tmp/profile/run-1",
+        profile_urls=["http://worker-0:8000", "http://worker-1:8001"],
+        run_pass=run_pass,
+        log_prefix="[conc=4]",
+    )
+    assert observed_expected_stages == [
+        ["coordinator", "stage_8000", "coordinator", "stage_8001"]
+    ]
+
+    def fail_second_stop(url: str, run_id: str) -> dict[str, str]:
+        if url.endswith(":8001"):
+            raise asr_profiling.requests.RequestException("down")
+        else:
+            return {"run_id": run_id}
+
+    monkeypatch.setattr(asr_profiling, "stop_request_profile", fail_second_stop)
+    error_stream = io.StringIO()
+    await run_profiled_pass(
+        run_id="run-1",
+        event_dir="/tmp/profile/run-1",
+        profile_urls=["http://worker-0:8000", "http://worker-1:8001"],
+        run_pass=run_pass,
+        log_prefix="[conc=4]",
+        error_stream=error_stream,
+    )
+    assert observed_expected_stages == [
+        ["coordinator", "stage_8000", "coordinator", "stage_8001"],
+        ["coordinator", "stage_8000"],
+    ]
+    assert "failed to stop profiling on http://worker-1:8001" in (
+        error_stream.getvalue()
+    )

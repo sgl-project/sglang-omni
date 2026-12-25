@@ -542,7 +542,7 @@ def mount_profiler_routes(
                 exc_info=True,
             )
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-        await profiler_ctl.broadcast_start(
+        signaled_stages = await profiler_ctl.broadcast_start(
             run_id=run_id,
             trace_path_template="",
             event_dir=event_dir,
@@ -553,9 +553,10 @@ def mount_profiler_routes(
             sample_rate=req.sample_rate,
             max_event_file_bytes=max_event_file_bytes,
         )
-        response: dict[str, str | float | int | None] = {
+        response: dict[str, str | float | int | list[str] | None] = {
             "run_id": run_id,
             "event_dir": event_dir,
+            "stages": ["coordinator", *signaled_stages],
         }
         if req.mode == "runtime":
             response.update(
