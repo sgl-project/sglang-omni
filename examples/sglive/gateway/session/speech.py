@@ -84,7 +84,7 @@ class Speech:
         self.speech.clear()
         self.notify_speech_change()
 
-    def hold(self) -> None:
+    def hold(self, *, keep_transcript: bool = False) -> None:
         self.track_progress = (
             settings.task_progress
             and not settings.front_ws
@@ -92,7 +92,7 @@ class Speech:
         )
         # Note (Zihao Wang): an utterance begun before a confirmation appeared must not answer it after recognition.
         self.held_progress = self.current_progress()
-        if self.pending:
+        if self.pending and not keep_transcript:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
             # Speech meant for one window must not be typed into another.
@@ -106,6 +106,9 @@ class Speech:
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
+        else:
+            pass
+        self.checking_stop = keep_transcript
         if DESKTOP and not CLIENT:
             self.input_target = self.tabs.page.foreground()
             self.input_focus = (
@@ -357,6 +360,7 @@ class Speech:
                 self.pause_screen()
                 self.utterance_final = asyncio.Event()
                 self.pending_audio = b"".join(self.speech)
+                self.checking_stop = self.held_progress is not None
                 # Latencies are measured from the true end of speech, not from the end of the silence.
                 self.pending = asyncio.create_task(
                     self.handle_utterance(

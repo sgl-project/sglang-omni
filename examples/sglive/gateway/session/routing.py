@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 from copy import deepcopy
@@ -81,6 +82,9 @@ class Routing:
     speech: list[bytes]
     pending_audio: bytes
     pending: asyncio.Task | None
+    checking_stop: bool
+    pending_text: str | None
+    utterance_final: asyncio.Event | None
     bar_progress: TaskProgress | None
     held_progress: TaskProgress | None
     task_progress: TaskProgress | None
@@ -89,18 +93,15 @@ class Routing:
 
     def start_text(self, text: str, received: float, request_id: object = None) -> None:
         request_id = valid_request_id(request_id)
-        if (
+        keep_transcript = (
             request_id is None
-            and (self.speech or (self.pending and self.pending_audio))
+            and self.checking_stop
+            and self.pending is not None
             and self.current_progress() is not None
             and not is_stop(text)
-        ):
-            # Note (Zihao Wang): replacing a pending transcript could discard a stop before it is recognized.
-            return
-        else:
-            pass
+        )
         self.cancel_pending = False
-        self.hold()
+        self.hold(keep_transcript=keep_transcript)
         self.held_progress = self.bar_progress or self.held_progress
         self.carried = self.pending_audio = b""
         self.close_screen()
@@ -109,9 +110,17 @@ class Routing:
         self.silence_s = 0.0
         if self.listen_ahead:
             self.listen_ahead.reset()
+        self.pending_text, self.pending_request = text, request_id
+        if keep_transcript:
+            # Note (Zihao Wang): check the pending transcript for a spoken stop before routing the typed replacement.
+            assert self.utterance_final is not None
+            self.pending_text_received = received
+            self.utterance_final.set()
+            return
+        else:
+            pass
         final = asyncio.Event()
         final.set()
-        self.pending_text, self.pending_request = text, request_id
         self.pending = asyncio.create_task(
             self.handle_utterance(
                 text,
@@ -512,16 +521,36 @@ class Routing:
                 await self.broadcast({"type": "phase", "phase": "recognizing"})
             else:
                 pass
-            if carried_bytes:
-                text = await self.transcribe_carried(utterance, carried_bytes)
-            elif isinstance(utterance, bytes):
-                text = await self.transcribe(utterance)
+            if isinstance(utterance, bytes):
+                try:
+                    if carried_bytes:
+                        text = await self.transcribe_carried(utterance, carried_bytes)
+                    else:
+                        text = await self.transcribe(utterance)
+                except Exception as exc:
+                    if self.pending is not asyncio.current_task():
+                        return
+                    elif self.pending_text is None:
+                        raise
+                    else:
+                        logging.warning(
+                            "Routing typed input after ASR failed (%s)",
+                            type(exc).__name__,
+                        )
+                        text = ""
+                else:
+                    await self.model_answered("asr")
+                if self.pending is not asyncio.current_task():
+                    return
+                else:
+                    self.checking_stop = self.checking_stop and is_stop(text)
+                if self.pending_text is not None and not self.checking_stop:
+                    text, since = self.pending_text, self.pending_text_received
+                    from_text = True
+                else:
+                    pass
             else:
                 text = utterance
-            if isinstance(utterance, bytes):
-                await self.model_answered("asr")
-            else:
-                pass
             if text and self.pending is asyncio.current_task():
                 await self.route_utterance(
                     text,
@@ -538,6 +567,10 @@ class Routing:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if self.pending is asyncio.current_task():
+                self.checking_stop = False
+            else:
+                pass
             if isinstance(utterance, str) and asyncio.current_task() not in (
                 self.pending,
                 self.task,

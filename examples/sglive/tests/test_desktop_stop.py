@@ -208,9 +208,86 @@ def test_a_reply_for_a_replaced_task_is_never_injected() -> None:
 
 
 @pytest.mark.parametrize(
+    ("stage", "transcript"),
+    [
+        ("recording", ""),
+        ("transcribing", ""),
+        ("transcribing", "Thanks for watching"),
+        ("transcribing", None),
+        ("failed", None),
+    ],
+)
+def test_native_typed_correction_wins_over_background_audio(
+    monkeypatch: pytest.MonkeyPatch, stage: str, transcript: str | None
+) -> None:
+    """A video playing near the microphone could silently discard a typed correction."""
+    settings = Settings(desktop=True, native_client=True, task_progress=True)
+    patch_all(monkeypatch, "session", "settings", settings)
+
+    async def scenario() -> None:
+        desktop, gate = Desktop(), asyncio.Event()
+        started: list[Executor] = []
+        recognizing, recognized = asyncio.Event(), asyncio.Event()
+
+        async def transcribe(audio: bytes) -> str:
+            recognizing.set()
+            if stage != "failed":
+                await recognized.wait()
+            else:
+                pass
+            if transcript is None:
+                raise httpx.ReadTimeout("ASR failed")
+            else:
+                return transcript
+
+        session = gateway(desktop, transcribe)
+        session.clients.add(AsyncMock())
+        session.desktop_connected = True
+        route = AsyncMock(return_value={"action": "look"})
+        monkeypatch.setattr(routing, "route_request", route)
+        line = "click 500 500 11am"
+        patch_all(monkeypatch, "session", "Executor", scripted(line, gate, started))
+        async with session.http:
+            session.submit_bar_text("book the 10am one")
+            original = session.pending
+            assert original is not None
+            while not started and not original.done():
+                await asyncio.sleep(0)
+            await session.on_mic(LOUD)
+            if stage == "transcribing":
+                await end_speech(session)
+                await recognizing.wait()
+            elif stage == "failed":
+                for _ in range(2):
+                    await session.on_mic(bytes(len(LOUD)))
+                await recognizing.wait()
+            else:
+                pass
+            correction = "no, book the 11am one"
+            session.schedule_bar_command("compose")
+            session.submit_bar_text(correction)
+            if stage == "recording":
+                await end_speech(session)
+            else:
+                pass
+            recognized.set()
+            assert session.pending is not None
+            await session.pending
+            assert [call.args[3] for call in route.await_args_list] == [
+                "book the 10am one",
+                correction,
+            ]
+            assert session.task_text == correction and original.cancelled()
+            assert desktop.injected == [(1, "click")]
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize(
     ("source", "finish_during_input"),
     [
         ("text", False),
+        ("text_during_speech", False),
         ("voice", False),
         ("text", True),
         ("voice", True),
@@ -260,7 +337,10 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 await original
             else:
                 pass
-            if source == "text":
+            if source == "text_during_speech":
+                session.schedule_bar_command("compose")
+                session.submit_bar_text(question)
+            elif source == "text":
                 session.submit_bar_text(question)
             else:
                 await end_speech(session)
@@ -296,9 +376,11 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 assert "Saved" in view.status
                 assert not replies and not desktop.injected
             elif source == "stop":
+                assert view.phase is Phase.STOPPED
                 assert original.cancelled() and not replies and not desktop.injected
             else:
                 assert session.task is original and not original.done()
+                assert view.phase is Phase.WORKING
                 (reply,) = replies
                 assert view.assistant_kind == reply["kind"] == "progress"
                 assert view.assistant_text and view.assistant_text == reply["text"]

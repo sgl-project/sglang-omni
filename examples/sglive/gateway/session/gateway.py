@@ -106,6 +106,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.bar_progress: TaskProgress | None = None
         self.track_progress = False
         self.pending: asyncio.Task | None = None
+        self.checking_stop = False
+        self.pending_text_received = 0.0
         self.pending_text: str | None = None
         self.pending_request: str | None = None
         # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
@@ -469,6 +471,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.stop_generation += 1
             self.dictating, self.typed_target = False, None
             pending, self.pending = self.pending, None
+            self.checking_stop = False
             self.pending_text = None
             self.utterance_final = None
             self.carried = self.pending_audio = b""

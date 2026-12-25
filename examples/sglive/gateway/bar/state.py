@@ -303,6 +303,11 @@ class Bar:
                 if message_kind == "question":
                     self.phase = Phase.WORKING
                     self.status = "等待回复" if chinese else "Waiting for your reply"
+                elif event.get("requested"):
+                    # Note (Zihao Wang): typing over microphone input ends the utterance without a silence event.
+                    self.is_hearing = False
+                else:
+                    pass
         elif kind == "question_answered":
             if type(event.get("id")) is int and event["id"] == self.question_id:
                 self.assistant_text, self.assistant_kind, self.question_id = (
@@ -442,6 +447,7 @@ class Bar:
                 self.status = f"✓ {answer or ('已完成' if chinese else 'Done')}"
         elif kind == "ignored" and event.get("reason") == "stale_progress":
             # Note (Zihao Wang): the task can finish while the progress question is being transcribed.
+            self.is_hearing = False
             return self.view()
         elif kind == "ignored" and (
             (

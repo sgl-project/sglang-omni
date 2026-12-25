@@ -427,7 +427,9 @@ async def client_socket(socket: WebSocket) -> None:
         elif not gateway.clients:
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
             unresolved_speech = (
-                gateway.pending and gateway.pending_text is None and not gateway.speech
+                gateway.pending
+                and (gateway.pending_text is None or gateway.checking_stop)
+                and not gateway.speech
             )
             if (
                 gateway.dictating
