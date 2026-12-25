@@ -37,21 +37,21 @@ def error_code(error: Exception) -> str:
 def failure_sentence(error: Exception, is_recognizing: bool) -> str:
     """One line for SGLive's bar in Voxt, which is Chinese only."""
     if is_recognizing:
-        return "语音识别失败，请到 Voxt 的“设置 → 语音识别模型”检查。"
+        return "语音识别失败，请到 Voxt 的“AI 与语音”检查。"
     elif isinstance(error, (httpx.HTTPStatusError, anthropic.APIStatusError)):
         status_code = error.response.status_code
         if status_code in (401, 403):
-            return "模型服务拒绝了 API Key，请到 Voxt 的“设置 → 语言模型”检查。"
+            return "模型服务拒绝了 API Key，请到 Voxt 的“AI 与语音”检查。"
         elif status_code == 429:
             return "模型服务请求太多或额度已用完，请稍后再试，或检查账户。"
         else:
-            return "模型服务出错，请稍后再试，或到 Voxt 的“设置 → SGLive”换模型。"
+            return "模型服务出错，请稍后再试，或到 Voxt 的“设置 › SGLive”换模型。"
     elif isinstance(
         error, (httpx.TimeoutException, anthropic.APITimeoutError)
     ) and not isinstance(error, httpx.ConnectTimeout):
         return "模型没有及时回答，请稍后再试，或检查网络。"
     elif isinstance(error, (httpx.HTTPError, anthropic.APIError)):
-        return "连不上模型，请检查网络，或到 Voxt 的“设置 → SGLive”检查。"
+        return "连不上模型，请检查网络，或到 Voxt 的“设置 › SGLive”检查。"
     elif isinstance(error, Unanswered):
         return "App 没有及时回应，可能已经完成，请先看一下屏幕，再决定是否重试。"
     elif UNKNOWN_KEY.search(str(error)):

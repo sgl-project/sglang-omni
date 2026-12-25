@@ -170,6 +170,7 @@ func main() {
 		a.loadUpdates()          // updates.go: restore persisted update state for sidebar and tray
 		a.startHelper()          // helperlink.go
 		a.openTray()             // tray.go: the menu bar icon, close to the menu bar
+		a.loadAskDraft()         // rewrite_box_draft.go: what was typed in Ask and not sent
 		a.loadSessions()         // session_keep.go: the sessions of the last run
 		a.applyDock()            // tray.go: in the Dock or not
 		a.connectWindowLife()    // tray.go

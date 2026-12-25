@@ -28,6 +28,7 @@ const (
 
 	MethodHotkeyConfigure    = "hotkey.configure"    // request: the bindings the event tap watches (replaces all)
 	MethodHotkeyStatus       = "hotkey.status"       // request: the tap's state and counters
+	MethodHotkeyPause        = "hotkey.pause"        // request: nothing fires while a shortcut is recorded
 	MethodHotkeyRecord       = "hotkey.record"       // request: one chord through a short-lived event tap
 	MethodHotkeyCancelRecord = "hotkey.cancelRecord" // request: cancel hotkey.record
 
@@ -149,6 +150,8 @@ func ParamsFor(method string) any {
 		return new(SystemParams)
 	case MethodHotkeyConfigure:
 		return new(HotkeyConfigureParams)
+	case MethodHotkeyPause:
+		return new(HotkeyPauseParams)
 	case MethodHotkeyRecord:
 		return new(HotkeyRecordParams)
 	case MethodHotkeyCancelRecord, MethodTextWaitForRestore:
@@ -248,7 +251,7 @@ func ResultFor(method string) any {
 		return new(HotkeyStatus)
 	case MethodHotkeyRecord:
 		return new(HotkeyRecordResult)
-	case MethodHotkeyCancelRecord, MethodTextWaitForRestore:
+	case MethodHotkeyPause, MethodHotkeyCancelRecord, MethodTextWaitForRestore:
 		return new(Empty)
 	case MethodAppFrontmost:
 		return new(App)
@@ -303,7 +306,7 @@ var (
 		MethodHello, MethodShutdown, MethodJobCancel,
 		MethodPermissionsStatus, MethodPermissionsRequest,
 		MethodCaptureDevices, MethodCaptureStart, MethodCaptureStop, MethodCaptureSystem,
-		MethodHotkeyConfigure, MethodHotkeyStatus, MethodHotkeyRecord, MethodHotkeyCancelRecord,
+		MethodHotkeyConfigure, MethodHotkeyStatus, MethodHotkeyPause, MethodHotkeyRecord, MethodHotkeyCancelRecord,
 		MethodAppFrontmost, MethodAppList, MethodAppConfigure, MethodAppIcons,
 		MethodTextFocus, MethodTextSelection, MethodTextPaste, MethodTextWaitForRestore, MethodTextRead,
 		MethodBrowserURL, MethodScreenWindow, MethodScreenLook, MethodScreenWatch, MethodScreenFollow, MethodScreenTarget, MethodScreenAct, MethodClipboardImage,

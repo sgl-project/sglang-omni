@@ -382,6 +382,9 @@ type Meetings interface {
 	InterruptMatching(ctx context.Context, before Meeting, until time.Time) error
 	Meeting(ctx context.Context, id string) (Meeting, []MeetingSegment, error)
 	ListMeetings(ctx context.Context, q MeetingQuery) ([]Meeting, error)
+	// SpeakerCounts counts the speakers told apart in each meeting (the user
+	// included), by Seq; a meeting without speaker labels has none.
+	SpeakerCounts(ctx context.Context, seqs []int64) (map[int64]int, error)
 	DeleteMeeting(ctx context.Context, id string) error
 	Unfinished(ctx context.Context) ([]Meeting, error)
 	ExpiredAudio(ctx context.Context, now time.Time) ([]Meeting, error)

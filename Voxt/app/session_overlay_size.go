@@ -113,10 +113,10 @@ func (a *app) overlayDisplay() (mygo.Rectangle, string) {
 	}
 	if frame, ok := overlayFocusedWindowFrame(); ok {
 		display := overlayDisplayMatching(mygo.Rectangle(frame))
-		return display.WorkArea, fmt.Sprintf("display=%s[%d] area=%v source=focused window", display.Label, display.ID, display.WorkArea)
+		return a.screenArea(display), fmt.Sprintf("display=%s[%d] area=%v source=focused window", display.Label, display.ID, display.WorkArea)
 	}
 	display := overlayPointerDisplay()
-	return display.WorkArea, fmt.Sprintf("display=%s[%d] area=%v source=pointer", display.Label, display.ID, display.WorkArea)
+	return a.screenArea(display), fmt.Sprintf("display=%s[%d] area=%v source=pointer", display.Label, display.ID, display.WorkArea)
 }
 
 func (a *app) cardSize() (width, height int, exact bool) {

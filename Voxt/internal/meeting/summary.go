@@ -139,6 +139,19 @@ func ParseStoredSummary(raw string) (Summary, bool) {
 	return s, true
 }
 
+// Others reports whether a line is what the other apps' sound said. Speakers
+// are told apart only in a meeting that has such a line: with the microphone
+// alone there is nobody to tell from the user. A line from before sources
+// were kept goes by its speaker.
+func Others(source Source, speaker, text string) bool {
+	return (source == SourceSystem || source == "" && speaker != "me") && strings.TrimSpace(text) != ""
+}
+
+// OthersSpoke reports whether any of segs is Others.
+func OthersSpoke(segs []Segment) bool {
+	return slices.ContainsFunc(segs, func(s Segment) bool { return Others(s.Source, s.Speaker, s.Text) })
+}
+
 // SpeakerLabel is how a segment speaker appears in transcripts and exports.
 func SpeakerLabel(speaker string, names map[string]string) string {
 	if n := strings.TrimSpace(names[speaker]); n != "" {
@@ -162,11 +175,20 @@ func SpeakerLabel(speaker string, names map[string]string) string {
 }
 
 // TranscriptRecord formats segments for summary prompts (Voxt 1.x llmInputText).
+// Its lines name their speakers only once the others spoke (Others).
 func TranscriptRecord(segs []Segment, names map[string]string) string {
+	return transcriptRecord(segs, names, OthersSpoke(segs))
+}
+
+func transcriptRecord(segs []Segment, names map[string]string, named bool) string {
 	lines := make([]string, 0, len(segs))
 	for _, seg := range segs {
 		text := strings.TrimSpace(seg.Text)
 		if text == "" {
+			continue
+		}
+		if !named {
+			lines = append(lines, text)
 			continue
 		}
 		label := SpeakerLabel(seg.Speaker, names)

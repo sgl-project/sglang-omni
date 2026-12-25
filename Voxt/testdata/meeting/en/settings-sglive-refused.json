@@ -7,29 +7,14 @@
     "shown_path": "/settings/sglive",
     "sections": [
       {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,14 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
-        "id": "sglive",
-        "title": "SGLive",
-        "english": "SGLive voice control screen mouse keyboard microphone model"
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
       },
       {
         "id": "appearance",
         "title": "Appearance",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -53,18 +43,48 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
+      },
+      {
+        "id": "sglive",
+        "title": "SGLive",
+        "english": "SGLive voice control screen mouse keyboard microphone model shortcut"
       }
     ],
     "sglive": {
@@ -111,88 +131,16 @@
       "check": {
         "text": "Anthropic did not accept the test request. This does not mean that claude-opus-5-5 cannot see pictures. See ⓘ for the reason.",
         "detail": "llm.bad_request",
-        "warn": true,
         "retry": true
       },
-      "recognizer": {
-        "name": "Qwen3-ASR 1.7B",
-        "note": "SGLive hears you with the speech model of Transcribe.",
-        "ready": true
-      },
-      "keys": "Off",
-      "key_options": [
-        {
-          "label": "Off",
-          "keys": ""
-        },
-        {
-          "label": "Right ⌥",
-          "keys": "RightOption"
-        },
-        {
-          "label": "Right ⌥ ⇧",
-          "keys": "RightOption+Shift"
-        },
-        {
-          "label": "⌃ Right ⌥",
-          "keys": "Control+RightOption"
-        },
-        {
-          "label": "Right ⌘",
-          "keys": "RightCommand"
-        },
-        {
-          "label": "Right ⇧",
-          "keys": "RightShift"
-        },
-        {
-          "label": "fn",
-          "keys": "Fn"
-        },
-        {
-          "label": "fn ⇧",
-          "keys": "Fn+Shift"
-        },
-        {
-          "label": "fn ⌃",
-          "keys": "Fn+Control"
-        },
-        {
-          "label": "⌥Space",
-          "keys": "Option+Space"
-        },
-        {
-          "label": "⌃⌥Space",
-          "keys": "Control+Option+Space"
-        },
-        {
-          "label": "Custom…",
-          "keys": ""
-        }
-      ],
-      "recorder": {
-        "helper_records_keys": false,
-        "displayed_keys": "",
-        "typed": {
-          "valid": false,
-          "canonical_keys": "",
-          "formatted_keys": "",
-          "error_text": "Type the keys, as in Control+Option+Space."
-        },
-        "raw_keys": "",
-        "custom": false,
-        "typing": false,
-        "edited": false,
-        "unknown": false,
-        "record_denied": false,
-        "focused": false
+      "key": {
+        "id": "sglive/0",
+        "label": "SGLive",
+        "text": "Not set"
       },
       "problems": null,
       "status": "SGLive is closed.",
-      "next": "First choose a model.",
-      "notes": [
-        "The bar of SGLive is in Chinese for now. You can still speak English to it, and say “confirm” or “cancel” when it asks."
-      ]
+      "next": "First choose a model."
     }
   }
 }

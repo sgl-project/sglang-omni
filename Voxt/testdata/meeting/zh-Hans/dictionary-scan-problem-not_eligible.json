@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "ChatGPT 拒绝了这个账号，账号的套餐、工作区或地区不能使用 Codex。",
+      "warning": "ChatGPT 拒绝了这个账号，账号的套餐、工作区或地区不能使用 Codex",
       "error_code": "llm.not_eligible",
       "can_start": false,
       "stop_disabled": false

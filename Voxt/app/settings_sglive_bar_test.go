@@ -12,9 +12,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -84,13 +83,14 @@ func TestSGLiveSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if sgliveSaved(a).On || fake.closed != 1 || has(tt, "First choose a model.") {
+	if sgliveSaved(a).On || fake.closed != 1 || has(tt, "Add an AI service…") || has(tt, "Not set") || has(tt, "First choose a model.") {
 		t.Fatalf("off: %q", tt.Texts())
 	}
 	sgliveShipped = func() bool { return false }
 	if a.setSGLiveOn(true); sgliveSaved(a).On {
 		t.Fatal("turned on without SGLive")
 	}
+	a.dialogCache.valid = false // a Voxt never gains or loses SGLive while it runs
 	if state := a.settingsDialogModel(a.now()); slices.ContainsFunc(state.Sections, func(s settingsDialogSectionViewState) bool { return s.ID == "sglive" }) {
 		t.Fatal("a section without SGLive")
 	}
@@ -169,7 +169,7 @@ func TestSGLiveModelCheck(t *testing.T) {
 	}
 	a.setSGLiveModel("openai gpt-4.1")
 	frames(tt)
-	if chosen() != fixtureOpenAI || tested.Model != "gpt-4.1" || tested.Endpoint != fixtureOpenAI.BaseURL || !has(tt, "gpt-4.1 can see pictures.") {
+	if chosen() != fixtureOpenAI || tested.Model != "gpt-4.1" || tested.Endpoint != fixtureOpenAI.BaseURL || has(tt, "can see pictures") {
 		t.Fatalf("chosen %+v, tested %+v, %q", chosen(), tested, tt.Texts())
 	}
 
@@ -319,8 +319,13 @@ func TestSGLiveOpenButton(t *testing.T) {
 	if !has(tt, "SGLive needs a speech model to hear you.") {
 		t.Fatalf("no way to a speech model: %q", tt.Texts())
 	}
-	fake.ready, fake.speechName = true, "Fixture Speech"
+	fake.speechName = "Fixture Speech"
+	next("This speech model is not ready.")
+	fake.ready = true
 	next("First read and allow what SGLive sends.")
+	if has(tt, "Speech model") {
+		t.Fatalf("a row for a speech model that is ready: %q", tt.Texts())
+	}
 	a.allowSGLiveScreen()
 	frames(tt)
 	if err := tt.ClickControl("Open SGLive"); err != nil {
@@ -354,42 +359,51 @@ func TestSGLiveOpenButton(t *testing.T) {
 	}
 }
 
-// TestSGLiveNotes: the section says where SGLive does not follow Voxt.
-func TestSGLiveNotes(t *testing.T) {
-	a, tt, _, _ := newSGLiveApp(t)
-	const microphone, proxy, language = "not with the one chosen in Audio", "not the one set in Voxt", "is in Chinese for now"
-	if has(tt, microphone) || has(tt, proxy) || !has(tt, language) {
-		t.Fatalf("with nothing chosen: %q", tt.Texts())
-	}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Audio.Devices = []string{"another"}
-		s.Family.Follow = map[string]bool{actnow.KeyProxy: false}
-		actnow.SetOwn(s, actnow.KeyProxy, "http://127.0.0.1:7890")
-	})
-	frames(tt)
-	if !has(tt, microphone) || !has(tt, proxy) {
-		t.Fatalf("with both chosen: %q", tt.Texts())
-	}
-	i18n.SetLocale("zh-Hans")
-	defer i18n.SetLocale("en")
-	if notes := a.sgliveSettingsModel().Notes; len(notes) != 2 {
-		t.Fatalf("in Chinese: %q", notes)
-	}
-}
-
 func TestSGLiveShortcutSetting(t *testing.T) {
 	a, tt, _, _ := newSGLiveApp(t)
-	a.settingsForm.sgliveShortcut = keyRow{custom: true}
-	a.setSGLiveKeys("Control+Option+V")
+	press := func(from string, mods ui.Modifiers, key ui.Key) {
+		t.Helper()
+		if err := tt.ClickControl("SGLive " + from); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+		tt.Key(mods, key)
+		frames(tt)
+	}
+	press("Not set", ui.Ctrl|ui.Alt, ui.KeyV)
+	if s := sgliveSaved(a).Shortcut; s.Keys != "" || !has(tt, "Used by Paste the last result") {
+		t.Fatalf("took the keys of another feature: %+v, %q", s, tt.Texts())
+	}
+	tt.Key(ui.Ctrl|ui.Alt, ui.KeyJ)
 	frames(tt)
-	if s := sgliveSaved(a).Shortcut; s != (settings.Hotkey{Keys: "Control+Option+V", Trigger: settings.TriggerTap}) || a.settingsForm.sgliveShortcut.custom {
+	if s := sgliveSaved(a).Shortcut; s != (settings.Hotkey{Keys: "Control+Option+J", Trigger: settings.TriggerTap}) || a.keyRec.ID != "" {
 		t.Fatalf("saved %+v", s)
 	}
-	if problems := a.sgliveSettingsModel().Problems; len(problems) != 1 || !has(tt, problems[0]) || !strings.Contains(problems[0], "Paste the last result") {
-		t.Fatalf("the conflict is not shown: %q", problems)
+	listed := func() bool {
+		return slices.ContainsFunc(a.shortcutsSettingsModel().Rows, func(row settingsShortcutRowViewState) bool { return row.Feature == hotkey.SGLive })
 	}
-	if a.setSGLiveKeys(""); sgliveSaved(a).Shortcut != (settings.Hotkey{}) || a.sgliveSettingsModel().Keys != "Off" {
-		t.Fatalf("off: %+v", sgliveSaved(a).Shortcut)
+	if !listed() {
+		t.Fatal("not in Settings → Shortcuts")
+	}
+	press("⌃⌥J", 0, ui.KeyBackspace)
+	if s := sgliveSaved(a).Shortcut; s.Keys != "" || a.sgliveSettingsModel().Key.Text != "Not set" {
+		t.Fatalf("cleared: %+v", s)
+	}
+
+	// Written by hand into the settings: keys of another feature go, keys of macOS stay with a warning.
+	byHand := func(keys string) {
+		a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.Shortcut.Keys = keys })
+		frames(tt)
+	}
+	if byHand("Control+Option+V"); sgliveSaved(a).Shortcut.Keys != "" || a.prefs.Features.PasteLast.Keys != "Control+Option+V" {
+		t.Fatalf("two features have the same keys: %+v", sgliveSaved(a).Shortcut)
+	}
+	byHand("Command+Space")
+	if problems := a.sgliveSettingsModel().Problems; len(problems) != 1 || !has(tt, problems[0]) || !strings.Contains(problems[0], "Spotlight") {
+		t.Fatalf("the problem is not shown: %q", problems)
+	}
+	if a.setSGLiveOn(false); listed() {
+		t.Fatal("in Settings → Shortcuts while SGLive is off")
 	}
 }
 

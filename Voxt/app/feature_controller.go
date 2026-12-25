@@ -13,6 +13,7 @@ import (
 type transcribeState struct {
 	features        map[string]*featureUI
 	featureRevision uint64
+	lab             labState
 	views           map[string]featureViewState
 	viewKeys        map[string]featureViewCacheKey
 }
@@ -25,11 +26,10 @@ type featureViewCacheKey struct {
 	modelStatus      string // the pickers' models beside them, and the glossary
 	local            string
 	usedBy           string
-	block            string
 	settingsOpen     bool
 	hotkeysInstalled bool
 	helperRecords    bool
-	sessionRevision  uint64
+	week, rules      int
 }
 
 func (a *app) fui(feature string) *featureUI {
@@ -54,32 +54,35 @@ func featureKind(feature string) store.Kind {
 	return store.KindTranscribe
 }
 
-func (a *app) featurePageModel(feature string) (featureViewState, tryCardActions) {
+func (a *app) featurePageModel(feature string) featureViewState {
 	localUI := a.fui(feature)
-	usedBy := a.featureUsedBy(feature)
 	readyASR := a.installed(local.ASR)
 	readyLLM := a.installed(local.LLM)
 	key := featureViewCacheKey{
 		revision: a.featureRevision, feature: feature, locale: i18n.Locale(),
 		models: fmt.Sprintf("%#v|%#v", readyASR, readyLLM), local: fmt.Sprintf("%#v", *localUI),
-		modelStatus: a.featureModelStatusKey(feature),
-		usedBy:      fmt.Sprintf("%#v", usedBy), block: fmt.Sprintf("%#v", localUI.block),
-		settingsOpen: a.settingsOpen, hotkeysInstalled: a.hotkeys.Installed, helperRecords: a.helperRecordsKeys(), sessionRevision: a.sess.Rev,
+		modelStatus:  a.featureModelStatusKey(feature),
+		settingsOpen: a.settingsOpen, hotkeysInstalled: a.hotkeys.Installed, rules: a.aeSaveSeq,
 	}
-	recordingTry := a.sess.Try && a.sess.State == session.Recording
-	if !recordingTry && a.viewKeys[feature] == key {
-		return a.views[feature], &tryController{app: a, options: a.featureTryOptions(feature)}
+	if a.viewKeys[feature] == key {
+		return a.views[feature]
 	}
-	options := a.featureTryOptions(feature)
-	tryState, _ := a.tryCardState(options)
 	state := buildFeatureViewState(i18n.CurrentTranslator(), featurePageStateInput{
-		Feature: feature, RefreshRecording: recordingTry,
-		Shortcuts: a.featureShortcutsModel(feature), Models: a.featureModelsModel(feature), Prompt: a.featurePromptModel(feature), Try: tryState,
+		Feature:   feature,
+		Shortcuts: buildFeatureShortcutsViewState(i18n.CurrentTranslator(), feature, a.hotkeys.Installed, a.featureEndWordModel(feature)), Models: a.featureModelsModel(feature), Prompt: a.featurePromptModel(feature),
+		Demo: buildFeatureDemo(i18n.CurrentTranslator(), feature, session.TranslateTarget(a.prefs, i18n.Locale(), ""), a.prefs.Features.Transcribe.Enhance && len(readyLLM) > 0),
 	})
+	if feature == hotkey.Transcribe && !a.prefs.Appearance.HideLab {
+		state.Customised = buildFeatureCustomised(i18n.CurrentTranslator(), a.prefs, a.aeRules.Groups, a.promptBuiltin(feature))
+	}
+	state.HideLab = a.prefs.Appearance.HideLab
+	state.Hints = a.prefs.Dictionary.ASRHints
 	if a.views == nil {
 		a.views = map[string]featureViewState{}
 		a.viewKeys = map[string]featureViewCacheKey{}
 	}
 	a.views[feature], a.viewKeys[feature] = state, key
-	return state, &tryController{app: a, options: options}
+	return state
 }
+
+func (a *app) openFeaturePermissions() { a.openShortcutPermissions() }

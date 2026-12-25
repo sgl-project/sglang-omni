@@ -9,11 +9,13 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -127,13 +129,7 @@ func boxShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		if st.setup != nil {
 			st.setup()
 		}
-		tt := hudTester(func(c *ui.Context) {
-			ui.Box(c).Absolute().Fill().Background(desk)
-			ui.Box(c).Absolute().Fill().Children(func() { a.boxView(c) })
-		}, boxWinW, boxWinH)
-		tt.SetDark(dark)
-		tt.SetScale(2)
-		frames(tt)
+		tt := boxShotTester(a, desk, dark)
 		f, err := os.Create(filepath.Join(out, "overlay-"+st.name+"-"+suffix+".png"))
 		if err != nil {
 			t.Fatal(err)
@@ -142,4 +138,25 @@ func boxShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		f.Close()
 	}
 	a.box = rewriteBox{}
+}
+
+// boxShotTester draws a's Rewrite card on desk, then again as high as its
+// content asked for (boxFit), as the window is.
+func boxShotTester(a *app, desk ui.Color, dark bool) *ui.Tester {
+	view := func(c *ui.Context) {
+		ui.Box(c).Absolute().Fill().Background(desk)
+		ui.Box(c).Absolute().Fill().Children(func() { a.boxView(c) })
+	}
+	draw := func(h int) *ui.Tester {
+		tt := hudTester(view, boxWinW, h)
+		tt.SetDark(dark)
+		tt.SetScale(2)
+		frames(tt)
+		return tt
+	}
+	tt := draw(boxWinH)
+	if h := a.box.ui.fit.posted; h > 0 {
+		tt = draw(int(math.Ceil(float64(h))) + 2*layout.Pad)
+	}
+	return tt
 }

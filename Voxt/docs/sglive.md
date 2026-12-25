@@ -40,11 +40,21 @@ go tool mygo build -skip-dmg      # build/darwin-arm64/Voxt SGLive.app
 git checkout mygo.json
 ```
 
-Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and Cancel leaves Tasks off (`TestSGLiveFirstTurnOn`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, or to Voxt with `--client-screen`. Voxt learns which only when a task connects, so the settings show no state. Settings → Experimental opens both in System Settings.
+Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and sends nothing before Got it (`TestTaskToldOther`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, or to Voxt with `--client-screen`. Voxt learns which only when a task connects, so the settings show no state. Lab → Experiments opens both in System Settings.
 
 Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
 
 If the gateway runs from a folder that must not change, such as a signed app, pass `--session-log-dir` with a folder outside it.
+
+## The settings of the SGLive in Voxt
+
+If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The section shows only what you decide: the model, the consents, the shortcut, and a permission that is missing. The rest is automatic, and nobody has to set it:
+
+- **Speech model.** SGLive hears you with the speech model of Transcribe. The section names it only while it is not ready, or if it is an online service, which needs your consent.
+- **Check of the model.** Voxt sends one small test picture when you choose a model and each time SGLive opens. The section shows a check that failed or was slow.
+- **Microphone.** SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Microphone and sound.
+- **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
+- **Language.** The bar is in Chinese for now. You can still speak English to it, and say "confirm" or "cancel" when it asks.
 
 ## The SGLive in Voxt
 
@@ -67,6 +77,8 @@ Voxt for Mac can contain the gateway with a Python of its own, in `Contents/Reso
 
 To end the process, Voxt closes its standard input, sends SIGTERM after 5 seconds, and SIGKILL 2 seconds later (`TestGatewayIsKilled`). A new bar waits for the end of the old process.
 
+**The notices.** What Voxt has to say about SGLive shows in the one voice panel: in a card or in Ask if one is open, and never in place of a recording (`TestSGLiveInTheVoicePanel`). Settings → SGLive keeps it in sight.
+
 **The check of the model and the recognizer.** Each time the bar opens, Voxt sends the model one small test picture, as the settings do when you choose a model. A hosted model charges for it. It goes out once the permissions and the key are there, and the bar does not wait for the answer. It goes through the proxy of the Mac, as SGLive's own requests do. An online recognizer gets the connection test of its settings, which sends silence. A recognizer on this Mac is loaded, which the first utterance needs anyway. Voxt closes the bar only for what stays wrong: no connection, a refused key, a model that is not there, a wrong address, or a speech model that does not load. If an answer is slow, a notice says so and the bar stays open. It also stays open if the service is busy or fails, or it refuses the test request: the first request then says what is wrong. A result for a bar that is closed does nothing (`TestSGLiveCheckComesLate`).
 
 **A request that fails later.** The bar says in one Chinese sentence which service failed and where to look. The gateway writes the reason to standard error in a line that starts with `SGLive could not do a request:`, and Voxt puts these lines into its log (`TestGatewayLogsFailedRequests`). The error of a service is there with its text, without the key and the secret path. Any other error can quote what you said or what is on the screen, so the line has only its type and the place in the code. If Voxt could not recognize an utterance, it also shows a notice with the button to the right settings, once for each open bar (`TestSGLiveSpeechFailsLater`).
@@ -75,11 +87,11 @@ To end the process, Voxt closes its standard input, sends SIGTERM after 5 second
 
 **What it hears.** The gateway finds where an utterance ends, and sends it as a WAV file to `asr_base_url`. That is an address of Voxt on 127.0.0.1 with a secret path, and any other path gets 404 (`TestEars`). Voxt recognizes the utterance with the model of Transcribe and with the dictionary, so no second speech model is loaded (`TestSGLiveHears`). It does not look for speech in it again: the check of a dictation takes a "stop" of less than 250 ms for noise (`TestUtteranceShortStop`). The speech model MOSS has that check of its own and can still miss one. Nothing of it goes into the history or the log. Another recognizer on this Mac is used from the next utterance on. One online needs a consent of its own, and without it the bar closes. Voxt loads the model when the bar opens and when the microphone goes on. The speech server does one request after another, so an utterance waits for the one that runs. A dictation or a file goes there in pieces of at most a minute, and the utterance comes in between. With Qwen3-ASR 1.7B on one Mac, a short sentence took 0.13 s, and 2.1 s (at most 2.5 s) while a long file was transcribed. The first one after a start took 5.6 s, because the model has to load.
 
-**While Voxt records.** SGLive hears nothing while Voxt records the microphone itself: for a dictation, a translation, a rewrite, a note, a task, a meeting, or a try in the settings. Those words are not for SGLive. The hold lasts as long as the recording, so it also ends if the recording fails, is cancelled, or the helper restarts (`TestSGLiveHeldByADictation`, `TestSGLiveHoldEndsWithAFailure`). A paused meeting, or one that records only the sound of the Mac, does not hold it. During a hold the shortcut can only turn the microphone off.
+**While Voxt records.** SGLive hears nothing while Voxt records the microphone itself: for a dictation, a translation, a question in Ask, a note, a task, a meeting, subtitles, a voice memo, or a try in the settings. Those words are not for SGLive. The hold lasts as long as the recording, so it also ends if the recording fails, is cancelled, or the helper restarts (`TestSGLiveHeldByADictation`, `TestSGLiveHeldByAMeeting`, `TestSGLiveHoldEndsWithAFailure`). It goes on when Tab or a shortcut makes the recording another feature's (`TestSGLiveHeldWhileFeaturesSwitch`). A paused meeting, or one that records only the sound of the Mac, does not hold it. During a hold the shortcut can only turn the microphone off.
 
-**A microphone that does not open.** The gateway answers each `mic` line with what came of it, so after a failure the next press of the shortcut asks for the microphone again (`TestSGLiveMicDoesNotOpen`). It is the default microphone of the Mac, not the one chosen in Voxt.
+**A microphone that does not open.** The gateway answers each `mic` line with what came of it, so after a failure the next press of the shortcut asks for the microphone again (`TestSGLiveMicDoesNotOpen`).
 
-**Stopping.** Your own click or key stops the task, as in the original. A shortcut that Voxt swallows does not, so SGLive's shortcut turns the microphone on or off while a task runs. Esc always stops the task: when Voxt swallows it as its cancel shortcut, Voxt passes it on (`TestSGLiveEscape`).
+**Stopping.** Your own click or key stops the task, as in the original. A shortcut that Voxt swallows does not, so SGLive's shortcut turns the microphone on or off while a task runs. Esc always stops the task: when Voxt swallows it as its cancel shortcut, Voxt passes it on (`TestSGLiveEscape`), also when the same Esc closes a card (`TestSGLiveInTheVoicePanel`). Only while you record a shortcut does Esc just end that. The keys that SGLive types are none of yours: they fire no shortcut, switch no recording, and a waiting card or a shortcut being recorded does not take them (`HotkeyInjectedTests`).
 
 **Network.** SGLive reaches its model through the proxy of the Mac, not through one set in Voxt, and so do both checks of the model (`TestSGLiveModelIsCheckedOnItsOwnWay`). It never uses a proxy for Voxt's own address on 127.0.0.1.
 

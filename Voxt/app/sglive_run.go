@@ -73,7 +73,7 @@ func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	case !a.pictureModelStands(s.Model):
 		return setup, &sgliveTrouble{text: i18n.T("The service of SGLive's model changed. Choose a model again in the settings of SGLive."), action: actionSGLive}
 	case !ready:
-		return setup, &sgliveTrouble{text: i18n.T("SGLive needs a speech model to hear you. Download one, or set up an online service, in Settings → Speech models."), action: actionModels}
+		return setup, &sgliveTrouble{text: i18n.T("SGLive needs a speech model to hear you. Download one, or set up an online service, in Settings › AI and speech."), action: actionModels}
 	case !screen || !hearing:
 		return setup, &sgliveTrouble{text: i18n.T("Before SGLive opens, read and allow what it sends in its settings."), action: actionSGLive}
 	}

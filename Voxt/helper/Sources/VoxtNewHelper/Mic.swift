@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 import VoxtNewHelperKit
@@ -20,6 +21,7 @@ final class Mic: @unchecked Sendable {
     private var followed: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
     private var pending = false
     private var hostNames: Set<String> = []
+    private var slides: [String] = []
     private var poll: DispatchSourceTimer?
     private let own = [getpid(), getppid()]
     private static let pollEvery: DispatchTimeInterval = .seconds(2)
@@ -32,7 +34,10 @@ final class Mic: @unchecked Sendable {
     }
 
     func watch(_ p: MicWatchParams) -> MicUsers {
-        lock.withLock { hostNames = Set(p.hosts ?? []) }
+        lock.withLock {
+            hostNames = Set(p.hosts ?? [])
+            slides = p.slides ?? []
+        }
         if p.on { listen() }
         let now = read()
         watch.set(p.on, at: now)
@@ -99,18 +104,48 @@ final class Mic: @unchecked Sendable {
         if let readUsers { return readUsers() }
         let ids = Self.processes()
         if lock.withLock({ listening }) { follow(ids) }
-        let recording = ids.filter { Self.number($0, kAudioProcessPropertyIsRunningInput) == 1 }
-        var users = micUsers(recording.map { id in
-            AudioProcess(pid: Int32(bitPattern: Self.number(id, kAudioProcessPropertyPID) ?? 0),
-                         bundleId: stringProperty(id, kAudioProcessPropertyBundleID), input: true)
-        }, ownPIDs: own)
-        let names = lock.withLock { hostNames }
+        var users = running(ids, kAudioProcessPropertyIsRunningInput)
+        let (names, slides) = lock.withLock { (hostNames, self.slides) }
+        if !slides.isEmpty {
+            users.playing = running(ids, kAudioProcessPropertyIsRunningOutput).apps
+            users.presenting = Self.presenting(slides)
+        }
         if !names.isEmpty {
             // Looked for only while an app records: then it costs one
             // name per process.
             users.hosts = users.apps.isEmpty ? [] : Self.hosts(named: names)
         }
         return users
+    }
+
+    /// The processes of ids that run an input or an output, as selector says.
+    private func running(_ ids: [AudioObjectID], _ selector: AudioObjectPropertySelector) -> MicUsers {
+        micUsers(ids.filter { Self.number($0, selector) == 1 }.map { id in
+            AudioProcess(pid: Int32(bitPattern: Self.number(id, kAudioProcessPropertyPID) ?? 0),
+                         bundleId: stringProperty(id, kAudioProcessPropertyBundleID), input: true)
+        }, ownPIDs: own)
+    }
+
+    /// The app of slides that presents: one with a window as large as its
+    /// screen. Windows' owners and bounds need no permission.
+    private static func presenting(_ slides: [String]) -> String? {
+        var apps: [pid_t: String] = [:]
+        for id in slides {
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: id) { apps[app.processIdentifier] = id }
+        }
+        guard !apps.isEmpty else { return nil }
+        var displays = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &displays, &count) == .success else { return nil }
+        let screens = displays.prefix(Int(count)).map { CGDisplayBounds($0) }
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for window in windows {
+            guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, let id = apps[pid],
+                  let dict = window[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: dict) else { continue }
+            if fillsScreen(bounds, screens: screens) { return id }
+        }
+        return nil
     }
 
     /// The processes named one of names, each with the app it serves.

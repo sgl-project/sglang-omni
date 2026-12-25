@@ -45,28 +45,15 @@ func TestMeetingOverlayActsAfterItsFrame(t *testing.T) {
 	actions := meetingOverlayAfterFrame{a}
 	actions.setMeetingOverlayCollapsed(true)
 	actions.toggleMeetingMenu(meetingMenuMore)
-	actions.requestMeetingFinish()
-	if a.meetOvUI.collapsed || a.meetOvUI.menu != meetingMenuNone || a.meetOvUI.endAsk {
+	actions.chooseMeetingMore("discard")
+	if a.prefs.Features.Meeting.Collapsed || a.meetOvUI.menu != meetingMenuNone || len(queued) != 3 {
 		t.Fatalf("changed in the frame of the click: %+v", a.meetOvUI)
 	}
+	a.meetSnap = meeting.Snapshot{ID: "m1", State: meeting.StateRecording}
 	for _, fn := range queued {
 		fn()
 	}
-	if !a.meetOvUI.collapsed || !a.meetOvUI.endAsk {
+	if !a.prefs.Features.Meeting.Collapsed || a.meetOvUI.question != meetingAskDiscard {
 		t.Fatalf("after the frame: %+v", a.meetOvUI)
-	}
-	a.setMeetingOverlayCollapsed(false)
-	a.meetSnap.State = meeting.StateRecording
-	queued = nil
-	actions.resizeMeetingCard(cardEdgeRight|cardEdgeBottom, 20, 30)
-	actions.endMeetingCardResize()
-	if a.meetOvResize.edges != 0 || a.prefs.Features.CardFrames[meetingCardSize].W != 0 {
-		t.Fatal("resized during the frame")
-	}
-	for _, fn := range queued {
-		fn()
-	}
-	if a.meetOvResize.edges != 0 || a.prefs.Features.CardFrames[meetingCardSize].W == 0 {
-		t.Fatal("resize was not saved after the frame")
 	}
 }

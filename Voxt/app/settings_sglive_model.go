@@ -49,8 +49,9 @@ func pictureClient() *http.Client {
 
 func pictureModelCode(m settings.TaskModel) string { return m.Provider + " " + m.Model }
 
+// pictureModelLabel names the exact model, because the user agrees to it.
 func pictureModelLabel(m settings.TaskModel) string {
-	return setupName(local.LLM, settings.Provider{ID: m.Provider, Model: m.Model})
+	return lookupService(local.LLM, m.Provider).name + " · " + m.Model
 }
 
 // pictureModels are the models offered for SGLive: of each service that is
@@ -134,11 +135,10 @@ func (a *app) checkPictureModel(model settings.TaskModel) {
 	})
 }
 
-// sgliveCheckViewState says what a check came to. Warn: the model was not chosen.
+// sgliveCheckViewState is a check that runs, or what the user should know of it.
 type sgliveCheckViewState struct {
 	Text    string `json:"text"`
 	Detail  string `json:"detail,omitempty"`
-	Warn    bool   `json:"warn,omitempty"`
 	Running bool   `json:"running,omitempty"`
 	Retry   bool   `json:"retry,omitempty"`
 }
@@ -149,28 +149,28 @@ func buildSGLiveCheckViewState(translator *i18n.Translator, check *pictureCheck)
 	}
 	service, name := lookupService(local.LLM, check.model.Provider).name, check.model.Model
 	seconds := int(math.Ceil(check.result.Latency.Seconds()))
-	failed := &sgliveCheckViewState{Warn: true, Retry: true, Detail: check.detail}
+	failed := &sgliveCheckViewState{Retry: true, Detail: check.detail}
 	switch code := llm.Code(check.result.Err); {
 	case check.running:
 		return &sgliveCheckViewState{Text: translator.T("Checking whether %s can see pictures…", name), Running: true}
 	case check.moved:
-		return &sgliveCheckViewState{Text: translator.T("%s was changed during the check. Choose a model again.", service), Warn: true}
+		return &sgliveCheckViewState{Text: translator.T("%s was changed during the check. Choose a model again.", service)}
 	case check.result.Err == nil && check.result.Latency >= pictureAnswerSlow:
 		return &sgliveCheckViewState{Text: translator.T("%s can see pictures, but took %d seconds to answer. SGLive will be slow.", name, seconds)}
 	case check.result.Err == nil:
-		return &sgliveCheckViewState{Text: translator.T("%s can see pictures.", name)}
+		return nil // the model is chosen, and the row shows it
 	case code == llm.CodeNoImages:
 		failed.Text = translator.T("%s cannot see pictures. Choose another model.", name)
 	case code == llm.CodeNetwork:
-		failed.Text = translator.T("No connection to %s, so SGLive cannot use %s. Check the network or the server, or choose another model in Settings → SGLive.", service, name)
+		failed.Text = translator.T("No connection to %s, so SGLive cannot use %s. Check the network or the server, or choose another model in Settings › SGLive.", service, name)
 	case code == llm.CodeAuth || code == llm.CodeNoKey:
-		failed.Text = translator.T("%s refused the API key. Check it in Settings → Language models.", service)
+		failed.Text = translator.T("%s refused the API key. Check it in AI and speech.", service)
 	case code == llm.CodeAddress:
-		failed.Text = translator.T("Nothing answers at the address of %s. Check it in Settings → Language models.", service)
+		failed.Text = translator.T("Nothing answers at the address of %s. Check it in AI and speech.", service)
 	case code == llm.CodeTimeout:
 		failed.Text = translator.T("%s gave no answer within %d seconds, so it was not chosen.", name, seconds)
 	case code == llm.CodeModelNotFound:
-		failed.Text = translator.T("%s does not have %s. Choose another model in Settings → SGLive.", service, name)
+		failed.Text = translator.T("%s does not have %s. Choose another model in Settings › SGLive.", service, name)
 	case code == llm.CodeEmpty:
 		failed.Text = translator.T("%s gave an empty answer, so it was not chosen.", name)
 	case code == "": // no request went out

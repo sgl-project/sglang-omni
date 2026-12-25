@@ -486,17 +486,16 @@ func TestSGLiveMicDoesNotOpen(t *testing.T) {
 // shortcut, also one that ends its own recording, but no other shortcut.
 func TestSGLiveEscape(t *testing.T) {
 	b := newBarApp(t, "")
-	cancel := proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap}
-	b.hotkeyFired(cancel) // without a bar
+	b.hotkeyFired(escapeKey) // without a bar
 	b.openSGLive(false)
 	b.phase(sgliveOpen)
 	b.startSession(session.StartRequest{Kind: store.KindTranscribe})
 	b.pump("the recording", func() bool { return b.sess.State == session.Recording })
-	b.hotkeyFired(cancel)
+	b.hotkeyFired(escapeKey)
 	b.said(`{"stop":true}`, 1)
 	b.said(`{"hold":false}`, 1)
 	b.updateSettings(func(s *settings.Settings) { s.Features.Cancel.Keys = "Control+Option+X" })
-	b.hotkeyFired(cancel)
+	b.hotkeyFired(escapeKey)
 	b.press()
 	b.said(`{"mic":true}`, 1)
 	b.said(`{"stop":true}`, 1)

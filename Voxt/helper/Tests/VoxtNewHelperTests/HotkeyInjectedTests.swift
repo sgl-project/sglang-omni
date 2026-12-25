@@ -15,6 +15,9 @@ final class HotkeyInjectedTests: XCTestCase {
         _ = tap.configure(HotkeyConfigureParams(bindings: [
             Binding(id: "delete", modifiers: [:], key: deleteKey, behavior: .tap),
             Binding(id: "cancel", modifiers: [:], key: 53, behavior: .tap),
+            Binding(id: "mode.next/1", modifiers: [:], key: 48, behavior: .tap),
+            Binding(id: "card.insert/1", modifiers: [:], key: 36, behavior: .tap),
+            Binding(id: "card.copy/1", modifiers: [:], key: 8, behavior: .tap),
             Binding(id: "paste", modifiers: [.command: .any], key: 9, behavior: .tap),
         ], doubleTapMs: 60, longPressMs: 300, tapMaxMs: 1000, generation: 1))
         return tap
@@ -50,16 +53,28 @@ final class HotkeyInjectedTests: XCTestCase {
         }
     }
 
-    /// Escape stops a task of SGLive, but not when SGLive itself presses it in an app.
-    func testOnlyTheUsersEscapeIsAShortcut() throws {
-        func escape(_ mark: Int64) throws -> [CGEvent] {
-            let events = try pressed(keyEvents(53, flags: []))
-            events.forEach { $0.setIntegerValueField(.eventSourceUserData, value: mark) }
-            XCTAssertTrue(events.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) == mark })
-            return events
+    /// Escape stops a task of SGLive, Tab switches a recording's feature, and a
+    /// waiting card takes Return and C: not when SGLive types them in an app.
+    func testOnlyTheUsersKeysAreShortcuts() throws {
+        for key: UInt16 in [53, 48, 36, 8] {
+            XCTAssertFalse(swallows(try typed(key, by: InjectedEvent.sgliveMarker)), "key \(key)")
+            XCTAssertTrue(swallows(try pressed(keyEvents(key, flags: []))), "key \(key), the user's")
+            XCTAssertTrue(swallows(try typed(key, by: InjectedEvent.auralinkMarker)), "key \(key), another app's")
         }
-        XCTAssertFalse(swallows(try escape(InjectedEvent.sgliveMarker)))
-        XCTAssertTrue(swallows(try pressed(keyEvents(53, flags: []))), "the user's")
-        XCTAssertTrue(swallows(try escape(InjectedEvent.auralinkMarker)), "another app's")
+    }
+
+    /// What SGLive types while the user records a shortcut reaches its app.
+    func testOnlyTheUsersKeysAreRecorded() throws {
+        let tap = RecordTap(handler: { _ in true })
+        for event in try typed(48, by: InjectedEvent.sgliveMarker) { XCTAssertNotNil(tap.handle(event.type, event)) }
+        let press = try XCTUnwrap(pressed(keyEvents(48, flags: [])).first)
+        XCTAssertNil(tap.handle(press.type, press), "the user's")
+    }
+
+    private func typed(_ key: UInt16, by mark: Int64) throws -> [CGEvent] {
+        let events = try pressed(keyEvents(key, flags: []))
+        events.forEach { $0.setIntegerValueField(.eventSourceUserData, value: mark) }
+        XCTAssertTrue(events.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) == mark })
+        return events
     }
 }

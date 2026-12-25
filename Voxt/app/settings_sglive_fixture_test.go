@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -24,7 +23,6 @@ const fixtureSpeechName = "OpenAI Transcribe · gpt-4o-transcribe"
 type sgliveFixture struct {
 	off, noService, noSpeech bool
 	cloud, chosen, agreed    bool
-	notes                    bool
 	check                    *pictureCheck
 	view                     sgliveView
 }
@@ -73,10 +71,6 @@ func (f sgliveFixture) apply(t *testing.T, a *app) {
 			a.keyMasks[providers.Account(local.LLM, id)] = "masked"
 		}
 	}
-	if f.notes {
-		a.prefs.Audio.Devices, a.prefs.Network.Proxy = []string{"fixture-microphone"}, "http://127.0.0.1:7890"
-		actnow.SetOwn(&a.prefs, actnow.KeyProxy, a.prefs.Network.Proxy)
-	}
 	s := &a.prefs.Features.SGLive
 	s.On = !f.off
 	if f.chosen {
@@ -101,8 +95,8 @@ func fixtureCheck(took time.Duration, code string) *pictureCheck {
 func sgliveFixtureScenarios() []meetingFixtureScenario {
 	running, moved := fixtureCheck(0, ""), fixtureCheck(0, "")
 	running.running, moved.moved = true, true
-	passed, slow := fixtureCheck(time.Second, ""), fixtureCheck(14*time.Second, "")
-	passed.model, slow.model = fixtureOpenAI, fixtureOpenAI
+	slow := fixtureCheck(14*time.Second, "")
+	slow.model = fixtureOpenAI
 	var scenarios []meetingFixtureScenario
 	for _, s := range []struct {
 		name    string
@@ -114,7 +108,6 @@ func sgliveFixtureScenarios() []meetingFixtureScenario {
 		{"no-model", sgliveFixture{}},
 		{"no-speech-model", sgliveFixture{chosen: true, noSpeech: true}},
 		{"checking", sgliveFixture{check: running}},
-		{"passed", sgliveFixture{chosen: true, check: passed}},
 		{"slow", sgliveFixture{chosen: true, check: slow}},
 		{"service-changed", sgliveFixture{check: moved}},
 		{"blind", sgliveFixture{chosen: true, check: fixtureCheck(time.Second, llm.CodeNoImages)}},
@@ -133,11 +126,10 @@ func sgliveFixtureScenarios() []meetingFixtureScenario {
 		{"listening", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Phase: sgliveOpen, Mic: true}}},
 		{"permission", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Problem: "Fixture: Screen Recording is missing.", Missing: proto.PermissionScreenRecording}}},
 		{"waiting", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Phase: sgliveStarting, Problem: "Fixture: allow Accessibility.", Missing: proto.PermissionAccessibility}}},
-		{"notes", sgliveFixture{chosen: true, agreed: true, notes: true}},
 		{"failed", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Phase: sgliveFailed, Problem: "Fixture: SGLive ended."}}},
 	} {
 		scenario := newSettingsFixtureScenario("settings-sglive-"+s.name, "sglive")
-		scenario.settings.sgliveBar = &s.fixture
+		scenario.settings.sglive = &s.fixture
 		scenarios = append(scenarios, scenario)
 	}
 	return scenarios
@@ -158,7 +150,7 @@ func checkSGLiveFixtures(t *testing.T, locale string, fixtures map[string]meetin
 			states[state.Status+state.Next] = scenario.name
 		}
 	}
-	if len(checks) != 13 || len(states) != 8 {
-		t.Errorf("%s: %d texts of the picture check, want 13; %d states, want 8: %v", locale, len(checks), len(states), states)
+	if len(checks) != 12 || len(states) != 8 {
+		t.Errorf("%s: %d texts of the picture check, want 12; %d states, want 8: %v", locale, len(checks), len(states), states)
 	}
 }

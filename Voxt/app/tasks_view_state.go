@@ -19,6 +19,7 @@ import (
 const tasksBatch = 20
 
 type tasksViewState struct {
+	KeyNotice *keyNoticeViewState `json:"key_notice,omitempty"`
 	taskDraftViewState
 	ModelHint  string                      `json:"model_hint,omitempty"`
 	ModelLabel string                      `json:"model_label,omitempty"`
@@ -126,14 +127,14 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 				state.Hint = translator.T("Press %s in any app and speak, or type here.", speak)
 			}
 		} else {
-			state.Settings = speak + " · " + state.Settings
+			state.Settings = translator.T("Speak with %s. %s", speak, state.Settings)
 		}
 	}
 	if len(in.Models) > 0 && (!in.NoKey || in.Model != "") {
 		state.ModelLabel, state.Models = in.ModelLabel, in.Models
 		state.ModelHint = taskModelHint(translator)
 	} else if in.Model != "" {
-		state.Settings += " · " + in.Model + " (" + in.Address + ")"
+		state.Settings = translator.T("%s, %s", state.Settings, in.Model+" ("+in.Address+")")
 	}
 	if state.Total == 0 {
 		for _, example := range taskExampleList(translator) {
