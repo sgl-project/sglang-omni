@@ -269,6 +269,7 @@ Tasks: select an OpenAI-compatible model without redirecting saved conversations
 Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
 Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveFirstTurnOn	none
 Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway, and the page does not know whether the gateway leaves the screen to Voxt
+Memory of SGLive: each task card has its own	L	TestSGLiveConversationOfACard	An older gateway has one memory for all cards
 Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked
 Dialogs in which macOS asks for a permission, a password or the keychain: SGLive neither looks nor acts, and the card says why	L	TestSGLiveLeavesSystemDialogsToTheUser	No real dialog of macOS was opened; its processes are known by bundle id
 Buttons of a checkout page for an SGLive gateway: each asks first, except one that leaves the page	L	TestSGLiveClicksHere	The page addresses of real browsers are not checked
