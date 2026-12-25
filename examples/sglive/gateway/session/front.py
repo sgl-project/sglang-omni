@@ -8,9 +8,10 @@ import json
 import os
 import time
 from contextvars import ContextVar
+from urllib.parse import urlsplit
 
 import websockets
-from gateway.executor.requests import screen_upload
+from gateway.executor.requests import LOOPBACK_HOSTS, screen_upload
 from gateway.session.options import FRONT_WS
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
@@ -140,7 +141,10 @@ class Front:
                 await asyncio.sleep(1)
                 continue
             try:
-                async with websockets.connect(FRONT_WS, max_size=None) as front:
+                is_loopback = urlsplit(FRONT_WS).hostname in LOOPBACK_HOSTS
+                async with websockets.connect(
+                    FRONT_WS, max_size=None, proxy=None if is_loopback else True
+                ) as front:
                     self.front_response_id = None
                     self.cancelled_response_ids.clear()
                     self.cancel_pending = False

@@ -51,6 +51,9 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 ## Voice
 
+* On macOS, use `--desktop --native-client --task-progress`. Turn on the microphone before starting a screen task, or type in the floating bar. During a screen task the router can choose `progress` for a status question such as “到哪一步了？” or “Are you done yet?”. The subtitle shows the latest progress message or attempted action and the same task continues. An attempted action alone does not confirm its result or predict how much time remains.
+* `--task-progress` is off by default. It also works in browser tasks without a realtime front, where optional TTS can read the reply aloud. The native client displays subtitles only. Dictation, clarification replies and confirmations keep their usual meaning.
+
 * The included macOS microphone component enables Apple voice processing to reduce speaker echo. Other audio uses the minimum ducking level with speech-dependent ducking, rather than fixed attenuation while the microphone is open. Pass `--no-native-mic-voice-processing` to use raw microphone capture with headphones or an incompatible input/output device. A failure to enable voice processing stops microphone startup and leaves text input available; it does not silently switch to raw capture. This setting does not configure an external `--native-capture-helper`, whose processing depends on that helper.
 
 * `--vad-rms` (500): how loud a microphone chunk must be to count as speech. When the microphone has gone 12 s without a 0.6 s pause below it, usually because people talk nearby, speech must also be 8 times as loud as the quietest moments of those 12 s to start and 3 times to continue, so that the talkers do not hold the agent. One loud voice next to you, such as a video, and loud typing still count as your speech.

@@ -35,6 +35,7 @@ from gateway.desktop.macos_input import (
     type_characters,
     window_frames,
 )
+from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
     LEAVES,
     RISKY,
@@ -373,10 +374,13 @@ def screenshot(
         return bytes(output)
 
 
-def is_chromium(pid: int) -> bool:
+def bundle_id(pid: int) -> str | None:
     app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-    bundle = (app.bundleIdentifier() if app else None) or ""
-    return bundle.lower().startswith(CHROMIUM_PREFIXES)
+    return app.bundleIdentifier() if app else None
+
+
+def is_chromium(pid: int) -> bool:
+    return (bundle_id(pid) or "").lower().startswith(CHROMIUM_PREFIXES)
 
 
 def front_app() -> AppKit.NSRunningApplication:
@@ -541,6 +545,13 @@ class DesktopPage:
             return f"{app.localizedName()} (no window on screen)"
         return f"{app.localizedName()} — {title}" if title else app.localizedName()
 
+    def leave_system_prompts(self) -> None:
+        """A permission, a password and the keychain are for the user alone: no picture and no act while macOS asks."""
+        front = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+        pid = front.processIdentifier() if front else 0
+        if system_asks(pid, on_screen_windows(), bundle_id):
+            raise PlaywrightError(SYSTEM_PROMPT_MESSAGE)
+
     async def screenshot(
         self,
         type: str = "jpeg",
@@ -553,10 +564,11 @@ class DesktopPage:
         # Note (Jiaxin Deng): macOS sometimes answers too late, and one late answer ended the whole task.
         # A caller with its own timeout has no time for another try.
         tries = 1 if timeout else CAPTURE_TRIES
+        self.leave_system_prompts()
         while True:
             tries -= 1
             try:
-                return await asyncio.to_thread(
+                image = await asyncio.to_thread(
                     screenshot,
                     target,
                     quality,
@@ -566,6 +578,10 @@ class DesktopPage:
             except PlaywrightTimeoutError:
                 if not tries:
                     raise
+            else:
+                # One that came meanwhile can be in the picture.
+                self.leave_system_prompts()
+                return image
 
     async def elements(self, target: Target) -> list[ax.Control]:
         return await asyncio.to_thread(ax.controls, target.pid, target.display)
@@ -761,6 +777,7 @@ class DesktopPage:
             raise PlaywrightError("Lost desktop control permission or input monitoring")
         if not target.display_id:
             raise PlaywrightError("The front window is on no display; action cancelled")
+        self.leave_system_prompts()
         if self.foreground() != target:
             raise PlaywrightError(
                 "Foreground window or display changed; action cancelled"

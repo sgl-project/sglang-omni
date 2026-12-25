@@ -102,10 +102,13 @@ func (s *sgliveScreen) typeOnce(ctx context.Context, text string) sglive.Result 
 	defer done()
 	io := s.a.textIO()
 	inserted := deliver.Insert(insert, io, deliver.Request{
-		Text: text, Target: s.target, TargetOnly: true, TaskField: s.field, AnyEditable: true,
+		Text: text, Target: s.target, TargetOnly: true, TaskField: s.field, AnyEditable: true, YieldToPrompt: true,
 		Self: os.Getpid(), Activate: func(pid int) bool { ok, _ := activateTarget(pid); return ok },
 		VerifyMS: deliver.DefaultVerifyMS, Stop: ctx,
 	})
+	if inserted.Reason == deliver.ReasonSystemPrompt {
+		s.run.blocks(reasonSGLivePrompt)
+	}
 	result := typed(insert, io, text, inserted)
 	if result.Result == sglive.Done || result.Result == sglive.Unsure {
 		s.a.post(func() {
@@ -124,6 +127,8 @@ func typed(ctx context.Context, io familyText, text string, inserted deliver.Res
 	case deliver.ReasonNone:
 	case deliver.ReasonNotFront:
 		return sglive.Result{Result: sglive.ViewChanged, Message: "The user's text field or its selection changed."}
+	case deliver.ReasonSystemPrompt:
+		return sglive.Result{Result: sglive.Failed, Message: "macOS is asking the user something in a system dialog, so Voxt typed nothing."}
 	case deliver.ReasonNoTarget:
 		return sglive.Result{Result: sglive.Refused, Message: "The user was not in a text field."}
 	case deliver.ReasonNotEditable:

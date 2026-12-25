@@ -12,12 +12,20 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
+import httpx
 from gateway.executor.prompts import SYSTEM_PROMPT
 
 # Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
 UPLOAD_IDS = itertools.count(1)
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Note (Jiaxin Deng): the mounts of every HTTP client. Python also reads the proxy from the settings of macOS, but not that
+# loopback goes around it, so the proxy got the speech and the screen meant for a server on this machine.
+DIRECT_LOOPBACK: dict[str, None] = {
+    f"all://[{host}]" if ":" in host else f"all://{host}": None
+    for host in LOOPBACK_HOSTS
+}
 
 
 @asynccontextmanager
@@ -45,6 +53,14 @@ def uses_sglang_extensions(model: str) -> bool:
     return not name.startswith("gpt-") or name.startswith("gpt-oss")
 
 
+def rejects_custom_temperature(model: str) -> bool:
+    """Whether OpenAI's hosted API for this model only accepts the default temperature (1), rejecting any
+    other value outright. True of the gpt-6 family; gpt-4o and gpt-5 still accept temperature 0.
+    """
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return name.startswith("gpt-6")
+
+
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
@@ -58,6 +74,10 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body.pop("priority", None)
         if isinstance(body.get("stream_options"), dict):
             body["stream_options"].pop("continuous_usage_stats", None)
+        if "max_tokens" in body:
+            body["max_completion_tokens"] = body.pop("max_tokens")
+        if rejects_custom_temperature(body["model"]):
+            body.pop("temperature", None)
     return body
 
 
@@ -111,6 +131,28 @@ def is_own_server(url: str) -> bool:
         return host == "localhost" or not ipaddress.ip_address(host).is_global
     except ValueError:
         return False
+
+
+async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
+    """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
+    pending = bytearray()
+    async for chunk in reply.aiter_bytes():
+        # Bytes split only at CR, LF and CRLF. A UTF-8 character can span chunks.
+        for part in chunk.splitlines(keepends=True):
+            pending.extend(part)
+            if part.endswith((b"\r", b"\n")):
+                line = pending.rstrip(b"\r\n")
+                pending.clear()
+                if line:
+                    yield line.decode(errors="replace")
+                else:
+                    pass
+            else:
+                pass
+    if pending:
+        yield pending.decode(errors="replace")
+    else:
+        pass
 
 
 def sse_payload(line: str) -> str:
