@@ -47,7 +47,7 @@ from triton import Config
 CACHE_LENGTH = 2048
 MAX_WINDOWS = 8
 MAX_AUDIO_ROWS = 1500
-# note (XXXXRT): an RTX 4090 or 5090 kernel has 99 KiB of shared memory, less than an H100's.
+# note (XXXXRT): a kernel on an RTX 30, 40 or 50 has 99 KiB of shared memory, less than on an H100.
 RTX_SHARED_MEMORY_BYTES = 101376
 
 
@@ -197,8 +197,8 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument(
         "--architecture",
-        choices=("89", "120"),
-        help="package for RTX 40 (89) or RTX 50 (120) instead of the GPU in this machine",
+        choices=("86", "89", "120"),
+        help="package for RTX 30 (86), RTX 40 (89) or RTX 50 (120) instead of the GPU in this machine",
     )
     arguments = parser.parse_args()
     source, output = MODELS[arguments.model], arguments.output

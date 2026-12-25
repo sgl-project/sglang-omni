@@ -6,7 +6,7 @@ The scripts need their own environment, because ExecuTorch 1.6 pins another PyTo
 
 ## Time it on your GPU
 
-You need x86-64 Linux, an NVIDIA driver of version 580 or newer and an RTX 40, RTX 50, H100 or H200. For an older or another GPU, [export the programs](#export-the-programs) on it instead of downloading them.
+You need x86-64 Linux, an NVIDIA driver of version 580 or newer and an RTX 40, RTX 50, H100 or H200. For an RTX 30 or another GPU, [export the programs](#export-the-programs) instead of downloading them.
 
 ```bash
 cd examples/executorch_asr
@@ -44,4 +44,10 @@ CUDA_HOME=/usr/local/cuda python export.py qwen3-asr-0.6b exported/qwen3-asr-0.6
 
 ```bash
 python benchmark.py exported/qwen3-asr-0.6b
+```
+
+To export for a card that is not in the machine, add its architecture: `86` for RTX 30, `89` for RTX 40 or `120` for RTX 50. The kernels are then timed on the GPU that is there. The RTX 30 export has not been tried yet.
+
+```bash
+CUDA_HOME=/usr/local/cuda python export.py qwen3-asr-0.6b exported/rtx30 --architecture 86
 ```
