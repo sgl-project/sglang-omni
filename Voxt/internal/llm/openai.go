@@ -103,7 +103,7 @@ func (o *OpenAI) bodyWith(req Request, model string, stream, streamUsage, extra,
 	}
 	p := o.preset
 	switch t := req.Thinking; {
-	case t != nil && t.Cap && thinksOff(p): // the preset's settings already think less
+	case t != nil && t.Cap && thinksOff(p, model): // the preset's settings already think less
 	case t != nil:
 		p.Generation.Thinking.Mode, p.Generation.Thinking.Effort, p.Generation.Thinking.Budget = t.Mode, t.Effort, t.Budget
 	case req.InputChars > 0 && req.InputChars < p.Generation.ThinkOffUnder:
@@ -158,7 +158,7 @@ func (o *OpenAI) bodyWith(req Request, model string, stream, streamUsage, extra,
 		}
 	}
 	applyGenerationWith(b, p, model, stream, thinking)
-	capOutput(b, p, req, msgs, last)
+	capOutput(b, p, model, req, msgs, last)
 	if pred := strings.TrimSpace(req.Prediction); pred != "" && req.Format == FormatText && !o.responsesAPI() && !o.messagesAPI() && supportsPredictedOutputs(o.preset.ID, o.preset.BaseURL, model) {
 		b["prediction"] = map[string]any{"type": "content", "content": pred}
 		// OpenAI Predicted Outputs rejects max_tokens / max_completion_tokens with HTTP 400.
@@ -513,7 +513,7 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 // capOutput sets the request's output limit: one token for a warm-up,
 // else Generation.OutputPerInput times the input's tokens when that is
 // below the limit already set.
-func capOutput(b map[string]any, p Preset, req Request, msgs []Message, last int) {
+func capOutput(b map[string]any, p Preset, model string, req Request, msgs []Message, last int) {
 	f := p.MaxTokensField
 	if f == "" {
 		f = "max_tokens"
@@ -523,7 +523,7 @@ func capOutput(b map[string]any, p Preset, req Request, msgs []Message, last int
 		return
 	}
 	r := p.Generation.OutputPerInput
-	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(p, req) {
+	if r <= 0 || last < 0 || req.Skill != SkillTranscribeEnhance && req.Skill != SkillTranslateText || thinks(p, model, req) {
 		return // a rewrite's answer outgrows its instruction; thinking counts in the output
 	}
 	limit := max(minOutputTokens, int(math.Ceil(r*float64(EstimateTokens(msgs[last].Content)))))
@@ -534,9 +534,9 @@ func capOutput(b map[string]any, p Preset, req Request, msgs []Message, last int
 
 // thinks says whether req's model thinks before it answers: the request's
 // Thinking where it applies, else the service's.
-func thinks(p Preset, req Request) bool {
+func thinks(p Preset, model string, req Request) bool {
 	t := p.Generation.Thinking
-	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p)) {
+	if req.Thinking != nil && !(req.Thinking.Cap && thinksOff(p, model)) {
 		t = *req.Thinking
 	}
 	switch t.Mode {
@@ -544,6 +544,11 @@ func thinks(p Preset, req Request) bool {
 		return true
 	case ThinkEffort:
 		return t.Effort != "none" && t.Effort != "minimal"
+	case ThinkDefault:
+		if p.ID == "gemini" {
+			e := GeminiThinking(model).MinEffort
+			return e != "" && e != "none" && e != "minimal"
+		}
 	}
 	return false
 }
