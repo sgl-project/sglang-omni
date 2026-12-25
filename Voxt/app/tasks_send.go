@@ -199,6 +199,9 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 			}
 			if err == nil && fresh {
 				cfg.ID = id
+				if id != "" {
+					cfg.PriorTokens = item.snap.Tokens
+				}
 				a.leaveTaskRun(item)
 				item.keyVersion = keyVersion
 				item.run, item.asks, item.gone = a.taskRunFor(cfg), ask, make(chan struct{})

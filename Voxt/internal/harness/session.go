@@ -44,6 +44,9 @@ type Session struct {
 	backupErr error         // a failed backup refused the edit; wait for the turn to finish
 
 	// Only the jobs use what follows.
+	turnUsage
+	seenMessages map[[2]string]bool
+
 	p        *process   // nil while none runs
 	before   children   // services from earlier requests
 	retired  []*process // earlier services whose dsh was unresponsive
@@ -73,7 +76,7 @@ type asked struct {
 
 // New is a Session that has started nothing yet.
 func New(cfg Config) *Session {
-	return &Session{cfg: cfg, changes: make(chan struct{}, 1), snap: Snapshot{State: Waiting, ID: cfg.ID}, asks: map[string]asked{}, startWait: startWait}
+	return &Session{cfg: cfg, changes: make(chan struct{}, 1), snap: Snapshot{State: Waiting, ID: cfg.ID, Tokens: cfg.PriorTokens}, asks: map[string]asked{}, startWait: startWait}
 }
 
 // Start starts dsh before there is anything to say, which saves its
@@ -107,7 +110,10 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 	}
 	if s.snap.State.Busy() {
 		s.snap.Words = append(s.snap.Words, words)
-		s.doLocked(func() { s.tell(text) })
+		s.doLocked(func() {
+			s.reads = nil
+			s.tell(text)
+		})
 	} else {
 		if s.snap.State == Stopped {
 			reminder := afterStop
@@ -333,6 +339,7 @@ func (s *Session) touch() {
 
 // begin starts a turn with the user's words, from rest.
 func (s *Session) begin(text, backupDir string) {
+	s.turnUsage = turnUsage{}
 	s.backupErr = nil
 	s.owed, s.idle, s.nudged, s.passed = false, false, false, 1
 	if backupDir != "" {
@@ -562,6 +569,9 @@ func (s *Session) rest(state State, reason Reason, err error) {
 		}
 		// A queued stop still needs the turn end to clean up its services.
 		s.end = endReason{}
+		if state == Stopped {
+			reason = now.Reason
+		}
 		now.State, now.Reason, now.Err, now.Ended = state, reason, err, time.Now()
 		now.Background, now.Retrying = 0, false
 		if n := len(now.Said); n > 0 && state == Waiting {

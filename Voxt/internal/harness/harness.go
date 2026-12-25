@@ -41,7 +41,8 @@ type Config struct {
 	BackupDir string
 	// ID is the Snapshot.ID of an earlier Session to go on with, in the
 	// same Home and Dir; "" starts a new conversation.
-	ID string
+	ID          string
+	PriorTokens int // reported usage saved with this conversation
 
 	// Approve: dsh writes in Dir only and asks for the rest (Ask.Step).
 	// Without it dsh may do whatever the user's account can, and asks for
@@ -78,16 +79,18 @@ func (s State) Busy() bool { return s == Working || s == Asking || s == Stopping
 type Reason string
 
 const (
-	ReasonInstall Reason = "install" // there is no runtime to start
-	ReasonKey     Reason = "key"     // DeepSeek did not accept the key, or there is none
-	ReasonBalance Reason = "balance" // the account has no balance left
-	ReasonNetwork Reason = "network" // DeepSeek was not reached
-	ReasonBackup  Reason = "backup"  // the task folder could not be backed up
-	ReasonPath    Reason = "path"    // refused an ambiguous file target
-	ReasonVersion Reason = "version" // refused an edit because the original could not be saved
-	ReasonStop    Reason = "stop"    // some processes may still be running
-	ReasonBusy    Reason = "busy"    // DeepSeek cannot answer now
-	ReasonLength  Reason = "length"  // an answer reached its length limit: what is done stays
+	ReasonInstall  Reason = "install"  // there is no runtime to start
+	ReasonKey      Reason = "key"      // DeepSeek did not accept the key, or there is none
+	ReasonBalance  Reason = "balance"  // the account has no balance left
+	ReasonNetwork  Reason = "network"  // DeepSeek was not reached
+	ReasonBackup   Reason = "backup"   // the task folder could not be backed up
+	ReasonPath     Reason = "path"     // refused an ambiguous file target
+	ReasonVersion  Reason = "version"  // refused an edit because the original could not be saved
+	ReasonStop     Reason = "stop"     // some processes may still be running
+	ReasonBusy     Reason = "busy"     // DeepSeek cannot answer now
+	ReasonBudget   Reason = "budget"   // a turn hit the model usage guard
+	ReasonRepeated Reason = "repeated" // repeated unchanged tool results
+	ReasonLength   Reason = "length"   // an answer reached its length limit: what is done stays
 )
 
 // Snapshot describes the work since the Session was last at rest.
@@ -115,10 +118,12 @@ type Snapshot struct {
 	// StoppedProcesses is true only after confirming exit of processes we stopped this turn.
 	StoppedProcesses bool
 	// Retrying: a request to the model failed and is being tried again.
-	Retrying bool
-	Tokens   int // of the whole Session
-	Started  time.Time
-	Ended    time.Time // zero while it is busy
+	Retrying        bool
+	Tokens          int // sum of reported assistant usage across the conversation
+	TurnTokens      int // since the last request from rest
+	TurnAgentTokens int // included in TurnTokens
+	Started         time.Time
+	Ended           time.Time // zero while it is busy
 }
 
 // CompletedTodos counts plan items, never tool calls or files touched.
