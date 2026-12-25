@@ -1414,7 +1414,8 @@ def render_views(result: ViewsResult) -> str:
                 f"{count} {described[kind]}" for kind, count in pending.items() if count
             )
             + "); views.json counts them per case under pending_adjudication, and "
-            "the gate neither passes nor fails runs with any of them."
+            "the gate neither passes nor fails while any of them is on a case every "
+            "compared run scored."
         )
     else:
         pass
