@@ -31,7 +31,6 @@
 "Send" = "送信";
 "Settings → General → Keyboard → Keyboards → Voxt" = "設定 → 一般 → キーボード → キーボード → Voxt";
 "Speak" = "話す";
-"Tap text to insert as-is" = "文字をタップしてそのまま挿入";
 "Tap to cancel" = "タップしてキャンセル";
 "Tap to finish" = "タップして終了";
 "Tap to speak" = "タップして話す";
@@ -43,5 +42,4 @@
 "Translating…" = "翻訳中…";
 "Undo" = "取り消す";
 "Update" = "アップデート";
-"Use raw text" = "原文をそのまま使う";
 "Your recording is saved." = "録音を保存しました。";

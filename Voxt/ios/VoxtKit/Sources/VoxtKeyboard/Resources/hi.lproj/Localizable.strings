@@ -31,7 +31,6 @@
 "Send" = "भेजें";
 "Settings → General → Keyboard → Keyboards → Voxt" = "सेटिंग → सामान्य → कीबोर्ड → कीबोर्ड → Voxt";
 "Speak" = "बोलें";
-"Tap text to insert as-is" = "मूल पाठ डालने के लिए टैप करें";
 "Tap to cancel" = "रद्द करने के लिए टैप करें";
 "Tap to finish" = "समाप्त करने के लिए टैप करें";
 "Tap to speak" = "बोलने के लिए टैप करें";
@@ -43,5 +42,4 @@
 "Translating…" = "अनुवाद हो रहा है…";
 "Undo" = "पूर्ववत करें";
 "Update" = "अपडेट";
-"Use raw text" = "मूल पाठ का उपयोग करें";
 "Your recording is saved." = "आपकी रिकॉर्डिंग सहेजी गई है।";

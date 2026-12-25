@@ -31,7 +31,6 @@
 "Send" = "发送";
 "Settings → General → Keyboard → Keyboards → Voxt" = "设置 → 通用 → 键盘 → 键盘 → Voxt";
 "Speak" = "说话";
-"Tap text to insert as-is" = "轻点文字直接插入";
 "Tap to cancel" = "轻点取消";
 "Tap to finish" = "轻点结束";
 "Tap to speak" = "点按开始说话";
@@ -43,5 +42,4 @@
 "Translating…" = "正在翻译…";
 "Undo" = "撤销";
 "Update" = "新版本";
-"Use raw text" = "直接用原文";
 "Your recording is saved." = "录音已保存。";

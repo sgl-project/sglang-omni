@@ -221,9 +221,12 @@ struct SingleSourceOfTruthEvalTests {
                 "Not sent must live in its own tab, never pinned above successful history")
 
         let kbText = try String(contentsOf: iosURL.appendingPathComponent("VoxtKeyboard/KeyboardView.swift"), encoding: .utf8)
-        #expect(kbText.contains(".lineLimit(3)"), "Keyboard preview must show up to 3 lines")
-        #expect(kbText.contains("model.useRawNow()"), "Keyboard preview must support direct tap to use raw text")
-        #expect(kbText.contains("keyboard.preview.useRaw"))
+        #expect(kbText.contains(".lineLimit(1)") && kbText.contains(".truncationMode(.head)"),
+                "Keyboard live preview must stay single-line head-truncated pending UX research")
+        #expect(!kbText.contains("keyboardMultilinePreview"),
+                "Boxed multiline preview must stay removed from KeyboardView")
+        #expect(!kbText.contains("keyboard.preview.useRaw"),
+                "Keyboard preview box raw-tap affordance must stay deferred")
         // Processing stage must stay 2-control (cancel + capsule) with no third button.
         let procRange = try #require(kbText.range(of: "private func processingStage("))
         let procSlice = String(kbText[procRange.lowerBound...])

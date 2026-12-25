@@ -31,7 +31,6 @@
 "Send" = "Senden";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Einstellungen → Allgemein → Tastatur → Tastaturen → Voxt";
 "Speak" = "Sprechen";
-"Tap text to insert as-is" = "Text tippen, um ihn direkt einzufügen";
 "Tap to cancel" = "Zum Abbrechen tippen";
 "Tap to finish" = "Zum Beenden tippen";
 "Tap to speak" = "Zum Sprechen tippen";
@@ -43,5 +42,4 @@
 "Translating…" = "Übersetze…";
 "Undo" = "Widerrufen";
 "Update" = "Update";
-"Use raw text" = "Originaltext verwenden";
 "Your recording is saved." = "Deine Aufnahme ist gesichert.";
