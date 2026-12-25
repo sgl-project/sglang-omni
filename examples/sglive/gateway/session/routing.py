@@ -9,6 +9,7 @@ from copy import deepcopy
 
 import anthropic
 import httpx
+from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
@@ -78,6 +79,7 @@ class Routing:
     pending_asr: asyncio.Task[None] | None
     pending_text: str | None
     utterance_final: asyncio.Event | None
+    bar: BarProcess | None
     bar_progress: TaskProgress | None
     held_progress: TaskProgress | None
     task_progress: TaskProgress | None
@@ -98,6 +100,11 @@ class Routing:
         self.held_progress = self.bar_progress or self.held_progress
         self.carried = self.pending_audio = b""
         self.close_screen()
+        if self.speech and self.bar is not None:
+            # Note (Zihao Wang): typing cuts off the utterance before silence can tell the bar it ended.
+            self.bar.send({"type": "speech_stopped"})
+        else:
+            pass
         self.drop_speech()
         self.preroll.clear()
         self.silence_s = 0.0

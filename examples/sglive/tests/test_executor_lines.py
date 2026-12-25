@@ -4,6 +4,7 @@ import asyncio
 import html
 import io
 import json
+import logging
 import subprocess
 import sys
 from collections.abc import AsyncIterator
@@ -154,8 +155,10 @@ def test_reply_without_an_action_is_asked_again(
 
 
 def test_second_reply_in_a_row_without_an_action_fails(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    patch_all(monkeypatch, "executor", "DUMP_DIR", str(tmp_path))
+
     async def check(page, runner, answer, texts) -> None:
         assert answer is None
         assert len(texts) == 2
@@ -169,6 +172,11 @@ def test_second_reply_in_a_row_without_an_action_fails(
             "answer": "The model wrote no command for this request.",
         }
     ]
+    log = (tmp_path / "log.txt").read_text(encoding="utf-8")
+    first = log.index(f"No command in local reply (first try): reply={NO_ACTION!r}")
+    retry = log.index(f"No command in local reply (retry): reply={NO_ACTION!r}")
+    did = log.index("  did: (no command)")
+    assert first < retry < did
 
 
 def test_an_action_resets_the_count_and_asking_again_costs_no_step(
@@ -3537,3 +3545,317 @@ def test_final_spaced_text_command_without_trailing_newline_keeps_stuck_detectio
     assert len(prompts) == 3
     assert f"{command} col1 col2   NO EFFECT" in prompts[1]
     assert events[-1]["type"] == "done" and events[-1]["status"] == "stuck"
+
+
+@pytest.mark.parametrize(
+    "replies, stop_during_first, expected_logs",
+    [
+        (
+            [
+                'I will open it.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>click #2<|close|>tools<|sep|>',
+                "click #2\n",
+            ],
+            False,
+            [
+                (
+                    "(first try)",
+                    'I will open it.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>click #2<|close|>tools<|sep|>',
+                )
+            ],
+        ),
+        (
+            ["<think>need to open email</think>", "Still thinking without a command."],
+            False,
+            [
+                ("(first try)", "<think>need to open email</think>"),
+                ("(retry)", "Still thinking without a command."),
+            ],
+        ),
+        (
+            ["", "done ok\n"],
+            False,
+            [("(first try)", "reply=''")],
+        ),
+        (
+            ["click #2\n"],
+            False,
+            [],
+        ),
+        (
+            ["I will open it."],
+            True,
+            [],
+        ),
+    ],
+)
+def test_no_command_logs_raw_reply_on_first_try_and_retry(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    replies: list[str],
+    stop_during_first: bool,
+    expected_logs: list[tuple[str, str]],
+) -> None:
+    """When a reply yields no command, log the raw reply including think blocks and tool markup, but stay silent on normal replies or user stop."""
+    reply_index = 0
+
+    async def read() -> list[tuple[dict[str, str | int], str]]:
+        actor = Executor(
+            "", "moonshotai/kimi-k3", Tabs([Mock()]), AsyncMock(), AsyncMock()
+        )
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value="step"))
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, prompt_text: str
+        ) -> AsyncIterator[str]:
+            nonlocal reply_index
+            reply = replies[reply_index]
+            reply_index += 1
+            if stop_during_first:
+                actor.stopped.set()
+            else:
+                pass
+            for offset in range(0, len(reply), 9):
+                yield reply[offset : offset + 9]
+
+        monkeypatch.setattr(actor, "deltas", deltas)
+        return [item async for item in actor.ask_for_action(None, "t", [], "", b"")]
+
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        asyncio.run(read())
+
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == len(expected_logs)
+    for message, (attempt_tag, expected_snippet) in zip(warnings, expected_logs):
+        assert "moonshotai/kimi-k3" in message
+        assert attempt_tag in message
+        assert expected_snippet in message
+
+
+def test_no_command_logs_sse_reasoning_tool_calls_and_stop_reason(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """SSE replies with empty content still log reasoning_content, reasoning, streamed tool_calls and stop_reason, and clear them between attempts."""
+
+    def sse(chunks: list[dict[str, object]]) -> str:
+        return "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + (
+            "data: [DONE]\n\n"
+        )
+
+    responses = [
+        sse(
+            [
+                {"choices": [{"delta": {"reasoning_content": "checking tab "}}]},
+                {
+                    "choices": [
+                        {
+                            "delta": {"reasoning": "then click"},
+                            "finish_reason": "length",
+                        }
+                    ]
+                },
+            ]
+        ),
+        sse(
+            [
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "function": {"name": "click", "arguments": ""},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "function": {"arguments": '{"x": 1}'},
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 1,
+                                        "function": {
+                                            "name": "type",
+                                            "arguments": '{"text": "hi"}',
+                                        },
+                                    }
+                                ]
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                },
+            ]
+        ),
+    ]
+    call_index = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal call_index
+        body = responses[call_index]
+        call_index += 1
+        return httpx.Response(200, text=body)
+
+    async def read() -> list[tuple[dict[str, str | int], str]]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            monkeypatch.setattr(
+                client, "send", HTTP_SEND.__get__(client, httpx.AsyncClient)
+            )
+            actor = Executor(
+                "https://model.invalid/v1",
+                "kimi-k3.1-pro",
+                Tabs([Mock()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            monkeypatch.setattr(actor, "step_text", AsyncMock(return_value="step"))
+            return [
+                item async for item in actor.ask_for_action(client, "t", [], "", b"")
+            ]
+
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        actions = asyncio.run(read())
+
+    assert actions == []
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 2
+    assert "(first try, stop reason 'length')" in warnings[0]
+    assert "reply=''" in warnings[0]
+    assert "reasoning='checking tab then click'" in warnings[0]
+    assert "(retry, stop reason 'tool_calls')" in warnings[1]
+    assert "reasoning=" not in warnings[1]
+    assert """tool_calls='click{"x": 1}type{"text": "hi"}'""" in warnings[1]
+
+
+def test_no_command_keeps_desktop_reply_out_of_warning_log(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    """Desktop replies can quote private windows and text, so stderr gets metadata only while DUMP_DIR keeps the full reply."""
+    secret_reply = "I see your private email subject: Payroll."
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+
+    async def read() -> list[tuple[dict[str, str | int], str]]:
+        actor = Executor("", "kimi-k3", Tabs([Mock()]), AsyncMock(), AsyncMock())
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value="step"))
+        replies = [secret_reply, "click #2\n"]
+        index = 0
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, prompt_text: str
+        ) -> AsyncIterator[str]:
+            nonlocal index
+            actor.stop_reason = "stop"
+            yield replies[index]
+            index += 1
+
+        monkeypatch.setattr(actor, "deltas", deltas)
+        return [item async for item in actor.ask_for_action(None, "t", [], "", b"")]
+
+    patch_all(monkeypatch, "executor", "DUMP_DIR", None)
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        asyncio.run(read())
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert warnings == ["No command in kimi-k3 reply (first try, stop reason 'stop')"]
+    assert secret_reply not in warnings[0]
+
+    caplog.clear()
+    patch_all(monkeypatch, "executor", "DUMP_DIR", str(tmp_path))
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        asyncio.run(read())
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert warnings == ["No command in kimi-k3 reply (first try, stop reason 'stop')"]
+    assert secret_reply not in warnings[0]
+    dump_text = (tmp_path / "log.txt").read_text(encoding="utf-8")
+    assert (
+        f"  No command in kimi-k3 reply (first try, stop reason 'stop'): reply={secret_reply!r}"
+        in dump_text
+    )
+
+
+def test_no_command_logs_claude_stop_reason(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Claude stream with no text logs its stop_reason (such as refusal) instead of looking like an empty reply."""
+
+    class EmptyClaudeStream:
+        def __init__(self, reason: str) -> None:
+            self.reason = reason
+
+        async def __aenter__(self) -> "EmptyClaudeStream":
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        @property
+        async def text_stream(self) -> AsyncIterator[str]:
+            if False:
+                yield ""
+            else:
+                pass
+
+        async def get_final_message(self) -> Mock:
+            return Mock(stop_reason=self.reason)
+
+    reasons = iter(["refusal", "max_tokens"])
+
+    async def read() -> list[tuple[dict[str, str | int], str]]:
+        actor = Executor(
+            "", "claude-sonnet-5-5", Tabs([Mock()]), AsyncMock(), AsyncMock()
+        )
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value="step"))
+        actor.claude = Mock()
+        actor.claude.messages.stream = Mock(
+            side_effect=lambda **kwargs: EmptyClaudeStream(next(reasons))
+        )
+        return [item async for item in actor.ask_for_action(None, "t", [], "", b"")]
+
+    with caplog.at_level(logging.WARNING, logger=model.__name__):
+        actions = asyncio.run(read())
+
+    assert actions == []
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert warnings == [
+        "No command in claude-sonnet-5-5 reply (first try, stop reason 'refusal'): reply=''",
+        "No command in claude-sonnet-5-5 reply (retry, stop reason 'max_tokens'): reply=''",
+    ]
