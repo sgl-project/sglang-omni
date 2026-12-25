@@ -60,6 +60,7 @@ BRAIN_INSTRUCTIONS = (
     "用户中途改主意（例如「等等，改成……」），再调用一次 computer_task，instruction 里写完整的新任务："
     "原来要求里没改的部分（每个名字、邮箱、选项、要不要提交）也照样写上，再加上改动，它会替换正在做的任务。"
     "用户让你停下、别动、算了时，立刻调用 stop_task：先调用，不要只在嘴上说停下。"
+    "When the user says stop, call stop_task right away; words such as Stopping now stop nothing without the call."
     "执行器需要确认时会告诉你：用户同意（确认、可以、好的）就调用 answer_confirmation 并设 approve=true，"
     "用户拒绝（取消、不可以、不要）就设 approve=false。"
     "用户同意之后又改口（「确认……不，等等」「好的……先别」），以最后说的为准，设 approve=false。"
@@ -94,7 +95,7 @@ TOOLS = [
     {
         "type": "function",
         "name": "stop_task",
-        "description": "Stop the running task at once.",
+        "description": "Stop the running task at once. Saying that you are stopping does nothing: only this call stops the task. Call it when the user says stop, wait, hold on, never mind, 停, 停下来, 别动, 算了.",
         "parameters": {"type": "object", "properties": {}},
     },
     {
