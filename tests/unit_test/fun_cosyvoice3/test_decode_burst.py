@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.managers.scheduler_components.metrics_reporter import (
+    SchedulerMetricsReporter,
+)
 from sglang.srt.model_executor.runner.shape_key import ShapeKey
 from sglang.srt.sampling.sampling_params import SamplingParams
 
@@ -166,6 +169,8 @@ def make_burst(committed_places: torch.Tensor) -> DecodeBurstRunner:
     req_to_token[:ROW_WIDTH] = 0
     backend = current_platform.get_device_graph_backend(torch.device("cuda:0"))
     assert backend is not None
+    metrics_reporter = object.__new__(SchedulerMetricsReporter)
+    metrics_reporter.reset_metrics()
     burst = DecodeBurstRunner(
         target_runner=SimpleNamespace(
             capture_bs=[1, 2, MAX_ROWS],
@@ -178,6 +183,7 @@ def make_burst(committed_places: torch.Tensor) -> DecodeBurstRunner:
         write_draft_kv=write_draft_kv,
         req_to_token=req_to_token.view(MAX_ROWS + 1, ROW_WIDTH),
         backend=backend,
+        metrics_reporter=metrics_reporter,
         rounds=ROUNDS,
     )
     burst.capture()
@@ -253,7 +259,11 @@ def read(
     """The result's tokens, its verifies recorded as SGLang records them."""
     counts = result.accept_lens.tolist()
     correct_drafts = [count - result.num_non_draft_tokens_per_req for count in counts]
+    correct_draft_count = sum(correct_drafts)
     burst.count_rounds(correct_drafts)
+    burst.metrics_reporter.update_spec_metrics(
+        len(requests), correct_draft_count, num_accept_tokens=sum(counts)
+    )
     for request, count in zip(requests, correct_drafts, strict=True):
         request.spec_verify_ct += 1
         request.spec_num_correct_drafts += count
@@ -399,6 +409,28 @@ def test_unseeded_bursts_leave_the_state_their_tokens_imply(top_k: int) -> None:
             request.output_ids
         )
         assert burst.slots.integers[2, slot] == len(request.output_ids)
+
+
+@torch.no_grad()
+def test_the_servers_statistics_count_every_round_of_a_burst() -> None:
+    burst = make_burst(torch.zeros((MAX_ROWS + 1) * ROW_WIDTH, device="cuda").long())
+    requests = [
+        make_request(str(slot), slot, prompt=slot, output_ids=[slot]) for slot in (1, 2)
+    ]
+    start(burst, *requests)
+    launched = [launch(burst, requests) for _ in range(2)]
+    tokens = [read(burst, requests, result) for result in launched]
+
+    reporter = burst.metrics_reporter
+    assert reporter.spec_num_forward_ct == 2 * ROUNDS * len(requests)
+    assert reporter.spec_num_accept_tokens == sum(
+        len(row) for result in tokens for row in result
+    )
+    # Each verify commits its accepted drafts and one token of its own.
+    assert (
+        reporter.spec_num_accept_tokens - reporter.spec_num_correct_drafts
+        == reporter.spec_num_forward_ct
+    )
 
 
 @pytest.mark.parametrize(
