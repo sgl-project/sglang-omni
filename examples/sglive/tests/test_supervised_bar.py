@@ -1,0 +1,411 @@
+"""SGLive's own bar and microphone in a supervised gateway, with the stand-ins of native_stand_ins.py."""
+
+from __future__ import annotations
+
+import asyncio
+import http.server
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from gateway import child_process, native_client
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS")
+ROOT = Path(__file__).parents[1]
+KEY = "sk-test-key-of-the-user"
+TOKEN = "test-token-0123456789-0123456789"
+SECRET = "secret-of-the-address"
+KEY_UP = "11"
+
+
+def wait_for(condition: Callable[[], object], seconds: float = 20) -> object:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if result := condition():
+            return result
+        time.sleep(0.02)
+    pytest.fail("waited too long")
+
+
+def is_running(process_id: str) -> bool:
+    try:
+        os.kill(int(process_id), 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+class Gateway:
+    def __init__(self, folder: Path, address: str, modes: str) -> None:
+        self.folder = folder
+        for name in ("bar.pipe", "keys.pipe"):
+            os.mkfifo(folder / name)
+        microphone = folder / "microphone"
+        stand_ins = ROOT / "tests" / "native_stand_ins.py"
+        microphone.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{stand_ins}" --microphone\n'
+        )
+        microphone.chmod(0o755)
+        self.errors = (folder / "errors").open("w")
+        self.process = subprocess.Popen(
+            [
+                sys.executable,
+                str(stand_ins),
+                "--supervised",
+                "--desktop",
+                "--native-client",
+                "--executor-base-url",
+                f"{address}/v1",
+            ],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.errors,
+            bufsize=0,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(ROOT),
+                "STAND_INS": str(folder),
+                "STAND_IN_MODES": modes,
+                "ANTHROPIC_API_KEY": "sk-of-the-environment",
+            },
+        )
+        self.events: list[dict[str, object]] = []
+        threading.Thread(target=self.read_events, daemon=True).start()
+        self.send(token=TOKEN, key=KEY, asr_base_url=f"{address}/{SECRET}/v1")
+
+    def read_events(self) -> None:
+        for line in self.process.stdout:
+            self.events.append(json.loads(line))
+
+    def send(self, **line: object) -> None:
+        self.process.stdin.write(json.dumps(line).encode() + b"\n")
+
+    def tell(self, pipe: str, line: str) -> None:
+        with (self.folder / pipe).open("w") as file:
+            file.write(f"{line}\n")
+
+    def press(self, command: str) -> None:
+        self.tell("bar.pipe", json.dumps({"type": "bar_command", "command": command}))
+
+    def read(self, name: str) -> str:
+        path = self.folder / name
+        return path.read_text() if path.exists() else ""
+
+    def mics(self) -> list[bool]:
+        return [event["active"] for event in self.events if event["event"] == "mic"]
+
+    def begin(self) -> None:
+        wait_for(lambda: self.events)
+        assert self.events[0]["event"] == "ready"
+
+    def hold_a_key(self) -> None:
+        self.tell("bar.pipe", '{"type": "bar_text", "text": "go left"}')
+        wait_for(lambda: "10" in self.read("events").split())
+
+    def children_are_gone(self) -> bool:
+        return not any(
+            is_running(process_id)
+            for name in ("bar.pid", "microphone.pid")
+            for process_id in self.read(name).split()
+        )
+
+    def close(self) -> None:
+        self.process.kill()
+        self.process.wait()
+        for process_id in (self.read("bar.pid") + self.read("microphone.pid")).split():
+            if is_running(process_id):
+                os.kill(int(process_id), signal.SIGKILL)
+        self.process.stdin.close()
+        self.errors.close()
+
+
+@pytest.fixture
+def recognizer() -> Iterator[http.server.ThreadingHTTPServer]:
+    """The transcription address; every other one refuses."""
+
+    class Reply(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            is_speech = self.path == f"/{SECRET}/v1/audio/transcriptions"
+            # The warm-up sends silence.
+            if is_speech and b"\x00\x40" * 64 in body:
+                self.server.heard.append(len(body))
+                self.server.may_reply.wait(20)
+            text = json.dumps({"text": "hello"}).encode()
+            self.send_response(self.server.status if is_speech else 401)
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text)
+
+        def do_GET(self) -> None:
+            self.send_error(404)
+
+        def log_message(self, *arguments: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Reply)
+    server.heard, server.status, server.may_reply = [], 200, threading.Event()
+    server.may_reply.set()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.may_reply.set()
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def launch(tmp_path: Path, recognizer) -> Iterator[Callable[..., Gateway]]:
+    gateways = []
+
+    def start(modes: str = "") -> Gateway:
+        address = f"http://127.0.0.1:{recognizer.server_port}"
+        gateways.append(Gateway(tmp_path, address, modes))
+        return gateways[0]
+
+    yield start
+    for gateway in gateways:
+        gateway.close()
+
+
+def test_ready_waits_for_a_bar_that_answers(launch) -> None:
+    gateway = launch("bar-is-mute")
+    wait_for(lambda: "pointer_lock" in gateway.read("bar.events"))
+    time.sleep(1)
+    assert gateway.events == []
+    # The bar has not been shown either.
+    assert '"connected": true' not in gateway.read("bar.events")
+    gateway.tell("bar.pipe", '{"type": "bar_ack", "id": 1}')
+    for number in range(2, 20):
+        if gateway.events:
+            break
+        gateway.tell("bar.pipe", json.dumps({"type": "bar_ack", "id": number}))
+        time.sleep(0.3)
+    gateway.begin()
+    wait_for(lambda: '"native_controls": true' in gateway.read("bar.events"))
+
+
+def test_the_microphone_follows_the_supervisor_and_the_bar(launch) -> None:
+    gateway = launch()
+    gateway.begin()
+    time.sleep(0.5)
+    assert gateway.read("microphone.pid") == "", "the microphone opened by itself"
+    gateway.send(mic=True)
+    # It comes while the microphone still opens, and counts all the same.
+    gateway.send(mic=False)
+    wait_for(lambda: gateway.mics() == [True, False])
+    gateway.press("toggle_mic")
+    wait_for(lambda: gateway.mics() == [True, False, True])
+    gateway.send(mic=True)
+    gateway.process.stdin.write(b'{"mic": "sk-secret"}\nnot JSON\n{"mic": 1}\n')
+    gateway.process.stdin.write(b"x" * 70000 + b'{"mic": false}\n')
+    gateway.send(mic=False, hold=True)
+    wait_for(lambda: gateway.read("errors").count("ignored a line") == 5)
+    assert "sk-secret" not in gateway.read("errors")
+    assert gateway.mics() == [True, False, True]
+    assert {event["event"] for event in gateway.events} == {"ready", "mic"}
+
+
+def test_the_children_and_the_output_get_no_secret(launch, recognizer) -> None:
+    recognizer.status = 500
+    gateway = launch()
+    gateway.begin()
+    (gateway.folder / "speaking").touch()
+    gateway.send(mic=True)
+    wait_for(gateway.mics)
+    time.sleep(0.5)
+    (gateway.folder / "speaking").unlink()
+    wait_for(lambda: "answered HTTP 500" in gateway.read("bar.events"))
+    for name in ("bar", "microphone"):
+        environment = json.loads(gateway.read(f"{name}.environment"))
+        assert "PATH" in environment
+        assert not any(variable.endswith("_API_KEY") for variable in environment)
+    seen = "".join(
+        gateway.read(name)
+        for name in (
+            "bar.environment",
+            "microphone.environment",
+            "bar.events",
+            "errors",
+        )
+    ) + json.dumps(gateway.events)
+    for secret in (KEY, TOKEN, SECRET, "sk-of-the-environment"):
+        assert secret not in seen
+    assert "a library that prints" in gateway.read("errors")
+
+
+def test_a_hold_drops_what_was_said_and_hears_nothing(launch, recognizer) -> None:
+    recognizer.may_reply.clear()
+    gateway = launch()
+    gateway.begin()
+    speaking = gateway.folder / "speaking"
+    speaking.touch()
+    gateway.send(mic=True)
+    wait_for(gateway.mics)
+    time.sleep(0.5)
+    speaking.unlink()
+    # The utterance is with the recognizer when the hold starts, and more is said.
+    wait_for(lambda: recognizer.heard)
+    time.sleep(0.8)
+    gateway.send(hold=True)
+    wait_for(lambda: "no_speech" in gateway.read("bar.events"))
+    recognizer.may_reply.set()
+    speaking.touch()
+    time.sleep(1)
+    heard = len(recognizer.heard)
+    # The end of the hold is in the middle of a word; only what follows counts.
+    speaking.unlink()
+    time.sleep(0.3)
+    gateway.send(hold=False)
+    time.sleep(1.2)
+    assert len(recognizer.heard) == heard
+    assert "heard" not in gateway.read("gateway.log")
+    assert gateway.mics() == [True]
+    speaking.touch()
+    time.sleep(0.5)
+    speaking.unlink()
+    wait_for(lambda: "heard hello" in gateway.read("gateway.log"))
+
+
+def test_a_hold_drops_a_sentence_in_the_middle(launch, recognizer) -> None:
+    gateway = launch()
+    gateway.begin()
+    speaking = gateway.folder / "speaking"
+    speaking.touch()
+    gateway.send(mic=True)
+    wait_for(lambda: "speech_started" in gateway.read("bar.events"))
+    gateway.send(hold=True)
+    wait_for(lambda: "speech_stopped" in gateway.read("bar.events"))
+    speaking.unlink()
+    time.sleep(0.2)
+    gateway.send(hold=False)
+    time.sleep(1.2)
+    assert recognizer.heard == []
+
+
+def test_a_hold_keeps_the_microphone_as_it_is(launch) -> None:
+    gateway = launch()
+    gateway.begin()
+    gateway.send(hold=True)
+    gateway.press("toggle_mic")
+    gateway.send(mic=True)
+    time.sleep(1)
+    assert gateway.read("microphone.pid") == ""
+    gateway.send(hold=False)
+    time.sleep(0.5)
+    assert gateway.mics() == [], "a press during the hold opened it afterwards"
+    gateway.press("toggle_mic")
+    wait_for(gateway.mics)
+    gateway.send(hold=True)
+    gateway.press("toggle_mic")
+    wait_for(lambda: gateway.mics() == [True, False])
+    gateway.send(hold=False)
+    time.sleep(0.5)
+    assert gateway.mics() == [True, False]
+
+
+def test_escape_stops_a_task_during_a_hold(launch) -> None:
+    gateway = launch()
+    gateway.begin()
+    gateway.hold_a_key()
+    gateway.send(hold=True)
+    time.sleep(0.3)
+    assert "task ended" not in gateway.read("gateway.log")
+    gateway.tell("keys.pipe", "escape")
+    wait_for(lambda: "task ended" in gateway.read("gateway.log"))
+    assert gateway.read("events").split().count(KEY_UP) == 2
+    assert gateway.process.poll() is None
+
+
+@pytest.mark.parametrize(
+    ("modes", "action", "code"),
+    [
+        ("", "x", 0),
+        ("", "crash", 1),
+        ("bar-crashes-at-start", "", 3),
+    ],
+)
+def test_the_exit_code_tells_the_user_from_a_failure(
+    launch, modes: str, action: str, code: int
+) -> None:
+    gateway = launch(modes)
+    if action:
+        gateway.begin()
+        gateway.send(mic=True)
+        wait_for(gateway.mics)
+        gateway.hold_a_key()
+    if action == "x":
+        gateway.press("end")
+    elif action == "crash":
+        gateway.tell("bar.pipe", "crash")
+    assert gateway.process.wait(20) == code
+    assert gateway.children_are_gone()
+    if action:
+        assert gateway.read("events").split().count(KEY_UP) == 2
+        assert gateway.mics() == [True, False]
+    else:
+        assert gateway.events == []
+        assert "the bar did not start" in gateway.read("errors")
+
+
+@pytest.mark.parametrize(
+    "modes", ["", "microphone-hangs", "bar-hangs microphone-hangs"]
+)
+@pytest.mark.parametrize("ending", ["input", "signal"])
+def test_the_end_releases_keys_and_closes_the_bar_and_the_microphone(
+    launch, modes: str, ending: str
+) -> None:
+    gateway = launch(modes)
+    gateway.begin()
+    gateway.send(mic=True)
+    wait_for(gateway.mics)
+    gateway.hold_a_key()
+    started = time.monotonic()
+    if ending == "input":
+        gateway.process.stdin.close()
+    else:
+        gateway.process.terminate()
+    wait_for(lambda: gateway.read("events").split().count(KEY_UP) == 2, 1)
+    assert gateway.process.wait(20) == (0 if ending == "input" else -signal.SIGTERM)
+    assert time.monotonic() - started < 4
+    assert gateway.children_are_gone()
+
+
+@pytest.mark.parametrize("modes", ["bar-is-mute", "bar-is-mute bar-hangs"])
+def test_the_end_of_input_during_the_start_ends_it(launch, modes: str) -> None:
+    gateway = launch(modes)
+    wait_for(lambda: gateway.read("bar.pid"))
+    started = time.monotonic()
+    gateway.process.stdin.close()
+    assert gateway.process.wait(20) == 0
+    assert time.monotonic() - started < 4
+    assert gateway.events == []
+    assert gateway.children_are_gone()
+
+
+def test_a_bar_inside_an_app_writes_no_bytecode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for is_isolated, options in ((1, ["-I", "-B"]), (0, [])):
+        flags = SimpleNamespace(isolated=is_isolated)
+        monkeypatch.setattr(child_process, "sys", SimpleNamespace(flags=flags))
+        assert child_process.interpreter_options() == options
+
+
+def test_a_built_microphone_is_used_without_a_compiler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    built = tmp_path / "sglive-native-mic"
+    built.touch()
+    monkeypatch.setattr(native_client, "__file__", str(tmp_path / "native_client.py"))
+    monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", None)
+    client = native_client.NativeDesktopClient("ws://127.0.0.1:1/ws")
+    assert asyncio.run(client.microphone_executable()) == str(built)

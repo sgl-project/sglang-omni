@@ -254,9 +254,6 @@ class Settings(BaseModel):
             raise ValueError(
                 "--supervised chooses the address; leave out --host --port"
             )
-        elif self.desktop and self.status_bar:
-            # The bar is a process of its own, which would get the key in its environment.
-            raise ValueError("--supervised --desktop requires --no-status-bar")
         else:
             return self
 

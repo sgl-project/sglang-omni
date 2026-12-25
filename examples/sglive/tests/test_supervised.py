@@ -249,7 +249,8 @@ def test_a_bad_line_ends_the_start_without_showing_it(line: str) -> None:
         ([], "requires --desktop or --client-screen"),
         (["--client-screen", "--port", "8900"], "chooses the address"),
         (["--client-screen", "--host", "0.0.0.0"], "chooses the address"),
-        (["--desktop"], "requires --no-status-bar"),
+        (["--desktop", "--native-client", "--port", "8900"], "chooses the address"),
+        (["--desktop", "--native-client"], None),
         (["--desktop", "--no-status-bar"], None),
     ],
 )

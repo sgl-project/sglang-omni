@@ -57,6 +57,14 @@ class ShutdownHandler(Protocol):
 
 
 shutdown_server: ShutdownHandler | None = None
+# A supervised gateway knows its port, and the headers with its token, only once it listens.
+native_address: asyncio.Future[tuple[str, dict[str, str]]] | None = None
+
+
+async def run_when_listening(
+    address: asyncio.Future[tuple[str, dict[str, str]]],
+) -> None:
+    await NativeDesktopClient(*await address).run()
 
 
 def request_shutdown(failed: bool = False) -> None:
@@ -151,6 +159,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 watch_native_client(
                     asyncio.create_task(
                         NativeDesktopClient(settings.native_client_url).run()
+                        if native_address is None
+                        else run_when_listening(native_address)
                     )
                 )
                 if NATIVE_CLIENT
