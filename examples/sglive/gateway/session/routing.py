@@ -54,6 +54,7 @@ from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
 CONNECT_TIMEOUT_S = 5
+TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
@@ -83,6 +84,7 @@ class Routing:
     pending_audio: bytes
     pending: asyncio.Task | None
     checking_stop: bool
+    pending_asr: asyncio.Task[None] | None
     pending_text: str | None
     utterance_final: asyncio.Event | None
     bar_progress: TaskProgress | None
@@ -113,9 +115,12 @@ class Routing:
         self.pending_text, self.pending_request = text, request_id
         if keep_transcript:
             # Note (Zihao Wang): check the pending transcript for a spoken stop before routing the typed replacement.
-            assert self.utterance_final is not None
+            assert self.utterance_final is not None and self.pending is not None
             self.pending_text_received = received
             self.utterance_final.set()
+            asyncio.get_running_loop().call_later(
+                TYPED_STOP_WAIT_SECONDS, self.expire_stop_check, self.pending
+            )
             return
         else:
             pass
@@ -135,6 +140,26 @@ class Routing:
             self.pending.add_done_callback(
                 lambda _: asyncio.create_task(
                     self.broadcast({"type": "ended", "request": request_id})
+                )
+            )
+
+    def expire_stop_check(self, pending: asyncio.Task[None]) -> None:
+        if (
+            self.pending is not pending
+            or self.pending_asr is not pending
+            or not self.checking_stop
+            or self.pending_text is None
+        ):
+            return
+        else:
+            # Note (Zihao Wang): starting the input over would capture a different window or a new confirmation.
+            self.checking_stop = False
+            self.pending_asr = None
+            pending.cancel()
+            assert self.utterance_final is not None
+            self.pending = asyncio.create_task(
+                self.handle_utterance(
+                    self.pending_text, self.pending_text_received, self.utterance_final
                 )
             )
 
@@ -511,6 +536,10 @@ class Routing:
         REQUEST_ID.set(request_id)
         try:
             from_text = isinstance(utterance, str)
+            if not from_text and self.checking_stop:
+                self.pending_asr = asyncio.current_task()
+            else:
+                pass
             if CLIENT and not self.tabs.page.ready:
                 raise PlaywrightError("The connected client does not answer calls")
             # Note (Zihao Wang): do not replace a result that arrived during speech with a recognition indicator.
@@ -533,12 +562,17 @@ class Routing:
                     elif self.pending_text is None:
                         raise
                     else:
+                        self.pending_asr = None
                         logging.warning(
                             "Routing typed input after ASR failed (%s)",
                             type(exc).__name__,
                         )
                         text = ""
                 else:
+                    if self.pending is not asyncio.current_task():
+                        return
+                    else:
+                        self.pending_asr = None
                     await self.model_answered("asr")
                 if self.pending is not asyncio.current_task():
                     return
@@ -594,6 +628,10 @@ class Routing:
                 }
             )
         finally:
+            if self.pending_asr is asyncio.current_task():
+                self.pending_asr = None
+            else:
+                pass
             if self.task is asyncio.current_task():
                 self.task_progress = None
             else:
