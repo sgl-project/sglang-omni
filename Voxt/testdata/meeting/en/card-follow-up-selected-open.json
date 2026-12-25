@@ -32,18 +32,18 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
       "id": "r4",
       "kind": "rewrite",
-      "title": "Rewrite",
+      "title": "Ask",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",
-      "insert_tooltip": "Insert into Slack (R)",
-      "copy_tooltip": "Copy (C)",
+      "follow_tooltip": "Ask about this R",
+      "copy_tooltip": "Copy C",
+      "main_key": "↵",
+      "close_key": "Esc",
       "inputs": [
         {
           "label": "Selected text",
@@ -84,7 +84,6 @@
           "key": "turn-0-answer",
           "kind": "bubble",
           "turn": 0,
-          "title": "Running late",
           "text": "Sorry, I am running about ten minutes late: please start without me.",
           "selectable": true,
           "markdown": true
@@ -101,7 +100,6 @@
           "key": "turn-1-answer",
           "kind": "bubble",
           "turn": 0,
-          "title": "Late",
           "text": "Ten minutes late: start without me.",
           "selectable": true,
           "markdown": true
@@ -185,10 +183,10 @@
       3
     ],
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

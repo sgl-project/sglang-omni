@@ -56,7 +56,7 @@ func onboardingFamilyFunction(translator *i18n.Translator, shortcut shortcuts.Sh
 	case "translate":
 		return translator.T("Translate")
 	case "rewrite":
-		return translator.T("Rewrite")
+		return translator.X("voice feature", "Ask")
 	case "pasteLast":
 		return translator.T("Paste last")
 	case "dictation":

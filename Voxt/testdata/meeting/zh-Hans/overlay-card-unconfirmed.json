@@ -32,20 +32,19 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
       "id": "shot4",
       "kind": "",
       "title": "转录结果",
-      "message": "文字没有出现在输入位置，已放到剪贴板，按 ⌘V 粘贴。",
-      "why": "文字没有出现在输入位置，已放到剪贴板。按 ⌘V 粘贴，或者再插入一次。",
       "target_name": "Arc",
       "thinking": {},
-      "follow_tooltip": "语音追问（⌃ 右 ⌥）。先选中的文字会一起加进对话。",
-      "insert_tooltip": "文字没有出现在输入位置，已放到剪贴板。按 ⌘V 粘贴，或者再插入一次。",
-      "copy_tooltip": "复制（C）",
+      "follow_tooltip": "就此提问 R",
+      "read_only": true,
+      "copy_tooltip": "复制 C",
+      "main_key": "C",
+      "close_key": "Esc",
       "size_step": 0,
       "levels": [
         0,
@@ -96,7 +95,7 @@
       "writing": false,
       "conversation": false,
       "failed": false,
-      "copied": false,
+      "copied": true,
       "heard": false,
       "can_insert": true,
       "can_copy": true,
@@ -111,10 +110,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

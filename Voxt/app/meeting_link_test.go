@@ -77,9 +77,7 @@ func TestMeetingStartCaptureFailureNotice(t *testing.T) {
 				Store:  a.lib.store.Meetings(),
 				Dir:    t.TempDir(),
 			})
-			a.prefs.Features.Meeting.Mode = tc.mode
-
-			a.startMeeting()
+			a.startMeetingThen(meeting.Mode(tc.mode), nil)
 
 			if len(a.toasts) != 1 || a.toasts[0] != tc.want {
 				t.Fatalf("start notices = %q, want %q", a.toasts, tc.want)

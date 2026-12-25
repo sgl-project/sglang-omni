@@ -256,9 +256,9 @@ func TestSettingsFind(t *testing.T) {
 	a.navigate("/settings/general")
 	frames(tt)
 	click(t, tt, "Find in settings")
-	tt.Type("show")
+	tt.Type("Voxt")
 	frames(tt)
-	if !has(tt, "Show in the Dock") || !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.HasSuffix(s, " matches") }) {
+	if !has(tt, "Show Voxt in") || !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.HasSuffix(s, " matches") }) {
 		t.Fatalf("no row or count: %q", firstTexts(tt))
 	}
 	if n := redPixels(tt); n < 20 {
@@ -272,24 +272,24 @@ func TestSettingsFind(t *testing.T) {
 	}
 	// A section whose name matches shows whole: Return scrolls its match
 	// into view in a short window.
-	tt.SetSize(800, 400)
+	tt.SetSize(800, 180)
 	a.navigate("/settings/audio")
 	a.settingsForm.search = "audio"
 	frames(tt)
-	if r, _ := tt.Find("Mute system audio while recording"); r.Y < 400 {
+	if r, _ := tt.Find("Mute other audio while recording"); r.Y < 180 {
 		t.Fatalf("the match is in view before Return (y %v): the window is not short enough", r.Y)
 	}
 	click(t, tt, "Find in settings")
 	tt.Key(0, ui.KeyEnter)
 	frames(tt)
-	if r, ok := tt.Find("Mute system audio while recording"); !ok || r.Y+r.H > 400 || !has(tt, "1 of 1") {
+	if r, ok := tt.Find("Mute other audio while recording"); !ok || r.Y+r.H > 180 || !has(tt, "1 of 1") {
 		t.Errorf("Return did not bring the match into view: %v, %q", r, firstTexts(tt))
 	}
 	i18n.SetLocale("zh-Hans")
 	a.navigate("/settings/general")
 	a.settingsForm.search = "Dock"
 	frames(tt)
-	if !has(tt, "在程序坞中显示") || has(tt, i18n.T("Not found")) {
+	if !has(tt, "Voxt 显示在") || has(tt, i18n.T("Not found")) {
 		t.Errorf(`zh-Hans "Dock": %q`, tt.Texts())
 	}
 }
@@ -300,10 +300,11 @@ func TestSettingsFind(t *testing.T) {
 // the current one below the fold; typing starts the count again.
 func TestDictionaryNotesFind(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	putWord(t, a)
 	a.navigate("/dictionary")
 	frames(tt)
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Notes = longNotes(200) })
-	clickSegment(t, tt, "Dictionary view", dictNotesTab, 2)
+	chooseDictionaryMenuItem(t, tt, "Personal dictionary…")
 	click(t, tt, "Search personal dictionary")
 	tt.Type("term15")
 	frames(tt)

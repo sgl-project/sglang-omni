@@ -21,7 +21,7 @@ func buildMeetingStartViewState(translator *i18n.Translator, err error) meetingS
 	case errors.Is(err, meeting.ErrCaptionModel):
 		return meetingStartViewState{Code: "meeting.captions.model", Text: translator.T("Set up a language model for meetings or turn off presentation captions.")}
 	case errors.Is(err, local.ErrNotInstalled):
-		return meetingStartViewState{Code: "meeting.model.not_downloaded", Text: translator.T("The speech model for meetings is not downloaded. Download it in Settings → Meetings.")}
+		return meetingStartViewState{Code: "meeting.model.not_downloaded", Text: translator.T("The speech model for meetings is not downloaded. Download it in Settings › AI and speech.")}
 	case errors.Is(err, meeting.ErrBusy):
 		return meetingStartViewState{Code: "meeting.busy", Text: translator.T("A meeting is already recording.")}
 	case errors.Is(err, asr.ErrNoGPU):

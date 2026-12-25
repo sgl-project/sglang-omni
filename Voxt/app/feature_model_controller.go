@@ -21,17 +21,35 @@ func (a *app) featureModelsModel(feature string) featureModelsViewState {
 	input := featureModelsStateInput{
 		Feature: feature, Settings: a.prefs, ReadyASR: readyASR, ShownASR: shownASR, ReadyLLM: readyLLM, Local: a.fui(feature),
 		ASRStatus: a.featureModelStatus(local.ASR, feature, f.ASR), LLMStatus: a.featureModelStatus(local.LLM, feature, f.LLM),
-		ModelDeciding: a.modelDeciding,
+		ModelDeciding: a.modelDeciding, Fallback: a.featureFallback(feature),
 	}
 	a.syncFeatureModelControls(input)
 	return buildFeatureModelsViewState(i18n.CurrentTranslator(), input)
+}
+
+// featureFallback names the language model a session of feature asks next
+// when the feature's own fails, "" for none.
+func (a *app) featureFallback(feature string) string {
+	chosen, ok := a.featureModel(local.LLM, feature)
+	if !ok {
+		return ""
+	}
+	ready := local.ForFeature(a.installed(local.LLM), feature)
+	for _, id := range fallbackCandidates(featureKind(feature), a.prefs, ready, chosen.ID) {
+		for _, model := range ready {
+			if model.ID == id {
+				return model.Name
+			}
+		}
+	}
+	return ""
 }
 
 // featureModelStatusKey changes when the models beside feature's pickers
 // or the preview's glossary change (featurePageModel's cache).
 func (a *app) featureModelStatusKey(feature string) string {
 	f := featureOf(a.prefs, feature)
-	key := fmt.Sprintf("%p/%d|%s", a.glossaryTerms, len(a.glossaryTerms), a.modelDeciding)
+	key := fmt.Sprintf("%p/%d|%s", a.glossaryTerms, len(a.glossaryTerms), a.modelDeciding) + "|" + a.featureFallback(feature)
 	for _, input := range []featureModelStatusInput{a.featureModelStatus(local.ASR, feature, f.ASR), a.featureModelStatus(local.LLM, feature, f.LLM)} {
 		if input.Model != nil {
 			key += fmt.Sprintf("|%s %+v%s", input.Model.ID, input.Status, input.PackLeft)
@@ -118,7 +136,10 @@ func (a *app) syncFeatureModelControls(input featureModelsStateInput) {
 	local.llm = modelLabel(input.ReadyLLM, f.LLM, automaticL)
 }
 
-func (a *app) featureEndWordModel() *featureEndWordViewState {
+func (a *app) featureEndWordModel(feature string) *featureEndWordViewState {
+	if feature != hotkey.Transcribe {
+		return nil
+	}
 	model, ok := a.featureModel(local.ASR, hotkey.Transcribe)
 	input := featureEndWordStateInput{Current: a.prefs.Features.EndWord, Streaming: ok && model.Stream, Local: &a.fui(hotkey.Transcribe).endWord}
 	return buildFeatureEndWordViewState(i18n.CurrentTranslator(), input)
@@ -160,18 +181,8 @@ func (a *app) selectFeatureModel(feature, kind, id string) {
 	})
 }
 
-func (a *app) selectFeatureFallback(id string) {
-	a.updateSettings(func(settings *settings.Settings) {
-		settings.Features.Translate.Fallback = id
-	})
-}
-
 func (a *app) setFeatureEnhance(on bool) {
 	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.Enhance = on })
-}
-
-func (a *app) setFeatureCleanup(on bool) {
-	a.updateSettings(func(settings *settings.Settings) { settings.Features.Transcribe.Cleanup = on })
 }
 
 func (a *app) setFeatureStructure(on bool) {

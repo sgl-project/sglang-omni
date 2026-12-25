@@ -10,17 +10,12 @@
       {
         "id": "go/models",
         "group": "Settings",
-        "title": "Speech models"
+        "title": "AI and speech"
       },
       {
         "id": "go/language-models",
         "group": "Settings",
-        "title": "Language models"
-      },
-      {
-        "id": "llm-debug",
-        "group": "View",
-        "title": "Language model debug"
+        "title": "AI services"
       }
     ]
   }

@@ -86,8 +86,20 @@ func (a *app) commands() []command {
 			add("go"+p.path, nav, pageTitle(p.path), p.title, pageKeys(p.path), true, func() { a.navigate(p.path) })
 		}
 	}
+	if !a.prefs.Appearance.HideLab {
+		for _, p := range labPages {
+			title := i18n.T("Lab")
+			if p.path != "/lab" {
+				if a.prefs.Features.IsHidden(p.path[len("/lab-"):]) {
+					continue
+				}
+				title = i18n.T("%s: %s", title, pageTitle(p.path))
+			}
+			add("go"+p.path, nav, title, "Lab "+p.title, "", true, func() { a.navigate(p.path) })
+		}
+	}
 	add("go/settings", nav, i18n.T("Settings"), "Settings", "⌘,", true, func() { a.navigate("/settings") })
-	for _, s := range settingsSections(a.prefs.Features.TasksOn) {
+	for _, s := range settingsSections(a.prefs.Features) {
 		id := "go/settings/" + s.id
 		switch s.id {
 		case "models":
@@ -100,21 +112,18 @@ func (a *app) commands() []command {
 
 	view := i18n.T("View")
 	add("palette", view, i18n.T("Command palette"), "Command palette", "⌘K", true, a.openPalette)
-	add("logs-panel", view, i18n.T("Show or hide the logs panel"), "Show or hide the logs panel", "⇧⌘L", true, a.toggleLogsPanel)
 	add("shortcuts", view, i18n.T("Keyboard shortcuts"), "Keyboard shortcuts", "?", true, func() { a.sheetOpen = true })
 	add("helper-restart", view, i18n.T("Restart helper"), "Restart helper", "", true, a.restartHelper)
 	if a.upd != nil {
 		add("check-updates", view, i18n.T("Check for Updates…"), "Check for Updates", "", true, a.checkForUpdates)
 	}
-	add("llm-debug", view, i18n.T("Language model debug"), "Language model debug prompts", "", true, func() { a.navigate(llmDebugPath) })
-	add("setup-guide", view, i18n.T("Open setup guide"), "Open setup guide onboarding", "", true, a.openOnboarding)
 
 	look := i18n.T("Appearance")
 	for _, th := range []struct{ id, title, en string }{
 		{settings.ThemeSystem, i18n.T("Theme: follow the system"), "Theme: follow the system"},
 		{settings.ThemeDark, i18n.T("Theme: dark"), "Theme: dark"},
 		{settings.ThemeLight, i18n.T("Theme: light"), "Theme: light"},
-		{settings.ThemeTransparent, i18n.T("Theme: transparent"), "Theme: transparent"},
+		{settings.ThemeTransparent, i18n.T("Theme: translucent"), "Theme: translucent"},
 	} {
 		add("theme/"+th.id, look, th.title, th.en, "", a.prefs.Appearance.Theme != th.id, func() {
 			a.setTheme(th.id)
@@ -279,7 +288,6 @@ func (a *app) buildMenu() {
 		}},
 		{Label: i18n.T("View"), Submenu: []*mygo.MenuItem{
 			{Label: i18n.T("Command palette"), Accelerator: "CmdOrCtrl+K", Click: act(a.openPalette)},
-			{Label: i18n.T("Show or hide the logs panel"), Click: act(a.toggleLogsPanel)},
 			mygo.Separator(),
 			{Role: mygo.RoleToggleFullScreen, Label: i18n.T("Enter Full Screen")},
 		}},
@@ -292,14 +300,20 @@ func (a *app) buildMenu() {
 			mygo.Separator(),
 			{Role: mygo.RoleMinimize, Label: i18n.T("Minimize")},
 			{Role: mygo.RoleZoom, Label: i18n.T("Zoom")},
+			{Label: i18n.T("Keep on Top"), Type: mygo.MenuItemCheckbox, Checked: a.prefs.General.KeepOnTop, Click: act(a.toggleKeepOnTop)},
 			mygo.Separator(),
 			{Role: mygo.RoleFront, Label: i18n.T("Bring All to Front")},
 		}},
 		{Label: i18n.T("Help"), Submenu: []*mygo.MenuItem{
 			{Label: i18n.T("Keyboard shortcuts"), Click: act(func() { a.sheetOpen = true })},
-			{Label: i18n.T("Logs"), Click: act(func() { a.navigate("/logs") })},
+			{Label: i18n.T("Report a problem…"), Click: act(func() { a.navigate("/settings/about"); a.openReport() })},
 		}},
 	}))
+}
+
+// toggleKeepOnTop keeps the main window above other apps, or stops.
+func (a *app) toggleKeepOnTop() {
+	a.updateSettings(func(s *settings.Settings) { s.General.KeepOnTop = !s.General.KeepOnTop })
 }
 
 // openURL follows an voxtnew:// deep link: voxtnew://history,
@@ -323,10 +337,7 @@ func (a *app) openURL(raw string) {
 	switch sec := section(path); {
 	case path == "/dictionary/profile":
 		a.switchDictionaryProfileByName(u.Query().Get("name"))
-	case path == networkPath: // the Speech models page's Network dialog (models_network.go)
-		a.navigate(modelsPath)
-		a.openNetwork()
-	case slices.ContainsFunc(pages, func(p navPage) bool { return p.path == sec }): // every sidebar page
+	case slices.ContainsFunc(slices.Concat(pages, labPages), func(p navPage) bool { return p.path == sec }): // every page, Lab's too
 		a.navigate(sec)
 	case sec == "/settings":
 		if path == "/settings" {

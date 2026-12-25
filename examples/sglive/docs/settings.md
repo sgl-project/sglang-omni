@@ -37,7 +37,7 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * Set `SGLIVE_REVIEW_REPEAT=1` to review a possible repeat on the second step of a request (off by default). For OpenAI-compatible line mode with multi-image support, a reply starting with the first click sequence or its final click is discarded before dispatch. If the first reply contains complete identical rounds such as A B A B, the next A B is enough to trigger review. An explicitly expected group keeps its requested width. The next step uses a fresh screen and before/after crops around the last click. This costs one extra model request within the step limit and may delay an intentional repeat. The model can still choose to repeat. Tools mode and the Claude SDK are unchanged.
 
-* Pass `--executor-notes` for requests that need facts from several pages or desktop windows. In line style, the executor can write `note TEXT` before it leaves a page or window, and every later step of the request shows all notes. The first `tab`, `goto` or `open` away from a page or window without a note is held once to ask for one, which can cost one extra step. On the desktop, a click or shortcut that already switched windows is reported next to the notes instead, so the model can go back. Notes last for one request.
+* Pass `--executor-notes` for requests that need facts from several pages or desktop windows. In line style, the executor can write `note TEXT` before it leaves a page or window, and every later step of the request shows all notes. The first `tab`, `goto` or `open` away from a page or window without a note is held once to ask for one, which can cost one extra step. On macOS, this also applies to a plain `click #N` on a native tab marked as unselected. Other desktop clicks and shortcuts that switch windows are reported next to the notes after the switch, so the model can go back. Notes last for one request.
 
 ## Speed
 
@@ -51,9 +51,14 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 ## Voice
 
+* On macOS, use `--desktop --native-client --task-progress`. Turn on the microphone before starting a screen task, or type in the floating bar. During a screen task the router can choose `progress` for a status question such as “到哪一步了？” or “Are you done yet?”. The subtitle shows the latest progress message or attempted action and the same task continues. An attempted action alone does not confirm its result or predict how much time remains.
+* `--task-progress` is off by default. It also works in browser tasks without a realtime front, where optional TTS can read the reply aloud. The native client displays subtitles only. Dictation, clarification replies and confirmations keep their usual meaning.
+
 * The included macOS microphone component enables Apple voice processing to reduce speaker echo. Other audio uses the minimum ducking level with speech-dependent ducking, rather than fixed attenuation while the microphone is open. Pass `--no-native-mic-voice-processing` to use raw microphone capture with headphones or an incompatible input/output device. A failure to enable voice processing stops microphone startup and leaves text input available; it does not silently switch to raw capture. This setting does not configure an external `--native-capture-helper`, whose processing depends on that helper.
 
 * `--vad-rms` (500): how loud a microphone chunk must be to count as speech. When the microphone has gone 12 s without a 0.6 s pause below it, usually because people talk nearby, speech must also be 8 times as loud as the quietest moments of those 12 s to start and 3 times to continue, so that the talkers do not hold the agent. One loud voice next to you, such as a video, and loud typing still count as your speech.
+* `--tts-barge-in` (on): let speech interrupt a spoken reply. Pass `--no-tts-barge-in`, or set `tts_barge_in: false` in YAML, to let a reply finish when the microphone picks up notification sounds or the reply itself. Stop and Esc still interrupt immediately, and a spoken stop phrase stops the task after its transcript is routed.
+* `--tts-barge-in-min-seconds` (0): with barge-in enabled, seconds of continuous speech required before a spoken reply is interrupted. A short notification sound can still produce a transcript, but it does not cut off the reply until it lasts this long. A shorter stop phrase still stops the task after its transcript is routed. Set it to about 1 to ignore short notification sounds; pressing Stop or Esc still interrupts immediately.
 
 ## Screen, logs and the rest
 
@@ -66,5 +71,9 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
   in an `utterances/` folder beside it, never deleted.
 
 * `--browser-profile` (browser mode): a folder that keeps the browser's cookies and sign-ins between runs. Start once with `--headed` and sign in to the sites you want to use by voice. Use a folder of its own, never the profile of your everyday browser, and protect it like a password: a copy or a synced backup gives the sign-ins away. It needs a loopback `--host`. The agent then acts with your accounts: actions recognized as send, submit, delete or pay still ask first, everything else does not.
+
+* `--supervised`: for a program that starts the gateway as its child, with `--desktop` or `--client-screen`. With `--desktop --native-client` it runs the floating bar and the microphone too, and the other program can turn the microphone on or off or hold it. It chooses the port, so `--host` and `--port` are refused. [The gateway inside Voxt](../../../Voxt/docs/sglive.md#the-gateway-inside-voxt-for-mac) describes the start and the end. Without it nothing changes.
+
+* `--permissions` (macOS): prints whether this process has the permissions of `--desktop`, as `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`, and exits. It opens no dialog, takes no screenshot and needs no key. macOS counts the permissions for the app that started the process.
 
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.

@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "模型未安装。",
+      "warning": "模型未安装",
       "error_code": "not_installed",
       "can_start": false,
       "stop_disabled": false

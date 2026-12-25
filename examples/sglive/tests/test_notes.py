@@ -144,7 +144,7 @@ class Windows(ScriptedMac):
             self.application = {"Rules": "Form", "Form": "Rules"}[self.application]
 
 
-def run_desktop(replies: list[str]) -> tuple[Windows, list[str]]:
+def run_desktop(replies: list[str], *, notes: bool = True) -> tuple[Windows, list[str]]:
     desktop, prompts = Windows("Rules"), []
 
     async def deltas(client: httpx.AsyncClient, image: str, text: str):
@@ -156,7 +156,7 @@ def run_desktop(replies: list[str]) -> tuple[Windows, list[str]]:
     )
     runner.may_act.set()
     with (
-        patched_all("executor", NOTES=True, DESKTOP=True, MACOS=True),
+        patched_all("executor", NOTES=notes, DESKTOP=True, MACOS=True),
         patch.object(runner, "deltas", deltas),
     ):
         asyncio.run(runner.run("Fill in the form"))
@@ -234,3 +234,38 @@ def test_desktop_names_the_applications_on_another_screen():
     assert line in prompts[0]
     _, prompts = run_desktop(["done ok\n"])
     assert "Active window: Rules\n" in prompts[0] and "screen" not in prompts[0]
+
+
+def test_desktop_tab_click_waits_once_for_a_note() -> None:
+    tab = {
+        "role": "radio",
+        "name": "Answer",
+        "rect": (30, 20, 90, 40),
+        "inactive_tab": True,
+    }
+    with (
+        patch.object(Windows, "elements", AsyncMock(return_value=[tab])),
+        patch.dict(Windows.CONTROLS, {"Rules": {"Answer": (60, 30)}}),
+    ):
+        desktop, prompts = run_desktop(["click #1\n", "click #1\n", "done\n"])
+        assert desktop.log == ["click"]
+        assert "HELD ONCE" in prompts[1] and "Active window: Rules" in prompts[1]
+        assert "Active window: Form" in prompts[2]
+
+        desktop, prompts = run_desktop(["note 17 + 25 = 42\nclick #1\n", "done\n"])
+        assert desktop.log == ["click"]
+        assert "[Rules] 17 + 25 = 42" in prompts[1]
+        assert "HELD ONCE" not in prompts[1]
+
+        desktop, prompts = run_desktop(["click Shift #1\n", "done\n"])
+        assert desktop.log == ["click"]
+        assert "HELD ONCE" not in prompts[1]
+
+        desktop, prompts = run_desktop(["click #1\n", "done\n"], notes=False)
+        assert desktop.log == ["click"]
+        assert "HELD ONCE" not in prompts[1]
+
+        desktop, prompts = run_desktop(["click #1\n", "note 42\nclick #1\n", "done\n"])
+        assert desktop.log == ["click"]
+        assert "[Rules] 42" in prompts[2]
+        assert "NOT NOTED" not in prompts[2]

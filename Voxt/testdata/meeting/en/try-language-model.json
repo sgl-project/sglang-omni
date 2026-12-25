@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -51,7 +51,7 @@
       "hint": "",
       "language_guide": {
         "text": "No language model is set up. Set one up to translate.",
-        "more": "Set one up in Settings → Language models, then come back and try again. You can also skip this step.",
+        "more": "Set one up in Settings › AI and speech, then come back and try again. You can also skip this step.",
         "action": "language",
         "action_label": "Set up a language model"
       },

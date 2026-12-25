@@ -1,6 +1,6 @@
 package main
 
-// The Snippets page: each snippet as "trigger → text", found by a search
+// The Snippets page: each snippet's trigger and text, found by a search
 // and sorted, a dialog to add or change one, one to import a JSON file
 // (snippets_import.go), and on an empty page a few triggers to start from.
 
@@ -51,88 +51,12 @@ func (l *snippetsLocalUI) open(e snippetEdit) {
 
 func snippetsPage(c *ui.Context, state *snippetsViewState, actions snippetsActions, local *snippetsLocalUI) {
 	t := c.Theme()
-	k := tok(t)
-	columnPageHeader(c, i18n.T("Snippets"), func() {
-		if !state.Ready {
-			return
+	topBar(c, i18n.T("Snippets"), i18n.T("Say a trigger, and Voxt types the text you saved"), func() {
+		if state.Total == 0 {
+			return // the empty page has them
 		}
-		if ui.Button(c.Key("snippet-import"), i18n.T("Import…")).Label(i18n.T("Import snippets")).Clicked() {
-			local.importOpen, local.importErr = true, ""
-		}
-		if primaryButton(c.Key("snippet-add"), i18n.T("Add snippet")).Clicked() {
-			local.open(snippetEdit{})
-		}
-	})
-	if state.Ready && state.Error == "" && state.Total == 0 {
-		// No snippets yet: the examples sit in the middle of the page,
-		// as Notes' empty state does, not under the subtitle.
-		pageColumn(c).Shrink(0).Children(func() {
-			ui.Text(c, i18n.T("Say a trigger and Voxt types the text you saved, as it is.")).TextColor(k.Text2)
-		})
-		ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-			snippetExamples(c, state.Examples, local)
-		})
-		snippetDialog(c, actions, local)
-		snippetsImportDialog(c, actions, local)
-		snippetsImportNotice(c, local, 0)
-		return
-	}
-	// The body under the header holds the import's notice, centred in
-	// the part under the search (the list), as the last frame laid it out.
-	var toolbar ui.Element
-	body := ui.Column(c.Key("snippets-body")).Grow(1).MinHeight(0)
-	body.Children(func() {
-		ui.Scroll(c.Key("snippets-scroll")).Grow(1).MinHeight(0).Children(func() {
-			pageColumn(c).Gap(px(t, sp3)).Children(func() {
-				ui.Text(c, i18n.T("Say a trigger and Voxt types the text you saved, as it is.")).TextColor(k.Text2)
-				if state.Error != "" {
-					warnLine(c, state.Error)
-				}
-				switch {
-				case !state.Ready && state.Error != "":
-					if ghostButton(c.Key("snippets-retry"), i18n.T("Try again")).Clicked() {
-						actions.loadSnippets()
-					}
-				case !state.Ready:
-				case state.Total == 0:
-					snippetExamples(c, state.Examples, local)
-				default:
-					toolbar = snippetsToolbar(c, local)
-					if len(state.Rows) == 0 {
-						emptyState(c, icons.Magnifer, i18n.T("No snippet matches “%s”", strings.TrimSpace(local.query)), "", func() {
-							if ghostButton(c.Key("snippet-clear-search"), i18n.T("Clear search")).Clicked() {
-								local.query = ""
-							}
-						})
-						break
-					}
-					card(c.Key("snippets")).Padding(px(t, sp1)).Gap(0).Children(func() {
-						for _, row := range state.Rows {
-							snippetRow(c, row, actions, local)
-						}
-					})
-				}
-			})
-		})
-		var top float32
-		if tb, bb := toolbar.Bounds(), body.Bounds(); tb.H > 0 && bb.H > 0 {
-			top = max(0, tb.Y+tb.H-bb.Y)
-		}
-		snippetsImportNotice(c, local, top)
-	})
-	snippetDialog(c, actions, local)
-	snippetsImportDialog(c, actions, local)
-}
-
-// snippetsToolbar is the search, and the sort menu at the end of its
-// line.
-func snippetsToolbar(c *ui.Context, local *snippetsLocalUI) ui.Element {
-	t := c.Theme()
-	row := ui.Row(c.Key("snippet-toolbar")).Gap(px(t, sp2)).AlignItems(ui.Center)
-	row.Children(func() {
-		searchField(c, "snippet-search", &local.query, i18n.T("Search snippets"), px(t, 320))
-		ui.Box(c.Key("snippet-toolbar-gap")).Grow(1)
-		iconButton(c.Key("snippet-sort"), icons.SortVertical, i18n.T("Sort")).Menu(func(m *ui.Menu) {
+		topSearch(c, "snippet-search", &local.query, i18n.T("Search snippets"))
+		iconButton(c.Key("snippet-sort"), icons.SortVertical, i18n.T("Sort")).Shrink(0).Menu(func(m *ui.Menu) {
 			for _, o := range []struct {
 				order snippetOrder
 				label string
@@ -146,76 +70,109 @@ func snippetsToolbar(c *ui.Context, local *snippetsLocalUI) ui.Element {
 				}
 			}
 		})
+		if iconButton(c.Key("snippet-add"), icons.Add, i18n.T("Add a snippet")).Shrink(0).Clicked() {
+			local.open(snippetEdit{})
+		}
+		moreMenu(c.Key("snippet-more"), "", func(m *ui.Menu) {
+			if m.Item(i18n.T("Import from a file…")).Chosen() {
+				local.importOpen, local.importErr = true, ""
+			}
+		}).Shrink(0)
 	})
-	return row
+	ui.Column(c.Key("snippets-body")).Grow(1).MinHeight(0).Children(func() {
+		ui.Column(c).FillWidth().MaxWidth(px(t, pageMaxW)).AlignSelf(ui.Center).Grow(1).MinHeight(0).
+			Padding(px(t, 22), px(t, pagePadX), px(t, sp6)).Gap(px(t, 14)).Children(func() {
+			if state.Error != "" {
+				notice(c, "snippets-err", noticeError, state.Error, "", func() {
+					if !state.Ready && ghostButton(c.Key("snippets-retry"), i18n.T("Try again")).Clicked() {
+						actions.loadSnippets()
+					}
+				}, nil)
+			}
+			switch {
+			case !state.Ready:
+			case state.Total == 0:
+				snippetsEmpty(c, state.Examples, actions, local)
+			case len(state.Rows) == 0:
+				emptyState(c, icons.LineSearch, i18n.T("No snippet matches “%s”", strings.TrimSpace(local.query)), "", func() {
+					if ghostButton(c.Key("snippet-clear-search"), i18n.T("Clear search")).Clicked() {
+						local.query = ""
+					}
+				})
+			default:
+				groupCard(c.Key("snippets")).Shrink(1).MinHeight(0).Children(func() {
+					pageScroll(c, "snippets-scroll").Shrink(1).MinHeight(0).Children(func() {
+						ui.Column(c).Padding(px(t, sp1)).Children(func() {
+							for _, row := range state.Rows {
+								snippetRow(c, row, actions, local)
+							}
+						})
+					})
+				})
+			}
+		})
+		snippetsImportNotice(c, local, 0)
+	})
+	snippetDialog(c, actions, local)
+	snippetsImportDialog(c, actions, local)
 }
 
-// snippetRow is "trigger → text"; a click edits it, and Edit and Delete
-// show under the pointer, beside it (not inside its button, so that they
-// are controls of their own).
+// snippetRow is the trigger in a column of its own, then the text; a click edits it.
 func snippetRow(c *ui.Context, row snippetRowViewState, actions snippetsActions, local *snippetsLocalUI) {
 	t := c.Theme()
-	k := tok(t)
-	r := ui.Row(c.Key("snippet-"+row.ID)).Padding(px(t, sp1), px(t, sp2), px(t, sp1), px(t, sp3)).Radius(px(t, radiusControl)).
-		Gap(px(t, sp1)).AlignItems(ui.Center).MinHeight(px(t, 44))
-	hover := r.Hovered()
-	if hover {
-		r.Background(k.Hover)
-	}
-	edit := func() { local.open(snippetEdit{id: row.ID, trigger: row.Trigger, text: row.Text}) }
-	r.Children(func() {
-		b := ui.ButtonBase(c.Key("open")).Grow(1).MinWidth(0).Gap(px(t, sp2)).AlignItems(ui.Center).Label(row.Trigger + " → " + row.Preview)
-		if b.Children(func() {
-			ui.Text(c, row.Trigger).SingleLine().Shrink(0).MaxWidth(px(t, 240)).Ellipsis("…")
-			ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text3).Shrink(0)
-			ui.Text(c, row.Preview).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-		}).Clicked() {
-			edit()
+	listRow(c, "snippet-"+row.ID, false, func() {
+		local.open(snippetEdit{id: row.ID, trigger: row.Trigger, text: row.Text})
+	}, func() {
+		ui.Text(c, i18n.T("“%s”", row.Trigger)).FontWeight(500).Tooltip(row.Trigger).SingleLine().Ellipsis("…").Width(px(t, 170)).Shrink(0)
+		ui.Text(c, row.Preview).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+	}, func() {
+		if ui.Button(c.Key("delete"), i18n.T("Delete")).Label(i18n.T("Delete %s", row.Trigger)).Clicked() {
+			actions.deleteSnippet(row.ID)
 		}
-		// The icons' place is kept when they hide, so the text does not
-		// move under the pointer.
-		ui.Row(c).Width(px(t, 2*snippetIcon+2)).Shrink(0).Gap(px(t, 2)).AlignItems(ui.Center).Children(func() {
-			if !hover {
-				return
-			}
-			if iconButtonSized(c.Key("edit"), icons.Pen2, i18n.T("Edit"), snippetIcon, 14).Label(i18n.T("Edit %s", row.Trigger)).Clicked() {
-				edit()
-			}
-			if iconButtonSized(c.Key("delete"), icons.TrashBinMinimalistic, i18n.T("Delete"), snippetIcon, 14).Label(i18n.T("Delete %s", row.Trigger)).Clicked() {
-				actions.deleteSnippet(row.ID)
-			}
-		})
 	})
 }
 
-// snippetIcon is the size of a row's icon buttons: smaller than
-// iconButton's, a pair that sits close.
-const snippetIcon = 22
-
-// snippetExamples are an empty page's triggers to start from: each opens
-// the dialog with its trigger filled in.
-func snippetExamples(c *ui.Context, examples []snippetExampleViewState, local *snippetsLocalUI) {
+// snippetsEmpty is the page before the first snippet: examples, each added by a click, and the ways to add one.
+func snippetsEmpty(c *ui.Context, examples []snippetExampleViewState, actions snippetsActions, local *snippetsLocalUI) {
 	t := c.Theme()
 	k := tok(t)
-	emptyState(c, icons.TextSquare, i18n.T("No snippets yet"), "", func() {
-		// One example a line, each as wide as its text, in English and
-		// in Chinese alike.
-		ui.Column(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-			for index, ex := range examples {
-				b := ui.ButtonBase(c.Key(index)).Padding(px(t, 6), px(t, sp3)).Radius(px(t, radiusControl)).Border(1, k.Line).
-					Gap(px(t, 6)).AlignItems(ui.Center).Label(ex.Trigger)
-				if b.Hovered() {
-					b.Background(k.Hover)
+	emptyState(c, icons.LineSnippets, i18n.T("No snippets yet"), i18n.T("Say a trigger, and Voxt types the text you saved"), func() {
+		ui.Column(c).FillWidth().Children(func() {
+			rows(c, func() {
+				for index, ex := range examples {
+					row := inGroup(c, ui.ButtonBase(c.Key(index)).Gap(px(t, sp3)).AlignItems(ui.Center).Justify(ui.Start).Label(i18n.T("%s: %s", i18n.T("Add “%s”", ex.Trigger), ex.Text)))
+					if row.Hovered() {
+						row.Background(k.RowHover)
+					}
+					row.Children(func() {
+						ui.Text(c, i18n.T("“%s”", ex.Trigger)).FontWeight(500).SingleLine().Width(px(t, 150)).Shrink(0)
+						fadeLine(c, ex.Text)
+					})
+					if row.Clicked() {
+						if err := actions.saveSnippet("", ex.Trigger, ex.Text); err != "" {
+							local.open(snippetEdit{trigger: ex.Trigger, text: ex.Text})
+							local.err = err
+						}
+					}
 				}
-				if b.Children(func() {
-					ui.Text(c, "“"+ex.Trigger+"”").SingleLine()
-					ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
-					ui.Text(c, ex.Hint).TextColor(k.Text3).SingleLine()
-				}).Clicked() {
-					local.open(snippetEdit{trigger: ex.Trigger})
-				}
-			}
+			})
 		})
+		if primaryButton(c.Key("snippet-add"), i18n.T("Add a snippet")).Clicked() {
+			local.open(snippetEdit{})
+		}
+		if linkButton(c.Key("snippet-import"), i18n.T("Import from a file")).Clicked() {
+			local.importOpen, local.importErr = true, ""
+		}
+	})
+}
+
+// fadeLine is a secondary line of text that fades out where it does not fit.
+func fadeLine(c *ui.Context, text string) {
+	t := c.Theme()
+	face := tok(t).Subtle.Over(tok(t).Bg)
+	ui.Row(c).Grow(1).Basis(0).MinWidth(0).Clip().Children(func() {
+		caption(c, text).SingleLine().Shrink(0)
+		ui.Box(c).Absolute().Top(0).Bottom(0).Right(0).Width(px(t, sp6)).Gradient(face.Alpha(0), face, 90).PassThrough()
 	})
 }
 

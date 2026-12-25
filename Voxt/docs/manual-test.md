@@ -348,38 +348,31 @@
 - **应看到**：浮窗在录音时图标旁写着“翻译”（或英文界面上的 Translate），不是“转录”；结束时出来的是**翻译**结果，历史里这一条也是翻译。反过来试一次（转录开始、翻译停止）也一样：全程是转录。
 - **不对时看**：`helper.log` 里两条 hotkey 事件的 binding 和 `session` 日志里的 kind。
 
-**2.15b 按键录入快捷键（约 3 分钟）**
+**2.15b 按键录入快捷键（约 4 分钟，要辅助功能）**
 - **做**：
-  1. 转录页 → 快捷键 → 第一个快捷键的下拉菜单选“自定义…”，不点别处，直接按 ⌥ 空格。
-  2. 接着按 ⌃⇧⌘K；再按一下 Tab；切到翻译页再回来。
-  3. 再选“自定义…”，录制框有焦点时按一下现在的转录快捷键（比如右 ⌥ 或 ⌥ 空格）；然后点页面空白处，在 TextEdit 里按 ⌃⇧⌘K 说一句、再按一次。
-  4. 转录页 → 取消录音的下拉菜单：看第一项和当前值；选“关闭”，再选“Esc”。
-  5. 到笔记页，快捷键选“自定义…”，按 ⌃⌥N。
+  1. 设置 → 快捷键，点“保存笔记”的按键按钮，按现在的转录快捷键（默认右 ⌥）；等两秒，再按 ⌘空格；再按 ⌃⌥N。
+  2. 再点一次，按 Esc；再点一次，点页面空白处；再点一次，切到别的 App 再回来。
+  3. 再点一次，按 Delete。然后打开笔记页，点“选一个键”，单按右 ⌘。
+  4. 展开“第二组按键与按法”，给转录“添加快捷键”，按 `Fn+F5`；改成“双击”；再删掉它。
+  5. 每次录完后，在 TextEdit 里用转录快捷键说一句。
 - **应看到**：
-  - 第 1 步：录制框出现时已经有焦点（蓝色描边，写“请按快捷键…”或现在的键），按下后立刻显示“⌥Space”，不用按 Return。
-  - 第 2 步：显示变成“⌃⇧⌘K”；Tab 只是把焦点移走，不会录成 Tab；回到转录页时下拉菜单显示“⌃⇧⌘K”。
-  - 第 3 步：录制框有焦点时按转录快捷键不开始录音、不弹浮窗；点空白处后 ⌃⇧⌘K 正常开始和停止转录。
-  - 第 4 步：当前值写“Esc”，不是 ⎋；“关闭”下面第一项是“Esc”；选回 Esc 后录音中按 Esc 照常取消。
-  - 第 5 步：笔记快捷键显示“⌃⌥N”，在任意 App 里按它开始记笔记。
-- **不对时看**：`helper.log` 里录制框有焦点时 `hotkey.configure` 的 bindings 是空的，焦点离开后恢复。
-- **2.15b 续（helper 录制，约 3 分钟，要辅助功能）**：
-  1. 转录 → 快捷键 →“自定义…”，单按右 ⌘；再录一次 `Fn+F5`；再加一个 `Mouse4`（侧键）。
-  2. 转录 → 取消录音 →“自定义…”，按住左 ⌥ 再按 Q；点页面空白处，再点进去、再离开，来回五六次；然后用转录快捷键录一句，结果粘贴进 TextEdit。
-  3. 关掉辅助功能（或假 HOME 里不给权限），再打开“自定义…”，应看到黄色提示和“打开权限”。
-- **应看到**：第 1 步保存为 `RightCommand`、`Fn+F5`、`Mouse4`，显示为“右 ⌘”“Fn F5”“鼠标按钮 4”；`helper.log` 里有 `hotkey.record` / `hotkey.cancelRecord`。第 2 步保存为左 ⌥ Q；录制框有焦点时页面上**没有**“没有辅助功能权限时只支持普通组合键”的提示，快捷键行的辅助功能图标也不变黄；来回几次后转录和粘贴照常。
+  - 点按钮后写“请按快捷键…”，绿色描边。第 1 步按右 ⌥ 时按钮变橙色、抖一下，写“已被 转录 使用”，约 1.8 秒后变回“请按快捷键…”，**不开始录音、不弹浮窗**；⌘空格写“已被 macOS 使用”；⌃⌥N 立刻保存。
+  - 第 2 步三次都退出录制，原来的键不变。第 3 步变成“未设置”，笔记页空状态里有按钮，有笔记时列表上面有一行提示；选好后提示消失。
+  - 第 5 步每次都照常工作。被拒绝的那一下松开后也不会触发转录。
+- **不对时看**：`helper.log` 里 `hotkey.pause` 开始是 `paused: true`，结束是 `false`。
 
-**2.15c 无辅助功能时录制提示（约 1 分钟）**
-- **做**：设置 → 权限 → 辅助功能关掉 Voxt（或从未授权），转录 → 快捷键 →“自定义…”。
-- **应看到**：黄色说明“录制快捷键需要辅助功能权限”，有“打开权限”按钮；点进去到权限页。普通组合键（⌥ 空格）在没有 helper 录制时仍可在框里按（若你的环境完全无 tap，则只能“改为手动输入”）。
+**2.15c 没有辅助功能时录快捷键（约 1 分钟）**
+- **做**：设置 → 权限 → 辅助功能关掉 Voxt，在设置 → 快捷键里点一个按键按钮，按 ⌥ 空格。
+- **应看到**：照样能录普通组合键；fn、单独的修饰键和鼠标按钮录不到。
 
 **2.16 鼠标按钮当快捷键（约 3 分钟，要一个带侧键的鼠标）**
 - **做**：
-  1. 转录页 → 快捷键 → 加一个快捷键，下拉菜单选“自定义…”，点“改为手动输入”，输入 `Mouse4`，按 Return。在 TextEdit 里按一下鼠标的第一个侧键（多数鼠标上是“后退”键），说一句，再按一下。
+  1. 设置 → 快捷键 →“第二组按键与按法”，给转录“添加快捷键”，按鼠标的第一个侧键。在 TextEdit 里按一下鼠标的第一个侧键（多数鼠标上是“后退”键），说一句，再按一下。
   2. 在 Safari 里打开一个网页，再点开里面的一个链接（这时能后退），按一下侧键，再按 Esc 取消。
   3. 把触发方式改成“长按”：在 TextEdit 里按住侧键说话，松开。
-  4. 把按键改成 `Option+Mouse3`（⌥ 加鼠标中键，单按）：在 Safari 里只按一下中键；再到 TextEdit 里按住右 ⌥ 按中键，松开右 ⌥，说一句，再按一次右 ⌥ 加中键。最后删掉这个快捷键。
+  4. 点它的按键按钮，按住右 ⌥ 按中键，触发方式改回“点按”：在 Safari 里只按一下中键；再到 TextEdit 里按住右 ⌥ 按中键，松开右 ⌥，说一句，再按一次右 ⌥ 加中键。最后删掉这个快捷键。
 - **应看到**：
-  - 输入框下面有一行说明“也可以用鼠标按钮：Mouse3 是中键……”；保存后显示“鼠标按钮 4”，旁边有辅助功能的标记。
+  - 保存后显示“鼠标按钮 4”。
   - 第 1 步按侧键开始录音，再按停止，文字插入 TextEdit。
   - 第 2 步 Voxt 开始录音，Safari 没有后退（侧键被 Voxt 拿走了）。
   - 第 3 步按下就开始录音，松开就停止。
@@ -430,9 +423,9 @@
 - **做**：
   1. 打开设置 → 快捷键，点开“快捷键预设”下拉：应有右 ⌥（默认）、fn、⌘ 组合、鼠标中键 + fn⇧ 和（若全是自己改过的）自定义。
   2. 选“⌘ 组合”：表格里转录应是右 ⌘、翻译是右 ⌘⇧、改写是右 ⌘⌥，粘贴最近结果是 ⌃⌘V（你自己改过的行不变）。
-  3. 选“鼠标中键 + fn⇧”（要辅助功能权限）：表格里转录是中键、翻译是 fn⇧、改写是中键且触发方式为“双击”，粘贴仍是 ⌃⌘V。
+  3. 选“鼠标中键 + fn⇧”（要辅助功能权限）：表格里转录是中键、翻译是 fn⇧、提问是 fn⌃，粘贴仍是 ⌃⌘V。
   4. 重新打开设置引导（设置 → 通用 → 打开设置引导），到“更多”步：同一下拉、下方有一行说明当前预设适合谁；改预设后，本步列出的快捷键与设置页一致。
-- **应看到**：第 2 步在 TextEdit 里单按右 ⌘ 能转录；第 3 步在有空文档时单击中键开始转录、快速双击中键进入改写（与 1.x 相同，需要带中键的鼠标）。
+- **应看到**：第 2 步在 TextEdit 里单按右 ⌘ 能转录；第 3 步在有空文档时单击中键开始转录、按 fn⌃ 开始提问（需要带中键的鼠标）。
 - **不对时看**：`helper.log` 里的 hotkey 事件；鼠标预设无权限时设置页或引导里的黄色提示。
 
 **2.20 远程服务的识别提示词（约 5 分钟，要一个已设置的 OpenAI Transcribe 或智谱）**
@@ -450,7 +443,7 @@
 - **应看到**：
   - 浮窗显示“正在翻译选中的文字…”和流式草稿。
   - 不录音：菜单栏不出现麦克风的橙点。
-  - 译文替换选中的文字（mac-air 上一两句约 2–3 秒），剪贴板恢复。
+  - 译文进卡片（mac-air 上一两句约 2–3 秒），主按钮是“替换”；点“替换”后译文替换选中的文字，剪贴板恢复。再做一次，点“替换”前先点到别处：原文不动，结果改为复制，卡片说明选区已经变了。
 - **不对时看**：`helper.log` 里 `textio.selection` 的结果（AX 读到的，还是 ⌘C 读到的）。
 
 **3.3 网页上的选区：进卡片，在卡片里换语言**
@@ -466,7 +459,7 @@
 
 **3.4 其他 App 里的选区**
 - **做**：在 Chrome 的 textarea、备忘录、Slack 里各选一段文字，做一次翻译。
-- **应看到**：选中的文字能读到，并且被译文替换。
+- **应看到**：选中的文字能读到，译文进卡片，点“替换”后替换选中的文字。
 
 **3.5 编辑器：没有选区时不能把整行当成选区**
 - **做**：在 VS Code 或 Cursor 里不选任何文字，按右 ⌥ ⇧。再选中一段文字，按右 ⌥ ⇧。
@@ -502,7 +495,7 @@
   5. 把 DeepSeek 的地址改回来，“翻译先问”改回“无”。
 - **应看到**：
   - 语言模型页的“翻译先问”下拉里有“无”和设置好的语言模型，默认是“无”；只设置了一个服务时不显示；翻译页不再有“备用模型”。
-  - 第 4 步：译文照常替换选中的文字（比平时慢一点：先等 DeepSeek 失败）；历史详情的“语言模型”一项是 Ollama。
+  - 第 4 步：译文照常进卡片，点“替换”写入（比平时慢一点：先等 DeepSeek 失败）；历史详情的“语言模型”一项是 Ollama。
 - **不对时看**：日志面板里 `asking the fallback` 那一行。
 
 **3.7 〔可选〕读选区慢的 App**
@@ -587,7 +580,7 @@
   3. 在“作用于”里勾上翻译。然后在 Slack 里依次：选中文字翻译；不选文字，按 ⌃ 右 ⌥ 说“写一句问候”；选中文字，按 ⌃ 右 ⌥ 改写。
 - **应看到**：
   - 第 1 步：插入后自动发送。第 2 步：结果进卡片，点“插入”后不会自动发送。
-  - 第 3 步：选中文字翻译替换选区，不按 ↩；按指令生成插入后按 ↩；改写选中的文字替换选区，不按 ↩。
+  - 第 3 步：选中文字翻译进卡片，点“替换”后替换选区，不按 ↩；按指令生成插入后按 ↩；改写选中的文字替换选区，不按 ↩。
 - **不对时看**：历史详情的规则，以及 `helper.log` 的 paste 参数（press）。
 
 **5.6 添加应用对话框**
@@ -637,6 +630,22 @@
 - **应看到**：打开的 CSV 里中文不乱码；导入后提示“已导入：新增 1 个，更新 1 个。”，同名的词条合并了别名。
 - 做完把两个勾选都打开。
 
+**插入后不提示（约 5 分钟）**
+
+1. 在备忘录、微信各听写一句，再翻译一句，再在录音中途按 Tab 换一次功能：文字进去，录音条直接消失，没有“已插入”。按 ⌘Z 能撤销。
+2. 选中一个词，听写，按回车替换：词换掉，卡片消失，没有提示。
+3. 选中一个词，翻译，鼠标不碰卡片，按 C：卡片关掉，显示“已复制”约 2 秒，原来的词没有变成字母 c。
+4. 提问一句，鼠标放到卡片上按 C：卡片留着，按钮变成“已复制”。
+5. 在备忘录里开始听写，说完马上点进另一个 App 的输入框：文字进那个输入框，提示“已插入到”那个 App。
+
+**没有光标（约 5 分钟）**
+
+1. 微信聊天输入框里有光标，听写一句：文字进去，没有提示。
+2. 微信里点一下聊天记录，让输入框没有光标，听写一句：约 1 秒后出现结果卡，有整理好的文字，按钮是“已复制”，没有“插入”。再点进输入框按 ⌘V，粘贴出同一段文字。
+3. 访达桌面、浏览器网页的空白处各听写一句：同第 2 步。
+4. 翻译一句，重复第 1、2 步。
+5. 开着剪贴板工具（Paste、Raycast 等）时重复第 2 步：如果没有出现结果卡，记下是哪个工具。
+
 **6.4 辅助进程读输入框（`textio.read`，约 10 分钟）**
 
 只测辅助进程读文字的能力：app 里还没有地方用它，以后的“从我的改正中学习”会用。从终端直接启动包里的辅助进程，给它发请求。这时系统按终端检查辅助功能权限：终端不在 系统设置 → 隐私与安全性 → 辅助功能 里、或者没打开，回答就是 `permission_denied`，这一节跳过并记下来，不要为它去点授权弹窗。
@@ -664,19 +673,19 @@
   - 5、6：`"error":"secure"`，没有 `text`。
 - **不对时看**：`"error":"not front"`：5 秒内没切过去，或者焦点在别的进程的面板里；`"error":"no focus"`：没点进输入框。两次的 `element` 不一样时，记下是哪个 App：以后学习改正时会把它当成换了一个输入框。
 
-**6.5 选中的词按转录键加进词典**
+**6.5 录音中换功能，选中文字时转录**
 - **做**：
-  1. 在备忘录里写一句 `我在用 Ghostty 写代码`，双击选中 `Ghostty`，按右 ⌥。
-  2. 不改选区，再按一次右 ⌥。
-  3. 选中整句（超过 5 个词的英文句子也可以），按右 ⌥ 说一句话，再按右 ⌥。
-  4. 在 VS Code 里选中一个词，按右 ⌥。〔VS Code 的辅助功能读不到选区时，这一步照常录音，记一笔〕
-  5. 词典页关掉词典，回到备忘录选中 `Ghostty`，按右 ⌥ 说一句话，再按右 ⌥。做完把词典打开。
+  1. 在备忘录里不选文字，按右 ⌥ 开始说话，中途按 Tab，说完再按右 ⌥。
+  2. 按住右 ⌥ 说话，中途按 Tab，松开。
+  3. 选中 `Ghostty`，按右 ⌥ 说一句话，再按右 ⌥，点卡片的“替换”。
+  4. 重复第 3 步，点“替换”之前先在备忘录里点到别处。
+  5. 在 Safari 的网页正文里选中一段文字，按右 ⌥ 说一句话，再按右 ⌥。
 - **应看到**：
-  - 第 1 步：浮窗显示绿色对勾和“已加入词典：Ghostty”，没有开始录音（没有提示音、没有波形）；词典页里多了 `Ghostty`，是启用的。
-  - 第 2 步：浮窗显示“词典里已经有：Ghostty”，词典里还是一条。
-  - 第 3、5 步：照常录音、插入，词典里没有新词。
-  - 第 4 步：读到选区时和第 1 步一样；剪贴板里的内容没有变（Voxt 没有按 ⌘C）。
-- **不对时看**：日志里的 `dictionary: the selection` 一行（只有字数）。
+  - 第 1、2 步：Tab 后录音条的名字变成“翻译”，录音不断，前台 App 里没有多出 Tab；结束后插入的是译文。
+  - 第 3 步：照常录音，录音条引用 `Ghostty`，词典里没有新词；结果进卡片，点“替换”后换掉选中的文字。
+  - 第 4 步：原文不动，结果已复制，卡片说明选区已经变了。
+  - 第 5 步：卡片没有“替换”，只有“复制”。
+- **不对时看**：日志里 `delivery:` 和 `selection` 的行。
 
 **6.6 扫描历史（约 5 分钟，要一个真的语言模型）**
 
@@ -907,7 +916,7 @@
 
 **9.2c 历史设置（约 6 分钟，需要一个 U 盘或别的外接盘）**
 - **做**：
-  1. 历史页点搜索框右边的调节图标，看弹窗；打开“保存录音”，转录两次。
+  1. 历史页点搜索框右边的 ⋯，选“历史设置…”，看弹窗；打开“保存录音”，转录两次。
   2. “存储位置”点“选择…”，选外接盘上的一个空文件夹；看访达里的旧文件夹（`~/Library/Application Support/VoxtNew/audio`）和新文件夹；在历史里“在访达中显示录音”。
   3. 退出 Voxt，拔掉外接盘，再打开，转录一次；看历史页和弹窗。插回外接盘，再打开弹窗。
   4. “导出录音”选“全部录音”，点“导出…”选桌面上的一个文件夹；再选“仅转录”导出一次到同一个文件夹。
@@ -1129,21 +1138,21 @@
 **9.13 #3644 的后续几项（约 10 分钟）**
 - **做**：
   1. 设置 → 音频，点“麦克风”旁边的 ⓘ，再在别处点一下；再点一次，按 Esc。
-  2. 转录页，展开“你的规则”，粘贴一段几千字的提示词；点“在提示词里查找”，输入其中出现两次的词，按两次回车。
-  3. 设置 → 通用 → 功能，取消勾选“翻译”；看 ⌘K，按翻译的快捷键；再勾回来。
+  2. 实验室 → 转录 → 整理，打开“转录”的规则，粘贴一段几千字的提示词，拖右下角把输入框拉高，点“保存”，再点“撤销”。
+  3. 设置文件里把 `features.hidden` 设为 `["meetings"]`，重开 Voxt；看侧边栏，再到 实验室 → 工作原理 的改动列表里恢复。
   4. 设置 → 音频 → 识别，关掉“再识别一次整段录音”，用本地 Qwen3-ASR 转录一段 20 秒的话；再打开，转录同一段。
   5. 设置 → 浮窗样式 →“实时文字的样式”应已是“多行”（默认），转录一段一分钟的话；再换成“单行”转录一次，退出 Voxt 再打开，看它还是“单行”。
   6. 改写页 → 答案卡片 → 卡片大小选“大”，选中一段代码说“解释一下这段”；再用翻译（卡片开着）翻译一句。
   7. 打开设置引导，走到转录这一步。
 - **应看到**：
   - 第 1 步：点 ⓘ 就出现说明，点别处或按 Esc 收起；鼠标停在 ⓘ 上照样出现。
-  - 第 2 步：输入框随内容变高，大约 36 行后才在框内滚动；查找框旁边写“2 处”，回车后变成“第 1 处，共 2 处”“第 2 处，共 2 处”，匹配的词用强调色加粗，输入框滚到那一处。
-  - 第 3 步：翻译不在 ⌘K 里，快捷键没有反应；勾回来后都恢复，原来的设置都在。
+  - 第 2 步：输入框能拉高，超出的内容在框内滚动；保存后右边变成“已修改”，撤销后变回“Voxt 自带”。
+  - 第 3 步：侧边栏没有“会议”；恢复后又出现，原来的设置都在。
   - 第 4 步：关掉时停止后几乎立刻出结果，日志有一行 `live result of`、没有 `Final of`；打开时日志是 `Final of`，结果出得慢一点。
   - 第 5 步：多行时浮窗从开始录音起就是宽框（第一个字出来时宽度不变、不跳），按住浮窗能拖走，文字变多时留在拖到的位置，文字满行换行，往上长到十行后只显示最新的；单行和以前一样，重开后仍是单行。
   - 第 6 步：改写的卡片明显更大（宽 760），回答是对代码的解释而不是改写后的代码；翻译的卡片还是原来的大小。
   - 第 7 步：快捷键下面画着键盘最下面两排，右 ⌥ 亮起（默认快捷键时）。
-- **不对时看**：第 4 步看 `voxtnew.log` 里 `live result` 和 `Final of` 两种行；第 2、5、6 步截图对照 `TestRulesFind`、`TestLiveLines`、`TestCardSizes` 的说明。
+- **不对时看**：第 4 步看 `voxtnew.log` 里 `live result` 和 `Final of` 两种行；第 2、5、6 步截图对照 `TestLiveLines`、`TestCardSizes` 的说明。
 
 **9.14 简单的默认语音设置（约 10 分钟，另加下载时间）**（用临时 HOME 和 `ACTNOW_FAMILY_DIR`，不碰日常数据）
 - **做**：
@@ -1220,7 +1229,7 @@ MAC_DIR=code/VoxtNew-xyz scripts/mac.sh scripts/mac-regress.sh   # 真实模型�
 | `TestMacHelperMicWatch` | 真实的辅助进程回答 `mic.watch`：哪些进程在用音频输入（Core Audio 的进程列表），不需要任何权限；列表里没有辅助进程和测试进程自己 | 11-24 通过（没有 App 在录音时列表为空；Zoom 开会时手动核对列出 `us.zoom.xos`，放开麦克风后收到 `mic.changed`） |
 | `TestMacHelperReadOnly` | 真实的 supervisor 加真实的辅助进程：`helper.hello`、`permissions.status`、`hotkey.status`（没有绑定时不装 tap）、`app.frontmost`、`app.list`（运行中的、已安装的）、`capture.devices`、对已经在运行的浏览器按 pid 调三轮 `browser.url`（第二轮之前发 `app.configure`，列出 Chromium 系浏览器：读不到网页区域的会被设置 `AXManualAccessibility` 后重试）、`textio.focus`、`textio.selection`（不允许 ⌘C）；前后的权限状态不变，没有收到任何热键通知 | 通过。Arc 在后台：第一轮 `none`（717 ms），`app.configure` 之后重试读到（`ax-focus`，1230 ms，`retried`），之后 2–5 ms；Chrome 一直是 `ax-document`，1–22 ms（见 10.3） |
 | `TestMacHelperCaptureFile` | 辅助进程以 4 倍速读语音样本：`capture.started` 报告文件名、16 kHz、单声道；帧序号和偏移连续；录到的 PCM 和文件逐样本一致；电平约 20 Hz；`capture.stop`、取消、`maxSeconds` 三种结束方式；22.05 kHz 立体声的 fixture 混音后峰值是 0.375；麦克风的权限状态没有变 | 通过：和文件的相关系数 1.00000，延迟 0 个样本；`maxSeconds=1` 时正好 16000 个样本 |
-| `TestMacE2EMeetingDetect` | 整个 app 接真实的辅助进程（不装 event tap，麦克风和系统声音都用样本文件代替，不需要权限、不出声）：app 打开 `mic.watch` 并收下 Core Audio 的回答；有会议 App 在录音时出卡片（这台 Mac 上没有会议时，按 `mic.changed` 的样子告诉 app Zoom 开始录音）；点“开始记录”后经辅助进程的两路采集录一场会议，结束后列表里有这场会议，`mic.wav` 和 `system.wav` 都有声音数据 | 11-24 通过（1.1 s；两个 WAV 各约 10 KB） |
+| `TestMacE2EMeetingDetect` | 整个 app 接真实的辅助进程（不装 event tap，麦克风和系统声音都用样本文件代替，不需要权限、不出声）：app 打开 `mic.watch` 并收下 Core Audio 的回答；有会议 App 在录音时出卡片（这台 Mac 上没有会议时，按 `mic.changed` 的样子告诉 app Zoom 开始录音）；点“录制”后经辅助进程的两路采集录一场会议，结束后列表里有这场会议，`mic.wav` 和 `system.wav` 都有声音数据 | 11-24 通过（1.1 s；两个 WAV 各约 10 KB） |
 | `TestMacE2ESessionLocal` | 和 app 一样组装的 `session.Manager`：辅助进程按实时节奏读语音样本，假的本地语音识别和语言模型（`local_fakes_test.go`），文字交给假的文本输出，历史写进临时目录里的 SQLite | 10-16（M0）通过：整段样本都送到了假的语音识别，结果整理、交付、写进历史 |
 | 文字测量 | `TestTextFitsItsOwnWidth`、`TestTranslationsFit`（strict）：Core Text 下每条中英文字符串按自身宽度排版不折行 | 10-16（M0）通过：0 条折行 |
 | `TestMacHelperOutputMute`（只在设了 `VOXTNEW_MAC_OUTPUT=<设备 UID>` 时跑，不在 mac-e2e.sh 里） | 真实辅助进程和 CoreAudio：静音这个设备再 release；静音后用 SIGKILL 杀掉辅助进程，另一个辅助进程 `output.recover` 恢复；静音后 `helper.shutdown`，辅助进程退出前恢复；每次静音不到 1 秒。设备是默认输出时拒绝运行（除非 `VOXTNEW_MAC_OUTPUT_DEFAULT=1`：会被同时用这台 Mac 的人听到），设备本来静音时跳过 | 10-17 通过（用户同意在默认输出上测：mac-air 只有内置扬声器 `BuiltInSpeakerDevice`，它就是默认输出，`VOXTNEW_MAC_OUTPUT_DEFAULT=1`）：5 次静音各 1–3 ms，整个测试 0.21 s；前后都是 `output volume:19, output muted:false`，没有残留的辅助进程和 journal |
@@ -1241,7 +1250,7 @@ MAC_DIR=code/VoxtNew-xyz scripts/mac.sh scripts/mac-regress.sh   # 真实模型�
 4. **各 App 里粘贴（2 分钟）**：在备忘录、Slack（或微信）、Chrome 网页的输入框里各转录一次（2.4 的简化版），都直接插入。
 5. **本地模型页（1.5 分钟）**：看 1.5 的卡片（名字、大小、默认状态和操作，不显示旧标签或内存）；已加载模型的内存在 设置 → 诊断与关于 的“Models loaded”里看；删除“快速语言模型”并确认，再克隆回来。
 6. **浏览器网址（2 分钟）**：做 5.3 的第 3、4 步，只做 Safari 和 Arc，**都放在前台**。在应用增强页看预览，或看 `helper.log` 里 `browser.url` 的 `via`，填进“结果怎么报”的浏览器表。Arc 要在 Voxt 启动之后切到前台过一次（辅助进程那时给它设置 `AXManualAccessibility`），读到的应是 `ax-focus` 或 `ax-weburl`；读不到时，记下它是否在输入框里有焦点，以及日志面板（debug 级别，来源 helper）里有没有 “AXManualAccessibility on company.thebrowser.Browser … set”（见 10.3）。
-7. **选中文字翻译（1 分钟）**：在 TextEdit 里选中一句英文按右 ⌥ ⇧（3.1），译文替换选区。
+7. **选中文字翻译（1 分钟）**：在 TextEdit 里选中一句英文按右 ⌥ ⇧（3.1），点卡片的“替换”，译文替换选区。
 8. **退出（1 分钟）**：做 7.6 第 1 步：⌘Q 后 `pgrep -fl 'qwen3_asr_server|voxtnew-helper'` 为空。
 9. **引导（1 分钟）**：做 1.6 的前两步，再关掉引导，看界面是否正常。
 10. **录音时静音系统声音（4 分钟，需要扬声器或耳机）**：做 9.3b 的第 1–8 步（装着 Auralink 时加第 9 步）。
@@ -1381,9 +1390,9 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 **做**：侧栏打开 **会议**。点 **开始会议**，对着麦克风说话，并播放一段系统声音（例如浏览器视频）。
 
-**应看到**：底部浮窗出现，计时递增，mic/sys 电平有变化；听写快捷键（右 ⌥ 等）不能开始转录；按 **Esc**（取消快捷键）结束会议而不是开答案卡。会议结束后列表里有一条记录；数据目录 `meetings/<id>/` 下有 `mic.wav` 与 `system.wav`（字幕/仅录音模式按设置可能只有一路）。
+**应看到**：右下角出现会议卡片，有一个红点，写着“正在听你和其他应用”，说话后显示最后三句；鼠标移上去出现时间和按钮；听写快捷键（右 ⌥ 等）不能开始转录；按 **Esc**（取消快捷键）不会开答案卡。点红色的结束，卡片先问“结束这场会议吗？”，点“结束”；会议结束后列表里有一条记录；数据目录 `meetings/<id>/` 下有 `mic.wav` 与 `system.wav`（语音备忘只有 `mic.wav`）。
 
-**做**：设置 → 隐私 打开「保存录音」。不戴耳机，用 Mac 的扬声器外放声音，同时用内建麦克风开一场 **会议**；中间可以暂停再继续，也可以切换采集模式（会议 → 录音 → 会议），然后结束会议。
+**做**：设置 → 隐私 打开「保存录音」。不戴耳机，用 Mac 的扬声器外放声音，同时用内建麦克风开一场 **会议**；中间可以暂停再继续，也可以在卡片上切换模式（会议 → 语音备忘 → 会议），然后结束会议。
 
 **应看到**：在会议记录里回放这场会议，音频没有回音，拖动进度条能跳到对应的句子；转录完成后 `meetings/<id>/` 里是 `mic.m4a` 和 `system.m4a`（没有 WAV），两个一样长（`afinfo` 看 duration）。
 
@@ -1395,31 +1404,31 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 **应看到**：浮窗出现 **保存** / **丢弃**；选丢弃后列表无该场，文件夹被删。
 
-**做**：在会议页下方改 **采集模式**（仅麦克风 / 仅系统 / 两者），开 **隐藏会议浮窗**，并给会议设一个快捷键。
+**做**：在会议卡片上换到 **语音备忘**，结束，重启 Voxt 再开一场；到设置 → 会议开 **在屏幕共享中隐藏**，并设一个快捷键。再把卡片拖到别处，结束后重开一场。
 
-**应看到**：下一场录音的 WAV 符合所选模式（`meetings/<id>/` 里可能只有 `mic.wav` 或 `system.wav`）；共享屏幕时浮窗是否隐藏取决于该开关；快捷键在无听写冲突时能开始会议。
+**应看到**：重启后仍是语音备忘（`meetings/<id>/` 里只有 `mic.wav`）；卡片出现在上次拖到的位置；共享屏幕时卡片是否隐藏取决于该开关；快捷键在无听写冲突时能开始会议。
 
 **做**：先不加入会议，在 Zoom → 设置 → 音频里点“测试麦克风”，持续至少 7 秒：不应出现会议卡片。停止测试，再在 Zoom（或 Teams、腾讯会议、飞书）里加入一场会议；再在 Chrome 里打开一个 Google Meet 会议并允许麦克风。Chrome 保持用麦克风，先切到别的网页，再切回 Meet；也试浏览器先在后台、再回到前台。Chrome 刚启动时也做一遍：不能依赖其他辅助功能工具已经打开网页树。
 
-**应看到**：Zoom 的会议进程确认后立即（其他非聊天会议 App 开始用麦克风约一秒后；飞书等聊天 App 从首次使用麦克风起约两分钟后），屏幕左侧出现卡片“检测到会议 · Zoom”和“开始记录”按钮，期间没有任何录音开始；卡片不抢前台（Zoom 仍是当前 App）。鼠标移到卡片上，左上角出现 ×；点按钮旁的箭头，菜单向上展开（2 分钟后再提醒、自动开始记录、不再提醒、检测设置），卡片的下边缘不动。约 8 秒不碰，卡片缩成一行，鼠标移上去再展开。点“开始记录”就开始 Voxt 的会议（同“开始会议”）；点 × 卡片消失，这场会议不再问；选“2 分钟后再提醒”，两分钟后会议还在就再出现；选“不再提醒”，卡片立即消失，重启 Voxt 仍不弹出；到“会议 → 设置 → 检测会议”重新开启后恢复。离开会议后卡片自己消失。Voxt 正在记录时离开 Zoom 的会议，不再说话（开着风扇、空调这类持续的声音也行）：约 5 分钟后卡片问“会议结束了？”，第二行“5 分钟没人说话”，点“结束记录”结束 Voxt 的会议，不点则继续录；卡片在时说句话，它就消失。Chrome 在 Meet 页面上用麦克风时卡片写“Google Meet”，在别的网页（如 ChatGPT 的语音输入）上用麦克风时不出现。点过 × 后，同一场会议里静音再取消静音不重问；没点卡片就静音、App 放开麦克风时，卡片收起，取消静音约 3 秒后再出现；在微信里发语音消息不问；关掉会议 → 设置 →“检测会议”后不再出现；打开“自动开始记录”后，非聊天会议 App 检测到会议直接开始记录，不出卡片；飞书等聊天 App 仍须点“开始记录”。
+**应看到**：Zoom 的会议进程确认后立即（其他非聊天会议 App 开始用麦克风约一秒后；飞书等聊天 App 从首次使用麦克风起约两分钟后），屏幕右上角出现卡片“要录制这场会议吗？”“Zoom正在使用你的麦克风”，期间没有任何录音开始；卡片不抢前台（Zoom 仍是当前 App）。点 ⋯，菜单向下展开（直接录制通话，不再询问；不再询问；会议设置…）。点“录制”就开始 Voxt 的会议（同“开始会议”），上次用的是语音备忘时也录双方；点“以后再说”卡片消失，这场会议不再问；选“不再询问”，卡片立即消失，提示里点“撤销”恢复，不撤销则重启 Voxt 仍不弹出；到设置 → 会议 →“提示录制”重新开启后恢复。离开会议后卡片自己消失。Voxt 正在记录时离开 Zoom 的会议，不再说话（开着风扇、空调这类持续的声音也行）：约 5 分钟后会议卡片问“会议结束了吗？”，第二行“已经 5 分钟没人说话”，点“结束”结束 Voxt 的会议，点“继续录制”过 5 分钟再问；问题在时说句话，它就消失。Chrome 在 Meet 页面上用麦克风时卡片写“Google Meet”，在别的网页（如 ChatGPT 的语音输入）上用麦克风时不出现。点过“以后再说”后，同一场会议里静音再取消静音不重问；没点卡片就静音、App 放开麦克风时，卡片收起，取消静音约 3 秒后再出现；在微信里发语音消息不问；关掉设置 → 会议 →“提示录制”后不再出现；打开“不询问，直接开始”后，非聊天会议 App 检测到会议直接开始记录，不出卡片；飞书等聊天 App 仍须点“开始记录”。
 
 用真实辅助进程和 App 控制器自动断言当前场景（不安装事件 tap、不出窗口、不读取真实声音、不开始 Voxt 录音）：先 `scripts/build-helper.sh`，在上面的每个场景准备好以后，分别运行 `VOXTNEW_MAC_E2E=1 VOXTNEW_MEETING_CASE=zoom-test go test -count=1 -run '^TestMacE2EMeetingDetectLive$' -v ./app`；场景值还可以是 `zoom-meeting`、`chrome-other`、`chrome-meet`。测试要求目标 App 此时确实在用麦克风；前两个负例 `zoom-test`、`chrome-other` 至少观察 7 秒不出卡片，两个正例验证卡片的会议名称。Chrome 的无障碍回归还由 `BrowserActivationTests.testChromeActivationFallsBackFromElectronAttribute` 覆盖：拒绝 Electron 的属性后，必须请求 Chrome 的属性；Electron 已接受时不加额外请求。
 
-**做**：卡片出现后，按听写快捷键开始说话，说话过程中点卡片的“开始记录”，再结束听写。然后在会议 → 设置里把语音识别模型都隐藏或删掉（或在系统设置里关掉 Voxt 的麦克风权限），关掉主窗口，再让会议 App 用一次麦克风并点“开始记录”。最后打开“在屏幕共享中隐藏”，在 Zoom 里共享整个屏幕。
+**做**：卡片出现后，按听写快捷键开始说话，说话过程中点卡片的“录制”，再结束听写。然后在设置里把语音识别模型都隐藏或删掉（或在系统设置里关掉 Voxt 的麦克风权限），关掉主窗口，再让会议 App 用一次麦克风并点“录制”。最后打开“在屏幕共享中隐藏”，在 Zoom 里共享整个屏幕。
 
 **应看到**：听写照常完成并插入文字，听写一结束会议就开始，没有“无法录制麦克风”的提示。会议开不起来时，浮窗的位置出一条提示（原因和“打开语音识别模型”或“打开权限页”），点它打开对应页面。共享屏幕时对方看不到卡片，自己仍看得到。设置引导开着时不出卡片，关掉引导后才出；设置 → 功能里隐藏“会议”后不再出卡片。
 
-**做**：录制中在浮窗的 **更多** 菜单里点 **取消会议**，在对话框选 **取消会议**。
+**做**：录制中在会议卡片的 **⋯** 里点 **丢弃会议…**，再点 **丢弃**。
 
 **应看到**：录音立刻结束，列表无该行，`meetings/<id>/` 目录被删。
 
 **做**：点 **开始会议**，不说话，几秒后点结束。再开一场，同样几秒后结束，这次不点任何按钮等 30 秒。再开一场，说两三句完整的话后结束。
 
-**应看到**：前两场结束时浮窗变成“是误开的吗？”，下面一行“只录到几个字。”，右边“保留”和“丢弃”。第一场点“丢弃”：浮窗消失，列表无该行，`meetings/<id>/` 目录被删，听写快捷键马上可用。第二场 30 秒后浮窗自己消失，列表里有这场会议。第三场不问，直接进入整理。
+**应看到**：前两场结束时卡片问“保留这场会议吗？”“只录到几个字”。第一场点“丢弃”：卡片消失，列表无该行，`meetings/<id>/` 目录被删，听写快捷键马上可用。第二场 30 秒后自动保留，列表里有这场会议。第三场不问，直接进入整理。
 
-**做**：设置了语言模型时，在 **更多** 菜单里打开 **实时翻译**，再开一场两路都录的会议；录制中在主窗口打开这场会议的详情，说几句话，然后结束会议，详情页不要关。
+**做**：设置了语言模型时，开一场会议，在卡片的翻译按钮里选一种语言；录制中在主窗口打开这场会议的详情，说几句话，然后结束会议，详情页不要关。
 
-**应看到**：浮窗开头是会议图标，计时在右边；每条译文显示在它翻译的那句下面，不是都挂在第一句下面；详情页随录音出新句子和译文，你和对方的话按说话先后排；会议结束后不用重新打开，校对过的转录稿和总结自己出现（以前停在“还没有总结”）。对方那一路没人说话时，转录稿里不出“在”这类单字。
+**应看到**：每条译文显示在它翻译的那句下面，不是都挂在第一句下面；详情页随录音出新句子和译文，你和对方的话按说话先后排；会议结束后不用重新打开，校对过的转录稿和总结自己出现（以前停在“还没有总结”）。对方那一路没人说话时，转录稿里不出“在”这类单字。
 
 **不对时看**：helper 日志里 `capture.start` / `capture.system`；权限见上一节。
 **8.8 ChatGPT (Codex) 登录（约 15 分钟，要一个有 Codex 用量的 ChatGPT 账号，浏览器里要人点同意）**
@@ -1457,10 +1466,25 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 ### Presentation captions
 
-1. In Meetings, select a language model and a translation language. Click Start meeting, then choose Subtitles in the card's mode menu (or set Capture mode to Subtitles first). Change the language with the → button that shows when the pointer is over the captions; the mode menu there returns to Meeting or Live translation.
+1. In Meetings, select a language model and a translation language. Click Start meeting, then choose Subtitles in the card's mode menu. Change the language with the translate button that shows when the pointer is over the card; the mode menu returns to Meeting.
 2. With permission to record and send speech text to the selected model, turn on captions. Check the audience display itself. For screen sharing, check the Hide from screen sharing setting and share the screen containing the overlay.
-3. Speak for 15 minutes. Include pauses, a long sentence, names and numbers. Check that each edited line and its translation appear together, that earlier lines stay unchanged, and that resizing works. Note delays and missing captions. The saved transcript is separate from the projected captions.
-4. Interrupt the model connection. Expect a warning, no raw text and no replay of old lines when service resumes. End the meeting, then start another one. No old caption should appear. Turn Presentation captions off and check that normal live previews return.
+3. Speak for 15 minutes. Include pauses, a long sentence, names and numbers. Check that each edited line and its translation appear together, that earlier lines stay unchanged. Note delays and missing captions. The saved transcript is separate from the projected captions.
+4. Interrupt the model connection. Expect a warning, no raw text and no replay of old lines when service resumes. End the meeting, then start another one. No old caption should appear. Switch back to Meeting and check that normal live previews return.
+
+### Meeting card shapes and offered captions
+
+1. Start a meeting from Meetings on a new profile: the card is Meeting. Pick Voice memo: a pill at the bottom right with a red dot, the time and a waveform that follows your voice. Point at it: it grows to the left and shows mode, pause, end and ⋯. Pause: the waveform is flat and the dot grey.
+2. Join a Zoom call and click Record: the card is Meeting, though the last one picked by hand was Voice memo. Others without a name show a coloured bar only. Name one in the meeting's details: the name shows on the card.
+3. Point at the card and choose ⋯ → Fold into a pill: a pill with the time and two people. End, start the next call: it is still folded.
+4. Present in Keynote in full screen: “Show live captions?” shows at the top right. Click Show captions: the strip is at the bottom, 24 points above the edge, and is seen in the recording of a shared screen with Hide from screen sharing on. A click on its words reaches the slide; a click on its buttons does not. ⋯ → Move to the top moves it there, where its menus open downward; restart Voxt and present again: still at the top.
+5. Play a video in Chrome for a minute: no card.
+
+### Dictation that hears nothing
+
+1. Tap Transcribe's key for less than 0.3 s: the bar goes without a word, and History has nothing new.
+2. Hold it for two seconds without speaking. In near silence: “Didn’t hear anything” in grey for 1.5 s, nothing in History. With room noise: “Nothing came through”, and History keeps the recording. Repeat with AirPods and in a very quiet room: neither may say that the microphone is muted.
+3. Set the input volume to 0 in System Settings, or mute the microphone, and dictate: “Your microphone is muted” with Sound settings…, for 6 s; a click opens Sound's Input.
+4. Make a sound the model finds no words in (hum): “Nothing came through”, and History has it, with Retry.
 
 ### Meeting detection review follow-up
 
@@ -1473,7 +1497,7 @@ Before release, verify on the exact built head and record the result:
 These platform interactions are not covered by the injected-AX unit tests alone. The production-source `5c87b585d` Chrome render measurements and enabled native-window checks are recorded in [Chrome accessibility validation](chrome-accessibility-validation.md). Title-bar dragging, freehand resize, VoiceOver and third-party window managers remain unverified; no new installed-app recording result is claimed. The linked manual runner covers future accessibility changes.
 ## 实时说话人、颜色和姓名
 
-在设置 → 会议点击“下载并启用”（约 199 MB）。如果其他应用已安装模型，点“使用已有模型并启用”，确认没有重复下载。下载失败、取消或中途关闭后不应自动开启。只从模型库下载也不应开启。
+在设置 → 会议把“区分说话人”设为“边说边标”：下面多出一行“说话人模型”（199 MB），选了不会自己开始下载，点“下载”才下。其他应用已有这个模型时直接使用，确认没有重复下载。只从模型库下载不应改变“区分说话人”。
 实时文字继续使用所选语音识别模型，分人使用本机 CPU 上的独立进程。
 系统声道最多八个声音编号；本机麦克风仍为“我”。会议录音本身的权限要求不变。
 只录音、字幕模式保持原来的行为。已有实时声音编号时，会后保留这份转录稿，继续文字校对和摘要，不以无时间对齐的转录或四人 MOSS 覆盖它；显式“重新转录”仍走原来的流程。

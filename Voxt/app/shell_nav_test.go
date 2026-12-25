@@ -84,20 +84,6 @@ func TestAutoRail(t *testing.T) {
 	if !a.railMode() {
 		t.Fatal("chose the rail")
 	}
-	// Settings → Appearance: back to automatic.
-	a.navigate("/settings/appearance")
-	click(t, tt, "Automatic")
-	if ap := a.settings.Get().Appearance; ap.Rail || ap.RailChosen || a.railMode() {
-		t.Fatalf("automatic: %+v", ap)
-	}
-	click(t, tt, "Icons only")
-	if ap := a.settings.Get().Appearance; !ap.Rail || !ap.RailChosen {
-		t.Fatalf("icons only: %+v", ap)
-	}
-	click(t, tt, "Names and icons")
-	if ap := a.settings.Get().Appearance; ap.Rail || !ap.RailChosen {
-		t.Fatalf("names and icons: %+v", ap)
-	}
 	// An older document's rail stays a rail.
 	if !(&app{shellState: shellState{prefs: settings.Settings{Appearance: settings.Appearance{Rail: true}}}}).railMode() {
 		t.Error("older rail")

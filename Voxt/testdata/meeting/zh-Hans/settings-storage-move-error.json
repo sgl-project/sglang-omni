@@ -7,29 +7,14 @@
     "shown_path": "/settings/storage",
     "sections": [
       {
+        "id": "models",
+        "title": "AI 与语音",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "通用",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "语音识别模型",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "语言模型",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "权限",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "音频",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "语言",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "外观",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "麦克风与声音",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -48,21 +43,96 @@
       },
       {
         "id": "storage",
-        "title": "存储",
+        "title": "历史与存储",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "实验功能",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "权限",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "诊断与关于",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI 服务",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "转录",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "翻译",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "提问",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "会议",
+        "english": "Meetings speakers summary captions translation detect recording"
       }
     ],
+    "privacy": {
+      "send_window": false,
+      "send_clipboard": false,
+      "send_clipboard_with_selection": false,
+      "keep_history": true,
+      "keep_audio": false,
+      "keep_audio_enabled": true,
+      "keep_for": "3 个月",
+      "keep_for_options": [
+        {
+          "label": "永久",
+          "value": 0
+        },
+        {
+          "label": "1 年",
+          "value": 365
+        },
+        {
+          "label": "6 个月",
+          "value": 180
+        },
+        {
+          "label": "3 个月",
+          "value": 90
+        },
+        {
+          "label": "30 天",
+          "value": 30
+        },
+        {
+          "label": "1 周",
+          "value": 7
+        }
+      ],
+      "log_text": false,
+      "clear_history_ask": false,
+      "history_access": {
+        "on": false,
+        "ask": false
+      }
+    },
     "storage": {
+      "network": {
+        "proxy": 0,
+        "source": 0,
+        "source_labels": [
+          "自动",
+          "只用 Hugging Face",
+          "只用 hf-mirror.com"
+        ]
+      },
       "ImportKeptName": "voxtnew.db.before-import",
       "data_directory": "testdata/fixture-home/data",
       "data_path": "~/data",
@@ -71,22 +141,8 @@
       "failed_move": "fixture move failed",
       "can_open": true,
       "report": {
-        "data_size": "8 KB",
-        "free_size": "66 KB",
-        "categories": [
-          {
-            "id": "audio",
-            "title": "Fixture recordings",
-            "size": "2 KB",
-            "directory": "testdata/fixture-home/recordings"
-          },
-          {
-            "id": "database",
-            "title": "Fixture database",
-            "size": "4 KB",
-            "directory": "testdata/fixture-home/data"
-          }
-        ]
+        "data_size": "12 KB",
+        "free_size": "66 KB"
       },
       "move_error": "fixture move failed",
       "moving": false,
@@ -105,16 +161,6 @@
       "show_model_backup": true,
       "model_backup": true,
       "model_backup_hint": "模型可以重新下载，所以 Time Machine 不备份它们。对使用这个模型库的所有 App 生效。",
-      "model_usage": [
-        {
-          "title": "仅 Voxt",
-          "size": "4 KB"
-        },
-        {
-          "title": "与使用这个模型库的其他 App 共享",
-          "size": "2 KB"
-        }
-      ],
       "model_moving": false,
       "model_move_text": "",
       "can_cancel_model_move": false
