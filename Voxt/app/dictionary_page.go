@@ -63,6 +63,11 @@ func dictionaryPage(c *ui.Context, state *dictionaryViewState, actions dictionar
 	dictionaryHeader(c, state, actions, local, hits[len(state.Terms)], len(matches))
 	ui.Column(c).FillWidth().MaxWidth(px(t, pageMaxW)).AlignSelf(ui.Center).Grow(1).MinHeight(0).
 		Padding(px(t, 22), px(t, pagePadX), px(t, sp6)).Gap(px(t, groupGap)).Children(func() {
+		// Here and not in the bar, so that an empty dictionary has it too.
+		ui.Column(c).Gap(px(t, sp2)).Shrink(0).Children(func() {
+			segmentedSome(c.Key("dict-tab"), &local.tab, []string{i18n.T("Words"), i18n.T("Personal dictionary")}, nil, nil).Label(i18n.T("Dictionary view"))
+			groupNote(c, i18n.T("Words come from your fixes or are added one by one, and help Voxt hear them too. The personal dictionary is what you write yourself, for the AI only. You can use both at once."))
+		})
 		if local.tab == dictNotesTab {
 			dictionaryNotesView(c, &state.Notes, actions, local, matches)
 		} else {
@@ -78,17 +83,14 @@ func dictionaryPage(c *ui.Context, state *dictionaryViewState, actions dictionar
 // dictionaryHeader is the page's bar: the search of the view shown, the list in use when there are several, everything rarer in the menu, and Add a word.
 func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions dictionaryActions, local *dictionaryLocalUI, termHits, noteHits int) {
 	t := c.Theme()
-	title, sub := i18n.T("Dictionary"), i18n.T("Voxt learns your names and terms from your fixes, so they’re typed right")
+	sub := i18n.T("Voxt learns your names and terms from your fixes, so they’re typed right")
 	if local.tab == dictNotesTab {
-		title, sub = i18n.T("Personal dictionary"), i18n.T("Rules for the language model in Markdown, such as when a spelling applies.")
+		sub = i18n.T("Rules for the language model in Markdown, such as when a spelling applies.")
 	}
-	topBar(c, title, sub, func() {
+	topBar(c, i18n.T("Dictionary"), sub, func() {
 		if local.tab == dictNotesTab {
 			local.notesFind.count(c, local.notesQuery, noteHits)
 			local.notesFind.field(c, "dict-notes-find", &local.notesQuery, i18n.T("Find in the personal dictionary"), px(t, 190)).Label(i18n.T("Search personal dictionary"))
-			if ui.Button(c.Key("dict-words"), i18n.T("Back to words")).Shrink(0).Clicked() {
-				local.tab = dictTermsTab
-			}
 			return
 		}
 		empty := len(state.Terms) == 0 && strings.TrimSpace(state.ListFor) == "" && local.query == ""
@@ -132,9 +134,6 @@ func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions diction
 				actions.openDictionaryModels()
 			}
 			menu.Separator()
-			if menu.Item(i18n.T("Personal dictionary…")).Chosen() {
-				local.tab = dictNotesTab
-			}
 			if menu.Item(i18n.T("Dictionary settings…")).Chosen() {
 				local.settingsOpen = true
 			}
@@ -232,7 +231,11 @@ func dictEmpty(c *ui.Context, state *dictionaryViewState, actions dictionaryActi
 		})
 		return
 	}
-	emptyState(c, icons.LineBook, i18n.T("No words yet"), i18n.T("Fix a word right after Voxt types it, or add the names and terms you use"), func() {
+	sub := i18n.T("Fix a word right after Voxt types it, or add the names and terms you use")
+	if state.Notes.InUse {
+		sub = i18n.T("Your personal dictionary is in use. Words you add here are used with it")
+	}
+	emptyState(c, icons.LineBook, i18n.T("No words yet"), sub, func() {
 		if primaryButton(c.Key("dict-empty-add"), i18n.T("Add a word")).Clicked() {
 			actions.openDictionaryTerm("")
 		}

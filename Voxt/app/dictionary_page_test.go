@@ -374,7 +374,7 @@ func TestDictionaryNotes(t *testing.T) {
 	seedTerms(t, a)
 	a.loadDict()
 	frames(tt)
-	chooseDictionaryMenuItem(t, tt, "Personal dictionary…")
+	clickControl(t, tt, "Personal dictionary")
 	if !has(tt, "Add to the language model prompt") || has(tt, "Search dictionary") {
 		t.Fatalf("not the notes view: %q", firstTexts(tt))
 	}
