@@ -1653,8 +1653,12 @@ PORT_LABEL = ReplayDefect(
 )
 
 
-def replay_cases(root: Path, count: int = CASE_COUNT) -> Path:
-    """Frozen cases with a performance and a port defect each, as a cases directory with its manifest."""
+def replay_cases(
+    root: Path,
+    count: int = CASE_COUNT,
+    labels: list[ReplayDefect] | None = None,
+) -> Path:
+    """Frozen cases with a performance and a port defect each, or these labels, as a cases directory with its manifest."""
     cases = [
         ReplayCase(
             sample_id=f"case-{i:02d}",
@@ -1662,7 +1666,9 @@ def replay_cases(root: Path, count: int = CASE_COUNT) -> Path:
             base_commit_sha="a" * 40,
             head_commit_sha="b" * 40,
             review_cutoff_time=datetime(2026, 12, 1, tzinfo=timezone.utc),
-            labeled_defects=[PERFORMANCE_LABEL, PORT_LABEL],
+            labeled_defects=(
+                labels if labels is not None else [PERFORMANCE_LABEL, PORT_LABEL]
+            ),
             ignored_rule_ids=["CONTRIBUTOR_CHECKLIST"],
         )
         for i in range(count)
@@ -1702,8 +1708,13 @@ def write_replay_run(
     model_performance: set[int],
     model_port: set[int],
     unattributed: set[int] | None = None,
+    undecided: set[int] | None = None,
+    false_positives: set[int] | None = None,
 ) -> Path:
-    """A saved replay run: the audit's performance finding leads (marked introduced), the model's findings follow and name the run."""
+    """A saved replay run: the audit's performance finding leads (marked introduced), the model's findings follow and name the run.
+
+    An undecided finding sits on the port label's line but describes something else; a false positive sits on no label.
+    """
     cases_path = root / "replay_cases"
     run = root / name
     rows = []
@@ -1754,6 +1765,28 @@ def write_replay_run(
                     )
                 ]
                 if i in (unattributed or set())
+                else []
+            ),
+            *(
+                [
+                    review_finding(
+                        "DOCS_MATCH_CODE",
+                        5,
+                        f"This paragraph repeats the previous one word for word ({name}).",
+                    )
+                ]
+                if i in (undecided or set())
+                else []
+            ),
+            *(
+                [
+                    review_finding(
+                        "OTHER",
+                        40,
+                        f"Unrelated wording about caching layers ({name}).",
+                    )
+                ]
+                if i in (false_positives or set())
                 else []
             ),
         ]
@@ -2013,3 +2046,169 @@ def test_views_and_rescore_record_what_the_gate_compares(tmp_path: Path) -> None
                 [other],
                 "held_out",
             )
+
+
+STYLE_NIT = ReplayDefect(
+    defect_id="heading",
+    rule_id="STYLE",
+    file_path=GUIDE,
+    line_start=20,
+    line_end=20,
+    kind="nit",
+    note="The heading is in title case where the style asks for sentence case.",
+)
+SKIPPED_LABEL = ReplayDefect(
+    defect_id="anchor",
+    rule_id="LINKS",
+    file_path=GUIDE,
+    line_start=30,
+    line_end=30,
+    kind="skip",
+    note="The anchor link works only on the rendered site.",
+)
+
+
+def views_of(root: Path, name: str, output_name: str, *extra: str) -> Path:
+    """views on one saved run with evidence-v2; returns its output directory."""
+    output = root / output_name
+    assert (
+        main(
+            [
+                "views",
+                "--cases",
+                str(root / "replay_cases"),
+                "--run",
+                str(root / name),
+                "--scoring",
+                "evidence-v2",
+                *extra,
+                "--output-directory",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    return output
+
+
+def gate_of(root: Path, scored: list[Path]) -> dict[str, object]:
+    """The gate on views outputs, the first two the current version; returns gate.json."""
+    arguments = ["gate", "--cases", str(root / "replay_cases")]
+    for role, directory in zip(("baseline", "baseline", "candidate"), scored):
+        arguments += [f"--{role}-run", str(directory)]
+    assert main([*arguments, "--output-directory", str(root / "gate")]) == 0
+    return json.loads((root / "gate" / "gate.json").read_text(encoding="utf-8"))
+
+
+def test_the_gate_reads_the_labels_and_credited_counts_views_writes(
+    tmp_path: Path,
+) -> None:
+    """From saved runs through views to the gate: the recall denominator holds the defects only, never a nit or a skipped label, and the credited counts take each undecided match out of the false positives."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, STYLE_NIT, SKIPPED_LABEL])
+    for name, prompt, caught, undecided, false_positives in (
+        ("a1", "p-a", set(range(8)), {8, 9}, {10}),
+        ("a2", "p-a", set(range(8)), {8, 9}, {10}),
+        ("c1", "p-b", set(range(12)), {12}, {13, 14}),
+    ):
+        write_replay_run(
+            tmp_path,
+            name,
+            prompt,
+            set(),
+            set(),
+            caught,
+            undecided=undecided,
+            false_positives=false_positives,
+        )
+
+    scored = [views_of(tmp_path, name, f"{name}-views") for name in ("a1", "a2", "c1")]
+    saved = gate_of(tmp_path, scored)
+
+    rows = json.loads((scored[2] / "views.json").read_text(encoding="utf-8"))["cases"]
+    assert {tuple(row["labeled"]) for row in rows} == {("port",)}
+    assert saved["labeled_defect_count"] == 20
+    counts = {
+        name: (
+            scenario["caught_defects"]["baseline_counts"],  # type: ignore[index]
+            scenario["caught_defects"]["candidate_counts"],  # type: ignore[index]
+            scenario["false_positives"]["baseline_counts"],  # type: ignore[index]
+            scenario["false_positives"]["candidate_counts"],  # type: ignore[index]
+        )
+        for name, scenario in saved["scenarios"].items()  # type: ignore[union-attr]
+    }
+    assert counts == {
+        "strict": ([8, 8], [12], [3, 3], [3]),
+        "all_undecided_credited": ([10, 10], [13], [1, 1], [2]),
+        "only_baseline_credited": ([10, 10], [12], [1, 1], [3]),
+        "only_candidate_credited": ([8, 8], [13], [3, 3], [2]),
+    }
+    assert saved["scenarios"]["strict"]["recall_gain"] == 0.2  # type: ignore[index]
+    assert (saved["verdict"], saved["undecided_count"]) == ("needs_human", 5)
+
+
+def test_groups_nobody_confirmed_leave_the_runs_comparable(tmp_path: Path) -> None:
+    """Only confirmed groups merge findings, so candidate and rejected groups must neither change the recorded groups fingerprint nor make the gate refuse runs scored without them."""
+    replay_cases(tmp_path)
+    for name, prompt, caught in (
+        ("a1", "p-a", set(range(8))),
+        ("a2", "p-a", set(range(6)) | {8, 9}),
+        ("c1", "p-b", set(range(14))),
+    ):
+        write_replay_run(tmp_path, name, prompt, set(), set(range(15)), caught)
+    confirmed = {
+        "group_id": "g1",
+        "sample_id": "case-01",
+        "head_commit_sha": "b" * 40,
+        "finding_ids": ["f-2", "f-3"],
+        "status": "confirmed",
+        "decided_by": "maintainer",
+    }
+    unconfirmed = [
+        {**confirmed, "group_id": "g2", "status": "candidate"},
+        {**confirmed, "group_id": "g3", "status": "rejected"},
+    ]
+    files = {}
+    for name, groups in (
+        ("confirmed", [confirmed]),
+        ("confirmed and unconfirmed", [confirmed, *unconfirmed]),
+        ("unconfirmed", unconfirmed),
+    ):
+        files[name] = tmp_path / f"{name.replace(' ', '-')}.json"
+        files[name].write_text(json.dumps(groups), encoding="utf-8")
+
+    def recorded(directory: Path) -> object:
+        views = json.loads((directory / "views.json").read_text(encoding="utf-8"))
+        return views["run_configuration"]["duplicate_groups_sha256"]
+
+    with_confirmed, with_both = (
+        views_of(
+            tmp_path,
+            "c1",
+            f"c1-{name.replace(' ', '-')}",
+            "--duplicates",
+            str(files[name]),
+        )
+        for name in ("confirmed", "confirmed and unconfirmed")
+    )
+    assert recorded(with_confirmed) == recorded(with_both) is not None
+    scored = [
+        views_of(tmp_path, "a1", "a1-views", "--duplicates", str(files["unconfirmed"])),
+        views_of(tmp_path, "a2", "a2-views"),
+        views_of(tmp_path, "c1", "c1-views"),
+    ]
+    assert recorded(scored[0]) is None
+    saved = gate_of(tmp_path, scored)
+    assert saved["fingerprints"]["duplicate_groups_sha256"] is None  # type: ignore[index]
+
+
+def test_runs_that_list_other_labels_for_a_case_are_refused(tmp_path: Path) -> None:
+    """Runs that agree on the dataset fingerprint can still list other labels for a case, for example views outputs written by another version of the tool; such runs must not be paired."""
+    baseline, _ = view_runs(tmp_path / "views", set(range(10)))
+    directory = tmp_path / "relabeled"
+    shutil.copytree(tmp_path / "views" / "c", directory)
+    saved = json.loads((directory / "views.json").read_text(encoding="utf-8"))
+    saved["cases"][3]["labeled"] = ["defect-3", "nit-3"]
+    (directory / "views.json").write_text(json.dumps(saved), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="case-03: a1 and relabeled pin different"):
+        decide_gate(baseline, [load_view_run(directory)], "held_out")

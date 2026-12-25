@@ -879,6 +879,90 @@ def test_views_list_stale_decisions_as_rescore_does(tmp_path: Path) -> None:
     assert len(views.stale_match_decisions) == 1
 
 
+def test_views_list_every_stale_decision_rescore_lists_whatever_model_only_scores(
+    tmp_path: Path,
+) -> None:
+    """views.json must list the stale decisions of every finding rescore scores, also those on an audit finding model_only leaves out of scope and in a case model_only excludes."""
+    port, flag, _ = STALE_GROUP_FINDINGS
+    audit = audit_pe()
+    unattributed = finding("OTHER", 60, "Another remark.", relation="worsened")
+    cases = [make_case(name, labels=PORT_AND_FLAG) for name in ("s", "u")]
+    run = write_run(
+        tmp_path / "run",
+        [
+            (
+                make_case("s", labels=[*PORT_AND_FLAG, FLAG_OLD]),
+                make_report([audit, port, flag]),
+            ),
+            (
+                make_case("u", labels=[*PORT_AND_FLAG, FLAG_OLD]),
+                make_report([flag, unattributed]),
+            ),
+        ],
+    )
+    decisions = {
+        ("s", HEAD): {finding_key(audit): "flag-old", finding_key(flag): "flag-old"},
+        ("u", HEAD): {finding_key(flag): "flag-old"},
+    }
+
+    views = score_views(cases, run, THRESHOLDS, EVIDENCE_V2, decisions=decisions)
+    rescore_run(
+        cases,
+        run,
+        tmp_path / "rescored",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decisions,
+    )
+
+    coverage = json.loads(
+        (tmp_path / "rescored/coverage.json").read_text(encoding="utf-8")
+    )
+    assert views.stale_match_decisions == coverage["stale_match_decisions"]
+    assert sorted(
+        (entry["sample_id"], entry["finding_id"])
+        for entry in views.stale_match_decisions
+    ) == sorted(
+        [("s", finding_key(audit)), ("s", finding_key(flag)), ("u", finding_key(flag))]
+    )
+
+
+def test_audit_only_keeps_a_case_with_a_finding_of_unknown_source(
+    tmp_path: Path,
+) -> None:
+    """Only model_only leaves a case with a finding of unknown source out as a whole; audit_only scores the audit's findings of that case as it always did."""
+    case = make_case("s")
+    audit = audit_pe()
+    run = write_run(
+        tmp_path / "run",
+        [
+            (
+                case,
+                raw_report(
+                    [
+                        audit,
+                        model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
+                        model("OTHER", 60, "Unrelated remark."),
+                    ],
+                    [None, None, "someone"],
+                ),
+            )
+        ],
+    )
+
+    result = score_views([case], run, THRESHOLDS, LINES_V1)
+
+    views = result.cases[0]["views"]  # type: ignore[index]
+    assert set(views["model_only"]) == {"excluded", "unknown_source"}
+    assert (views["audit_only"]["matched"], views["audit_only"]["missed"]) == (
+        [],
+        ["port"],
+    )
+    assert views["audit_only"]["false_positive_ids"] == [finding_key(audit)]
+    audit_only = figure(result.figures, "audit_only", "held_out")
+    assert audit_only.excluded_by_reason == {"no audit labels": 1}
+
+
 GROUP_MEMBERS = {
     "caught": model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
     # Decided as flag-old, a label the case no longer has.
