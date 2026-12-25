@@ -1447,11 +1447,12 @@ def write_match_files(results: list[CaseResult], output_directory: Path) -> None
             else:
                 finding = finding_by_id[record.finding_id]
             candidate_ids = [c.defect_id for c in record.candidates]
-            # A decision on a replaced label is asked again with the label that replaced it in view.
+            # A decision on a replaced label is asked again with the labels that replaced it in view, those the case scores: one now skip needs adjudicating again itself.
             shown_ids = candidate_ids + [
                 defect_id
                 for defect_id in replaced_by.get(record.stale_decision or "", [])
                 if defect_id not in candidate_ids
+                and label_by_id[defect_id].kind in ("defect", "nit")
             ]
             question = MatchQuestion(
                 sample_id=result.case.sample_id,

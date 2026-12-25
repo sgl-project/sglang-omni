@@ -901,6 +901,47 @@ def test_a_re_answered_decision_on_a_replaced_label_names_the_new_label(
     ]
 
 
+@pytest.mark.parametrize(
+    ("kind", "shown"),
+    [("defect", ["flag-new"]), ("nit", ["flag-new"]), ("skip", [])],
+)
+def test_a_stale_question_offers_only_replacing_labels_the_case_scores(
+    tmp_path: Path, kind: str, shown: list[str]
+) -> None:
+    """The question for a decision on a retired label offered the label that replaced it also when that label was now skip, an answer that left the decision stale again and the finding asked once more."""
+    case = make_case("a" * 40, "b" * 40, defects=FLAG_DEFECT)
+    run = synthetic_run(tmp_path / "run", case)
+    replacing = flag_label("flag-new", kind=kind, note=OTHER_NOTE, replaces=["flag"])
+    replaced = case.model_copy(update={"labeled_defects": [*PORT_ONLY, replacing]})
+
+    rescore_run(
+        [replaced],
+        run,
+        tmp_path / "asked",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decide(case, "flag"),
+    )
+
+    questions = read_json(tmp_path / "asked/undecided.json")
+    assert isinstance(questions, list)
+    [question] = questions
+    assert question["stale_reason"] == "label flag was replaced by flag-new"
+    assert [label["defect_id"] for label in question["labels"]] == shown
+    # Every label the question shows is an answer that settles the finding.
+    for label_id in shown:
+        answered = rescore_run(
+            [replaced],
+            run,
+            tmp_path / f"answered-{label_id}",
+            THRESHOLDS,
+            scoring=EVIDENCE_V2,
+            decisions=decide(case, label_id),
+        )
+        assert answered.results[0].stale_match_decisions() == []
+        assert answered.results[0].undecided == []
+
+
 # A person's decision outranks a judge verdict on the same finding, also once
 # the decision is stale; every saved verdict and decision stays on record.
 
