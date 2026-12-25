@@ -25,17 +25,6 @@ namespace cosyvoice3 {
 
 namespace mx = mlx::core;
 
-mx::array SampleScaledLogits(const mx::array &scaled_logits,
-                             const mx::array &random_key) {
-  // A large common offset at low temperatures can round away Gumbel noise.
-  const mx::array maximum = mx::max(scaled_logits);
-  const mx::array offset =
-      mx::where(mx::isfinite(maximum), maximum, mx::array(0.0f));
-  return mx::astype(mx::random::categorical(mx::subtract(scaled_logits, offset),
-                                            -1, random_key),
-                    mx::int32);
-}
-
 namespace {
 
 const std::string kSpeakerWeightPrefix = "campplus.";
@@ -1058,7 +1047,10 @@ public:
       return mx::astype(mx::argmax(row), mx::int32);
     } else {
     }
-    const mx::array scaled = mx::divide(row, mx::array(options_.temperature));
+    // Note (XXXXRT666): centered, as a low temperature gives the scores a
+    // shared offset that rounds the Gumbel noise away.
+    const mx::array scores = mx::divide(row, mx::array(options_.temperature));
+    const mx::array scaled = mx::subtract(scores, mx::max(scores));
     // Note (Jiaxin Deng): top-k and top-p both cut the sorted probabilities
     // of the whole row, as the CUDA sampler does.
     const mx::array order = mx::argsort(mx::negative(scaled));
@@ -1074,9 +1066,9 @@ public:
     } else {
     }
     const mx::array token = mx::astype(
-        mx::take(order,
-                 SampleScaledLogits(mx::where(keep, sorted, negative_infinity_),
-                                    NextKey())),
+        mx::take(order, mx::random::categorical(
+                            mx::where(keep, sorted, negative_infinity_), -1,
+                            NextKey())),
         mx::int32);
     // Note (yexiaodong): a speech token among the last ten is drawn again
     // from the whole distribution without it, as the reference sampler does
@@ -1085,9 +1077,11 @@ public:
         mx::logical_and(mx::less(token, mx::array(kSpeechTokenSize)),
                         mx::any(mx::equal(recent, token)));
     return mx::where(is_repeated,
-                     SampleScaledLogits(mx::where(mx::equal(vocabulary_, token),
-                                                  negative_infinity_, scaled),
-                                        NextKey()),
+                     mx::astype(mx::random::categorical(
+                                    mx::where(mx::equal(vocabulary_, token),
+                                              negative_infinity_, scaled),
+                                    -1, NextKey()),
+                                mx::int32),
                      token);
   }
 

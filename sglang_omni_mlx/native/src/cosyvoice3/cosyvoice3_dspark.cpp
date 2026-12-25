@@ -256,7 +256,12 @@ std::pair<mx::array, mx::array> CosyVoice3DSparkDraft::ProposeBlock(
     } else {
       const auto [carried, drawn] = mx::random::split(random_key);
       random_key = carried;
-      previous = SampleScaledLogits(mx::divide(row, temperature), drawn);
+      // Centered as in the plain sampler; the verifier divides the same way.
+      const mx::array scores = mx::divide(row, temperature);
+      previous =
+          mx::astype(mx::random::categorical(
+                         mx::subtract(scores, mx::max(scores)), -1, drawn),
+                     mx::int32);
     }
     proposed_steps.push_back(mx::reshape(previous, {1}));
     if (step + 1 < proposal_count && options.repetition_penalty != 1.0f) {
