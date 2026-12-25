@@ -190,7 +190,6 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
                 server,
                 DESKTOP=False,
                 FRONT_WS="",
-                TTS_BASE_URL=SPEECH_URL,
             )
         )
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.respond))
@@ -903,11 +902,3 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
                 await self.finish_stream()
         assert len(self.requests) == 2
         assert all("Authorization" not in request.headers for request in self.requests)
-
-    async def test_native_client_is_rejected_before_startup(self) -> None:
-        with (
-            patch.object(server, "NATIVE_CLIENT", True),
-            pytest.raises(RuntimeError, match="leave --tts-base-url unset"),
-        ):
-            async with server.lifespan(server.app):
-                pytest.fail("Native playback was accepted")
