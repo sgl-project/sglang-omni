@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -98,6 +99,13 @@ func (s *Session) open() error {
 		"cwd": s.cfg.Dir, "provider": provider, "model": model,
 		"approvalRequests": true, "capabilities": map[string]any{"userQuestions": true},
 	})
+	// The SDK can finish initialization even if a plugin failed to load.
+	// Check before resuming a conversation or sending any user text.
+	if err == nil && runtime.GOOS == "darwin" {
+		if reply, e := p.plugin(2*time.Second, "privacy", "", ""); e != nil || !reply.OK {
+			err = errors.New("task file protection is unavailable")
+		}
+	}
 	id := s.Snapshot().ID
 	switch {
 	case err != nil:
@@ -199,6 +207,11 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 	}
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return "", "", err
+	}
+	if runtime.GOOS == "darwin" {
+		if err := writePrivatePaths(dir); err != nil {
+			return dir, patch, err
+		}
 	}
 	code := filepath.Join(dir, "index.mjs")
 	patch = filepath.Join(dir, "patch.yml")

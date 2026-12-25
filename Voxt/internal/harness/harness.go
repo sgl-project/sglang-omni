@@ -44,7 +44,8 @@ type Config struct {
 	ID string
 
 	// Approve: dsh writes in Dir only and asks for the rest (Ask.Step).
-	// Without it dsh may do whatever the user's account can, and asks for
+	// Both settings keep the Mac guards for private files.
+	// Without Approve dsh can write outside Dir and asks for
 	// nothing.
 	Approve  bool
 	Computer bool // Offer the optional macOS accessibility tool.
