@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import subprocess
@@ -11,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.docs_review.evaluate import EvaluationThresholds
+from scripts.docs_review.adjudicate import Judgement
+from scripts.docs_review.evaluate import EvaluationThresholds, evaluate_samples
 from scripts.docs_review.matching import (
     EVIDENCE_V2,
     LINES_V1,
@@ -26,6 +28,7 @@ from scripts.docs_review.replay import (
     rescore_run,
     reviewer_dirty_files,
     run_replay,
+    score_report,
 )
 from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_replay import (
@@ -315,6 +318,7 @@ def test_a_judge_verdict_on_a_changed_label_stays_a_false_positive(
                 "verdict": "same_defect",
                 "defect_id": "flag",
                 "judge_reason": "same flag",
+                "reason_code": "target_invalid",
                 "stale_reason": stale_reason,
             }
         ]
@@ -448,13 +452,8 @@ def test_a_stale_decision_is_not_matched_to_another_label_by_the_rule(
     assert without_decision.results[0].matched == ["flag-moved", "port"]
 
 
-def synthetic_run(
-    root: Path,
-    case: ReplayCase,
-    judgements: dict[str, dict[str, object]] | None = None,
-) -> Path:
-    """A saved run of one complete review of the port and flag findings, as replay writes it, with no repository or model."""
-    report = Report(
+def complete_report(case: ReplayCase, findings: list[Finding]) -> Report:
+    return Report(
         advisory=True,
         execution="complete",
         outcome="findings",
@@ -466,12 +465,21 @@ def synthetic_run(
         head_commit_sha=case.head_commit_sha,
         merge_base_commit_sha=case.base_commit_sha,
         reviewed_paths=[GUIDE],
-        findings=[PORT_FINDING, FLAG_FINDING],
+        findings=findings,
         check_results=[],
         author_confirmation="",
         usage_cost_cents=0,
         incomplete_reason="",
     )
+
+
+def synthetic_run(
+    root: Path,
+    case: ReplayCase,
+    judgements: dict[str, dict[str, object]] | None = None,
+) -> Path:
+    """A saved run of one complete review of the port and flag findings, as replay writes it, with no repository or model."""
+    report = complete_report(case, [PORT_FINDING, FLAG_FINDING])
     (root / case.sample_id).mkdir(parents=True)
     (root / case.sample_id / "report.json").write_text(
         report.model_dump_json(indent=2), encoding="utf-8"
@@ -891,6 +899,459 @@ def test_a_re_answered_decision_on_a_replaced_label_names_the_new_label(
     assert [r["reason"] for r in written["replaced_decisions"]] == [
         "the earlier decision is stale: label flag was replaced by flag-new"
     ]
+
+
+# A person's decision outranks a judge verdict on the same finding, also once
+# the decision is stale; every saved verdict and decision stays on record.
+
+FLAG_OLD = ReplayDefect(
+    defect_id="flag-old",
+    rule_id="DOCS_MATCH_CODE",
+    file_path=GUIDE,
+    line_start=14,
+    line_end=14,
+    note=FLAG_NOTE,
+)
+AT_DECISION = [*FLAG_DEFECT, FLAG_OLD]
+SAME_PORT = {"verdict": "same_defect", "defect_id": "port", "reason": "same port"}
+REAL = {"verdict": "real_defect", "defect_id": None, "reason": "a real problem"}
+VERDICTS: dict[str, dict[str, object]] = {
+    "same flag": SAME_FLAG,
+    "same port": SAME_PORT,
+    "same flag-old": {
+        "verdict": "same_defect",
+        "defect_id": "flag-old",
+        "reason": "same flag-old",
+    },
+    "real": REAL,
+    "not": {"verdict": "not_a_defect", "defect_id": None, "reason": "wrong claim"},
+    "unjudged": {
+        "verdict": "unjudged",
+        "defect_id": None,
+        "reason": "judge request failed",
+    },
+}
+STALE = "a person's decision on the finding is stale ({}); it stays a false positive until a person decides it again"
+
+
+@pytest.mark.parametrize(
+    ("now", "decision", "strict", "reason", "stale_decision"),
+    [
+        pytest.param(
+            FLAG_DEFECT,
+            "flag-old",
+            (1, 1, 1),
+            STALE.format("label flag-old is not in the case"),
+            "label flag-old is not in the case",
+            id="stale, label deleted",
+        ),
+        pytest.param(
+            [*FLAG_DEFECT, FLAG_OLD.model_copy(update={"kind": "skip"})],
+            "flag-old",
+            (1, 1, 1),
+            STALE.format("label flag-old is now skip"),
+            "label flag-old is now skip",
+            id="stale, label now skip",
+        ),
+        pytest.param(
+            [
+                *FLAG_DEFECT,
+                flag_label("flag-new", note=OTHER_NOTE, replaces=["flag-old"]),
+            ],
+            "flag-old",
+            (1, 1, 2),
+            STALE.format("label flag-old was replaced by flag-new"),
+            "label flag-old was replaced by flag-new",
+            id="stale, label replaced",
+        ),
+        pytest.param(
+            AT_DECISION,
+            "none",
+            (1, 1, 2),
+            "a person decided the finding reports no label; that decision scores it",
+            None,
+            id="valid none",
+        ),
+        pytest.param(
+            AT_DECISION,
+            "flag-old",
+            (2, 0, 1),
+            "a person decided the finding reports flag-old; that decision scores it",
+            None,
+            id="valid label",
+        ),
+    ],
+)
+def test_a_person_decision_outranks_every_saved_verdict(
+    tmp_path: Path,
+    now: list[ReplayDefect],
+    decision: str,
+    strict: tuple[int, int, int],
+    reason: str,
+    stale_decision: str | None,
+) -> None:
+    """A saved verdict used to score a finding a person had decided: over a valid none, and again as soon as the person's decision went stale, while the verdict on a finding the decision credited was dropped from the rescored run."""
+    case = make_case("a" * 40, "b" * 40, defects=AT_DECISION)
+    relabeled = case.model_copy(update={"labeled_defects": now})
+    for name, verdict in VERDICTS.items():
+        run = synthetic_run(tmp_path / name / "run", case, {FLAG_KEY: verdict})
+        out = tmp_path / name / "out"
+
+        rescore_run(
+            [relabeled],
+            run,
+            out,
+            THRESHOLDS,
+            scoring=EVIDENCE_V2,
+            decisions=decide(case, decision),
+        )
+
+        evaluation = read_json(out / "evaluation.json")
+        coverage = read_json(out / "coverage.json")
+        rows = read_json(out / "cases.json")
+        assert isinstance(evaluation, dict) and isinstance(coverage, dict)
+        assert isinstance(rows, list)
+        # The judged figures follow the person, whatever the verdict says.
+        assert figures(evaluation["total"]) == strict, name
+        assert figures(evaluation["judged"]["total"]) == strict, name
+        # One entry per verdict; the person wins over a verdict whose own label is gone too.
+        assert [
+            (e["finding_id"], e["reason_code"], e["stale_reason"])
+            for e in coverage["stale_judgements"]
+        ] == [(FLAG_KEY, "suspended_by_decision", reason)], name
+        assert rows[0]["judgements"] == {FLAG_KEY: verdict}, name
+        assert [e["stale_reason"] for e in coverage["stale_match_decisions"]] == (
+            [] if stale_decision is None else [stale_decision]
+        ), name
+
+
+def test_rescoring_a_rescore_scores_as_rescoring_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rescore kept only the verdicts of findings still unmatched, so a rescore of its output lost the others and could score unlike a rescore of the run."""
+    monkeypatch.setattr("scripts.docs_review.replay.checkout_commit_sha", lambda: None)
+    case = make_case("a" * 40, "b" * 40, defects=FLAG_DEFECT)
+    port_key = finding_key(PORT_FINDING)
+    run = synthetic_run(tmp_path / "run", case, {FLAG_KEY: SAME_FLAG, port_key: REAL})
+    labels_now = {"defect": FLAG_DEFECT, "nit": FLAG_NIT, "replaced": FLAG_REPLACED}
+    states = list(itertools.product(labels_now, (None, "flag", "none")))
+    scored = (
+        "evaluation.json",
+        "cases.json",
+        "matches.json",
+        "undecided.json",
+        "dataset.json",
+        "replay.md",
+    )
+
+    def rescore_into(name: str, source: Path, state: tuple[str, str | None]) -> Path:
+        relabeled = case.model_copy(update={"labeled_defects": labels_now[state[0]]})
+        rescore_run(
+            [relabeled],
+            source,
+            tmp_path / name,
+            THRESHOLDS,
+            scoring=EVIDENCE_V2,
+            decisions=None if state[1] is None else decide(case, state[1]),
+        )
+        return tmp_path / name
+
+    def coverage_without_origin(directory: Path) -> object:
+        coverage = read_json(directory / "coverage.json")
+        assert isinstance(coverage, dict)
+        coverage.pop("rescored_from")
+        return coverage
+
+    once = {
+        state: rescore_into(f"once-{n}", run, state) for n, state in enumerate(states)
+    }
+    for n, state in enumerate(states):
+        again = rescore_into(f"again-{n}", run, state)
+        for name in (*scored, "coverage.json", "baseline.json"):
+            assert (again / name).read_bytes() == (once[state] / name).read_bytes(), (
+                state,
+                name,
+            )
+    for (m, earlier), (n, state) in itertools.product(enumerate(states), repeat=2):
+        chained = rescore_into(f"chained-{m}-{n}", once[earlier], state)
+        for name in scored:
+            assert (chained / name).read_text(encoding="utf-8") == (
+                once[state] / name
+            ).read_text(encoding="utf-8"), (earlier, state, name)
+        assert coverage_without_origin(chained) == coverage_without_origin(
+            once[state]
+        ), (earlier, state)
+
+
+# The small domain of the next test: two labels, each a defect, a nit, a skip,
+# deleted, or replaced by a new defect no finding reports; the flag finding
+# lies off every label with flag's wording, the port finding on port's line
+# with its wording; each finding may carry a decision and a verdict.
+LABEL_STATES = ("defect", "nit", "skip", "deleted", "replaced")
+DECISION_CHOICES = (None, "port", "flag", "none")
+VERDICT_CHOICES = (None, "same port", "same flag", "real", "not")
+PORT_KEY = finding_key(PORT_FINDING)
+
+
+def labels_in(states: dict[str, str]) -> list[ReplayDefect]:
+    built = []
+    for defect_id, line, note in (("port", 5, PORT_NOTE), ("flag", 12, FLAG_NOTE)):
+        state = states[defect_id]
+        if state == "replaced":
+            built.append(
+                ReplayDefect(
+                    defect_id=f"{defect_id}-new",
+                    rule_id="DOCS_MATCH_CODE",
+                    file_path=GUIDE,
+                    line_start=line + 30,
+                    line_end=line + 30,
+                    note=OTHER_NOTE,
+                    replaces=[defect_id],
+                )
+            )
+        elif state != "deleted":
+            built.append(
+                ReplayDefect(
+                    defect_id=defect_id,
+                    rule_id="DOCS_MATCH_CODE",
+                    file_path=GUIDE,
+                    line_start=line,
+                    line_end=line,
+                    kind=state,  # type: ignore[arg-type]
+                    note=note,
+                )
+            )
+        else:
+            pass
+    return built
+
+
+def verdict_of(choice: str) -> Judgement:
+    if choice.startswith("same "):
+        return Judgement(verdict="same_defect", defect_id=choice[5:], reason=choice)
+    elif choice == "real":
+        return Judgement(verdict="real_defect", reason=choice)
+    else:
+        return Judgement(verdict="not_a_defect", reason=choice)
+
+
+def expected_scores(
+    states: dict[str, str],
+    decisions: dict[str, str],
+    verdicts: dict[str, str],
+    order: list[str],
+) -> tuple[object, ...]:
+    """What the confirmed rules give on the small domain, worked out from the states alone."""
+
+    def problem(label: str) -> str | None:
+        if states[label] in ("defect", "nit"):
+            return None
+        elif states[label] == "skip":
+            return f"label {label} is now skip"
+        elif states[label] == "replaced":
+            return f"label {label} was replaced by {label}-new"
+        else:
+            return f"label {label} is not in the case"
+
+    every_defect = {label for label, state in states.items() if state == "defect"} | {
+        f"{label}-new" for label, state in states.items() if state == "replaced"
+    }
+    outcome: dict[str, str] = {}
+    claims: dict[str, tuple[float, str]] = {}
+    for key in (FLAG_KEY, PORT_KEY):
+        decision = decisions.get(key)
+        if decision is None and key == PORT_KEY and states["port"] == "defect":
+            claims[key] = (1.0, "port")
+        elif decision is None and key == PORT_KEY and states["port"] == "nit":
+            outcome[key] = "neutral"
+        elif decision is None:
+            pass
+        elif decision == "none":
+            outcome[key] = "false_positive"
+        elif problem(decision) is not None:
+            outcome[key] = "stale"
+        elif states[decision] == "nit":
+            outcome[key] = "neutral"
+        else:
+            claims[key] = (2.0, decision)
+    matched: set[str] = set()
+    # A person's decision outweighs the wording, and equal claims go by finding id.
+    for key in sorted(claims, key=lambda k: (-claims[k][0], k)):
+        outcome[key] = "repeat" if claims[key][1] in matched else "caught"
+        matched.add(claims[key][1])
+    missed = every_defect - matched
+    outcome.setdefault(FLAG_KEY, "undecided" if "flag" in missed else "false_positive")
+    outcome.setdefault(PORT_KEY, "false_positive")
+    extra = [k for k in order if outcome[k] in ("false_positive", "undecided", "stale")]
+    caught = set(matched)
+    judged_false_positives = 0
+    for key in extra:
+        choice = None if key in decisions else verdicts.get(key)
+        label = choice[5:] if choice and choice.startswith("same ") else None
+        if label is not None and states[label] == "defect":
+            caught.add(label)
+        elif (label is not None and states[label] == "nit") or choice == "real":
+            pass
+        else:
+            judged_false_positives += 1
+    entries = []
+    for key in order:
+        choice, decision = verdicts.get(key), decisions.get(key)
+        label = choice[5:] if choice and choice.startswith("same ") else None
+        if choice is None:
+            continue
+        elif outcome[key] == "stale" and decision is not None:
+            entries.append(
+                (key, "suspended_by_decision", STALE.format(problem(decision)))
+            )
+        elif decision is not None:
+            named = "no label" if decision == "none" else decision
+            entries.append(
+                (
+                    key,
+                    "suspended_by_decision",
+                    f"a person decided the finding reports {named}; that decision scores it",
+                )
+            )
+        elif key in extra and label is not None and problem(label) is not None:
+            entries.append((key, "target_invalid", problem(label)))
+        else:
+            pass
+    return (
+        (len(matched), len(extra), len(missed)),
+        sum(outcome[k] in ("undecided", "stale") for k in order),
+        (len(caught), judged_false_positives, len(every_defect - caught)),
+        entries,
+        [
+            (k, decisions[k], problem(decisions[k]))
+            for k in order
+            if outcome[k] == "stale"
+        ],
+    )
+
+
+def test_a_person_outranks_the_judge_on_every_small_case() -> None:
+    """Every combination of label state, decisions and verdicts on two findings, in both report orders, against the rules worked out independently.
+
+    Human authority: a decided finding scores as decided, whatever its verdict. No resurrection: a stale decision keeps its finding a false positive in both figures. No label counts twice. The report order changes no figure.
+    """
+    checked = 0
+    for port_state, flag_state in itertools.product(LABEL_STATES, repeat=2):
+        states = {"port": port_state, "flag": flag_state}
+        case = make_case("a" * 40, "b" * 40, defects=labels_in(states))
+        for flag_decision, port_decision in itertools.product(
+            DECISION_CHOICES, repeat=2
+        ):
+            decisions = {
+                key: decision
+                for key, decision in (
+                    (FLAG_KEY, flag_decision),
+                    (PORT_KEY, port_decision),
+                )
+                if decision is not None
+            }
+            results = {
+                tuple(finding_key(f) for f in order): score_report(
+                    case,
+                    complete_report(case, list(order)),
+                    EVIDENCE_V2,
+                    decisions=decisions,
+                )
+                for order in (
+                    (FLAG_FINDING, PORT_FINDING),
+                    (PORT_FINDING, FLAG_FINDING),
+                )
+            }
+            for flag_verdict, port_verdict in itertools.product(
+                VERDICT_CHOICES, repeat=2
+            ):
+                verdicts = {
+                    key: choice
+                    for key, choice in (
+                        (FLAG_KEY, flag_verdict),
+                        (PORT_KEY, port_verdict),
+                    )
+                    if choice is not None
+                }
+                seen = []
+                for order, result in results.items():
+                    result.judgements = {k: verdict_of(c) for k, c in verdicts.items()}
+                    judged_sample = result.judged_sample()
+                    strict = evaluate_samples([result.sample], THRESHOLDS)
+                    judged = evaluate_samples([judged_sample], THRESHOLDS)
+                    actual = (
+                        figures(strict.model_dump()),
+                        len(result.undecided),
+                        figures(judged.model_dump()),
+                        [
+                            (e["finding_id"], e["reason_code"], e["stale_reason"])
+                            for e in result.stale_judgements()
+                        ],
+                        [
+                            (e["finding_id"], e["decision"], e["stale_reason"])
+                            for e in result.stale_match_decisions()
+                        ],
+                    )
+                    context = (states, decisions, verdicts, order)
+                    assert actual == expected_scores(
+                        states, decisions, verdicts, list(order)
+                    ), context
+                    # No label is credited twice, by the matching or by a verdict.
+                    credited = [
+                        d.defect_id
+                        for d in judged_sample.predicted_defects
+                        if not d.defect_id.startswith("unlabeled-")
+                    ]
+                    assert len(credited) == len(set(credited)), context
+                    # A verdict on a decided finding changes nothing.
+                    result.judgements = {
+                        k: verdict_of(c)
+                        for k, c in verdicts.items()
+                        if k not in decisions
+                    }
+                    without = evaluate_samples([result.judged_sample()], THRESHOLDS)
+                    assert figures(without.model_dump()) == actual[2], context
+                    seen.append((actual[0], actual[1], actual[2], sorted(actual[3])))
+                    checked += 1
+                # The report order is not part of the contract.
+                assert seen[0] == seen[1], (states, decisions, verdicts)
+    assert (
+        checked
+        == len(LABEL_STATES) ** 2
+        * len(DECISION_CHOICES) ** 2
+        * len(VERDICT_CHOICES) ** 2
+        * 2
+    )
+
+
+def test_replay_md_names_set_aside_verdicts_and_stale_decisions(
+    tmp_path: Path,
+) -> None:
+    """replay.md used to count a verdict on a finding a person had decided as held for review, and said nothing of the person's stale decision."""
+    case = make_case("a" * 40, "b" * 40, defects=AT_DECISION)
+    run = synthetic_run(tmp_path / "run", case, {FLAG_KEY: REAL})
+
+    rescore_run(
+        [case.model_copy(update={"labeled_defects": FLAG_DEFECT})],
+        run,
+        tmp_path / "out",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decide(case, "flag-old"),
+    )
+
+    text = (tmp_path / "out/replay.md").read_text(encoding="utf-8")
+    assert (
+        f"- Stale decision: guide {FLAG_KEY}: flag-old, label flag-old is not in the case"
+        in text
+    )
+    assert (
+        f"- Verdict set aside: guide {FLAG_KEY}: "
+        + STALE.format("label flag-old is not in the case")
+        in text
+    )
+    assert "0 findings the judge called real unlabeled defects are held" in text
+    assert "1 verdicts are set aside because a person decided their findings" in text
 
 
 def test_a_replay_records_dirty_reviewer_files_and_a_rescore_keeps_them(

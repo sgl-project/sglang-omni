@@ -105,6 +105,12 @@ RULE_IDS = frozenset(
 )
 
 
+# Why a saved verdict does not score: the label it names is not scored any
+# more, or a person decided the finding, which wins when both apply.
+TARGET_INVALID = "target_invalid"
+SUSPENDED_BY_DECISION = "suspended_by_decision"
+
+
 class ReplayMaterial(BaseModel):
     """Text the reviewer may see, with the time it became available."""
 
@@ -213,11 +219,28 @@ class CaseResult:
     # What the review was given; None for a saved report that never recorded it.
     input_sha256: str | None = None
     match_records: list[MatchRecord] = field(default_factory=list)
-    # Judge verdicts on the extra findings, by finding key: same_defect
-    # (with the defect id), real_defect (held for human review),
-    # not_a_defect (a false positive) or unjudged (the judge failed).
-    # Empty without a judge.
+    # Judge verdicts by finding key: same_defect (with the defect id),
+    # real_defect (held for human review), not_a_defect (a false positive)
+    # or unjudged (the judge failed). Empty without a judge. Every verdict
+    # the run saved is kept, also on findings that no longer need it.
     judgements: dict[str, "Judgement"] = field(default_factory=dict)
+
+    def decided_records(self) -> dict[str, MatchRecord]:
+        """The match records of the findings a person decided, by finding id, whether the decision is still valid or stale."""
+        return {
+            record.finding_id: record
+            for record in self.match_records
+            if record.basis == "person" or record.stale_decision is not None
+        }
+
+    def scoring_judgements(self) -> dict[str, "Judgement"]:
+        """The verdicts the judged figures use: those on extra findings no person decided."""
+        decided = self.decided_records()
+        return {
+            key: self.judgements[key]
+            for key in (finding_key(finding) for finding in self.extra)
+            if key in self.judgements and key not in decided
+        }
 
     def judged_sample(self) -> EvaluationSample:
         """The sample with the judge's verdicts applied to the extra findings.
@@ -230,7 +253,10 @@ class CaseResult:
         strict status, so a failing judge cannot improve the judged figures.
         Nor can a stale verdict: one that names a label the case no longer
         scores (deleted, now skip, or replaced) keeps the finding a false
-        positive, and stale_judgements lists it for another look.
+        positive, and stale_judgements lists it for another look. A person's
+        decision outranks any verdict: a finding a person decided keeps its
+        strict status, a stale decision included, until a person decides it
+        again.
         """
         predicted = [
             d
@@ -240,9 +266,10 @@ class CaseResult:
         caught = {d.defect_id for d in predicted}
         defect_by_id = {d.defect_id: d for d in self.case.defects}
         nit_ids = {d.defect_id for d in self.case.nits}
+        scoring = self.scoring_judgements()
         unlabeled = 0
         for finding in self.extra:
-            judgement = self.judgements.get(finding_key(finding))
+            judgement = scoring.get(finding_key(finding))
             if (
                 judgement is not None
                 and judgement.verdict == "same_defect"
@@ -274,24 +301,48 @@ class CaseResult:
         return self.sample.model_copy(update={"predicted_defects": predicted})
 
     def stale_judgements(self) -> list[dict[str, object]]:
-        """same_defect verdicts on the extra findings that name a label the case no longer scores.
+        """The saved verdicts that do not score, each once, with a reason code.
 
-        The label was deleted, is now skip, or was replaced by a new label; a
-        downgrade to nit keeps the verdict, which then counts neither way. The
-        verdict itself is kept in the case summary; this says why it no
-        longer applies, so a person or the judge can look again.
+        suspended_by_decision: a person decided the finding (a label, none,
+        or a decision that is now stale), so the decision scores it and the
+        verdict does not; this code wins when both apply. target_invalid: a
+        same_defect verdict on an extra finding names a label the case no
+        longer scores (deleted, now skip, or replaced by a new label); a
+        downgrade to nit keeps the verdict, which then counts neither way.
+        The verdicts themselves stay in the case summary; this says why each
+        one does not apply, so a person or the judge can look again.
         """
+        decided = self.decided_records()
+        extra_ids = {finding_key(finding) for finding in self.extra}
         kind_by_id = {d.defect_id: d.kind for d in self.case.labeled_defects}
         replaced_by = label_replacements(self.case.labeled_defects)
         stale: list[dict[str, object]] = []
-        for finding in self.extra:
-            key = finding_key(finding)
+        for key in dict.fromkeys(finding_key(f) for f in self.report.findings):
             judgement = self.judgements.get(key)
-            if judgement is None or judgement.verdict != "same_defect":
+            record = decided.get(key)
+            reason: str | None
+            if judgement is None:
+                continue
+            elif record is not None and record.stale_decision is not None:
+                code = SUSPENDED_BY_DECISION
+                reason = (
+                    f"a person's decision on the finding is stale "
+                    f"({record.stale_reason}); it stays a false positive until a "
+                    "person decides it again"
+                )
+            elif record is not None:
+                code = SUSPENDED_BY_DECISION
+                reason = (
+                    "a person decided the finding reports "
+                    f"{record.defect_id or 'no label'}; that decision scores it"
+                )
+            elif key not in extra_ids or judgement.verdict != "same_defect":
                 continue
             elif judgement.defect_id:
+                code = TARGET_INVALID
                 reason = label_problem(judgement.defect_id, kind_by_id, replaced_by)
             else:
+                code = TARGET_INVALID
                 reason = "the verdict names no label"
             if reason is None:
                 continue
@@ -305,6 +356,7 @@ class CaseResult:
                     "verdict": judgement.verdict,
                     "defect_id": judgement.defect_id,
                     "judge_reason": judgement.reason,
+                    "reason_code": code,
                     "stale_reason": reason,
                 }
             )
@@ -1207,11 +1259,9 @@ def rescore_run(
         result.input_sha256 = (
             recorded_input if isinstance(recorded_input, str) else None
         )
-        result.judgements = {
-            key: judgement
-            for key, judgement in judgements.items()
-            if key in {finding_key(finding) for finding in result.extra}
-        }
+        # Every saved verdict, also on findings that no longer need it, so that
+        # scoring this output again equals scoring the run.
+        result.judgements = judgements
         write_case_output(output_directory / case.sample_id, result)
         results.append(result)
     output_directory.mkdir(parents=True, exist_ok=True)
@@ -1591,6 +1641,23 @@ def render_replay(
         lines.append("")
     else:
         pass
+    stale_decisions = [entry for r in complete for entry in r.stale_match_decisions()]
+    if stale_decisions:
+        lines.append(
+            f"{len(stale_decisions)} of the undecided findings carry a person's "
+            "decision that names a label the case no longer scores. They count as "
+            "false positives here and in the judged figures, and are asked again in "
+            "`undecided.json`:"
+        )
+        lines.append("")
+        lines.extend(
+            f"- Stale decision: {entry['sample_id']} {entry['finding_id']}: "
+            f"{entry['decision']}, {entry['stale_reason']}"
+            for entry in stale_decisions
+        )
+        lines.append("")
+    else:
+        pass
     lines.append(evaluation.limitation)
     lines.append("")
     lines.append("## Figures by split")
@@ -1609,9 +1676,14 @@ def render_replay(
     if judged_evaluation is not None and judged_by_split:
         held = sum(
             1
-            for r in results
-            for j in r.judgements.values()
+            for r in complete
+            for j in r.scoring_judgements().values()
             if j.verdict == "real_defect"
+        )
+        set_aside = sum(
+            entry["reason_code"] == SUSPENDED_BY_DECISION
+            for r in complete
+            for entry in r.stale_judgements()
         )
         unjudged = sum(
             finding_key(f) not in r.judgements
@@ -1651,10 +1723,16 @@ def render_replay(
                 )
         for r in complete:
             for entry in r.stale_judgements():
-                lines.append(
-                    f"- Stale verdict: {entry['sample_id']} {entry['finding_id']}: "
-                    f"{entry['stale_reason']}; it stays a false positive"
-                )
+                if entry["reason_code"] == SUSPENDED_BY_DECISION:
+                    lines.append(
+                        f"- Verdict set aside: {entry['sample_id']} "
+                        f"{entry['finding_id']}: {entry['stale_reason']}"
+                    )
+                else:
+                    lines.append(
+                        f"- Stale verdict: {entry['sample_id']} {entry['finding_id']}: "
+                        f"{entry['stale_reason']}; it stays a false positive"
+                    )
         lines.append("")
         lines.append(FIGURES_HEADER)
         lines.append("| --- | --- | --- | --- | --- | --- |")
@@ -1669,6 +1747,12 @@ def render_replay(
             f"{unjudged} findings have no verdict because the judge failed or never saw "
             "them; they stay false positives. The strict "
             "figures above remain the reference until a person confirms."
+            + (
+                f" {set_aside} verdicts are set aside because a person decided their "
+                "findings: the person's decision scores them, also while it is stale."
+                if set_aside
+                else ""
+            )
         )
         lines.append("")
     else:

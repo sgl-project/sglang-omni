@@ -401,6 +401,11 @@ class AblationComparison(BaseModel):
     unpaired_cases: dict[str, list[str]]
     # Per arm, the complete cases its view excludes and why; also in unpaired_cases.
     excluded_cases: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # Per arm, the decisions on its findings that name a label the case no longer
+    # scores, as views lists them; those findings count as false positives.
+    stale_match_decisions: dict[str, list[dict[str, object]]] = Field(
+        default_factory=dict
+    )
     case_deltas: list[CaseDelta]
     # Paired counts of cases that moved; no significance is claimed here.
     cases_with_more_caught: int
@@ -649,6 +654,8 @@ def compare_arms(
     scored = {}
     scoring_sources = {}
     rule_requirements = set()
+    split_cases = [c.sample_id for c in cases if split == "total" or c.split == split]
+    stale_decisions: dict[str, list[dict[str, object]]] = {}
     for name, run, sources in (
         ("baseline", baseline_run, baseline_sources),
         ("candidate", candidate_run, candidate_sources),
@@ -674,7 +681,11 @@ def compare_arms(
             str(row["sample_id"]): row["views"][view]  # type: ignore[index]
             for row in result.cases
         }
-    split_cases = [c.sample_id for c in cases if split == "total" or c.split == split]
+        stale_decisions[name] = [
+            entry
+            for entry in result.stale_match_decisions
+            if entry["sample_id"] in split_cases
+        ]
 
     def done(name: str, sample_id: str) -> bool:
         row = scored[name].get(sample_id)
@@ -767,6 +778,20 @@ def compare_arms(
         )
     else:
         pass
+    for name in ("baseline", "candidate"):
+        if stale_decisions[name]:
+            notes.append(
+                f"{len(stale_decisions[name])} stale decisions in the {name} arm name "
+                "a label the case no longer scores; their findings count as false "
+                "positives until a person decides them again: "
+                + "; ".join(
+                    f"{e['sample_id']} {e['finding_id']}: {e['decision']} "
+                    f"({e['stale_reason']})"
+                    for e in stale_decisions[name]
+                )
+            )
+        else:
+            pass
     baseline_leakage, baseline_records = leakage_problems(
         baseline_manifest, cases, baseline_run
     )
@@ -805,6 +830,7 @@ def compare_arms(
         confounds=confounds,
         unpaired_cases=unpaired,
         excluded_cases=excluded,
+        stale_match_decisions=stale_decisions,
         case_deltas=[
             d
             for d in deltas

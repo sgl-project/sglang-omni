@@ -22,7 +22,8 @@ without audit labels is reported as not computable, with the reason.
 
 Duplicate groups say which findings report one underlying issue. Only a
 group a person confirmed merges findings; a candidate group is listed and
-merges nothing.
+merges nothing. A member whose person's decision went stale is never merged
+away: it counts as a false positive until a person decides it again.
 
 Every view reports, beside its figures, how many cases of the dataset it
 declared, how many it scored and why it left the others out. The technical
@@ -318,10 +319,17 @@ def merge_confirmed_duplicates(
     """Findings to drop because a confirmed group already counts them: id -> the id that stands for the group.
 
     A group member that was credited (caught, repeat or neutral) stands for
-    the group; otherwise the first member in report order does, and the other
-    false positives of the group are dropped.
+    the group; otherwise a member whose person's decision is stale does, and
+    otherwise the first member in report order. The other false positives of
+    the group are dropped. A member whose decision is stale is never dropped:
+    the group was confirmed against labels that have changed since, so it
+    counts as a false positive and an undecided finding until a person
+    decides it again.
     """
     outcome_by_id = {r.finding_id: r.outcome for r in result.match_records}
+    stale_ids = {
+        r.finding_id for r in result.match_records if r.stale_decision is not None
+    }
     order = [finding_key(f) for f in result.report.findings]
     dropped: dict[str, str] = {}
     for group in groups:
@@ -337,11 +345,18 @@ def merge_confirmed_duplicates(
                 for i in members
                 if outcome_by_id.get(i) in ("caught", "repeat", "neutral")
             ]
-        representative = credited[0] if credited else members[0]
+            stale = [i for i in members if i in stale_ids]
+        if credited:
+            representative = credited[0]
+        elif stale:
+            representative = stale[0]
+        else:
+            representative = members[0]
         for member in members:
-            if member != representative and outcome_by_id.get(member) in (
-                "false_positive",
-                "undecided",
+            if (
+                member != representative
+                and member not in stale_ids
+                and outcome_by_id.get(member) in ("false_positive", "undecided")
             ):
                 dropped[member] = representative
             else:
@@ -694,6 +709,9 @@ class ViewsResult(BaseModel):
     match_decisions_count: int
     # Stale decisions a later decision file replaced, as rescore records them.
     replaced_decisions: list[ReplacedDecision] = Field(default_factory=list)
+    # Decisions that name a label the case no longer scores, as rescore lists
+    # them; their findings count as false positives until a person decides again.
+    stale_match_decisions: list[dict[str, object]] = Field(default_factory=list)
     source_records: dict[str, object]
     duplicate_groups: dict[str, int]
     figures: list[ViewFigures]
@@ -807,6 +825,7 @@ def score_views(
     unverified_inputs: list[str] = []
     per_view: dict[ViewName, list[ViewCase]] = {view: [] for view in VIEWS}
     case_rows: list[dict[str, object]] = []
+    stale_decisions: list[dict[str, object]] = []
     fresh_replay_required: dict[str, str] = {}
     without_output: list[str] = []
     # Every dataset case: whether it was scored ("complete") or why not, and
@@ -946,6 +965,11 @@ def score_views(
                 require_rule,
             )
             per_view[view].append(view_case)
+            # legacy scores every finding of the case, so it holds every stale decision.
+            if view == "legacy" and view_case.result is not None:
+                stale_decisions.extend(view_case.result.stale_match_decisions())
+            else:
+                pass
             views_row = row["views"]
             assert isinstance(views_row, dict)
             views_row[view] = (
@@ -1045,6 +1069,7 @@ def score_views(
         ),
         common_sample=common_sample,
         match_decisions_count=sum(len(v) for v in (decisions or {}).values()),
+        stale_match_decisions=stale_decisions,
         source_records=(
             {
                 "provided": True,
@@ -1207,6 +1232,15 @@ def render_views(result: ViewsResult) -> str:
         lines.append(
             f"{len(result.replaced_decisions)} stale decisions were replaced by later "
             "ones; views.json lists them under replaced_decisions."
+        )
+    else:
+        pass
+    if result.stale_match_decisions:
+        lines.append(
+            f"{len(result.stale_match_decisions)} match decisions are stale: they name "
+            "a label the case no longer scores, so their findings count as false "
+            "positives until a person decides them again; views.json lists them "
+            "under stale_match_decisions."
         )
     else:
         pass

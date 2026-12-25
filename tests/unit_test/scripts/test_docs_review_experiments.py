@@ -782,6 +782,47 @@ def test_a_replaced_stale_decision_is_noted_in_the_comparison(tmp_path: Path) ->
     )
 
 
+def test_the_comparison_lists_the_stale_decisions_of_each_arm(tmp_path: Path) -> None:
+    """The comparison used to say nothing of a decision on a label the case no longer scores, though it keeps a finding a false positive in that arm."""
+    cases = [make_case("a")]
+    run = arm_run(tmp_path / "run", cases, {"a"}, {"a": 1})
+    false_positive = model(
+        "OTHER", 40, "Unrelated wording number 0 about caching layers."
+    )
+    decisions = {("a", HEAD): {finding_key(false_positive): "gone"}}
+
+    comparison = compare_arms(
+        cases,
+        run,
+        run,
+        manifest(run, cases, "base"),
+        manifest(run, cases, "cand"),
+        "held_out",
+        THRESHOLDS,
+        decisions=decisions,
+    )
+
+    entry = {
+        "sample_id": "a",
+        "head_commit_sha": HEAD,
+        "finding_id": finding_key(false_positive),
+        "decision": "gone",
+        "stale_reason": "label gone is not in the case",
+    }
+    assert comparison.stale_match_decisions == {
+        "baseline": [entry],
+        "candidate": [entry],
+    }
+    assert comparison.baseline.false_positive_count == 1
+    note = (
+        "1 stale decisions in the candidate arm name a label the case no longer "
+        "scores; their findings count as false positives until a person decides them "
+        f"again: a {finding_key(false_positive)}: gone (label gone is not in the case)"
+    )
+    assert note in comparison.notes
+    assert note in render_comparison(comparison)
+
+
 def test_paired_lines_runs_cannot_disagree_about_rule_matching(tmp_path):
     cases = [make_case("rule")]
     left = arm_run(tmp_path / "left", cases, set(), {})

@@ -682,6 +682,203 @@ def test_candidate_duplicates_across_sources_are_listed_not_merged(
     assert figure(views.figures, "legacy", "held_out").merged_duplicate_count == 0
 
 
+FLAG_NOTE = "The --stage-arg flag does not exist in the command line parser."
+FLAG_CLAIM = "No --stage-arg flag exists; the command line parser rejects it."
+
+
+def guide_label(defect_id: str, line: int, note: str, **update: object) -> ReplayDefect:
+    return port_label().model_copy(
+        update={
+            "defect_id": defect_id,
+            "line_start": line,
+            "line_end": line,
+            "note": note,
+            **update,
+        }
+    )
+
+
+PORT_AND_FLAG = [port_label(), guide_label("flag", 12, FLAG_NOTE)]
+# A person decided that the flag finding reports flag-old; then flag-old changed.
+FLAG_OLD = guide_label("flag-old", 14, FLAG_NOTE)
+STALE_GROUP_FINDINGS = (
+    model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
+    model("DOCS_MATCH_CODE", 20, FLAG_CLAIM),
+    model("OTHER", 40, "Unrelated wording about caching layers and eviction."),
+)
+
+
+@pytest.mark.parametrize(
+    ("now", "reason", "expected"),
+    [
+        pytest.param(
+            PORT_AND_FLAG,
+            "label flag-old is not in the case",
+            [
+                ((1, 2, 1), 1, 0),
+                ((1, 2, 1), 1, 0),
+                ((1, 1, 1), 1, 1),
+                ((1, 1, 1), 1, 1),
+            ],
+            id="label deleted",
+        ),
+        pytest.param(
+            [*PORT_AND_FLAG, FLAG_OLD.model_copy(update={"kind": "skip"})],
+            "label flag-old is now skip",
+            [
+                ((1, 2, 1), 1, 0),
+                ((1, 2, 1), 1, 0),
+                ((1, 1, 1), 1, 1),
+                ((1, 1, 1), 1, 1),
+            ],
+            id="label now skip",
+        ),
+        pytest.param(
+            [
+                *PORT_AND_FLAG,
+                guide_label("flag-new", 50, "Another problem.", replaces=["flag-old"]),
+            ],
+            "label flag-old was replaced by flag-new",
+            [
+                ((1, 2, 2), 1, 0),
+                ((1, 2, 2), 1, 0),
+                ((1, 1, 2), 1, 1),
+                ((1, 1, 2), 1, 1),
+            ],
+            id="label replaced",
+        ),
+        pytest.param(
+            [*PORT_AND_FLAG, FLAG_OLD.model_copy(update={"kind": "nit"})],
+            None,
+            [
+                ((1, 1, 1), 0, 0),
+                ((1, 1, 1), 0, 0),
+                ((1, 0, 1), 0, 1),
+                ((1, 0, 1), 0, 1),
+            ],
+            id="label now nit",
+        ),
+        pytest.param(
+            [*PORT_AND_FLAG, FLAG_OLD],
+            None,
+            [
+                ((2, 1, 1), 0, 0),
+                ((2, 1, 1), 0, 0),
+                ((2, 0, 1), 0, 1),
+                ((2, 0, 1), 0, 1),
+            ],
+            id="label kept",
+        ),
+    ],
+)
+def test_a_confirmed_group_never_merges_away_a_finding_whose_decision_is_stale(
+    tmp_path: Path,
+    now: list[ReplayDefect],
+    reason: str | None,
+    expected: list[tuple[tuple[int, int, int], int, int]],
+) -> None:
+    """A confirmed duplicate group used to drop a member whose person's decision had gone stale, so a false positive nobody had decided again vanished from model_only with no record.
+
+    The expected rows are: no group, a group with the caught port finding, a group with another false positive after the flag finding, and the same group with the flag finding last in the report.
+    """
+    port, flag, other = STALE_GROUP_FINDINGS
+    ids = {
+        name: finding_key(f)
+        for name, f in zip(("port", "flag", "other"), (port, flag, other))
+    }
+    case = make_case("s", labels=now)
+    decided = make_case("s", labels=[*PORT_AND_FLAG, FLAG_OLD])
+    in_order = write_run(
+        tmp_path / "in_order", [(decided, make_report([port, flag, other]))]
+    )
+    flag_last = write_run(
+        tmp_path / "flag_last", [(decided, make_report([port, other, flag]))]
+    )
+    decisions = {("s", HEAD): {ids["flag"]: "flag-old"}}
+
+    def group(*names: str) -> list[DuplicateGroup]:
+        return [
+            DuplicateGroup(
+                group_id="g",
+                sample_id="s",
+                head_commit_sha=HEAD,
+                finding_ids=[ids[name] for name in names],
+                status="confirmed",
+                decided_by="maintainer",
+            )
+        ]
+
+    scored = [
+        score_views(
+            [case],
+            run,
+            THRESHOLDS,
+            EVIDENCE_V2,
+            decisions=decisions,
+            duplicate_groups=groups,
+        )
+        for run, groups in (
+            (in_order, []),
+            (in_order, group("port", "flag")),
+            (in_order, group("flag", "other")),
+            (flag_last, group("flag", "other")),
+        )
+    ]
+
+    model_only = [figure(views.figures, "model_only", "held_out") for views in scored]
+    assert [
+        (counts(f), f.undecided_finding_count, f.merged_duplicate_count)
+        for f in model_only
+    ] == expected
+    # legacy never merges, so it shows what the groups do to model_only.
+    assert {counts(figure(v.figures, "legacy", "held_out")) for v in scored} == {
+        expected[0][0]
+    }
+    listed = (
+        []
+        if reason is None
+        else [
+            {
+                "sample_id": "s",
+                "head_commit_sha": HEAD,
+                "finding_id": ids["flag"],
+                "decision": "flag-old",
+                "stale_reason": reason,
+            }
+        ]
+    )
+    assert all(views.stale_match_decisions == listed for views in scored)
+    if reason is not None:
+        assert "1 match decisions are stale" in render_views(scored[1])
+    else:
+        assert "match decisions are stale" not in render_views(scored[1])
+
+
+def test_views_list_stale_decisions_as_rescore_does(tmp_path: Path) -> None:
+    """views.json used to say nothing of a decision on a label the case no longer scores, which rescore lists."""
+    port, flag, other = STALE_GROUP_FINDINGS
+    decided = make_case("s", labels=[*PORT_AND_FLAG, FLAG_OLD])
+    case = make_case("s", labels=PORT_AND_FLAG)
+    run = write_run(tmp_path / "run", [(decided, make_report([port, flag, other]))])
+    decisions = {("s", HEAD): {finding_key(flag): "flag-old"}}
+
+    views = score_views([case], run, THRESHOLDS, EVIDENCE_V2, decisions=decisions)
+    rescore_run(
+        [case],
+        run,
+        tmp_path / "rescored",
+        THRESHOLDS,
+        scoring=EVIDENCE_V2,
+        decisions=decisions,
+    )
+
+    coverage = json.loads(
+        (tmp_path / "rescored/coverage.json").read_text(encoding="utf-8")
+    )
+    assert views.stale_match_decisions == coverage["stale_match_decisions"]
+    assert len(views.stale_match_decisions) == 1
+
+
 def test_a_confirmed_group_needs_a_person(tmp_path: Path) -> None:
     path = tmp_path / "groups.json"
     path.write_text(
