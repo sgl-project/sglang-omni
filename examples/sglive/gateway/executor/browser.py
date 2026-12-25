@@ -71,6 +71,8 @@ EDITS_TEXT = "(e=>!!e&&(e.isContentEditable||e.matches('textarea,input:not([type
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
+# A page that has changed, waits for no answer and looks the same here as at the last early frame gets no more time. Of 245 clicks on 24 public sites, 73 ended here, and one of them showed something else at 0.4 s.
+ANSWERED_AT_S = 0.25
 
 # The key a page expects for "add this one": on a Mac, Playwright's Control would be a right click.
 CLICK_KEYS = {
@@ -704,8 +706,8 @@ class BrowserActions:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]] = (),
         repetitions: int = 0,
-    ) -> None:
-        """Waits SETTLE_S after a pointer action or browser submission, sending early frames meanwhile."""
+    ) -> bytes | None:
+        """Waits SETTLE_S after a pointer action or browser submission, sending early frames meanwhile; or less, and returns the last frame, if the page has already answered."""
         started = time.perf_counter()
         for at_s in PREFILL_AT_S if self.prefill else ():
             await asyncio.sleep(max(0, started + at_s - time.perf_counter()))
@@ -729,4 +731,20 @@ class BrowserActions:
             else:
                 pass
             self.prefill.warm(await self.step_request(task, seen, shot))
+        if self.prefill and previous_shot is not None and SETTLE_S > ANSWERED_AT_S:
+            page, was_loading = self.page, self.tabs.is_loading()
+            await asyncio.sleep(max(0, started + ANSWERED_AT_S - time.perf_counter()))
+            last = await self.screenshot()
+            if (
+                previous_shot.data != last == shot
+                and self.page is page
+                and not was_loading
+                and not self.tabs.is_loading()
+            ):
+                return last
+            else:
+                pass
+        else:
+            pass
         await asyncio.sleep(max(0, started + SETTLE_S - time.perf_counter()))
+        return None

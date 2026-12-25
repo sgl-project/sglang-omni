@@ -5,16 +5,18 @@ import io
 import json
 import os
 import unittest
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from gateway.executor import browser, executor
 from gateway.executor import prefill as executor_prefill
 from gateway.executor import requests as executor_requests
+from gateway.executor import tabs as tabs_module
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.requests import line_body
+from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
 from PIL import Image
 
@@ -124,8 +126,8 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
     async def test_moving_screen_costs_two_prefills_a_settle(self) -> None:
-        # Each screen is seen by the step and again right before its click; the two early frames between two are of neither.
-        shades = (0, 0, 25, 50, 75, 75, 100, 125, 150)
+        # Each screen is seen by the step and again right before its click; the three early frames between two are of neither.
+        shades = (0, 0, 25, 50, 75, 100, 100, 125, 150, 175, 200)
         shots = iter([jpeg(shade) for shade in shades])
         early, steps, metrics = await self.run_task(shots=shots)
         self.assertEqual((len(early), len(steps)), (4, 3))
@@ -250,3 +252,53 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(old.cancelled())
             self.assertEqual(methods, ["GET", "POST", "POST"])
             prefill.close()
+
+
+class SettleTest(unittest.IsolatedAsyncioTestCase):
+    async def settle(
+        self, shades: list[int], requests: Sequence[tuple[MagicMock, int]] = ()
+    ) -> bytes | None:
+        """Settles after a click on a page of shade 0 that shows each shade in turn. A request is sent before the click and answered by the given screenshot."""
+        shots = iter(shades)
+        taken = 0
+
+        async def screenshot(**kwargs: str | int) -> bytes:
+            nonlocal taken
+            taken += 1
+            for request, answered_by in requests:
+                if answered_by == taken:
+                    tabs.finish_request(request)
+                else:
+                    pass
+            return jpeg(next(shots))
+
+        page = MagicMock()
+        page.screenshot = screenshot
+        page.wait_for_load_state = AsyncMock()
+        page.evaluate = AsyncMock(return_value=None)
+        tabs = Tabs([page])
+        agent = Executor("", "test", tabs, AsyncMock(), AsyncMock())
+        agent.prefill = MagicMock()
+        for request, _ in requests:
+            tabs.expect(request)
+        with patch.object(browser, "SETTLE_S", 0.4):
+            return await agent.settle("task", [], ScreenSample(jpeg(0)), None)
+
+    async def test_a_page_that_has_answered_gets_no_more_time(self) -> None:
+        self.assertEqual(await self.settle([50, 100, 100]), jpeg(100))
+
+    async def test_a_page_that_has_not_answered_gets_the_whole_time(self) -> None:
+        request = MagicMock()
+        for name, shades, requests in (
+            ("nothing changed", [0, 0, 0], []),
+            ("still changing", [50, 50, 100], []),
+            ("loading", [50, 50, 50], [(request, 0)]),
+            ("answer not shown yet", [50, 50, 50], [(request, 3)]),
+        ):
+            with self.subTest(name):
+                self.assertIsNone(await self.settle(shades, requests))
+
+    async def test_a_request_that_waits_for_news_does_not_hold_the_page(self) -> None:
+        with patch.object(tabs_module, "ANSWER_S", 0):
+            shot = await self.settle([50, 50, 50], [(MagicMock(), 0)])
+        self.assertEqual(shot, jpeg(50))

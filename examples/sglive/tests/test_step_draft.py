@@ -95,10 +95,11 @@ class Run:
         self.agent.may_act.set()
         self.real_settle, self.agent.settle = self.agent.settle, self.settle
 
-    async def settle(self, *args) -> None:
+    async def settle(self, *args) -> bytes | None:
         self.settling = True
-        await self.real_settle(*args)
+        shot = await self.real_settle(*args)
         self.settling = False
+        return shot
 
     async def screenshot(self, **kwargs) -> bytes:
         return jpeg(next(self.shades))

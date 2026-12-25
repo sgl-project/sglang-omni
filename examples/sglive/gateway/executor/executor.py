@@ -340,8 +340,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if last_screen_history_index is not None
                     else []
                 )
+                settled_shot, settled_page = None, None if DESKTOP else self.page
                 if needs_settle:
-                    await self.settle(
+                    settled_shot = await self.settle(
                         task,
                         screen_history,
                         previous_shot,
@@ -440,6 +441,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     ):
                         shot = pending[1].data
+                    elif settled_shot is not None and self.page is settled_page:
+                        shot = settled_shot
                     else:
                         shot = await self.screenshot()
                 if MACOS or CLIENT:
