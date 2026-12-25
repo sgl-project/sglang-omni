@@ -30,7 +30,7 @@ var plugin []byte
 //go:embed plugin/computer.mjs
 var computerPlugin []byte
 
-//go:embed plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/marker.mjs
+//go:embed plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/marker.mjs
 var browserModules embed.FS
 
 const (

@@ -1,4 +1,6 @@
 {
+  "Open this page in a new tab in your connected Chrome profile?": "在已连接的个人 Chrome 中用新标签页打开此网页？",
+  "Share text from this Chrome tab with your task model?": "将这个 Chrome 标签页的文字发给任务模型？",
   "The original model is no longer available. Start a new task instead.": "原来的模型已不可用。请将这段话设为新任务。",
   "This model doesn’t support tool calls. Start a new task with another model.": "这个模型不支持工具调用，请换个模型新建任务",
   "To continue this task, switch back to %s in Settings › General.": "如需继续这个任务，请在“设置 › 通用”中切回 %s",

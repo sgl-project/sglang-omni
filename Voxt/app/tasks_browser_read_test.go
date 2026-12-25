@@ -97,3 +97,19 @@ func TestTaskBrowserReadGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskExtensionOptIn(t *testing.T) {
+	a, _, _ := newTasksApp(t)
+	if a.tasksSettingsModel().Extension {
+		t.Fatal("extension must be opt-in")
+	}
+	a.setTaskExtension(true)
+	if !a.tasksSettingsModel().Extension {
+		t.Fatal("extension setting not saved")
+	}
+	var cfg harness.Config
+	configureTaskBrowser(&cfg, true, true, true)
+	if cfg.BrowserLabels["extension"] != "true" || cfg.BrowserLabels["rememberMail"] != "" {
+		t.Fatal("browser modes overlap")
+	}
+}

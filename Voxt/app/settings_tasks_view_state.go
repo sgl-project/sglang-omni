@@ -17,6 +17,7 @@ type taskComputerSetup struct {
 
 type settingsTasksViewState struct {
 	Setup          *taskComputerSetup          `json:"setup,omitempty"`
+	Extension      bool                        `json:"extension,omitempty"`
 	RememberMail   bool                        `json:"remember_mail,omitempty"`
 	Computer       bool                        `json:"computer,omitempty"`
 	Address        string                      `json:"address,omitempty"`
@@ -33,7 +34,7 @@ type settingsTasksViewState struct {
 }
 
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
-	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
+	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, Extension: f.TaskExtension, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
 	state.Permissions = []settingsLanguageViewState{
 		{Code: settings.TaskAutomatic, Label: translator.T("Ask before changes")},
 		{Code: settings.TaskCritical, Label: translator.T("Ask before overwrites")},

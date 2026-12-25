@@ -1,4 +1,6 @@
 {
+  "Read pages in my Chrome (extension)": "在我的 Chrome 中读取网页（扩展）",
+  "Requires the Voxt extension and its native host. Approve each new tab in Chrome. Only page reads are supported. Turn this off to return to the separate browser.": "需要 Voxt 扩展和本地主机。每个新标签页都需在 Chrome 中批准，只能读取网页。关闭后恢复使用独立浏览器。",
   "Finish setup and stop tasks and background services before resetting settings.": "请先完成安装，并停止任务和后台服务，再重置设置",
   "Use up to 10,000 entries and 256 MiB per folder. Links are stored without following them. Each version can be up to 256 MiB. ZIPs and versions each have a 1 GiB limit.": "任务文件夹最多 10,000 项、256 MiB，符号链接只保存链接本身。单个历史版本上限为 256 MiB。ZIP 和历史版本各可用 1 GiB。",
   "ZIP archives": "整轮备份（ZIP）",

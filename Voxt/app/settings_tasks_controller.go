@@ -198,6 +198,14 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 	})
 }
 
+func (a *app) setTaskExtension(on bool) {
+	if a.tasksBusy() || a.prefs.Features.TaskExtension == on {
+		return
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskExtension = on })
+	a.closeIdleTaskRuns()
+}
+
 func (a *app) setTaskRememberMail(on bool) {
 	if a.tasksBusy() || a.prefs.Features.TaskRememberMail == on {
 		return

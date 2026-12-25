@@ -83,6 +83,7 @@ type settingsShortcutsActions interface {
 type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
+	setTaskExtension(on bool)
 	setTaskRememberMail(on bool)
 	setTaskComputer(on bool)
 	showTaskComputerHelper()

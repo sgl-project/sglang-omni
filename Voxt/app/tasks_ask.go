@@ -134,6 +134,12 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	case step.Tool == "voxt_browser":
 		view.describeBrowser(translator, step, args)
 		view.describeMailBrowser(translator, ask)
+		if ask.Extension {
+			view.Sentence = translator.T("Share text from this Chrome tab with your task model?")
+			if args.Action == "open" {
+				view.Sentence = translator.T("Open this page in a new tab in your connected Chrome profile?")
+			}
+		}
 		if ask.BrowserOrigin != "" && len(in.Snapshot.Asks) <= 1 {
 			view.ReadOrigin = ask.BrowserOrigin
 			view.Impact = translator.T("If you allow reads for this turn, the task model can read text and controls on other pages at %s.", ask.BrowserOrigin)

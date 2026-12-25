@@ -388,7 +388,11 @@ func (s *Session) askPermission(p *process, m incoming) {
 		}
 		// Only the isolated navigation itself. A subsequent read shares page
 		// contents with the model and still needs a separate decision.
-		if requestedBrowserOpen(now, step) {
+		if ask.Extension != (s.cfg.BrowserLabels["extension"] == "true") {
+			p.reply(m.ID, allowed(false))
+			return
+		}
+		if !ask.Extension && requestedBrowserOpen(now, step) {
 			p.reply(m.ID, allowed(true))
 			return
 		}
