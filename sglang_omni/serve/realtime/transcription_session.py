@@ -14,7 +14,7 @@ from typing import Protocol
 import numpy as np
 from fastapi import WebSocket
 from pydantic import ValidationError
-from starlette.websockets import WebSocketState
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from sglang_omni.audio.vad import (
     VAD_FRAME_SAMPLES,
@@ -263,6 +263,8 @@ class RealtimeTranscriptionSession:
             pass
         try:
             await getattr(self, self.handlers[type(event)])(event)
+        except WebSocketDisconnect:
+            raise
         except Exception:
             logger.exception(
                 "Realtime transcription handler failed: session=%s event=%s",
@@ -654,70 +656,91 @@ class RealtimeTranscriptionSession:
     def log_decode_worker_exit(self, task: asyncio.Task[None]) -> None:
         # A worker that dies leaves later appends signalling an event nobody
         # waits on, make sure the cause reaches the log.
-        if task.cancelled() or task.exception() is None:
+        if task.cancelled():
+            return
+        else:
+            pass
+        worker_error = task.exception()
+        if worker_error is None or isinstance(worker_error, WebSocketDisconnect):
             return
         else:
             pass
         logger.error(
-            "Realtime transcription decode worker crashed: session=%s",
-            self.session_id,
-            exc_info=task.exception(),
+            f"Realtime transcription decode worker crashed: session={self.session_id}",
+            exc_info=worker_error,
         )
 
+    def cancel_pending_finals(self) -> None:
+        for final in self.pending_finals:
+            if not final.done.done():
+                final.done.cancel()
+            else:
+                pass
+        for waiter in list(self.final_waiters):
+            if not waiter.done():
+                waiter.cancel()
+            else:
+                pass
+        self.pending_finals.clear()
+        self.final_waiters.clear()
+
     async def decode_worker(self) -> None:
-        while True:
-            await self.decode_event.wait()
-            self.decode_event.clear()
-            if self.state is SessionState.CLOSED:
-                return
-            else:
-                pass
+        try:
+            while True:
+                await self.decode_event.wait()
+                self.decode_event.clear()
+                if self.state is SessionState.CLOSED:
+                    return
+                else:
+                    pass
 
-            while self.pending_finals:
-                final = self.pending_finals.popleft()
-                try:
-                    if self.is_silent(final.pcm):
-                        await self.emit_hypothesis(
-                            final.segment,
-                            "",
-                            end_sample=final.end_sample,
-                            is_final=True,
-                        )
-                    else:
-                        await self.decode_and_emit(
-                            final.segment,
-                            final.audio,
-                            end_sample=final.end_sample,
-                            is_final=True,
-                        )
-                finally:
-                    if not final.done.done():
-                        final.done.set_result(None)
-                    else:
-                        pass
+                while self.pending_finals:
+                    final = self.pending_finals.popleft()
+                    try:
+                        if self.is_silent(final.pcm):
+                            await self.emit_hypothesis(
+                                final.segment,
+                                "",
+                                end_sample=final.end_sample,
+                                is_final=True,
+                            )
+                        else:
+                            await self.decode_and_emit(
+                                final.segment,
+                                final.audio,
+                                end_sample=final.end_sample,
+                                is_final=True,
+                            )
+                    finally:
+                        if not final.done.done():
+                            final.done.set_result(None)
+                        else:
+                            pass
 
-            segment = self.active_segment
-            if segment is None:
-                continue
-            else:
-                pass
-            end_sample = self.audio_buffer.end_sample
-            if end_sample < segment.next_refresh_sample:
-                continue
-            else:
-                pass
-            segment.next_refresh_sample = end_sample + self.refresh_interval_samples
-            pcm = self.audio_buffer.slice(segment.start_sample, end_sample)
-            if self.is_silent(pcm):
-                continue
-            else:
-                pass
-            await self.decode_and_emit(
-                segment,
-                self.audio_buffer.pcm_to_wav_bytes(pcm),
-                end_sample=end_sample,
-                is_final=False,
-            )
+                segment = self.active_segment
+                if segment is None:
+                    continue
+                else:
+                    pass
+                end_sample = self.audio_buffer.end_sample
+                if end_sample < segment.next_refresh_sample:
+                    continue
+                else:
+                    pass
+                segment.next_refresh_sample = end_sample + self.refresh_interval_samples
+                pcm = self.audio_buffer.slice(segment.start_sample, end_sample)
+                if self.is_silent(pcm):
+                    continue
+                else:
+                    pass
+                await self.decode_and_emit(
+                    segment,
+                    self.audio_buffer.pcm_to_wav_bytes(pcm),
+                    end_sample=end_sample,
+                    is_final=False,
+                )
+        finally:
+            self.cancel_pending_finals()
 
     @staticmethod
     def is_silent(pcm: bytes) -> bool:
@@ -816,18 +839,7 @@ class RealtimeTranscriptionSession:
         del event
         request_id = self.inflight_request_id
         await self.cancel_and_abort(self.decode_worker_task, request_id)
-        for final in self.pending_finals:
-            if not final.done.done():
-                final.done.cancel()
-            else:
-                pass
-        for waiter in list(self.final_waiters):
-            if not waiter.done():
-                waiter.cancel()
-            else:
-                pass
-        self.pending_finals.clear()
-        self.final_waiters.clear()
+        self.cancel_pending_finals()
         self.decode_event.clear()
 
         self.audio_buffer.clear()
@@ -864,8 +876,24 @@ class RealtimeTranscriptionSession:
         del event
         self.state = SessionState.INPUT_DONE
         await self.commit_buffer("session_end")
-        if self.final_waiters:
-            await asyncio.gather(*list(self.final_waiters))
+        pending_waiters = set(self.final_waiters)
+        while pending_waiters and not self.decode_worker_task.done():
+            _, pending_waiters = await asyncio.wait(
+                pending_waiters | {self.decode_worker_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            pending_waiters.discard(self.decode_worker_task)
+        if self.decode_worker_task.done():
+            self.cancel_pending_finals()
+            if not self.decode_worker_task.cancelled():
+                worker_error = self.decode_worker_task.exception()
+                if worker_error is not None:
+                    raise worker_error
+                else:
+                    pass
+            else:
+                pass
+            return
         else:
             pass
         await self.cancel_and_abort(self.decode_worker_task, None)
@@ -884,17 +912,7 @@ class RealtimeTranscriptionSession:
         self.active_segment = None
         request_id = self.inflight_request_id
         await self.cancel_and_abort(self.decode_worker_task, request_id)
-        for final in self.pending_finals:
-            if not final.done.done():
-                final.done.cancel()
-            else:
-                pass
-        for waiter in list(self.final_waiters):
-            if not waiter.done():
-                waiter.cancel()
-            else:
-                pass
-        self.pending_finals.clear()
+        self.cancel_pending_finals()
         await close_websocket(self.websocket)
 
 

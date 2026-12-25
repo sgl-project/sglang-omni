@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from starlette.websockets import WebSocketState
+from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from sglang_omni.audio import vad as vad_module
 from sglang_omni.audio.vad import StatelessVAD, StreamingVAD, VADConfig, VADEvent
@@ -828,4 +828,162 @@ async def test_session_update_sets_the_decode_interval(
     )
     assert websocket.events[-1]["error"]["code"] == "session_active"
     assert session.settings.decode_interval_ms == 500
+    await session.teardown()
+
+
+class DisconnectingWebSocket(RecordingWebSocket):
+    """Raises WebSocketDisconnect once the client leaves mid-session."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.is_disconnected = False
+
+    async def send_text(self, payload: str) -> None:
+        if self.is_disconnected:
+            raise WebSocketDisconnect(code=1006)
+        else:
+            await super().send_text(payload)
+
+
+class CrashingHypothesisStrategy(FakeStrategy):
+    def update_hypothesis(
+        self,
+        *,
+        generated_text: str,
+        language: str | None,
+        state: object,
+    ) -> str:
+        raise RuntimeError("hypothesis crashed")
+
+
+@pytest.mark.asyncio
+async def test_done_exits_when_client_leaves_with_multiple_finals_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _websocket, _client = await make_session(monkeypatch, max_segment_s=1.0)
+    websocket = DisconnectingWebSocket()
+    client = BlockingClient()
+    session.websocket = websocket  # type: ignore[assignment]
+    session.client = client  # type: ignore[assignment]
+
+    await session.dispatch(audio_event(make_pcm(2.5)))
+    await asyncio.wait_for(client.started.wait(), timeout=1.0)
+
+    done_task = asyncio.create_task(session.dispatch({"type": "transcription.done"}))
+    for _ in range(10):
+        await asyncio.sleep(0)
+        committed = [
+            event
+            for event in websocket.events
+            if event["type"] == "input_audio_buffer.committed"
+        ]
+        if len(committed) == 3:
+            break
+    assert len(committed) == 3
+    assert len(session.final_waiters) == 3
+
+    websocket.is_disconnected = True
+    client.release.set()
+
+    with pytest.raises(WebSocketDisconnect):
+        await asyncio.wait_for(done_task, timeout=1.0)
+
+    assert session.decode_worker_task.done()
+    assert not session.pending_finals
+    assert not session.final_waiters
+    assert len(client.calls) == 1
+    await session.teardown()
+
+
+@pytest.mark.asyncio
+async def test_done_reports_error_when_worker_crashes_with_pending_finals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, websocket, _client = await make_session(monkeypatch, max_segment_s=1.0)
+    client = BlockingClient()
+    session.client = client  # type: ignore[assignment]
+    session.strategy = CrashingHypothesisStrategy()
+
+    await session.dispatch(audio_event(make_pcm(2.5)))
+    await asyncio.wait_for(client.started.wait(), timeout=1.0)
+
+    done_task = asyncio.create_task(session.dispatch({"type": "transcription.done"}))
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if len(session.final_waiters) == 3:
+            break
+    assert len(session.final_waiters) == 3
+
+    client.release.set()
+    await asyncio.wait_for(done_task, timeout=1.0)
+
+    assert session.decode_worker_task.done()
+    assert not session.pending_finals
+    assert not session.final_waiters
+    assert len(client.calls) == 1
+    assert websocket.events[-1]["type"] == "error"
+    assert websocket.events[-1]["error"]["code"] == "internal_error"
+    assert not any(
+        event["type"] == "transcription.completed" for event in websocket.events
+    )
+    await session.teardown()
+
+
+@pytest.mark.asyncio
+async def test_done_exits_when_worker_already_died_before_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, websocket, _client = await make_session(monkeypatch, max_segment_s=10.0)
+    session.strategy = CrashingHypothesisStrategy()
+
+    await session.dispatch(audio_event(make_pcm(2.0)))
+    for _ in range(20):
+        await asyncio.sleep(0)
+        if session.decode_worker_task.done():
+            break
+    assert session.decode_worker_task.done()
+
+    await asyncio.wait_for(
+        session.dispatch({"type": "transcription.done"}), timeout=1.0
+    )
+
+    assert not session.pending_finals
+    assert not session.final_waiters
+    assert websocket.events[-1]["type"] == "error"
+    assert websocket.events[-1]["error"]["code"] == "internal_error"
+    await session.teardown()
+
+
+@pytest.mark.asyncio
+async def test_multiple_pending_finals_complete_cleanly_when_client_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, websocket, _client = await make_session(monkeypatch, max_segment_s=1.0)
+    client = BlockingClient()
+    session.client = client  # type: ignore[assignment]
+
+    await session.dispatch(audio_event(make_pcm(2.5)))
+    await asyncio.wait_for(client.started.wait(), timeout=1.0)
+
+    done_task = asyncio.create_task(session.dispatch({"type": "transcription.done"}))
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if len(session.final_waiters) == 3:
+            break
+    assert len(session.final_waiters) == 3
+
+    client.release.set()
+    await asyncio.wait_for(done_task, timeout=1.0)
+
+    finals = [
+        event
+        for event in websocket.events
+        if event["type"] == "transcription.segment" and event["is_final"]
+    ]
+    assert [event["segment_id"] for event in finals] == [0, 1, 2]
+    assert websocket.events[-1]["type"] == "transcription.completed"
+    assert websocket.events[-1]["text"] == "text-1 text-2 text-3"
+    assert session.decode_worker_task.done()
+    assert not session.pending_finals
+    assert not session.final_waiters
     await session.teardown()

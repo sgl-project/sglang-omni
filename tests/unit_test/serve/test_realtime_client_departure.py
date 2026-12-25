@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 
 import pytest
@@ -12,6 +13,12 @@ from starlette.types import Message
 from starlette.websockets import WebSocket
 
 from sglang_omni.client.client import Client
+from sglang_omni.client.types import (
+    AbortLevel,
+    AbortResult,
+    CompletionResult,
+    GenerateRequest,
+)
 from sglang_omni.config import RealtimeTranscriptionConfig
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.serve.realtime import session as session_module
@@ -135,3 +142,145 @@ async def test_manager_forgets_a_session_whose_teardown_failed() -> None:
         await manager.close("session")
 
     assert not manager.sessions
+
+
+class TranscriptionTestStrategy:
+    def create_state(
+        self, *, model_name: str, language: str | None
+    ) -> dict[str, str | None]:
+        return {"model_name": model_name, "language": language}
+
+    def build_decode_request(
+        self,
+        *,
+        audio: bytes,
+        state: object,
+        is_final: bool,
+        request_id: str,
+    ) -> GenerateRequest:
+        return GenerateRequest(prompt="audio", stream=False)
+
+    def update_hypothesis(
+        self,
+        *,
+        generated_text: str,
+        language: str | None,
+        state: object,
+    ) -> str:
+        return generated_text
+
+
+class BlockingDecodeClient(Client):
+    def __init__(self) -> None:
+        super().__init__(HealthCoordinator(True))
+        self.calls: list[str] = []
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def completion(
+        self,
+        request: GenerateRequest,
+        *,
+        request_id: str,
+        audio_format: str = "wav",
+    ) -> CompletionResult:
+        self.calls.append(request_id)
+        if len(self.calls) == 1:
+            self.started.set()
+            await self.release.wait()
+        else:
+            pass
+        return CompletionResult(
+            request_id=request_id,
+            text=f"text-{len(self.calls)}",
+            language="English",
+        )
+
+    async def abort(
+        self,
+        request_id: str,
+        level: AbortLevel = AbortLevel.SOFT,
+    ) -> AbortResult:
+        return AbortResult(success=True, level_applied=level)
+
+
+class VanishingTranscriptionPeer:
+    """ASGI peer that vanishes after all finals are committed and before the first segment arrives."""
+
+    def __init__(self, *, frames: list[str], expected_commits: int) -> None:
+        self.incoming: list[Message] = [
+            {"type": "websocket.connect"},
+            *({"type": "websocket.receive", "text": frame} for frame in frames),
+        ]
+        self.expected_commits = expected_commits
+        self.committed_count = 0
+        self.all_committed = asyncio.Event()
+
+    async def receive(self) -> Message:
+        if self.incoming:
+            return self.incoming.pop(0)
+        else:
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    async def send(self, message: Message) -> None:
+        if message["type"] == "websocket.close":
+            raise OSError("client vanished")
+        elif message["type"] == "websocket.send":
+            event = json.loads(message["text"])
+            if event["type"] == "input_audio_buffer.committed":
+                self.committed_count += 1
+                if self.committed_count == self.expected_commits:
+                    self.all_committed.set()
+                else:
+                    pass
+            elif event["type"] == "transcription.segment":
+                raise OSError("client vanished")
+            else:
+                pass
+        else:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_transcription_client_vanishing_with_multiple_pending_finals_releases_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_module, "StreamingVAD", FakeVAD)
+    monkeypatch.setattr("sglang_omni.audio.smart_turn.load_smart_turn", lambda: None)
+    client = BlockingDecodeClient()
+    app = create_app(
+        client,
+        model_name=MODEL_NAME,
+        enable_realtime=True,
+        realtime_transcription=RealtimeTranscriptionConfig(
+            strategy_cls=TranscriptionTestStrategy,
+            max_segment_s=1.0,
+            server_vad=False,
+        ),
+    )
+    pcm = (1000).to_bytes(2, "little", signed=True) * int(16000 * 2.5)
+    frames = [
+        json.dumps(
+            {
+                "type": "input_audio_buffer.append",
+                "audio": base64.b64encode(pcm).decode(),
+            }
+        ),
+        json.dumps({"type": "transcription.done"}),
+    ]
+    peer = VanishingTranscriptionPeer(frames=frames, expected_commits=3)
+
+    app_task = asyncio.create_task(
+        app(websocket_scope(b"intent=transcription"), peer.receive, peer.send)
+    )
+    await asyncio.wait_for(client.started.wait(), timeout=2.0)
+    await asyncio.wait_for(peer.all_committed.wait(), timeout=2.0)
+    await asyncio.sleep(0)
+    client.release.set()
+
+    await asyncio.wait_for(app_task, timeout=2.0)
+
+    assert peer.committed_count == 3
+    assert len(client.calls) == 1
+    assert not app.state.realtime_manager.sessions
