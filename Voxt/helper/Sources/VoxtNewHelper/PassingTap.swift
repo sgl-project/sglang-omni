@@ -15,6 +15,7 @@ final class PassingTap: @unchecked Sendable {
     private var port: CFMachPort?
     private var loop: CFRunLoop?
     private var stopped = false
+    private var trust: TrustWatch?
 
     /// handle runs in the user's input path; missed runs after macOS had
     /// disabled the tap for a moment.
@@ -66,6 +67,9 @@ final class PassingTap: @unchecked Sendable {
             stop()
             return false
         }
+        // Note (Jiaxin Deng): events wait for this tap, so one that macOS no longer trusts must not stay.
+        let trust = TrustWatch(lost: { [weak self] in self?.stop() })
+        lock.withLock { self.trust = trust }
         return true
     }
 
@@ -95,7 +99,7 @@ final class PassingTap: @unchecked Sendable {
     func stop() {
         let (p, l): (CFMachPort?, CFRunLoop?) = lock.withLock {
             stopped = true
-            defer { port = nil; loop = nil }
+            defer { port = nil; loop = nil; trust = nil }
             return (port, loop)
         }
         if let p {
@@ -107,7 +111,7 @@ final class PassingTap: @unchecked Sendable {
 
     private func arrived(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let p = lock.withLock({ port }) {
+            if let p = lock.withLock({ port }), AXIsProcessTrusted() {
                 CGEvent.tapEnable(tap: p, enable: true)
                 missed()
             }
@@ -115,4 +119,25 @@ final class PassingTap: @unchecked Sendable {
         }
         handle(type, event)
     }
+}
+
+/// Calls lost once, when Accessibility is taken away. It ends with its last
+/// reference.
+final class TrustWatch: Sendable {
+    private let timer: DispatchSourceTimer
+
+    init(every: DispatchTimeInterval = .seconds(2), trusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
+         lost: @escaping @Sendable () -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: .global())
+        timer.schedule(deadline: .now() + every, repeating: every)
+        timer.setEventHandler { [weak timer] in
+            guard let timer, !timer.isCancelled, !trusted() else { return }
+            timer.cancel()
+            lost()
+        }
+        self.timer = timer
+        timer.resume()
+    }
+
+    deinit { timer.cancel() }
 }
