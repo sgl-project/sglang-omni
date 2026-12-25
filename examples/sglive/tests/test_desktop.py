@@ -7658,3 +7658,22 @@ def test_only_unselected_native_tabs_are_marked_for_notes(
     controls = ax.controls(1, (0, 0, 800, 600))
     assert len(controls) == 5
     assert [c["name"] for c in controls if c.get("inactive_tab")] == ["other"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_macos_modified_space_on_focused_risky_control_asks_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """macOS desktop confirmation checks must inspect focused controls on modified Space."""
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    monkeypatch.setattr(macos.ax, "focus", lambda pid: "focused-delete-element")
+    monkeypatch.setattr(macos.ax, "pressed_labels", lambda element: ["Delete"])
+    target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
+    assert page.hit(target, {"action": "key", "key": "Shift+Space"}) == (
+        "focused-delete-element",
+        "Delete",
+    )
+    assert page.hit(target, {"action": "press_key", "key": "Control+Space"}) == (
+        "focused-delete-element",
+        "Delete",
+    )
