@@ -50,8 +50,10 @@ func (m *Manager) startCorrectOverlap(id string) *correctionOverlap {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	o := &correctionOverlap{meeting: id, ctx: ctx, fixed: map[string]string{},
-		sum: newLiveSummary(m.cfg.tuning(), m.cfg.Settings().Prompt, m.mainLanguage)}
+	o := &correctionOverlap{meeting: id, ctx: ctx, fixed: map[string]string{}}
+	if prefs := m.cfg.Settings(); !prefs.ExcludeVoiceInputs {
+		o.sum = newLiveSummary(m.cfg.tuning(), prefs.Prompt, m.mainLanguage)
+	}
 	o.cancel = func() {
 		cancel()
 		if s := o.takeSummary(); s != nil {

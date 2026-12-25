@@ -488,6 +488,10 @@ func ProblemOf(err error) *Problem {
 	var pe *proto.Error
 	var ae *asr.Error
 	switch {
+	case errors.Is(err, errVoiceMismatch):
+		p.Code = ProblemVoiceMismatch
+	case errors.Is(err, errVoiceFilter):
+		p.Code = ProblemVoiceFilter
 	case errors.Is(err, ErrNoASR):
 		p.Code = ProblemNoASR
 	case errors.As(err, &pe):

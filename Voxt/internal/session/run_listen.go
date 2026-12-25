@@ -34,7 +34,7 @@ func (r *run) listen() (string, bool) {
 		// MaxSeconds: the user's length limit only (0: a podcast runs until Stop; StopGrace covers a lost stop).
 		params := proto.CaptureParams{Devices: r.settings.Audio.Devices, SampleRate: asr.SampleRate, MaxSeconds: float64(r.settings.Audio.MaxSeconds),
 			HoldSeconds: bluetoothHold.Seconds()}
-		res, err := cfg.Audio.Record(capCtx, r.id, params, r.onAudio)
+		res, err := r.recordAudio(capCtx, params)
 		r.pcm.close()
 		capDone <- capResult{res, err}
 	}()
@@ -350,6 +350,11 @@ func (r *run) listen() (string, bool) {
 			}()
 			stopTimer = time.After(cfg.StopGrace)
 		case <-stopTimer:
+			if r.drainingVoice.Swap(false) {
+				// Give the bounded queue a separate deadline without extending microphone capture.
+				stopTimer = time.After(15 * time.Second)
+				continue
+			}
 			r.logf("warning", "the recording did not end %v after Stop: discarding the capture job", cfg.StopGrace)
 			capCancel()
 		case c := <-capDone:

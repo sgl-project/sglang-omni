@@ -12,6 +12,8 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrecti
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesAlone	none
+Meetings: exclude personal voice intervals only when generating minutes	L	TestVoiceInputsOnlyFilterMinutes	none
+Meetings: time dictation and task audio separately	L	TestMeetingMarksPersonalInputWindows	none
 Tuning the meeting summary, also while it records	L	TestSummaryWhileRecording	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
@@ -242,6 +244,9 @@ Meeting audio speakers bypass blocked ASR	L	TestCaptureFeedsSpeakersWhileASRSend
 Meeting speaker queue bounds	L	TestSpeakerQueueIsBoundedWhileModelLoads	none
 Meeting speaker process budgets	L	TestClientFramesAndCancellation	none
 Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSRestartsNumbering	A matching number alone cannot establish identity
+Personal voice consent and summary preference	L	TestPersonalVoiceAndSummaryOptionsIndependent	Native consent and sample selection require a manual check
+Personal voice filter before speech recognition	L	TestPersonalVoiceBeforeRecognition	Short clips and simultaneous speech can be misclassified
+Personal voice filter failure	L	TestPersonalVoiceFailureDoesNotSendAudio	none
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none

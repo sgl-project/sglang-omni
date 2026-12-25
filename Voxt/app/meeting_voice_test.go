@@ -28,3 +28,26 @@ func TestVoiceMatchingRequiresConsent(t *testing.T) {
 		t.Fatal("only an explicit successful confirmation should open the model picker")
 	}
 }
+
+func TestPersonalVoiceAndSummaryOptionsIndependent(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	if a.personalVoiceFilter() != nil || a.meetingSettingsModel().ExcludeVoiceInputs {
+		t.Fatal("must be opt-in")
+	}
+	dialog := personalConsent(nil)
+	if dialog.DefaultButton != 0 || dialog.CancelButton != 0 || dialog.CheckboxChecked || dialog.CheckboxLabel == "" {
+		t.Fatal("personal voice requires separate consent")
+	}
+	a.setExcludeVoiceInputs(true)
+	if !a.settings.Get().Features.Meeting.ExcludeVoiceInputs || !a.meetingSettingsModel().ExcludeVoiceInputs || a.personalVoiceFilter() != nil || a.voiceModel.Load() != nil {
+		t.Fatal("summary preference changed voice permissions")
+	}
+	a.setPersonalVoice(false)
+	if !a.meetingSettingsModel().ExcludeVoiceInputs {
+		t.Fatal("disabling voice filtering changed summaries")
+	}
+	a.setExcludeVoiceInputs(false)
+	if a.settings.Get().Features.Meeting.ExcludeVoiceInputs {
+		t.Fatal("summary preference did not reset")
+	}
+}

@@ -6,6 +6,8 @@ import (
 )
 
 type settingsPrivacyViewState struct {
+	PersonalVoice              bool   `json:"personal_voice,omitempty"`
+	VoiceSetup                 bool   `json:"voice_setup,omitempty"`
 	Online                     string `json:"online"`
 	SendWindow                 bool   `json:"send_window"`
 	SendClipboard              bool   `json:"send_clipboard"`
@@ -22,11 +24,12 @@ type settingsPrivacyViewState struct {
 }
 
 type settingsPrivacyStateInput struct {
-	Privacy         settings.Privacy
-	SessionsOn      bool
-	HasUpdateFeed   bool
-	ClearHistoryAsk bool
-	HistoryAccess   historyAccessViewState
+	PersonalVoice, VoiceSetup bool
+	Privacy                   settings.Privacy
+	SessionsOn                bool
+	HasUpdateFeed             bool
+	ClearHistoryAsk           bool
+	HistoryAccess             historyAccessViewState
 }
 
 func buildSettingsPrivacyViewState(translator *i18n.Translator, input settingsPrivacyStateInput) settingsPrivacyViewState {
@@ -35,6 +38,7 @@ func buildSettingsPrivacyViewState(translator *i18n.Translator, input settingsPr
 		online = translator.T("Otherwise, Voxt goes online only to check for updates, download models and read its announcements. Reading them sends nothing about you.")
 	}
 	return settingsPrivacyViewState{
+		PersonalVoice: input.PersonalVoice, VoiceSetup: input.VoiceSetup,
 		Online: online, SendWindow: input.Privacy.SendWindow, SendClipboard: input.Privacy.SendClipboardImage,
 		SendClipboardWithSelection: input.Privacy.SendClipboardImageWithSelection,
 		KeepHistory:                input.Privacy.KeepHistory, KeepAudio: input.Privacy.KeepAudio, KeepAudioEnabled: input.Privacy.KeepHistory,

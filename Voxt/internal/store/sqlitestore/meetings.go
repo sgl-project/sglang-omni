@@ -23,7 +23,7 @@ var segmentSources = []store.SegmentSource{store.SegmentMic, store.SegmentSystem
 type meetingsRepo struct{ db *sqlite.DB }
 
 const meetingColumns = `seq, id, created_at, ended_at, status, mode, title, duration_ms, asr_model, diar_model, llm_model,
-speakers, summary, chat, audio, audio_until, context`
+speakers, summary, chat, audio, audio_until, context, voice_inputs`
 
 const segmentColumns = `meeting_seq, idx, source, speaker, start_ms, end_ms, text, translation, final`
 
@@ -45,9 +45,9 @@ func (r *meetingsRepo) CreateMeeting(ctx context.Context, m store.Meeting) (stor
 	}
 	_, err := r.db.Execute(ctx,
 		`INSERT INTO meetings (id, created_at, ended_at, status, mode, title, duration_ms, asr_model, diar_model, llm_model,
-speakers, summary, chat, audio, audio_until, context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+speakers, summary, chat, audio, audio_until, context, voice_inputs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.CreatedAt.UnixMilli(), ms(m.EndedAt), string(m.Status), string(m.Mode), m.Title, m.DurationMS,
-		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.Context)
+		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.Context, m.VoiceInputs)
 	if err != nil {
 		return store.Meeting{}, wrap("meeting "+m.ID, err)
 	}
@@ -78,10 +78,11 @@ func (r *meetingsRepo) UpdateMeeting(ctx context.Context, m store.Meeting) error
 		`UPDATE meetings SET id = ?, created_at = ?, ended_at = ?, status = ?, mode = ?, title = ?, duration_ms = ?,
 asr_model = ?, diar_model = ?, llm_model = ?,
 speakers = CASE WHEN status = 'recording' THEN json_patch(?, speakers) ELSE speakers END,
-summary = ?, chat = ?, audio = ?, audio_until = ?
+summary = ?, chat = ?, audio = ?, audio_until = ?,
+voice_inputs = CASE WHEN status = 'recording' THEN ? ELSE voice_inputs END
 WHERE seq = ?`,
 		m.ID, m.CreatedAt.UnixMilli(), ms(m.EndedAt), string(m.Status), string(m.Mode), m.Title, m.DurationMS,
-		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.Seq)
+		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.VoiceInputs, m.Seq)
 	if err != nil {
 		return wrap("meeting "+m.ID, err)
 	}
@@ -315,7 +316,7 @@ func scanMeeting(row []any) store.Meeting {
 		Status: store.MeetingStatus(str(4)), Mode: store.MeetingMode(str(5)), Title: str(6),
 		DurationMS: asInt(row[7]), ASRModel: str(8), DiarModel: str(9), LLMModel: str(10),
 		Speakers: str(11), Summary: str(12), Chat: str(13), Audio: str(14), AudioUntil: untilTime(row[15]),
-		Context: str(16),
+		Context: str(16), VoiceInputs: str(17),
 	}
 }
 

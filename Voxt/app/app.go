@@ -157,6 +157,7 @@ func (a *app) quit() {
 	a.stopTransferWatch()
 	a.closeHistoryAccess() // history_access.go: the socket goes first
 	a.setVoiceMatching(false)
+	a.setPersonalVoice(false)
 	a.closeTranscribeSocket()
 	a.closeDictionarySocket()
 	if a.stopLearning != nil {

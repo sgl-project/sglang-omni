@@ -85,6 +85,17 @@ func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions sett
 
 	historyAccessSection(c, &state.HistoryAccess, actions, historyLocal) // history_access.go
 
+	sectionTitle(c, i18n.T("Voice filtering"))
+	enabled := state.PersonalVoice
+	settingRowNote(c, "priv-personal-voice", i18n.T("Only transcribe my voice"), i18n.T("Check short clips on this device before Transcribe or Tasks processes them. Adds a short delay and can miss or mix up voices. Meeting audio stays unchanged. Turns off when you quit Voxt."), func() {
+		if state.VoiceSetup {
+			ui.Text(c, i18n.T("Checking voice sample…")).FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
+			return
+		}
+		if ui.Switch(c.Key("priv-personal-voice-sw"), &enabled).Label(i18n.T("Only transcribe my voice")).Changed() {
+			actions.setPersonalVoice(enabled)
+		}
+	})
 	sectionTitle(c, i18n.T("Logs"))
 	settingRow(c, "priv-log-text", i18n.T("Write text to the log"), i18n.T("When off, the log has no text, only lengths and timings. Turn it on only to report a problem."), func() {
 		if ui.Switch(c.Key("priv-log-text"), &local.logText).Label(i18n.T("Log what was said")).Changed() {

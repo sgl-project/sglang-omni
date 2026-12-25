@@ -330,7 +330,8 @@ type Meeting struct {
 	// Context is what the user wrote for this one meeting (topic, names,
 	// terms). CreateMeeting stores it and SetMeetingContext edits it;
 	// UpdateMeeting leaves it alone, so a snapshot saved later keeps an edit.
-	Context string
+	Context     string
+	VoiceInputs string // JSON pairs of microphone start and stop offsets in milliseconds
 }
 
 // MeetingSegment is one sentence on a track.

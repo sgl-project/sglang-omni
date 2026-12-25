@@ -222,6 +222,9 @@ func (m *Manager) Start(req StartRequest) (string, error) {
 		stop: make(chan struct{}), recorded: make(chan struct{}), pcm: newPCMBuffer(),
 		svcResolved: make(chan struct{}), cleanupWake: make(chan struct{}, 1), cleanupGeneration: 1,
 	}
+	if req.Text == nil && req.Kind == store.KindTranscribe && !req.Note && m.cfg.VoiceFilter != nil {
+		r.voiceFilter = m.cfg.VoiceFilter()
+	}
 	r.llmCtx, r.llmStop = context.WithCancel(ctx)
 	r.think = req.Thinking
 	m.cur = r
