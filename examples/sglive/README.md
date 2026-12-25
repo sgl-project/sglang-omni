@@ -110,14 +110,19 @@ SOPHON_MODE=brain python -m gateway --port 8900 \
 
 ## Tick executor
 
-The screenshot executor works in turns: screenshot, reply, act, look again. What appears and is gone between two screenshots never reaches it. The tick executor (`gateway/tick.py`) runs a policy trained for a live screen, [gui-duplex-agent-tick-r3991-it120](https://huggingface.co/gui-duplex-agent/gui-duplex-agent-tick-r3991-it120), a Qwen3-VL-4B fine-tune. Every 0.2 s the page's newest screencast frame joins a window of the last 4. When the previous request has returned, the policy gets the request, its event log (earlier actions and memos with their times) and the window, and answers `<ANSWER>WAIT, an action or COMPLETE</ANSWER><MEMO>a short note</MEMO>`; otherwise the tick is skipped. The reply is streamed and the action runs as soon as `</ANSWER>` arrives, while the memo is still decoding. The page is a 360 x 800 phone screen with touch input, the screen the policy was trained on.
+The screenshot executor works in turns: screenshot, reply, act, look again. What appears and is gone between two screenshots never reaches it. The tick executor (`gateway/tick.py`) runs a policy trained for a live screen, [gui-duplex-agent-tick-r3991-it120](https://huggingface.co/gui-duplex-agent/gui-duplex-agent-tick-r3991-it120), a Qwen3-VL-4B fine-tune. Every 0.2 s the page's newest screencast frame joins a window of the last 4. When the previous request has returned, the policy gets the request, its event log (earlier actions and memos with their times) and the window, and answers `<ANSWER>WAIT, an action or COMPLETE</ANSWER><MEMO>a short note</MEMO>`. A request that returns up to 0.1 s after the tick starts it late, with the screen of that moment; otherwise the tick is skipped. The reply is streamed and the action runs as soon as `</ANSWER>` arrives, while the memo is still decoding. The page is a 360 x 800 phone screen with touch input, the screen the policy was trained on.
 
 ```bash
-python -m sglang.launch_server --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
+SGLANG_VIT_ENABLE_CUDA_GRAPH=1 python -m sglang.launch_server \
+    --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
     --served-model-name gui-duplex-agent-tick --dtype bfloat16 --mem-fraction-static 0.3 \
-    --context-length 65536 --max-running-requests 16 --host 127.0.0.1 --port 28904
+    --context-length 65536 --max-running-requests 16 --enable-precise-embedding-interpolation \
+    --speculative-algorithm NGRAM --speculative-num-draft-tokens 20 --mm-io-worker-num 1 \
+    --host 127.0.0.1 --port 28904
 python -m gateway --executor-style tick --start-url "file://$PWD/testpage/call.html"
 ```
+
+A task runs until the policy completes it, for at most 120 s. An action that can send, buy or delete asks for a confirmation as in the other styles, and a no ends the task. Every tap, press and newline is judged on its own, so a text that ends with a newline is typed before the question. While you speak nothing is decided or done. A request needs no router, but words during a task go to it, so that a remark such as "one moment" does not replace the task; without a router every such utterance but a filler such as "嗯" is a new request.
 
 Without the gateway, on any page:
 

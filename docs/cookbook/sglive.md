@@ -83,21 +83,24 @@ The screenshot executor works in turns: it takes a screenshot, waits for the mod
 `--executor-style tick` replaces the router and the screenshot executor with a policy trained to watch the screen as video, [gui-duplex-agent-tick-r3991-it120](https://huggingface.co/gui-duplex-agent/gui-duplex-agent-tick-r3991-it120) (a Qwen3-VL-4B fine-tune):
 
 * Every 0.2 s the page's newest frame joins a window of the last 4 frames.
-* When the previous request has returned, the policy gets the request, its event log (earlier actions and short memos, with their times) and the window. Otherwise the tick is skipped, so at most one request is in flight.
+* When the previous request has returned, the policy gets the request, its event log (earlier actions and short memos, with their times) and the window. A request that returns up to 0.1 s after the tick starts it late, with the screen of that moment. Otherwise the tick is skipped, so at most one request is in flight.
 * It answers `<ANSWER>WAIT, an action or COMPLETE</ANSWER><MEMO>a note of up to 24 characters</MEMO>`. The reply is streamed, and the action runs as soon as `</ANSWER>` arrives, while the memo is still being decoded.
 * The page is a 360 x 800 phone screen with touch input, the screen the policy was trained on.
 
 Serve the policy with SGLang and start the gateway in tick style:
 
 ```bash
-python -m sglang.launch_server --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
+SGLANG_VIT_ENABLE_CUDA_GRAPH=1 python -m sglang.launch_server \
+    --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
     --served-model-name gui-duplex-agent-tick --dtype bfloat16 --mem-fraction-static 0.3 \
-    --context-length 65536 --max-running-requests 16 --host 127.0.0.1 --port 28904
+    --context-length 65536 --max-running-requests 16 --enable-precise-embedding-interpolation \
+    --speculative-algorithm NGRAM --speculative-num-draft-tokens 20 --mm-io-worker-num 1 \
+    --host 127.0.0.1 --port 28904
 cd examples/sglive
 python -m gateway --executor-style tick --start-url "file://$PWD/testpage/call.html"
 ```
 
-Every request goes to the policy word for word, so the router model is not needed. Stop words and the confirmation prompt for sensitive actions work as in the other styles. The tick style drives the browser only.
+Every request goes to the policy word for word, so the router model is not needed for it. With a router, words during a task that are no request, such as "one moment", leave the task running; without one, everything but a filler such as "嗯" replaces it. Stop words work as in the other styles. An action that can send, buy or delete asks for a confirmation, and a no ends the task. A task ends after 120 s at the latest. The tick style drives the browser only.
 
 To run the policy on a page without the gateway:
 
@@ -110,16 +113,25 @@ python -m gateway.tick "The courier will call any second now. Answer the call." 
 
 ### Measured on SGLang
 
-DynaCU-Bench, the official protocol (49 tasks x 3 trials, scored by each page at the end of its time limit), one B200 serving the policy for 4 episodes at a time:
+DynaCU-Bench (the 49 tasks without audio x 3 trials, scored by each page at the end of its time limit), `sglang==1.0.1` with the command above, one H200 serving the policy for 4 episodes at a time:
 
 | Metric | Value |
 | --- | --- |
-| Success | 0.52 |
-| Decision latency (request sent to decision decoded), p50 / p90 | 0.19 s / 0.27 s |
-| Decode | 3.4 ms per token (p50) |
-| Ticks skipped because a request was still running | 48% |
+| Success | 0.50 |
+| Decision latency (request sent to decision decoded), p50 / p90 | 0.20 s / 0.30 s |
+| Request with its memo, p50 / p90 | 0.22 s / 0.32 s |
+| Decode | 1.0 ms per token (p50) |
+| Ticks skipped because a request was still running | 28% |
 
-The score is in the range of the policy's reference runs, 0.50 to 0.55. A request with its memo takes 0.26 s at the median, longer than a tick, so about every other tick is skipped; the frames of skipped ticks still reach the policy in the next window.
+The score is in the range of the policy's reference runs, 0.50 to 0.55. The frames of skipped ticks still reach the policy in the next window. One episode at a time skipped no tick in 3 x 60 s of recorded screens.
+
+What the launch options are for:
+
+* `--speculative-algorithm NGRAM` drafts the reply from the prompt and from earlier replies, which often repeat. Leave `--speculative-ngram-max-bfs-breadth` at its default: with 1, SGLang 1.0.1 accepts wrong tokens.
+* `SGLANG_VIT_ENABLE_CUDA_GRAPH=1` speeds up the vision encoder. It needs `--enable-precise-embedding-interpolation`: without it the encoder resizes its position embeddings differently and the policy's decisions change.
+* `--mm-io-worker-num 1` keeps one JPEG decoder. With the default of 16 threads, SGLang creates decoders while it serves, and a request can wait for one for several seconds. The first request after a start still waits 1 to 2 s; the gateway sends it when it starts.
+
+The event log has no cap. When the policy acted on nearly every tick, the prompt grew by up to 230 tokens per second, so an episode like that fills the 65,536-token context after about 5 minutes. From about 28,000 tokens on, 3% of the replies were not valid actions, for example `SUBMIT`, and did nothing. A task in the gateway ends after 120 s, before that point.
 
 ### Side by side with the turn-based executor
 
