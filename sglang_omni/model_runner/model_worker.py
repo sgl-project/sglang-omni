@@ -697,7 +697,7 @@ def apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
     SGLang owns detection, config parsing, layer construction, and post-load
     hooks. The only Omni-specific step needed here is stage-local checkpoint
     name normalization for methods whose per-block quant names are matched
-    against runtime module names, currently AutoRound.
+    against runtime module names, currently AutoRound and compressed-tensors.
     """
     # A stage that loads its checkpoint weights under another runtime root
     # must rewrite module exclusions naming its checkpoint prefix, whatever
