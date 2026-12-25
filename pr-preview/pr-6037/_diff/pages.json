@@ -1,0 +1,42 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/fun_cosyvoice3.html",
+      "title": "Fun-CosyVoice3",
+      "added": 5,
+      "removed": 5
+    },
+    {
+      "page": "cookbook/qwen3_omni.html",
+      "title": "Qwen3-Omni",
+      "added": 20,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/sophon_realtime.html",
+      "title": "Sophon-Realtime",
+      "added": 9,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/zonos2.html",
+      "title": "Zonos2",
+      "added": 20,
+      "removed": 2
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 2,
+      "removed": 2
+    },
+    {
+      "page": "other_platforms/installation_cpu.html",
+      "title": "Installation \u2014 Intel CPU",
+      "added": 13,
+      "removed": 0
+    }
+  ],
+  "added": [],
+  "removed": []
+}
