@@ -269,7 +269,7 @@ class MatchQuestion(BaseModel):
 class CaseMatch:
     """The outcome of every finding of one case.
 
-    An undecided finding is also in extra: until a person decides, it earns no credit. The if_credited counts say how the case would score if every undecided finding went the reviewer's way.
+    An undecided finding is also in extra: until a person decides, it earns no credit. The if_credited counts say how the case would score if every undecided finding went the reviewer's way, each one to a missed label its question shows.
     """
 
     matched: list[str] = field(default_factory=list)
@@ -400,7 +400,7 @@ def match_by_evidence(
 
     Those pairs go through a maximum one-to-one matching. A finding that fits several defects, or that only shares the lines or only the wording of a label, is undecided until a person places it. decisions maps a finding id to a label id or none, and overrides the rule.
 
-    A decision that names a label the case no longer scores (deleted, now skip, or replaced by a new label) is stale: the finding is undecided again, earns no credit and is not matched to another label by the rule, not even to the label that replaced it, and its record keeps the old decision and the reason, so that a person decides it again. A label downgraded to a nit is still scored, so a decision naming it keeps the finding neutral.
+    A decision that names a label the case no longer scores (deleted, now skip, or replaced by a new label) is stale: the finding is undecided again, earns no credit and is not matched to another label by the rule, not even to the label that replaced it, and its record keeps the old decision and the reason, so that a person decides it again. Its credited count may still give it a label that replaced the stale one, which its question shows. A label downgraded to a nit is still scored, so a decision naming it keeps the finding neutral.
     """
     decided = decisions or {}
     kind_of_any_label = {label.defect_id: label.kind for label in labels}
@@ -519,7 +519,14 @@ def match_by_evidence(
             basis = "none"
             result.extra.append(finding)
             result.undecided.append(finding)
-            missed_by_finding[finding_id] = missed_candidates
+            # Its question also shows the labels that replaced the stale decision's label, and a person may place it on one of them.
+            replacing = replaced_by.get(stale_by_finding[finding_id][0], [])
+            missed_by_finding[finding_id] = {
+                **{
+                    label_id: 0.0 for label_id in replacing if label_id in result.missed
+                },
+                **missed_candidates,
+            }
         elif finding_id in defect_by_finding:
             defect_id = defect_by_finding[finding_id]
             outcome = "caught"

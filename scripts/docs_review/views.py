@@ -20,10 +20,7 @@ A view never fills a metric it cannot support: a precision without any
 scored finding, a recall without any labeled defect, or any audit metric
 without audit labels is reported as not computable, with the reason.
 
-Duplicate groups say which findings report one underlying issue. Only a
-group a person confirmed merges findings; a candidate group is listed and
-merges nothing. A member whose person's decision went stale is never merged
-away: it counts as a false positive until a person decides it again.
+Duplicate groups say which findings report one underlying issue. Only a group a person confirmed merges findings; a candidate group is listed and merges nothing. A member whose person's decision went stale is never merged away: it counts as a false positive until a person decides it again. An undecided member a group merges away is still asked about, so the case's credited counts keep what deciding it could give.
 
 Every view reports, beside its figures, how many cases of the dataset it
 declared, how many it scored and why it left the others out. The technical
@@ -31,7 +28,7 @@ views are also scored on their common effective sample, the cases scored in
 every one of them (by sample id and head), so they can be compared on the
 same cases. audit_only is scored on the declared audit sample instead.
 
-Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads; run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
+Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS); run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
 
 audit_only scores a sampled case only when the run proves that the audit
 ran on it: findings attributed to the audit (by a native field, the marker
@@ -46,12 +43,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from scripts.docs_review.adjudicate import Judgement
 from scripts.docs_review.audit_labels import AuditLabelSet, AuditMetric, score_audit
 from scripts.docs_review.evaluate import (
     EvaluationReport,
@@ -68,6 +66,7 @@ from scripts.docs_review.models import Finding, Report
 from scripts.docs_review.replay import (
     LINES_AND_RULE_MATCHING,
     SPLITS,
+    TARGET_INVALID,
     CaseResult,
     ReplayCase,
     Split,
@@ -112,6 +111,21 @@ INCOMPLETE_REVIEW = "incomplete review"
 # A complete case model_only leaves out: a finding it cannot attribute could be
 # the model's, so neither its labels nor its findings can be scored fairly.
 UNKNOWN_SOURCE = "unknown source"
+# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), and a judge verdict on a label the case no longer scores that no person has decided over.
+PendingKind = Literal[
+    "undecided",
+    "merged_undecided",
+    "stale_decision",
+    "retired_label",
+    "stale_judgement",
+]
+PENDING_KINDS: tuple[PendingKind, ...] = (
+    "undecided",
+    "merged_undecided",
+    "stale_decision",
+    "retired_label",
+    "stale_judgement",
+)
 
 
 @dataclass(kw_only=True)
@@ -247,6 +261,20 @@ class ViewFigures(BaseModel):
     effective_coverage: Metric = Field(
         default_factory=lambda: Metric(value="not_computable", reason="not recorded")
     )
+    # model_only: what still waits for a person on the effective cases, by kind.
+    pending_adjudication: dict[PendingKind, int] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def omit_nothing_pending(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
+        """Figures with nothing waiting for a person serialize as they did before it was recorded."""
+        data: dict[str, object] = handler(self)
+        if not data.get("pending_adjudication"):
+            data.pop("pending_adjudication", None)
+        else:
+            pass
+        return data
 
 
 class CommonSampleFigures(BaseModel):
@@ -281,6 +309,8 @@ class ViewCase:
     by_source: dict[str, int] = field(default_factory=dict)
     head_commit_sha: str = ""
     fired_rules: set[str] = field(default_factory=set)
+    # model_only only: what still waits for a person, by kind; empty when nothing does.
+    pending: dict[PendingKind, int] = field(default_factory=dict)
 
 
 def metric(numerator: float, denominator: float, what: str) -> Metric:
@@ -378,6 +408,7 @@ def score_view_case(
     decisions: dict[str, str] | None,
     groups: list[DuplicateGroup],
     require_rule: bool = False,
+    judgements: dict[str, Judgement] | None = None,
 ) -> ViewCase:
     if len(sources) != len(report.findings):
         raise ValueError(f"{case.sample_id}: one source per finding is required")
@@ -420,23 +451,71 @@ def score_view_case(
     else:
         pass
     filtered = report.model_copy(update={"findings": kept})
-    result = score_report(case, filtered, scoring, require_rule, decisions)
+    unmerged = score_report(case, filtered, scoring, require_rule, decisions)
     # legacy reproduces the published figures, which merged nothing.
     dropped = (
         {}
         if view == "legacy"
-        else merge_confirmed_duplicates(result, groups, {finding_key(f) for f in kept})
+        else merge_confirmed_duplicates(
+            unmerged, groups, {finding_key(f) for f in kept}
+        )
     )
     if dropped:
         merged_report = report.model_copy(
             update={"findings": [f for f in kept if finding_key(f) not in dropped]}
         )
         result = score_report(case, merged_report, scoring, require_rule, decisions)
+        # A person is still asked about a merged-away member, so the credited count keeps what deciding it could give.
+        result.matched_if_credited_count = max(
+            result.matched_if_credited_count, unmerged.matched_if_credited_count
+        )
     else:
-        pass
+        result = unmerged
     view_case.result = result
     view_case.merged = dropped
+    if view == "model_only":
+        view_case.pending = pending_adjudication(
+            case, unmerged, result, dropped, judgements or {}
+        )
+    else:
+        pass
     return view_case
+
+
+def pending_adjudication(
+    case: ReplayCase,
+    unmerged: CaseResult,
+    result: CaseResult,
+    dropped: dict[str, str],
+    judgements: dict[str, Judgement],
+) -> dict[PendingKind, int]:
+    """What on this case still waits for a person, by kind, each finding once; empty when nothing does.
+
+    result scores the findings a confirmed group left (dropped holds the others), unmerged every finding of the view, with the run's saved verdicts.
+    """
+    retired = case.retired_label_ids
+    records = {record.finding_id: record for record in result.match_records}
+    kind_by_finding: dict[str, PendingKind] = {}
+    for finding in result.undecided:
+        record = records[finding_key(finding)]
+        if record.stale_decision is None:
+            kind_by_finding[record.finding_id] = "undecided"
+        elif record.stale_decision in retired:
+            kind_by_finding[record.finding_id] = "retired_label"
+        else:
+            kind_by_finding[record.finding_id] = "stale_decision"
+    for record in unmerged.match_records:
+        if record.finding_id in dropped and record.outcome == "undecided":
+            kind_by_finding[record.finding_id] = "merged_undecided"
+        else:
+            pass
+    for entry in replace(unmerged, judgements=judgements).stale_judgements():
+        if entry["reason_code"] == TARGET_INVALID:
+            kind_by_finding.setdefault(str(entry["finding_id"]), "stale_judgement")
+        else:
+            pass
+    counts = Counter(kind_by_finding.values())
+    return {kind: counts[kind] for kind in PENDING_KINDS} if counts else {}
 
 
 def as_metric(value: AuditMetric) -> Metric:
@@ -542,6 +621,9 @@ def figures_of(
         for c in effective
         if c.result is not None
     )
+    pending: Counter[PendingKind] = Counter()
+    for c in effective:
+        pending.update(c.pending)
     warnings: list[str] = []
     unknown_count = sum(len(c.unknown) for c in cases)
     unknown_cases = sum(1 for c in complete if c.result is None)
@@ -571,6 +653,9 @@ def figures_of(
         ),
         merged_duplicate_count=sum(len(c.merged) for c in cases),
         finding_count_by_source=by_source,
+        pending_adjudication=(
+            {kind: pending[kind] for kind in PENDING_KINDS} if pending.total() else {}
+        ),
     )
     if view == "audit_only" and audit_labels is not None:
         if observations is None:
@@ -954,6 +1039,11 @@ def score_views(
             "complete" if report.execution == "complete" else INCOMPLETE_REVIEW,
         )
         case_decisions = (decisions or {}).get((case.sample_id, case.head_commit_sha))
+        # Every verdict the run saved; one whose label the case no longer scores waits for a person.
+        judgements = {
+            str(key): Judgement.model_validate(value)
+            for key, value in dict(entry.get("judgements") or {}).items()
+        }
         case_groups = [
             g
             for g in groups
@@ -992,6 +1082,7 @@ def score_views(
                 case_decisions,
                 case_groups,
                 require_rule,
+                judgements,
             )
             per_view[view].append(view_case)
             # legacy scores every finding of the case, so it holds every stale decision.
@@ -1019,6 +1110,11 @@ def score_views(
                     "out_of_scope": view_case.out_of_scope,
                     "pending_scope": view_case.pending_scope,
                     "merged_duplicates": view_case.merged,
+                    **(
+                        {"pending_adjudication": view_case.pending}
+                        if view_case.pending
+                        else {}
+                    ),
                 }
                 if view_case.result is not None
                 else (
@@ -1296,6 +1392,29 @@ def render_views(result: ViewsResult) -> str:
             "a label the case no longer scores, so their findings count as false "
             "positives until a person decides them again; views.json lists them "
             "under stale_match_decisions."
+        )
+    else:
+        pass
+    pending = next(
+        f.pending_adjudication
+        for f in result.figures
+        if f.view == "model_only" and f.split == "total"
+    )
+    if pending:
+        described = {
+            "undecided": "undecided matches",
+            "merged_undecided": "undecided matches a confirmed group merged away",
+            "stale_decision": "stale decisions",
+            "retired_label": "decisions on a retired label",
+            "stale_judgement": "stale verdicts",
+        }
+        lines.append(
+            f"{sum(pending.values())} findings of model_only still wait for a person ("
+            + ", ".join(
+                f"{count} {described[kind]}" for kind, count in pending.items() if count
+            )
+            + "); views.json counts them per case under pending_adjudication, and "
+            "the gate neither passes nor fails runs with any of them."
         )
     else:
         pass

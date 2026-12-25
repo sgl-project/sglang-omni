@@ -26,7 +26,13 @@ from scripts.docs_review.matching import (
 )
 from scripts.docs_review.models import Finding, ModelSettings, Report, ReviewChanges
 from scripts.docs_review.provenance import LabelSource
-from scripts.docs_review.replay import ReplayCase, build_request, rescore_run
+from scripts.docs_review.replay import (
+    ReplayCase,
+    build_request,
+    rescore_run,
+    score_report,
+    write_match_files,
+)
 from scripts.docs_review.sources import (
     AuditRerun,
     SourceRecords,
@@ -35,12 +41,14 @@ from scripts.docs_review.sources import (
     recover_run_sources,
 )
 from scripts.docs_review.views import (
+    PENDING_KINDS,
     DuplicateGroup,
     ViewFigures,
     check_same_denominators,
     load_duplicate_groups,
     render_views,
     resolve_scoring_protocol,
+    score_view_case,
     score_views,
 )
 from scripts.review_docs import main
@@ -1083,6 +1091,234 @@ def test_no_confirmed_group_scores_by_report_order_on_every_small_group(
                 assert left == {"undecided"}, members
             else:
                 assert len(left) == 1, members
+
+
+FLAG_LABEL = guide_label("flag", 12, FLAG_NOTE)
+# flag-old changed meaning: flag-new replaces it on other lines, worded otherwise.
+FLAG_NEW = guide_label(
+    "flag-new",
+    30,
+    "Readers are told to pass an option that the program does not offer.",
+    replaces=["flag-old"],
+)
+HEADING_NIT = guide_label(
+    "heading", 7, "The heading on this line uses title case.", kind="nit"
+)
+PENDING_FINDINGS = {
+    "caught": model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
+    # On a label's line, worded unlike it: the rule leaves each to a person.
+    "on the flag line": model(
+        "DOCS_MATCH_CODE", 12, "This paragraph repeats the previous one word for word."
+    ),
+    "on the port line": model(
+        "DOCS_MATCH_CODE", 5, "This sentence uses the passive voice twice."
+    ),
+    "neutral": model("DOCS_MATCH_CODE", 7, "The heading on this line uses title case."),
+    # Decided as flag-old; no label lies on its line or shares its wording.
+    "stale": model(
+        "DOCS_MATCH_CODE", 20, "Unrelated wording about logging levels and rotation."
+    ),
+    "false positive": model(
+        "OTHER", 40, "Unrelated wording about caching layers and eviction."
+    ),
+}
+PENDING_IDS = {name: finding_key(f) for name, f in PENDING_FINDINGS.items()}
+
+
+def test_views_count_what_still_waits_for_a_person_on_each_case(
+    tmp_path: Path,
+) -> None:
+    """views took the credited counts after a confirmed group merged an undecided member away, gave a stale decision no credit for the label that replaced its own, and said nothing of the merged-away member or of a saved verdict on a label the case no longer scores, so the gate read fewer matches to decide and less credit than deciding them could give."""
+    labels = [port_label(), FLAG_LABEL, FLAG_NEW]
+    reports = {
+        "undecided": ["caught", "on the flag line"],
+        "merged": ["caught", "on the flag line"],
+        "stale decision": ["false positive"],
+        "retired label": ["caught", "stale"],
+        "stale verdict": ["false positive"],
+        "decided verdict": ["false positive"],
+        "nothing pending": ["caught"],
+    }
+    cases = [make_case(name, labels=labels) for name in reports]
+    run = write_run(
+        tmp_path / "run",
+        [
+            (case, make_report([PENDING_FINDINGS[n] for n in reports[case.sample_id]]))
+            for case in cases
+        ],
+    )
+    rows = json.loads((run / "cases.json").read_text(encoding="utf-8"))
+    for row in rows:
+        if row["sample_id"] in ("stale verdict", "decided verdict"):
+            # A verdict saved before the anchor label was deleted.
+            row["judgements"] = {
+                PENDING_IDS["false positive"]: {
+                    "verdict": "same_defect",
+                    "defect_id": "anchor",
+                    "reason": "the same broken anchor",
+                }
+            }
+        else:
+            pass
+    (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
+    decisions = {
+        ("stale decision", HEAD): {PENDING_IDS["false positive"]: "anchor"},
+        ("retired label", HEAD): {PENDING_IDS["stale"]: "flag-old"},
+        ("decided verdict", HEAD): {PENDING_IDS["false positive"]: "none"},
+    }
+    group = DuplicateGroup(
+        group_id="g",
+        sample_id="merged",
+        head_commit_sha=HEAD,
+        finding_ids=[PENDING_IDS["caught"], PENDING_IDS["on the flag line"]],
+        status="confirmed",
+        decided_by="maintainer",
+    )
+
+    views = score_views(
+        cases,
+        run,
+        THRESHOLDS,
+        EVIDENCE_V2,
+        decisions=decisions,
+        duplicate_groups=[group],
+    )
+
+    nothing = dict.fromkeys(PENDING_KINDS, 0)
+    by_case = {row["sample_id"]: row["views"] for row in views.cases}  # type: ignore[index]
+    model_only = {name: scored["model_only"] for name, scored in by_case.items()}
+    assert {
+        name: (
+            row.get("pending_adjudication"),
+            (row["matched_if_credited_count"], row["extra_if_credited_count"]),
+        )
+        for name, row in model_only.items()
+    } == {
+        "undecided": (nothing | {"undecided": 1}, (2, 0)),
+        # The merged-away member still offers the flag label it lies on.
+        "merged": (nothing | {"merged_undecided": 1}, (2, 0)),
+        "stale decision": (nothing | {"stale_decision": 1}, (0, 0)),
+        # Its question shows flag-new, the label that replaced the one it was decided as.
+        "retired label": (nothing | {"retired_label": 1}, (2, 0)),
+        "stale verdict": (nothing | {"stale_judgement": 1}, (0, 1)),
+        # A person's decision on the finding sets the verdict aside: nothing is left for anyone.
+        "decided verdict": (None, (0, 1)),
+        "nothing pending": (None, (1, 0)),
+    }
+    assert model_only["merged"]["undecided_ids"] == []
+    assert model_only["merged"]["merged_duplicates"] == {
+        PENDING_IDS["on the flag line"]: PENDING_IDS["caught"]
+    }
+    # Only model_only, the gate's view, records it.
+    assert not any(
+        "pending_adjudication" in scored[view]
+        for scored in by_case.values()
+        for view in ("legacy", "audit_only")
+    )
+    held_out = figure(views.figures, "model_only", "held_out")
+    assert held_out.pending_adjudication == dict.fromkeys(nothing, 1)
+    assert figure(views.figures, "legacy", "held_out").pending_adjudication == {}
+    assert (
+        "5 findings of model_only still wait for a person (1 undecided matches, 1 "
+        "undecided matches a confirmed group merged away, 1 stale decisions, 1 "
+        "decisions on a retired label, 1 stale verdicts)"
+    ) in render_views(views)
+    # A run with nothing pending writes views.json without the record.
+    quiet = score_views([cases[-1]], run, THRESHOLDS, EVIDENCE_V2)
+    assert "pending_adjudication" not in quiet.model_dump_json()
+    assert "still wait for a person" not in render_views(quiet)
+
+
+def model_only_case(
+    case: ReplayCase,
+    report: Report,
+    decisions: dict[str, str],
+    groups: list[DuplicateGroup],
+) -> tuple[tuple[int, int], tuple[int, int], dict[str, int]]:
+    """The strict and the credited counts (caught, false positives) of one case in model_only, and what waits for a person."""
+    scored = score_view_case(
+        "model_only",
+        case,
+        report,
+        recover_by_marker(report.findings),
+        EVIDENCE_V2,
+        decisions,
+        groups,
+    )
+    assert scored.result is not None
+    return (
+        (len(scored.result.matched), len(scored.result.extra)),
+        (
+            scored.result.matched_if_credited_count,
+            scored.result.extra_if_credited_count,
+        ),
+        dict(scored.pending),
+    )
+
+
+def test_credited_counts_bound_every_decision_on_every_small_group(
+    tmp_path: Path,
+) -> None:
+    """Exhaustive over the findings a case can hold of PENDING_FINDINGS and every confirmed group of two or more of them: model_only counts each question rescore asks about the case as waiting for a person, and every way of answering all of them, each with no label or a label its question shows, scores between the strict and the credited counts."""
+    case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
+    stale_decision = {PENDING_IDS["stale"]: "flag-old"}
+    names = list(PENDING_FINDINGS)
+    subsets = [
+        present
+        for size in range(1, len(names) + 1)
+        for present in itertools.combinations(names, size)
+    ]
+    seen: set[str] = set()
+    for index, present in enumerate(subsets):
+        report = make_report([PENDING_FINDINGS[name] for name in present])
+        # The questions rescore asks about the case, with the labels each one shows.
+        output = tmp_path / str(index)
+        output.mkdir()
+        write_match_files(
+            [score_report(case, report, EVIDENCE_V2, False, stale_decision)], output
+        )
+        asked = [
+            MatchQuestion.model_validate(question)
+            for question in json.loads(
+                (output / "undecided.json").read_text(encoding="utf-8")
+            )
+        ]
+        groupings: list[list[DuplicateGroup]] = [[]] + [
+            [
+                DuplicateGroup(
+                    group_id="g",
+                    sample_id="s",
+                    head_commit_sha=HEAD,
+                    finding_ids=[PENDING_IDS[name] for name in members],
+                    status="confirmed",
+                    decided_by="maintainer",
+                )
+            ]
+            for members_size in range(2, len(present) + 1)
+            for members in itertools.combinations(present, members_size)
+        ]
+        for groups in groupings:
+            state = (present, [group.finding_ids for group in groups])
+            strict, credited, pending = model_only_case(
+                case, report, stale_decision, groups
+            )
+
+            assert sum(pending.values()) == len(asked), state
+            assert pending or credited == strict, state
+            seen.update(kind for kind, count in pending.items() if count)
+            for answers in itertools.product(
+                *(["none", *(l.defect_id for l in q.labels)] for q in asked)
+            ):
+                decided, _, _ = model_only_case(
+                    case,
+                    report,
+                    stale_decision | {q.finding_id: a for q, a in zip(asked, answers)},
+                    groups,
+                )
+                assert strict[0] <= decided[0] <= credited[0], (state, answers)
+                assert credited[1] <= decided[1] <= strict[1], (state, answers)
+    # The domain reaches every kind a decision can resolve, a merged-away member included.
+    assert seen == {"undecided", "merged_undecided", "retired_label"}
 
 
 def test_a_confirmed_group_needs_a_person(tmp_path: Path) -> None:
