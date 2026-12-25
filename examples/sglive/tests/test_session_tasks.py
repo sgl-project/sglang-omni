@@ -489,6 +489,68 @@ def test_browser_accepts_the_key_names_of_the_desktop(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "edited"),
+    [
+        ("Control+a", "one two|0-7"),
+        ("ctrl+A", "one two|0-7"),
+        ("Control+x", "one|3-3"),
+        ("Control+z", "one|3-3"),
+    ],
+)
+def test_browser_editing_shortcuts_with_control_work_on_a_mac(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, edited: str
+) -> None:
+    """On a Mac, Control+a did not select the text, and cut and undo with Control did nothing."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = "<textarea autofocus>one</textarea>"
+        async with session(content) as (gateway, _, page):
+            await page.focus("textarea")
+            await page.keyboard.press("End")
+            await page.keyboard.type(" two")
+            if shortcut == "Control+x":
+                await page.keyboard.press("Shift+Home")
+                await page.keyboard.press("Shift+ArrowRight")
+                await page.keyboard.press("Shift+ArrowRight")
+                await page.keyboard.press("Shift+ArrowRight")
+            elif shortcut == "Control+z":
+                pass
+            else:
+                await page.keyboard.press("ArrowLeft")
+            await ask(gateway, f"Press {shortcut}")
+            state = "e=>`${e.value}|${e.selectionStart}-${e.selectionEnd}`"
+            assert await page.locator("textarea").evaluate(state) == edited
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("platform", "shortcut", "pressed"),
+    [
+        ("darwin", "Control+c", "ControlOrMeta+c"),
+        ("darwin", "ctrl+v", "ControlOrMeta+v"),
+        ("darwin", "Ctrl+Shift+z", "ControlOrMeta+Shift+z"),
+        ("darwin", "Shift+Control+Z", "Shift+ControlOrMeta+Z"),
+        # Other shortcuts keep Control: a page may listen for it, and Control+Alt is not an editing shortcut.
+        ("darwin", "Control+k", "Control+k"),
+        ("darwin", "Control+Enter", "Control+Enter"),
+        ("darwin", "Control+Alt+a", "Control+Alt+a"),
+        ("darwin", "Meta+a", "Meta+a"),
+        ("darwin", "a", "a"),
+        ("linux", "Control+a", "Control+a"),
+        ("win32", "ctrl+z", "Control+z"),
+    ],
+)
+def test_control_becomes_command_only_for_editing_shortcuts_on_a_mac(
+    monkeypatch: pytest.MonkeyPatch, platform: str, shortcut: str, pressed: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    assert executor_browser.normalize_shortcut(shortcut, desktop=False) == pressed
+
+
 @pytest.mark.parametrize(
     ("fast", "shortcut", "unknown_key"),
     [
