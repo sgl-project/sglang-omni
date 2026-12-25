@@ -143,6 +143,8 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetClassNameW.restype = ctypes.c_int
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.FindWindowExW.restype = wintypes.HWND
+user32.FindWindowW.restype = wintypes.HWND
+user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.FindWindowExW.argtypes = [
     wintypes.HWND,
     wintypes.HWND,
@@ -880,6 +882,44 @@ class DesktopPage:
             )
         except Exception:
             return ""
+
+    async def click_taskbar_app(self, name: str, foreground: int) -> tuple[int, int]:
+        from gateway.desktop import uia
+
+        self.leave_system_prompts()
+        taskbar = user32.FindWindowW("Shell_TrayWnd", None)
+        if not taskbar:
+            raise PlaywrightError("The Windows taskbar is unavailable")
+        else:
+            wanted = app_name_key(name)
+            names = {
+                wanted,
+                *(alias for alias, key in APP_ALIASES.items() if key == wanted),
+            }
+        try:
+            point = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.taskbar_point, taskbar, names
+            )
+        except comtypes.COMError:
+            raise PlaywrightError("Could not verify the taskbar button") from None
+        if point is None:
+            raise PlaywrightError(f"No unique visible taskbar button for {name}")
+        else:
+            self.leave_system_prompts()
+        hit_window = user32.WindowFromPoint(wintypes.POINT(*point))
+        if (
+            self.foreground() != foreground
+            or user32.GetAncestor(hit_window, GA_ROOT) != taskbar
+        ):
+            raise PlaywrightError("The taskbar button or foreground window changed")
+        else:
+            self.mouse.controller.position = point
+        if self.mouse.controller.position != point:
+            raise PlaywrightError("The pointer did not reach the taskbar button")
+        else:
+            self.mouse.controller.click(mouse.Button.left)
+        dump(f"  taskbar click: {name} at {point}")
+        return point
 
     async def open_app(self, name: str) -> None:
         if not name.strip():

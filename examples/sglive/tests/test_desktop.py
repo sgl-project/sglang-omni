@@ -2905,6 +2905,77 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
     assert windows_desktop.matching_windows("Chrome") == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar UI Automation")
+@pytest.mark.parametrize("case", ["exact", "duplicate", "covered", "missing"])
+def test_windows_taskbar_point_requires_a_unique_matching_app_button(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    root, unrelated = Mock(), Mock()
+    button = Mock(
+        CachedName="OBS Studio - 1 个运行窗口 已固定",
+        CachedAutomationId="Appid: OBS",
+        CachedBoundingRectangle=Mock(left=200, top=920, right=244, bottom=960),
+    )
+    buttons = [
+        Mock(CachedName="OBS Studio", CachedAutomationId="TrayIcon"),
+        Mock(CachedName="OBS Studio Guide", CachedAutomationId="Appid: Guide"),
+        Mock(CachedName="Visual Studio Code", CachedAutomationId="Appid: VS Code"),
+    ]
+    if case != "missing":
+        buttons.append(button)
+    if case == "duplicate":
+        buttons.append(button)
+    root.FindAllBuildCache.return_value = Mock(
+        Length=len(buttons), GetElement=buttons.__getitem__
+    )
+    automation = Mock(
+        ElementFromHandle=Mock(return_value=root),
+        ElementFromPoint=Mock(return_value=unrelated if case == "covered" else button),
+        CompareElements=lambda left, right: left is right,
+    )
+    automation.RawViewWalker.GetParentElement.return_value = root
+    monkeypatch.setattr(uia, "STATE", {"automation": automation})
+
+    assert uia.taskbar_point(1, {"obs", "obs studio"}) == (
+        (222, 940) if case == "exact" else None
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar click")
+@pytest.mark.parametrize("case", ["click", "wrong-window", "covered", "unresolved"])
+def test_windows_taskbar_click_only_uses_the_verified_point(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse = Mock()
+    monkeypatch.setattr(page, "leave_system_prompts", Mock())
+    monkeypatch.setattr(
+        page, "foreground", Mock(return_value=19 if case == "wrong-window" else 10)
+    )
+    hit = Mock(return_value=None if case == "unresolved" else (222, 940))
+    monkeypatch.setattr(uia, "taskbar_point", hit)
+    monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=20))
+    monkeypatch.setattr(
+        windows_desktop.user32, "WindowFromPoint", Mock(return_value=21)
+    )
+    monkeypatch.setattr(
+        windows_desktop.user32,
+        "GetAncestor",
+        Mock(return_value=22 if case == "covered" else 20),
+    )
+
+    if case == "click":
+        assert asyncio.run(page.click_taskbar_app("OBS", 10)) == (222, 940)
+        page.mouse.controller.click.assert_called_once_with(
+            windows_desktop.mouse.Button.left
+        )
+    else:
+        with pytest.raises(PlaywrightError, match="taskbar button"):
+            asyncio.run(page.click_taskbar_app("OBS", 10))
+        page.mouse.controller.click.assert_not_called()
+    hit.assert_called_once_with(20, {"obs", "obs64", "obs studio"})
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
 @pytest.mark.parametrize("minimized", [False, True], ids=["behind", "minimized"])
 def test_windows_open_app_restores_an_existing_window(

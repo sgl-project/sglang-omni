@@ -1182,6 +1182,35 @@ def test_instant_matches_exact_chinese_and_english_editing_commands(
 
 
 @pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("点到任务栏的OBS。", "OBS"),
+        ("点击任务栏里的Steam图标。", "Steam"),
+        ("Click the VS Code icon on the taskbar.", "VS Code"),
+        ("Click Code", None),
+        ("点一下录制", None),
+        ("点击任务栏的 Steam，然后打开库。", None),
+        ("Click Steam on the taskbar then open the library", None),
+    ],
+)
+def test_only_explicit_windows_taskbar_clicks_use_the_shortcut(
+    monkeypatch: pytest.MonkeyPatch, text: str, name: str | None
+) -> None:
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "CLIENT", False)
+    monkeypatch.setattr(router, "MACOS", False)
+    monkeypatch.setattr(router.sys, "platform", "win32")
+    assert router.instant(text) == (
+        {"action": "click_taskbar_app", "name": name} if name else None
+    )
+    monkeypatch.setattr(router, "MACOS", True)
+    assert router.instant(text) is None
+    monkeypatch.setattr(router, "MACOS", False)
+    monkeypatch.setattr(router, "DESKTOP", False)
+    assert router.instant(text) is None
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("下", "ArrowDown"),

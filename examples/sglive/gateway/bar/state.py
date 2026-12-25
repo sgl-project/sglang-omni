@@ -153,6 +153,11 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
         )
+    elif kind == "click_taskbar_app":
+        name = action.get("name", "")
+        description = (
+            f"点击任务栏上的 {name} 图标" if chinese else f"click {name} on the taskbar"
+        )
     elif kind in ("tab", "switch_tab"):
         description = f"{'切换到标签页' if chinese else 'switch to tab'} {action.get('index', '')}"
     elif kind == "scroll":

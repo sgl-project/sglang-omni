@@ -1131,6 +1131,7 @@ class Routing:
             return
         started = time.perf_counter()
         result = {"status": "succeeded"}
+        answer = ""
         try:
             if CLIENT:
                 outcome, message = await self.act_on_client(action)
@@ -1169,6 +1170,15 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
+            elif kind == "click_taskbar_app":
+                name = action["name"]
+                result["desktop_point"] = await page.click_taskbar_app(name, target)
+                result["execution_method"] = "taskbar_button"
+                answer = (
+                    f"已点击任务栏上的 {name} 图标。"
+                    if CJK_CHARACTER.search(self.task_text or "")
+                    else f"Clicked the {name} taskbar icon."
+                )
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
@@ -1216,7 +1226,7 @@ class Routing:
             {
                 "type": "done",
                 "status": "completed",
-                "answer": "",
+                "answer": answer,
                 "dictation": self.dictating,
             }
         )
