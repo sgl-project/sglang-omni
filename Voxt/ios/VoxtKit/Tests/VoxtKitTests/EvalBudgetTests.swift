@@ -57,7 +57,7 @@ struct EvalBudgetTests {
         // P95 latency < 150 ms (real Apple M4 runs ~40-65 ms for 3 s noisy audio, ~2 ms for whisper).
         // Executed under `--no-parallel` in ios-gate.sh and mac-ci.yaml; steady-state delta is < 4 MB,
         // so 16 MB provides 4x headroom for Go GC/CI variance while catching real memory leaks.
-        #expect(p95 < 150.0, "cleanAudio 3s P95 latency \(p95) ms exceeded 150 ms budget (P50=\(p50) ms)")
+        #expect(p95 < 150.0 * ciSlack, "cleanAudio 3s P95 latency \(p95) ms exceeded \(150 * ciSlack) ms budget (P50=\(p50) ms)")
         #expect(peakDeltaMB < 16.0, "cleanAudio peak phys_footprint delta \(peakDeltaMB) MB exceeded 16 MB budget")
     }
 

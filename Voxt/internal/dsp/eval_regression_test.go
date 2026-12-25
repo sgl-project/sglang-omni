@@ -623,3 +623,159 @@ func TestAudioFrontEndRealASRRegression(t *testing.T) {
 	}
 	t.Log(tab.String())
 }
+
+// TestAudioFrontEndSixAxisMatrixRegression enforces the permanent multi-profile
+// acoustic contract across all 6 axes so future DSP/capture tuning cannot
+// ping-pong between quiet whispers, stationary cabins, non-stationary music/
+// chatter, AirPods HFP bass boom, and ambient meetings.
+func TestAudioFrontEndSixAxisMatrixRegression(t *testing.T) {
+	clips := loadRegressionClips(t)[:4]
+
+	runBatch := func(profile string, build func(clean []float64, seed uint64) ([]float64, []float64, int)) (bypassed int, avgWet, avgGain, avgSISNRGain, maxPeak float64, avgLeadDrop float64) {
+		p := AdaptiveParamsForProfile(profile)
+		maxPeak = minDB
+		for i, cl := range clips {
+			noisy, ref, lead := build(cl.samples, uint64(500+i))
+			rawPCM := toPCM(noisy)
+			asrPCM, _, rep := ProcessAdaptiveSplitFile(rawPCM, rate, p)
+			refHP := toFloat(NewHighPass(rate, p.HighPassHz).Process(toPCM(ref)))
+			rawF := toFloat(rawPCM)
+			asrF := toFloat(asrPCM)
+			speechEnd := lead + len(cl.samples)
+			leadStart := sec(0.15)
+			leadEnd := max(lead-sec(0.1), sec(0.2))
+			if rep.DenoiseBypassed {
+				bypassed++
+			}
+			avgWet += rep.DenoiseWetMix
+			avgGain += rep.GainDB
+			avgSISNRGain += siSNR(refHP[lead:speechEnd], asrF[lead:speechEnd]) - siSNR(ref[lead:speechEnd], rawF[lead:speechEnd])
+			avgLeadDrop += rmsDB(asrF[leadStart:leadEnd]) - rmsDB(rawF[leadStart:leadEnd])
+			if pk := peakOf(asrF); pk > maxPeak {
+				maxPeak = pk
+			}
+		}
+		fn := float64(len(clips))
+		return bypassed, avgWet / fn, avgGain / fn, avgSISNRGain / fn, maxPeak, avgLeadDrop / fn
+	}
+
+	// Axis 1: Clean speech bypasses GTCRN across all profiles.
+	cleanBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(clean, 0.8, 0.6)
+		return add(sp, white(len(sp), -75, seed)), sp, lead
+	}
+	for _, prof := range []string{ProfileDefault, ProfileNoVPIOClose, ProfileAmbientMeeting} {
+		bypassed, wet, _, _, _, _ := runBatch(prof, cleanBuild)
+		if bypassed != len(clips) || wet > 0.001 {
+			t.Errorf("axis 1 (clean, profile=%s): must bypass GTCRN, got bypass=%d/%d wet=%.3f", prof, bypassed, len(clips), wet)
+		}
+	}
+
+	// Axis 1b: Dense continuous clean speech (~85% speech density with -43 dBFS
+	// pause floor and -13 dBFS speech) must NOT trigger floor-only denoise.
+	denseCleanBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(scaleToRMS(clean, -13.0), 0.25, 0.25)
+		return add(sp, white(len(sp), -43, seed+5)), sp, lead
+	}
+	for _, prof := range []string{ProfileDefault, ProfileNoVPIOClose} {
+		bypassed, wet, _, _, _, _ := runBatch(prof, denseCleanBuild)
+		if bypassed != len(clips) || wet > 0.001 {
+			t.Errorf("axis 1b (dense clean speech, profile=%s): must bypass GTCRN, got bypass=%d/%d wet=%.3f", prof, bypassed, len(clips), wet)
+		}
+	}
+
+	// Axis 2: Quiet whisper (-35 dBFS + 45 Hz rumble) stays 100% bypassed and boosted safely.
+	whisperBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(scaleToRMS(clean, -35.0), 0.8, 0.6)
+		return add(add(sp, sine(len(sp), 45, -24, 0.2)), white(len(sp), -65, seed+11)), sp, lead
+	}
+	for _, prof := range []string{ProfileDefault, ProfileNoVPIOClose} {
+		bypassed, _, gain, _, maxPk, _ := runBatch(prof, whisperBuild)
+		if bypassed != len(clips) {
+			t.Errorf("axis 2 (whisper, profile=%s): must bypass GTCRN, got %d/%d", prof, bypassed, len(clips))
+		}
+		if gain < 11.0 {
+			t.Errorf("axis 2 (whisper, profile=%s): expected gain >= 11 dB, got %.2f dB", prof, gain)
+		}
+		if maxPk > -2.9 {
+			t.Errorf("axis 2 (whisper, profile=%s): peak %.2f exceeds -2.9 dBFS", prof, maxPk)
+		}
+	}
+
+	// Axis 3: Stationary cabin 0 dB — no_vpio_close achieves stronger lead attenuation & SI-SNR than default.
+	cabinBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(clean, 1.0, 0.8)
+		return add(sp, scaleToRMS(synthCabinNoise(len(sp), seed+31), rmsDB(clean))), sp, lead
+	}
+	defBypass, defWet, defGain, defSNR, _, defLeadDrop := runBatch(ProfileDefault, cabinBuild)
+	nvBypass, nvWet, nvGain, nvSNR, _, nvLeadDrop := runBatch(ProfileNoVPIOClose, cabinBuild)
+	if defBypass != 0 || nvBypass != 0 {
+		t.Errorf("axis 3 (cabin_0dB): expected 0 bypassed, got default=%d no_vpio_close=%d", defBypass, nvBypass)
+	}
+	if defGain > 0.01 || nvGain > 0.01 {
+		t.Errorf("axis 3 (cabin_0dB): must not pump noise, got defaultGain=%.2f nvGain=%.2f", defGain, nvGain)
+	}
+	if nvWet <= defWet+0.15 || nvSNR <= defSNR || nvLeadDrop >= defLeadDrop {
+		t.Errorf("axis 3 (cabin_0dB): no_vpio_close must outperform default (wet %.2f vs %.2f, dSI-SNR %.2f vs %.2f, leadDrop %.2f vs %.2f)",
+			nvWet, defWet, nvSNR, defSNR, nvLeadDrop, defLeadDrop)
+	}
+
+	// Axis 4: Non-stationary airport/cafe music+chatter with a quiet gap that fools narrow SNR gates.
+	nonStatBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(scaleToRMS(clean, -26.0), 0.8, 0.6)
+		noise := scaleToRMS(synthCafeNoise(len(sp), seed+77), -34.0)
+		// Carve a 300 ms quiet intro gap to mimic real-world preFloorDB=-44 dB while noise bursts later.
+		gap := sec(0.30)
+		for i := 0; i < gap && i < len(noise); i++ {
+			noise[i] *= 0.15
+		}
+		return add(sp, noise), sp, lead
+	}
+	nsBypass, nsWet, nsGain, nsSNR, _, _ := runBatch(ProfileNoVPIOClose, nonStatBuild)
+	if nsBypass != 0 || nsWet < 0.25 {
+		t.Errorf("axis 4 (nonstationary_music_gap, no_vpio_close): must engage GTCRN wet >= 0.25, got bypass=%d/%d wet=%.2f",
+			nsBypass, len(clips), nsWet)
+	}
+	if nsSNR < 0.8 {
+		t.Errorf("axis 4 (nonstationary_music_gap, no_vpio_close): expected dSI-SNR >= +0.8 dB, got %+.2f dB (gain=%.2f)", nsSNR, nsGain)
+	}
+
+	// Axis 5: AirPods HFP heavy bass boom (115 Hz + 190 Hz) + competing midband noise at ~-44 dB floor.
+	hfpBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(scaleToRMS(clean, -27.0), 0.7, 0.5)
+		boom := add(sine(len(sp), 115, -24, 0.1), sine(len(sp), 190, -27, 0.5))
+		mid := scaleToRMS(synthCafeNoise(len(sp), seed+91), -38.0)
+		return add(add(sp, boom), mid), sp, lead
+	}
+	hfpBypass, hfpWet, hfpGain, hfpSNR, _, _ := runBatch(ProfileNoVPIOClose, hfpBuild)
+	if hfpBypass != 0 || hfpWet < 0.20 || hfpGain > 2.0 {
+		t.Errorf("axis 5 (airpods_hfp_bass_boom, no_vpio_close): expected engaged GTCRN without pumping, got bypass=%d wet=%.2f gain=%.2f",
+			hfpBypass, hfpWet, hfpGain)
+	}
+	if hfpSNR < 1.5 {
+		t.Errorf("axis 5 (airpods_hfp_bass_boom, no_vpio_close): expected strong dSI-SNR >= +1.5 dB, got %+.2f dB", hfpSNR)
+	}
+	if AdaptiveParamsForProfile(ProfileNoVPIOClose).HighPassHz != 140 {
+		t.Errorf("axis 5: expected no_vpio_close HighPassHz=140, got %.1f", AdaptiveParamsForProfile(ProfileNoVPIOClose).HighPassHz)
+	}
+
+	// Axis 6: Ambient meeting far-field voice (-32 dBFS in -48 dBFS room) stays clean and boosted;
+	// noisy meeting (-32 dBFS HVAC) engages moderate GTCRN (wet <= 0.45).
+	meetQuietBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(scaleToRMS(clean, -32.0), 0.8, 0.6)
+		return add(sp, white(len(sp), -48, seed+101)), sp, lead
+	}
+	mqBypass, _, mqGain, _, _, _ := runBatch(ProfileAmbientMeeting, meetQuietBuild)
+	if mqBypass != len(clips) || mqGain < 3.0 {
+		t.Errorf("axis 6a (ambient_meeting quiet far-field): expected bypass and boost >= 3 dB, got bypass=%d/%d gain=%.2f",
+			mqBypass, len(clips), mqGain)
+	}
+	meetNoisyBuild := func(clean []float64, seed uint64) ([]float64, []float64, int) {
+		sp, lead := padWithLeadTail(scaleToRMS(clean, -28.0), 0.8, 0.6)
+		return add(sp, scaleToRMS(synthCafeNoise(len(sp), seed+107), -30.0)), sp, lead
+	}
+	mnBypass, mnWet, _, _, _, _ := runBatch(ProfileAmbientMeeting, meetNoisyBuild)
+	if mnBypass != 0 || mnWet <= 0.1 || mnWet > 0.46 {
+		t.Errorf("axis 6b (ambient_meeting noisy HVAC): expected engaged wet in (0.1, 0.45], got bypass=%d wet=%.2f", mnBypass, mnWet)
+	}
+}

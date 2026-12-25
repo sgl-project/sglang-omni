@@ -243,6 +243,7 @@ public struct VoxtSiriWave: View {
     public var foregroundColor: Color?
     public var useAdditiveBlending: Bool
     public var isActive: Bool
+    public var observeScenePhase: Bool
 
     @Environment(\.voxtTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -254,12 +255,14 @@ public struct VoxtSiriWave: View {
         level: Float,
         foregroundColor: Color? = nil,
         useAdditiveBlending: Bool = true,
-        isActive: Bool = true
+        isActive: Bool = true,
+        observeScenePhase: Bool = true
     ) {
         self.level = level
         self.foregroundColor = foregroundColor
         self.useAdditiveBlending = useAdditiveBlending
         self.isActive = isActive
+        self.observeScenePhase = observeScenePhase
     }
 
     /// Smooth 60 FPS animation cadence for the native flowing liquid ribbon wave.
@@ -270,7 +273,21 @@ public struct VoxtSiriWave: View {
         reduceMotion: Bool,
         isBackground: Bool
     ) -> Bool {
-        !isActive || reduceMotion || isBackground
+        shouldPauseTimeline(
+            isActive: isActive,
+            reduceMotion: reduceMotion,
+            isBackground: isBackground,
+            observeScenePhase: true
+        )
+    }
+
+    public static func shouldPauseTimeline(
+        isActive: Bool,
+        reduceMotion: Bool,
+        isBackground: Bool,
+        observeScenePhase: Bool
+    ) -> Bool {
+        !isActive || reduceMotion || (observeScenePhase && isBackground)
     }
 
     public static func parameters(
@@ -305,7 +322,8 @@ public struct VoxtSiriWave: View {
         let paused = Self.shouldPauseTimeline(
             isActive: isActive,
             reduceMotion: reduceMotion,
-            isBackground: scenePhase == .background
+            isBackground: scenePhase == .background,
+            observeScenePhase: observeScenePhase
         )
 
         TimelineView(.animation(minimumInterval: Self.frameInterval, paused: paused)) { timeline in
@@ -551,6 +569,7 @@ public struct VoxtVoiceCaptureCapsule: View {
     public var width: CGFloat
     public var height: CGFloat
     public var accessibilityLabel: String
+    public var observeScenePhase: Bool
     public var action: () -> Void
 
     @Environment(\.voxtTheme) private var theme
@@ -561,12 +580,14 @@ public struct VoxtVoiceCaptureCapsule: View {
         width: CGFloat = 192,
         height: CGFloat = 72,
         accessibilityLabel: String,
+        observeScenePhase: Bool = true,
         action: @escaping () -> Void
     ) {
         self.mode = mode
         self.width = width
         self.height = height
         self.accessibilityLabel = accessibilityLabel
+        self.observeScenePhase = observeScenePhase
         self.action = action
     }
 
@@ -607,7 +628,8 @@ public struct VoxtVoiceCaptureCapsule: View {
                         level: liveLevel,
                         foregroundColor: capsuleForeground,
                         useAdditiveBlending: true,
-                        isActive: true
+                        isActive: true,
+                        observeScenePhase: observeScenePhase
                     )
                     .frame(width: width - 16, height: height - 4)
                     .clipShape(Capsule())

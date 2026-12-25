@@ -64,7 +64,7 @@ func SpeechPresets() []SpeechPreset {
 	var out []SpeechPreset
 	for _, p := range providers.SpeechPresets() {
 		out = append(out, SpeechPreset{
-			ID: p.ID, Name: p.Name, Transport: p.Transport, Endpoint: p.Endpoint, Models: p.Models,
+			ID: p.ID, Name: p.Name, Transport: p.Transport, Endpoint: p.Endpoint, RestEndpoint: p.RESTEndpoint, Models: p.Models,
 			DefaultModel: p.Model, KeyOptional: p.KeyOptional, AppID: p.AppID, KeyURL: p.KeyURL,
 			SupportsContext: p.SupportsContext, BatchCodec: p.BatchCodec, MaxPromptBytes: p.MaxPromptBytes,
 		})
@@ -105,6 +105,9 @@ func openBackendWithRotation(p Provider, client *http.Client) (*llm.OpenAI, func
 		return nil, nil, lacks(FieldModel, "needs a model")
 	case providers.MissingKey:
 		return nil, nil, lacks(FieldKey, "needs an API key")
+	}
+	if preset.API == llm.APIMessages {
+		setup.Generation.PromptCache = true
 	}
 	backend, err := providers.NewLLM(setup, p.Key, client)
 	return backend, nil, err
@@ -184,6 +187,20 @@ func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (Tes
 	return TestResult{LatencyMillis: res.Latency.Milliseconds()}, res.Err
 }
 
+func streamFeed(pcm []byte, attempt int) asr.Feed {
+	// Keep attempt 0 at full speed (Pace: 0); Batch manual-commit prevents DashScope
+	// Realtime server_vad truncation. Only pace retry after a retryable drop.
+	if attempt > 0 && len(pcm) > 3200 {
+		return asr.Feed{Pace: 6}
+	}
+	return asr.Feed{}
+}
+
+func isRetryableStreamError(err error) bool {
+	var e *asr.Error
+	return errors.As(err, &e) && e.Retryable && (e.Kind == asr.KindNetwork || e.Kind == asr.KindServer)
+}
+
 // Transcribe sends a 16 kHz mono 16-bit PCM WAV (or hardware-compressed .m4a
 // for FileTranscriber presets) to the configured remote speech service.
 func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (SpeechResult, error) {
@@ -195,12 +212,6 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	if preset == "" {
 		preset = openai.ID
 	}
-	p, err := providers.NewASR(settings.Provider{
-		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
-	}, req.Key, client)
-	if err != nil {
-		return SpeechResult{}, err
-	}
 	hints := make([]string, 0, len(req.Terms))
 	for _, t := range req.Terms {
 		hints = append(hints, t.Term)
@@ -208,6 +219,12 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	start := time.Now()
 	var res asr.Result
 	if strings.EqualFold(filepath.Ext(req.Path), ".m4a") {
+		p, err := providers.NewASR(settings.Provider{
+			ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
+		}, req.Key, client)
+		if err != nil {
+			return SpeechResult{}, err
+		}
 		ft, ok := p.(asr.FileTranscriber)
 		if !ok || !p.Caps().File {
 			return SpeechResult{}, fmt.Errorf("voxtcore: preset %q does not accept compressed .m4a file upload", preset)
@@ -233,30 +250,57 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	if channels != 1 || rate != asr.SampleRate {
 		return SpeechResult{}, fmt.Errorf("voxtcore: expected %d Hz mono PCM WAV, got %d Hz %d channels", asr.SampleRate, rate, channels)
 	}
-	if len(req.LanguageHints) > 0 {
-		if ft, ok := p.(asr.FileTranscriber); ok && p.Caps().File {
-			res, err = ft.Transcribe(ctx, asr.FileRequest{
-				Audio:         pcm,
-				Format:        "pcm",
-				SampleRate:    asr.SampleRate,
-				Lang:          req.Language,
-				LanguageHints: req.LanguageHints,
-				Hints:         hints,
-				Prompt:        req.Prompt,
-			})
-		} else if st, ok := p.(asr.Streamer); ok {
-			res, err = asr.StreamAll(ctx, st, asr.StreamRequest{
-				SampleRate:    asr.SampleRate,
-				Lang:          req.Language,
-				LanguageHints: req.LanguageHints,
-				Hints:         hints,
-				Prompt:        req.Prompt,
-			}, pcm, asr.Feed{})
-		} else {
-			res, err = asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, asr.Feed{})
+	const maxAttempts = 2
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		feed := streamFeed(pcm, attempt)
+		var p asr.Provider
+		p, err = providers.NewASR(settings.Provider{
+			ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
+		}, req.Key, client)
+		if err != nil {
+			return SpeechResult{}, err
 		}
-	} else {
-		res, err = asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, asr.Feed{})
+		if len(req.LanguageHints) > 0 {
+			if ft, ok := p.(asr.FileTranscriber); ok && p.Caps().File {
+				res, err = ft.Transcribe(ctx, asr.FileRequest{
+					Audio:         pcm,
+					Format:        "pcm",
+					SampleRate:    asr.SampleRate,
+					Lang:          req.Language,
+					LanguageHints: req.LanguageHints,
+					Hints:         hints,
+					Prompt:        req.Prompt,
+				})
+				break
+			} else if st, ok := p.(asr.Streamer); ok {
+				res, err = asr.StreamAll(ctx, st, asr.StreamRequest{
+					SampleRate:    asr.SampleRate,
+					Lang:          req.Language,
+					LanguageHints: req.LanguageHints,
+					Hints:         hints,
+					Prompt:        req.Prompt,
+					Batch:         true,
+				}, pcm, feed)
+			} else {
+				res, err = asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, feed)
+			}
+		} else {
+			res, err = asr.Recognize(ctx, p, pcm, req.Language, hints, req.Prompt, feed)
+		}
+		if err == nil || attempt+1 >= maxAttempts || ctx.Err() != nil {
+			break
+		}
+		_, isStreamer := p.(asr.Streamer)
+		if !isStreamer || p.Caps().File || !isRetryableStreamError(err) {
+			break
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return SpeechResult{}, ctx.Err()
+		}
 	}
 	if err != nil {
 		return SpeechResult{}, err

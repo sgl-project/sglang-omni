@@ -13,6 +13,8 @@ import (
 	"github.com/coder/websocket"
 )
 
+var wsTLSSessionCache = tls.NewLRUClientSessionCache(64)
+
 // WSClient is the HTTP client WebSocket handshakes go through: base's
 // proxy (the app's network settings; base nil or not an *http.Transport:
 // none), HTTP/1.1 only (a WebSocket upgrade needs it), dial and TLS
@@ -28,6 +30,8 @@ func WSClient(base *http.Client) *http.Client {
 		Proxy:               proxy,
 		DialContext:         (&net.Dialer{Timeout: ConnectTimeout, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout: ConnectTimeout,
+		IdleConnTimeout:     30 * time.Second,
+		TLSClientConfig:     &tls.Config{ClientSessionCache: wsTLSSessionCache},
 		TLSNextProto:        map[string]func(string, *tls.Conn) http.RoundTripper{}, // no HTTP/2
 	}}
 }

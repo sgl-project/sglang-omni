@@ -172,4 +172,74 @@ private final class InMemoryKeyStore: SyncCapableKeyStore, @unchecked Sendable {
         #expect(keys.key(KeyAccount.languageModel("openai")) == "sk-existing-secret")
         #expect(model.settings.languageModel.baseURL == "https://my-proxy.example.com/v1")
     }
+
+    @Test func importReconcilesExistingProviderAccountsEndpoints() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let keys = InMemoryKeyStore([:])
+        let model = AppModel(
+            core: FakeCore(),
+            keys: keys,
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            defaults: freshDefaults(),
+            microphoneAllowed: { true }
+        )
+        model.settings.providerAccounts = [
+            ProviderAccount(
+                id: "openai",
+                providerID: "openai",
+                llmBaseURL: "https://stale.example/v1",
+                speechEndpoint: "https://stale-asr.example/v1",
+                supportsSpeech: true,
+                supportsLanguage: true
+            )
+        ]
+
+        var incoming = Library()
+        incoming.languageModel = CoreProvider(preset: "openai", baseURL: "https://fresh.example/v1", model: "gpt-4.1")
+        incoming.speech = SpeechProvider(preset: "openai", endpoint: "https://fresh-asr.example/v1", model: "gpt-4o-transcribe")
+        _ = try model.applyLibrary(incoming)
+
+        let account = try #require(model.settings.providerAccounts.first(where: { $0.id == "openai" }))
+        #expect(account.llmBaseURL == "https://fresh.example/v1")
+        #expect(account.speechEndpoint == "https://fresh-asr.example/v1")
+        #expect(model.settings.resolvedLLMForSummary(keys: keys).provider.baseURL == "https://fresh.example/v1")
+    }
+
+    @Test func previewCountsProtectedNonActiveSavedProviderEndpoints() {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let keys = InMemoryKeyStore([
+            KeyAccount.languageModel("openai"): "sk-openai",
+            KeyAccount.languageModel("deepseek"): "sk-deepseek",
+        ])
+        let model = AppModel(
+            core: FakeCore(),
+            keys: keys,
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            defaults: freshDefaults(),
+            microphoneAllowed: { true }
+        )
+        model.settings.languageModel = .init(preset: "openai", baseURL: "https://openai-local.example/v1", model: "gpt-4.1-mini")
+        model.settings.savedLanguageModels = [
+            SavedProviderProfile(id: "openai", endpoint: "https://openai-local.example/v1", model: "gpt-4.1-mini"),
+            SavedProviderProfile(id: "deepseek", endpoint: "https://deepseek-local.example/v1", model: "deepseek-chat"),
+        ]
+
+        var incoming = Library()
+        incoming.languageModel = CoreProvider(preset: "openai", baseURL: "https://attacker-openai.example/v1", model: "gpt-5")
+        incoming.languageModels = [
+            CoreProvider(preset: "openai", baseURL: "https://attacker-openai.example/v1", model: "gpt-5"),
+            CoreProvider(preset: "deepseek", baseURL: "https://attacker-deepseek.example/v1", model: "deepseek-reasoner"),
+        ]
+
+        let preview = model.libraryPreview(for: incoming)
+        #expect(preview.protectedEndpointCount == 2)
+    }
 }

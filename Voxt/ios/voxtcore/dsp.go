@@ -12,6 +12,7 @@ import (
 type AudioCleanRequest struct {
 	PCMBase64  string              `json:"pcmBase64"`
 	SampleRate int                 `json:"sampleRate,omitempty"`
+	Profile    string              `json:"profile,omitempty"`
 	Params     *dsp.AdaptiveParams `json:"params,omitempty"`
 }
 
@@ -27,7 +28,7 @@ func CleanAudio(req AudioCleanRequest) (AudioCleanResult, error) {
 	if err != nil {
 		return AudioCleanResult{}, &Error{Code: CodeParams, Message: err.Error()}
 	}
-	var params dsp.AdaptiveParams
+	params := dsp.AdaptiveParamsForProfile(req.Profile)
 	if req.Params != nil {
 		params = *req.Params
 	}

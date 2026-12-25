@@ -1,13 +1,42 @@
 import Foundation
 
+/// Single source of truth for distribution-channel feature gating (App Store vs TestFlight / local).
+/// Uses compile-time flag `VOXT_APP_STORE` or `VoxtDistributionChannel` in `Info.plist`, never
+/// `sandboxReceipt`, because Apple App Review tests App Store submissions using sandbox accounts.
+public enum AppReleasePolicy {
+    /// Deterministic test override scoped to the current task.
+    @TaskLocal public static var overrideIsAppStoreBuild: Bool? = nil
+
+    public static var isAppStoreBuild: Bool {
+        if let overrideIsAppStoreBuild {
+            return overrideIsAppStoreBuild
+        }
+        #if VOXT_APP_STORE
+        return true
+        #else
+        let raw = Bundle.main.object(forInfoDictionaryKey: "VoxtDistributionChannel") as? String
+        return raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "appstore"
+        #endif
+    }
+
+    /// Official App Store builds use only official APIs / official OAuth PKCE (e.g. OpenAI API key, OpenRouter OAuth).
+    public static var allowsUnofficialCodexSignIn: Bool { !isAppStoreBuild }
+
+    /// Official App Store builds never query an external custom update feed or link to TestFlight.
+    public static var allowsExternalUpdateFeed: Bool { !isAppStoreBuild }
+}
+
 /// Identifies whether the installed app came from TestFlight (or local dev) vs App Store.
 public enum AppDistributionChannel: String, Codable, Equatable, Sendable {
     case testFlight = "testflight"
     case appStore = "appstore"
 
-    /// Detects the active distribution channel from the App Store receipt path.
-    /// TestFlight and local Xcode builds either have a `sandboxReceipt` or no receipt.
-    public static func detect(receiptURL: URL? = Bundle.main.appStoreReceiptURL) -> AppDistributionChannel {
+    /// Detects the active distribution channel.
+    /// Build-time App Store policy always wins (even when Apple App Review runs under `sandboxReceipt`).
+    public static func detect(receiptURL: URL? = nil) -> AppDistributionChannel {
+        if AppReleasePolicy.isAppStoreBuild {
+            return .appStore
+        }
         guard let receiptURL else { return .testFlight }
         if receiptURL.lastPathComponent == "sandboxReceipt" {
             return .testFlight

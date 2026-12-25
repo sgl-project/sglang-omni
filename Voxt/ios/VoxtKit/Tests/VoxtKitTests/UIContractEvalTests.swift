@@ -1,0 +1,133 @@
+import Foundation
+import Testing
+@testable import VoxtBridge
+@testable import VoxtKit
+@testable import VoxtUI
+
+@Suite(.serialized)
+struct UIContractEvalTests {
+    private static func iosDirectoryURL() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // VoxtKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VoxtKit
+            .deletingLastPathComponent() // ios
+    }
+
+    private static func uiSourcesURL() -> URL {
+        iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtUI")
+    }
+
+    // MARK: - 1. Single-model 2-tier / Dual-model 3-tier memory residency
+
+    @Test func singleModelMemoryModesExcludeTogetherAndAvoidTwoModelCopy() {
+        var single = AppSettings.Speech()
+        single.engine = .local
+        single.localCleanup = false
+        #expect(!single.hasLocalCleanupActive)
+        #expect(single.availableMemoryModes == [.onDemand, .turns])
+        single.localMemory = .together
+        #expect(single.memoryMode == .turns, "single-model mode must clamp stored .together to .turns (keep warm briefly)")
+        #expect(!single.keepsBothModels)
+
+        for mode in single.availableMemoryModes {
+            let label = LocalModelStatus.name(mode, dualModel: false)
+            #expect(!label.localizedCaseInsensitiveContains("both"))
+            #expect(!label.contains("两个"))
+        }
+
+        var dual = AppSettings.Speech()
+        dual.engine = .local
+        dual.localCleanup = true
+        #expect(dual.hasLocalCleanupActive)
+        #expect(dual.availableMemoryModes == [.onDemand, .turns, .together])
+        dual.localMemory = .together
+        #expect(dual.keepsBothModels)
+        dual.localMemory = .onDemand
+        #expect(dual.memoryMode == .onDemand)
+        #expect(dual.memoryMode.unloadsAfterUse)
+        #expect(dual.memoryMode.takesTurns)
+    }
+
+    @Test func onDemandMemoryModeUnloadsImmediatelyOnTakeEnded() async throws {
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var unloaded = 0
+            func inc() { lock.withLock { unloaded += 1 } }
+            var value: Int { lock.withLock { unloaded } }
+        }
+        let counter = Counter()
+        let prevFactory = LocalEngines.factory
+        let prevUnload = LocalEngines.unloadIdle
+        defer {
+            LocalEngines.factory = prevFactory
+            LocalEngines.unloadIdle = prevUnload
+        }
+        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
+        LocalEngines.unloadIdle = { _ in counter.inc(); return true }
+
+        var s = AppSettings.Speech()
+        s.engine = .local
+        s.localMemory = .onDemand
+        _ = try await LocalEngines.shared(s).value
+        LocalEngines.takeEnded()
+        for _ in 0..<40 where counter.value == 0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(counter.value >= 1, ".onDemand must immediately unload local models on takeEnded()")
+    }
+
+    // MARK: - 2. zh-Hans forbidden word & decorative dot guard
+
+    @Test func zhHansLocalizableContainsZeroForbiddenSlopWords() throws {
+        let stringsURL = Self.uiSourcesURL().appendingPathComponent("Resources/zh-Hans.lproj/Localizable.strings")
+        let content = try String(contentsOf: stringsURL, encoding: .utf8)
+        let banned = ["遥测", "服务商", "•", "·"]
+        var hits: [String] = []
+        for (idx, line) in content.components(separatedBy: .newlines).enumerated() {
+            guard let eq = line.range(of: "\" = \"") else { continue }
+            let value = String(line[eq.upperBound...])
+            for token in banned where value.contains(token) {
+                hits.append("L\(idx + 1) [\(token)]: \(line)")
+            }
+        }
+        #expect(hits.isEmpty, "Forbidden zh-Hans copy found:\n\(hits.joined(separator: "\n"))")
+    }
+
+    // MARK: - 3. Performance & Diagnostics view (4 pills + single empty state)
+
+    @Test func developerTelemetryViewUsesFourNonClippedWindowsAndSingleEmptyState() throws {
+        #expect(DeveloperTelemetryView.displayWindows == [.hour1, .hour24, .day3, .day7])
+        let source = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("DeveloperTelemetryView.swift"), encoding: .utf8)
+        #expect(source.contains("if data.totalRuns == 0"), "Must render single unified empty state when totalRuns == 0")
+        #expect(source.contains("L(\"Performance & diagnostics\")"))
+        #expect(!source.contains("ScrollView(.horizontal"))
+    }
+
+    // MARK: - 4. OrganizationMDMView hides admin actions on personal devices
+
+    @Test func organizationViewHidesAdminActionsByDefaultOnPersonalDevices() throws {
+        let source = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("OrganizationMDMView.swift"), encoding: .utf8)
+        #expect(source.contains("DisclosureGroup(isExpanded: $showTeamDeployment)"))
+        #expect(source.contains("@State private var showTeamDeployment = false"))
+        #expect(source.contains("if !model.activeManagedPolicy.isManaged"))
+    }
+
+    // MARK: - 5. ModelPickerSheet trailing Done & resolved default
+
+    @Test func modelPickerSheetUsesTrailingConfirmationDoneAndShowsResolvedDefault() throws {
+        let source = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
+        #expect(!source.contains("ToolbarItem(placement: .cancellationAction)"), "Done button should use trailing .confirmationAction per HIG")
+        #expect(source.contains("ToolbarItem(placement: .confirmationAction)"))
+        #expect(source.contains("Currently using: %@"))
+    }
+
+    // MARK: - 6. LocalANEModelsView separates ASR and LLM sections
+
+    @Test func localANEModelsViewSplitsSpeechAndLanguageSections() throws {
+        let source = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        #expect(source.contains("VoxtSectionHeader(L(\"Speech recognition (ASR)\"))"))
+        #expect(source.contains("VoxtSectionHeader(L(\"Language cleanup (LLM)\"))"))
+        #expect(source.contains("memoryStrategySection"))
+    }
+}

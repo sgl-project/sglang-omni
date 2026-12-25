@@ -39,7 +39,9 @@ from pathlib import Path
 
 ZERO_THRESHOLD = 1e-4  # ~ -80 dBFS hard digital-zero gate floor
 MOSS_TAG_RE = re.compile(r"\[(?:\d+(?:\.\d+)?|S\d+|spk\d+)\]", re.IGNORECASE)
-PUNCT_SPACE_RE = re.compile(r"[\s\.,!?;:'\"()\[\]{}\-—–…，。！？；：、“”‘’（）【】《》、·]+")
+PUNCT_SPACE_RE = re.compile(
+    r"[\s\.,!?;:'\"()\[\]{}\-—–…，。！？；：、“”‘’（）【】《》、·]+"
+)
 
 
 def analyze_wav(path: Path) -> dict:
@@ -50,9 +52,15 @@ def analyze_wav(path: Path) -> dict:
         nframes = wf.getnframes()
         raw = wf.readframes(nframes)
     if sw != 2 or nframes == 0 or sr <= 0:
-        raise ValueError(f"Unsupported WAV format in {path.name}: sr={sr} ch={ch} sw={sw} n={nframes}")
+        raise ValueError(
+            f"Unsupported WAV format in {path.name}: sr={sr} ch={ch} sw={sw} n={nframes}"
+        )
     ints = struct.unpack(f"<{nframes * ch}h", raw)
-    samples = [ints[i] / 32768.0 for i in range(0, len(ints), ch)] if ch > 1 else [x / 32768.0 for x in ints]
+    samples = (
+        [ints[i] / 32768.0 for i in range(0, len(ints), ch)]
+        if ch > 1
+        else [x / 32768.0 for x in ints]
+    )
 
     n = len(samples)
     zero_count = 0
@@ -87,7 +95,9 @@ def analyze_wav(path: Path) -> dict:
             cur_run = 0
     max_zero_run_ms = max_run_frames * 10
 
-    zero_gated = (max_zero_run_ms >= 180 and exact_zero_pct >= 10.0) or max_zero_run_ms >= 300
+    zero_gated = (
+        max_zero_run_ms >= 180 and exact_zero_pct >= 10.0
+    ) or max_zero_run_ms >= 300
     rms = math.sqrt(sum_sq / n)
     rms_db = max(20.0 * math.log10(rms), -120.0) if rms > 0 else -120.0
     return {
@@ -123,7 +133,9 @@ def cer(ref: str, hyp: str) -> float:
 
 def normalize_words(text: str) -> list[str]:
     cleaned = MOSS_TAG_RE.sub("", text or "")
-    cleaned = re.sub(r"[\.,!?;:'\"()\[\]{}\-—–…，。！？；：、“”‘’（）【】《》、·]+", " ", cleaned).lower()
+    cleaned = re.sub(
+        r"[\.,!?;:'\"()\[\]{}\-—–…，。！？；：、“”‘’（）【】《》、·]+", " ", cleaned
+    ).lower()
     return [w for w in cleaned.split() if w]
 
 
@@ -165,7 +177,9 @@ def run_dsp_cli(bin_path: Path, in_wav: Path, out_wav: Path) -> dict:
     return json.loads(proc.stdout)
 
 
-def post_audio_openai_compat(endpoint: str, model: str, wav_path: Path, api_key: str = "") -> str:
+def post_audio_openai_compat(
+    endpoint: str, model: str, wav_path: Path, api_key: str = ""
+) -> str:
     boundary = uuid.uuid4().hex
     data = wav_path.read_bytes()
     parts = [
@@ -202,7 +216,9 @@ class LocalMLXMTDServer:
         return f"http://127.0.0.1:{self.port}/v1/audio/transcriptions"
 
     def __enter__(self) -> "LocalMLXMTDServer":
-        log_path = Path(tempfile.gettempdir()) / f"voxt-private-eval-mlx-{self.port}.log"
+        log_path = (
+            Path(tempfile.gettempdir()) / f"voxt-private-eval-mlx-{self.port}.log"
+        )
         self.log_file = open(log_path, "w")
         self.proc = subprocess.Popen(
             [
@@ -219,7 +235,9 @@ class LocalMLXMTDServer:
         )
         for _ in range(90):
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=1) as resp:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/health", timeout=1
+                ) as resp:
                     if resp.status == 200:
                         return self
             except Exception:
@@ -240,16 +258,49 @@ class LocalMLXMTDServer:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Voxt local private real-device regression evaluator")
-    parser.add_argument("--dsp", action="store_true", help="Run production Go AdaptiveFrontEnd DSP verification")
-    parser.add_argument("--asr", action="store_true", help="Run raw + DSP ASR CER regression against baseline")
-    parser.add_argument("--update-baseline", action="store_true", help="Update local private ASR baseline JSON")
+    parser = argparse.ArgumentParser(
+        description="Voxt local private real-device regression evaluator"
+    )
+    parser.add_argument(
+        "--dsp",
+        action="store_true",
+        help="Run production Go AdaptiveFrontEnd DSP verification",
+    )
+    parser.add_argument(
+        "--asr",
+        action="store_true",
+        help="Run raw + DSP ASR CER regression against baseline",
+    )
+    parser.add_argument(
+        "--update-baseline",
+        action="store_true",
+        help="Update local private ASR baseline JSON",
+    )
     parser.add_argument("--backend", choices=["mlx", "openai-compat"], default="mlx")
-    parser.add_argument("--endpoint", default="", help="OpenAI-compatible transcription URL (for --backend openai-compat)")
+    parser.add_argument(
+        "--endpoint",
+        default="",
+        help="OpenAI-compatible transcription URL (for --backend openai-compat)",
+    )
     parser.add_argument("--model", default="moss-transcribe-diarize")
-    parser.add_argument("--max-clip-cer-delta", type=float, default=0.03, help="Max allowed per-clip CER regression")
-    parser.add_argument("--max-avg-cer-delta", type=float, default=0.01, help="Max allowed mean CER regression")
-    parser.add_argument("--max-gt-cer", type=float, default=0.25, help="Max allowed ground-truth CER when clip has groundTruth")
+    parser.add_argument(
+        "--max-clip-cer-delta",
+        type=float,
+        default=0.03,
+        help="Max allowed per-clip CER regression",
+    )
+    parser.add_argument(
+        "--max-avg-cer-delta",
+        type=float,
+        default=0.01,
+        help="Max allowed mean CER regression",
+    )
+    parser.add_argument(
+        "--max-gt-cer",
+        type=float,
+        default=0.25,
+        help="Max allowed ground-truth CER when clip has groundTruth",
+    )
     parser.add_argument(
         "--strict",
         action="store_true",
@@ -261,11 +312,18 @@ def main() -> int:
         args.dsp = True
 
     env_dir = os.environ.get("VOXT_PRIVATE_EVAL_DIR", "").strip()
-    corpus_dir = Path(env_dir) if env_dir else (Path.home() / ".local" / "share" / "voxt-private-eval")
+    corpus_dir = (
+        Path(env_dir)
+        if env_dir
+        else (Path.home() / ".local" / "share" / "voxt-private-eval")
+    )
     manifest_path = corpus_dir / "capture_health_manifest.json"
     if not manifest_path.is_file():
         if args.strict:
-            print(f"FAIL: missing local private eval manifest at {manifest_path} (--strict)", file=sys.stderr)
+            print(
+                f"FAIL: missing local private eval manifest at {manifest_path} (--strict)",
+                file=sys.stderr,
+            )
             return 1
         print(f"SKIP: no local private eval manifest at {manifest_path}")
         return 0
@@ -274,7 +332,10 @@ def main() -> int:
     cases = manifest.get("cases", [])
     if not cases:
         if args.strict:
-            print(f"FAIL: private eval manifest at {manifest_path} has 0 cases (--strict)", file=sys.stderr)
+            print(
+                f"FAIL: private eval manifest at {manifest_path} has 0 cases (--strict)",
+                file=sys.stderr,
+            )
             return 1
         print("SKIP: private eval manifest has 0 cases")
         return 0
@@ -310,8 +371,14 @@ def main() -> int:
                 raw_clipped = int(metrics["clipped"])
                 # DSP limiter must prevent newly-introduced clipping on unclipped recordings
                 # (and never worsen already-hot recordings by more than tiny HPF overshoot).
-                new_clips_ok = (post_clipped == 0) if raw_clipped == 0 else (post_clipped <= raw_clipped + 20)
-                dsp_ok = (not post_health["zeroGated"]) and new_clips_ok and dsp_rtf < 0.20
+                new_clips_ok = (
+                    (post_clipped == 0)
+                    if raw_clipped == 0
+                    else (post_clipped <= raw_clipped + 20)
+                )
+                dsp_ok = (
+                    (not post_health["zeroGated"]) and new_clips_ok and dsp_rtf < 0.20
+                )
                 if not dsp_ok:
                     ok = False
                     failures.append(
@@ -339,7 +406,9 @@ def main() -> int:
             print("=== Private Corpus ASR (Raw vs Go-DSP) CER Regression Eval ===")
             baseline_path = corpus_dir / "asr_baseline.json"
             existing_baseline = (
-                json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+                json.loads(baseline_path.read_text(encoding="utf-8"))
+                if baseline_path.is_file()
+                else {}
             )
             baseline_entries = existing_baseline.get("clips", {})
 
@@ -354,8 +423,12 @@ def main() -> int:
                         continue
                     wav_path = corpus_dir / rel
                     cleaned_wav, rep = cleaned_map[rel]
-                    raw_text = post_audio_openai_compat(endpoint, args.model, wav_path, api_key)
-                    dsp_text = post_audio_openai_compat(endpoint, args.model, cleaned_wav, api_key)
+                    raw_text = post_audio_openai_compat(
+                        endpoint, args.model, wav_path, api_key
+                    )
+                    dsp_text = post_audio_openai_compat(
+                        endpoint, args.model, cleaned_wav, api_key
+                    )
                     drift_raw_vs_dsp = cer(raw_text, dsp_text)
                     dsp_vs_raw_cers.append(drift_raw_vs_dsp)
 
@@ -395,7 +468,11 @@ def main() -> int:
                             failures.append(
                                 f"{rel}: DSP worsened ground-truth CER ({raw_gt_cer*100:.2f}% -> {dsp_gt_cer*100:.2f}%)"
                             )
-                        if not args.update_baseline and rel in baseline_entries and "dspGtCER" in baseline_entries[rel]:
+                        if (
+                            not args.update_baseline
+                            and rel in baseline_entries
+                            and "dspGtCER" in baseline_entries[rel]
+                        ):
                             base_gt_cer = float(baseline_entries[rel]["dspGtCER"])
                             if dsp_gt_cer - base_gt_cer > args.max_clip_cer_delta:
                                 gt_ok = False
@@ -412,7 +489,9 @@ def main() -> int:
                         )
                     else:
                         base_entry = baseline_entries[rel]
-                        base_ref = base_entry.get("dspRef") or base_entry.get("rawRef") or ""
+                        base_ref = (
+                            base_entry.get("dspRef") or base_entry.get("rawRef") or ""
+                        )
                         base_cer_vs_raw = float(base_entry.get("dspVsRawCER", 0.0))
                         curr_cer_vs_base = cer(base_ref, dsp_text)
                         delta = drift_raw_vs_dsp - base_cer_vs_raw
@@ -427,7 +506,10 @@ def main() -> int:
                             f"  [{ctag}] {rel:28s} dsp_vs_base_CER={curr_cer_vs_base*100:5.2f}% "
                             f"dsp_vs_raw={drift_raw_vs_dsp*100:5.2f}% (base={base_cer_vs_raw*100:5.2f}%){gt_note}"
                         )
-                        if curr_cer_vs_base > args.max_clip_cer_delta or delta > args.max_clip_cer_delta:
+                        if (
+                            curr_cer_vs_base > args.max_clip_cer_delta
+                            or delta > args.max_clip_cer_delta
+                        ):
                             failures.append(
                                 f"{rel}: ASR CER regression (vsBase={curr_cer_vs_base*100:.2f}%, "
                                 f"dspVsRaw={drift_raw_vs_dsp*100:.2f}% vs base {base_cer_vs_raw*100:.2f}%)"
@@ -439,17 +521,24 @@ def main() -> int:
                         "backend": args.backend,
                         "model": args.model,
                         "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        "meanDspVsRawCER": round(sum(dsp_vs_raw_cers) / max(len(dsp_vs_raw_cers), 1), 4),
+                        "meanDspVsRawCER": round(
+                            sum(dsp_vs_raw_cers) / max(len(dsp_vs_raw_cers), 1), 4
+                        ),
                         "clips": measured_clips,
                     }
-                    baseline_path.write_text(json.dumps(out_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    baseline_path.write_text(
+                        json.dumps(out_payload, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
                     print(
                         f"UPDATED baseline ({len(measured_clips)} clips, mean dsp_vs_raw_CER="
                         f"{out_payload['meanDspVsRawCER']*100:.2f}%) at {baseline_path}"
                     )
                 elif dsp_vs_base_deltas:
                     mean_delta = sum(dsp_vs_base_deltas) / len(dsp_vs_base_deltas)
-                    print(f"Summary: mean dsp_vs_baseline_CER={mean_delta*100:.2f}% (limit={args.max_avg_cer_delta*100:.2f}%)")
+                    print(
+                        f"Summary: mean dsp_vs_baseline_CER={mean_delta*100:.2f}% (limit={args.max_avg_cer_delta*100:.2f}%)"
+                    )
                     if mean_delta > args.max_avg_cer_delta:
                         failures.append(
                             f"Aggregate mean CER regression: {mean_delta*100:.2f}% > {args.max_avg_cer_delta*100:.2f}%"
@@ -457,17 +546,30 @@ def main() -> int:
 
             if args.backend == "mlx":
                 mlx_bin = Path(
-                    os.environ.get("VOXT_MLX_MTD_BIN", "/tmp/mlx-mtd-bench/runtime/bin/moss_transcribe_diarize_server")
+                    os.environ.get(
+                        "VOXT_MLX_MTD_BIN",
+                        "/tmp/mlx-mtd-bench/runtime/bin/moss_transcribe_diarize_server",
+                    )
                 )
-                mlx_model = Path(os.environ.get("VOXT_MLX_MTD_MODEL", "/tmp/mlx-mtd-bench/models/moss-td"))
+                mlx_model = Path(
+                    os.environ.get(
+                        "VOXT_MLX_MTD_MODEL", "/tmp/mlx-mtd-bench/models/moss-td"
+                    )
+                )
                 if not mlx_bin.is_file() or not mlx_model.is_dir():
-                    print(f"FAIL: local MLX MTD binary/model not found ({mlx_bin}, {mlx_model})", file=sys.stderr)
+                    print(
+                        f"FAIL: local MLX MTD binary/model not found ({mlx_bin}, {mlx_model})",
+                        file=sys.stderr,
+                    )
                     return 1
                 with LocalMLXMTDServer(mlx_bin, mlx_model) as srv:
                     run_asr_pass(srv.endpoint, "")
             else:
                 if not args.endpoint:
-                    print("FAIL: --endpoint required for --backend openai-compat", file=sys.stderr)
+                    print(
+                        "FAIL: --endpoint required for --backend openai-compat",
+                        file=sys.stderr,
+                    )
                     return 2
                 run_asr_pass(args.endpoint, os.environ.get("VOXT_EVAL_ASR_API_KEY", ""))
 

@@ -703,7 +703,15 @@ public struct UniversalLLMExecutor: Sendable {
             body["model"] = plan.model
             body["max_tokens"] = 2048
             if !system.isEmpty {
-                body["system"] = system
+                if system.count >= 1500 {
+                    body["system"] = [[
+                        "type": "text",
+                        "text": system,
+                        "cache_control": ["type": "ephemeral"],
+                    ]]
+                } else {
+                    body["system"] = system
+                }
             }
             body["messages"] = [["role": "user", "content": user]]
             return body
@@ -771,6 +779,7 @@ public struct UniversalLLMExecutor: Sendable {
             var choices: [Choice]?
         }
         var full = ""
+        let decoder = JSONDecoder()
         for try await line in bytes.lines {
             try Task.checkCancellation()
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -778,7 +787,7 @@ public struct UniversalLLMExecutor: Sendable {
             let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payload == "[DONE]" { break }
             guard let data = payload.data(using: .utf8),
-                  let chunk = try? JSONDecoder().decode(StreamChunk.self, from: data),
+                  let chunk = try? decoder.decode(StreamChunk.self, from: data),
                   let delta = chunk.choices?.first?.delta?.content,
                   !delta.isEmpty else {
                 continue

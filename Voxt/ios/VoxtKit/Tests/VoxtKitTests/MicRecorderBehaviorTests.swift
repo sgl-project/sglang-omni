@@ -72,6 +72,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     var stopAndResetCount = 0
     var rebuildCount = 0
     var startTapError: Error?
+    var errorUntilRebuild: Error?
     private var bufferHandler: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private var configHandler: (@Sendable () -> Void)?
 
@@ -84,7 +85,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         try lock.withLock {
             startTapCount += 1
-            if let error = startTapError {
+            if let error = startTapError ?? errorUntilRebuild {
                 _running = false
                 throw error
             }
@@ -104,6 +105,7 @@ private final class FakeAudioEngineDriver: AudioEngineDriver, @unchecked Sendabl
     func rebuild() {
         lock.withLock {
             rebuildCount += 1
+            errorUntilRebuild = nil
             _running = false
             bufferHandler = nil
         }
@@ -362,7 +364,62 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
             Issue.record("unexpected error: \(error)")
         }
         #expect(session.lock.withLock { session.activeObserverCount } == 0)
+        #expect(engine.lock.withLock { engine.rebuildCount } == 1, "a zero input format gets one fresh engine, then gives up")
         #expect(session.lock.withLock { session.activeHistory } == [true, false])
+    }
+
+    /// After a Bluetooth input goes, the kept engine can read a 0 Hz input; a fresh engine reads the new route.
+    @Test func aZeroInputFormatRebuildsTheEngineOnce() async throws {
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        engine.errorUntilRebuild = RecorderError.noInput
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        #expect(engine.lock.withLock { engine.rebuildCount } == 1 && engine.isRunning)
+        recorder.cancel()
+    }
+
+    @Test func formatFailureOnHeldRestartRecoversWithOneNewEngine() async throws {
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        let lost = LockBox(false)
+        try await recorder.hold(onLost: { lost.set(true) })
+        engine.setRunning(false)
+        engine.lock.withLock { engine.errorUntilRebuild = NSError(domain: "com.apple.coreaudio.avfaudio", code: -10868) }
+        try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+        #expect(engine.lock.withLock { engine.rebuildCount } == 1 && engine.isRunning)
+        #expect(!lost.get())
+        // The fresh engine still reports route changes.
+        let starts = engine.lock.withLock { engine.startTapCount }
+        engine.postConfigurationChange()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(engine.lock.withLock { engine.startTapCount } == starts + 1)
+        recorder.cancel()
+        recorder.release()
+    }
+
+    @Test func anotherStartErrorGetsNoFreshEngine() async {
+        let engine = FakeAudioEngineDriver()
+        engine.startTapError = NSError(domain: "test.audio", code: -1)
+        let recorder = MicRecorder(session: FakeAudioSessionDriver(), engine: engine, clock: { 0 })
+        await #expect(throws: (any Error).self) { try await recorder.hold {} }
+        #expect(engine.rebuildCount == 0)
+    }
+
+    @Test func persistentUnsupportedFormatStopsAfterOneRebuild() async throws {
+        let session = FakeAudioSessionDriver()
+        let engine = FakeAudioEngineDriver()
+        let recorder = MicRecorder(session: session, engine: engine, clock: { 0 })
+        engine.startTapError = NSError(domain: NSOSStatusErrorDomain, code: -10868)
+        do {
+            try await recorder.start(onLevel: { _ in }, onInterrupted: {})
+            Issue.record("expected unsupported format")
+        } catch {
+            #expect((error as NSError).code == -10868)
+        }
+        #expect(engine.lock.withLock { engine.rebuildCount } == 1)
+        #expect(engine.lock.withLock { engine.startTapCount } == 2)
+        #expect(session.lock.withLock { session.activeObserverCount } == 0)
+        #expect(!engine.isRunning)
     }
 
     @Test func voiceProcessingEnablesOnlyForBuiltInMicWithoutHardwareVoiceCallProcessing() {

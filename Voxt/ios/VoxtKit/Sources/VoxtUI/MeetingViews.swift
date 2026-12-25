@@ -51,6 +51,8 @@ struct LiveSpeakerPreviewCard: View {
     var elapsedSeconds: TimeInterval = 0
     var inputDevice: String? = nil
     var engineLabel: String = ""
+    var isProcessing: Bool = false
+    var onUseRaw: (() -> Void)? = nil
 
     @State private var isPinnedToBottom = true
     @Environment(\.voxtTheme) private var theme
@@ -72,14 +74,18 @@ struct LiveSpeakerPreviewCard: View {
         let speakerCount = KotoAdaptiveTimeline.distinctSpeakerIDs(in: segments).count
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                if isPaused {
+                if isProcessing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(theme.colors.textSecondary.color)
+                } else if isPaused {
                     Image(systemName: "pause.fill")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(theme.colors.textSecondary.color)
                 } else {
                     VoxtRecordingDot()
                 }
-                Text(L("Live preview"))
+                Text(isProcessing ? L("Transcript") : L("Live preview"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(theme.colors.textSecondary.color)
                 if showSpeakers {
@@ -93,9 +99,23 @@ struct LiveSpeakerPreviewCard: View {
                         .accessibilityIdentifier("voice.live.speakerCount")
                 }
                 Spacer()
-                if !isPaused, let startedAt {
+                if let onUseRaw {
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        onUseRaw()
+                    } label: {
+                        Text(L("Use raw"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(theme.colors.control.color))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("voice.preview.useRaw")
+                } else if !isProcessing, !isPaused, let startedAt {
                     VoxtElapsedTimer(since: startedAt)
-                } else if frozenSeconds > 0 {
+                } else if !isProcessing, frozenSeconds > 0 {
                     let clamped = max(0, Int(frozenSeconds.rounded()))
                     Text(String(format: "%d:%02d", clamped / 60, clamped % 60))
                         .font(.system(size: 11.5, weight: .semibold, design: .rounded))

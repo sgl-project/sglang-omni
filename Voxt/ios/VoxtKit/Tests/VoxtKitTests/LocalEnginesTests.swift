@@ -65,6 +65,37 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
 }
 
 @Suite(.serialized) struct LocalEnginesTests {
+    /// The 1.7B has its own download: once it is compiled, the clean-up chosen with it loads too, not at the next launch.
+    @Test @MainActor func theCleanupFollowsACompiled17B() async throws {
+        let before = LocalEngines.readiness, factory = LocalEngines.factory, dir = scratchDirectory(), asked = Counter()
+        LocalEngines.factory = { s in
+            if s.localRecognition == .qwen3_17B, s.localCleanup { asked.add() }
+            throw LocalEngineError.unavailable("test")
+        }
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, microphoneAllowed: { true })
+        defer { LocalEngines.factory = factory; LocalEngines.readinessChanged = nil; LocalEngines.update { $0 = before }; try? FileManager.default.removeItem(at: dir) }
+        app.settings.speech.engine = .local
+        app.settings.speech.localRecognition = .qwen3_17B
+        app.settings.speech.localCleanup = true
+        try await require { !LocalEngines.loading }
+        let start = asked.value
+        app.aneModelManager.phase = .ready(compileSeconds: 1)
+        try await require { asked.value > start }
+    }
+
+    /// A locked screen suspends the app, and with it the minute the 4B compiles.
+    @Test @MainActor func theScreenStaysOnWhileModelsPrepare() async throws {
+        let before = LocalEngines.readiness, dir = scratchDirectory()
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, microphoneAllowed: { true })
+        defer { LocalEngines.readinessChanged = nil; LocalEngines.update { $0 = before }; try? FileManager.default.removeItem(at: dir) }
+        for state in [LocalReadiness.Model.installing(nil), .loading] {
+            LocalEngines.update { $0.asr = .ready; $0.cleanup = state }
+            try await require { app.keepsScreenAwake }
+            LocalEngines.update { $0.cleanup = .ready }
+            try await require { !app.keepsScreenAwake }
+        }
+    }
+
     func settings(_ engine: SpeechEngineKind, cleanup: Bool = true) -> AppSettings {
         var s = AppSettings()
         s.speech.engine = engine
@@ -81,6 +112,18 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         _ = LocalSwitchCore(base: core, settings: { self.settings(.local) })
         let parts = await LocalEngines.earlyParts?("so far")
         #expect(parts?.last?.first?.content == "x" && core.calls == ["prepare"])
+    }
+
+    /// The prompt run ahead is the one a sentence in the main language gets.
+    @Test(arguments: [("en", "Please send the report tomorrow."), ("zh-Hans", "请明天把报告发给我。")])
+    func theFirstRequestHasTheRulesOfTheMainLanguage(main: String, speech: String) async throws {
+        var s = self.settings(.local)
+        s.general.mainLanguage = main
+        let settings = s
+        _ = LocalSwitchCore(base: VoxtCore(), settings: { settings })
+        let first = await LocalEngines.firstParts?()?.first?.first?.content
+        let real = await LocalEngines.earlyParts?(speech)?.first?.first?.content
+        #expect(first != nil && first == real)
     }
 
     /// APP-05: the route is the session's snapshot; switching to local (or back) while a request processes does not move it.
@@ -346,6 +389,28 @@ func fakeLoader(_ speech: SpeechEngine = NamedSpeech(name: "local"), cleanup: Lo
         LocalEngines.memoryWarning(busy: false)
         for _ in 0..<100 where relieved.value < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(relieved.value == 2)
+        // the user chose to keep both loaded: loading the second one brings a warning by itself
+        LocalEngines.keepsBoth = true
+        defer { LocalEngines.keepsBoth = false }
+        LocalEngines.memoryWarning(busy: false)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(relieved.value == 2)
+    }
+
+    /// The 1.7B with the 4B takes turns unless the user says otherwise, also where the 0.6B stays loaded with it.
+    @Test func theLargestPairIsRecommendedToTakeTurns() {
+        var s = AppSettings.Speech()
+        s.engine = .local
+        s.localCleanup = true
+        s.localCleanupModel = .qwen3_4B
+        #expect(s.memoryMode == .together && !s.keepsBothModels)
+        s.localRecognition = .qwen3_17B
+        #expect(s.memoryMode == .turns)
+        s.localMemory = .together
+        #expect(s.memoryMode == .together && s.keepsBothModels)
+        s.localMemory = nil
+        s.localCleanupModel = .qwen35_08B
+        #expect(s.memoryMode == .together)
     }
 
     /// M2: a memory warning held back during a take lets go of the models when the take ends without a local
@@ -529,11 +594,29 @@ extension LocalEnginesTests {
         #expect(stage(R(asr: .installing(0.42), cleanup: .installing(0.42))) == .init(step: 1, text: L("Checking the model files"), fraction: 0.42))
         #expect(stage(R(asr: .installing(nil), cleanup: .notInstalled)) == .init(step: 1, text: L("Checking the model files"), fraction: nil))
         #expect(stage(R(asr: .loading, cleanup: .released(.idle)))?.step == 2)
-        #expect(stage(R(asr: .ready, cleanup: .installing(0.5))) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: 0.5))
-        #expect(stage(R(asr: .ready, cleanup: .loading)) == .init(step: 3, text: L("Preparing the 4B cleanup"), fraction: nil))
+        #expect(stage(R(asr: .ready, cleanup: .installing(0.5))) == .init(step: 3, text: L("Preparing the cleanup"), fraction: 0.5))
+        #expect(stage(R(asr: .ready, cleanup: .loading)) == .init(step: 3, text: L("Preparing the cleanup"), fraction: nil))
         #expect(stage(R(asr: .ready, cleanup: .ready)) == .init(step: 4, text: L("Ready to use"), fraction: nil))
+        var turn = R(asr: .loading, cleanup: .loading)
+        turn.cleanupLoaded = 0.4
+        #expect(stage(turn) == .init(step: 3, text: L("Preparing the cleanup"), fraction: 0.4), "taking turns, the recognition is out meanwhile")
         #expect(stage(R(asr: .ready, cleanup: .failed("x", retryAt: nil))) == nil)
         #expect(stage(R(asr: .failed("x", retryAt: nil), cleanup: .loading)) == nil, "the 4B cannot be next while recognition failed")
+    }
+
+    /// The bar runs only during the 4B's first load: nothing else, a warm reload included, leaves or shows a share.
+    @Test func theFirstLoadOfThe4BShowsItsShare() {
+        let before = LocalEngines.readiness
+        defer { LocalEngines.update { $0 = before } }
+        let load = { LocalEngines.update { $0.cleanup = .loading }; LocalEngines.update { $0.cleanupLoaded = 0.5 } }
+        LocalEngines.update { $0.cleanup = .installing(nil) }
+        load()
+        #expect(LocalEngines.readiness.cleanupLoaded == 0.5)
+        LocalEngines.update { $0.cleanup = .failed("x", retryAt: nil) }
+        #expect(LocalEngines.readiness.cleanupLoaded == nil)
+        LocalEngines.update { $0.cleanup = .ready }
+        load()
+        #expect(LocalEngines.readiness.cleanupLoaded == nil && LocalEngines.readiness.restoringCleanup)
     }
 
     /// P0 UI: a 4B that is not ready says why it cannot be chosen; the prepare, repair or try-again entry fits the worst
@@ -781,6 +864,210 @@ struct NegatedChangeTests {
         #expect(again === first && again.clean != nil)
     }
 
+    /// On real models (VOXT_STAGED also holds coreai-08b): each choice loads its own model, there and back, and cleans.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"].map { FileManager.default.fileExists(atPath: $0 + "/coreai-08b") } == true))
+    func theCleanupModelsSwap() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!), cache = LocalInstall.Cache()
+        for choice in [LocalCleanupChoice.qwen3_4B, .qwen35_08B, .qwen3_4B] {
+            let t0 = Date(), models = try cache.models(folder: folder, cleanup: true, choice)
+            for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+            print("STAGED swap", choice.rawValue, Date().timeIntervalSince(t0))
+            #expect(LocalEngines.readiness.cleanup == .ready, "\(choice)")
+            let clean = try #require(models.clean)
+            #expect(clean.line == (choice == .qwen35_08B), "\(choice): its own model")
+            let text = try clean.clean(system: "Repeat the input.", user: "<input>one two three</input>", maxTokens: 32).text
+            #expect(text.lowercased().contains("two"), "\(choice): \(text)")
+        }
+    }
+
+    /// The 1.7B's engine, without its model: what was asked of it, in order.
+    final class OutsideCalls: @unchecked Sendable, StreamingSpeechEngine {
+        private let lock = NSLock()
+        private var _all: [String] = []
+        var all: [String] { lock.withLock { _all } }
+        func add(_ s: String) { lock.withLock { _all.append(s) } }
+        func transcribe(_ input: SpeechInput) async throws -> String { add("transcribe"); return "one two" }
+        func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? { nil }
+        var recognition: OutsideRecognition {
+            OutsideRecognition(engine: self, load: { [self] in add("load") }, unload: { [self] in add("unload") })
+        }
+    }
+
+    /// With the 1.7B no 0.6B file is needed; the other recognition or memory mode lets the 1.7B go.
+    @Test func the17BNeedsNo06BAndGoesWithTheChoice() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder); LocalEngines.update { $0 = LocalReadiness() } }
+        let calls = OutsideCalls(), cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        let first = try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false)
+        #expect(LocalEngines.readiness.asr == .ready && calls.all == ["load"])
+        #expect(try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false) === first)
+        #expect(try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: true) !== first)
+        #expect(calls.all == ["load", "unload", "load"])
+        #expect(throws: (any Error).self) { try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_06B, takesTurns: true) }
+        #expect(calls.all == ["load", "unload", "load", "unload"], "the 0.6B is not installed, and the 1.7B is not kept for it")
+    }
+
+    /// The 0.6B's files have no merge list: the joined token with the lowest id is the merge that comes first.
+    @Test func theDictionaryPromptMergesByTokenID() {
+        let ids = Dictionary(uniqueKeysWithValues: ["a", "b", "c", "bc", "ab"].enumerated().map { (Data($1.utf8), $0) })
+        #expect(QwenASR.merge("abc", ids) == [0, 3], "bc before ab")
+        #expect(QwenASR.merge("abab", ids) == [4, 4])
+        #expect(QwenASR.merge("cab", ids) == [2, 4])
+    }
+
+    @Test func speechThatDoesNotFitBesideTheDictionaryIsReadWithoutIt() {
+        func read(_ prompt: String?, fits: (String?) -> Bool) -> (text: String, eos: Bool, asked: [String?]) {
+            var asked: [String?] = []
+            let r = QwenASR.whole(prompt) { p in
+                asked.append(p)
+                return .init(text: p ?? "none", hitEOS: fits(p), tokens: 0, melS: 0, encS: 0, prefillS: 0, decodeS: 0)
+            }
+            return (r.text, r.hitEOS, asked)
+        }
+        #expect(read("terms") { $0 == nil } == ("none", true, ["terms", nil]))
+        #expect(read("terms") { _ in true } == ("terms", true, ["terms"]), "one pass when it fits")
+        #expect(read(nil) { _ in false } == ("none", false, [nil]), "no dictionary: nothing to leave out")
+    }
+
+    /// Unused models go, and the next request loads them again; a recording that begins meanwhile keeps them.
+    @Test func idleModelsGoAndComeBack() throws {
+        let folder = scratchDirectory()
+        defer { LocalEngines.update { $0 = LocalReadiness() } }
+        let calls = OutsideCalls(), cache = LocalInstall.Cache()
+        (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+        let first = try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false)
+        #expect(cache.unloadIdle { false } && calls.all == ["load"])
+        #expect(cache.unloadIdle { true } && calls.all == ["load", "unload"])
+        #expect(LocalEngines.readiness.asr == .released(.idle))
+        #expect(try cache.models(folder: folder, cleanup: false, .qwen3_4B, .qwen3_17B, takesTurns: false) !== first)
+        #expect(calls.all == ["load", "unload", "load"])
+        cache.loadInFlight = true
+        #expect(!cache.unloadIdle { true } && calls.all.count == 3, "not under a clean-up that loads")
+    }
+
+    /// The idle time runs from the last load or the end of the last take, and never ends under a take.
+    @MainActor @Test func theIdleTimeRunsFromTheLastUse() async throws {
+        let unloaded = Counter(), time = LocalEngines.idleTime, dictating = LocalEngines.dictating
+        nonisolated(unsafe) var busy = true
+        LocalEngines.idleTime = .milliseconds(200)
+        LocalEngines.unloadIdle = { still in if still() { unloaded.add() }; return true }
+        LocalEngines.dictating = { busy }
+        LocalEngines.factory = fakeLoader(NamedSpeech(name: "local"), cleanup: CountingModel())
+        defer { LocalEngines.idleTime = time; LocalEngines.unloadIdle = nil; LocalEngines.dictating = dictating; LocalEngines.factory = nil }
+        _ = try LocalEngines.load(LocalEnginesTests().settings(.local).speech)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(unloaded.value == 0, "a take runs")
+        busy = false
+        LocalEngines.takeEnded()
+        try await Task.sleep(for: .milliseconds(120))
+        LocalEngines.takeEnded()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(unloaded.value == 0, "used again before the time was up")
+        for _ in 0..<200 where unloaded.value < 1 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(unloaded.value == 1)
+    }
+
+    /// The 1.7B's compile after its download does not wait out the idle time of the models in memory, but no dictation loses them.
+    @MainActor @Test func aCompileLetsUnusedModelsGoAtOnce() async throws {
+        let dir = scratchDirectory(), unloaded = Counter()
+        LocalEngines.unloadIdle = { still in
+            if still() { unloaded.add(); LocalEngines.update { $0.asr = .released(.idle) } }
+            return true
+        }
+        defer {
+            LocalEngines.unloadIdle = nil
+            LocalEngines.update { $0 = LocalReadiness() }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, microphoneAllowed: { true })
+        LocalEngines.update { $0 = LocalReadiness(asr: .ready) }
+        await app.session.start()
+        #expect(app.dictating && app.aneModelManager.busy())
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(unloaded.value == 0, "a dictation keeps its models")
+        app.session.cancel()
+        try await require { !app.dictating }
+        #expect(app.aneModelManager.busy(), "the models are still going")
+        try await require { !app.aneModelManager.busy() }
+        #expect(unloaded.value >= 1 && LocalEngines.readiness.asr == .released(.idle))
+        LocalEngines.update { $0.asr = .loading }
+        #expect(app.aneModelManager.busy(), "a load that runs is waited for")
+    }
+
+    /// Taking turns without a model: a clean-up that cannot load brings the 1.7B back, one that waits for a recording
+    /// touches nothing, and a 1.7B that failed to come back is loaded again for the next take.
+    @Test func theRecognitionComesBackWhateverTheCleanupDid() throws {
+        struct NoRoom: Error {}
+        defer { LocalEngines.update { $0 = LocalReadiness() } }
+        let calls = OutsideCalls(), fails = NSLock()
+        nonisolated(unsafe) var failing = false
+        let outside = OutsideRecognition(engine: calls, load: {
+            calls.add("load")
+            if fails.withLock({ failing }) { throw NoRoom() }
+        }, unload: { calls.add("unload") })
+        let models = try LocalModels(outside: outside, vocab: "/nowhere", takesTurns: true)
+        let missing = URL(fileURLWithPath: "/nowhere")
+        #expect(throws: (any Error).self) { try models.prepare(missing) { false } }
+        #expect(calls.all == ["load", "unload", "load"] && !models.cleans, "back after a failed clean-up, which is not used")
+
+        models.outsideUse(1)
+        nonisolated(unsafe) var asked = 0
+        #expect(try !models.prepare(missing) { asked += 1; return asked > 2 })
+        #expect(calls.all.count == 3, "a recording is being recognised")
+        models.outsideUse(-1)
+
+        fails.withLock { failing = true }
+        #expect(throws: NoRoom.self) { try models.prepare(missing) { false } }
+        fails.withLock { failing = false }
+        models.takeEnded()
+        models.detach()  // waits for the queue
+        #expect(Array(calls.all.dropFirst(3)) == ["unload", "load", "load"])
+
+        models.letGo()
+        models.takeEnded()
+        models.detach()
+        #expect(calls.all.last == "unload", "replaced models never load the 1.7B again")
+    }
+
+    /// On a real clean-up model: the 1.7B is let go before the clean-up loads and is back after the take; staying
+    /// together it is never let go.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"].map { FileManager.default.fileExists(atPath: $0 + "/coreai-08b") } == true))
+    func the17BTakesTurnsWithTheCleanup() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
+        for turns in [true, false] {
+            let calls = OutsideCalls(), cache = LocalInstall.Cache()
+            (cache.outside, cache.outsideInstalled) = (calls.recognition, { true })
+            let models = try cache.models(folder: folder, cleanup: true, .qwen35_08B, .qwen3_17B, takesTurns: turns)
+            for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+            #expect(LocalEngines.readiness.cleanup == .ready)
+            let before = calls.all
+            let text = try await OutsideSpeechEngine(models: models, outside: calls.recognition)
+                .transcribe(SpeechInput(recording: Recording(samples: [0]), language: nil, terms: []))
+            #expect(text == "one two")
+            let cleaned = try await LocalCleanupModel(models: models).answer([CoreMessage(role: "system", content: "Repeat the input."), CoreMessage(role: "user", content: "<input>one two</input>")])
+            #expect(!cleaned.text.isEmpty)
+            models.takeEnded()
+            try await models.run {}
+            #expect(Array(calls.all.dropFirst(before.count)) == (turns ? ["transcribe", "unload", "load"] : ["transcribe"]))
+        }
+    }
+
+    /// On real models: the user's memory mode reloads the same files in that mode, there and back; the same mode keeps them.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
+    func theMemoryModeReloadsTheModels() async throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!), cache = LocalInstall.Cache()
+        for turns in [false, true, false] {
+            let models = try cache.models(folder: folder, cleanup: true, takesTurns: turns)
+            for _ in 0..<1200 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+            #expect(models.takesTurns == turns && LocalEngines.readiness.cleanup == .ready)
+            #expect(try await models.run { models.clean != nil } == !turns, "taking turns: the clean-up is out until it is needed")
+            #expect(try cache.models(folder: folder, cleanup: true, takesTurns: turns) === models)
+        }
+    }
+
     /// QUAL-03: markdown line breaks (two spaces before a newline) are not typed; the paragraphs stay.
 @Test func trailingLineBreakSpacesAreNotTyped() {
     let input = "周一整理文档。周二做压力测试。"
@@ -808,7 +1095,11 @@ struct NegatedChangeTests {
     #expect(Dictation.insertText("Your lead told you the ingress is fine, and you already ran the update. Can you help me check it?", input: input, keepMeaning: false).1 == "person flipped")
     #expect(Dictation.insertText("My lead told me the ingress is fine, and I ran the update. Can you help me check it?", input: input, keepMeaning: false).0 != nil)
     #expect(Dictation.insertText("你觉得你们可以先试。", input: "我觉得我们可以先试。", keepMeaning: false).1 == "person flipped")
+    #expect(Dictation.insertText("我在实验里先做了预训练，想问问您怎么调学习率。", input: "我想请教一下，您在实验里先做了预训练，想问问您怎么调学习率。", keepMeaning: false).1 == "person flipped")
+    #expect(Dictation.insertText("你在实验里先做了预训练，帮我检查一下。", input: "您在实验里先做了预训练，你检查一下，帮我检查一下。", keepMeaning: false).1 == nil)
     #expect(Dictation.insertText("我觉得可以先试。", input: "嗯，我觉得我们可以先试。", keepMeaning: false).0 != nil)
+    #expect(Dictation.insertText("你觉得怎么样？我觉得有点高。", input: "你觉得怎么样？然后我觉得有点高。", keepMeaning: false).1 == nil)
+    #expect(Dictation.insertText("我觉得怎么样？有点高。", input: "你觉得怎么样？然后有点高。", keepMeaning: false).1 == "person flipped")
 }
 
     /// QUAL-01: an answer that leaves out a whole name or expansion is refused; respacing one or keeping most of it is not.
@@ -992,7 +1283,9 @@ struct NegatedChangeTests {
     func a4BThatRanOutOfStorageWaitsForSpace() async throws {
         let staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
         let fm = FileManager.default, broken = scratchDirectory()
-        defer { try? fm.removeItem(at: broken); LocalEngines.freeStorage = { nil } }
+        let storage = (LocalEngines.freeStorage, LocalEngines.purgeableStorage)
+        defer { try? fm.removeItem(at: broken); (LocalEngines.freeStorage, LocalEngines.purgeableStorage) = storage }
+        LocalEngines.purgeableStorage = { nil }
         try fm.createDirectory(at: broken, withIntermediateDirectories: true)
         for p in [LocalInstall.asr, LocalInstall.cleanFolder] {
             try fm.createSymbolicLink(at: broken.appendingPathComponent(p), withDestinationURL: staged.appendingPathComponent(p).resolvingSymlinksInPath())
@@ -1183,6 +1476,7 @@ extension LocalEnginesTests {
             ("unit changed: km", .number), ("Chinese translated", .language), ("English translated", .language),
             ("term translated: POST", .language), ("term changed: GitHub", .term), ("name dropped: Ann", .name),
             ("correction reversed: wrote 3, said 4", .correction), ("taken-back words kept", .correction),
+            ("correction repeats one value", .correction), ("correction dropped: 李园", .correction), ("code prefix dropped: ship", .number),
             ("question dropped", .meaning), ("uncertainty dropped", .meaning), ("negation dropped", .meaning),
             ("negation added", .meaning), ("exclusion dropped: put", .meaning), ("designator dropped: B", .meaning), ("hedge dropped", .meaning), ("person flipped", .meaning), ("answer too short", .omission),
             ("last sentence dropped", .omission), ("empty answer", nil), ("no </output>", nil),
@@ -1214,6 +1508,36 @@ extension LocalEnginesTests {
         #expect(SessionProblem.cleanupSkipped(.notLoaded).message == "仅识别结果：整理模型未加载。")
         #expect(SessionProblem.cleanupSkipped(.cut).message == "保留了原话：整理超时。")
     }
+
+    /// H4: the Voice page and the History detail show the reason, in place of the core's raw warning.
+    @Test func aKeptResultShowsItsReasonOnTheVoicePageAndInHistory() throws {
+        #expect(SessionProblem.cleanupSkipped(.refused(.number)).keptMessage == CleanupSkip.refused(.number).message)
+        #expect(SessionProblem.other("no network").keptMessage == L("Kept as recognised: %@", "no network"))
+        let raw = "piece 1 of 1 kept as recognised: refused: digits changed: 12"
+        #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a", warning: raw, cleanupSkip: .refused(.number)).keptMessage
+            == CleanupSkip.refused(.number).message)
+        #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a", cleanupSkip: .notLoaded).keptMessage
+            == CleanupSkip.notLoaded.message)
+        #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a", warning: "no network").keptMessage == VoxtErrorDisplay.message(for: "no network"))
+        #expect(HistoryEntry(feature: .transcribe, speech: "a", result: "a").keptMessage == nil)
+        // The history screen reads entries back from disk: the reason must survive an insert, an update and JSON.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var saved = HistoryEntry(feature: .transcribe, speech: "a", result: "a", warning: raw, cleanupSkip: .refused(.number))
+        try HistoryStore(directory: folder).add(saved)
+        #expect(HistoryStore(directory: folder).entries().first?.cleanupSkip == .refused(.number))
+        // a history written before the reason was saved opens and gets the column
+        do { try SQLiteDatabase(url: folder.appendingPathComponent("history.sqlite3")).exec("ALTER TABLE history DROP COLUMN cleanup_skip;") }
+        #expect(HistoryStore(directory: folder).entries().map(\.warning) == [raw])
+        saved.cleanupSkip = .notLoaded
+        try HistoryStore(directory: folder).replace(saved)
+        #expect(HistoryStore(directory: folder).entries().first?.cleanupSkip == .notLoaded)
+        #expect(try JSONDecoder().decode(HistoryEntry.self, from: JSONEncoder().encode(saved)) == saved)
+        // The views are not rendered in tests: they must read the reason.
+        let ui = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/VoxtUI")
+        #expect(try String(contentsOf: ui.appendingPathComponent("VoiceView.swift"), encoding: .utf8).contains("message: problem.keptMessage"))
+        #expect(try String(contentsOf: ui.appendingPathComponent("HistoryView.swift"), encoding: .utf8).contains("entry.keptMessage"))
+    }
 }
 
 extension LocalEnginesTests {
@@ -1239,8 +1563,16 @@ extension LocalEnginesTests {
         var r = LocalEngines.readiness
         r.asr = .ready
         UILanguage.current = "zh-Hans"
-        #expect(LocalModelStatus.stage(r) == .init(step: 3, text: "正在恢复润色", fraction: nil))
-        #expect(SessionProblem.cleanupSkipped(.restoring).message == "仅识别结果：润色还在恢复。")
+        #expect(LocalModelStatus.stage(r) == .init(step: 3, text: "正在恢复整理", fraction: nil))
+        var speech = AppSettings().speech
+        #expect(LocalModelStatus.waiting(r, speech) == "", "another engine waits for no local model")
+        speech.engine = .local
+        #expect(LocalModelStatus.waiting(r, speech) == "正在恢复整理")
+        speech.localCleanup = false
+        #expect(LocalModelStatus.waiting(r, speech) == "")
+        r.asr = .loading
+        #expect(LocalModelStatus.waiting(r, speech) == "准备识别")
+        #expect(SessionProblem.cleanupSkipped(.restoring).message == "仅识别结果：整理还在恢复。")
         LocalEngines.update { $0.cleanup = .installing(0.5) }
         LocalEngines.update { $0.cleanup = .loading }
         #expect(!LocalEngines.readiness.restoringCleanup, "new files")
@@ -1300,5 +1632,97 @@ extension LocalEnginesTests {
             #expect(ContinuousClock.now - t0 < .seconds(5), "\(state) \(wasReady) \(chosen)")
             #expect(out.local?.skip == (chosen ? .notLoaded : nil))
         }
+    }
+}
+
+#if canImport(VoxtLocal)
+extension LocalEnginesTests {
+    /// Each clean-up model has its own folder, readiness and count of loads that ended the app: a missing or failing one
+    /// says nothing about the other.
+    @Test func eachCleanupModelIsJudgedApart() throws {
+        let dir = scratchDirectory()
+        try makeASRPackage(dir.appendingPathComponent("qasr06am"))
+        try makeCleanupPackage(dir)
+        #expect(LocalInstall.missing(dir) == [])
+        #expect(LocalInstall.missing(dir, .qwen35_08B) == ["coreai-08b"])
+        #expect(LocalInstall.problem(dir, LocalCleanupChoice.qwen35_08B.parts, .qwen35_08B) == "missing coreai-08b")
+        try "2".write(to: LocalInstall.loadMark(dir), atomically: true, encoding: .utf8)
+        #expect(LocalInstall.killedLoads(dir) != nil && LocalInstall.killedLoads(dir, .qwen35_08B) == nil)
+    }
+
+    /// Choosing the other model drops the one in use's state at once, even when nothing can load.
+    @Test func choosingTheOtherCleanupModelStartsOver() throws {
+        let dir = scratchDirectory()
+        try makeCleanupPackage(dir)  // no recognition: every load throws
+        let before = LocalEngines.readiness
+        defer { LocalEngines.update { $0 = before } }
+        let cache = LocalInstall.Cache()
+        LocalEngines.update { $0.cleanup = .ready }
+        _ = try? cache.models(folder: dir, cleanup: true, .qwen35_08B)
+        #expect(LocalEngines.readiness.cleanup == .notInstalled)
+        _ = try? cache.models(folder: dir, cleanup: true, .qwen3_4B)
+        #expect(LocalEngines.readiness.cleanup == .released(.idle))
+    }
+}
+#endif
+
+/// The recognition choice survives a save; settings without it, or with one this build does not know, take the 0.6B.
+@Test func theRecognitionChoiceIsSaved() throws {
+    var speech = AppSettings().speech
+    speech.engine = .local
+    #expect(!speech.uses17B)
+    speech.localRecognition = .qwen3_17B
+    #expect(speech.uses17B)
+    #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: JSONEncoder().encode(speech)).localRecognition == .qwen3_17B)
+    for json in ["{}", #"{"localRecognition": "later"}"#] {
+        #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: Data(json.utf8)).localRecognition == .qwen3_06B)
+    }
+}
+
+/// The clean-up choice survives a save; settings without it, or with one this build does not know, take the 4B.
+@Test func theCleanupChoiceIsSaved() throws {
+    var speech = AppSettings().speech
+    speech.localCleanupModel = .qwen35_08B
+    let saved = try JSONEncoder().encode(speech)
+    #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: saved).localCleanupModel == .qwen35_08B)
+    for json in ["{}", #"{"localCleanupModel": "later"}"#] {
+        #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: Data(json.utf8)).localCleanupModel == .qwen3_4B)
+    }
+}
+
+extension LocalEnginesTests {
+    /// The memory this iPhone gives only recommends a mode: a choice of either one stays, also after a relaunch.
+    @Test func theMemoryModeIsTheUsersChoice() throws {
+        defer { LocalEngines.littleMemory = false }
+        var speech = AppSettings().speech
+        speech.engine = .local
+        speech.localCleanup = true
+        for little in [false, true] {
+            LocalEngines.littleMemory = little
+            speech.localMemory = nil
+            #expect(speech.memoryMode == (little ? .turns : .together), "not chosen: the recommendation")
+            for mode in LocalMemoryMode.allCases {
+                speech.localMemory = mode
+                #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: JSONEncoder().encode(speech)).memoryMode == mode)
+            }
+        }
+        #expect(try JSONDecoder().decode(AppSettings.Speech.self, from: Data(#"{"localMemory": "later"}"#.utf8)).localMemory == nil)
+    }
+
+    /// Models compiled before the one-copy mode go once; an entry compiled in it stays.
+    @Test func aNewCompileModeDropsTheOldCompiledModels() throws {
+        let fm = FileManager.default, dir = scratchDirectory(), name = "coreai-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name)), cache = dir.appendingPathComponent("coreai-cache")
+        unsetenv(CoreAICompile.variable)
+        defer { unsetenv(CoreAICompile.variable); defaults.removePersistentDomain(forName: name); try? fm.removeItem(at: dir) }
+        for (kept, why) in [(false, "compiled before"), (true, "compiled in this mode")] {
+            try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+            CoreAICompile.useOneCopy(defaults: defaults, caches: [cache])
+            #expect(fm.fileExists(atPath: cache.path) == kept, "\(why)")
+        }
+        #expect(String(cString: getenv(CoreAICompile.variable)) == "2")
+        setenv(CoreAICompile.variable, "0", 1)  // a test launch in another mode
+        CoreAICompile.useOneCopy(defaults: defaults, caches: [cache])
+        #expect(!fm.fileExists(atPath: cache.path) && String(cString: getenv(CoreAICompile.variable)) == "0")
     }
 }

@@ -123,6 +123,8 @@ public enum SessionProblem: Codable, Equatable, Sendable {
     case other(String)
     /// The local models cannot load, and what to do about it (the raw reason is in the trace).
     case localModels(PackageProblem)
+    /// A local model could not be prepared: its name and the storage (bytes) it lacks.
+    case noStorage(String, Int64)
     /// H4: a warning beside a local result: why it is not the full clean-up.
     case cleanupSkipped(CleanupSkip)
 }
@@ -165,6 +167,8 @@ public struct SessionEnvironment: Sendable {
     public var headStartPauseDuration: Duration = .milliseconds(350)
     /// Privacy-tiered diagnostics logger (no-op when disabled).
     public var diagnostics: DiagnosticsLog = .shared
+    /// Performance run source label (`"app"` or `"keyboard_host"`).
+    public var telemetrySource: String = "app"
     /// Optional hook to keep the device screen awake during foreground recording and processing
     /// (prevents 30 s Low Power Mode auto-lock in the main app; nil for background sessions).
     public var setScreenAwake: (@MainActor @Sendable (Bool) -> Void)?
@@ -179,7 +183,9 @@ public struct SessionEnvironment: Sendable {
     /// `enable_speaker_diarization`) and post-recording MOSS-TD chunked refinement.
     public var enableSpeakerDiarization: Bool = false
     /// Acoustic capture profile passed to `AudioRecorder.start(profile:...)`.
-    /// Keyboard keeps `.closeFieldDictation`; Main App uses `.ambientMeeting`.
+    /// Keyboard keeps `.closeFieldDictation`; Main App uses `.ambientMeeting`
+    /// for built-in mic tabletop meetings while headsets automatically promote
+    /// to `"no_vpio_close"` in DSP cleanup.
     public var captureProfile: AudioCaptureProfile = .closeFieldDictation
     /// When true (Main App sessions), resolves `settings.resolvedSpeechForLongSession()`
     /// so users can optionally route long recordings to a dedicated speech provider.
@@ -297,7 +303,8 @@ public struct SessionEnvironment: Sendable {
             case .localANE:
                 return makeANEEngine()
             case .local:
-                return LocalEngines.speech(settings.speech)
+                if settings.speech.uses17B || settings.speech.engine == .local { Self.attachANEChunkCleaner(core: core) }
+                return LocalEngines.speech(settings.effectiveLocalSpeech)
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
@@ -307,16 +314,21 @@ public struct SessionEnvironment: Sendable {
         }
     }
 
-    private static func attachANEChunkCleaner(core: CoreService) {
-        Qwen3ASRANESpeechEngine.shared.setChunkCleaner { samples in
+    internal static func makeANEChunkCleaner(
+        core: CoreService,
+        profileProvider: (@Sendable () -> String)? = nil
+    ) -> Qwen3ASRANEStreamingSession.ChunkCleaner {
+        { samples in
             guard !samples.isEmpty else { return (samples, nil) }
             let pcmBase64 = await Task.detached(priority: .userInitiated) {
                 WAV.encodePCM16(samples[...]).base64EncodedString()
             }.value
+            let profile = profileProvider?()
             do {
                 let res = try await core.cleanAudio(AudioCleanRequest(
                     pcmBase64: pcmBase64,
-                    sampleRate: Recording.sampleRate
+                    sampleRate: Recording.sampleRate,
+                    profile: profile
                 ))
                 let decoded: [Float]? = await Task.detached(priority: .userInitiated) {
                     guard let outData = Data(base64Encoded: res.pcmBase64), !outData.isEmpty else { return nil }
@@ -329,6 +341,12 @@ public struct SessionEnvironment: Sendable {
             }
         }
     }
+
+    internal static func attachANEChunkCleaner(core: CoreService, profileProvider: (@Sendable () -> String)? = nil) {
+        let cleaner = makeANEChunkCleaner(core: core, profileProvider: profileProvider)
+        Qwen3ASRANESpeechEngine.shared.setChunkCleaner(cleaner)
+        LocalEngines.setChunkCleaner(cleaner)
+    }
 }
 
 /// One voice session at a time, the iOS counterpart of internal/session:
@@ -340,6 +358,7 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var state = SessionState.idle {
         didSet {
             // M2: a memory warning held back during the take lets go of the models once it ends, on every path.
+            TakeLog.shared?.moved(to: state, speech: settings().speech, feature: feature, seconds: latestRecordingSeconds, outcome: local)
             if Self.busy(oldValue) && !isBusy { LocalEngines.takeEnded() }
             let awake = (state == .recording || state == .recognizing || state == .composing)
             if awake != screenAwakeActive {
@@ -370,6 +389,9 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var lastResumeError: String?
     @Published public private(set) var lastResumeProblem: SessionProblem?
     @Published public private(set) var activeInputDevice: String?
+    private var telemetryStartBatteryPct: Int?
+    private var telemetryStartBatteryCharging: Bool = false
+    private var telemetryStartResidentMB: Double?
     @Published public private(set) var liveTranscript = ""
     @Published public private(set) var liveSegments: [KotoSpeakerSegment] = []
     @Published public private(set) var liveNotes: [KotoSessionNote] = []
@@ -429,6 +451,7 @@ public final class VoiceSession: ObservableObject {
     private var headStartTask: Task<Void, Never>?
     private var latestPartial = ""
     private var loggedFirstPartial = false
+    private var finalizedByUseRaw = false
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -733,6 +756,10 @@ public final class VoiceSession: ObservableObject {
             activeInputDevice = env.recorder.activeInputDeviceName
             continuity.beginSession()
             state = .recording
+            let bat = TelemetryAnalytics.currentBatterySample()
+            telemetryStartBatteryPct = bat.percent
+            telemetryStartBatteryCharging = bat.charging
+            telemetryStartResidentMB = TelemetryAnalytics.currentResidentMB()
             let startSnapshot = effectiveSettingsSnapshot()
             env.diagnostics.record(.session, "session.start", fields: [
                 "feature": feature.rawValue,
@@ -1154,6 +1181,7 @@ public final class VoiceSession: ObservableObject {
         speculative = nil
         latestPartial = ""
         loggedFirstPartial = false
+        finalizedByUseRaw = false
         liveTranscript = ""
         level = 0
         activeInputDevice = nil
@@ -1418,6 +1446,7 @@ public final class VoiceSession: ObservableObject {
     public func cancel() {
         clearInterruptionRecovery()
         audioIntentStartupDeadline = nil
+        finalizedByUseRaw = false
         let pendingOwner = recorderOwner
         starting = nil
         stopRequested = false
@@ -1442,6 +1471,7 @@ public final class VoiceSession: ObservableObject {
         speculative = nil
         latestPartial = ""
         loggedFirstPartial = false
+        finalizedByUseRaw = false
         liveTranscript = ""
         if let active = liveStream {
             liveStream = nil
@@ -1633,6 +1663,7 @@ public final class VoiceSession: ObservableObject {
         speculative = nil
         latestPartial = ""
         loggedFirstPartial = false
+        finalizedByUseRaw = false
         liveTranscript = ""
         liveSegments = []
         liveNotes = []
@@ -1795,6 +1826,7 @@ public final class VoiceSession: ObservableObject {
         speculative = nil
         latestPartial = ""
         loggedFirstPartial = false
+        finalizedByUseRaw = false
         liveTranscript = ""
         liveStream = nil
         liveStreamFailed = false
@@ -1803,7 +1835,20 @@ public final class VoiceSession: ObservableObject {
               let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
             return
         }
-        if feature == .transcribe && snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled {
+        if snapshot.speech.uses17B || snapshot.speech.engine == .local {
+            let recorder = env.recorder
+            let captureProfile = env.captureProfile
+            SessionEnvironment.attachANEChunkCleaner(core: env.core) {
+                VoiceSession.resolvedAudioCleanProfile(
+                    captureProfile: captureProfile,
+                    isVoiceProcessingActive: recorder.isVoiceProcessingActive,
+                    inputPortType: recorder.activeInputPortType
+                )
+            }
+        }
+        // The local clean-up runs one call to its end: a guess that misses would hold back the final one, and taking turns
+        // it would push the recognition out while the user speaks.
+        if feature == .transcribe && snapshot.speech.engine != .local && snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled {
             let keys = env.keys
             let llmPreset = snapshot.languageModel.preset
             speculative = SpeculativeCleaner(core: env.core) { rotated in
@@ -1853,6 +1898,12 @@ public final class VoiceSession: ObservableObject {
                             try await session.append(next[...])
                         } catch {
                             self.liveStreamFailed = true
+                            self.env.diagnostics.record(.asr, "asr.stream.error", fields: [
+                                "phase": "push",
+                                "preset": speechPreset,
+                                "model": snapshot.speech.model,
+                                "err": "\(error)",
+                            ])
                             await session.cancel()
                             self.liveStream = nil
                             return
@@ -1862,6 +1913,12 @@ public final class VoiceSession: ObservableObject {
                 }
             } catch {
                 self.liveStreamFailed = true
+                self.env.diagnostics.record(.asr, "asr.stream.error", fields: [
+                    "phase": "start",
+                    "preset": speechPreset,
+                    "model": snapshot.speech.model,
+                    "err": "\(error)",
+                ])
             }
         }
     }
@@ -1920,12 +1977,41 @@ public final class VoiceSession: ObservableObject {
         }
     }
 
-    /// Applies the shared Go adaptive audio front-end (95 Hz high-pass + SNR-gated
+    /// Maps capture intent and actual hardware VoiceProcessingIO state to the Go DSP profile name.
+    /// - Close-field with VPIO active (built-in mic): `"default"` (preserves Build 100 KTV & whisper tuning).
+    /// - Close-field without VPIO (AirPods HFP, Bluetooth, wired mic): `"no_vpio_close"` (140 Hz HPF + wider SNR gate + 0.60 max wet).
+    /// - Far-field meeting capture: `"ambient_meeting"` (110 Hz HPF + 0.45 max wet).
+    public nonisolated static func resolvedAudioCleanProfile(
+        captureProfile: AudioCaptureProfile,
+        isVoiceProcessingActive: Bool,
+        inputPortType: String? = nil
+    ) -> String {
+        if MicRecorder.isCloseFieldHeadsetPort(inputPortType) {
+            return isVoiceProcessingActive ? "default" : "no_vpio_close"
+        }
+        switch captureProfile {
+        case .ambientMeeting:
+            return "ambient_meeting"
+        case .closeFieldDictation:
+            return isVoiceProcessingActive ? "default" : "no_vpio_close"
+        }
+    }
+
+    private func currentAudioCleanProfile() -> String {
+        Self.resolvedAudioCleanProfile(
+            captureProfile: env.captureProfile,
+            isVoiceProcessingActive: env.recorder.isVoiceProcessingActive,
+            inputPortType: env.recorder.activeInputPortType
+        )
+    }
+
+    /// Applies the shared Go adaptive audio front-end (route-aware HPF + SNR-gated
     /// GTCRN denoiser + quiet/whisper soft gain + limiter) before ASR without altering
     /// the raw archived take on disk. Heavy PCM16/base64 encoding runs off `@MainActor`.
     private func cleanForSpeech(_ recording: Recording) async -> Recording {
         guard !recording.samples.isEmpty else { return recording }
         let rawSamples = recording.samples
+        let profile = currentAudioCleanProfile()
         let pcmBase64: String = await Task.detached(priority: .userInitiated) {
             WAV.encodePCM16(rawSamples[...]).base64EncodedString()
         }.value
@@ -1933,7 +2019,8 @@ public final class VoiceSession: ObservableObject {
         do {
             let res = try await env.core.cleanAudio(AudioCleanRequest(
                 pcmBase64: pcmBase64,
-                sampleRate: Recording.sampleRate
+                sampleRate: Recording.sampleRate,
+                profile: profile
             ))
             let elapsedMs = Int(start.duration(to: ContinuousClock.now).components.seconds * 1000
                                 + start.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
@@ -2090,7 +2177,7 @@ public final class VoiceSession: ObservableObject {
                     chineseSpacing: settings.transcribe.chineseSpacing
                 )
                 answer = ProcessResult(text: formatted.isEmpty ? text : formatted, latencyMillis: 0)
-            } else if feature == .transcribe, settings.transcribe.cleanup, text.count > 450 {
+            } else if feature == .transcribe, settings.speech.engine != .local, settings.transcribe.cleanup, text.count > 450 {  // the local core cuts a long text into parts itself
                 speculative?.cancelAll()
                 let core = env.core
                 let keys = env.keys
@@ -2131,32 +2218,81 @@ public final class VoiceSession: ObservableObject {
                 speculative?.cancelAll()
                 answer = try await LocalSwitchCore.$speech.withValue(settings.speech) { try await env.core.process(request) }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !finalizedByUseRaw else { return }
             if let rotated = answer.rotatedKey, !rotated.isEmpty {
                 try? env.keys.setKey(rotated, for: KeyAccount.languageModel(settings.languageModel.preset))
             }
             let llmMs = Int(llmStart.duration(to: ContinuousClock.now).components.seconds * 1000
                             + llmStart.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
-            env.diagnostics.record(.llm, "llm.done", durationMs: llmMs, fields: [
+            let uses08B = settings.speech.engine == .local
+                && settings.speech.localCleanup
+                && settings.speech.localCleanupModel == .qwen35_08B
+            let promptMode: String = {
+                guard settings.speech.engine == .local else { return "remote" }
+                if !settings.speech.localCleanup { return "none" }
+                return uses08B ? "line_fixed_no_rules" : "instruct"
+            }()
+            let hasCustomRules = !settings.transcribe.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || settings.transcribe.structure
+            let customRulesDropped = uses08B && hasCustomRules
+            var llmFields: [String: String] = [
                 "preset": settings.languageModel.preset,
                 "headStart": usedHeadStart ? "hit" : "miss",
                 "degraded": answer.degraded == true ? "true" : "false",
                 "speech": text,
                 "result": answer.text,
                 "prompt": request.feature.prompt ?? "",
-            ])
+                "promptMode": promptMode,
+                "customRulesDropped": customRulesDropped ? "true" : "false",
+            ]
+            if let localSource = answer.local?.source {
+                llmFields["localSource"] = localSource
+            }
+            if let localSkip = answer.local?.skip {
+                llmFields["localSkip"] = String(describing: localSkip)
+            }
+            let llmRan: Bool = {
+                if feature != .transcribe { return true }
+                if !settings.transcribe.cleanup || shouldAutoSummarize { return false }
+                if settings.speech.engine == .local {
+                    guard settings.speech.localCleanup else { return false }
+                    if let src = answer.local?.source, ["not_called", "raw_only", "not_attached"].contains(src) {
+                        return false
+                    }
+                }
+                return true
+            }()
+            let reportedLlmMs: Int? = llmRan ? llmMs : nil
+            llmFields["llmRan"] = llmRan ? "true" : "false"
+            env.diagnostics.record(.llm, "llm.done", durationMs: reportedLlmMs, fields: llmFields)
+            let localRunDetail: String? = {
+                guard settings.speech.engine == .local else { return nil }
+                var parts = [
+                    "promptMode=\(promptMode)",
+                    "customRulesDropped=\(customRulesDropped ? "true" : "false")",
+                ]
+                if let localSource = answer.local?.source {
+                    parts.append("localSource=\(localSource)")
+                }
+                if let localSkip = answer.local?.skip {
+                    parts.append("localSkip=\(localSkip)")
+                }
+                return parts.joined(separator: " ")
+            }()
             let stopToDoneMs: Int
             if let stopClock {
                 stopToDoneMs = Int(stopClock.duration(to: ContinuousClock.now).components.seconds * 1000
                                    + stopClock.duration(to: ContinuousClock.now).components.attoseconds / 1_000_000_000_000_000)
                 var summary: [String: String] = [
                     "path": path,
-                    "llmMs": "\(llmMs)",
                     "stopToDoneMs": "\(stopToDoneMs)",
                     "headStart": usedHeadStart ? "hit" : "miss",
                     "inChars": "\(text.count)",
                     "outChars": "\(answer.text.count)",
                 ]
+                if let reportedLlmMs {
+                    summary["llmMs"] = "\(reportedLlmMs)"
+                }
                 if let asrMs {
                     summary["asrMs"] = "\(asrMs)"
                 }
@@ -2165,29 +2301,32 @@ public final class VoiceSession: ObservableObject {
                 }
                 env.diagnostics.record(.session, "session.summary", durationMs: stopToDoneMs, fields: summary)
             } else {
-                stopToDoneMs = (dspMs ?? 0) + (asrMs ?? 0) + llmMs
+                stopToDoneMs = (dspMs ?? 0) + (asrMs ?? 0) + (reportedLlmMs ?? 0)
             }
-            let aneRun: Qwen3ASRANERunSummary? = (settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .qwen3ASR17BANE)
+            let aneRun: Qwen3ASRANERunSummary? = settings.speech.uses17B
                 ? Qwen3ASRANESpeechEngine.shared.latestRunSummary()
                 : nil
             let speechLabel: String = {
                 if settings.speech.engine == .onDevice {
                     return settings.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
                 }
+                if settings.speech.engine == .local { return settings.speech.localRecognition.name }
                 let label = settings.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 return label.isEmpty ? settings.speech.preset : label
             }()
             let llmLabel: String = {
+                if let model = settings.speech.localCleanupName(for: feature) { return model }
                 let label = settings.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
                 return label.isEmpty ? settings.languageModel.preset : label
             }()
+            let reportedLlmProvider: String = llmRan ? llmLabel : ""
             let entryMetrics = HistoryPerformanceMetrics(
                 totalMs: stopToDoneMs,
                 dspMs: dspMs,
                 asrMs: asrMs,
-                llmMs: llmMs,
+                llmMs: reportedLlmMs,
                 speechEngine: speechLabel,
-                llmProvider: llmLabel,
+                llmProvider: reportedLlmProvider,
                 path: path,
                 headStart: usedHeadStart ? "hit" : "miss",
                 tokPerSec: aneRun?.tokPerSec,
@@ -2195,6 +2334,40 @@ public final class VoiceSession: ObservableObject {
                 ttftMs: aneRun?.ttftMs,
                 chunks: aneRun?.chunks
             )
+            let endBat = TelemetryAnalytics.currentBatterySample()
+            let endResident = TelemetryAnalytics.currentResidentMB()
+            let batDelta: Double? = {
+                guard let before = telemetryStartBatteryPct, let after = endBat.percent, !telemetryStartBatteryCharging, !endBat.charging else { return nil }
+                return Double(max(0, before - after))
+            }()
+            let peakMB: Double? = {
+                let value = max(telemetryStartResidentMB ?? 0, endResident ?? 0)
+                return value > 0 ? value : nil
+            }()
+            env.diagnostics.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+                source: env.telemetrySource,
+                stage: "utterance",
+                speechProvider: speechLabel,
+                llmProvider: reportedLlmProvider,
+                audioDurationMs: Int((latestRecordingSeconds ?? 0) * 1000.0),
+                totalMs: stopToDoneMs,
+                dspMs: dspMs,
+                asrMs: asrMs,
+                llmMs: reportedLlmMs,
+                success: true,
+                batteryBeforePct: telemetryStartBatteryPct,
+                batteryAfterPct: endBat.percent,
+                batteryDeltaPct: batDelta,
+                batteryCharging: telemetryStartBatteryCharging || endBat.charging,
+                residentMB: endResident,
+                peakResidentMB: peakMB,
+                thermalState: TelemetryAnalytics.currentThermalState(),
+                modelLoadMs: aneRun?.loadMs,
+                wasColdLoad: aneRun?.wasColdLoad ?? false,
+                memoryMode: Self.telemetryMemoryMode(for: settings.speech),
+                idleUnloadSec: Self.telemetryIdleUnloadSec(for: settings.speech),
+                detail: localRunDetail
+            ))
             result = answer.text
             title = answer.title ?? ""
             warning = answer.degraded == true ? (answer.warning ?? "") : ""
@@ -2258,17 +2431,173 @@ public final class VoiceSession: ObservableObject {
                 )
             }
         } catch {
+            guard !finalizedByUseRaw else { return }
             finish(problem: Self.problem(core: error))
         }
+    }
+
+    /// Cancels in-flight LLM cleanup and delivers the raw ASR transcript immediately.
+    /// Safe against races with `compose(...)` via `finalizedByUseRaw`.
+    public func useRawSpeechNow() {
+        guard state == .composing
+                || (state == .recognizing && !liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) else {
+            return
+        }
+        let candidate = !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? speech : liveTranscript
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        finalizedByUseRaw = true
+        work?.cancel()
+        work = nil
+        speculative?.cancelAll()
+        speculative = nil
+        headStartTask?.cancel()
+        headStartTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        if let active = liveStream {
+            liveStream = nil
+            Task { await active.cancel() }
+        }
+
+        let snap = effectiveSettingsSnapshot()
+        let formatted = TranscribeTextFormatter.format(
+            trimmed,
+            omitTrailingPeriod: snap.transcribe.omitTrailingPeriod,
+            chineseSpacing: snap.transcribe.chineseSpacing
+        )
+        let finalOut = formatted.isEmpty ? trimmed : formatted
+        let durationSeconds = latestRecordingSeconds ?? max(0, Date().timeIntervalSince(started))
+        latestCompletedDurationSeconds = durationSeconds
+
+        let speechLabel: String = {
+            if snap.speech.engine == .onDevice {
+                return snap.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+            }
+            if snap.speech.engine == .local { return snap.speech.localRecognition.name }
+            let label = snap.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snap.speech.preset : label
+        }()
+        let entryMetrics = HistoryPerformanceMetrics(
+            totalMs: Int(durationSeconds * 1000.0),
+            dspMs: latestDspMs,
+            asrMs: nil,
+            llmMs: nil,
+            speechEngine: speechLabel,
+            llmProvider: "",
+            path: "use_raw",
+            headStart: "skipped"
+        )
+        env.diagnostics.record(.llm, "llm.skipped_use_raw", fields: [
+            "rawChars": "\(trimmed.count)",
+            "outChars": "\(finalOut.count)",
+        ])
+
+        speech = trimmed
+        result = finalOut
+        title = ""
+        warning = ""
+        warningField = ""
+        local = nil
+        kept = nil
+
+        var archivedAudioID: UUID?
+        if env.archiveDeliveredAudio, let take, takeWritten,
+           (try? env.takes?.mark(take, .archived, feature: feature, source: takeSource, turns: turns)) != nil {
+            archivedAudioID = take
+        }
+        let dummyReq = Self.request(feature: feature, speech: trimmed, source: source, turns: turns, settings: snap, keys: env.keys)
+        let savedToHistory = keep(speech: trimmed, request: dummyReq, audioID: archivedAudioID, metrics: entryMetrics, meeting: nil)
+        if let take {
+            if savedToHistory && archivedAudioID == take {
+                forget(take)
+            } else {
+                discard(take)
+            }
+            self.take = nil
+            self.spooler = nil
+            self.pendingTailRecording = nil
+        }
+        elapsedRecordedSeconds = 0
+        state = .done
     }
 
     /// Ends in problem, unless the session was cancelled meanwhile.
     private func finish(problem: SessionProblem) {
         guard !Task.isCancelled else { return }
         env.diagnostics.record(.session, "session.failed", fields: ["problem": String(describing: problem)])
+        let snap = effectiveSettingsSnapshot()
+        let speechLabel: String = {
+            if snap.speech.engine == .onDevice {
+                return snap.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+            }
+            if snap.speech.engine == .local { return snap.speech.localRecognition.name }
+            let label = snap.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snap.speech.preset : label
+        }()
+        let llmLabel: String = {
+            if let model = snap.speech.localCleanupName(for: feature) { return model }
+            let label = snap.activeLanguageModelProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snap.languageModel.preset : label
+        }()
+        let errCat: String = {
+            switch problem {
+            case .noSpeech, .speechNotAuthorized, .notOffline, .speech, .speechConfig: return "asr"
+            case .languageModel, .config, .missing, .notTranslated, .truncated, .emptyAnswer: return "llm"
+            default: return "session"
+            }
+        }()
+        let endBat = TelemetryAnalytics.currentBatterySample()
+        let endResident = TelemetryAnalytics.currentResidentMB()
+        let batDelta: Double? = {
+            guard let before = telemetryStartBatteryPct, let after = endBat.percent, !telemetryStartBatteryCharging, !endBat.charging else { return nil }
+            return Double(max(0, before - after))
+        }()
+        let peakMB: Double? = {
+            let value = max(telemetryStartResidentMB ?? 0, endResident ?? 0)
+            return value > 0 ? value : nil
+        }()
+        env.diagnostics.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+            source: env.telemetrySource,
+            stage: "utterance",
+            speechProvider: speechLabel,
+            llmProvider: llmLabel,
+            audioDurationMs: latestRecordingSeconds.map { Int($0 * 1000.0) },
+            success: false,
+            errorCategory: errCat,
+            batteryBeforePct: telemetryStartBatteryPct,
+            batteryAfterPct: endBat.percent,
+            batteryDeltaPct: batDelta,
+            batteryCharging: telemetryStartBatteryCharging || endBat.charging,
+            residentMB: endResident,
+            peakResidentMB: peakMB,
+            thermalState: TelemetryAnalytics.currentThermalState(),
+            memoryMode: Self.telemetryMemoryMode(for: snap.speech),
+            idleUnloadSec: Self.telemetryIdleUnloadSec(for: snap.speech)
+        ))
         keepTake(.failed, problem: problem)
         elapsedRecordedSeconds = 0
         state = .failed(problem)
+    }
+
+    private static func telemetryMemoryMode(for speech: AppSettings.Speech) -> String {
+        if speech.engine == .local {
+            if !speech.localCleanup { return "single_asr" }
+            return speech.memoryMode == .turns ? "turns" : "together"
+        }
+        if speech.engine == .onDevice && speech.effectiveLocalModel == .qwen3ASR17BANE {
+            return "single_asr"
+        }
+        return "remote"
+    }
+
+    private static func telemetryIdleUnloadSec(for speech: AppSettings.Speech) -> Int? {
+        let usesANE = speech.engine == .local || (speech.engine == .onDevice && speech.effectiveLocalModel == .qwen3ASR17BANE)
+        guard usesANE else { return nil }
+        return Int(Qwen3ASRANEDeviceCapability.recommendedIdleUnloadSeconds(
+            physicalMemoryGB: Qwen3ASRANEModelStore.physicalMemoryGB()
+        ).rounded())
     }
 
     /// Records a delivered answer in the history. Returns true when saved to disk.
@@ -2706,13 +3035,17 @@ public final class VoiceSession: ObservableObject {
         case SpeechError.unavailable(let locale): return .speech(locale)
         case let e as CoreError where e.code == CoreError.config: return .speechConfig(e.message)
         case let e as CoreError: return .speech(e.message)
-        case LocalEngineError.unavailable(let why): return .localModels(PackageProblem(why))
+        case LocalEngineError.unavailable(let why): return problem(local: why)
         default: return .speech(error.localizedDescription)
         }
     }
 
+    private nonisolated static func problem(local why: String) -> SessionProblem {
+        PackageProblem.shortage(why).map { .noStorage($0.model, $0.bytes) } ?? .localModels(PackageProblem(why))
+    }
+
     nonisolated static func problem(core error: Error) -> SessionProblem {
-        if case LocalEngineError.unavailable(let why) = error { return .localModels(PackageProblem(why)) }
+        if case LocalEngineError.unavailable(let why) = error { return problem(local: why) }
         guard let e = error as? CoreError else {
             return .other(error.localizedDescription)
         }

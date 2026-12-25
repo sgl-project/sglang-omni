@@ -203,7 +203,7 @@ func HTTPError(provider string, status int, code, detail string) *Error {
 func NoSpeech(code, detail string) bool {
 	low := strings.ToLower(code + " " + detail)
 	low = strings.NewReplacer("_", " ", "-", " ").Replace(low)
-	for _, w := range []string{"no speech", "no valid audio", "no valid fragment", "speech not detected", "no speech detected", "no voice detected", "speech not found"} {
+	for _, w := range []string{"no speech", "no valid audio", "no valid fragment", "speech not detected", "no speech detected", "no voice detected", "speech not found", "emptyaudio", "empty audio"} {
 		if strings.Contains(low, w) {
 			return true
 		}

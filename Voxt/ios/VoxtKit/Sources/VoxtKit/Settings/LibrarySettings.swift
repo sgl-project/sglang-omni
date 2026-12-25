@@ -173,6 +173,21 @@ public extension AppSettings {
             }
             return ""
         }
+        func safeLLMModel(for m: CoreProvider, resolvedBaseURL: String) -> String {
+            let incomingBaseURL = (m.baseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if SavedProviderProfile.isCustomID(m.preset),
+               hasKey(KeyAccount.languageModel(m.preset)),
+               !incomingBaseURL.isEmpty,
+               incomingBaseURL != resolvedBaseURL {
+                if m.preset == languageModel.preset, !languageModel.model.isEmpty {
+                    return languageModel.model
+                }
+                if let existing = savedLanguageModels.first(where: { $0.id == m.preset }), !existing.model.isEmpty {
+                    return existing.model
+                }
+            }
+            return m.model ?? ""
+        }
         func safeSpeechEndpoint(for s: SpeechProvider) -> String {
             guard hasKey(KeyAccount.speech(s.preset)) else { return s.endpoint ?? "" }
             if speech.engine == .remote && speech.preset == s.preset {
@@ -204,14 +219,16 @@ public extension AppSettings {
         // Import all remote LLM configs losslessly before setting the active one.
         for m in l.languageModels ?? [] where !m.preset.isEmpty {
             let baseURL = safeLLMBaseURL(for: m)
+            let resolvedModel = safeLLMModel(for: m, resolvedBaseURL: baseURL)
             upsertSavedLanguageModel(
-                SavedProviderProfile(id: m.preset, endpoint: baseURL, model: m.model ?? ""),
+                SavedProviderProfile(id: m.preset, endpoint: baseURL, model: resolvedModel),
                 activate: false
             )
         }
         if let m = l.languageModel, !m.preset.isEmpty {
             let baseURL = safeLLMBaseURL(for: m)
-            let profile = SavedProviderProfile(id: m.preset, endpoint: baseURL, model: m.model ?? "")
+            let resolvedModel = safeLLMModel(for: m, resolvedBaseURL: baseURL)
+            let profile = SavedProviderProfile(id: m.preset, endpoint: baseURL, model: resolvedModel)
             upsertSavedLanguageModel(profile, activate: true)
             result.languageModel = m.preset
         } else {
@@ -283,6 +300,7 @@ public extension AppSettings {
         if hasMultiProvider || hasSpeechContext || hasNotes {
             dictionary.advancedEnabled = true
         }
+        reconcileProviderAccountsFromSavedProfiles()
 
         return result
     }

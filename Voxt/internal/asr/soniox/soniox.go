@@ -55,6 +55,7 @@ type Client struct {
 	model        string
 	key          string
 	http         *http.Client
+	restClient   *http.Client
 }
 
 var _ asr.Streamer = (*Client)(nil)
@@ -77,10 +78,11 @@ func New(cfg asr.Config) (*Client, error) {
 		return nil, err
 	}
 	return &Client{
-		endpoint: ep,
-		model:    model,
-		key:      key,
-		http:     asr.WSClient(cfg.HTTPClient),
+		endpoint:   ep,
+		model:      model,
+		key:        key,
+		http:       asr.WSClient(cfg.HTTPClient),
+		restClient: cfg.HTTPClient,
 	}, nil
 }
 

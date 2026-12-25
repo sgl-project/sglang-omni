@@ -1,6 +1,10 @@
 package settings
 
-import "slices"
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+)
 
 // Portable is the part of the settings that means the same on every Mac
 // and on the iPhone: the languages, what each feature does with the
@@ -138,6 +142,104 @@ func upsertProviders(have, in []Provider, account string, hasKey func(string) bo
 			out[i] = p
 		} else {
 			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// PortableFromRawJSON tolerantly extracts only portable settings sections from
+// a raw settings:app JSON object so an incompatible desktop-only field (for
+// example in appearance, audio, overlay, or tuning from a newer version) never
+// blocks importing languages, prompts, dictionary text, or LLM/ASR providers.
+func PortableFromRawJSON(raw []byte) (Portable, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
+		if err == nil {
+			err = errors.New("settings document is not a JSON object")
+		}
+		return Portable{}, err
+	}
+	var out Portable
+	if gRaw, ok := root["general"]; ok {
+		var g struct {
+			MainLanguage   string   `json:"mainLanguage"`
+			OtherLanguages []string `json:"otherLanguages"`
+		}
+		if json.Unmarshal(gRaw, &g) == nil {
+			out.MainLanguage = g.MainLanguage
+			out.OtherLanguages = g.OtherLanguages
+		}
+	}
+	if fRaw, ok := root["features"]; ok {
+		var f map[string]json.RawMessage
+		if json.Unmarshal(fRaw, &f) == nil && f != nil {
+			if tr, ok := f["transcribe"]; ok {
+				_ = json.Unmarshal(tr, &out.Transcribe)
+			}
+			if tl, ok := f["translate"]; ok {
+				_ = json.Unmarshal(tl, &out.Translate)
+			}
+			if rw, ok := f["rewrite"]; ok {
+				_ = json.Unmarshal(rw, &out.Rewrite)
+			}
+		}
+	}
+	if pRaw, ok := root["providers"]; ok {
+		var p map[string]json.RawMessage
+		if json.Unmarshal(pRaw, &p) == nil && p != nil {
+			if llmRaw, ok := p["llm"]; ok {
+				out.LLM = decodeProvidersTolerant(llmRaw)
+			}
+			if asrRaw, ok := p["asr"]; ok {
+				out.ASR = decodeProvidersTolerant(asrRaw)
+			}
+		}
+	}
+	if dRaw, ok := root["dictionary"]; ok {
+		var d PortableDictText
+		if json.Unmarshal(dRaw, &d) == nil {
+			out.Dictionary = d
+		}
+	}
+	return out, nil
+}
+
+func decodeProvidersTolerant(raw json.RawMessage) []Provider {
+	var out []Provider
+	if json.Unmarshal(raw, &out) == nil {
+		return out
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	for _, item := range items {
+		var p Provider
+		if json.Unmarshal(item, &p) == nil && p.ID != "" {
+			out = append(out, p)
+			continue
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal(item, &m) != nil || m == nil {
+			continue
+		}
+		var core struct {
+			ID                string `json:"id"`
+			Endpoint          string `json:"endpoint"`
+			Model             string `json:"model"`
+			AppID             string `json:"appID"`
+			RecognitionPrompt string `json:"recognitionPrompt"`
+			APIFormat         string `json:"apiFormat"`
+		}
+		if json.Unmarshal(item, &core) == nil && core.ID != "" {
+			out = append(out, Provider{
+				ID:                core.ID,
+				Endpoint:          core.Endpoint,
+				Model:             core.Model,
+				AppID:             core.AppID,
+				RecognitionPrompt: core.RecognitionPrompt,
+				APIFormat:         core.APIFormat,
+			})
 		}
 	}
 	return out

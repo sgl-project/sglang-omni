@@ -186,6 +186,35 @@ import Testing
         #expect(input.typed == ["done"] && takes.takes().isEmpty)
     }
 
+    /// A take that waits for a local model to load names it on the keyboard until the model is there, and a cancel clears it.
+    @Test func aTakeWaitingForAModelSaysSoOnTheKeyboard() async throws {
+        let s = Setup()
+        await s.host.activate()
+        defer { s.host.end() }
+        let keyboard = KeyboardModel(channel: s.channel, input: FakeInput(), openApp: { _ in })
+        var loading = "Preparing recognition"
+        s.host.waitingMessage = { loading }
+        s.harness.core.hang = true
+        try s.command(1, .start)
+        await waitUntil { s.session.state == .recording }
+        try s.command(2, .stop, .transcribe)
+        await waitUntil { s.state.phase == .processing }
+        keyboard.refresh()
+        #expect(keyboard.waitingMessage == "Preparing recognition")
+        loading = ""
+        s.host.localReadinessChanged()
+        keyboard.refresh()
+        #expect(keyboard.waitingMessage == "" && s.state.phase == .processing)
+        loading = "Restoring the cleanup"
+        s.host.localReadinessChanged()
+        keyboard.refresh()
+        #expect(keyboard.waitingMessage == "Restoring the cleanup")
+        try s.command(3, .cancel)
+        await waitUntil { s.state.phase == .ready }
+        keyboard.refresh()
+        #expect(keyboard.waitingMessage == "" && s.state.message == "")
+    }
+
     @Test func cancelSendsItsCurrentChoiceAndTheKeptTranslationCanBeDiscarded() async throws {
         let takes = TakeStore(directory: scratchDirectory())
         let s = Setup(takes: takes)
@@ -530,7 +559,7 @@ final class FakeInput: TextInput {
     var documentIdentifier: UUID? { isReadyForInput ? id : nil }
     var documentContextBeforeInput: String? {
         guard isReadyForInput else { return nil }
-        return reportsContext ? (reportedBefore ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
+        return reportsContext ? (reportedBefore.map { text.isEmpty ? "" : $0 } ?? String(text.prefix(selection?.lowerBound ?? caret))) : nil
     }
     var documentContextAfterInput: String? {
         guard isReadyForInput else { return nil }
@@ -647,7 +676,7 @@ final class FakeInput: TextInput {
         #expect(s.model.status == .ready)
         s.model.press()
         #expect(s.model.stage == .choosing && s.model.status == .recording(0) && s.model.startedAt != nil)
-        #expect(s.channel!.command() == DictationCommand(id: 5, action: .start))
+        #expect(s.channel!.command()?.id == 5 && s.channel!.command()?.action == .start)
         s.model.refresh() // the app has not started yet: still shown as recording
         #expect(s.model.status == .recording(0))
         s.handled(.recording, level: 0.4)
@@ -750,7 +779,7 @@ final class FakeInput: TextInput {
         s.publish(Self.alive(.done, resultID: 1, result: "Again."))
         #expect(s.input.typed == ["Hello."])
         s.publish(Self.alive(.done, resultID: 2, result: "Again."))
-        #expect(s.input.typed == ["Hello.", "Again."])
+        #expect(s.input.typed == ["Hello.", "Again."]) // no silent hardcoded spacing in keyboard layer
         s.publish(Self.alive(.done, resultID: 3, result: ""))
         #expect(s.input.typed.count == 2)
     }

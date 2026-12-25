@@ -4,26 +4,29 @@ import VoxtBridge
 import VoxtKit
 
 /// The app's local models, from one folder: the Qwen3-ASR 0.6B package (qasr06am), the Core ML 4B (coreml-4b-am)
-/// and its tokenizer (q4b.gguf).
+/// and its tokenizer (q4b.gguf), and the Core AI 0.8B (coreai-08b). Functions that take a clean-up choice look at the
+/// recognition and that one model.
 public enum LocalInstall {
     static let asr = "qasr06am"
     /// The Core ML 4B's package folder.
-    static let cleanFolder = "coreml-4b-am"
+    static let cleanFolder = LocalCleanupChoice.qwen3_4B.folder
     /// The 4B's parts: its Core ML folder and its tokenizer.
-    static let cleanParts = [cleanFolder, "q4b.gguf"]
-    static let parts = [asr] + cleanParts
+    static let cleanParts = LocalCleanupChoice.qwen3_4B.parts
+    static let parts = parts(.qwen3_4B)
+    /// The 1.7B's files are its own engine's (Qwen3ASRANEModelStore).
+    static func parts(_ c: LocalCleanupChoice, _ r: LocalRecognitionChoice = .qwen3_06B) -> [String] { (r == .qwen3_06B ? [asr] : []) + c.parts }
 
     /// Why `wanted` parts cannot load, nil when they can. MEM-04: parts listed in manifest.json must also match it
     /// byte for byte (sha256) before anything loads.
-    static func problem(_ folder: URL, _ wanted: [String]) -> String? {
+    static func problem(_ folder: URL, _ wanted: [String], _ c: LocalCleanupChoice = .qwen3_4B, _ r: LocalRecognitionChoice = .qwen3_06B) -> String? {
         let listed: [String: (Int, String)]?
         do { listed = try manifest(folder) } catch { return manifestDamaged }
-        let bad = status(folder).filter { wanted.contains($0.0) }.compactMap { p, s -> (String, String)? in
+        let bad = status(folder, c, r).filter { wanted.contains($0.0) }.compactMap { p, s -> (String, String)? in
             if s != "ready" { return (p, s) }
             return content(folder, part: p, want: entries(listed, p)).map { (p, $0) }
         }
         guard !bad.isEmpty else {
-            return wanted.contains(cleanFolder) && Set(parts.map { release(folder, $0) }).count > 1 ? mixedRelease : nil
+            return wanted.contains(c.folder) && Set(parts(c, r).map { release(folder, $0) }).count > 1 ? mixedRelease : nil
         }
         // a half-copied part says so: the fix is to wait for the copy or copy again, not to look for a lost folder
         let plain = ["missing", "incomplete"].compactMap { k -> String? in
@@ -145,7 +148,7 @@ public enum LocalInstall {
         guard let want = try manifest(source) else { return [] }
         let fm = FileManager.default, manifestURL = folder.appendingPathComponent("manifest.json")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let todo = parts.filter { only?.contains($0) ?? true }.map { ($0, entries(want, $0)) }.filter { !$0.1.isEmpty }
+        let todo = ([asr] + LocalCleanupChoice.allCases.flatMap(\.parts)).filter { only?.contains($0) ?? true }.map { ($0, entries(want, $0)) }.filter { !$0.1.isEmpty }
         let mine = { (k: String) in todo.contains { k == $0.0 || k.hasPrefix($0.0 + "/") } }
         /// Models' manifest with these parts' entries taken from the source (the other parts' entries stay as they are).
         func installManifest() throws {
@@ -162,6 +165,10 @@ public enum LocalInstall {
             try r.write(to: folder.appendingPathComponent(".\(part).release"), atomically: true, encoding: .utf8)
         }
         for (part, files) in todo {
+            if !fm.fileExists(atPath: folder.appendingPathComponent(part).path) {  // deleted since, or never here
+                if part == asr { ModelLoad.forget(LocalRecognitionChoice.qwen3_06B) }
+                LocalCleanupChoice.allCases.filter { $0.parts.contains(part) }.forEach { ModelLoad.forget($0) }
+            }
             var ok = stamped(folder, part), marked = false
             for p in files.keys.sorted() {
                 let key = p.isEmpty ? part : part + "/" + p, dst = folder.appendingPathComponent(key), src = source.appendingPathComponent(key)
@@ -184,6 +191,16 @@ public enum LocalInstall {
             while let p = e?.nextObject() as? String {
                 guard e?.fileAttributes?[.type] as? FileAttributeType == .typeDirectory else { continue }
                 try fm.createDirectory(at: folder.appendingPathComponent(part + "/" + p), withIntermediateDirectories: true)
+            }
+        }
+        // what the new version no longer has goes (dec_0-6.mlmodelc once the 4B is Core AI): left in, `sizes` refuses the part
+        for (part, files) in todo where files[""] == nil {
+            let dir = folder.appendingPathComponent(part), tops = Set(files.keys.map { String($0.split(separator: "/")[0]) })
+            for p in try fm.contentsOfDirectory(atPath: dir.path) where !p.hasPrefix(".") && !tops.contains(p) { try fm.removeItem(at: dir.appendingPathComponent(p)) }
+            let e = fm.enumerator(atPath: dir.path)
+            while let p = e?.nextObject() as? String {
+                guard e?.fileAttributes?[.type] as? FileAttributeType == .typeRegular, files[p] == nil, !p.split(separator: "/").contains(where: { $0.hasPrefix(".") }) else { continue }
+                try fm.removeItem(at: dir.appendingPathComponent(p))
             }
         }
         if let release { for (part, _) in todo { try record(part, release) } }
@@ -355,7 +372,8 @@ public enum LocalInstall {
             if $0.cleanup == .released(.idle), let why = killedLoads(folder) { $0.cleanup = .failed(why, retryAt: nil) }
         }
         LocalEngines.prepare = { s in
-            let notReady = missing(folder), source: URL, need: [String], from: String
+            let c = s.localCleanupModel, r = s.localRecognition, parts = parts(c, r), cleanParts = c.parts
+            let notReady = missing(folder, c, r), source: URL, need: [String], from: String
             /// Whether `source` brings part `p`: its manifest lists it and the part is there (an installed part's files have moved out).
             func brings(_ source: URL, _ m: [String: (Int, String)]?, _ p: String) -> Bool {
                 !entries(m, p).isEmpty && FileManager.default.fileExists(atPath: source.appendingPathComponent(p).path)
@@ -391,18 +409,18 @@ public enum LocalInstall {
                 }
             }) { left in
                 CoreMLDecoder.trace?(left.isEmpty ? "import installed: \(need)" : "import waits: \(left.prefix(5))")
-                if left.isEmpty, cleanupNeeded { try? FileManager.default.removeItem(at: loadMark(folder)) }  // it counted the replaced 4B's loads
+                if left.isEmpty, cleanupNeeded { try? FileManager.default.removeItem(at: loadMark(folder, c)) }  // it counted the replaced 4B's loads
                 if left.isEmpty, replaces, let compileCache { clearAfterInstall(compileCache, cache: cache) }
                 // a source file still copying or damaged stays in Import: the part it belongs to says so
                 func after(_ ps: [String]) -> LocalReadiness.Model {
                     let mine = left.filter { l in ps.contains { l == $0 || l.hasPrefix($0 + "/") } || !parts.contains { l.hasPrefix($0) } }
-                    return mine.isEmpty ? onDisk(status(folder), ps) : .damaged("incomplete " + mine.prefix(3).joined(separator: ", "))
+                    return mine.isEmpty ? onDisk(status(folder, c, r), ps) : .damaged("incomplete " + mine.prefix(3).joined(separator: ", "))
                 }
                 LocalEngines.update {
                     if asrNeeded { $0.asr = after([asr]) }
                     if cleanupNeeded {
                         $0.cleanup = after(cleanParts)
-                        if $0.cleanup == .released(.idle), let why = refused() { $0.cleanup = why }
+                        if $0.cleanup == .released(.idle), c == .qwen3_4B, let why = refused() { $0.cleanup = why }
                     }
                 }
                 guard left.isEmpty else { return }
@@ -412,34 +430,48 @@ public enum LocalInstall {
         }
         LocalEngines.forgetFailures = {
             cache.forgetFailures()
-            try? FileManager.default.removeItem(at: loadMark(folder))
+            for c in LocalCleanupChoice.allCases { try? FileManager.default.removeItem(at: loadMark(folder, c)) }
         }
         LocalEngines.relieveMemory = { cache.shed() }
+        LocalEngines.unloadIdle = { cache.unloadIdle($0) }
+        LocalEngines.unloadCleanupOnly = { cache.detachCleanupOnly() }
+        LocalEngines.loadCleanupOnly = { choice, busy in cache.preloadCleanupOnly(choice, folder: folder, busy: busy) }
         LocalEngines.factory = { s in
             let models: LocalModels
-            do { models = try cache.models(folder: folder, cleanup: s.localCleanup) } catch {
+            do {
+                models = try cache.models(
+                    folder: folder,
+                    cleanup: s.localCleanup,
+                    s.localCleanupModel,
+                    s.localRecognition,
+                    takesTurns: s.memoryMode != .together,
+                    unloadsAfterUse: s.memoryMode == .onDemand
+                )
+            } catch {
                 CoreMLDecoder.trace?("load failed: \(error)")  // the raw reason; the user sees what to do (PackageProblem)
                 throw error as? LocalEngineError ?? .unavailable("load failed: \(error)")
             }
-            return LocalEngines.Loaded(speech: LocalSpeechEngine(models: models, cleanup: s.localCleanup), cleanup: models.cleans ? LocalCleanupModel(models: models) : nil,
+            let speech: SpeechEngine = models.outside.map { OutsideSpeechEngine(models: models, outside: $0) } ?? LocalSpeechEngine(models: models, cleanup: s.localCleanup)
+            return LocalEngines.Loaded(speech: speech, cleanup: models.cleans ? LocalCleanupModel(models: models) : nil,
                                        ended: { models.takeEnded() })
         }
     }
 
     /// How many 4B loads in a row started and never returned (taking turns: until the 4B left memory). The file is there only while a load runs, so one found
     /// before a load is from a process that ended during it, as when the system ends an app over its memory limit.
-    static func loadMark(_ folder: URL) -> URL { folder.appendingPathComponent(".4b-loads") }
-    static func unfinishedLoads(_ folder: URL) -> Int { (try? String(contentsOf: loadMark(folder), encoding: .utf8)).flatMap { Int($0) } ?? 0 }
+    static func loadMark(_ folder: URL, _ c: LocalCleanupChoice = .qwen3_4B) -> URL { folder.appendingPathComponent(c == .qwen3_4B ? ".4b-loads" : ".08b-loads") }
+    static func unfinishedLoads(_ folder: URL, _ c: LocalCleanupChoice = .qwen3_4B) -> Int { unfinishedLoads(mark: loadMark(folder, c)) }
+    static func unfinishedLoads(mark: URL) -> Int { (try? String(contentsOf: mark, encoding: .utf8)).flatMap { Int($0) } ?? 0 }
     /// Why the 4B is not loaded again without Try again, nil when it may load. After two such loads, not one: a first
     /// load compiles for minutes, and the user or the system may well end the app once in that time.
-    static func killedLoads(_ folder: URL) -> String? {
-        let n = unfinishedLoads(folder)
-        return n < 2 ? nil : "load failed: the app was ended during each of the last \(n) 4B loads"
+    static func killedLoads(_ folder: URL, _ c: LocalCleanupChoice = .qwen3_4B) -> String? {
+        let n = unfinishedLoads(folder, c)
+        return n < 2 ? nil : "load failed: the app was ended during each of the last \(n) \(c == .qwen3_4B ? "4B" : "0.8B") loads"
     }
 
     /// The parts that are not ready in `folder`.
-    static func missing(_ folder: URL) -> [String] {
-        status(folder).filter { $0.1 != "ready" }.map(\.0)
+    static func missing(_ folder: URL, _ c: LocalCleanupChoice = .qwen3_4B, _ r: LocalRecognitionChoice = .qwen3_06B) -> [String] {
+        status(folder, c, r).filter { $0.1 != "ready" }.map(\.0)
     }
 
     /// What `ps` can be from their files' shape alone (no hashing): not installed, damaged, or installed and not loaded.
@@ -451,7 +483,8 @@ public enum LocalInstall {
     /// Each part: "ready" when it is complete, "incomplete" when some of it is there, "missing" otherwise.
     /// MEM-04: a part listed in manifest.json reads its first difference from it instead (no hashing here: the
     /// settings page asks every second).
-    public static func status(_ folder: URL) -> [(String, String)] {
+    public static func status(_ folder: URL, _ c: LocalCleanupChoice = .qwen3_4B, _ r: LocalRecognitionChoice = .qwen3_06B) -> [(String, String)] {
+        let parts = parts(c, r)
         let listed: [String: (Int, String)]?
         do { listed = try manifest(folder) } catch { return parts.map { ($0, manifestDamaged) } }
         return parts.map { p in
@@ -462,7 +495,7 @@ public enum LocalInstall {
 
     /// A Core ML folder is complete when every compiled model in it has its spec, program and weights, and the files a
     /// package needs are there: ASR enc + a decoder + prompt.json, vocab.bin, mel_filters.f32; the 4B six decoder
-    /// chunks and embed.f16. A file part (the tokenizer) must not be empty. Checksums stay with the package tool.
+    /// chunks and the embeddings, or for Core AI its chunks, head.aimodel and the embeddings. A file part (the tokenizer) must not be empty. Checksums stay with the package tool.
     static func check(_ url: URL) -> String {
         let fm = FileManager.default
         var dir: ObjCBool = false
@@ -471,10 +504,19 @@ public enum LocalInstall {
         let names = (try? fm.contentsOfDirectory(atPath: url.path)) ?? []
         let models = names.filter { $0.hasSuffix(".mlmodelc") }
         let whole = models.allSatisfy { m in ["coremldata.bin", "model.mil", "weights"].allSatisfy { fm.fileExists(atPath: url.appendingPathComponent(m).appendingPathComponent($0).path) } }
+        let embeds = EmbedTable.files.contains(where: names.contains)
+        if names.contains("head.aimodel"), url.lastPathComponent != cleanFolder || CoreMLClean.coreAI4B {
+            let packages = names.filter { $0.hasSuffix(".aimodel") }
+            let others = url.lastPathComponent.hasPrefix("qasr") ? ["enc.aimodel", "prompt.json", "vocab.bin", "mel_filters.f32"]
+                : url.lastPathComponent == LocalCleanupChoice.qwen35_08B.folder ? ["vocab.gguf"] : []
+            return embeds && others.allSatisfy(names.contains) && (try? CoreMLDecoder.spans(in: url, prefix: CoreMLClean.isSmall(url) ? "chunk_L" : "chunk_", suffix: ".aimodel", inclusive: true)) != nil
+                && packages.allSatisfy { m in ["main.hash", "main.mlirb", "metadata.json"].allSatisfy { fm.fileExists(atPath: url.appendingPathComponent(m).appendingPathComponent($0).path) } }
+                ? "ready" : "incomplete"
+        }
         let decs = models.filter { $0.hasPrefix("dec_") }.count
         let needs = url.lastPathComponent.hasPrefix("qasr")
             ? ["enc.mlmodelc", "prompt.json", "vocab.bin", "mel_filters.f32"].allSatisfy(names.contains) && decs >= 1
-            : names.contains("embed.f16") && decs == 6
+            : embeds && decs == 6
         return whole && needs ? "ready" : "incomplete"
     }
 
@@ -497,13 +539,29 @@ public enum LocalInstall {
         /// half-moved files are not damage), and its readiness stays the install's. The install's end loads it.
         private let installing: @Sendable () -> Bool
         /// `register`'s `refused`: a 4B not for this launch is never loaded, and its readiness says why.
-        private let refused: @Sendable () -> LocalReadiness.Model?
+        private let refused4B: @Sendable () -> LocalReadiness.Model?
+        private func refused() -> LocalReadiness.Model? { choice == .qwen3_4B ? refused4B() : nil }
+        /// The clean-up model `cleanup` and the failures below speak of. Under `lock`.
+        private var choice = LocalCleanupChoice.qwen3_4B
         init(installing: @escaping @Sendable () -> Bool = { false }, refused: @escaping @Sendable () -> LocalReadiness.Model? = { nil }) {
             self.installing = installing
-            self.refused = refused
+            self.refused4B = refused
         }
         /// The models in memory, the fingerprint of every part when they were taken and of the ASR they were loaded from.
-        private var loaded: (print: String, asr: String, models: LocalModels)?
+        /// Any replaced `LocalModels` is unloaded outside `lock` so `OutsideRecognition.wait` never blocks under `Cache.lock`.
+        private var loaded: (print: String, asr: String, models: LocalModels)? {
+            didSet {
+                guard !suppressAsyncLetGo, let old = oldValue?.models, old !== loaded?.models else { return }
+                DispatchQueue.global(qos: .utility).async { old.letGo() }
+            }
+        }
+        private var suppressAsyncLetGo = false
+        private var recognition = LocalRecognitionChoice.qwen3_06B
+        /// Standalone cleanup model loaded explicitly from Manage models while no ASR is loaded.
+        private var standaloneCleanup: (choice: LocalCleanupChoice, model: CoreMLClean)?
+        /// The 1.7B; tests put their own here.
+        var outside = OutsideRecognition.qwen17B
+        var outsideInstalled: () -> Bool = { Qwen3ASRANESpeechEngine.shared.store.isDownloaded }
         /// The 4B of `loaded`: out (not loaded, let go or failed), checked and loading on its own thread, attached, or
         /// unusable with these files (damaged or missing: not checked again until they change or Try again).
         private enum Cleanup { case out, loading, attached, unusable }
@@ -522,6 +580,10 @@ public enum LocalInstall {
         /// warning itself and goes when it is done.
         func shed() {
             let (models, all) = lock.withLock { () -> (LocalModels?, Bool) in
+                if standaloneCleanup != nil {
+                    standaloneCleanup = nil
+                    LocalEngines.update { $0.cleanup = .released(.memory); $0.loadedCleanup = nil }
+                }
                 guard let l = loaded else { return (nil, false) }
                 if l.models.takesTurns {
                     guard cleanup != .loading else { return (nil, false) }
@@ -549,11 +611,125 @@ public enum LocalInstall {
             models?.detach()
         }
 
+        /// Nothing was dictated for a while: every model goes, and the next recording loads them. False, and nothing
+        /// goes, while the clean-up loads. `still` is asked under the lock, so a recording that begins now keeps them.
+        func unloadIdle(_ still: () -> Bool) -> Bool {
+            let evicted: LocalModels? = lock.withLock {
+                guard cleanup != .loading, !loadInFlight else { return nil }
+                if loaded == nil {
+                    guard standaloneCleanup != nil, still() else { return nil }
+                    generation += 1
+                    standaloneCleanup = nil
+                    LocalEngines.update { $0.cleanup = .released(.idle); $0.loadedCleanup = nil }
+                    return nil
+                }
+                guard let current = loaded, still() else { return nil }
+                generation += 1
+                suppressAsyncLetGo = true
+                (loaded, rejected, cleanup, standaloneCleanup) = (nil, nil, .out, nil)
+                suppressAsyncLetGo = false
+                LocalEngines.update { $0.asr = .released(.idle); if $0.cleanup == .ready { $0.cleanup = .released(.idle) } }
+                CoreMLDecoder.trace?("let go of every model: idle")
+                return current.models
+            }
+            evicted?.letGo()
+            return lock.withLock { cleanup != .loading && !loadInFlight }
+        }
+
+        /// Unloads only the cleanup model from RAM while leaving the loaded ASR resident.
+        func detachCleanupOnly() {
+            let toDetach: LocalModels? = lock.withLock {
+                standaloneCleanup = nil
+                guard let current = loaded else {
+                    generation += 1
+                    cleanup = .out
+                    LocalEngines.update { $0.cleanup = .released(.idle); $0.loadedCleanup = nil }
+                    return nil
+                }
+                if cleanup == .attached || cleanup == .loading {
+                    generation += 1
+                    cleanup = .out
+                    LocalEngines.update { $0.cleanup = .released(.idle); $0.loadedCleanup = nil }
+                    return current.models
+                }
+                LocalEngines.update { $0.cleanup = .released(.idle); $0.loadedCleanup = nil }
+                return nil
+            }
+            toDetach?.detach()
+        }
+
+        /// Explicitly loads (and compiles if needed) one cleanup model into RAM without touching user settings
+        /// or forcing an ASR load when none is resident.
+        func preloadCleanupOnly(_ choice: LocalCleanupChoice, folder: URL, busy: Bool) {
+            guard !busy else { return }
+            let toDetach: LocalModels? = lock.withLock { () -> LocalModels? in
+                guard !installing() else { return nil }
+                if let current = loaded {
+                    if self.choice == choice && cleanup == .attached {
+                        LocalEngines.update { $0.cleanup = .ready; $0.loadedCleanup = choice }
+                        return nil
+                    }
+                    guard !loadInFlight else { return nil }
+                    var oldToDetach: LocalModels?
+                    if self.choice != choice {
+                        if cleanup == .attached { oldToDetach = current.models }
+                        self.choice = choice
+                        generation += 1
+                        cleanup = .out
+                        cleanupFailure = nil
+                    }
+                    startCleanup(current.models, folder: folder)
+                    return oldToDetach
+                }
+                if standaloneCleanup?.choice == choice {
+                    LocalEngines.update { $0.cleanup = .ready; $0.loadedCleanup = choice }
+                    return nil
+                }
+                guard !loadInFlight else { return nil }
+                if let why = refused() {
+                    LocalEngines.update { $0.cleanup = why; $0.loadedCleanup = nil }
+                    return nil
+                }
+                standaloneCleanup = nil
+                self.choice = choice
+                generation += 1
+                loadInFlight = true
+                let mine = generation
+                LocalEngines.update { $0.cleanup = .loading; $0.loadedCleanup = choice }
+                Thread.detachNewThread { [self] in
+                    defer { lock.withLock { loadInFlight = false } }
+                    if let why = LocalInstall.problem(folder, choice.parts, choice, recognition) {
+                        lock.withLock {
+                            guard generation == mine, loaded == nil else { return }
+                            LocalEngines.update { $0.cleanup = LocalReadiness.Model(problem: why); $0.loadedCleanup = nil }
+                        }
+                        return
+                    }
+                    do {
+                        let c = try LocalModels.cleanup(folder.appendingPathComponent(choice.folder), vocab: folder.appendingPathComponent(choice.vocab).path)
+                        lock.withLock {
+                            guard generation == mine, loaded == nil else { return }
+                            standaloneCleanup = (choice, c)
+                            LocalEngines.update { $0.cleanup = .ready; $0.loadedCleanup = choice }
+                        }
+                    } catch {
+                        let err = LocalEngines.loadFailure(error)
+                        lock.withLock {
+                            guard generation == mine, loaded == nil else { return }
+                            LocalEngines.update { $0.cleanup = .failed("\(err)", retryAt: nil); $0.loadedCleanup = nil }
+                        }
+                    }
+                }
+                return nil
+            }
+            toDetach?.detach()
+        }
+
         /// Item 3: the last failed load (its files) and the failures in a row, and the same for the 4B loaded after
         /// recognition. A request inside the wait gets the error at once, so a bad package is not loaded (or hashed)
         /// again on every dictation, keyboard appearance and foreground; new files or Try again (forgetFailures) skip
         /// the wait.
-        /// `free`: the failure was noSpace, with this much free storage then (LocalEngines.freeStorage).
+        /// `free`: the failure was noSpace (LocalEngines.freeWhenFull).
         private var failure: (print: String, error: Error, at: Date, count: Int, free: Int64?)?
         private var cleanupFailure: (at: Date, count: Int, free: Int64?)?
         var now: @Sendable () -> Date = { Date() }
@@ -561,17 +737,12 @@ public enum LocalInstall {
         /// to 10 min. Retries come from requests, and from one host timer when a keyboard appearance meets a backoff that
         /// ends within DictationHost.restoreWindow; nothing loops.
         static func backoff(_ failures: Int) -> TimeInterval { failures <= 1 ? 0 : min(LocalEngines.memoryBackoff * pow(2, Double(failures - 2)), 600) }
-        /// A noSpace failure waits instead until free storage has grown by `spaceToRetry`: a compile that runs out of
+        /// A noSpace failure waits instead until free storage has grown by `LocalEngines.spaceToRetry`: a compile that runs out of
         /// storage still leaves ~1.3 GB of system data outside the app, so retrying on a full phone only fills it. While
         /// the free storage cannot be read it keeps the backoff, so the wait always ends.
         private func waiting(_ at: Date, _ count: Int, _ free: Int64?) -> Bool {
-            if let free, let left = LocalEngines.freeStorage() { return left < free + Cache.spaceToRetry }
+            if let free, let left = LocalEngines.freeStorage() { return left < free + LocalEngines.spaceToRetry }
             return now() < at + Cache.backoff(count)
-        }
-        static let spaceToRetry: Int64 = 2 << 30
-        /// The free storage at a noSpace failure, nil for any other.
-        private static func noSpace(_ error: Error) -> Int64? {
-            PackageProblem("\(error)") == .noSpace ? LocalEngines.freeStorage() : nil
         }
         /// When a request may load again after `count` failures in a row, the last at `at`; nil: at once, or no set
         /// time (noSpace).
@@ -607,7 +778,7 @@ public enum LocalInstall {
             if cleanup == .attached, !models.cleans {  // taking turns: its load failed in a take
                 cleanup = .out
                 let why = models.turnFailure.map { "\($0.error)" } ?? "load failed in a take"
-                let failure = (at: now(), count: (cleanupFailure?.count ?? 0) + 1, free: PackageProblem(why) == .noSpace ? models.turnFailure?.free : nil)
+                let failure = (at: now(), count: (cleanupFailure?.count ?? 0) + 1, free: models.turnFailure?.free)
                 cleanupFailure = failure
                 LocalEngines.update { $0.cleanup = .failed(why, retryAt: Cache.retryAt(failure.at, failure.count, failure.free)) }
             }
@@ -633,7 +804,7 @@ public enum LocalInstall {
                 CoreMLDecoder.trace?("4B retry waits: failed \(f.count)x")
                 return
             }
-            if let why = LocalInstall.killedLoads(folder) {
+            if let why = LocalInstall.killedLoads(folder, choice) {
                 CoreMLDecoder.trace?("4B not loaded: \(why)")
                 LocalEngines.update { $0.cleanup = .failed(why, retryAt: nil) }
                 return
@@ -641,14 +812,14 @@ public enum LocalInstall {
             cleanup = .loading
             generation += 1
             loadInFlight = true
-            let mine = generation
-            LocalEngines.update { $0.cleanup = .loading }
+            let mine = generation, choice = choice, recognition = recognition
+            LocalEngines.update { $0.cleanup = .loading; $0.loadedCleanup = choice }
             Thread.detachNewThread { [self] in
                 // how the load ended, traced once the flag is down: a request that follows the trace may load again
                 var ended: String?
                 defer { lock.withLock { loadInFlight = false }; ended.map { CoreMLDecoder.trace?($0) } }
                 let current = { self.generation == mine && self.loaded?.models === models }
-                if let why = LocalInstall.problem(folder, LocalInstall.cleanParts) {
+                if let why = LocalInstall.problem(folder, choice.parts, choice, recognition) {
                     lock.withLock {
                         guard current() else { return }
                         cleanup = .unusable
@@ -657,13 +828,13 @@ public enum LocalInstall {
                     ended = "4B not loaded: \(why)"
                     return
                 }
-                let mark = LocalInstall.loadMark(folder)
-                if !models.takesTurns { try? "\(LocalInstall.unfinishedLoads(folder) + 1)".write(to: mark, atomically: true, encoding: .utf8) }  // else LocalModels.turn
+                let mark = LocalInstall.loadMark(folder, choice)
+                if !models.takesTurns { try? "\(LocalInstall.unfinishedLoads(mark: mark) + 1)".write(to: mark, atomically: true, encoding: .utf8) }  // else LocalModels.turn
                 defer { if !models.takesTurns { try? FileManager.default.removeItem(at: mark) } }
                 do {
-                    let c = models.takesTurns ? nil : try LocalModels.cleanup(folder.appendingPathComponent(cleanFolder), vocab: folder.appendingPathComponent("q4b.gguf").path)
+                    let c = models.takesTurns ? nil : try LocalModels.cleanup(folder.appendingPathComponent(choice.folder), vocab: folder.appendingPathComponent(choice.vocab).path)
                     if models.takesTurns {
-                        guard try models.prepare(folder.appendingPathComponent(cleanFolder), cancelled: { !lock.withLock(current) }) else {
+                        guard try models.prepare(folder.appendingPathComponent(choice.folder), cancelled: { !lock.withLock(current) }) else {
                             ended = "4B load dropped: ended after a newer state"; return
                         }
                     }
@@ -680,7 +851,7 @@ public enum LocalInstall {
                     guard lock.withLock({ () -> Bool in
                         guard current() else { return false }
                         cleanup = .attached
-                        LocalEngines.update { $0.cleanup = .ready }
+                        LocalEngines.update { $0.cleanup = .ready; $0.loadedCleanup = choice }
                         return true
                     }) else { models.detach(); ended = "4B load dropped: ended after a newer state"; return }
                 } catch {
@@ -688,7 +859,7 @@ public enum LocalInstall {
                     let reported = lock.withLock { () -> Bool in
                         guard current() else { return false }
                         let count = (cleanupFailure?.count ?? 0) + 1
-                        let free = Cache.noSpace(error)
+                        let free = LocalEngines.freeWhenFull(error)
                         cleanupFailure = (now(), count, free)
                         cleanup = .out  // APP-02: the next recording tries the 4B again
                         LocalEngines.update { $0.cleanup = .failed("\(error)", retryAt: Cache.retryAt(now(), count, free)) }
@@ -700,11 +871,29 @@ public enum LocalInstall {
         }
 
         /// The models in memory for `folder`, loading the ASR when the files changed or nothing is loaded. With
-        /// `cleanup` the 4B follows on its own thread; without, a 4B already there stays.
-        func models(folder: URL, cleanup wanted: Bool) throws -> LocalModels {
+        /// `cleanup` the 4B follows on its own thread; without, a 4B already there stays. Another clean-up choice starts
+        /// over: the model in memory goes first, and its failures say nothing about the new one.
+        func models(folder: URL, cleanup wanted: Bool, _ choice: LocalCleanupChoice = .qwen3_4B, _ recognition: LocalRecognitionChoice = .qwen3_06B, takesTurns: Bool = LocalEngines.littleMemory, unloadsAfterUse: Bool = false) throws -> LocalModels {
             try lock.withLock {
-                let print = LocalInstall.fingerprint(folder)  // a 4B that arrived since, or a replaced package, is looked at
-                let asrPrint = LocalInstall.fingerprint(folder, [LocalInstall.asr])  // only the ASR's own files reload it
+                if let l = loaded, l.models.takesTurns != takesTurns || l.models.unloadsAfterUse != unloadsAfterUse {  // the other mode starts over with the same files
+                    generation += 1
+                    (loaded, rejected, cleanup) = (nil, nil, .out)
+                    LocalEngines.update { if $0.cleanup == .ready || $0.cleanup == .loading { $0.cleanup = .released(.idle) } }
+                }
+                if choice != self.choice || recognition != self.recognition {
+                    (self.choice, self.recognition) = (choice, recognition)
+                    generation += 1
+                    (loaded, rejected, failure, cleanupFailure, cleanup) = (nil, nil, nil, nil, .out)
+                    if !installing() {
+                        LocalEngines.update {
+                            $0.cleanup = refused() ?? LocalInstall.onDisk(LocalInstall.status(folder, choice), choice.parts)
+                            $0.cleanupWasReady = false
+                        }
+                    }
+                }
+                // the 1.7B's own engine checks its files; here only whether they are there
+                let asrPrint = recognition == .qwen3_17B ? "1.7B \(outsideInstalled())" : LocalInstall.fingerprint(folder, [LocalInstall.asr])  // only the ASR's own files reload it
+                let print = asrPrint + ";" + LocalInstall.fingerprint(folder, choice.parts)  // a 4B that arrived since, or a replaced package, is looked at
                 if let full = loaded?.models.asrFull {  // taking turns: no recognition any more, so load as after a failed load
                     (loaded, rejected, cleanup) = (nil, nil, .out)
                     failure = (print, full.error, now(), 1, full.free)
@@ -720,12 +909,12 @@ public enum LocalInstall {
                     throw f.error
                 }
                 let sameASR = loaded?.asr == asrPrint
-                if !sameASR { LocalEngines.update { $0.asr = .loading } }
+                if !sameASR { LocalEngines.update { $0.asr = .loading; $0.loadedASR = recognition } }
                 do {
                     do {
-                        if !sameASR, let why = LocalInstall.problem(folder, [LocalInstall.asr]) { throw LocalEngineError.unavailable(why) }
+                        if !sameASR, recognition == .qwen3_06B, let why = LocalInstall.problem(folder, [LocalInstall.asr]) { throw LocalEngineError.unavailable(why) }
                         // H2: a version swap must not take a 4B in use away for a bad copy of it
-                        if cleanup == .attached, let why = LocalInstall.problem(folder, LocalInstall.cleanParts) {
+                        if cleanup == .attached, let why = LocalInstall.problem(folder, choice.parts, choice, recognition) {
                             throw LocalEngineError.unavailable(why)
                         }
                     } catch where loaded != nil {  // H2: a bad or half-copied swap keeps the models in memory and says why
@@ -741,32 +930,33 @@ public enum LocalInstall {
                         if cleanup != .loading {
                             if cleanup == .attached { generation += 1; l.models.detach() }  // the new files load instead
                             cleanup = .out
-                            if !installing() { LocalEngines.update { $0.cleanup = refused() ?? LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts) } }
+                            if !installing() { LocalEngines.update { $0.cleanup = refused() ?? LocalInstall.onDisk(LocalInstall.status(folder, choice), choice.parts) } }
                         }
                         if wanted { startCleanup(l.models, folder: folder) }
                         return l.models
                     }
                     loaded = nil  // free the old models before loading the new ones
+                    standaloneCleanup = nil
                     cleanup = .out
                     // APP-02: recognition first; the 4B (minutes on a first launch) loads after it, off this lock, and
                     // recordings until then are recognised only.
-                    let models = try LocalModels(asr: folder.appendingPathComponent(LocalInstall.asr), clean: nil,
-                                                 vocab: folder.appendingPathComponent("q4b.gguf").path,
-                                                 takesTurns: LocalEngines.oneModelAtATime, mark: LocalEngines.oneModelAtATime ? LocalInstall.loadMark(folder) : nil)
+                    let vocab = folder.appendingPathComponent(choice.vocab).path, mark = takesTurns ? LocalInstall.loadMark(folder, choice) : nil
+                    let models = recognition == .qwen3_17B ? try LocalModels(outside: outside, vocab: vocab, takesTurns: takesTurns, unloadsAfterUse: unloadsAfterUse, mark: mark)
+                        : try LocalModels(asr: folder.appendingPathComponent(LocalInstall.asr), clean: nil, vocab: vocab, takesTurns: takesTurns, unloadsAfterUse: unloadsAfterUse, mark: mark)
                     if !models.takesTurns { models.relay = LocalModels.Relay(earlyPass: true, draft: true, parts: true) }
                     models.earlyParts = { await LocalEngines.earlyParts?($0) }
                     // the settled parts are cleaned apart (relay.parts); the early pass takes the last one
                     models.earlyMessages = { text in await LocalEngines.earlyParts?(text)?.last }
                     loaded = (print, asrPrint, models)
                     failure = nil
-                    let disk = installing() ? nil : refused() ?? LocalInstall.onDisk(LocalInstall.status(folder), LocalInstall.cleanParts)
-                    LocalEngines.update { $0.asr = .ready; if let disk { $0.cleanup = disk } }
+                    let disk = installing() ? nil : refused() ?? LocalInstall.onDisk(LocalInstall.status(folder, choice), choice.parts)
+                    LocalEngines.update { $0.asr = .ready; $0.loadedASR = recognition; if let disk { $0.cleanup = disk } }
                     if wanted { startCleanup(models, folder: folder) }
                     return models
                 } catch {
                     let error = LocalEngines.loadFailure(error)
                     let count = failure?.print == print ? failure!.count + 1 : 1
-                    let free = Cache.noSpace(error)
+                    let free = LocalEngines.freeWhenFull(error)
                     failure = (print, error, now(), count, free)
                     LocalEngines.update { $0.asr = LocalReadiness.Model(problem: "\(error)", retryAt: Cache.retryAt(now(), count, free)) }
                     throw error

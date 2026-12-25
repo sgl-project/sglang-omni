@@ -16,10 +16,15 @@ package main
 import "C"
 
 import (
+	"runtime/debug"
 	"unsafe"
 
 	"github.com/sgl-project/sglang-omni/Voxt/ios/voxtcore"
 )
+
+func init() {
+	debug.SetMemoryLimit(32 << 20)
+}
 
 var calls voxtcore.Calls
 

@@ -35,13 +35,13 @@ type AdaptiveConfig struct {
 
 func DefaultAdaptiveConfig() AdaptiveConfig {
 	return AdaptiveConfig{
-		BypassFloorDB:       -41.0,
-		FullNoiseFloorDB:    -27.0,
-		BypassSNRDB:         12.0,
-		FullNoiseSNRDB:      6.5,
-		MinSNRGateFloorDB:   -45.0,
+		BypassFloorDB:       -43.0,
+		FullNoiseFloorDB:    -29.0,
+		BypassSNRDB:         15.0,
+		FullNoiseSNRDB:      9.5,
+		MinSNRGateFloorDB:   -47.0,
 		MaxWet:              0.25,
-		VADSidechainFloorDB: -40.0,
+		VADSidechainFloorDB: -42.0,
 	}
 }
 
@@ -101,13 +101,20 @@ func (c AdaptiveConfig) WetForSignal(floorDB, snrDB float64) float64 {
 func (c AdaptiveConfig) WetAndTrigger(floorDB, snrDB float64) (float64, string) {
 	c = c.Resolved()
 	wetFloor := c.WetForFloor(floorDB)
+	// High-SNR protection: dense continuous clean speech (SNR >= 24 dB) should
+	// never trigger floor-only denoise unless ambient floor is genuinely loud
+	// (>= -33 dBFS).
+	if !math.IsNaN(snrDB) && !math.IsNaN(floorDB) && snrDB > 20.0 && floorDB < -33.0 {
+		scale := max(0.0, (24.0-snrDB)/4.0)
+		wetFloor *= scale
+	}
 	var wetSNR float64
 	// Use a wider SNR trigger window only when ambient floor is already elevated
 	// (> BypassFloorDB, e.g. noisy office/cafe); in quiet indoor rooms (<= BypassFloorDB,
 	// like real iPhone -44 dBFS floor / 14 dB SNR), require genuinely low SNR (< BypassSNRDB).
 	snrCeiling := c.BypassSNRDB
 	if floorDB > c.BypassFloorDB {
-		snrCeiling = max(snrCeiling, 14.0)
+		snrCeiling = max(snrCeiling, 16.5)
 	}
 	if !math.IsNaN(floorDB) && !math.IsNaN(snrDB) && floorDB > c.MinSNRGateFloorDB && snrDB < snrCeiling {
 		if snrDB <= c.FullNoiseSNRDB {
@@ -166,9 +173,9 @@ func EstimateFloorAndSNRDB(pcm []byte) (floorDB, p90DB, snrDB float64) {
 		levels = append(levels, frameRMSDB(pcm[off:off+fb]))
 	}
 	slices.Sort(levels)
-	p20 := levels[max(0, min(int(math.Round(float64(len(levels)-1)*0.20)), len(levels)-1))]
+	p10 := levels[max(0, min(int(math.Round(float64(len(levels)-1)*0.10)), len(levels)-1))]
 	p85 := levels[max(0, min(int(math.Round(float64(len(levels)-1)*0.85)), len(levels)-1))]
-	return p20, p85, max(0, p85-p20)
+	return p10, p85, max(0, p85-p10)
 }
 
 func frameRMSDB(frame []byte) float64 {

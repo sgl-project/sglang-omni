@@ -57,6 +57,13 @@ public protocol InKeyboardVoiceBackend: AnyObject {
     /// Optional live transcript updates while capturing in-keyboard.
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?)
 
+    /// Optional callback invoked when ASR finishes before LLM cleanup starts, enabling "Use raw text".
+    func setRawSpeechHandler(_ handler: (@MainActor (String) -> Void)?)
+
+    /// Cancels in-flight LLM cleanup and immediately delivers the raw ASR transcript (returns true if handled).
+    @discardableResult
+    func useRawNow() -> Bool
+
     /// Optional callback reporting the active microphone label once capture starts.
     func setInputDeviceHandler(_ handler: (@MainActor (String?) -> Void)?)
 
@@ -90,6 +97,9 @@ public extension InKeyboardVoiceBackend {
     func setAvailabilityChangeHandler(_ handler: (@MainActor () -> Void)?) {}
     func prewarmIfNeeded() {}
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {}
+    func setRawSpeechHandler(_ handler: (@MainActor (String) -> Void)?) {}
+    @discardableResult
+    func useRawNow() -> Bool { false }
     func setInputDeviceHandler(_ handler: (@MainActor (String?) -> Void)?) {}
     func setStartedHandler(_ handler: (@MainActor () -> Void)?) {}
     func setNoisyEnvironmentHandler(_ handler: (@MainActor () -> Void)?) {}

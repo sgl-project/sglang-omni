@@ -291,6 +291,7 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 		case ThinkBudget:
 			b["extra_body"] = map[string]any{"google": map[string]any{"thinking_config": map[string]any{"thinking_budget": t.Budget}}}
 		}
+		geminiThinkingOff(b, model)
 	case "ollama":
 		switch t.Mode {
 		case ThinkOff:
@@ -315,4 +316,18 @@ func claudeThinkingOff(b map[string]any, model string) {
 	case strings.HasPrefix(m, "claude-opus-5-5"), strings.HasPrefix(m, "claude-fable-"), strings.HasPrefix(m, "claude-mythos-"):
 		delete(b, "thinking")
 	}
+}
+
+// geminiThinkingOff drops reasoning_effort "none" (the preset's or ThinkOff)
+// for Gemini models that refuse it: only Gemini 2.5 Flash accepts "none";
+// Gemini 3+, 2.5 Pro, and newer models reject it with HTTP 400.
+func geminiThinkingOff(b map[string]any, model string) {
+	if eff, _ := b["reasoning_effort"].(string); eff != "none" {
+		return
+	}
+	m := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/")
+	if strings.HasPrefix(m, "gemini-2.5-flash") {
+		return
+	}
+	delete(b, "reasoning_effort")
 }

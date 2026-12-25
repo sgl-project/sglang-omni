@@ -14,6 +14,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)" # Voxt/ios
 module="$(cd "$here/.." && pwd)"         # Voxt
+"$here/scripts/install-hooks.sh" --quiet || true
 out="$here/build"
 min_ios=17.0
 min_macos=14.0 # VoxtKit's platforms (Package.swift)

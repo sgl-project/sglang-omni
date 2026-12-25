@@ -34,7 +34,7 @@ git checkout mygo.json
 
 Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
 
-If the gateway runs from a folder that must not change, such as a signed app, set `SESSION_LOG_DIR` to a folder outside it.
+If the gateway runs from a folder that must not change, such as a signed app, pass `--session-log-dir` with a folder outside it.
 
 ## Try it in a terminal
 
@@ -54,10 +54,11 @@ One WebSocket at `/ws` carries JSON text messages.
 
 | Message | Meaning | Client | Recording |
 |---|---|---|---|
-| `{"type":"hello","pid":…}` | The process whose windows show the confirmation. | `Dial` | all |
-| `{"type":"text","text":…}` | A request. It replaces the running task. | `SendText` | `look.txt`, `replaced.txt` |
+| `{"type":"hello","pid":…,"frames":false}` | Identify the process showing confirmations and opt out of screen previews on this connection. | `Dial` | all (recorded before the preview option) |
+| `{"type":"text","text":…,"id":…}` | A request. It replaces the running task. `id` is optional: a string of 1 to 64 characters that the client chooses. Any other value counts as no id. | `SendText`, without an id | `look.txt`, `replaced.txt` |
 | `{"type":"confirm","id":…,"ok":…}` | The answer to the confirmation with that id. | `Confirm` | `confirmed.txt`, `declined.txt` |
 | `{"type":"stop"}` | Stop everything. | `Stop` | `stopped.txt`, `stop_then_send.txt` |
+| `{"type":"composing","on":…}` | The user speaks or types the next request. While `on` is true, the running task waits and does no action. To replace the task, send `text` first and `"on":false` after it, so that the old task does nothing in between. `"on":false` alone lets the task go on. If several clients compose, the task waits for all of them. On the desktop, a key press or click still stops the task, so there it helps only with speech that the client recognises. | Not sent yet | None |
 
 On the desktop, a click or a key press stops the task, because the user takes over. The click on **Allow** is such a click. While a confirmation is open, the gateway on macOS therefore does not count input on the windows of the process that `hello` names. Esc and input anywhere else still stop the task, so a yes cannot act on something that the user selected meanwhile (`test_only_input_on_the_client_answers_a_confirmation` in `examples/sglive/tests/test_desktop.py`). The gateway on Windows cannot tell the windows apart, so any input stops the task there.
 
@@ -66,6 +67,12 @@ The gateway also takes microphone audio as binary messages and a `goto` message 
 The client refuses a request while a confirmation is open. The gateway would read that text as the answer (`TestConfirmationIsAnsweredByItsID`).
 
 ## Events from the gateway
+
+The first message of every connection is `{"type":"ready","screen":…}`. `screen` is `desktop` if the gateway works on the real desktop, or `browser` if it works on its own browser. In browser mode, a task that another client started can still run.
+
+If a request has an id, its events repeat it as `request`. `stopped` never has it, because one stop can end several requests, and events of the microphone, the voice front, and a `question_response` have none. When the request is over, the gateway sends `{"type":"ended","request":…}`: exactly one for each `text` with an id, after all its other events, whether it finished, was ignored, failed, was replaced, or was stopped (`examples/sglive/tests/test_request_ids.py`). A request without an id gets neither.
+
+The client does not use `ready`, `request`, and `ended` yet. It works out the end of a request from the table below.
 
 `State.Apply` handles every event. The recordings are in `internal/sglive/testdata`, and `TestRecordedSessions` plays each one.
 
@@ -77,11 +84,11 @@ The client refuses a request while a confirmation is open. The gateway would rea
 | `confirm_request` | The gateway waits for an answer to `id`. | No | `confirmed.txt` |
 | `declined` | The action was refused. | Yes | `declined.txt` |
 | `done` | The task or the single action finished. `answer` is empty for a single action. | Yes | `look.txt`, `routed.txt` |
-| `ignored` | The text was not a request. | Yes, see below | `ignored.txt`, `ignored_follow_up.txt` |
+| `ignored` | The text was not a request, or the gateway's microphone interrupted a typed request before it started. In the latter case the event carries the original text and `reason` is `interrupted_by_speech`. | Yes, see below | `ignored.txt`, `ignored_follow_up.txt` |
 | `error` | Routing or the task failed. | Yes, see below | `error.txt`, `routed_failed.txt` |
 | `stopped` | `reason` says why. `superseded` means that a new request replaced the task. | Unless `superseded` | `stopped.txt`, `replaced.txt` |
 | `dictation` | Dictation mode went on or off. In this mode a text has no `task` event. `typing` means that the request also has text, which the gateway types next. A stop also turns the mode off, before its `stopped`. | Unless `typing` or a stop | `dictation.txt`, `dictation_text.txt`, `dictation_failed.txt`, `dictation_stopped.txt` |
-| `frame` | A picture of the screen, five times a second. | No | The client drops it. |
+| `frame` | A screen preview from an older gateway or already in flight before `hello`. The client keeps its large read limit and discards these frames. | No | The client drops it. |
 
 A request that is ignored or cannot be routed does not stop the task before it. `ignored` and `error` then come without `"terminal":true`, and the client goes back to that task, with its open confirmation (`TestARequestThatDoesNotStart`). If that task ended in the meantime, `State.Before` is the event that ended it, and its card shows that answer or error (`TestSGLiveTaskEndsBeforeItsRefusedFollowUp`). In the app, a follow-up leaves the card working. If the request was for another card, the app stops the first task, because its card already says that it stopped (`TestSGLiveRequestThatDoesNotStart`).
 
@@ -91,13 +98,11 @@ The client ignores the `speech_started`, `speech_stopped`, and `front_*` events.
 
 The prototype works around these gaps or cannot handle them. They are input for the next gateway.
 
-1. **Events do not name their request.** The client works out the owner from the order of the events. While it waits for the route of a request, it takes an `error` with `"terminal":true` as the end of the task before it. Each request needs an id that every event repeats.
-2. **A request can disappear.** A sound at the microphone cancels a typed request that is still being routed, and no event says so.
-3. **A new connection learns nothing.** The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval.
-4. **The client cannot say that the user is speaking.** The gateway pauses its actions for speech that it hears itself. When Voxt recognises the speech, the gateway hears about it only after the sentence ends.
-5. **Frames cannot be turned off.** Each one is a base64 JPEG inside a JSON message, so a client needs a large read limit (`readLimit`).
-6. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
-7. **No event says that the gateway is ready.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why.
+1. **Events do not name their request.** The client works out the owner from the order of the events. While it waits for the route of a request, it takes an `error` with `"terminal":true` as the end of the task before it. The gateway now repeats the id of a request (`request`). The client does not send one yet.
+2. **A new connection learns nothing.** `ready` names only the kind of screen. The gateway sends no protocol version, running task, or open confirmation, so a client cannot recover after it reconnects. On the desktop, the gateway stops the task and drops the open confirmation when the client leaves. **Try again** therefore sends the request again, with the instruction to do only what is left, and the gateway asks for a new approval.
+3. **The client cannot say that the user is speaking.** The gateway pauses its actions for speech that it hears itself. When Voxt recognises the speech, the gateway hears about it only after the sentence ends. The gateway now accepts `composing`. The client does not send it yet.
+4. **An `error` has only a text.** It has no code, so the app cannot translate it or decide whether to retry.
+5. **No event says that the gateway is ready.** On a Mac with a local model, the first request waited 21 seconds for the model to load, and the client could not show why.
 
 ## Record the sessions again
 

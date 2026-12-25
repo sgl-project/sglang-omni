@@ -217,7 +217,8 @@ func TestOpenAIStreaming(t *testing.T) {
 		"data: [DONE]\n\n",
 	))
 	var deltas []string
-	c := &Client{Backend: NewOpenAI(presetAt(t, "openai", f.srv.URL), "sk-test", f.srv.Client())}
+	p := presetAt(t, "openai", f.srv.URL)
+	c := &Client{Backend: NewOpenAI(p, "sk-test", f.srv.Client())}
 	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, OnDelta: func(s string) { deltas = append(deltas, s) }})
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +226,7 @@ func TestOpenAIStreaming(t *testing.T) {
 	if resp.Text != "Hello" || strings.Join(deltas, "|") != "Hel|lo" || resp.Usage.TotalTokens != 5 || resp.Model != "m1" {
 		t.Fatalf("resp %+v deltas %q", resp, deltas)
 	}
-	if b := f.requests()[0].Body; b["stream"] != true || b["stream_options"] == nil || b["model"] != "gpt-4.1-mini" {
+	if b := f.requests()[0].Body; b["stream"] != true || b["stream_options"] == nil || b["model"] != p.DefaultModel {
 		t.Fatalf("body %v", b)
 	}
 	if _, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, FirstTokenTimeout: 1 << 30}); err != nil {
@@ -553,5 +554,48 @@ func TestOpenAIEffortSent(t *testing.T) {
 	}
 	if got := f.requests()[0].Body["reasoning_effort"]; got != "none" || resp.Effort != "none" {
 		t.Errorf("sent %v, Effort %q", got, resp.Effort)
+	}
+}
+
+func TestErrorDetailArrayWrappedGemini(t *testing.T) {
+	raw := []byte(`[{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite.","status":"NOT_FOUND"}}]`)
+	got := errorDetail(raw)
+	want := "This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite."
+	if got != want {
+		t.Fatalf("errorDetail = %q, want %q", got, want)
+	}
+}
+
+func TestOpenAIRelaxesReasoningEffortOnThinkingError(t *testing.T) {
+	f := newFakeServer(t,
+		jsonReply(400, map[string]any{"error": map[string]any{"message": "thinking_level is not supported for this model"}}),
+		jsonReply(200, oaText("ok")),
+	)
+	p, err := ProviderConfig{
+		ID:         Custom,
+		BaseURL:    f.srv.URL + "/v1",
+		Model:      "m",
+		Generation: Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "low"}},
+	}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}})
+	if err != nil {
+		t.Fatalf("expected retry without reasoning_effort to succeed, got %v", err)
+	}
+	if resp.Text != "ok" {
+		t.Fatalf("resp.Text = %q, want ok", resp.Text)
+	}
+	reqs := f.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(reqs))
+	}
+	if reqs[0].Body["reasoning_effort"] != "low" {
+		t.Fatalf("first request reasoning_effort = %v, want low", reqs[0].Body["reasoning_effort"])
+	}
+	if reqs[1].Body["reasoning_effort"] != nil {
+		t.Fatalf("second request should omit reasoning_effort, got %v", reqs[1].Body["reasoning_effort"])
 	}
 }

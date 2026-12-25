@@ -53,10 +53,14 @@ import Testing
     @Test func modelPickerHandlesOffSelectionLocalBadgeAndDeduplicatedSectionID() throws {
         let picker = try read("VoxtKit/Sources/VoxtUI/ModelPickerSheet.swift")
         #expect(picker.contains("private var isOffSelected: Bool"))
-        #expect(picker.contains("VoxtIconBadge(\"iphone\", size: 26, cornerRadius: 6, bordered: true)"))
-        #expect(picker.contains("\"qwen3-asr 1.7b\""))
-        let occurrences = picker.components(separatedBy: "private static let onDeviceSectionID").count - 1
-        #expect(occurrences == 1, "Expected exactly 1 onDeviceSectionID declaration, found \(occurrences)")
+        #expect(picker.contains("VoxtIconBadge(\"cpu\", size: 22, cornerRadius: 5, bordered: true)"))
+        #expect(picker.contains("item.title.lowercased().contains(query)"))
+        let appleOccurrences = picker.components(separatedBy: "private static let appleSpeechSectionID").count - 1
+        let aneOccurrences = picker.components(separatedBy: "private static let localANESectionID").count - 1
+        let legacyOccurrences = picker.components(separatedBy: "private static let onDeviceSectionID").count - 1
+        #expect(appleOccurrences == 1, "Expected exactly 1 appleSpeechSectionID declaration, found \(appleOccurrences)")
+        #expect(aneOccurrences == 1, "Expected exactly 1 localANESectionID declaration, found \(aneOccurrences)")
+        #expect(legacyOccurrences == 0, "Expected 0 legacy onDeviceSectionID declarations, found \(legacyOccurrences)")
     }
 
     @Test func providersHubPassesBundledIDAndPreservesCodexTargetID() throws {

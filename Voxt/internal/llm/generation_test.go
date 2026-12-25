@@ -104,6 +104,11 @@ func TestGenerationThinking(t *testing.T) {
 		{"anthropic", "claude-fable-5-2", Thinking{}, map[string]string{"thinking": ""}},
 		{"gemini", "gemini-2.5-flash", Thinking{}, map[string]string{"reasoning_effort": `"none"`}},
 		{"gemini", "gemini-2.5-flash", Thinking{Mode: ThinkBudget, Budget: 800}, map[string]string{"reasoning_effort": "", "extra_body": `{"google":{"thinking_config":{"thinking_budget":800}}}`}},
+		{"gemini", "gemini-3.5-flash-lite", Thinking{}, map[string]string{"reasoning_effort": ""}},
+		{"gemini", "gemini-3.5-flash-lite", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": ""}},
+		{"gemini", "gemini-3.5-flash-lite", Thinking{Mode: ThinkBudget, Budget: 800}, map[string]string{"reasoning_effort": "", "extra_body": `{"google":{"thinking_config":{"thinking_budget":800}}}`}},
+		{"gemini", "gemini-3.5-flash", Thinking{}, map[string]string{"reasoning_effort": ""}},
+		{"gemini", "gemini-2.5-pro", Thinking{}, map[string]string{"reasoning_effort": ""}},
 		{"ollama", "qwen3", Thinking{Mode: ThinkOff}, map[string]string{"reasoning_effort": `"none"`}},
 	} {
 		b := bodyFor(t, c.id, c.model, Generation{Thinking: c.t}, Request{Messages: msgs("hi")})
@@ -190,6 +195,7 @@ func TestRequestThinkingCap(t *testing.T) {
 		{"OpenAI, effort minimal", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "minimal"}}, "null", "minimal", "null"},
 		{"OpenAI, effort high", "openai", "gpt-5", Generation{Thinking: Thinking{Mode: ThinkEffort, Effort: "high"}}, "null", "low", "null"},
 		{"Gemini, Voxt's default", "gemini", "gemini-2.5-flash", Generation{}, "null", "none", "null"},
+		{"Gemini 3.5, Voxt's default", "gemini", "gemini-3.5-flash-lite", Generation{}, "null", "", "null"},
 		{"DashScope, Voxt's default", "dashscope", "qwen-plus", Generation{}, "null", "", "false"},
 		{"OpenAI-compatible, the user's ExtraBody disables thinking", "openai", "gpt-5", Generation{ExtraBody: map[string]any{"thinking": map[string]any{"type": "disabled"}}}, `{"type":"disabled"}`, "", "null"},
 		{"OpenAI-compatible, the user's ExtraBody sets enable_thinking false", "openai", "gpt-5", Generation{ExtraBody: map[string]any{"enable_thinking": false}}, "null", "", "false"},
@@ -226,5 +232,18 @@ func TestThinkOffUnder(t *testing.T) {
 	}
 	if got := js(bodyFor(t, "zhipu", "glm-4.6", Generation{Thinking: Thinking{Mode: ThinkOn}}, Request{Messages: msgs("hi"), InputChars: 20})["thinking"]); got != `{"type":"enabled"}` {
 		t.Errorf("option off, short input: thinking = %s", got)
+	}
+}
+
+func TestGeminiDefaultPreset(t *testing.T) {
+	p, ok := LookupPreset("gemini")
+	if !ok {
+		t.Fatal("gemini preset missing")
+	}
+	if p.DefaultModel != "gemini-3.5-flash-lite" {
+		t.Fatalf("gemini defaultModel = %q, want gemini-3.5-flash-lite", p.DefaultModel)
+	}
+	if len(p.Models) == 0 || p.Models[0] != "gemini-3.5-flash-lite" {
+		t.Fatalf("gemini models = %v, want gemini-3.5-flash-lite first", p.Models)
 	}
 }

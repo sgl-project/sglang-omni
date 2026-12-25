@@ -111,7 +111,7 @@ func Recognize(ctx context.Context, p Provider, pcm []byte, lang string, hints [
 		return ft.Transcribe(ctx, FileRequest{Audio: pcm, Format: "pcm", SampleRate: SampleRate, Lang: lang, Hints: hints, Prompt: prompt})
 	}
 	if st, ok := p.(Streamer); ok {
-		return StreamAll(ctx, st, StreamRequest{SampleRate: SampleRate, Lang: lang, Hints: hints, Prompt: prompt}, pcm, f)
+		return StreamAll(ctx, st, StreamRequest{SampleRate: SampleRate, Lang: lang, Hints: hints, Prompt: prompt, Batch: true}, pcm, f)
 	}
 	return Result{}, &Error{Kind: KindConfig, Detail: "the speech model neither takes a whole recording nor streams"}
 }

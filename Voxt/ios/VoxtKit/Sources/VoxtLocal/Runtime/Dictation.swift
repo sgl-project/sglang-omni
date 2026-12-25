@@ -2,6 +2,8 @@ import Foundation
 
 /// The release rules for a clean-up answer: what of it may go into the user's text.
 enum Dictation {
+    /// Speech with nothing to keep ("嗯。", "Oh."): its empty answer is a clean-up, not a failure.
+    static let onlyFiller = try! NSRegularExpression(pattern: #"^(?:[嗯呃啊哦噢欸诶唔]|\b(?:um+|uh+|er+|ah+|oh+|hm+)\b|[^\p{L}\p{N}])+$"#, options: [.caseInsensitive])
     /// The model's answer as Voxt inserts it (compose.CleanOutput): the content of the <output> tags the prompt asks for;
     /// if the transcript itself has the tags, only one outermost pair wrapping the whole answer goes. Returns nil and the
     /// reason when the answer has no closing tag, nothing left, lost a digit string the speaker read out (DigitRuns) or
@@ -26,7 +28,8 @@ enum Dictation {
         // Markdown line breaks ("  " before a newline) from the 4B would be typed into the field as spaces.
         s = s.split(separator: "\n", omittingEmptySubsequences: false)
             .map { line in String(line.reversed().drop { $0 == " " || $0 == "\t" }.reversed()) }.joined(separator: "\n")
-        if s.isEmpty { return (nil, "empty answer") }
+        if s.isEmpty { return (nil, Meaning.has(onlyFiller, input) ? "empty answer: filler" : "empty answer") }
+        s = Meaning.restoringQuestionMark(input: input, answer: s)
         let lost = DigitRuns.changed(input: input, answer: s)
         if !lost.isEmpty { return (nil, "digits changed: \(lost.joined(separator: ","))") }
         let extra = AddedNumbers.added(input: input, answer: s)
@@ -39,6 +42,8 @@ enum Dictation {
         if let name = Meaning.droppedName(input: input, answer: s) { return (nil, "name dropped: \(name)") }
         if Meaning.personFlipped(input: input, answer: s) { return (nil, "person flipped") }
         if Meaning.keptTakenBack(input: input, answer: s) { return (nil, "taken-back words kept") }
+        if let why = Correction.broken(input: input, answer: s) { return (nil, why) }
+        if let p = DigitRuns.prefixDropped(input: input, answer: s) { return (nil, "code prefix dropped: \(p)") }
         if keepMeaning, let why = Meaning.lost(input: input, answer: s, known: known) { return (nil, why) }
         return (s, nil)
     }
@@ -88,12 +93,24 @@ enum Meaning {
         }
         return false
     }
+    static let clausePerson = try! NSRegularExpression(pattern: #"(?:^|[，。！？；、,.!?;\s])(我|你|您)们?([\u4e00-\u9fff]{2})"#)
+    static let fillerPerson = try! NSRegularExpression(pattern: #"(?:然后|那个|那|就是|嗯|呃|所以|其实|反正|但是|不过)(我|你|您)们?([\u4e00-\u9fff]{2})"#)
     static func personFlipped(input: String, answer: String) -> Bool {
+        // "您在实验里" written "我在实验里": the same words open a clause, said of the other person.
+        func opened(_ s: String, _ r: NSRegularExpression = clausePerson) -> [(me: Bool, words: String)] {
+            let ns = s as NSString
+            return r.matches(in: s, range: NSRange(location: 0, length: ns.length))
+                .map { (ns.substring(with: $0.range(at: 1)) == "我", ns.substring(with: $0.range(at: 2))) }
+        }
+        let said = opened(input)
+        // "然后我觉得" written "我觉得": the speaker said it too, after a filler.
+        let own = said + opened(input, fillerPerson)
+        if opened(answer).contains(where: { a in said.contains { $0.words == a.words && $0.me != a.me } && !own.contains { $0 == a } }) { return true }
         func n(_ r: NSRegularExpression, _ s: String) -> Int { r.numberOfMatches(in: s, range: NSRange(s.startIndex..., in: s)) }
         return n(firstPerson, input) - n(firstPerson, answer) >= 2 && n(secondPerson, answer) - n(secondPerson, input) >= 2
     }
     static let filler = try! NSRegularExpression(pattern: #"(那个)?怎么说(呢)?[？?]|是吧[？?]|对吧[？?]|\bhow (should|do) I (put|say) (it|this)\?|\byou know\?|\bright\?|\bhuh\?|\byeah\?|\bwhat'?s it called\?"#, options: [.caseInsensitive])
-    static let corrected = try! NSRegularExpression(pattern: #"^[?？]\s*[,，。.]?\s*(哦|oh|嗯|呃|啊)?[,，]?\s*(不对|不是|错了|等等|说错|我是说|no\b|wait\b|not\b|sorry\b|actually\b|I mean\b|oh no\b)"#, options: [.caseInsensitive])
+    static let corrected = try! NSRegularExpression(pattern: #"^[?？]\s*[,，。.]?\s*(哦|oh|嗯|呃|啊)?[,，]?\s*(不对|不是|不[，,]|错了|等等|说错|我是说|no\b|wait\b|not\b|sorry\b|actually\b|I mean\b|oh no\b)"#, options: [.caseInsensitive])
     static let unsure = try! NSRegularExpression(pattern: #"\bnot (totally |really |quite |entirely |a hundred percent |100% )?sure\b|\bunsure\b|不确定|不太确定|拿不准|说不准|不敢肯定"#, options: [.caseInsensitive])
 
     /// The questions in s that count (each `?` or `？`).
@@ -106,6 +123,23 @@ enum Meaning {
         }
         return n
     }
+    /// The answer kept the words of a question but closed it with "。": put the mark back instead of refusing.
+    /// Only when the answer has no question mark, and the end of the question stands in it once.
+    static func restoringQuestionMark(input: String, answer: String) -> String {
+        guard questions(input) > 0, !answer.contains("?"), !answer.contains("？") else { return answer }
+        var s = answer
+        for m in askedEnd.matches(in: input, range: NSRange(input.startIndex..., in: input)) {
+            guard let r = Range(m.range, in: input), let t = Range(m.range(at: 1), in: input),
+                  questions(String(input[t.lowerBound..<r.upperBound]) + input[r.upperBound...].prefix { $0 != "?" && $0 != "？" }) > 0 else { continue }
+            let ends = try! NSRegularExpression(pattern: "(?<=" + NSRegularExpression.escapedPattern(for: String(input[t])) + #")(?:。|(?=\s|$))"#)
+            let found = ends.matches(in: s, range: NSRange(s.startIndex..., in: s))
+            if found.count == 1, let at = Range(found[0].range, in: s) { s.replaceSubrange(at, with: String(input[r].last!)) }
+        }
+        return s
+    }
+    /// The last 3 to 6 Chinese characters before a question mark, with a question word in them: a bare "用户密码？" may
+    /// stand in the answer as a statement. shortcut: Chinese only, add English when answers are seen to lose its mark.
+    static let askedEnd = try! NSRegularExpression(pattern: #"((?=\p{Han}*(?:吗|呢|什么|怎么|如何|多少|几|谁|哪|还是|能不能|可不可以|是不是|要不要|行不行|好不好)\p{Han}*[?？])\p{Han}{3,6})[?？]"#)
     static func has(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
 
     /// QUAL-03 lane C: a negated change ("不改成六点，就五点") keeps the old value, so it counts; "不变" in the answer keeps it.
@@ -149,12 +183,28 @@ enum Meaning {
         let h = han.numberOfMatches(in: input, range: NSRange(location: 0, length: ns.length))
         let ha = han.numberOfMatches(in: answer, range: NSRange(answer.startIndex..., in: answer))
         if let d = dropped.first, ha > h { return "term translated: \(d)" }
+        if let d = replacedByHan(input: input, answer: answer, dropped: Set(dropped)) { return "term translated: \(d)" }
+        let codes = AddedNumbers.all(code, DigitRuns.written(input)).map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
         let chinese = h > 0 && h >= 2 * AddedNumbers.all(latinWord, input).count
         for w in AddedNumbers.all(latinWord, answer) where w.count >= 2 && (chinese || w == w.uppercased() && w.first!.isLetter) {
             let l = w.lowercased()
-            if near(l, ins) || dropped.contains(where: { $0.count >= 4 && l.count >= 4 && edits($0, l) <= max(1, $0.count / 4) }) { continue }
+            if near(l, ins) || codes.contains(l) || dropped.contains(where: { $0.count >= 4 && l.count >= 4 && edits($0, l) <= max(1, $0.count / 4) }) { continue }
             if kn.contains(l) && !dropped.contains(where: kn.contains) { continue }
             return dropped.isEmpty ? "term translated: \(w)" : "term changed: \(w)"
+        }
+        return nil
+    }
+    /// A code read out whole: a word or every spelled letter, then its digits ("ship 99283741", "T X 3344551").
+    static let code = AddedNumbers.re(#"(?<![A-Za-z0-9])(?:(?:[A-Za-z][ -]+)+|[A-Za-z]{1,6}[ -]*)\d{3,}"#)
+    /// A dropped Latin phrase whose place, between the same two Han characters on each side, now holds Han characters
+    /// ("写个 data migration 脚本" -> "写个数据迁移脚本"). The Han count alone misses it when fillers were removed elsewhere.
+    static let latinPhrase = AddedNumbers.re(#"(\p{Han}{2})\s*([A-Za-z][A-Za-z0-9]*(?:[ -]+[A-Za-z][A-Za-z0-9]*)*)\s*(\p{Han}{2})"#)
+    static func replacedByHan(input: String, answer: String, dropped: Set<String>) -> String? {
+        let ns = input as NSString
+        for m in latinPhrase.matches(in: input, range: NSRange(location: 0, length: ns.length)) {
+            let phrase = ns.substring(with: m.range(at: 2))
+            guard phrase.lowercased().split(whereSeparator: { " -".contains($0) }).allSatisfy({ dropped.contains(String($0)) }) else { continue }
+            if AddedNumbers.has(ns.substring(with: m.range(at: 1)) + #"\s*\p{Han}{2,8}\s*"# + ns.substring(with: m.range(at: 3)), answer) { return phrase }
         }
         return nil
     }
@@ -384,7 +434,7 @@ enum Correction {
         if t.first!.isLetter && t.first!.isASCII { return t }
         let n = t.hasPrefix("百分之") ? String(t.dropFirst(3)) : t
         if n.contains(".") { return n }  // a version or a decimal is compared as written
-        if let d = Double(n) { return String(Int(d)) }
+        if let d = Int(n) { return String(d) }  // more digits than an Int holds stay as written
         return AddedNumbers.cn(n).map(String.init) ?? n
     }
 
@@ -477,6 +527,43 @@ enum Correction {
         return !split(p[0].count) && (1..<digits.count).contains(where: split)
     }
 
+    /// The answer kept a correction cue but broke what it corrects. Both leave a sentence that contradicts itself:
+    /// the same value on both sides ("三万，不对，是五万" -> "五万，不对，是五万"), or the correction gone and the next
+    /// clause run into the cue ("李园，不对，黎园，黎是黎明的黎" -> "李园，不对，黎是黎明的黎").
+    static func broken(input: String, answer: String) -> String? {
+        if echoes(answer) > echoes(input) { return "correction repeats one value" }
+        let said = afterCue(input), wrote = afterCue(answer)
+        for (fix, next) in said where fix.count >= 2 && next.count >= 2 && !next.hasPrefix(fix.prefix(2)) {
+            if wrote.contains(where: { $0.0.hasPrefix(next.prefix(2)) }) && !wrote.contains(where: { $0.0.hasPrefix(fix.prefix(2)) }) {
+                return "correction dropped: \(fix)"
+            }
+        }
+        return nil
+    }
+    /// How often s has one value, a cue within `gap` characters, and the same value again.
+    static func echoes(_ s: String) -> Int {
+        let ns = s as NSString, ms = value.matches(in: s, range: NSRange(location: 0, length: ns.length))
+        return zip(ms, ms.dropFirst()).filter { a, b in
+            let from = NSMaxRange(a.range), n = b.range.location - from
+            return n <= gap && norm(ns.substring(with: a.range)) == norm(ns.substring(with: b.range))
+                && spokenCue.firstMatch(in: s, range: NSRange(location: from, length: n)) != nil
+        }.count
+    }
+    static let spokenCue = AddedNumbers.re(#"不对|错了|说错了?|(?:哦|噢)不是|\boh no\b|\bno,? wait\b|\bI mean\b"#, [.caseInsensitive])
+    /// The two clauses after each Chinese cue, letters and digits only. Fillers and cues before the first are skipped;
+    /// a cue right after it takes it back too ("八句，等等，错了，是十六句"), so then there is no second clause.
+    static func afterCue(_ s: String) -> [(String, String)] {
+        let ns = s as NSString
+        // One character at a time: with "嗯+" inside the outer "+", a loop of 30 嗯 never finished.
+        func empty(_ c: String) -> Bool { AddedNumbers.has(#"^(?:嗯|呃|啊|哦|哎|那个|就是|等等|等一下|我想想|不对|不是|错了|说错了?)+$"#, c) }
+        return AddedNumbers.re(#"不对|错了|说错了?"#).matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            let c = ns.substring(from: NSMaxRange(m.range)).split(whereSeparator: { "，,。.！!？?；;、\n".contains($0) }).prefix(5)
+                .map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
+                .filter { !$0.isEmpty }.drop { empty($0) }
+            return c.first.map { fix in (fix, c.dropFirst().first.flatMap { empty($0) ? nil : $0 } ?? "") }
+        }
+    }
+
     static func reversed(input: String, answer: String) -> String? {
         let wrote = choices(answer)
         for (chosen, rejected) in choices(input) {
@@ -494,11 +581,11 @@ enum DigitRuns {
     static let word: [String: Character] = ["zero": "0", "oh": "0", "o": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
         "six": "6", "seven": "7", "eight": "8", "nine": "9", "零": "0", "〇": "0", "一": "1", "幺": "1", "二": "2", "两": "2", "三": "3",
         "四": "4", "五": "5", "六": "6", "七": "7", "八": "8", "九": "9"]
-    static let tok = try! NSRegularExpression(pattern: #"[a-z]+|[\x{4e00}-\x{9fff}]|\d"#)
+    static let tok = try! NSRegularExpression(pattern: #"[A-Za-z]+|[\x{4e00}-\x{9fff}]|\d"#)
     static let cue = try! NSRegularExpression(pattern: #"不对|不是|错了|等等|说错|我是说|\bno\b|\bwait\b|\bnot\b|\bsorry\b|\bactually\b|\bI mean\b"#, options: [.caseInsensitive])
     private static func tokens(_ s: String) -> [(String, Int, Int)] {
-        let l = s.lowercased() as NSString
-        return tok.matches(in: l as String, range: NSRange(location: 0, length: l.length)).map { (l.substring(with: $0.range), $0.range.location, NSMaxRange($0.range)) }
+        let ns = s as NSString  // matched before lowercasing: "İ" gets longer, and the ranges cut the original
+        return tok.matches(in: s, range: NSRange(location: 0, length: ns.length)).map { (ns.substring(with: $0.range).lowercased(), $0.range.location, NSMaxRange($0.range)) }
     }
     static func isDigit(_ t: String) -> Bool { t.count == 1 && t.first!.isASCII && t.first!.isNumber }
     static func runs(_ a: String, skipCorrected: Bool = false) -> [String] {
@@ -546,6 +633,22 @@ enum DigitRuns {
         flush()
         return out + ns.substring(from: last)
     }
+    /// The letters read out right before a run of 5+ digits belong to the code ("ship nine nine two…" is SHIP992…): the
+    /// first such word the answer left out while it kept the digits. Words that only introduce a number are not letters of it,
+    /// and a lone letter after another word is not judged ("CAS e five five two…").
+    static let prefixed = try! NSRegularExpression(pattern: #"(?<![a-z0-9])([a-z]{2,6}|(?<![a-z][ -])[a-z])[ -]*((?:\d[ -]*){5,})"#)
+    static let introduces: Set<String> = ["is", "s", "it", "its", "at", "on", "to", "of", "for", "was", "be", "the", "a", "an", "and", "or", "no",
+        "not", "um", "uh", "er", "ah", "oh", "hmm", "like", "so", "well", "ok", "okay", "yeah", "that", "this", "with", "as", "from", "are",
+        "number", "code", "call", "dial", "say", "says", "know", "mean", "wait", "sorry", "just", "then", "digits", "in", "by", "my", "your"]
+    static func prefixDropped(input: String, answer: String) -> String? {
+        let t = Meaning.spokenDigits(input), ns = t as NSString, got = digits(answer), a = Meaning.spokenDigits(answer)
+        for m in prefixed.matches(in: t, range: NSRange(location: 0, length: ns.length)) {
+            let p = ns.substring(with: m.range(at: 1)), run = ns.substring(with: m.range(at: 2)).filter(\.isNumber)
+            if introduces.contains(p) || !got.contains(run.prefix(5)) { continue }
+            if !AddedNumbers.has(p + "(?![a-z])", a) { return p }
+        }
+        return nil
+    }
     /// Digit runs of the transcript missing from the answer.
     static func changed(input a: String, answer o: String) -> [String] {
         let got = digits(o)
@@ -578,16 +681,20 @@ enum AddedNumbers {
             else if ch == "千" { total += cur * 1000; cur = 0 }
             else if ch == "万" { total = (total + cur) * 10000; cur = 0 }
             else { return nil }
+            if total > limit { return nil }
         }
         return total + cur
     }
+    /// Past this a number is a recogniser's loop ("万万万万万"), and the next step up could overflow.
+    static let limit = 1_000_000_000_000
     /// the numbers said, as whole numbers (fractions dropped).
     static func values(_ t: String) -> Set<Int> {
         var v = Set<Int>()
-        for d in all(re(#"\d+(?:\.\d+)?"#), t.replacingOccurrences(of: ",", with: "")) { v.insert(Int(Double(d)!)) }
+        for d in all(re(#"\d+(?:\.\d+)?"#), t.replacingOccurrences(of: ",", with: "")) { if let n = Int(d.prefix { $0 != "." }) { v.insert(n) } }
         for m in all(enRun, t) {
             var nums: [Int] = [], total = 0, cur: Int? = nil, last = ""
             for w in all(re("[a-z]+"), m.lowercased()) {
+                if max(total, cur ?? 0) > limit { break }
                 if w == "thousand" { total = (total + (cur ?? 1)) * 1000; cur = nil; last = "k"; continue }
                 if w == "hundred" { cur = (cur ?? 1) * 100; last = "h"; continue }
                 if w == "one" && !["h", "k", "tens"].contains(last) { continue }  // 'one' alone is mostly a pronoun
@@ -626,7 +733,8 @@ enum AddedNumbers {
                        ("twentieth", 20), ("thirtieth", 30)] where has(#"\b"# + w + #"\b"#, a) { vs.insert(n) }
         if a.contains("半") || has(#"\bhalf\b"#, a) { vs.insert(30) }
         vs.formUnion(vs.filter { (1...11).contains($0) }.map { $0 + 12 })  // 2 pm -> 14:00
-        return vs.filter { $0 != 0 }.map(String.init).sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+        let long = Set(all(re(#"\d+"#), a).filter { Int($0) == nil })  // a card or tracking number longer than an Int holds
+        return (vs.filter { $0 != 0 }.map(String.init) + long).sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
     }
     /// Numbers written in the answer that nobody said.
     static func added(input a: String, answer o: String) -> [String] {

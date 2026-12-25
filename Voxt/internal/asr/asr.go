@@ -119,6 +119,11 @@ type StreamRequest struct {
 	LanguageHints []string // ordered expected languages for multilingual providers (e.g. Soniox)
 	Hints         []string
 	Prompt        string
+	// Batch indicates the caller is sending a complete pre-recorded buffer in one burst
+	// rather than live microphone audio; protocols with server-side VAD (e.g. DashScope
+	// Realtime) may disable server VAD and issue an explicit commit on Finish to avoid
+	// truncating trailing audio.
+	Batch bool
 	// note (chenye): LatePartials requests advisory whole-text candidates while an authoritative Final runs.
 	LatePartials bool
 	// LiveResult asks for the live text as the result, without a second

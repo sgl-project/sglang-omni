@@ -106,6 +106,8 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var status: Status = .off
     /// A warning beside the last answer typed (the app's words).
     @Published public private(set) var note = ""
+    /// The local model the take being processed waits for, in the app's language; "" when none.
+    @Published public private(set) var waitingMessage = ""
     /// A completed transcript that arrived after the user moved to a different text field,
     /// offered as a one-tap Copy pill so it is never lost or typed into the wrong app.
     @Published public private(set) var recoveryText: String?
@@ -125,6 +127,14 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var startedAt: Date?
     /// Live streaming partial transcript mirrored from the host while recording.
     @Published public private(set) var liveTranscript = ""
+    @Published public private(set) var rawSpeech = ""
+
+    /// True while processing can be interrupted to insert the raw ASR transcript immediately.
+    public var canUseRawNow: Bool {
+        guard case .processing = status else { return false }
+        return !rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     /// Active microphone display label while recording (e.g. "AirPods Pro" or "iPhone Microphone").
     @Published public private(set) var activeInputDevice: String?
     /// True only if in-keyboard mic startup takes > 150 ms (cold start / Bluetooth handoff) so
@@ -146,6 +156,8 @@ public final class KeyboardModel: ObservableObject {
     /// Shown briefly after a dismiss-paused Route B recording finishes so users know the mic paused
     /// while closed and can 1-tap straight to Settings -> Voxt keyboard mic toggle (`voxt://settings/mic`).
     @Published public private(set) var showPausedWhileClosedPill = false
+    /// Non-nil when the active local model is downloaded but not yet compiled in the foreground.
+    @Published public private(set) var compileNeededModel: String? = nil
     private var sessionWasResumedAfterDismiss = false
 
     public var isRecording: Bool { stage != nil }
@@ -236,6 +248,7 @@ public final class KeyboardModel: ObservableObject {
     private static let languageRefreshInterval: TimeInterval = 5
     private var lastPhase: DictationState.Phase?
     private var lastLanguageCheck = Date.distantPast
+    private var lastAppearedWriteAt = Date.distantPast
 
     public init(
         channel: DictationChannel?,
@@ -274,6 +287,12 @@ public final class KeyboardModel: ObservableObject {
             }
             self.prewarmInKeyboardIfNeeded()
         }
+        inKeyboardBackend?.setRawSpeechHandler { [weak self] text in
+            guard let self else { return }
+            if self.rawSpeech != text {
+                self.rawSpeech = text
+            }
+        }
         refresh(checkLanguage: true)
     }
 
@@ -291,6 +310,10 @@ public final class KeyboardModel: ObservableObject {
     public func appear() {
         onScreen = true
         let now = Date()
+        if now.timeIntervalSince(lastAppearedWriteAt) >= 0.25 {
+            lastAppearedWriteAt = now
+            try? channel?.keyboardAppeared(at: now)
+        }
         if usingInKeyboardBackend && inKeyboardProcessing {
             show(.processing(translating: choice == .translate))
         } else if input.isReadyForInput, let pending = consumePendingInKeyboardResult() {
@@ -359,8 +382,11 @@ public final class KeyboardModel: ObservableObject {
         let poll = self.poll
         polling = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: poll)
-                guard let self, !Task.isCancelled else { return }
+                guard let self else { return }
+                let isBusy = self.stage != nil || self.inKeyboardProcessing
+                let interval: Duration = (poll >= .seconds(1) && !isBusy) ? max(poll, .seconds(3)) : poll
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled else { return }
                 self.follow()
             }
         }
@@ -371,6 +397,7 @@ public final class KeyboardModel: ObservableObject {
     /// screen-lock background recording), so returning to the keyboard resumes seamlessly.
     public func disappear() {
         onScreen = false
+        lastAppearedWriteAt = .distantPast
         pendingReturnCheck = true
         observation = nil
         polling?.cancel()
@@ -620,7 +647,6 @@ public final class KeyboardModel: ObservableObject {
         guard stage != nil else { return }
         stage = nil
         disarmHoldToTalk()
-        liveTranscript = ""
         activeInputDevice = nil
         connectingHintTask?.cancel()
         connectingHintTask = nil
@@ -696,7 +722,6 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         show(.processing(translating: choice == .translate))
-        liveTranscript = ""
         awaitingStop = send(.stop, feature: choice)
     }
 
@@ -706,6 +731,7 @@ public final class KeyboardModel: ObservableObject {
         stage = nil
         disarmHoldToTalk()
         liveTranscript = ""
+        rawSpeech = ""
         activeInputDevice = nil
         connectingHintTask?.cancel()
         connectingHintTask = nil
@@ -928,12 +954,15 @@ public final class KeyboardModel: ObservableObject {
             inKeyboardStoppedByDismiss = false
             stage = nil
             liveTranscript = ""
+            rawSpeech = ""
             refresh()
             return
         }
         if awaitingStop != nil {
             awaitingStop = nil
             send(.cancel)
+            liveTranscript = ""
+            rawSpeech = ""
             show(.ready)
             return
         }
@@ -946,6 +975,19 @@ public final class KeyboardModel: ObservableObject {
         } else {
             refresh()
         }
+    }
+
+    /// Cancels slow in-flight LLM cleanup and inserts the raw ASR transcript immediately.
+    public func useRawNow() {
+        if usingInKeyboardBackend || inKeyboardProcessing {
+            let handled = inKeyboardBackend?.useRawNow() ?? false
+            if handled {
+                rawSpeech = ""
+                liveTranscript = ""
+            }
+            return
+        }
+        send(.useRaw)
     }
 
     /// Opens the Voxt app when no session is alive; otherwise refreshes state
@@ -1053,6 +1095,10 @@ public final class KeyboardModel: ObservableObject {
     public func openKeyboardMicSettings() {
         showPausedWhileClosedPill = false
         openApp(DictationChannel.keyboardMicSettingsURL)
+    }
+
+    public func openLocalModelsToCompile() {
+        openApp(DictationChannel.localModelsCompileURL)
     }
 
     private static func dismissStoppedNote(language: String) -> String {
@@ -1468,7 +1514,8 @@ public final class KeyboardModel: ObservableObject {
         if let replaced = insertion.replaced { input.insertText(replaced) }
     }
 
-    private func insert(_ text: String, at now: Field, allowRetryAndRecovery: Bool = true) {
+    private func insert(_ answer: String, at now: Field, allowRetryAndRecovery: Bool = true) {
+        let text = answer
         verifyInsertionTask?.cancel()
         verifyInsertionTask = nil
         input.insertText(text)
@@ -1536,7 +1583,9 @@ public final class KeyboardModel: ObservableObject {
     private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil) -> Int? {
         guard let channel else { return nil }
         let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
-        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take))) != nil else { return nil }
+        // The app's heartbeat lasts 10 s: a start it reads later is one this keyboard already dropped.
+        let deadline = action == .start ? Date().addingTimeInterval(10) : nil
+        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take, deadline: deadline))) != nil else { return nil }
         return id
     }
 
@@ -1583,6 +1632,14 @@ public final class KeyboardModel: ObservableObject {
                 language = preferredLanguage
             }
         }
+        let waiting = state.map { $0.phase == .processing && $0.isAlive(at: now) ? $0.message : "" } ?? ""
+        if waitingMessage != waiting { waitingMessage = waiting }
+        let nextCompileNeeded: String? = {
+            guard let state, stage == nil, state.phase != .recording, state.phase != .processing else { return nil }
+            let trimmed = state.compileNeededModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }()
+        if compileNeededModel != nextCompileNeeded { compileNeededModel = nextCompileNeeded }
         guard let state else {
             if saved != nil { saved = nil }
             show(inKeyboardBackend?.isAvailable == true ? .ready : .off)
@@ -1610,6 +1667,7 @@ public final class KeyboardModel: ObservableObject {
             if saved != nil { saved = nil }
             stage = nil
             liveTranscript = ""
+            rawSpeech = ""
             activeInputDevice = nil
             awaitingStop = nil
             recordingDocumentID = nil
@@ -1630,7 +1688,7 @@ public final class KeyboardModel: ObservableObject {
             started = state.command
         }
         if stage != nil {
-            let ended = state.command >= started && [.processing, .done, .failed].contains(state.phase)
+            let ended = state.command >= started && [.processing, .done, .failed, .ready].contains(state.phase)
             if !ended {
                 // The app may not have started yet: the recording shows from the press.
                 if state.phase == .recording {
@@ -1656,8 +1714,20 @@ public final class KeyboardModel: ObservableObject {
                 return
             }
             stage = nil // the app ended it (an interruption, a failure): show what it says
-            if !liveTranscript.isEmpty { liveTranscript = "" }
+            if state.phase != .processing && !liveTranscript.isEmpty { liveTranscript = "" }
             if activeInputDevice != nil { activeInputDevice = nil }
+        }
+        if state.phase == .processing {
+            if let nextPartial = state.partial, !nextPartial.isEmpty, liveTranscript != nextPartial {
+                liveTranscript = nextPartial
+            }
+            let nextRaw = state.rawSpeech ?? ""
+            if rawSpeech != nextRaw {
+                rawSpeech = nextRaw
+            }
+        } else {
+            if !liveTranscript.isEmpty { liveTranscript = "" }
+            if !rawSpeech.isEmpty { rawSpeech = "" }
         }
         if let id = awaitingStop {
             if state.command < id {

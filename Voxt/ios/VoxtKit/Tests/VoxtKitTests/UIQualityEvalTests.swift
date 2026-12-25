@@ -265,19 +265,13 @@ import AppKit
         #expect(providersText.contains("providers.codex.signInAgain"), "CodexAccountDetailView must expose an in-place Sign in again button")
         #expect(providersText.contains("forceFreshLogin: true"), "Sign in again must force fresh login targeting existing account")
 
-        let guardedFiles = [
-            "ProvidersHubView.swift",
-            "ConnectorsView.swift",
-            "SendToConnectorSheet.swift",
-            "HistoryView.swift",
-            "HistoryExportSheet.swift",
-            "SettingsSubpages.swift",
-            "RootView.swift",
-        ]
         var violations: [String] = []
         let rawAssign = try NSRegularExpression(pattern: #"(?:errorMessage|exportLibraryError)\s*=\s*error\.localizedDescription"#)
-        for rel in guardedFiles {
-            let lines = try String(contentsOf: uiRoot.appendingPathComponent(rel), encoding: .utf8).components(separatedBy: .newlines)
+        let excludedFiles: Set<String> = ["DiagnosticsSettings.swift", "DiagnosticsViews.swift"]
+        for fileURL in Self.swiftFiles(under: uiRoot) {
+            let rel = fileURL.lastPathComponent
+            if excludedFiles.contains(rel) { continue }
+            let lines = try String(contentsOf: fileURL, encoding: .utf8).components(separatedBy: .newlines)
             for (idx, line) in lines.enumerated() {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 if trimmed.hasPrefix("//") || trimmed.hasPrefix("///") { continue }
@@ -320,7 +314,8 @@ import AppKit
         let pickerText = try String(contentsOf: Self.uiSourcesURL().appendingPathComponent("ModelPickerSheet.swift"), encoding: .utf8)
         #expect(pickerText.contains("collapsedAccountIDs"), "ModelPickerSheet must support collapsing by provider account")
         #expect(pickerText.contains("picker.provider.toggle."), "ModelPickerSheet provider headers must be interactive toggles")
-        #expect(pickerText.contains("picker.provider.toggle.onDevice"), "ModelPickerSheet On-device section must also be collapsible")
+        #expect(pickerText.contains("picker.provider.toggle.appleSpeech"), "ModelPickerSheet Apple Speech section must be collapsible")
+        #expect(pickerText.contains("picker.provider.toggle.localANE"), "ModelPickerSheet On-Device ANE section must be collapsible")
     }
 
     // MARK: - Eval 8: Build 127 UI consistency (sheet theming, semantic red delete, inline search, honest Shortcuts)

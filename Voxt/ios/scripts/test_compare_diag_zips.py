@@ -31,7 +31,9 @@ def _load_module():
 compare_mod = _load_module()
 
 
-def make_wav_bytes(duration_sec: float = 0.5, sample_rate: int = 16000, zero_run_ms: int = 0) -> bytes:
+def make_wav_bytes(
+    duration_sec: float = 0.5, sample_rate: int = 16000, zero_run_ms: int = 0
+) -> bytes:
     nframes = int(duration_sec * sample_rate)
     zero_frames = int((zero_run_ms / 1000.0) * sample_rate)
     samples: list[int] = []
@@ -160,7 +162,9 @@ class CompareDiagZipsTests(unittest.TestCase):
             self.assertIn("2600", res.stdout)
 
             base = make_diag_zip(Path(td) / "base.zip", mem_peak_mb=1500)
-            cand = make_diag_zip(Path(td) / "cand.zip", mem_peak_mb=1850)  # +23.3% & +350 MB
+            cand = make_diag_zip(
+                Path(td) / "cand.zip", mem_peak_mb=1850
+            )  # +23.3% & +350 MB
             res2 = self.run_cli(str(base), str(cand))
             self.assertEqual(res2.returncode, 1)
             self.assertIn("ANE peak memory regressed", res2.stdout)
@@ -173,7 +177,9 @@ class CompareDiagZipsTests(unittest.TestCase):
             self.assertIn("Session stop-to-done latency exceeded redline", res.stdout)
 
             base = make_diag_zip(Path(td) / "base.zip", stop_to_done_ms=1600)
-            cand = make_diag_zip(Path(td) / "cand.zip", stop_to_done_ms=2200)  # +37.5% & +600 ms
+            cand = make_diag_zip(
+                Path(td) / "cand.zip", stop_to_done_ms=2200
+            )  # +37.5% & +600 ms
             res2 = self.run_cli(str(base), str(cand))
             self.assertEqual(res2.returncode, 1)
             self.assertIn("Session stopToDoneMs regressed", res2.stdout)

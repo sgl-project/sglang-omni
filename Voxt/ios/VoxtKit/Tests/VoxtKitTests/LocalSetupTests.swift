@@ -4,127 +4,29 @@ import Testing
 @testable import VoxtKit
 @testable import VoxtUI
 
-/// P0 UI: what the "Use Voxt on this iPhone" card says and offers.
+/// P0 UI: button contrast and model metadata checks.
 @Suite struct LocalSetupTests {
-    typealias R = LocalReadiness
-    let total: Int64 = 7_164_920_065
-
-    func speech(_ engine: SpeechEngineKind, cleanup: Bool = true) -> AppSettings.Speech {
-        var s = AppSettings().speech
-        s.engine = engine
-        s.localCleanup = cleanup
-        return s
+    /// The tint is the theme's ink, white in dark mode: the system's prominent button writes white on it.
+    @Test func noButtonIsWhiteOnWhiteInDarkMode() throws {
+        for file in try FileManager.default.contentsOfDirectory(at: LocalizationTests.ui, includingPropertiesForKeys: nil) where file.pathExtension == "swift" {
+            #expect(!(try String(contentsOf: file, encoding: .utf8)).contains(".borderedProminent"), "\(file.lastPathComponent)")
+        }
     }
 
-    func download(_ phase: DownloadState.Phase, done: Int64 = 0, parts: Set<String> = []) -> DownloadState {
-        var d = DownloadState()
-        d.phase = phase
-        d.bytesTotal = total
-        d.bytesDone = done
-        d.readyParts = parts
-        return d
-    }
-
-    func make(_ d: DownloadState?, installed: Bool = false, started: Bool = false, shortfall: Int64 = 0,
-              _ r: R? = nil, _ s: AppSettings.Speech? = nil) -> LocalSetup? {
-        LocalSetup.make(download: d, installed: installed, started: started, shortfall: shortfall,
-                        readiness: r ?? R(asr: .notInstalled, cleanup: .notInstalled), speech: s ?? speech(.onDevice))
-    }
-
-    /// Before the first tap: the exact size from the catalog, the room (with the shortfall when short), the network
-    /// choice and one button. No API key, no Files app.
-    @Test func theOfferSaysTheSizeTheRoomAndTheNetwork() {
-        let size = LocalSetup.bytes(total)
-        let offer = make(download(.idle))
-        #expect(offer == LocalSetup(lines: [L("Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.", size),
-                                            L("Enough free space.")], network: true, actions: [.prepare]))
-        #expect(make(download(.idle), shortfall: 2_000_000_000)?.lines.last == L("Not enough space: free up %@ more.", LocalSetup.bytes(2_000_000_000)))
-        #expect(make(nil) == LocalSetup(lines: [L("Downloads are not available in this build.")]), "no base URL: no invented host")
-        #expect(PackageProblem.missing.message.contains(L("Use Voxt on this iPhone")), "a take before the models arrive points at the download")
-    }
-
-    /// The user's own choices stay: after taking the offer once, another engine is not offered the download again;
-    /// with the models installed and ready nothing shows; recognition only does not wait for the 4B.
-    @Test func theCardKeepsToTheUsersChoices() {
-        #expect(make(download(.idle), started: true) == nil, "chose another engine after the download")
-        #expect(make(download(.idle), installed: true) == nil)
-        #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .ready), speech(.local)) == nil)
-        #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .released(.idle)), speech(.local, cleanup: false)) == nil)
-        #expect(make(nil, R(asr: .ready, cleanup: .ready), speech(.local)) == nil)
-    }
-
-    /// Phone run 12-20: the card vanished when setup finished. A download that ended in this run, with the models the
-    /// user chose ready, says so and offers Done; after Done, or at a later launch (no download ran), nothing shows.
-    @Test func aFinishedSetupSaysItIsReadyUntilDone() {
-        let finished = LocalSetup(lines: [L("Ready: use the Voxt keyboard in any app.")], actions: [.dismiss])
-        #expect(make(download(.ready), R(asr: .ready, cleanup: .ready), speech(.local)) == finished)
-        #expect(make(download(.ready), R(asr: .ready, cleanup: .released(.idle)), speech(.local, cleanup: false)) == finished, "recognition only")
-        #expect(make(download(.ready), R(asr: .ready, cleanup: .loading), speech(.local)) != finished, "not before the 4B")
-        #expect(LocalSetup.make(download: download(.ready), installed: true, started: true, shortfall: 0, readiness: R(asr: .ready, cleanup: .ready),
-                                speech: speech(.local), acknowledged: true) == nil)
-        #expect(make(download(.idle), installed: true, R(asr: .ready, cleanup: .ready), speech(.local)) == nil, "a later launch")
-    }
-
-    /// Phone run 3 of 12-20: every file downloaded, the 4B never installed and the card said nothing. A 4B that the
-    /// download brought and that has not started installing says so and offers
-    /// Try again; with recognition only chosen it is not asked for.
-    @Test func a4BThatDoesNotInstallAfterTheDownloadSaysWhyAndRetries() {
-        let r = R(asr: .ready, cleanup: .notInstalled)
-        #expect(make(download(.ready), r, speech(.local))?.lines.last == L("The 4B cleanup has not started installing."))
-        #expect(make(download(.ready), r, speech(.local))?.actions == [.retryModels])
-        #expect(make(download(.ready), r, speech(.local, cleanup: false))?.actions.contains(.retryModels) != true, "recognition only")
-        #expect(make(download(.downloading, done: 1), R(asr: .ready, cleanup: .notInstalled), speech(.local))?.actions == [.pause], "still on its way")
-        #expect(make(download(.ready), R(asr: .ready, cleanup: .installing(nil)), speech(.local))?.actions == [], "installing")
-    }
-
-    /// Phone run 12-20: VoiceOver read only the card's title. The status is one element whose label has every line and
-    /// the progress (the bar itself is hidden from VoiceOver, so it is not read twice).
-    @Test func voiceOverReadsTheStatusWithItsProgress() {
-        let quarter = make(download(.downloading, done: total / 4), nil, speech(.local))
-        #expect(quarter?.spoken == [L("Downloading"), L("%@ of %@", LocalSetup.bytes(total / 4), LocalSetup.bytes(total)), L("Progress") + " 25%"].joined(separator: ", "))
-        #expect(make(download(.idle))?.spoken == make(download(.idle))?.lines.joined(separator: ", "), "no progress: the lines")
-    }
-
-    /// While it downloads: the bytes, the phase, pause or resume, and the network choice.
-    @Test func theDownloadShowsItsBytesAndCanPause() {
-        let half = total / 2, of = L("%@ of %@", LocalSetup.bytes(half), LocalSetup.bytes(total))
-        let running = make(download(.downloading, done: half), nil, speech(.local))
-        #expect(running == LocalSetup(lines: [L("Downloading"), of], fraction: Double(half) / Double(total), network: true, actions: [.pause]))
-        #expect(make(download(.paused, done: half), nil, speech(.local))?.actions == [.resume])
-        #expect(make(download(.paused, done: half), nil, speech(.local))?.lines.first == L("Paused"))
-        #expect(make(download(.waitingForWiFi), nil, speech(.local))?.lines.first == L("Waiting for Wi-Fi"))
-        #expect(make(download(.waitingForNetwork), nil, speech(.local))?.lines.first == L("Waiting for the network"))
-        #expect(make(download(.verifying), nil, speech(.local))?.lines.first == L("Verifying the download"))
-    }
-
-    /// A stopped download says why and offers Try again (which keeps what was verified).
-    @Test func aStoppedDownloadSaysWhyAndRetries() {
-        let short = make(download(.failed(.insufficientSpace(neededBytes: 9_000, availableBytes: 4_000))), nil, speech(.local))
-        #expect(short == LocalSetup(lines: [L("Not enough space: free up %@ more, then try again.", LocalSetup.bytes(5_000))], network: true, actions: [.retryDownload]))
-        #expect(make(download(.failed(.server(statusCode: 403))), nil, speech(.local))?.lines == [L("The download server answered with error %d. Try again later.", 403)])
-        #expect(make(download(.failed(.corruptChunk("x"))), nil, speech(.local))?.lines == [L("Part of the download kept arriving damaged. Try again.")])
-    }
-
-    /// Once a part is on the iPhone: checking the files, preparing recognition, then the 4B; dictation works before the
-    /// 4B; a failure names its stage and offers a retry. A step taken while the rest still downloads says so (phone
-    /// run 12-20: "Step 2 of 4" at 25% downloaded read as if the download were over) and keeps the download's bar.
-    @Test func thePartsOnTheIPhoneSayTheirStage() {
-        let asr: Set<String> = [ModelCatalog.firstPart], d = download(.downloading, done: total / 4, parts: asr)
-        #expect(make(d, R(asr: .installing(0.5), cleanup: .notInstalled), speech(.local))?.lines.last == L("Step %d of 4: %@, while the download continues", 1, L("Checking the model files")))
-        let recognition = make(d, R(asr: .loading, cleanup: .notInstalled), speech(.local))
-        #expect(recognition?.lines == [L("Downloading"), L("%@ of %@", LocalSetup.bytes(total / 4), LocalSetup.bytes(total)),
-                                       L("Step %d of 4: %@, while the download continues", 2, L("Preparing recognition"))])
-        #expect(recognition?.fraction == Double(total / 4) / Double(total), "the download's bar")
-        let dictating = make(d, R(asr: .ready, cleanup: .notInstalled), speech(.local))
-        #expect(dictating?.lines.last == L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
-        #expect(dictating?.actions == [.pause])
-        let cleanup = make(download(.ready), R(asr: .ready, cleanup: .loading), speech(.local))
-        #expect(cleanup?.lines.first == L("Step %d of 4: %@", 3, L("Preparing the 4B cleanup")))
-        let failed = make(download(.ready), R(asr: .ready, cleanup: .failed("load failed: x", retryAt: nil)), speech(.local))
-        #expect(failed?.lines.first == L("%@ could not be prepared: %@", L("Cleanup"), PackageProblem.loadFailed.label))
-        #expect(failed?.actions == [.retryModels])
-        let damaged = make(download(.ready), R(asr: .damaged("incomplete qasr06am"), cleanup: .notInstalled), speech(.local))
-        #expect(damaged?.lines.first == L("%@ could not be prepared: %@", L("Recognition"), PackageProblem.incomplete.label))
+    /// Each local model has a line and one or two positive tags. Model management lives in `LocalANEModelsView`,
+    /// while pickers keep clean 1-line subtitles without marketing tags or download sizes.
+    @Test func everyModelSaysWhatItIsGoodAt() throws {
+        let models = LocalRecognitionChoice.allCases.map { ($0.name, $0.facts, LocalModelStatus.note($0)) }
+            + LocalCleanupChoice.allCases.map { ($0.name, $0.facts, LocalModelStatus.note($0)) }
+        #expect(models.count == 4)
+        for (name, facts, note) in models {
+            #expect((1...2).contains(facts.tags.count), "\(name)")
+            #expect(note.contains(LocalModelStatus.rounded(facts.downloadBytes)), "\(name)")
+        }
+        #expect(Set(models.map { $0.2.split(separator: "\n")[0] }).count == 4)
+        #expect(Set(LocalModelFacts.Tag.allCases.map(LocalModelStatus.label)).count == LocalModelFacts.Tag.allCases.count)
+        let settingsSource = try String(contentsOf: LocalizationTests.ui.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        #expect(settingsSource.components(separatedBy: "LocalModelRow(").count >= 4, "LocalANEModelsView uses compact LocalModelRow entries without LocalFactsText walls")
     }
 }
 
@@ -249,101 +151,9 @@ extension LocalEnginesTests {
         #expect(waits([0, 0]).count == 0)
     }
 
-    /// A 12 GB iPhone gives 3.4 GB to a build signed without increased-memory-limit, 5.8 GB or more to one with it: with
-    /// the first, or an unknown amount, the models take turns, the first download asks for recognition alone, and the
-    /// 4B is offered after it with its size and its risk. The user's choice of the 4B applies on every phone.
-    @MainActor @Test func aPhoneWithLittleMemoryAsksBeforeThe4B() async throws {
+    /// Models fit check helper remains accurate.
+    @Test func aPhoneWithLittleMemoryKnowsWhenBothModelsFit() {
         #expect(!LocalEngines.fitsBoth(3400 << 20) && !LocalEngines.fitsBoth(0) && LocalEngines.fitsBoth(5800 << 20))
-        let dir = scratchDirectory(), fixture = try makeModelsFixture(dir, files: sampleModels)
-        defer {
-            LocalEngines.oneModelAtATime = false
-            LocalEngines.update { $0 = LocalReadiness() }
-            try? FileManager.default.removeItem(at: dir)
-        }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ChunkServer.self]
-        func card(_ little: Bool, _ readiness: LocalReadiness) throws -> LocalSetup? {
-            LocalEngines.oneModelAtATime = little
-            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: "https://models.example/m",
-                                                                   models: dir.appendingPathComponent("Models"),
-                                                                   root: dir.appendingPathComponent("staging"), configuration: configuration))
-            defer { downloader.invalidate() }
-            var speech = AppSettings().speech
-            speech.engine = .local
-            return LocalSetup.make(download: downloader.snapshot, installed: readiness.asr == .ready, started: false, shortfall: 0,
-                                   readiness: readiness, speech: speech)
-        }
-        let none = LocalReadiness(asr: .notInstalled), recognition = LocalReadiness(asr: .ready, cleanup: .notInstalled)
-        #expect(try card(false, none)?.lines.first == L("Voxt's speech recognition and cleanup run on this iPhone, with no API key. Download: %@.", LocalSetup.bytes(37)))
-        #expect(try card(true, none)?.lines.first == L("Voxt's speech recognition runs on this iPhone, with no API key. Download: %@.", LocalSetup.bytes(16)))
-        let offer = try card(true, recognition)
-        #expect(offer?.lines == [L("You can add the 4B cleanup. Download: %@.", LocalSetup.bytes(21)),
-                                 L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")])
-        #expect(offer?.actions == [.prepare])
-        LocalEngines.update { $0.cleanup = .notInstalled }
-        #expect(LocalEngines.readiness.cleanup == .notInstalled, "not refused for its memory")
-    }
-}
-
-extension LocalEnginesTests {
-    /// Models downloaded without the 4B, then a launch with more memory: nothing of the 4B is fetched until the
-    /// user accepts its size, and a pause made before the update holds. The next launch goes on with the whole download.
-    @MainActor @Test(arguments: [false, true]) func the4BIsNotDownloadedUntilTheUserAcceptsIt(paused: Bool) async throws {
-        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
-        let fixture = try makeModelsFixture(dir, files: sampleModels)
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
-        defer {
-            LocalEngines.oneModelAtATime = false
-            LocalEngines.factory = nil
-            LocalEngines.update { $0 = LocalReadiness() }
-            try? FileManager.default.removeItem(at: dir)
-        }
-        let asr = Set(fixture.catalog.recognitionOnly.files.flatMap(\.chunks)), all = Set(fixture.catalog.files.flatMap(\.chunks))
-        func launch(littleMemory: Bool) throws -> (AppModel, ModelDownloader) {
-            LocalEngines.oneModelAtATime = littleMemory
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [ChunkServer.self]
-            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
-                                                                   models: models, root: root, configuration: configuration))
-            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
-                               saveDelay: .zero, channel: nil, microphoneAllowed: { true })
-            app.settings.speech.engine = .local
-            app.attach(downloader, models: models)
-            return (app, downloader)
-        }
-        let (small, first) = try launch(littleMemory: true)
-        if paused { first.pause() }
-        if paused { first.start() } else { small.perform(.prepare) }
-        await waitFor(first) { $0.phase == (paused ? .paused : .ready) }
-        first.invalidate()
-
-        let (app, second) = try launch(littleMemory: false)
-        #expect(second.catalog.files == fixture.catalog.recognitionOnly.files)
-        await waitFor(second) { $0.phase == (paused ? .paused : .ready) }
-        #expect(Set(fixture.site.requests) == (paused ? [] : asr))
-        if paused {
-            app.perform(.resume)  // goes on with what was asked for, not with the 4B
-            await waitFor(second) { $0.phase == .ready }
-        }
-        #expect(Set(fixture.site.requests) == asr)
-        LocalEngines.update { $0 = LocalReadiness(asr: .ready, cleanup: .notInstalled) }
-        await waitUntil(seconds: 5) { app.download == second.snapshot }
-        #expect(app.download?.cleanupBytes == 21)
-        let offer = LocalSetup.make(download: app.download, installed: false, started: true, shortfall: 0,
-                                    readiness: LocalReadiness(asr: .ready, cleanup: .notInstalled), speech: app.settings.speech)
-        #expect(offer?.lines == [L("You can add the 4B cleanup. Download: %@.", LocalSetup.bytes(21))])
-        #expect(offer?.actions == [.prepare])
-
-        // accepted, and the app ends before the 4B arrives: the next launch goes on without asking again
-        fixture.site.lock.withLock { fixture.site.held = all.subtracting(asr) }
-        app.perform(.prepare)
-        await waitFor(second) { $0.phase == .downloading && $0.bytesTotal == 37 }
-        second.invalidate()
-        fixture.site.lock.withLock { fixture.site.held = [] }
-        let (_, third) = try launch(littleMemory: false)
-        await waitFor(third) { $0.phase == .ready }
-        #expect(third.snapshot.phase == .ready && Set(fixture.site.requests) == all && third.snapshot.cleanupBytes == 0)
-        third.invalidate()
     }
 }
 
@@ -371,17 +181,23 @@ extension LocalEnginesTests {
         for _ in 0..<500 where LocalEngines.loading { try await Task.sleep(nanoseconds: 10_000_000) }
     }
 
-    /// The Speech models page shows the Voice screen's card (localSetup), so with Apple's recognition chosen it offers
-    /// the download, and its footer no longer says Voxt's models come later; a build without them still says so.
-    @MainActor @Test func theSpeechModelsPageOffersTheDownloadTheVoiceScreenDoes() async throws {
+    /// A locked screen would move the download to iOS's slower background session: the screen stays on until it is done.
+    @MainActor @Test func theScreenStaysOnDuringTheDownload() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir); LocalEngines.factory = nil }
         LocalEngines.factory = fakeLoader(cleanup: nil)
         let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.held = Set(fixture.catalog.files.flatMap(\.chunks)) }
         let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(),
                            saveDelay: .zero, microphoneAllowed: { true })
-        app.attach(makeDownloader(fixture, root: dir.appendingPathComponent("staging")), models: dir.appendingPathComponent("Models"))
-        #expect(app.settings.speech.engine == .onDevice && app.localSetup?.actions == [.prepare])
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+        app.attach(downloader, models: dir.appendingPathComponent("Models"))
+        #expect(!app.keepsScreenAwake)
+        downloader.start()
+        try await require { app.keepsScreenAwake }
+        downloader.pause()
+        try await require { !app.keepsScreenAwake }
     }
 
     /// Old users keep their choices: a launch neither switches the engine nor continues a download the user left for
@@ -404,8 +220,9 @@ extension LocalEnginesTests {
         #expect(leaving.isPaused)
         let remote = app { $0.speech.engine = .remote }, first = makeDownloader(fixture, root: left)
         remote.attach(first, models: models)
+        first.start()
         await waitFor(first) { $0.phase == .paused }
-        #expect(remote.settings.speech.engine == .remote && remote.localSetup?.actions == [.resume], "the offer was taken once")
+        #expect(remote.settings.speech.engine == .remote)
         #expect(fixture.site.requests.isEmpty)
 
         let never = makeDownloader(fixture, root: dir.appendingPathComponent("never"))
@@ -415,6 +232,7 @@ extension LocalEnginesTests {
 
         let recognitionOnly = app { $0.speech.engine = .local; $0.speech.localCleanup = false }, second = makeDownloader(fixture, root: root)
         recognitionOnly.attach(second, models: models)
+        second.start()
         await waitFor(second) { $0.phase == .ready }
         #expect(!recognitionOnly.settings.speech.localCleanup)
 
@@ -426,80 +244,8 @@ extension LocalEnginesTests {
         #expect(installed.snapshot.phase == .idle && fixture.site.requests.count == requests, "installed: not started again")
     }
 
-    /// The engine the user has stays until the local ASR is ready: too little room, a pause and a relaunch, or another
-    /// engine chosen during the download never leave them on local models that cannot answer yet.
-    @MainActor @Test func theEngineInUseStaysUntilTheLocalASRIsReady() async throws {
-        let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
-        let fixture = try makeModelsFixture(dir, files: sampleModels), asr = "qasr06am/model/weights.bin"
-        func staging(_ name: String) -> URL { dir.appendingPathComponent(name) }
-        let readyASRs = ["short", "paused", "changed"].map { staging($0).appendingPathComponent(fixture.catalog.version).appendingPathComponent(asr) }
-        // the stand-in loader answers once the download's ASR is there
-        LocalEngines.factory = { _ in
-            guard readyASRs.contains(where: { fm.fileExists(atPath: $0.path) }) else { throw LocalEngineError.unavailable("missing qasr06am") }
-            return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil)
-        }
-        LocalEngines.update { $0.asr = .notInstalled }
-        defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil }
-        func launch(_ root: URL, settings: URL, freeBytes: @escaping @Sendable (URL) -> Int64 = { _ in .max }) -> (AppModel, ModelDownloader) {
-            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: settings,
-                               saveDelay: .zero, microphoneAllowed: { true })
-            let downloader = makeDownloader(fixture, root: root, freeBytes: freeBytes)
-            app.attach(downloader, models: models)
-            return (app, downloader)
-        }
-        let asrChunks = Set(fixture.catalog.files.filter { $0.part == ModelCatalog.firstPart }.flatMap(\.chunks))
-
-        // too little room: the download stops before any transfer, Apple's recognition stays
-        let (short, shortDownload) = launch(staging("short"), settings: scratchDirectory(), freeBytes: { _ in 0 })
-        short.perform(.prepare)
-        await waitFor(shortDownload) { if case .failed = $0.phase { true } else { false } }
-        #expect(short.settings.speech.engine == .onDevice && short.localSetup?.actions == [.retryDownload])
-        shortDownload.invalidate()
-
-        // paused before the ASR arrives, then relaunched: still Apple's, Resume offered; resuming switches once it is ready
-        fixture.site.lock.withLock { fixture.site.held = asrChunks }
-        let pausedSettings = scratchDirectory()
-        let (app, downloader) = launch(staging("paused"), settings: pausedSettings)
-        app.perform(.prepare)
-        await waitFor(downloader) { $0.phase == .downloading }
-        app.perform(.pause)
-        await waitFor(downloader) { $0.phase == .paused }
-        downloader.invalidate()
-        await app.waitForSave()
-        #expect(app.settings.speech.engine == .onDevice)
-        fixture.site.lock.withLock { fixture.site.held = [] }
-        let (relaunched, again) = launch(staging("paused"), settings: pausedSettings)
-        await waitFor(again) { $0.phase == .paused }
-        await waitUntil(seconds: 1) { relaunched.localSetup?.actions == [.resume] }
-        #expect(relaunched.settings.speech.engine == .onDevice && relaunched.localSetup?.actions == [.resume])
-        relaunched.perform(.resume)
-        #expect(relaunched.settings.speech.engine == .onDevice, "not before the ASR is ready")
-        await waitUntil(seconds: 10) { relaunched.settings.speech.engine == .local }
-        #expect(relaunched.settings.speech.engine == .local && LocalEngines.readiness.asr == .ready)
-        again.invalidate()
-
-        // another engine chosen during the download: kept, also across a relaunch
-        LocalEngines.update { $0.asr = .notInstalled }
-        fixture.site.lock.withLock { fixture.site.held = asrChunks }
-        let changedSettings = scratchDirectory()
-        let (changing, changingDownload) = launch(staging("changed"), settings: changedSettings)
-        changing.perform(.prepare)
-        await waitFor(changingDownload) { $0.phase == .downloading }
-        changing.settings.speech.engine = .remote
-        await waitFor(changingDownload) { $0.phase == .paused }
-        fixture.site.lock.withLock { fixture.site.held = [] }
-        changingDownload.invalidate()
-        await changing.waitForSave()
-        let (later, laterDownload) = launch(staging("changed"), settings: changedSettings)
-        await waitFor(laterDownload) { $0.phase == .paused }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        #expect(later.settings.speech.engine == .remote && !later.wantsLocal)
-        laterDownload.invalidate()
-    }
-
-    /// Models/manifest.json still lists the version but one installed file is gone: Try again fetches that file again
-    /// (the others are cloned from Models) in the process that downloaded it, a relaunch does too, and so does the
-    /// retry entry when a file goes while the app runs.
+    /// Models/manifest.json still lists the version but one installed file is gone: retryLocalModels fetches that file again
+    /// (the others are cloned from Models) in the process that downloaded it and after a relaunch.
     @MainActor @Test func aFileGoneFromModelsIsFetchedAgain() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
         defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil }
@@ -529,14 +275,14 @@ extension LocalEnginesTests {
 
         // the first download, installed, then a file gone in the same process: no relaunch needed
         let (first, firstDownload) = launch()
-        first.perform(.prepare)
+        firstDownload.start()
         await waitFor(firstDownload) { $0.phase == .ready }
         try install(firstDownload)
         let lost = "coreml-4b-am/dec.mlmodelc/weight.bin"
         try fm.removeItem(at: models.appendingPathComponent(lost))
         #expect(!fixture.catalog.isInstalled(in: models), "listed but not there")
         var requests = fixture.site.requests.count
-        first.perform(.retryModels)
+        first.retryLocalModels()
         await waitFor(firstDownload) { $0.phase == .ready }
         #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(lost), "the same downloader fetches only the lost file")
         #expect(try Data(contentsOf: firstDownload.readyFolder.appendingPathComponent(lost)) == sampleModels[lost])
@@ -546,6 +292,7 @@ extension LocalEnginesTests {
         try fm.removeItem(at: models.appendingPathComponent(lost))
         requests = fixture.site.requests.count
         let (_, relaunched) = launch()
+        relaunched.start()
         await waitFor(relaunched) { $0.phase == .ready }
         #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(lost), "only the lost file")
         #expect(try Data(contentsOf: relaunched.readyFolder.appendingPathComponent(lost)) == sampleModels[lost])
@@ -559,13 +306,13 @@ extension LocalEnginesTests {
         #expect(running.snapshot.phase == .idle && fixture.site.requests.count == requests, "installed: not started")
         let cut = "q4b.gguf"
         try Data(sampleModels[cut]!.prefix(3)).write(to: models.appendingPathComponent(cut))  // cut short while the app runs
-        app.perform(.retryModels)
+        app.retryLocalModels()
         await waitFor(running) { $0.phase == .ready }
         #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(cut), "Try again fetches the damaged file")
     }
 
     /// A file in Models whose bytes changed and size did not passes the size check, but the loader's SHA-256 check
-    /// (LocalInstall.problem) calls its part damaged: Try again takes it back from Models and fetches only its bad chunk.
+    /// (LocalInstall.problem) calls its part damaged: retryLocalModels takes it back from Models and fetches only its bad chunk.
     @MainActor @Test func tryAgainRepairsAFileDamagedWithItsSizeIntact() async throws {
         let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
         defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil; LocalEngines.update { $0.cleanup = .released(.idle) } }
@@ -593,135 +340,11 @@ extension LocalEnginesTests {
             $0.cleanup = LocalReadiness.Model(problem: "coreml-4b-am: dec.mlmodelc/weight.bin does not match manifest.json (corrupt or another version)")
         }
         let requests = fixture.site.requests.count
-        app.perform(.retryModels)
+        app.retryLocalModels()
         await waitFor(downloader) { $0.phase == .ready }
         #expect(Array(fixture.site.requests.dropFirst(requests)) == [fixture.chunks(damaged)[1]], "only the bad chunk")
         #expect(try Data(contentsOf: downloader.readyFolder.appendingPathComponent(damaged)) == sampleModels[damaged])
         #expect(!fm.fileExists(atPath: installed.path), "no longer installed: the repaired file installs in its place")
-    }
-
-    /// A download on disk is not a pending switch: after the switch, an install and the user's own choice of another
-    /// engine, a 4B file gone from Models is fetched again on a relaunch and the engine stays theirs. A relaunch while a
-    /// first "Use Voxt on this iPhone" still waits for the ASR switches once it is ready, also when every file reached
-    /// Models before the ASR loaded (the relaunch loads it, or finds it ready); with no opt-in a full pack switches nothing.
-    @MainActor @Test func onlyAPendingOptInSwitchesTheEngineAfterARelaunch() async throws {
-        let fm = FileManager.default, dir = scratchDirectory(), models = dir.appendingPathComponent("Models")
-        let fixture = try makeModelsFixture(dir, files: sampleModels), asr = "qasr06am/model/weights.bin"
-        let roots = ["finished", "pending", "complete", "never"].map { dir.appendingPathComponent($0) }
-        // the stand-in loader answers once a download's ASR is there
-        LocalEngines.factory = { _ in
-            guard roots.contains(where: { fm.fileExists(atPath: $0.appendingPathComponent(fixture.catalog.version).appendingPathComponent(asr).path) })
-                || fm.fileExists(atPath: models.appendingPathComponent(asr).path) else { throw LocalEngineError.unavailable("missing qasr06am") }
-            return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil)
-        }
-        LocalEngines.update { $0.asr = .notInstalled }
-        defer { try? fm.removeItem(at: dir); LocalEngines.factory = nil }
-        var launched: [(AppModel, ModelDownloader)] = []
-        func launch(_ root: URL, settings: URL) -> (AppModel, ModelDownloader) {
-            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: settings,
-                               saveDelay: .zero, microphoneAllowed: { true })
-            let downloader = makeDownloader(fixture, root: root, reuseFolders: [models])
-            app.attach(downloader, models: models)
-            launched.append((app, downloader))
-            return (app, downloader)
-        }
-        // an earlier launch still takes its download's last states and preloads for them: once that load ends it marks
-        // the ASR ready, so a section resets readiness only after every launch so far has seen its last state
-        func settle() async {
-            for (app, d) in launched { await waitUntil(seconds: 10) { d.state == d.snapshot && app.download == d.state } }
-            await waitUntil(seconds: 10) { !LocalEngines.loading }
-            LocalEngines.update { $0.asr = .notInstalled }
-        }
-
-        // opted in with Apple's recognition: switched once the ASR was ready, then installed
-        let finishedSettings = scratchDirectory()
-        let (app, download) = launch(roots[0], settings: finishedSettings)
-        app.perform(.prepare)
-        await waitFor(download) { $0.phase == .ready }
-        await waitUntil(seconds: 10) { app.settings.speech.engine == .local }
-        #expect(app.settings.speech.engine == .local)
-        await app.waitForSave()  // else it can land after the next launch's and undo the choice made there
-        download.invalidate()
-        try fm.copyItem(at: download.readyFolder, to: models)
-        for path in sampleModels.keys { try fm.removeItem(at: download.readyFolder.appendingPathComponent(path)) }
-        // a later launch: the user chooses another engine
-        let (choosing, idle) = launch(roots[0], settings: finishedSettings)
-        choosing.settings.speech.engine = .remote
-        await choosing.waitForSave()
-        idle.invalidate()
-        let lost = "coreml-4b-am/dec.mlmodelc/weight.bin"
-        try fm.removeItem(at: models.appendingPathComponent(lost))
-        let requests = fixture.site.requests.count
-        let (later, repairing) = launch(roots[0], settings: finishedSettings)
-        await waitFor(repairing) { $0.phase == .ready }
-        #expect(Array(fixture.site.requests.dropFirst(requests)) == fixture.chunks(lost), "the repair runs")
-        later.retryLocalModels()  // the ASR loads: nothing may switch now
-        await waitUntil(seconds: 1) { LocalEngines.readiness.asr == .ready }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        #expect(LocalEngines.readiness.asr == .ready && later.settings.speech.engine == .remote && !later.wantsLocal)
-        repairing.invalidate()
-
-        // a first opt-in that waits for the ASR when the app ends: the relaunch still switches once it is ready
-        await settle()
-        for installed in [models, roots[0]] { try fm.removeItem(at: installed) }
-        let asrChunks = Set(fixture.catalog.files.filter { $0.part == ModelCatalog.firstPart }.flatMap(\.chunks))
-        fixture.site.lock.withLock { fixture.site.held = asrChunks }
-        let pendingSettings = scratchDirectory()
-        let (opting, waiting) = launch(roots[1], settings: pendingSettings)
-        opting.perform(.prepare)
-        await waitFor(waiting) { $0.phase == .downloading }
-        waiting.invalidate()
-        #expect(opting.settings.speech.engine == .onDevice)
-        fixture.site.lock.withLock { fixture.site.held = [] }
-        let (relaunched, again) = launch(roots[1], settings: pendingSettings)
-        #expect(relaunched.wantsLocal)
-        await waitUntil(seconds: 10) { relaunched.settings.speech.engine == .local }
-        #expect(relaunched.settings.speech.engine == .local)
-        again.invalidate()
-
-        // the whole pack reached Models, the app ended before the ASR loaded: the relaunch loads it and switches, or
-        // switches at once when the ASR is already ready
-        await settle()
-        // the ended download's last write can still add a file while this deletes
-        try await require { (try? fm.removeItem(at: roots[1])) != nil || !fm.fileExists(atPath: roots[1].path) }
-        let completeSettings = scratchDirectory()
-        let chooser = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: completeSettings,
-                               saveDelay: .zero, microphoneAllowed: { true })
-        chooser.settings.speech.engine = .remote
-        await chooser.waitForSave()
-        // "Use Voxt on this iPhone" as useLocalModels asks it; no app runs the load before the end
-        let full = makeDownloader(fixture, root: roots[2], reuseFolders: [models])
-        full.switchWhenReady(true)
-        full.start()
-        await waitFor(full) { $0.phase == .ready }
-        full.invalidate()
-        try fm.copyItem(at: full.readyFolder, to: models)
-        for path in sampleModels.keys { try fm.removeItem(at: full.readyFolder.appendingPathComponent(path)) }
-        #expect(fixture.catalog.isInstalled(in: models))
-        let readyRoot = dir.appendingPathComponent("complete-ready"), readySettings = scratchDirectory()
-        try fm.removeItem(at: readySettings)
-        try fm.copyItem(at: roots[2], to: readyRoot)
-        try fm.copyItem(at: completeSettings, to: readySettings)
-        let (loading, installed) = launch(roots[2], settings: completeSettings)
-        #expect(loading.wantsLocal, "the pending choice is restored with nothing to fetch")
-        await waitUntil(seconds: 10) { loading.settings.speech.engine == .local }
-        #expect(loading.settings.speech.engine == .local)
-        installed.invalidate()
-        #expect(LocalEngines.readiness.asr == .ready)
-        let (readyAtLaunch, readyDownload) = launch(readyRoot, settings: readySettings)
-        #expect(readyAtLaunch.settings.speech.engine == .local && !readyAtLaunch.wantsLocal, "already ready: switched in attach")
-        readyDownload.invalidate()
-
-        // control: the same full pack and a ready ASR, but no opt-in waits: the engine stays theirs
-        let neverSettings = scratchDirectory()
-        let (chosen, untouched) = launch(roots[3], settings: neverSettings)
-        chosen.settings.speech.engine = .remote
-        await chosen.waitForSave()
-        untouched.invalidate()
-        let (control, controlDownload) = launch(roots[3], settings: neverSettings)
-        try await Task.sleep(nanoseconds: 100_000_000)
-        #expect(control.settings.speech.engine == .remote && !control.wantsLocal)
-        controlDownload.invalidate()
     }
 }
 
@@ -806,25 +429,18 @@ extension LocalEnginesTests {
         }
         let settingsDir = scratchDirectory()
         let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: settingsDir, saveDelay: .zero, microphoneAllowed: { true })
+        app.settings.speech.engine = .local
         app.attach(downloader, models: models)
-        #expect(app.localSetup?.actions == [.prepare])
-
-        app.perform(.prepare)
-        #expect(app.settings.speech.engine == .onDevice, "Apple's recognition until the local ASR is ready")
-        await waitUntil(seconds: 10) { LocalEngines.readiness.asr == .ready && app.settings.speech.engine == .local }
-        #expect(app.settings.speech.engine == .local)
+        downloader.start()
+        await waitUntil(seconds: 10) { LocalEngines.readiness.asr == .ready }
         #expect(LocalEngines.readiness.asr == .ready && LocalEngines.readiness.cleanup == .notInstalled, "dictation before the 4B")
         #expect(LocalInstall.missing(models) == LocalInstall.cleanParts)
-        #expect(app.localSetup?.lines.last == L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
 
         fixture.site.lock.withLock { fixture.site.held = [] }
         downloader.pause()  // the held requests never answer: start them again
         downloader.resume()
-        await waitUntil(seconds: 10) { LocalEngines.readiness.cleanup == .ready }
+        await waitUntil(seconds: 10) { app.localReadiness.cleanup == .ready }
         #expect(LocalEngines.readiness.cleanup == .ready && LocalInstall.problem(models, LocalInstall.parts) == nil)
-        #expect(app.localSetup?.actions == [.dismiss], "ready: says so until Done")
-        app.perform(.dismiss)
-        #expect(app.localSetup == nil)
         #expect(fixture.site.requests.filter(asrChunks.contains).count == asrChunks.count, "each ASR chunk once")
 
         downloader.invalidate()
@@ -858,8 +474,9 @@ extension LocalEnginesTests {
             return LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: clean ? FixedAnswer(answer: LocalAnswer(text: "ok", finishReason: "stop")) : nil)
         }
         let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+        app.settings.speech.engine = .local
         app.attach(downloader, models: models)
-        app.perform(.prepare)
+        downloader.start()
         await waitUntil(seconds: 10) { LocalEngines.readiness.cleanup == .ready }
         #expect(downloader.state.phase == .ready && LocalEngines.readiness.asr == .ready)
         #expect(LocalEngines.readiness.cleanup == .ready && LocalInstall.problem(models, LocalInstall.parts) == nil, "\(now)")
@@ -898,7 +515,7 @@ extension LocalEnginesTests {
             return (downloader, app)
         }
         let (first, app) = launch()
-        app.perform(.prepare)
+        first.start()
         await waitUntil(seconds: 1800) { LocalEngines.readiness.cleanup == .ready || { if case .failed = LocalEngines.readiness.cleanup { true } else { false } }() }
         print("PACK first_launch_4b_s", Date().timeIntervalSince(t0), LocalEngines.readiness.cleanup)
         #expect(LocalEngines.readiness.cleanup == .ready)
@@ -913,6 +530,15 @@ extension LocalEnginesTests {
         await waitUntil(seconds: 1800) { LocalEngines.readiness.cleanup == .ready || { if case .failed = LocalEngines.readiness.cleanup { true } else { false } }() }
         print("PACK relaunch_4b_s", Date().timeIntervalSince(t1), LocalEngines.readiness.cleanup)
         #expect(LocalEngines.readiness.cleanup == .ready)
+
+        guard catalog.files.contains(where: { $0.part == LocalCleanupChoice.qwen35_08B.folder }) else { return }
+        again.settings.speech.localCleanupModel = .qwen35_08B
+        let t2 = Date()
+        again.downloadLocalCleanupModel(.qwen35_08B)
+        await waitUntil(seconds: 60) { second.snapshot.readyParts.contains(LocalCleanupChoice.qwen35_08B.folder) }
+        await waitUntil(seconds: 600) { LocalEngines.readiness.cleanup == .ready || { if case .failed = LocalEngines.readiness.cleanup { true } else { false } }() }
+        print("PACK switch_08b_s", Date().timeIntervalSince(t2), LocalEngines.readiness.cleanup)
+        #expect(LocalEngines.readiness.cleanup == .ready && LocalInstall.problem(models, LocalInstall.parts(.qwen35_08B)) == nil)
     }
 }
 
@@ -973,7 +599,8 @@ extension LocalEnginesTests {
             #expect(r.vocab == r.new["qasr06am/vocab.bin"])
             try writeSet(r.ready, r.new, LocalInstall.parts)
             r.prepare()
-            await waitUntil(seconds: 5) { r.embed == r.new["coreml-4b-am/embed.f16"] }
+            await waitUntil(seconds: 5) { LocalInstall.problem(r.models, LocalInstall.parts) == nil }
+            #expect(r.embed == r.new["coreml-4b-am/embed.f16"])
             #expect(LocalInstall.problem(r.models, LocalInstall.parts) == nil)
         }
     }
@@ -1059,53 +686,34 @@ extension LocalEnginesTests {
 }
 #endif
 
-extension LocalEnginesTests {
-    /// Recognition only is not for good: after declining the 4B and a relaunch, Speech models still offers it with its size.
-    /// Nothing of it is fetched before that tap, and the choice stays Recognition only until the user changes it.
-    @MainActor @Test func the4BCanBeAddedAfterChoosingRecognitionOnly() async throws {
-        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
-        let fixture = try makeModelsFixture(dir, files: sampleModels)
-        LocalEngines.factory = { _ in LocalEngines.Loaded(speech: NamedSpeech(name: "local"), cleanup: nil) }
-        LocalEngines.oneModelAtATime = true
-        defer {
-            LocalEngines.oneModelAtATime = false
-            LocalEngines.factory = nil
-            LocalEngines.update { $0 = LocalReadiness() }
-            try? FileManager.default.removeItem(at: dir)
-        }
-        let asr = Set(fixture.catalog.recognitionOnly.files.flatMap(\.chunks)), all = Set(fixture.catalog.files.flatMap(\.chunks))
-        func launch() throws -> (AppModel, ModelDownloader) {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [ChunkServer.self]
-            let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData,
-                                                                   baseURL: fixture.base.absoluteString, models: models, root: root, configuration: configuration))
-            let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
-                               saveDelay: .zero, channel: nil, microphoneAllowed: { true })
-            app.settings.speech.engine = .local
-            app.settings.speech.localCleanup = false  // declined
-            app.attach(downloader, models: models)
-            return (app, downloader)
-        }
-        let (first, one) = try launch()
-        #expect(first.cleanupOffer == nil, "the recognition comes first")
-        first.perform(.prepare)
-        await waitFor(one) { $0.phase == .ready }
-        one.invalidate()
-
-        let (app, two) = try launch()
-        await waitFor(two) { $0.phase == .ready }
-        LocalEngines.update { $0 = LocalReadiness(asr: .ready, cleanup: .notInstalled) }
-        await waitUntil(seconds: 5) { app.download == two.snapshot && app.cleanupOffer != nil }
-        #expect(app.cleanupOffer?.lines.first == L("You can add the 4B cleanup. Download: %@.", LocalSetup.bytes(21)))
-        #expect(app.cleanupOffer?.actions == [.prepare])
-        #expect(app.localSetup?.actions != [.prepare], "the Voice screen does not ask again")
-        #expect(Set(fixture.site.requests) == asr, "nothing of the 4B yet")
-
-        app.perform(.prepare)
-        await waitFor(two) { $0.phase == .ready && $0.bytesTotal == 37 }
-        #expect(Set(fixture.site.requests) == all && !app.settings.speech.localCleanup)
-        await waitUntil(seconds: 5) { app.cleanupOffer == nil }
-        #expect(app.cleanupOffer == nil)
-        two.invalidate()
-    }
+@MainActor @Test func theVoiceScreenNamesTheModelThatGetsTheText() {
+    let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+    app.settings.languageModel.model = "cloud-model"
+    #expect(app.pipelineLanguageName(.transcribe) == "cloud-model")
+    app.settings.speech.engine = .local
+    app.settings.speech.localCleanupModel = .qwen35_08B
+    #expect(app.pipelineLanguageName(.transcribe) == "Qwen3.5-0.8B")
+    #expect(app.pipelineLanguageName(.translate) == "cloud-model", "translation still goes to the cloud")
+    app.settings.speech.localCleanup = false
+    #expect(app.pipelineLanguageName(.transcribe) == L("Raw"))
 }
+
+@MainActor @Test func theLanguagePickersOnDeviceRowsTurnCleanupOnWithThatModel() {
+    let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: scratchDirectory(), saveDelay: .zero, microphoneAllowed: { true })
+    app.settings.languageModel.model = "cloud-model"
+    #expect(app.activeLocalCleanup == nil, "another engine's dictation goes to the cloud model")
+    app.settings.speech.engine = .local
+    app.settings.speech.localCleanup = false
+    app.settings.transcribe.cleanup = false
+    #expect(app.activeLocalCleanup == nil)
+    for choice in LocalCleanupChoice.allCases {
+        app.cleanUpDictation(with: choice)
+        #expect(app.activeLocalCleanup == choice)
+        #expect(app.pipelineLanguageName(.transcribe) == choice.name)
+    }
+    #expect(app.settings.languageModel.model == "cloud-model", "the other features keep theirs")
+    app.settings.transcribe.cleanup = false
+    #expect(app.activeLocalCleanup == nil, "Off ticks no on-device row")
+}
+
+@Test func anEmptyDownloadIsShownAsANumber() { #expect(LocalSetup.bytes(0).hasPrefix("0")) }

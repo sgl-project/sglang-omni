@@ -6,17 +6,40 @@ import VoxtBridge
 @Suite("Debug Diagnostics Logging")
 struct DiagnosticsLogTests {
     @Test func disabledLoggerRecordsNothingAndDisablingClearsBuffer() {
+        let defaults = DiagnosticsConfig()
+        #expect(defaults.enabled == true)
+        #expect(defaults.includeTextContent == false)
+        #expect(defaults.includePrompts == false)
+        #expect(defaults.includeAudioDiagnostics == false)
+        #expect(defaults.hasSensitiveCapture == false)
+
         let log = DiagnosticsLog(maxEvents: 50)
+        log.setConfig(DiagnosticsConfig(enabled: false))
         log.record(.session, "session.start", fields: ["feature": "transcribe"])
+        log.recordTelemetryRun(.init(stage: "dictation", speechProvider: "onDevice", totalMs: 420, success: true))
         #expect(log.events().isEmpty)
+        #expect(log.queryTelemetryRuns().isEmpty)
 
         log.setConfig(DiagnosticsConfig(enabled: true))
         log.record(.session, "session.start", fields: ["feature": "transcribe"])
+        log.recordTelemetryRun(.init(stage: "dictation", speechProvider: "onDevice", totalMs: 420, success: true))
         #expect(log.events().count == 1)
+        #expect(log.queryTelemetryRuns().count == 1)
 
-        // Turning debug mode off clears all cached events immediately.
+        // Turning diagnostics off clears both events and telemetry immediately.
         log.setConfig(DiagnosticsConfig(enabled: false))
         #expect(log.events().isEmpty)
+        #expect(log.queryTelemetryRuns().isEmpty)
+
+        // Manual clear purges both events and telemetry together.
+        log.setConfig(DiagnosticsConfig(enabled: true))
+        log.record(.session, "session.start", fields: ["feature": "transcribe"])
+        log.recordTelemetryRun(.init(stage: "dictation", speechProvider: "onDevice", totalMs: 500, success: true))
+        #expect(log.events().count == 1)
+        #expect(log.queryTelemetryRuns().count == 1)
+        log.clear()
+        #expect(log.events().isEmpty)
+        #expect(log.queryTelemetryRuns().isEmpty)
     }
 
     @Test func defaultModeRedactsTextPromptsAndAlwaysRedactsSecrets() {

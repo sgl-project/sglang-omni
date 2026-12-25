@@ -313,3 +313,49 @@ func TestMCPOAuthReconnectReRegistersWithDCR(t *testing.T) {
 		t.Fatalf("expected fresh DCR registration matching loopback URI, got regCount=%d started=%+v lastRedirect=%s", regCount, started, lastRedirect)
 	}
 }
+
+func TestOAuthDiscoveryViaOpenAIModelsEndpoint(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case "/v1/models":
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+srv.URL+`/.well-known/oauth-protected-resource/v1", scope="models:read inference"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/.well-known/oauth-protected-resource/v1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              srv.URL + "/v1",
+				"authorization_servers": []string{srv.URL},
+			})
+		case "/.well-known/oauth-authorization-server":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                 srv.URL,
+				"authorization_endpoint": srv.URL + "/auth",
+				"token_endpoint":         srv.URL + "/token",
+				"registration_endpoint":  srv.URL + "/dcr",
+			})
+		case "/dcr":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "cli_ai"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	started, err := mcpOAuthStart(context.Background(), MCPOAuthStartRequest{
+		Endpoint:   srv.URL + "/v1",
+		ClientName: "Voxt iOS",
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("expected OAuth discovery via /v1/models to succeed, got: %v", err)
+	}
+	defer mcpOAuthCancel(MCPOAuthCancelRequest{SessionID: started.SessionID})
+	if started.TokenEndpoint != srv.URL+"/token" {
+		t.Fatalf("unexpected token endpoint: %s", started.TokenEndpoint)
+	}
+	if !strings.Contains(started.AuthorizeURL, "scope=models%3Aread+inference") {
+		t.Fatalf("expected scope from /v1/models WWW-Authenticate header in authorizeURL, got: %s", started.AuthorizeURL)
+	}
+}

@@ -267,3 +267,6 @@ final class MemoryKeyStore: KeyStore, @unchecked Sendable {
         keys[account] = key?.isEmpty == false ? key : nil
     }
 }
+
+/// The time budgets hold on a developer's Mac; a shared CI Mac took up to 2.6 times as long for the same work.
+let ciSlack = ProcessInfo.processInfo.environment["CI"] == nil ? 1.0 : 4.0

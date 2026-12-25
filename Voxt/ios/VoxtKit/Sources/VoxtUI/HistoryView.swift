@@ -5,6 +5,19 @@ import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
+/// Single source of truth for History tab selection (eliminates competing `filter` + `summariesOnly` booleans).
+public enum HistoryTabFilter: Equatable, Hashable, Sendable {
+    case all
+    case summaries
+    case feature(Feature)
+    case unsent
+
+    public var feature: Feature? {
+        if case .feature(let f) = self { return f }
+        return nil
+    }
+}
+
 /// Controls when the compact voice snapshot sharing card appears at the top of History.
 public enum HistoryInsightsVisibility {
     public static func shouldShow(
@@ -35,8 +48,8 @@ struct HistoryView: View {
     @State private var showExportSheet = false
     @State private var showInsightsSheet = false
     @State private var search = ""
-    @State private var filter: Feature?
-    @State private var summariesOnly = false
+    @State private var searchTask: Task<Void, Never>?
+    @State private var activeTab: HistoryTabFilter = .all
     @State private var createdArtifact: HistoryArtifact? = nil
     @State private var createdArtifactPath: [AppModel.HistoryDeepLinkTarget] = []
     @AppStorage("voxt.history.showTimings") private var showTimings = false
@@ -51,14 +64,15 @@ struct HistoryView: View {
     }
 
     private var filteredUnsent: [Take] {
-        if summariesOnly { return [] }
+        guard activeTab == .unsent else { return [] }
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.unsent.filter { take in
-            if let filter, take.feature != filter { return false }
-            guard !query.isEmpty else { return true }
-            return reason(take).localizedCaseInsensitiveContains(query)
-                || take.feature.label.localizedCaseInsensitiveContains(query)
-        }
+        return model.unsent
+            .filter { take in
+                guard !query.isEmpty else { return true }
+                return reason(take).localizedCaseInsensitiveContains(query)
+                    || take.feature.label.localizedCaseInsensitiveContains(query)
+            }
+            .sorted { $0.date > $1.date }
     }
 
     private var selectedEntries: [HistoryEntry] {
@@ -74,9 +88,14 @@ struct HistoryView: View {
     }
 
     private var totalSelectedCount: Int {
-        summariesOnly
-            ? selectedArtifacts.count
-            : (selectedEntries.count + selectedUnsentTakes.count)
+        switch activeTab {
+        case .summaries:
+            return selectedArtifacts.count
+        case .unsent:
+            return selectedUnsentTakes.count
+        case .all, .feature:
+            return selectedEntries.count
+        }
     }
 
     private var hasAnyItems: Bool {
@@ -88,20 +107,25 @@ struct HistoryView: View {
     }
 
     private var selectedAudioCount: Int {
-        summariesOnly
-            ? 0
-            : (selectedEntries.filter { model.hasAudio(for: $0) }.count
-                + selectedUnsentTakes.filter { model.hasAudio(for: $0) }.count)
+        switch activeTab {
+        case .summaries:
+            return 0
+        case .unsent:
+            return selectedUnsentTakes.filter { model.hasAudio(for: $0) }.count
+        case .all, .feature:
+            return selectedEntries.filter { model.hasAudio(for: $0) }.count
+        }
     }
 
     private var allFilteredSelected: Bool {
-        if summariesOnly {
+        switch activeTab {
+        case .summaries:
             return !filteredSummaries.isEmpty && filteredSummaries.allSatisfy { selectedArtifactIDs.contains($0.id) }
+        case .unsent:
+            return !filteredUnsent.isEmpty && filteredUnsent.allSatisfy { selectedUnsentIDs.contains($0.id) }
+        case .all, .feature:
+            return !filteredHistory.isEmpty && filteredHistory.allSatisfy { selectedIDs.contains($0.id) }
         }
-        let totalFiltered = filteredHistory.count + filteredUnsent.count
-        return totalFiltered > 0
-            && filteredHistory.allSatisfy { selectedIDs.contains($0.id) }
-            && filteredUnsent.allSatisfy { selectedUnsentIDs.contains($0.id) }
     }
 
     private var isBatchRunning: Bool {
@@ -116,59 +140,64 @@ struct HistoryView: View {
                     .background(theme.colors.groupedCanvas.color.ignoresSafeArea())
             } else {
                 List {
-                    if !filteredUnsent.isEmpty {
-                        Section {
-                            ForEach(filteredUnsent) { take in
-                                if isSelecting {
-                                    Button {
-                                        toggleUnsentSelection(take.id)
-                                    } label: {
-                                        HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
-                                            Image(systemName: selectedUnsentIDs.contains(take.id) ? "checkmark.circle.fill" : "circle")
-                                                .font(.system(size: 20, weight: .medium))
-                                                .foregroundStyle(
-                                                    selectedUnsentIDs.contains(take.id)
-                                                        ? theme.colors.ink.color
-                                                        : theme.colors.textMuted.color
-                                                )
-                                                .padding(.top, 2)
+                    if activeTab == .unsent {
+                        if filteredUnsent.isEmpty {
+                            Section {
+                                VoxtEmptyState(
+                                    symbol: "tray",
+                                    title: search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("Your transcripts appear here.") : L("No matching history.")
+                                )
+                                .listRowBackground(Color.clear)
+                            }
+                        } else {
+                            Section {
+                                ForEach(filteredUnsent) { take in
+                                    if isSelecting {
+                                        Button {
+                                            toggleUnsentSelection(take.id)
+                                        } label: {
+                                            HStack(alignment: .top, spacing: VoxtSpacing.sp3) {
+                                                Image(systemName: selectedUnsentIDs.contains(take.id) ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 20, weight: .medium))
+                                                    .foregroundStyle(
+                                                        selectedUnsentIDs.contains(take.id)
+                                                            ? theme.colors.ink.color
+                                                            : theme.colors.textMuted.color
+                                                    )
+                                                    .padding(.top, 2)
 
+                                                unsentRowContent(take, showRetry: false)
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(isBatchRunning)
+                                    } else {
+                                        NavigationLink(value: AppModel.HistoryDeepLinkTarget.unsent(take.id)) {
                                             unsentRowContent(take, showRetry: false)
                                         }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(isBatchRunning)
-                                } else {
-                                    NavigationLink(value: AppModel.HistoryDeepLinkTarget.unsent(take.id)) {
-                                        unsentRowContent(take, showRetry: false)
-                                    }
-                                    .deleteDisabled(model.retryingID == take.id)
-                                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                        Button {
-                                            VoxtHaptics.lightImpact()
-                                            Task { await model.retry(take) }
-                                        } label: {
-                                            Label(L("Retry"), systemImage: "arrow.clockwise")
+                                        .deleteDisabled(model.retryingID == take.id)
+                                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                            Button {
+                                                VoxtHaptics.lightImpact()
+                                                Task { await model.retry(take) }
+                                            } label: {
+                                                Label(L("Retry"), systemImage: "arrow.clockwise")
+                                            }
+                                            .tint(theme.colors.ink.color)
+                                            .disabled(model.retryingID != nil)
                                         }
-                                        .tint(theme.colors.ink.color)
-                                        .disabled(model.retryingID != nil)
                                     }
                                 }
+                                .onDelete { offsets in
+                                    guard !isSelecting else { return }
+                                    let current = filteredUnsent
+                                    let ids = Set(offsets.compactMap { current.indices.contains($0) ? current[$0].id : nil })
+                                    if !ids.isEmpty { model.deleteUnsent(ids) }
+                                }
                             }
-                            .onDelete { offsets in
-                                guard !isSelecting else { return }
-                                let current = filteredUnsent
-                                let ids = Set(offsets.compactMap { current.indices.contains($0) ? current[$0].id : nil })
-                                if !ids.isEmpty { model.deleteUnsent(ids) }
-                            }
-                        } header: {
-                            VoxtSectionHeader(L("Not sent"))
-                                .textCase(nil)
                         }
-                    }
-
-                    if summariesOnly {
+                    } else if activeTab == .summaries {
                         if filteredSummaries.isEmpty {
                             Section {
                                 VoxtEmptyState(symbol: "doc.text.magnifyingglass", title: search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L("No summaries yet.") : L("No matching history."))
@@ -370,18 +399,25 @@ struct HistoryView: View {
                     ToolbarItem(placement: Self.leadingPlacement) {
                         Button(allFilteredSelected ? L("Deselect all") : L("Select all")) {
                             VoxtHaptics.selection()
-                            if summariesOnly {
+                            switch activeTab {
+                            case .summaries:
                                 if allFilteredSelected {
                                     selectedArtifactIDs.removeAll()
                                 } else {
                                     selectedArtifactIDs = Set(filteredSummaries.map(\.id))
                                 }
-                            } else if allFilteredSelected {
-                                selectedIDs.removeAll()
-                                selectedUnsentIDs.removeAll()
-                            } else {
-                                selectedIDs = Set(filteredHistory.map(\.id))
-                                selectedUnsentIDs = Set(filteredUnsent.map(\.id))
+                            case .unsent:
+                                if allFilteredSelected {
+                                    selectedUnsentIDs.removeAll()
+                                } else {
+                                    selectedUnsentIDs = Set(filteredUnsent.map(\.id))
+                                }
+                            case .all, .feature:
+                                if allFilteredSelected {
+                                    selectedIDs.removeAll()
+                                } else {
+                                    selectedIDs = Set(filteredHistory.map(\.id))
+                                }
                             }
                         }
                         .disabled(isBatchRunning)
@@ -422,13 +458,13 @@ struct HistoryView: View {
             }
         }
         .confirmationDialog(
-            summariesOnly
+            activeTab == .summaries
                 ? L("Delete %d summaries?", selectedArtifacts.count)
                 : L("Delete %d selected items?", totalSelectedCount),
             isPresented: $confirmDeleteSelected,
             titleVisibility: .visible
         ) {
-            if summariesOnly {
+            if activeTab == .summaries {
                 Button(L("Delete %d summaries", selectedArtifacts.count), role: .destructive) {
                     let ids = Set(selectedArtifacts.map(\.id))
                     model.deleteArtifacts(ids)
@@ -455,7 +491,7 @@ struct HistoryView: View {
                 }
             }
         } message: {
-            if summariesOnly {
+            if activeTab == .summaries {
                 Text(L("Underlying recordings will be kept."))
             }
         }
@@ -543,26 +579,45 @@ struct HistoryView: View {
         }
         .onAppear {
             model.ingestPendingKeyboardHistory(rescueInterrupted: true)
-            model.reloadHistory(feature: filter, search: search)
+            model.reloadHistory(feature: activeTab.feature, search: search)
             consumePendingCombinedArtifact()
         }
         .onChange(of: search) { _, newValue in
-            model.queryHistory(feature: filter, search: newValue)
-            model.querySummaries(search: newValue)
+            searchTask?.cancel()
+            let currentTab = activeTab
+            searchTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                switch currentTab {
+                case .summaries:
+                    model.querySummaries(search: newValue)
+                case .unsent:
+                    break
+                case .all, .feature:
+                    model.queryHistory(feature: currentTab.feature, search: newValue)
+                }
+            }
         }
-        .onChange(of: filter) { _, newValue in
-            selectedIDs.removeAll()
-            selectedUnsentIDs.removeAll()
-            model.queryHistory(feature: newValue, search: search)
+        .onDisappear {
+            searchTask?.cancel()
+            searchTask = nil
         }
-        .onChange(of: summariesOnly) { _, newValue in
+        .onChange(of: activeTab) { _, newTab in
             selectedIDs.removeAll()
             selectedArtifactIDs.removeAll()
             selectedUnsentIDs.removeAll()
-            if newValue {
+            switch newTab {
+            case .summaries:
                 model.querySummaries(search: search)
-            } else {
-                model.queryHistory(feature: filter, search: search)
+            case .unsent:
+                break
+            case .all, .feature:
+                model.queryHistory(feature: newTab.feature, search: search)
+            }
+        }
+        .onChange(of: model.unsent.count) { _, count in
+            if count == 0 && activeTab == .unsent {
+                activeTab = .all
             }
         }
         .onChange(of: model.pendingCombinedArtifact) { _, _ in
@@ -602,7 +657,7 @@ struct HistoryView: View {
                     ProgressView()
                         .tint(theme.colors.ink.color)
                         .controlSize(.small)
-                    Text(L("Processing with current models…"))
+                    Text(model.retryStatusMessage)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(theme.colors.textPrimary.color)
                 }
@@ -702,7 +757,7 @@ struct HistoryView: View {
                     batchActionButton(
                         symbol: "doc.on.doc",
                         title: L("Copy"),
-                        disabled: (summariesOnly ? selectedArtifacts.isEmpty : selectedEntries.isEmpty) || isBatchRunning
+                        disabled: (activeTab == .summaries ? selectedArtifacts.isEmpty : selectedEntries.isEmpty) || isBatchRunning
                     ) {
                         copySelected()
                     }
@@ -710,14 +765,14 @@ struct HistoryView: View {
 
                     batchActionButton(
                         symbol: "doc.text.magnifyingglass",
-                        title: (!summariesOnly && selectedEntries.count <= 1) ? L("Summarize") : L("Combine"),
-                        disabled: (summariesOnly ? selectedArtifacts.count < 2 : selectedEntries.isEmpty) || isBatchRunning
+                        title: (activeTab != .summaries && selectedEntries.count <= 1) ? L("Summarize") : L("Combine"),
+                        disabled: (activeTab == .summaries ? selectedArtifacts.count < 2 : selectedEntries.isEmpty) || isBatchRunning
                     ) {
                         startBatchCombineSummary()
                     }
                     .accessibilityIdentifier("history.batch.combine")
 
-                    if !summariesOnly {
+                    if activeTab != .summaries {
                         Menu {
                             Button {
                                 VoxtHaptics.lightImpact()
@@ -872,7 +927,7 @@ struct HistoryView: View {
     }
 
     private func copySelected() {
-        if summariesOnly {
+        if activeTab == .summaries {
             let text = selectedArtifacts.map { $0.summary.markdownSummary() }.filter { !$0.isEmpty }.joined(separator: "\n\n---\n\n")
             guard !text.isEmpty else { return }
             Clipboard.copy(text)
@@ -896,7 +951,7 @@ struct HistoryView: View {
     }
 
     private func startBatchCombineSummary() {
-        if summariesOnly {
+        if activeTab == .summaries {
             let targets = selectedArtifacts
             guard targets.count >= 2 else { return }
             exitSelection()
@@ -943,20 +998,25 @@ struct HistoryView: View {
     private var filterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: VoxtSpacing.sp2) {
-                filterPill(title: L("All"), selected: filter == nil && !summariesOnly) {
-                    filter = nil
-                    summariesOnly = false
+                filterPill(title: L("All"), selected: activeTab == .all) {
+                    activeTab = .all
                 }
-                filterPill(title: L("Summaries"), selected: summariesOnly) {
-                    filter = nil
-                    summariesOnly = true
+                filterPill(title: L("Summaries"), selected: activeTab == .summaries) {
+                    activeTab = .summaries
                 }
                 .accessibilityIdentifier("history.filter.summaries")
                 ForEach(Feature.allCases) { item in
-                    filterPill(title: item.label, selected: !summariesOnly && filter == item) {
-                        summariesOnly = false
-                        filter = item
+                    filterPill(title: item.label, selected: activeTab == .feature(item)) {
+                        activeTab = .feature(item)
                     }
+                }
+                if !model.unsent.isEmpty || activeTab == .unsent {
+                    let unsentCount = model.unsent.count
+                    let unsentLabel = unsentCount > 0 ? "\(L("Not sent")) \(unsentCount)" : L("Not sent")
+                    filterPill(title: unsentLabel, selected: activeTab == .unsent) {
+                        activeTab = .unsent
+                    }
+                    .accessibilityIdentifier("history.filter.unsent")
                 }
             }
             .padding(.vertical, 2)
@@ -1511,7 +1571,7 @@ struct HistoryDetail: View {
                             ProgressView()
                                 .tint(theme.colors.ink.color)
                                 .controlSize(.small)
-                            Text(L("Processing with current models…"))
+                            Text(model.retryStatusMessage)
                                 .voxtText(.callout)
                                 .foregroundStyle(theme.colors.textSecondary.color)
                         }
@@ -1534,7 +1594,7 @@ struct HistoryDetail: View {
                                     .foregroundStyle(theme.colors.textPrimary.color)
                             }
                         }
-                        if model.settings.developer.enabled || model.settings.diagnostics.enabled {
+                        if model.settings.developer.enabled || (model.settings.diagnostics.enabled && model.settings.diagnostics.hasSensitiveCapture) {
                             Button {
                                 guard !exportingDebug else { return }
                                 exportingDebug = true
@@ -1571,7 +1631,7 @@ struct HistoryDetail: View {
                 }
             }
 
-            if (model.settings.developer.enabled || model.settings.diagnostics.enabled), let metrics = entry.metrics {
+            if (model.settings.developer.enabled || (model.settings.diagnostics.enabled && model.settings.diagnostics.hasSensitiveCapture)), let metrics = entry.metrics {
                 Section {
                     HistoryPerformanceCard(metrics: metrics)
                 } header: {
@@ -1580,9 +1640,9 @@ struct HistoryDetail: View {
                 }
             }
 
-            if !entry.warning.isEmpty {
+            if let kept = entry.keptMessage {
                 Section {
-                    VoxtNotice(tone: .warning, message: VoxtErrorDisplay.message(for: entry.warning))
+                    VoxtNotice(tone: .warning, message: kept)
                         .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -1899,9 +1959,9 @@ private struct HistoryPerformanceCard: View {
                 ],
                 spacing: 8
             ) {
-                tile(label: "DSP", value: metrics.dspMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
+                tile(label: "DSP", value: metrics.dspMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? L("Off"))
                 tile(label: "ASR", value: metrics.asrMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
-                tile(label: "LLM", value: metrics.llmMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? "—")
+                tile(label: "LLM", value: metrics.llmMs.map(HistoryPerformanceFormatter.formatDuration(ms:)) ?? L("Off"))
                 tile(label: L("Total"), value: HistoryPerformanceFormatter.formatDuration(ms: metrics.totalMs), emphasized: true)
             }
 
@@ -2046,7 +2106,7 @@ struct UnsentTakeDetail: View {
                         ProgressView()
                             .tint(theme.colors.ink.color)
                             .controlSize(.small)
-                        Text(L("Processing with current models…"))
+                        Text(model.retryStatusMessage)
                             .voxtText(.callout)
                             .foregroundStyle(theme.colors.textSecondary.color)
                     }
@@ -2061,7 +2121,7 @@ struct UnsentTakeDetail: View {
                     .disabled(model.retryingID != nil)
                 }
 
-                if model.settings.developer.enabled || model.settings.diagnostics.enabled {
+                if model.settings.developer.enabled || (model.settings.diagnostics.enabled && model.settings.diagnostics.hasSensitiveCapture) {
                     Button {
                         guard !exportingDebug else { return }
                         exportingDebug = true
@@ -2287,15 +2347,32 @@ public enum HistoryTimeFormat {
         let day = comps.day ?? 1
         if (comps.year ?? nowYear) == nowYear {
             let locale = AppLocalization.locale(for: resolvedLanguage)
-            let formatter = DateFormatter()
-            formatter.calendar = calendar
-            formatter.timeZone = calendar.timeZone
-            formatter.locale = locale
-            formatter.dateFormat = DateFormatter.dateFormat(fromTemplate: "MMMd", options: 0, locale: locale) ?? "MMM d"
-            let datePart = formatter.string(from: date)
+            let datePart = Self.monthDayString(date, locale: locale, calendar: calendar)
             return "\(datePart) \(hhmm)"
         }
         return String(format: "%04d/%02d/%02d", comps.year ?? nowYear, month, day)
+    }
+
+    private static let monthDayLock = NSLock()
+    nonisolated(unsafe) private static var monthDayFormatters: [String: DateFormatter] = [:]
+
+    private static func monthDayString(_ date: Date, locale: Locale, calendar: Calendar) -> String {
+        let key = "\(locale.identifier)|\(calendar.identifier)|\(calendar.timeZone.identifier)"
+        return monthDayLock.withLock {
+            let formatter: DateFormatter
+            if let cached = monthDayFormatters[key] {
+                formatter = cached
+            } else {
+                let created = DateFormatter()
+                created.calendar = calendar
+                created.timeZone = calendar.timeZone
+                created.locale = locale
+                created.dateFormat = DateFormatter.dateFormat(fromTemplate: "MMMd", options: 0, locale: locale) ?? "MMM d"
+                monthDayFormatters[key] = created
+                formatter = created
+            }
+            return formatter.string(from: date)
+        }
     }
 
     private static func legacyLanguageTag(forChinese flag: Bool) -> String {

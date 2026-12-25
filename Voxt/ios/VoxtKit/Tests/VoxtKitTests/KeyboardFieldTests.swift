@@ -150,14 +150,14 @@ import Testing
 
     @Test func movedCaretStillTypesAtTheNewCaret() {
         let s = ready()
-        s.input.text = "ab"
+        s.input.text = "甲乙" // Chinese before the caret: no space goes before the answer
         s.record()
         s.input.caret = 1
         answer("X", in: s)
-        #expect(s.input.text == "aXb" && s.input.typed == ["X"] && s.model.canUndo)
+        #expect(s.input.text == "甲X乙" && s.input.typed == ["X"] && s.model.canUndo)
         #expect(s.channel!.acknowledgedResultID() == 7)
         s.model.undo()
-        #expect(s.input.text == "ab" && s.input.deleted == 1 && !s.model.canUndo)
+        #expect(s.input.text == "甲乙" && s.input.deleted == 1 && !s.model.canUndo)
     }
 
     @Test func newDocumentStillTypes() {
