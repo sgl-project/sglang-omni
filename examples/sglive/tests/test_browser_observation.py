@@ -919,7 +919,7 @@ def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch, mixed_r
 
 @pytest.mark.parametrize(
     ("mixed_reply", "invalidation"),
-    [(False, mode) for mode in (None, "age", "surface", "navigation", "hold")]
+    [(False, mode) for mode in (None, "age", "surface", "navigation", "hold", "aged")]
     + [(True, None), (True, "surface"), (True, "quiet")],
 )
 def test_releasing_frame_is_handed_to_next_decision_once(
@@ -951,13 +951,28 @@ def test_releasing_frame_is_handed_to_next_decision_once(
             )
             adaptive = wait.WaitPace.wait
             physical_capture = page.screenshot
+            capture_starts, release_starts, accelerated_delays, wait_capture_counts = (
+                [],
+                [],
+                [],
+                [],
+            )
 
             async def screenshot(**options):
+                capture_starts.append(time.monotonic())
                 jpeg = await physical_capture(**options)
                 captured.append(jpeg)
                 return jpeg
 
             async def observe(self, capture, **options):
+                started_count = len(captured)
+                if invalidation == "aged":
+                    if release_starts:
+                        assert self.observed_at == release_starts[0]
+                        assert time.monotonic() - self.observed_at >= 0.15
+                    else:
+                        assert self.observed_at <= capture_starts[0]
+
                 async def capture_after_batch(deadline):
                     sample = await capture(deadline)
                     if not anchors:
@@ -983,6 +998,12 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                     return outcome
                 assert outcome is not None
                 released.append(outcome.data)
+                if invalidation == "aged":
+                    assert self.last_wake_change is (
+                        VisualChange.WEAK if not release_starts else VisualChange.STRONG
+                    )
+                    release_starts.append(capture.__self__.started_at)
+                    wait_capture_counts.append(len(captured) - started_count)
                 if invalidation == "age":
                     capture.__self__.started_at -= 1
                 if invalidation == "surface":
@@ -1000,20 +1021,48 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                     if mixed_reply:
                         yield "click 225 500 First\nclick 675 500 Second\nwait\n"
                     else:
-                        await page.evaluate("document.body.style.background='white'")
+                        if invalidation == "aged":
+                            await page.evaluate(
+                                "document.body.innerHTML='<div style=\"width:8px;height:8px;background:white\"></div>'"
+                            )
+                        else:
+                            await page.evaluate(
+                                "document.body.style.background='white'"
+                            )
                         yield "wait\n"
                 elif len(frames) == 2:
-                    yield "progress Observed the update\n"
+                    if invalidation == "aged":
+                        await page.evaluate("document.body.style.background='white'")
+                        await asyncio.sleep(
+                            0.16
+                        )  # Time spent on the model's next decision.
+                        yield "wait\n"
+                    else:
+                        yield "progress Observed the update\n"
                 else:
                     yield "done finished\n"
+
+            async def sleep(seconds):
+                if invalidation == "aged" and release_starts:
+                    accelerated_delays.append(seconds)
+                await asyncio.sleep(seconds)
 
             monkeypatch.setattr(page, "screenshot", screenshot)
             monkeypatch.setattr(wait.WaitPace, "wait", observe)
             monkeypatch.setattr(Executor, "deltas", deltas)
+            if invalidation == "aged":
+                monkeypatch.setattr(wait, "sleep", sleep)
             assert await runner.run("Observe the update") == "finished"
             assert len(frames) == 3
             prefix = captured[:4] + anchors if mixed_reply else [frames[0]]
-            if invalidation == "quiet":
+            if invalidation == "aged":
+                assert len(released) == 2 and frames[1:] == released
+                first_count, second_count = wait_capture_counts
+                assert first_count in (1, 2) and second_count == 1
+                assert captured[0] == frames[0]
+                assert captured[first_count:] == released
+                assert accelerated_delays == [0]
+            elif invalidation == "quiet":
                 assert released == []
                 assert len(anchors) == 1 and frames[1] == anchors[0]
                 assert quiet_capture_counts[0] > len(prefix)

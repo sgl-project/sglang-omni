@@ -25,6 +25,7 @@ MIXED_WEAK_COALESCE_S = WAIT_FIRST_WAKE_S + 2 * WAIT_POLL_S
 MAX_WAIT_COMPENSATION_S = 0.5
 MAX_WAIT_PRESSURE = 4
 MAX_SAVED_WAIT_S = 4.0
+FINAL_DECISION_RESERVE = 2
 CREDIT_TOLERANCE_S = 1e-9
 
 
@@ -48,6 +49,7 @@ class WaitPace:
     effect_needs_spatial_change: bool = False
     progress_credit: bool = False
     last_wake_change: VisualChange | None = None
+    observed_at: float | None = None
 
     def action_attempted(self) -> None:
         self._clear_action()
@@ -66,15 +68,23 @@ class WaitPace:
         self.action_region = region
 
     def decision(
-        self, surface: Hashable, sample: ScreenSample, *, remaining_steps: int
+        self,
+        surface: Hashable,
+        sample: ScreenSample,
+        *,
+        remaining_steps: int,
+        observed_at: float | None = None,
     ) -> None:
         self.remaining_steps = remaining_steps
+        self.observed_at = observed_at
         self._observe(surface, sample, final=True)
 
     @property
     def episode_credit_limit_s(self) -> float:
         repayment_capacity_s = (
-            max(0, self.remaining_steps - 2) * MAX_WAIT_COMPENSATION_S / 2
+            max(0, self.remaining_steps - FINAL_DECISION_RESERVE)
+            * MAX_WAIT_COMPENSATION_S
+            / 2
         )
         return min(MAX_SAVED_WAIT_S, repayment_capacity_s)
 
@@ -199,6 +209,17 @@ class WaitPace:
             or self.action_origin is not None
             or self.action_effect_sample is not None
         )
+        protect_decision_budget = (
+            FINAL_DECISION_RESERVE <= self.remaining_steps <= FINAL_DECISION_RESERVE + 1
+            and self.episode_saved_wait_s > hard_limit_s
+            and pending_effect
+            and self.action_surface is not None
+            and self.action_surface == self.surface
+            and not self.progress_credit
+            and can_probe
+        )
+        if protect_decision_budget:
+            deadline += WAIT_TIMEOUT_S
         first_delay_s = WAIT_FIRST_WAKE_S * 2 ** (
             0 if pending_effect else self.pressure
         )
@@ -220,6 +241,21 @@ class WaitPace:
             next_poll = entered + WAIT_FIRST_WAKE_S
         else:
             pass
+        first_poll = next_poll
+        observation_age_s = (
+            max(0.0, entered - self.observed_at)
+            if self.observed_at is not None
+            else 0.0
+        )
+        accelerated_probe_pending = (
+            can_probe
+            and post_action_surface is None
+            and (self.pressure == 0 or fast_probe_pending)
+            and observation_age_s > 0
+        )
+        if accelerated_probe_pending:
+            next_poll = max(entered, first_poll - observation_age_s)
+            accelerated_probe_pending = next_poll + CREDIT_TOLERANCE_S < first_poll
         if release_not_before is not None:
             next_poll = max(next_poll, release_not_before)
         else:
@@ -237,11 +273,16 @@ class WaitPace:
                 continue
             else:
                 pass
-            strong_only = (
+            accelerated_probe = (
+                accelerated_probe_pending
+                and probe_started + CREDIT_TOLERANCE_S < first_poll
+            )
+            accelerated_probe_pending = False
+            strong_only = accelerated_probe or (
                 fast_probe_pending
                 and probe_started + CREDIT_TOLERANCE_S < regular_first_poll
             )
-            fast_probe_pending = False
+            fast_probe_pending = fast_probe_pending and accelerated_probe
             try:
                 async with timeout(remaining):
                     sample = await capture(deadline)
@@ -249,36 +290,81 @@ class WaitPace:
                 break
             if monotonic() >= deadline:
                 break
-            elif sample is None:
-                next_poll = (
-                    regular_first_poll if strong_only else monotonic() + WAIT_POLL_S
-                )
-                continue
-            else:
+            elif sample is not None:
                 evidence = self.action_effect_sample
-                self._observe_action_effect(sample)
-                reference = baseline
-                if recovery_origin is not None and self.action_effect_sample is None:
-                    reference = recovery_origin
+                if accelerated_probe:
+                    change = classify_wait_change(baseline, sample, strong_only=True)
+                    if change is VisualChange.STRONG:
+                        self._observe_action_effect(sample)
                 else:
-                    pass
-                change = classify_wait_change(reference, sample)
-                confirms_progress = (
+                    self._observe_action_effect(sample)
+                    reference = baseline
+                    if (
+                        recovery_origin is not None
+                        and self.action_effect_sample is None
+                    ):
+                        reference = recovery_origin
+                    else:
+                        pass
+                    change = classify_wait_change(
+                        reference, sample, strong_only=strong_only
+                    )
+                confirms_existing_progress = (
                     change is VisualChange.STRONG
                     and evidence is not None
                     and (
                         evidence is baseline
-                        or classify_wait_change(evidence, sample) is VisualChange.STRONG
+                        or classify_wait_change(
+                            evidence, sample, strong_only=strong_only
+                        )
+                        is VisualChange.STRONG
                     )
                     and (
                         not self.effect_needs_spatial_change
                         or spatial_visual_change(evidence, sample)
                     )
                 )
+                confirms_first_late_progress = (
+                    post_action_surface is None
+                    and self.action_surface is not None
+                    and self.action_surface == self.surface
+                    and not self.action_pending
+                    and evidence is None
+                    and change is VisualChange.STRONG
+                    and (
+                        (
+                            self.action_effect_sample is sample
+                            if self.action_origin is baseline
+                            else action_visual_effect(
+                                baseline, sample, self.action_region
+                            )
+                        )
+                        or spatial_visual_change(baseline, sample)
+                    )
+                )
+                confirms_progress = (
+                    confirms_existing_progress or confirms_first_late_progress
+                )
             now = monotonic()
-            next_poll = regular_first_poll if strong_only else now + WAIT_POLL_S
+            if accelerated_probe and now + CREDIT_TOLERANCE_S < first_poll:
+                next_poll = first_poll
+            elif accelerated_probe and fast_probe_pending:
+                next_poll = (
+                    regular_first_poll
+                    if now + CREDIT_TOLERANCE_S < regular_first_poll
+                    else now + WAIT_POLL_S
+                )
+                fast_probe_pending = False
+            else:
+                next_poll = (
+                    regular_first_poll
+                    if strong_only and not accelerated_probe
+                    else now + WAIT_POLL_S
+                )
             if now >= deadline:
                 break
+            elif sample is None:
+                continue
             elif change is VisualChange.UNCHANGED or (
                 strong_only and change is VisualChange.WEAK
             ):
@@ -304,6 +390,8 @@ class WaitPace:
                 if coalesce_weak
                 else credit_available_at
             )
+            if protect_decision_budget and not use_progress_credit:
+                release_at = max(release_at, deadline)
             if use_progress_credit or (
                 now + CREDIT_TOLERANCE_S >= release_at
                 and (

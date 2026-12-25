@@ -381,6 +381,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if review_enabled and step == 1 and previous_shot is not None
                     else None
                 )
+                observed_at = None
                 if MACOS:
                     self.image_size = fence.image_size
                     screenshot_task = asyncio.create_task(
@@ -447,9 +448,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     ):
                         shot = pending[1].data
+                        observed_at = pending[0].started_at
                     elif settled_shot is not None and self.page is settled_page:
                         shot = settled_shot
                     else:
+                        observed_at = monotonic() if wait_pace is not None else None
                         shot = await self.screenshot()
                 if MACOS or CLIENT:
                     # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
@@ -768,7 +771,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pass
                 if wait_pace is not None:
                     wait_pace.decision(
-                        decision_surface, sample, remaining_steps=MAX_STEPS - step - 1
+                        decision_surface,
+                        sample,
+                        remaining_steps=MAX_STEPS - step - 1,
+                        observed_at=observed_at,
                     )
                 async with aclosing(self.until_lost(response)) as stream:
                     async for action, call in stream:

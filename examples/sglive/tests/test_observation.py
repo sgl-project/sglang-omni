@@ -103,15 +103,46 @@ def virtual_clock(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("case", "initial_capture_s", "remaining_steps", "expected_probes_s"),
+    (
+        "case",
+        "initial_capture_s",
+        "remaining_steps",
+        "observation_age_s",
+        "zero_pressure",
+        "expected_probes_s",
+    ),
     [
-        ("strong", 0.0, 24, [0.12]),
-        ("weak-only", 0.30, 24, [0.12, 0.24]),
-        ("unchanged", 0.0, 24, [0.12, 0.24]),
-        ("unavailable", 0.0, 24, [0.12, 0.24]),
-        ("credit-limited", 0.0, 13, [0.12, 0.24]),
-        ("slow-weak", 0.20, 24, [0.12, 0.32]),
-        ("late-start", 0.20, 24, [0.27]),
+        ("strong", 0.0, 24, 0.0, False, [0.12]),
+        ("weak-only", 0.30, 24, 0.0, False, [0.12, 0.24]),
+        ("unchanged", 0.0, 24, 0.0, False, [0.12, 0.24]),
+        ("unavailable", 0.0, 24, 0.0, False, [0.12, 0.24]),
+        ("credit-limited", 0.0, 13, 0.0, False, [0.12, 0.24]),
+        ("slow-weak", 0.20, 24, 0.0, False, [0.12, 0.32]),
+        ("late-start", 0.20, 24, 0.0, False, [0.27]),
+        pytest.param("strong", 0.0, 24, 0.0, True, [0.12], id="new-zero"),
+        pytest.param("strong", 0.0, 24, 0.04, True, [0.08], id="fresh-zero"),
+        pytest.param("strong", 0.0, 24, 0.20, True, [0], id="aged-zero"),
+        pytest.param("weak-only", 0.0, 24, 0.04, True, [0.08, 0.12], id="zero-weak"),
+        pytest.param("strong", 0.0, 24, 0.20, False, [0], id="aged-after-weak"),
+        pytest.param(
+            "weak-only", 0.30, 24, 0.20, False, [0, 0.12, 0.24], id="aged-weak"
+        ),
+        pytest.param(
+            "unchanged", 0.30, 24, 0.20, False, [0, 0.12, 0.24], id="aged-quiet"
+        ),
+        pytest.param(
+            "unavailable", 0.30, 24, 0.20, False, [0, 0.12, 0.24], id="aged-unavailable"
+        ),
+        pytest.param(
+            "credit-limited", 0.0, 13, 0.20, False, [0, 0.12, 0.24], id="aged-credit"
+        ),
+        pytest.param(
+            "slow-weak", 0.30, 24, 0.20, False, [0, 0.24], id="aged-slow-fast"
+        ),
+        pytest.param("slow-weak", 0.0, 24, 0.20, True, [0, 0.40], id="aged-slow-zero"),
+        pytest.param(
+            "higher-pressure", 0.0, 24, 0.20, False, [0.48], id="higher-pressure"
+        ),
     ],
 )
 def test_first_weak_backoff_allows_one_strong_only_probe(
@@ -120,6 +151,8 @@ def test_first_weak_backoff_allows_one_strong_only_probe(
     case,
     initial_capture_s,
     remaining_steps,
+    observation_age_s,
+    zero_pressure,
     expected_probes_s,
 ):
     now, advance = virtual_clock
@@ -133,18 +166,27 @@ def test_first_weak_backoff_allows_one_strong_only_probe(
 
     async def run():
         pacing = wait.WaitPace()
-        pacing.decision("tab", before, remaining_steps=24)
+        if not zero_pressure:
+            pacing.decision("tab", before, remaining_steps=24)
 
-        async def first_capture(deadline):
-            assert now() == pytest.approx(0.12)
-            await advance(initial_capture_s)
-            return weak
+            async def first_capture(deadline):
+                assert now() == pytest.approx(0.12)
+                await advance(initial_capture_s)
+                return weak
 
-        assert await pacing.wait(first_capture) is weak
-        assert pacing.last_wake_change is VisualChange.WEAK and pacing.pressure == 1
+            assert await pacing.wait(first_capture) is weak
+            assert pacing.last_wake_change is VisualChange.WEAK and pacing.pressure == 1
         previous_debt_s = pacing.episode_saved_wait_s
-        assert previous_debt_s == pytest.approx(1.5 - now())
-        pacing.decision("tab", weak, remaining_steps=remaining_steps)
+        assert previous_debt_s == pytest.approx(0 if zero_pressure else 1.5 - now())
+        if case == "higher-pressure":
+            pacing.pressure = 2
+        if observation_age_s or zero_pressure:
+            pacing.decision(
+                "tab", weak, remaining_steps=remaining_steps, observed_at=now()
+            )
+            await advance(observation_age_s)
+        else:
+            pacing.decision("tab", weak, remaining_steps=remaining_steps)
         entered = now()
         probe_times = []
         release_frame = (
@@ -157,15 +199,32 @@ def test_first_weak_backoff_allows_one_strong_only_probe(
             "unavailable": None,
             "credit-limited": ScreenSample(strong.data),
         }.get(case, release_frame)
+        classifications = []
+
+        def classify_probe(before, after, *, strong_only=False):
+            classifications.append(strong_only)
+            return classify_wait_change(before, after, strong_only=strong_only)
+
+        monkeypatch.setattr(wait, "classify_wait_change", classify_probe)
 
         async def second_capture(deadline):
             probe_times.append(now() - entered)
-            assert pacing.pressure == 1 and pacing.baseline is weak
+            assert pacing.pressure == (
+                2 if case == "higher-pressure" else int(not zero_pressure)
+            )
+            assert pacing.baseline is weak
             assert pacing.episode_saved_wait_s == previous_debt_s
             assert pacing.last_wake_change is None and not pacing.progress_credit
             if len(probe_times) == 1:
                 if case == "slow-weak":
                     await advance(0.20)
+                return first_sample
+            if (
+                observation_age_s
+                and case in ("weak-only", "unchanged", "unavailable")
+                and not zero_pressure
+                and len(probe_times) == 2
+            ):
                 return first_sample
             return release_frame
 
@@ -176,8 +235,15 @@ def test_first_weak_backoff_allows_one_strong_only_probe(
             monkeypatch.setattr(wait, "sleep", delayed_sleep)
         assert await pacing.wait(second_capture) is release_frame
         assert probe_times == pytest.approx(expected_probes_s)
+        if observation_age_s and case != "higher-pressure" and first_sample is not None:
+            assert classifications[0]
+        elif zero_pressure and not observation_age_s:
+            assert classifications == [False]
         assert pacing.last_wake_change is classify_wait_change(weak, release_frame)
-        assert pacing.pressure == 2 and not pacing.progress_credit
+        assert pacing.pressure == (
+            3 if case == "higher-pressure" else 1 if zero_pressure else 2
+        )
+        assert not pacing.progress_credit
         elapsed_s = now() - entered
         assert elapsed_s == pytest.approx(expected_probes_s[-1])
         assert pacing.episode_saved_wait_s == pytest.approx(
@@ -185,7 +251,7 @@ def test_first_weak_backoff_allows_one_strong_only_probe(
         )
         assert pacing.saved_wait_s == pacing.episode_saved_wait_s
 
-        if case == "weak-only":
+        if case == "weak-only" and not observation_age_s:
             pacing.decision("tab", other_weak, remaining_steps=24)
             entered = now()
 
@@ -393,11 +459,12 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
             return next(probes)
 
         options = {"post_action_surface": "tab"} if mixed_reply else {}
-        assert await pacing.wait(capture, **options) is delayed
+        released = await pacing.wait(capture, **options)
+        assert released is (delayed if mixed_reply else immediate)
         expected = (
             [0, 0.15, 0.35]
             if immediate_progress
-            else [0, 0.15, 0.35, 0.55] if mixed_reply else [0.12, 0.32, 0.52]
+            else [0, 0.15, 0.35, 0.55] if mixed_reply else [0.12]
         )
         assert starts == pytest.approx(expected)
         assert pacing.pressure == 1
@@ -406,7 +473,7 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
         assert pacing.action_effect_sample is None
         assert pacing.last_wake_change is VisualChange.STRONG
 
-        pacing.decision("tab", delayed, remaining_steps=2)
+        pacing.decision("tab", released, remaining_steps=2)
         entered = now()
 
         async def unrelated_change(deadline):
@@ -419,35 +486,43 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
 
 
 @pytest.mark.parametrize(
-    ("update_s", "reply_s", "ready_s", "refresh_reply"),
+    ("update_s", "reply_s", "ready_s", "refresh_reply", "adaptive"),
     [
-        (0.1, 1.6, 68, None),
-        (2.5, 0.3, 40, None),
-        (1, 0.3, 26.5, "mixed"),
-        (1, 0.3, 19, "separate"),
-        (1, 0.3, 26.5, "separate"),
-        (1, 0.3, 26.5, "alternating"),
-        (1, 0.3, 26.5, "local-mixed"),
-        (1, 0.3, 26.5, "local-separate"),
-        (1, 0.3, 26.5, "background-separate"),
-        (0.3, 0.3, 26.5, "structured-periodic"),
-        (1.0, 0.3, 26.5, "structured-random"),
-    ],
-    ids=[
-        "continuous-68s",
-        "upload-40s",
-        "mixed-refresh",
-        "separate-refresh-19s",
-        "separate-refresh-26.5s",
-        "alternating-refresh",
-        "local-feedback-mixed",
-        "local-feedback-separate",
-        "background-animation-separate",
-        "structured-periodic",
-        "structured-random",
+        pytest.param(*scenario, adaptive, id=f"{mode}-{name}")
+        for name, scenario in [
+            ("continuous-68s", (0.1, 1.6, 68, None)),
+            ("upload-40s", (2.5, 0.3, 40, None)),
+            ("mixed-refresh", (1, 0.3, 26.5, "mixed")),
+            ("separate-refresh-19s", (1, 0.3, 19, "separate")),
+            ("separate-refresh-26.5s", (1, 0.3, 26.5, "separate")),
+            ("alternating-refresh", (1, 0.3, 26.5, "alternating")),
+            ("local-feedback-mixed", (1, 0.3, 26.5, "local-mixed")),
+            ("local-feedback-separate", (1, 0.3, 26.5, "local-separate")),
+            ("background-animation-separate", (1, 0.3, 26.5, "background-separate")),
+            ("structured-periodic", (0.3, 0.3, 26.5, "structured-periodic")),
+            ("structured-random", (1.0, 0.3, 26.5, "structured-random")),
+        ]
+        for adaptive, mode in ((False, "fixed"), (True, "adaptive"))
+    ]
+    + [
+        pytest.param(
+            0.3,
+            0.22,
+            26.65,
+            "structured-periodic-late",
+            True,
+            id="adaptive-structured-periodic-late",
+        ),
+        pytest.param(
+            1.0,
+            0.18,
+            26.75,
+            "structured-random-early",
+            True,
+            id="adaptive-structured-random-late",
+        ),
     ],
 )
-@pytest.mark.parametrize("adaptive", [False, True], ids=["fixed", "adaptive"])
 def test_long_wait_task_finishes_within_25_steps(
     virtual_clock, update_s, reply_s, ready_s, refresh_reply, adaptive
 ):
@@ -459,7 +534,12 @@ def test_long_wait_task_finishes_within_25_steps(
     probe_times = []
     local_feedback = refresh_reply in ("local-mixed", "local-separate")
     background_animation = refresh_reply == "background-separate"
-    structured_animation = refresh_reply in ("structured-periodic", "structured-random")
+    structured_animation = refresh_reply in (
+        "structured-periodic",
+        "structured-periodic-late",
+        "structured-random",
+        "structured-random-early",
+    )
     loading = [loading_frame(shade) for shade in (20, 65, 110, 155)]
     assert all(
         not spatial_visual_change(loading[index - 1], frame)
@@ -486,7 +566,7 @@ def test_long_wait_task_finishes_within_25_steps(
             return loading[int(now() / update_s) % len(loading)]
         elif structured_animation:
             phase = int(now() / update_s)
-            if refresh_reply == "structured-periodic":
+            if refresh_reply in ("structured-periodic", "structured-periodic-late"):
                 return structured_loading_frame(phase % 4, nonrepeating=False)
             else:
                 return structured_loading_frame(phase, nonrepeating=True)
@@ -507,6 +587,7 @@ def test_long_wait_task_finishes_within_25_steps(
         clicked = False
         awaiting_wait_reply = False
         fast_waits = credit_delayed_waits = 0
+        ready_wait_remaining = None
         for step in range(1, 26):
             ready = frame is actionable
             if adaptive:
@@ -517,6 +598,10 @@ def test_long_wait_task_finishes_within_25_steps(
             if clicked:
                 if adaptive and refresh_reply:
                     assert fast_waits and credit_delayed_waits
+                if refresh_reply == "structured-periodic-late":
+                    assert ready_wait_remaining == 3
+                elif refresh_reply == "structured-random-early":
+                    assert ready_wait_remaining == 2
                 return step  # DONE consumes a model decision.
             if ready:
                 clicked = True
@@ -526,11 +611,15 @@ def test_long_wait_task_finishes_within_25_steps(
             mixed_reply = not awaiting_wait_reply and (
                 refresh_reply in ("mixed", "local-mixed")
                 or (refresh_reply == "alternating" and refreshes % 2 == 0)
+                or (refresh_reply == "structured-random-early" and refreshes == 0)
             )
             if refresh_reply and not awaiting_wait_reply:
                 refreshes += 1
                 if adaptive:
-                    if refresh_reply == "structured-random":
+                    if refresh_reply in (
+                        "structured-random",
+                        "structured-random-early",
+                    ):
                         pacing.action_succeeded(origin=None, surface="tab")
                     else:
                         pacing.action_succeeded(
@@ -549,6 +638,8 @@ def test_long_wait_task_finishes_within_25_steps(
                 options = {"post_action_surface": "tab"} if mixed_reply else {}
                 released = await pacing.wait(capture, **options)
                 elapsed = now() - entered
+                if released is actionable:
+                    ready_wait_remaining = 25 - step
                 assert (
                     pacing.episode_saved_wait_s <= max(previous_debt_s, limit_s) + 1e-9
                 )
@@ -601,6 +692,74 @@ def test_long_wait_task_finishes_within_25_steps(
         pytest.fail(f"25 decisions exhausted at {now():.2f}s")
 
     assert asyncio.run(run()) <= 25
+
+
+@pytest.mark.parametrize(
+    ("remaining_steps", "ready_s", "expected_s", "releases", "context"),
+    [
+        (2, 1.65, 1.72, True, "same"),
+        (3, 3.25, 3.32, True, "same"),
+        (2, None, 3.5, False, "same"),
+        (3, None, 3.5, False, "same"),
+        (1, 1.65, 1.72, True, "same"),
+        (4, None, 2.0, False, "same"),
+        (2, None, 2.0, False, "none"),
+        (2, None, 2.0, False, "other"),
+        (2, None, 2.0, False, "credit"),
+        (2, None, 3.5, False, "mixed"),
+    ],
+)
+def test_low_budget_wait_bounds_ambient_wakes_and_repays_debt(
+    virtual_clock, remaining_steps, ready_s, expected_s, releases, context
+):
+    now, _ = virtual_clock
+    baseline = structured_loading_frame(0, nonrepeating=True)
+    ambient = structured_loading_frame(1, nonrepeating=True)
+    ready = page_frame(2)
+    assert classify_wait_change(baseline, ambient) is VisualChange.STRONG
+    assert not spatial_visual_change(baseline, ambient)
+    assert spatial_visual_change(baseline, ready)
+
+    async def run():
+        pacing = wait.WaitPace(pressure=3, episode_saved_wait_s=3.0, saved_wait_s=0.5)
+        pacing.decision("tab", baseline, remaining_steps=remaining_steps)
+        if context != "none":
+            pacing.action_succeeded(
+                origin=baseline, surface="other" if context == "other" else "tab"
+            )
+        if context != "mixed":
+            pacing.decision("tab", baseline, remaining_steps=remaining_steps)
+        pacing.progress_credit = context == "credit"
+        entered, captures = now(), []
+
+        async def capture(deadline):
+            assert now() < deadline
+            assert pacing.episode_saved_wait_s == 3.0
+            if context == "mixed" and not captures:
+                sample = baseline
+            elif context == "credit":
+                sample = baseline
+            else:
+                sample = (
+                    ready
+                    if ready_s is not None and now() - entered >= ready_s
+                    else ambient
+                )
+            captures.append((now() - entered, sample))
+            return sample
+
+        options = {"post_action_surface": "tab"} if context == "mixed" else {}
+        released = await pacing.wait(capture, **options)
+        assert released is (ready if releases else None)
+        assert now() - entered == pytest.approx(expected_s)
+        if releases:
+            assert released is captures[-1][1]
+            assert pacing.episode_saved_wait_s == 0
+        else:
+            assert pacing.episode_saved_wait_s == pytest.approx(3 + 1.5 - expected_s)
+            assert pacing.saved_wait_s == pytest.approx(max(0, 0.5 + 1.5 - expected_s))
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
@@ -872,23 +1031,25 @@ def test_mixed_wait_uses_only_the_last_action_origin(
 
 
 @pytest.mark.parametrize(
-    ("entered", "settle_until", "ready_at", "expected"),
+    ("entered", "settle_until", "ready_at", "expected", "observed_at"),
     [
-        (0.0, 0.4, 0.0, 0.4),
-        (0.25, 0.4, 0.0, 0.4),
-        (0.6, 0.4, 0.0, 0.72),
-        (0.0, 0.4, 0.7, 0.8),
+        (0.0, 0.4, 0.0, 0.4, None),
+        (0.25, 0.4, 0.0, 0.4, None),
+        (0.6, 0.4, 0.0, 0.72, None),
+        (0.0, 0.4, 0.7, 0.8, None),
+        (0.0, 0.4, 0.0, 0.4, -1.0),
     ],
 )
 def test_mixed_wait_overlaps_settle_without_releasing_early(
-    virtual_clock, entered, settle_until, ready_at, expected
+    virtual_clock, entered, settle_until, ready_at, expected, observed_at
 ):
     now, advance = virtual_clock
     before, ready = plain_frame(0), plain_frame(255)
 
     async def run():
         pacing = wait.WaitPace(progress_credit=True)
-        pacing.decision("tab", before, remaining_steps=24)
+        timing = {"observed_at": observed_at} if observed_at is not None else {}
+        pacing.decision("tab", before, remaining_steps=24, **timing)
         pacing.action_succeeded(origin=before, surface="tab")
         await advance(entered)
         captures = []
@@ -921,12 +1082,90 @@ def test_mixed_wait_overlaps_settle_without_releasing_early(
         ("pure", "full-page"),
         ("pure", "full-page-no-origin"),
         ("pure", "remote-no-origin"),
+        ("pure-late", "local"),
+        ("pure-late", "keyboard"),
+        ("pure-late", "remote"),
+        ("pure-provisional", "local"),
+        ("pure-provisional-aged", "local"),
     ],
 )
 def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
-    virtual_clock, reply, action_kind
+    virtual_clock, monkeypatch, reply, action_kind
 ):
-    now, _ = virtual_clock
+    now, advance = virtual_clock
+    if reply in ("pure-late", "pure-provisional", "pure-provisional-aged"):
+        provisional_case = reply != "pure-late"
+        aged = reply == "pure-provisional-aged"
+        before = plain_frame(20)
+        provisional = box_frame(20, TILE, (100, 100, 100))
+        ready = box_frame(20, TILE, (230, 230, 230))
+        region = {
+            "local": CENTER_REGION,
+            "keyboard": None,
+            "remote": (0.75, 0.15, 0.95, 0.65),
+        }[action_kind]
+        assert spatial_visual_change(before, ready)
+        assert action_visual_effect(before, ready, region) is (action_kind == "local")
+        origin = before if provisional_case else with_ticker(before, 150)
+        effect_references = []
+
+        def effect(reference, sample, action_region):
+            effect_references.append(reference)
+            return action_visual_effect(reference, sample, action_region)
+
+        monkeypatch.setattr(wait, "action_visual_effect", effect)
+
+        async def run_late():
+            pacing = wait.WaitPace(pressure=3, episode_saved_wait_s=3)
+            pacing.decision("tab", before, remaining_steps=1)
+            pacing.action_succeeded(region, origin=origin, surface="tab")
+            baseline = provisional if provisional_case else before
+            pacing.decision("tab", baseline, remaining_steps=1)
+            assert pacing.action_effect_sample is (
+                provisional if provisional_case else None
+            )
+            checks = []
+            if aged:
+                baseline = with_ticker(provisional, 150)
+                pacing.decision("tab", baseline, remaining_steps=1, observed_at=now())
+                await advance(0.20)
+                pacing.pressure = 0
+
+                def classify_probe(before, after, *, strong_only=False):
+                    checks.append((before, after, strong_only))
+                    return classify_wait_change(before, after, strong_only=strong_only)
+
+                monkeypatch.setattr(wait, "classify_wait_change", classify_probe)
+            entered, captures = now(), []
+
+            async def capture(deadline):
+                assert now() < deadline
+                assert pacing.episode_saved_wait_s == 3
+                sample = (
+                    baseline
+                    if provisional_case and not aged and not captures
+                    else ready
+                )
+                captures.append(now() - entered)
+                return sample
+
+            assert await pacing.wait(capture) is ready
+            assert captures == pytest.approx(
+                [0] if aged else [0.12, 0.32] if provisional_case else [0.12]
+            )
+            assert pacing.episode_saved_wait_s == 0 and not pacing.progress_credit
+            assert pacing.last_wake_change is VisualChange.STRONG
+            if reply == "pure-late":
+                assert any(reference is before for reference in effect_references)
+            if aged:
+                assert any(
+                    first is provisional and second is ready
+                    for first, second, _ in checks
+                )
+                assert all(strong_only for _, _, strong_only in checks)
+
+        asyncio.run(run_late())
+        return
     if action_kind in ("full-page", "full-page-no-origin", "remote-no-origin"):
         pages = (
             [box_frame(20, (78, 15, 115, 50), (shade,) * 3) for shade in (40, 130, 240)]
