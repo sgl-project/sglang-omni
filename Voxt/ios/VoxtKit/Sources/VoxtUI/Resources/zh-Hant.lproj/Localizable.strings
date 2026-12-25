@@ -234,6 +234,7 @@
 "Connected successfully." = "連線成功。";
 "Connected with %@ (%d ms)." = "已透過 %@ 連線（%d ms）。";
 "Connecting…" = "正在連線…";
+"Connection succeeded. Save these updated settings?" = "連線測試通過，是否儲存剛修改的設定？";
 "Content" = "匯出內容";
 "Continue" = "繼續";
 "Continues in background if you switch tabs" = "切換頁面或切至背景仍會繼續完成";
@@ -624,6 +625,7 @@
 "Not installed" = "未安裝";
 "Not loaded" = "未載入";
 "Not managed by an organization. Settings stay on this device and iCloud." = "未綁定企業原則，所有設定儲存在本機和 iCloud。";
+"Not now" = "暫不儲存";
 "Not ready: %@" = "尚未就緒：%@";
 "Not sent" = "未傳送";
 "Not signed in" = "未登入";
@@ -808,6 +810,7 @@
 "Same as this iPhone" = "與此 iPhone 相同";
 "Save" = "儲存";
 "Save as" = "儲存方式";
+"Save changes?" = "儲存變更？";
 "Save label" = "儲存標籤";
 "Save settings" = "儲存設定";
 "Save summaries and action items as issues or docs" = "將總結與待辦儲存為任務或文件";

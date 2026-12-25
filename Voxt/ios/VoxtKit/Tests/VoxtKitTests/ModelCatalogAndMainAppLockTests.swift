@@ -326,9 +326,9 @@ import VoxtBridge
         )
     }
 
-    @Test @MainActor func validatedConnectionTestPersistsDraftWithoutOverwritingOnFailure() {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-deepseek-persist-\(UUID().uuidString)")
-        let suite = "voxt.deepseek.persist.\(UUID().uuidString)"
+    @Test @MainActor func testConnectionNeverSilentlyWritesAndOnlyPromptsWhenUnsavedDraftSucceeds() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-deepseek-prompt-\(UUID().uuidString)")
+        let suite = "voxt.deepseek.prompt.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer {
             defaults.removePersistentDomain(forName: suite)
@@ -355,8 +355,8 @@ import VoxtBridge
         model.settings.languageModel = .init(preset: "deepseek", model: "deepseek-v4-pro")
         model.settings.savedLanguageModels = [SavedProviderProfile(id: "deepseek", model: "deepseek-v4-pro")]
 
-        // Failed test must NEVER overwrite existing Keychain credential.
-        let failErr = ProviderAccountDetailView.persistValidatedDraftIfNeeded(
+        // 1. Failed test with changed draft: no prompt, Keychain untouched.
+        let promptOnFail = ProviderAccountDetailView.shouldPromptToSaveAfterTest(
             testSucceeded: false,
             providersLocked: false,
             model: model,
@@ -371,11 +371,30 @@ import VoxtBridge
             isCustom: false,
             keyOptional: false
         )
-        #expect(failErr == nil)
+        #expect(promptOnFail == false)
         #expect(keys.key(KeyAccount.languageModel("deepseek")) == "sk-old-invalid")
 
-        // Successful test MUST persist the tested draft immediately so Home uses the exact validated key.
-        let okErr = ProviderAccountDetailView.persistValidatedDraftIfNeeded(
+        // 2. Passing test with unchanged draft: no noisy alert, Keychain untouched.
+        let promptWhenUnchanged = ProviderAccountDetailView.shouldPromptToSaveAfterTest(
+            testSucceeded: true,
+            providersLocked: false,
+            model: model,
+            account: account,
+            label: "Personal",
+            apiKey: "sk-old-invalid",
+            llmBaseURL: "",
+            speechEndpoint: "",
+            appID: "",
+            supportsSpeech: false,
+            supportsLanguage: true,
+            isCustom: false,
+            keyOptional: false
+        )
+        #expect(promptWhenUnchanged == false)
+        #expect(keys.key(KeyAccount.languageModel("deepseek")) == "sk-old-invalid")
+
+        // 3. Passing test with changed draft: prompts user, and STILL does not silently write Keychain.
+        let promptWhenChanged = ProviderAccountDetailView.shouldPromptToSaveAfterTest(
             testSucceeded: true,
             providersLocked: false,
             model: model,
@@ -390,8 +409,18 @@ import VoxtBridge
             isCustom: false,
             keyOptional: false
         )
-        #expect(okErr == nil)
-        #expect(keys.key(KeyAccount.languageModel("deepseek")) == "sk-new-valid")
-        #expect(model.settings.languageModel.provider(keys: keys).key == "sk-new-valid")
+        #expect(promptWhenChanged == true)
+        #expect(keys.key(KeyAccount.languageModel("deepseek")) == "sk-old-invalid")
+        #expect(model.settings.languageModel.provider(keys: keys).key == "sk-old-invalid")
+
+        // 4. Structural guard: silent auto-save helper must stay removed.
+        let testFile = URL(fileURLWithPath: #filePath)
+        let hubURL = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxtUI/ProvidersHubView.swift")
+        let source = try String(contentsOf: hubURL, encoding: .utf8)
+        #expect(!source.contains("persistValidatedDraftIfNeeded"))
     }
 }

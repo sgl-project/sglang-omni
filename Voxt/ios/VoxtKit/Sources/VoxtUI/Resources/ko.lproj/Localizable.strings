@@ -234,6 +234,7 @@
 "Connected successfully." = "연결되었습니다.";
 "Connected with %@ (%d ms)." = "%@로 연결됨(%d ms).";
 "Connecting…" = "연결 중…";
+"Connection succeeded. Save these updated settings?" = "연결 테스트에 성공했습니다. 변경한 설정을 저장할까요?";
 "Content" = "콘텐츠";
 "Continue" = "계속";
 "Continues in background if you switch tabs" = "탭을 전환해도 백그라운드에서 계속 진행됩니다";
@@ -624,6 +625,7 @@
 "Not installed" = "설치되지 않음";
 "Not loaded" = "로드되지 않음";
 "Not managed by an organization. Settings stay on this device and iCloud." = "Not managed by an organization. Settings stay on this device and iCloud.";
+"Not now" = "나중에";
 "Not ready: %@" = "준비되지 않음: %@";
 "Not sent" = "전송되지 않음";
 "Not signed in" = "로그인되지 않음";
@@ -808,6 +810,7 @@
 "Same as this iPhone" = "이 iPhone과 동일";
 "Save" = "저장";
 "Save as" = "저장 방식";
+"Save changes?" = "변경 사항을 저장할까요?";
 "Save label" = "라벨 저장";
 "Save settings" = "저장 설정";
 "Save summaries and action items as issues or docs" = "요약과 할 일을 이슈 또는 문서로 저장";

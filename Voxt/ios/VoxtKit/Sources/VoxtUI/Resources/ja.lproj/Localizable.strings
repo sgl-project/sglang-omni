@@ -234,6 +234,7 @@
 "Connected successfully." = "接続しました。";
 "Connected with %@ (%d ms)." = "%@ で接続しました（%d ms）。";
 "Connecting…" = "接続中…";
+"Connection succeeded. Save these updated settings?" = "接続テストに成功しました。変更した設定を保存しますか？";
 "Content" = "内容";
 "Continue" = "続ける";
 "Continues in background if you switch tabs" = "タブを切り替えてもバックグラウンドで続行します";
@@ -624,6 +625,7 @@
 "Not installed" = "未インストール";
 "Not loaded" = "未読み込み";
 "Not managed by an organization. Settings stay on this device and iCloud." = "組織管理なし。設定はこの端末とiCloudに保存されます。";
+"Not now" = "今は保存しない";
 "Not ready: %@" = "使用できません：%@";
 "Not sent" = "未送信";
 "Not signed in" = "未サインイン";
@@ -808,6 +810,7 @@
 "Same as this iPhone" = "この iPhone と同じ";
 "Save" = "保存";
 "Save as" = "保存方法";
+"Save changes?" = "変更を保存しますか？";
 "Save label" = "ラベルを保存";
 "Save settings" = "保存設定";
 "Save summaries and action items as issues or docs" = "まとめとアクション項目を課題やドキュメントとして保存";

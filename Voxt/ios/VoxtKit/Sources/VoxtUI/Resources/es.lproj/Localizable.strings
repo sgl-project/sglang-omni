@@ -234,6 +234,7 @@
 "Connected successfully." = "Conectado correctamente.";
 "Connected with %@ (%d ms)." = "Conectado con %@ (%d ms).";
 "Connecting…" = "Conectando…";
+"Connection succeeded. Save these updated settings?" = "Conexión correcta. ¿Guardar estos ajustes actualizados?";
 "Content" = "Contenido";
 "Continue" = "Continuar";
 "Continues in background if you switch tabs" = "Continúa en segundo plano si cambias de pestaña";
@@ -624,6 +625,7 @@
 "Not installed" = "No instalado";
 "Not loaded" = "No cargado";
 "Not managed by an organization. Settings stay on this device and iCloud." = "Not managed by an organization. Settings stay on this device and iCloud.";
+"Not now" = "Ahora no";
 "Not ready: %@" = "Aún no está listo: %@";
 "Not sent" = "No enviado";
 "Not signed in" = "Sin sesión iniciada";
@@ -808,6 +810,7 @@
 "Same as this iPhone" = "Igual que este iPhone";
 "Save" = "Guardar";
 "Save as" = "Guardar como";
+"Save changes?" = "¿Guardar cambios?";
 "Save label" = "Guardar etiqueta";
 "Save settings" = "Ajustes de guardado";
 "Save summaries and action items as issues or docs" = "Guarda resúmenes y tareas como incidencias o documentos";
