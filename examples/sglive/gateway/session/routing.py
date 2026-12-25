@@ -26,6 +26,7 @@ from gateway.router import (
     shortcut_key,
 )
 from gateway.session.front import REQUEST_ID, valid_request_id
+from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind
 from gateway.session.options import (
     EXECUTOR_MODEL,
@@ -39,13 +40,16 @@ from gateway.session.options import (
 from gateway.session.phrases import (
     DICTATION_MENTION,
     DICTATION_OFF,
+    PROGRESS_QUESTION,
     QUESTION_FILLER,
     YES_WORDS,
     is_stop,
     match_dictation_start,
 )
+from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
 from gateway.session.speech import VAD_EARLY_S
+from gateway.session.tts import EventBroadcaster
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
@@ -71,8 +75,27 @@ def error_code(error: Exception) -> str:
 class Routing:
     """The part of the gateway that turns words into a task, a key press or dictation."""
 
+    broadcast: EventBroadcaster
+    listen_ahead: ListenAhead | None
+    speech: list[bytes]
+    pending: asyncio.Task | None
+    held_progress: TaskProgress | None
+    task_progress: TaskProgress | None
+    current_progress: CurrentProgress
+    track_progress: bool
+
     def start_text(self, text: str, received: float, request_id: object = None) -> None:
         request_id = valid_request_id(request_id)
+        if (
+            request_id is None
+            and (self.pending or self.speech)
+            and self.current_progress() is not None
+            and PROGRESS_QUESTION.fullmatch(text)
+        ):
+            # Note (Zihao Wang): replacing a pending transcript could discard a stop before it is recognized.
+            return
+        else:
+            pass
         self.cancel_pending = False
         self.hold()
         self.carried = self.pending_audio = b""
@@ -468,8 +491,14 @@ class Routing:
             from_text = isinstance(utterance, str)
             if CLIENT and not self.tabs.page.ready:
                 raise PlaywrightError("The connected client does not answer calls")
-            if isinstance(utterance, bytes):
+            # Note (Zihao Wang): do not replace a result that arrived during speech with a recognition indicator.
+            if isinstance(utterance, bytes) and (
+                self.held_progress is None
+                or self.held_progress is self.current_progress()
+            ):
                 await self.broadcast({"type": "phase", "phase": "recognizing"})
+            else:
+                pass
             if carried_bytes:
                 text = await self.transcribe_carried(utterance, carried_bytes)
             elif isinstance(utterance, bytes):
@@ -515,6 +544,10 @@ class Routing:
                 }
             )
         finally:
+            if self.task is asyncio.current_task():
+                self.task_progress = None
+            else:
+                pass
             if self.pending is asyncio.current_task() and final.is_set():
                 self.pending = None
                 self.pending_text = None
@@ -535,6 +568,17 @@ class Routing:
     ) -> None:
         stopping = is_stop(text)
         partial = not final.is_set() and not stopping
+        progress = self.held_progress
+        query = (
+            PROGRESS_QUESTION.fullmatch(text)
+            if progress is not None and question_id is None and REQUEST_ID.get() is None
+            else None
+        )
+        if query and self.pending is asyncio.current_task():
+            # Note (Zihao Wang): sending even the first transcript can block. Continued speech still has the full recording in self.speech.
+            self.pending_audio = b""
+        else:
+            pass
         await self.broadcast({"type": "user_text", "text": text, "partial": partial})
         if stopping:
             if not from_text:
@@ -542,6 +586,39 @@ class Routing:
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
+        if query and progress is not None:
+            if self.pending is not asyncio.current_task():
+                return
+            else:
+                pass
+            await final.wait()
+            if self.pending is not asyncio.current_task():
+                return
+            else:
+                pass
+            await self.commit_transcript(text, partial)
+            if self.pending is not asyncio.current_task():
+                return
+            elif self.listen_ahead:
+                self.listen_ahead.reset()
+            else:
+                pass
+            if progress is self.current_progress():
+                await self.broadcast(
+                    {
+                        "type": "assistant_message",
+                        "kind": "progress",
+                        "requested": True,
+                        "text": progress.answer(chinese=bool(query["chinese"])),
+                    }
+                )
+            else:
+                await self.broadcast(
+                    {"type": "ignored", "text": text, "reason": "stale_progress"}
+                )
+            return
+        else:
+            pass
         if self.pending_confirm and not self.pending_confirm.done():
             if question_id is not None:
                 return
@@ -708,6 +785,10 @@ class Routing:
                 previous_memory = deepcopy(self.memory) if look else None
                 self.memory.record(EventKind.INSTRUCTION, text)
                 request_number = self.memory.request_number
+                if look and self.track_progress and REQUEST_ID.get() is None:
+                    self.task_progress = TaskProgress(desktop=DESKTOP)
+                else:
+                    pass
                 if route["action"] == "type_text":
                     self.typed_target = self.request_target
                 else:
@@ -717,11 +798,13 @@ class Routing:
                 )
                 if look:
                     await self.broadcast({"type": "phase", "phase": "observing"})
-                    if draft is not None:
+                    if draft is not None and self.listen_ahead is not None:
                         note = await self.listen_ahead.perform(
                             self.executor, draft, settle=not run
                         )
                         task += note
+                    else:
+                        pass
                     if run:
                         adopted.set()
                         if executor.drafted:

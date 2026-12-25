@@ -1,4 +1,4 @@
-"""Clarification replies resume one owner and never become unrelated actions."""
+"""Dialogue during a task stays with its owner."""
 
 import asyncio
 from array import array
@@ -11,6 +11,8 @@ from gateway import server
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind, SessionMemory
+from gateway.session.progress import TaskProgress
+from gateway.session.tts import speech_text_for_event
 from patching import patch_all
 
 LOUD = array("h", [2000] * 2048).tobytes()
@@ -63,6 +65,206 @@ async def submit_reply(gateway: Gateway, source: str, text: str) -> None:
         await asyncio.sleep(0)
     else:
         await gateway.answer_question(gateway.question_id, text)
+
+
+@pytest.mark.parametrize(
+    ("source", "words", "answer"),
+    [("voice", "做到哪了？", "保存"), ("text", "How far along are you?", "Save")],
+)
+def test_asking_for_progress_keeps_the_task(
+    monkeypatch: pytest.MonkeyPatch, source: str, words: str, answer: str
+) -> None:
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            gateway.task_progress = TaskProgress()
+            router = AsyncMock(
+                side_effect=AssertionError("Progress reached the router")
+            )
+            monkeypatch.setattr(routing, "route_request", router)
+            task, executor = gateway.task, gateway.executor
+            await gateway.on_executor_event(
+                {
+                    "type": "action",
+                    "action_id": 1,
+                    "action": {"action": "click", "element": answer},
+                    "status": "succeeded",
+                    "model_ms": 1,
+                    "prompt_tokens": None,
+                }
+            )
+            await gateway.on_executor_event(
+                {"type": "assistant_message", "kind": "progress", "text": "Saved."}
+            )
+            await gateway.on_executor_event(
+                {"type": "action_feedback", "action_id": 1, "status": "no_effect"}
+            )
+            gateway.broadcast.reset_mock()
+            history = gateway.memory.lines()
+            await asyncio.wait_for(submit_reply(gateway, source, words), 1)
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            (reply,) = [
+                event for event in events if event["type"] == "assistant_message"
+            ]
+            assert reply["requested"] and answer in reply["text"]
+            assert (
+                "未发生变化" if source == "voice" else "No visible change"
+            ) in reply["text"]
+            assert speech_text_for_event(reply) == ("progress", reply["text"])
+            assert not any(
+                event["type"] in ("task", "stopped", "done") for event in events
+            )
+            assert gateway.task is task and not task.done()
+            assert gateway.executor is executor and executor.may_act.is_set()
+            assert gateway.memory.lines() == history
+            router.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["confirmation", "finished", "replacement", "none"])
+def test_progress_waits_for_final_and_stays_with_the_original_task(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            gateway.task_progress = TaskProgress()
+            await gateway.on_executor_event(
+                {
+                    "type": "assistant_message",
+                    "kind": "progress",
+                    "text": "Found the report.",
+                }
+            )
+            gateway.broadcast.reset_mock()
+            gateway.hold()
+            final = asyncio.Event()
+            query = asyncio.create_task(
+                gateway.route_utterance("Any progress?", 0, final)
+            )
+            gateway.pending = query
+            await asyncio.sleep(0)
+            assert not query.done() and not gateway.executor.may_act.is_set()
+            assert gateway.broadcast.await_count == 1
+            if change == "confirmation":
+                gateway.pending_confirm = asyncio.get_running_loop().create_future()
+            elif change == "finished":
+                await gateway.on_executor_event({"type": "done", "answer": "Finished"})
+            elif change == "replacement":
+                gateway.task_progress = TaskProgress()
+            else:
+                pass
+            final.set()
+            await asyncio.wait_for(query, 1)
+            replies = [
+                call.args[0]["text"]
+                for call in gateway.broadcast.await_args_list
+                if call.args[0].get("requested")
+            ]
+            assert replies == (["Found the report."] if change == "none" else [])
+            if change == "confirmation":
+                assert not gateway.pending_confirm.done()
+            else:
+                pass
+            if change != "none":
+                assert gateway.broadcast.await_args.args[0]["type"] == "ignored"
+            else:
+                pass
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("blocked", ["partial", "final", "reply"])
+def test_progress_reply_in_flight_is_not_transcribed_again(
+    monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    """A stalled transcript could prepend the progress question to the next command."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            gateway.task_progress = TaskProgress()
+            sending = asyncio.Event()
+
+            async def slow_send(event: dict[str, str | bool]) -> None:
+                if event["type"] == "user_text":
+                    stage = "partial" if event["partial"] else "final"
+                elif event.get("requested"):
+                    stage = "reply"
+                else:
+                    return
+                if stage == blocked:
+                    sending.set()
+                    await asyncio.Event().wait()
+                else:
+                    pass
+
+            gateway.broadcast.side_effect = slow_send
+            gateway.transcribe = AsyncMock(return_value="做到哪了？")
+            await gateway.on_mic(LOUD)
+            for _ in range(5):
+                await gateway.on_mic(QUIET)
+                if blocked == "partial":
+                    await asyncio.sleep(0)
+                else:
+                    pass
+            query = gateway.pending
+            assert query is not None
+            await asyncio.wait_for(sending.wait(), 1)
+            await gateway.on_mic(LOUD)
+            await asyncio.gather(query, return_exceptions=True)
+            assert query.cancelled() and not gateway.carried_bytes
+            assert not gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("words", ["输入做到哪了？", "Any progress? Open the report."])
+def test_progress_phrase_inside_an_instruction_still_routes(
+    monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            gateway.task_progress = TaskProgress()
+            gateway.tabs = Mock(describe=AsyncMock(return_value="Report"))
+            router = AsyncMock(return_value={"action": "ignore"})
+            monkeypatch.setattr(routing, "route_request", router)
+            await submit_reply(gateway, "text", words)
+            router.assert_awaited_once()
+            assert router.await_args.args[3] == words
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "type", "text": "private"},
+        {"action": "append", "text": "private"},
+        {"action": "goto", "url": "https://example.org/private"},
+        {"action": "select", "option": "private"},
+        {"action": "hold", "key": "ArrowLeft", "ms": 300},
+    ],
+)
+def test_progress_describes_only_the_attempt(
+    action: dict[str, str | int | float]
+) -> None:
+    progress = TaskProgress()
+    progress.record_action(action, action_id=2, status="succeeded")
+    progress.record_action(None, action_id=1, status="no_effect")
+    progress.record_action({"action": "wait"}, action_id=3, status="succeeded")
+    assert "private" not in progress.answer(True) + progress.answer(False)
+    assert "还没确认" in progress.answer(True)
+    assert "unconfirmed" in progress.answer(False)
+
+
+def test_native_progress_after_a_window_switch() -> None:
+    """A skipped click may only have feedback. Its accessibility label can contain user text."""
+    progress = TaskProgress(desktop=True, update="Ready.")
+    progress.record_action(
+        {"action": "click", "element": "private"}, action_id=2, step=1, status="skipped"
+    )
+    progress.record_action(None, action_id=1, status="no_effect")
+    assert progress.answer(True) == "第 2 步 · 点击 屏幕目标 · 已跳过操作"
+    assert progress.answer(False) == "Step 2 · click on screen · Action skipped"
 
 
 @pytest.mark.parametrize("source", ["voice", "text", "browser", "native"])

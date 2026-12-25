@@ -11,12 +11,17 @@ from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import ROOT
+from gateway.session.phrases import PROGRESS_QUESTION
+from gateway.session.progress import CurrentProgress, TaskProgress
 
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
 
 class BarControl:
     """The part of the gateway that runs the status bar."""
+
+    current_progress: CurrentProgress
+    bar_progress: TaskProgress | None
 
     def start_bar(self) -> None:
         args = [sys.executable, "-m", BAR_MODULE]
@@ -66,18 +71,31 @@ class BarControl:
             if self.executor:
                 self.executor.may_act.clear()
         else:
+            self.bar_progress = None
             self.release()
 
     def schedule_bar_command(self, command: str) -> None:
         if command in ("compose", "cancel_compose"):
             if self.desktop_connected and not self.desktop_ending and self.clients:
+                if command == "compose" and not self.composing:
+                    self.bar_progress = self.current_progress()
+                else:
+                    pass
                 self.set_composing(command == "compose")
             return
         asyncio.create_task(self.handle_bar_command(command))
 
     def submit_bar_text(self, text: str) -> None:
         if self.desktop_connected and not self.desktop_ending and self.clients:
-            self.start_text(text, time.perf_counter())
+            # Note (Zihao Wang): the executor can finish while the user is typing in the bar.
+            if (
+                self.bar_progress is None
+                or self.bar_progress is self.current_progress()
+                or not PROGRESS_QUESTION.fullmatch(text)
+            ):
+                self.start_text(text, time.perf_counter())
+            else:
+                pass
             self.set_composing(False)
 
     def submit_bar_reply(self, question_id: int, text: str) -> None:

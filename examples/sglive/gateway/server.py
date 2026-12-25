@@ -406,6 +406,9 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.set_composing(bool(gateway.composing_clients))
         if not gateway.clients:
             gateway.client_process_id = None
+            # Note (Zihao Wang): a route can finish and another client can arrive while TTS shuts down.
+            gateway.track_progress = False
+            gateway.task_progress = None
         else:
             pass
         if DESKTOP:

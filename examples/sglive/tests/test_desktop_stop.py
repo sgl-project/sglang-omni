@@ -5,10 +5,12 @@ import contextlib
 import io
 from array import array
 from dataclasses import dataclass
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
+from gateway.bar.state import Bar, Phase
+from gateway.config import Settings
 from gateway.executor import browser
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
@@ -17,6 +19,8 @@ from gateway.session.gateway import Gateway
 from patching import patch_all, patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
+
+LOUD = array("h", [2000] * 2048).tobytes()
 
 
 @pytest.fixture(autouse=True)
@@ -125,10 +129,14 @@ def gateway(desktop: Desktop, transcribe) -> Gateway:
     return g
 
 
-async def speak(g: Gateway) -> None:
-    await g.on_mic(array("h", [2000] * 2048).tobytes())
+async def end_speech(g: Gateway) -> None:
     for _ in range(5):
-        await g.on_mic(bytes(4096))
+        await g.on_mic(bytes(len(LOUD)))
+
+
+async def speak(g: Gateway) -> None:
+    await g.on_mic(LOUD)
+    await end_speech(g)
 
 
 @pytest.mark.parametrize("stopped", [False, True])
@@ -197,6 +205,99 @@ def test_a_reply_for_a_replaced_task_is_never_injected() -> None:
         assert desktop.injected == [(1, "click")]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("source", "finish_during_input"),
+    [
+        ("text", False),
+        ("voice", False),
+        ("text", True),
+        ("voice", True),
+        ("stop", False),
+    ],
+)
+def test_native_progress_preserves_the_task_and_respects_stop(
+    monkeypatch: pytest.MonkeyPatch, source: str, finish_during_input: bool
+) -> None:
+    """Asking for progress in the native capsule used to replace the running task."""
+    settings = Settings(desktop=True, native_client=True, task_progress=True)
+    patch_all(monkeypatch, "session", "settings", settings)
+
+    async def scenario() -> None:
+        desktop, gate, started = Desktop(), asyncio.Event(), []
+        question = "做到哪了？"
+        panel = Bar(chinese=True)
+        session = Gateway()
+        session.tabs = Tabs([desktop])
+        transcript = "停" if source == "stop" else question
+        session.transcribe = AsyncMock(return_value=transcript)
+        session.clients.add(AsyncMock())
+        session.desktop_connected = True
+        session.bar = Mock()
+        session.bar.send.side_effect = panel.apply
+        session.bar.process.poll.return_value = None
+        route = AsyncMock(return_value={"action": "look"})
+        monkeypatch.setattr(routing, "route_request", route)
+        line = "done Saved" if finish_during_input else "click 500 500 Save"
+        patch_all(monkeypatch, "session", "Executor", scripted(line, gate, started))
+        async with session.http:
+            await session.broadcast({"type": "session_state", "connected": True})
+            session.schedule_bar_command("compose")
+            session.submit_bar_text("save the draft")
+            original = session.pending
+            while not started and not original.done():
+                await asyncio.sleep(0)
+            if source == "text":
+                session.schedule_bar_command("compose")
+            else:
+                await session.on_mic(LOUD)
+            assert not session.executor.may_act.is_set()
+            if finish_during_input:
+                gate.set()
+                await original
+            else:
+                pass
+            if source == "text":
+                session.submit_bar_text(question)
+            else:
+                await end_speech(session)
+            if source == "stop":
+                # The microphone has finished a stop, but ASR has not returned yet.
+                pending_stop = session.pending
+                session.schedule_bar_command("compose")
+                session.submit_bar_text(question)
+                assert session.pending is pending_stop
+            else:
+                pass
+            if session.pending is not None:
+                await session.pending
+            else:
+                pass
+            assert not session.composing
+            replies = [
+                call.args[0]
+                for call in session.bar.send.call_args_list
+                if call.args[0].get("requested")
+            ]
+            view = panel.view()
+            if finish_during_input:
+                assert view.phase is Phase.IDLE and view.assistant_text == "Saved"
+                assert "Saved" in view.status
+                assert not replies and not desktop.injected
+            elif source == "stop":
+                assert original.cancelled() and not replies and not desktop.injected
+            else:
+                assert session.task is original and not original.done()
+                (reply,) = replies
+                assert view.assistant_kind == reply["kind"] == "progress"
+                assert view.assistant_text and view.assistant_text == reply["text"]
+                gate.set()
+                await original
+                assert desktop.injected == [(1, "click")]
+            route.assert_awaited_once()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
 @pytest.mark.parametrize("switched", [False, True])

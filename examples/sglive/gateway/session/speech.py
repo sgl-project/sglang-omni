@@ -24,6 +24,7 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import is_stop, only_vocabulary
+from gateway.session.progress import CurrentProgress
 from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000
@@ -68,6 +69,8 @@ def trace(line: str) -> None:
 class Speech:
     """The part of the gateway that listens."""
 
+    current_progress: CurrentProgress
+
     def notify_speech_change(self) -> None:
         self.speech_event.set()
         self.speech_event = asyncio.Event()
@@ -82,6 +85,13 @@ class Speech:
         self.notify_speech_change()
 
     def hold(self) -> None:
+        self.track_progress = (
+            settings.task_progress
+            and not settings.front_ws
+            and (not DESKTOP or (MACOS and settings.native_client))
+        )
+        # Note (Zihao Wang): an utterance begun before a confirmation appeared must not answer it after recognition.
+        self.held_progress = self.current_progress()
         if self.pending:
             # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
             # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
@@ -112,6 +122,7 @@ class Speech:
             self.partials.reset()
         else:
             pass
+        self.held_progress = None
         if self.executor and not self.composing:
             self.executor.may_act.set()
         else:

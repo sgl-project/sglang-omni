@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import websockets
-from gateway import router
+from gateway import config, router
 from gateway.executor import browser as executor_browser
 from gateway.executor import options as executor_options
 from gateway.executor.executor import Executor
@@ -213,6 +213,55 @@ def test_an_order_is_sent_once_across_a_reconnect(
             assert asked == [False, True]
             assert len(client.of("front_ready")) == 2
             assert (orders == ["POST"]) is not is_wrong, orders
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_progress_between_two_clicks(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """The router treats the question as a new task if it reaches the model."""
+    options = config.from_command_line(["--task-progress"] if enabled else [])
+    patch_all(monkeypatch, "session", "settings", options)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def transcribe(self, pcm: bytes) -> str:
+        return "做到哪了？"
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "做到哪了？"' in prompt:
+                    return "done"
+                elif step == 2:
+                    await hear(gateway)
+                else:
+                    pass
+                return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
+                    step, "done"
+                )
+
+            monkeypatch.setattr(Gateway, "transcribe", transcribe)
+            script_models(monkeypatch, reply)
+            gateway.start_text("press first, then second", 0)
+            original = gateway.pending
+            await asyncio.wait([original], timeout=10)
+            if gateway.pending:
+                await asyncio.wait_for(gateway.pending, timeout=10)
+            else:
+                await asyncio.wait_for(gateway.task, timeout=10)
+            assert await page.evaluate("clicks") == (
+                ["First", "Second"] if enabled else ["First"]
+            )
+            assert (gateway.task is original) == enabled
+            if enabled:
+                (answer,) = client.of("assistant_message")
+                assert answer["kind"] == "progress" and answer["requested"]
+                assert "First" in answer["text"] and not client.of("stopped")
+            else:
+                assert client.of("stopped")[0]["reason"] == "superseded"
 
     asyncio.run(run())
 

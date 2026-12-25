@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from gateway import server
+from gateway.config import Settings
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
@@ -75,15 +76,18 @@ class Session:
     def __init__(self) -> None:
         self.gateway = Gateway()
         self.socket = Socket()
+        self.resume_route = asyncio.Event()
         self.steps = asyncio.Semaphore(0)
         self.acted: list[str] = []
         self.failure: Exception = ValueError("no such model")
         self.answer = "Friday"
 
     async def route(self, http, url, model, words: str, *context) -> dict:
-        if words == "route slowly":
-            await asyncio.Event().wait()
-        return {"action": "ignore" if words == "chat" else "look"}
+        if words in ("route slowly", "work slowly"):
+            await self.resume_route.wait()
+        else:
+            pass
+        return {"action": "ignore" if words in ("chat", "Any progress?") else "look"}
 
     async def run(self, agent: Executor, task: str) -> None:
         name = re.search(r'now says: "(\w+)', task)[1]
@@ -486,6 +490,64 @@ def test_the_hold_lasts_until_no_client_composes(
             assert session.acted == []
             socket.send(composing(False))
             await until(lambda: session.acted == ["work"])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("reconnect_first", "slow_tts"), [(False, False), (True, False), (False, True)]
+)
+def test_a_late_route_cannot_share_progress_with_the_next_client(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reconnect_first: bool,
+    slow_tts: bool,
+) -> None:
+    """A new client could ask about a task whose last client left during routing."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            patch_all(monkeypatch, "session", "settings", Settings(task_progress=True))
+            socket.send(text("work slowly"))
+            await until(lambda: socket.of("phase"))
+            drained = asyncio.Event()
+            if slow_tts:
+                session.gateway.tts = AsyncMock()
+
+                async def cancel(reason: str, **options: bool) -> None:
+                    await drained.wait()
+
+                session.gateway.tts.cancel.side_effect = cancel
+            else:
+                pass
+            socket.leave()
+            await until(lambda: not session.gateway.clients)
+
+            if not reconnect_first:
+                session.resume_route.set()
+                await until(lambda: session.gateway.task)
+            else:
+                pass
+
+            other = Socket()
+            serving = asyncio.create_task(server.client_socket(other))
+            try:
+                await until(lambda: other.of("ready"))
+                session.resume_route.set()
+                session.steps.release()
+                await until(lambda: session.acted == ["work"])
+                other.send(text("Any progress?"))
+                await until(
+                    lambda: other.of("ignored") or other.of("assistant_message")
+                )
+                assert not other.of("assistant_message")
+                assert other.of("ignored") == [
+                    {"type": "ignored", "text": "Any progress?"}
+                ]
+            finally:
+                drained.set()
+                other.leave()
+                await asyncio.wait_for(serving, timeout=2)
 
     asyncio.run(run())
 
