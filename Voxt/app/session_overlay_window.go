@@ -55,8 +55,9 @@ type overlayState struct {
 
 // liveFace is the size session id's live text gave the bar.
 type liveFace struct {
-	id   string
-	w, h int
+	faceW int // the face h was measured for
+	id    string
+	w, h  int
 }
 
 // langMenuState owns the native language or thinking menu window.

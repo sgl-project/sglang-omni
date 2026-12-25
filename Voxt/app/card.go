@@ -91,6 +91,9 @@ func (a *app) endCardResizeOf(c floatingCard) {
 	}
 	window, w, h := c.face()
 	key := r.key
+	if key == recordingSizeKey && r.edges&(cardEdgeTop|cardEdgeBottom) == 0 { // only as high as its text now, not a height the user chose
+		h = a.prefs.Features.CardFrames[key].H
+	}
 	*r = cardResize{}
 	if key == c.sizeKey() {
 		if key != "" {

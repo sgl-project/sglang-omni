@@ -4,6 +4,7 @@ package main
 // owner stores posted measurements and computes the native face size.
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -20,11 +21,15 @@ type ovSized struct {
 	weight int
 	wrap   float32
 	font   string
+	lineH  float32 // of the live text in lines, drawn with this height for every line
 }
 
 // long reports whether key is a long result's text, which its view measures
 // as it draws it.
 func (key ovSized) long() bool { return key.size == layout.CardLongSize && key.wrap > 0 }
+
+// liveLines reports whether key is the live text in lines, layout.LineH each.
+func (key ovSized) liveLines() bool { return key.lineH > 0 }
 
 func (key ovSized) span() ui.Span {
 	return ui.Span{Text: key.text, Size: key.size, Weight: key.weight, Font: key.font}
@@ -33,40 +38,55 @@ func (key ovSized) span() ui.Span {
 type ovMeasured struct{ w, h float32 }
 
 func liveTextKey(text, font string) ovSized {
-	return ovSized{text, layout.LiveSize, readingWeight(font, layout.LiveWeight), 0, font}
+	return ovSized{text, layout.LiveSize, readingWeight(font, layout.LiveWeight), 0, font, 0}
 }
 
-func liveLinesKey(text, font string) ovSized {
-	return ovSized{text, layout.LiveSize, readingWeight(font, layout.LiveWeight), layout.LinesTextW, font}
+func liveLinesKey(text, font string, wrap float32) ovSized {
+	return ovSized{text, layout.LiveSize, readingWeight(font, layout.LiveWeight), wrap, font, layout.LineH}
 }
 
 // linesMinH is the least height the recording bar with lines is dragged to.
 var linesMinH = layout.LinesHeight(cardResizeBodyMin)
 
-// linesFace is the bar's size with text in lines, its row rowW wide: as
-// high as the text, or the size the user dragged it to.
-func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionOverlayLayoutInput) (int, int, bool) {
-	if pill.Frame.W > 0 {
-		w, h := layout.FitFace(pill.Frame.W, pill.Frame.H, max(layout.LinesMinW, rowW), linesMinH, input.WorkArea, input.Overlay.Margin)
-		return w, h, true
+// linesWrap is where the live text wraps in a face w wide.
+func linesWrap(pill *sessionPillViewState, w int) float32 {
+	if pill.Frame.W == 0 {
+		return layout.LinesTextW
 	}
-	measured, exact := input.Measure(liveLinesKey(text, input.Overlay.ReadingFont))
-	h := layout.LinesHeight(measured.h)
-	if last := input.Memory.LiveHeight; last > 0 { // a guess waits for the measured text, and a rewritten end takes no line back
-		if h = max(h, last); !exact {
-			h = last
-		}
-	}
-	return max(layout.LinesW, rowW), h, exact
+	return float32(w - 2*layout.LivePadX)
 }
 
-func sceneText(name string) ovSized { return ovSized{name, layout.SceneSize, 0, 0, ""} }
+// linesFace is the bar's size with text in lines, its row rowW wide: as
+// high as the text, up to ten whole lines or the size the user dragged it
+// to.
+func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionOverlayLayoutInput) (int, int, bool) {
+	w, most := max(layout.LinesW, rowW), layout.LinesHeight(layout.LinesMax*layout.LineH)
+	if pill.Frame.W > 0 {
+		w, most = layout.FitFace(pill.Frame.W, cmp.Or(pill.Frame.H, most), max(layout.LinesMinW, rowW), linesMinH, input.WorkArea, input.Overlay.Margin)
+		if input.Resizing {
+			return w, most, true
+		}
+		most -= (most - layout.LinesHeight(0)) % layout.LineH
+	}
+	measured, exact := input.Measure(liveLinesKey(text, input.Overlay.ReadingFont, linesWrap(pill, w)))
+	h := layout.LinesHeight(0) - layout.LineH + max(int(math.Ceil(float64(measured.h))), layout.LineH)
+	if last := input.Memory.LiveHeight; last > 0 { // a guess waits for the measured text, and a rewritten end takes no line back
+		if !exact {
+			h = last
+		} else if input.Memory.LiveFaceW == w {
+			h = max(h, last)
+		}
+	}
+	return w, min(h, most), exact
+}
 
-func kindTitleText(title string) ovSized { return ovSized{title, 12, 600, 0, ""} }
+func sceneText(name string) ovSized { return ovSized{name, layout.SceneSize, 0, 0, "", 0} }
+
+func kindTitleText(title string) ovSized { return ovSized{title, 12, 600, 0, "", 0} }
 
 // workingText is the bar's word for its work, at its right ("Polishing").
 
-func pillQuoteText(quote string) ovSized { return ovSized{quote, layout.QuoteSize, 0, 0, ""} }
+func pillQuoteText(quote string) ovSized { return ovSized{quote, layout.QuoteSize, 0, 0, "", 0} }
 
 // quoteChipW is the quote chip's width for its text width w.
 func quoteChipW(w float32) float32 {
@@ -134,14 +154,14 @@ func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32,
 	return int(math.Ceil(float64(row))), exact
 }
 
-func glowText(text string) ovSized { return ovSized{text, layout.WorkSize, 500, 0, ""} }
+func glowText(text string) ovSized { return ovSized{text, layout.WorkSize, 500, 0, "", 0} }
 
 // pillRowMax is the widest the pill's row is (the row holds the
 // mode, the quote, the hint and the languages; the live line under it
 // stays at most layout.LiveTextW).
 const pillRowMax = 440 + langArrowW
 
-func noticeText(text string) ovSized { return ovSized{text, layout.NoticeSize, 0, 0, ""} }
+func noticeText(text string) ovSized { return ovSized{text, layout.NoticeSize, 0, 0, "", 0} }
 
 type sessionOverlayLayoutStyle struct {
 	Position    string  `json:"position"`
@@ -157,7 +177,8 @@ type sessionOverlayLayoutStyle struct {
 type sessionOverlayLayoutMemory struct {
 	LiveID       string
 	LiveWidth    int
-	LiveHeight   int // of the text in lines (linesFace)
+	LiveHeight   int // of the text in lines (linesFace), in a face LiveFaceW wide
+	LiveFaceW    int
 	StreamHeight float32
 }
 
@@ -169,6 +190,7 @@ type sessionOverlayLayoutInput struct {
 	Measured       map[ovSized]ovMeasured
 	PreviewHeights map[string]int
 	Reveal         bool
+	Resizing       bool // the recording bar's edge is held
 }
 
 // sessionOverlayLayoutFor computes the native face model without owning an
@@ -179,7 +201,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		ReadingFont: input.Overlay.ReadingFont,
 		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark,
 		Reveal: input.Reveal, Measured: input.Measured, Exact: true,
-		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, LiveHeight: input.Memory.LiveHeight, StreamHeight: input.Memory.StreamHeight,
+		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, LiveHeight: input.Memory.LiveHeight, LiveFaceW: input.Memory.LiveFaceW, StreamHeight: input.Memory.StreamHeight,
 	}
 	if model.LiveID != state.SessionID {
 		input.Memory.LiveHeight, model.LiveHeight = 0, 0
@@ -265,8 +287,11 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			}
 			model.Exact = model.Exact && exact
 			model.LiveID, model.LiveWidth = state.SessionID, rowW // for when it works
-			if exact && pill.Frame.W == 0 {
-				model.LiveHeight = model.Height
+			if exact {
+				model.LiveHeight, model.LiveFaceW = model.Height, model.Width
+			}
+			if input.Resizing {
+				model.LiveFaceW = 0 // held until the text is measured, no longer
 			}
 			break
 		}
@@ -421,7 +446,7 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 		if state.Mode == ovWorking {
 			texts = append(texts, glowText(pill.WorkingLabel))
 			if pill.LockedText != "" && layoutState.LiveLines {
-				texts = append(texts, liveLinesKey(pill.LockedText, layoutState.ReadingFont))
+				texts = append(texts, liveLinesKey(pill.LockedText, layoutState.ReadingFont, linesWrap(pill, layoutState.Width)))
 			}
 			break
 		}
@@ -436,7 +461,7 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 			texts = append(texts, langText(pill.LangText))
 		}
 		if pill.LiveText != "" && layoutState.LiveLines && !pill.LiveHint {
-			texts = append(texts, liveLinesKey(pill.LiveText, layoutState.ReadingFont))
+			texts = append(texts, liveLinesKey(pill.LiveText, layoutState.ReadingFont, linesWrap(pill, layoutState.Width)))
 		} else if pill.LiveText != "" {
 			texts = append(texts, liveTextKey(pill.LiveText, layoutState.ReadingFont))
 		}
@@ -455,6 +480,14 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 	return texts
 }
 
+// measureText is key's size as the overlay draws it.
+func measureText(c *ui.Context, key ovSized) (float32, float32) {
+	if key.liveLines() {
+		return key.wrap, key.lineH * float32(len(wrappedLines(key.text, key.size, key.weight, key.font, key.wrap)))
+	}
+	return c.MeasureText(key.wrap, key.span())
+}
+
 func sessionOverlayMeasure(context *ui.Context, state *sessionOverlayViewState, layoutState sessionOverlayLayout, onMeasured func([]sessionOverlayMeasurement)) {
 	var measurements []sessionOverlayMeasurement
 	var keys []ovSized
@@ -462,7 +495,7 @@ func sessionOverlayMeasure(context *ui.Context, state *sessionOverlayViewState, 
 		if _, ok := layoutState.Measured[key]; ok || key.long() || slices.Contains(keys, key) {
 			continue
 		}
-		width, height := context.MeasureText(key.wrap, key.span())
+		width, height := measureText(context, key)
 		keys = append(keys, key)
 		measurements = append(measurements, sessionOverlayMeasurement{Key: key, Width: width, Height: height})
 	}

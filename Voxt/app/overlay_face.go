@@ -69,13 +69,14 @@ type pillLook struct {
 	linesW, linesH float32
 }
 
-// linesRoom is that room in a face of w by h: ten lines, or what the size
-// the user dragged the bar to leaves.
+// linesRoom is that room in a face of w by h: ten lines, or the whole lines
+// that the size the user dragged the bar to leaves.
 func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
-	if pill.Frame.W == 0 {
-		return layout.LinesTextW, layout.LinesMax * layout.LineH
+	lines := layout.LinesMax
+	if pill.Frame.W > 0 {
+		lines = (h-layout.LinesHeight(0))/layout.LineH + 1
 	}
-	return float32(w - 2*layout.LivePadX), float32(h - layout.LinesHeight(0) + layout.LineH)
+	return linesWrap(pill, w), float32(lines * layout.LineH)
 }
 
 // overlayPill is the capture bar: one
@@ -225,7 +226,7 @@ func liveLines(c *ui.Context, l *linesScroll, id, text string, preview bool, loo
 		if preview {
 			color = ovInk(c, ovPreviewAlpha)
 		}
-		readingFont(ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(readingWeight(look.font, layout.LiveWeight)).TextColor(color).Shrink(0), look.font)
+		readingFont(ui.Text(c, text).FontSize(layout.LiveSize).FontWeight(readingWeight(look.font, layout.LiveWeight)).FixedLineHeight(layout.LineH).TextColor(color).Shrink(0), look.font)
 	})
 }
 

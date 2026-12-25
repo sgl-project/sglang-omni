@@ -37,7 +37,7 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 	t := c.Theme()
 	view, style := form.preview(state)
 	overlay := sessionOverlayLayoutFor(&view, sessionOverlayLayoutInput{Overlay: style, Measure: func(key ovSized) (ovMeasured, bool) {
-		w, h := c.MeasureText(key.wrap, key.span())
+		w, h := measureText(c, key)
 		return ovMeasured{w, h}, true
 	}})
 	w, h := float32(overlay.Width), float32(overlay.Height)
