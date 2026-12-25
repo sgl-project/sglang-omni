@@ -79,28 +79,36 @@ Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
 until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait."""
-# TODO (Jiaxin Deng): the other actions, each once the client can do it.
+# TODO (Jiaxin Deng): click by position, double-click, drag and scroll, each once the client can do it.
 CLIENT_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
+open NAME            open or switch to an application, for example open {editor}
 click #N             click control N of the Controls list
+type TEXT            types literal single-line TEXT at the cursor; no JSON quotes or escapes
+type_json JSON_STRING    types one complete decoded JSON string at the cursor, preserving whitespace; encode newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short complete type_json chunks
+enter
+key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 wait                 the screen is busy (loading, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
-You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the
-request needs that and no click does the same, write done and tell the user what you could not do."""
+Typing goes to the field that has the focus: click a field first, or focus it with a shortcut. Prefer keyboard shortcuts to clicking menus.
+You can only click what the Controls list has. You cannot double-click, right-click, drag, scroll or click with a key
+held yet. If the request needs that and nothing else does the same, write done and tell the user what you could not do."""
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
 HELD_CLICK_RULE = """
 To select several items of a list together, hold a key during the click: click {key} X Y NAME adds one item to the selection, click Shift X Y NAME selects everything from the last clicked item to this one."""
 # After every other line too, for the same reason.
 ASK_RULE = """
 Put ask in front of an action that pays, places an order or a booking, sends or publishes something, contacts someone, or deletes for good. The user is then asked before it runs. For example:
-ask click X Y Subscribe
+ask click {target} Subscribe
 type TEXT, then ask enter, where enter sends a message
 Never put ask in front of anything else. Saving, moving, replacing and filling a cart are ordinary actions:
-click X Y Save
-click X Y Add to cart $20"""
+click {target} Save
+click {target} Add to cart $20""".format(
+    target="#N" if CLIENT else "X Y"
+)
 # What helps in one application only: app_notes/some-name.txt joins the prompt while a window with "some name" in its title
 # is in front, so no other task carries it.
 APP_NOTES = {
@@ -148,7 +156,7 @@ BATCH_RULE = (
 )
 SYSTEM_PROMPT = (
     (
-        CLIENT_LINES
+        CLIENT_LINES + HOLD_RULE
         if CLIENT
         else DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES
     )
@@ -176,9 +184,7 @@ DRAW_PROMPT = (
 )
 if MACOS or not DESKTOP:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
-if not CLIENT:
-    # With a client screen the client asks the user, and it does not get the mark.
-    SYSTEM_PROMPT += ASK_RULE
+SYSTEM_PROMPT += ASK_RULE
 TOOLS_PROMPT = (
     "You control a web browser for a user who talks to you by voice. Act on the browser with the tools. "
     + BATCH_RULE
@@ -306,7 +312,7 @@ if DESKTOP:
             entry
             for entry in TOOLS
             if entry["function"]["name"] in ("type", "key", "answer", "ignore")
-            or (MACOS and entry["function"]["name"] == "hold")
+            or ((MACOS or CLIENT) and entry["function"]["name"] == "hold")
         ],
     ]
     if MACOS or CLIENT:

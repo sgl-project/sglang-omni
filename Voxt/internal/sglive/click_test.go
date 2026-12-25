@@ -15,8 +15,10 @@ type clickScreen struct {
 	Screen // no typing
 	steps  []string
 	at     func(step string)
-	labels []string // of what the click would press
-	no     bool     // the user's answer
+	act    proto.ScreenTargetParams // what the last target was asked for
+	labels []string                 // of what the act would press
+	field  bool                     // the focus is in a text field
+	no     bool                     // the user's answer
 	press  Result
 	broken error // the watch does not run
 
@@ -38,23 +40,28 @@ func (s *clickScreen) Look(context.Context) (Look, error) {
 	return Look{View: "v1", JPEG: []byte("picture")}, nil
 }
 
-func (s *clickScreen) Target(_ context.Context, view string, control int) proto.ScreenTargetResult {
+func (s *clickScreen) Keyboard(context.Context) { s.step("keyboard") }
+
+func (s *clickScreen) Target(_ context.Context, act proto.ScreenTargetParams) proto.ScreenTargetResult {
+	s.act = act
 	s.step("target")
-	if view != "v1" || control != 3 {
+	spoken := act.View == "" && (act.Action == proto.ScreenKey || act.Action == proto.ScreenOpenApp)
+	if act.View != "v1" && !spoken || act.Action == proto.ScreenClick && act.Control != 3 {
 		return proto.ScreenTargetResult{Result: proto.ScreenViewChanged, Message: "Another window."}
 	}
-	return proto.ScreenTargetResult{Target: "t1", Labels: s.labels, Presses: s.presses}
+	return proto.ScreenTargetResult{Target: "t1", Labels: s.labels, Editable: s.field, Presses: s.presses}
 }
 
 func (s *clickScreen) Confirm(ctx context.Context, about Question) bool {
-	s.asked = about.What
+	act := about.Action + " " + about.What
 	if about.Unnamed {
-		s.asked += " without a name"
+		act += " without a name"
 	}
 	if about.Checkout {
-		s.asked += " on a checkout page"
+		act += " on a checkout page"
 	}
-	s.step("confirm " + s.asked)
+	s.asked = act
+	s.step("confirm " + act)
 	return !s.no && ctx.Err() == nil
 }
 
@@ -80,10 +87,11 @@ func outcome(h *Hand, e Event) any {
 // after a stop, the user's own input, words, or a no.
 func TestHandClicks(t *testing.T) {
 	plain := []string{"watch", "front", "target", "press t1"}
-	asked := []string{"watch", "front", "target", "confirm Send", "front", "press t1"}
+	asked := []string{"watch", "front", "target", "confirm click Send", "front", "press t1"}
 	for name, tc := range map[string]struct {
 		labels  []string
 		element string
+		ask     bool   // the model's mark
 		view    string // "v1" if empty
 		no      bool
 		at      string // before this step comes cancel
@@ -94,19 +102,22 @@ func TestHandClicks(t *testing.T) {
 	}{
 		"a plain control":      {labels: []string{"Inbox"}, steps: plain, want: Result{Result: Done}},
 		"a risky control":      {labels: []string{"Send"}, steps: asked, want: Result{Result: Done, Confirmed: true}},
-		"a risky aim":          {labels: []string{"→"}, element: "the Send button", steps: []string{"watch", "front", "target", "confirm →", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
-		"a risky label around": {labels: []string{"OK", "Delete 3 files?"}, steps: []string{"watch", "front", "target", "confirm OK (Delete 3 files?)", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
+		"a risky aim":          {labels: []string{"→"}, element: "the Send button", steps: []string{"watch", "front", "target", "confirm click →", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
+		"a risky label around": {labels: []string{"OK", "Delete 3 files?"}, steps: []string{"watch", "front", "target", "confirm click OK (Delete 3 files?)", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
+		"a marked control":     {labels: []string{"Subscribe"}, ask: true, steps: []string{"watch", "front", "target", "confirm click Subscribe", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
+		"a marked risky one":   {labels: []string{"OK", "Delete 3 files?"}, ask: true, steps: []string{"watch", "front", "target", "confirm click OK (Delete 3 files?)", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
+		"a marked icon":        {ask: true, steps: []string{"watch", "front", "target", "confirm click  without a name", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
 		"a no":                 {labels: []string{"Send"}, no: true, steps: asked[:4], want: refusedFor(errDeclined)},
 		"an old look":          {view: "v0", steps: plain[:3], want: Result{Result: ViewChanged, Message: "Another window."}},
 		"no watch":             {broken: errors.New("Voxt has no Accessibility permission."), steps: plain[:1], want: Result{Result: Failed, Message: "Voxt has no Accessibility permission."}},
 		"a stop before the target": {labels: []string{"Inbox"}, at: "front", cancel: (*Hand).Stop, steps: plain[:2],
 			want: refusedFor(errStopped)},
 		"a stop at the target":     {labels: []string{"Inbox"}, at: "target", cancel: (*Hand).Stop, steps: plain[:3], want: refusedFor(errStopped)},
-		"a stop at the question":   {labels: []string{"Send"}, at: "confirm Send", cancel: (*Hand).Stop, steps: asked[:4], want: refusedFor(errStopped)},
-		"input at the question":    {labels: []string{"Send"}, at: "confirm Send", cancel: (*Hand).UserInput, steps: asked[:4], want: refusedFor(errUserInput)},
+		"a stop at the question":   {labels: []string{"Send"}, at: "confirm click Send", cancel: (*Hand).Stop, steps: asked[:4], want: refusedFor(errStopped)},
+		"input at the question":    {labels: []string{"Send"}, at: "confirm click Send", cancel: (*Hand).UserInput, steps: asked[:4], want: refusedFor(errUserInput)},
 		"words at the target":      {labels: []string{"Inbox"}, at: "target", cancel: func(h *Hand) { h.Composing(true) }, steps: plain[:3], want: refusedFor(errUserSpoke)},
-		"a yes during words":       {labels: []string{"Send"}, at: "confirm Send", cancel: func(h *Hand) { h.Composing(true) }, steps: asked[:4], want: refusedFor(errUserSpoke)},
-		"the end at the question":  {labels: []string{"Send"}, at: "confirm Send", cancel: func(h *Hand) { h.Ended("a") }, steps: asked[:4], want: refusedFor(errStopped)},
+		"a yes during words":       {labels: []string{"Send"}, at: "confirm click Send", cancel: func(h *Hand) { h.Composing(true) }, steps: asked[:4], want: refusedFor(errUserSpoke)},
+		"the end at the question":  {labels: []string{"Send"}, at: "confirm click Send", cancel: func(h *Hand) { h.Ended("a") }, steps: asked[:4], want: refusedFor(errStopped)},
 		"a stop as it is pressed":  {labels: []string{"Inbox"}, at: "press t1", cancel: (*Hand).Stop, steps: plain, want: refusedFor(errStopped)},
 		"words after the question": {labels: []string{"Send"}, at: "press t1", cancel: func(h *Hand) { h.Composing(true) }, steps: asked, want: Result{Result: Refused, Reason: "user_spoke", Message: "The user speaks or writes.", Confirmed: true}},
 	} {
@@ -123,7 +134,9 @@ func TestHandClicks(t *testing.T) {
 			if view == "" {
 				view = "v1"
 			}
-			if got := outcome(&h, clicking(view, tc.element)); got != tc.want {
+			click := clicking(view, tc.element)
+			click.Arguments.Ask = tc.ask
+			if got := outcome(&h, click); got != tc.want {
 				t.Errorf("%+v, want %+v", got, tc.want)
 			}
 			if !slices.Equal(screen.steps, tc.steps) {

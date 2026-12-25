@@ -30,7 +30,10 @@ final class PasteClipboard {
     }
 
     /// A directed paste also needs to know whether the pasteboard accepted the text.
-    func writeChecked(_ text: String, restore: Bool) -> (count: Int, wrote: Bool) {
+    /// If goOn answers false, the clipboard stays as it is.
+    func writeChecked(_ text: String, restore: Bool, goOn: () -> Bool = { true }) -> (count: Int, wrote: Bool) {
+        // No write has this count, so that restore leaves an earlier paste alone.
+        guard goOn() else { return (-1, false) }
         let snapshot = restore ? (ownedSnapshot ?? Clipboard.snapshot(board)) : []
         board.clearContents()
         let item = NSPasteboardItem()
@@ -81,6 +84,21 @@ final class PasteClipboard {
         guard let snapshot = pending?.snapshot, keep(count) else { return false }
         Clipboard.restore(board, snapshot)
         return true
+    }
+}
+
+/// Another way than TextIO.paste's own to send the ⌘V.
+struct PasteHook: Sendable {
+    /// Whether the text may still go to the clipboard, asked right before it does.
+    var goOn: @Sendable () -> Bool
+    /// Sends the ⌘V, or answers false. ours: the clipboard still holds the text.
+    var post: @Sendable (_ ours: () -> Bool) -> Bool
+
+    /// Returns the refusal, or nil once the ⌘V was sent.
+    func send(_ count: Int, wrote: Bool, from board: PasteClipboard, start: Double) async -> PasteResult? {
+        if wrote, post({ onMainSync { board.board.changeCount == count } }) { return nil }
+        let restored = await board.restore(count)
+        return PasteResult(posted: false, restored: restored, clipboardTaken: wrote && !restored, ms: round1(monotonicMs() - start))
     }
 }
 

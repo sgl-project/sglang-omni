@@ -70,6 +70,24 @@ final class PasteCheckTests: XCTestCase {
         XCTAssertEqual(restoreTime(FieldReading(length: 4, selection: nil), at: 240), 240)
     }
 
+    /// A task's words used to stay on the clipboard when the field ignored them, and the user's copy was lost.
+    func testOnlyTheUsersWordsStayOnTheClipboard() {
+        for check in [PasteCheck.unchanged, PasteCheck.unknown, PasteCheck.inserted, nil] {
+            XCTAssertEqual(PasteChecker.keepsText(check, typing: false), check == PasteCheck.unchanged)
+            XCTAssertFalse(PasteChecker.keepsText(check, typing: true))
+        }
+        // The user's copy comes back no sooner than after a dictation.
+        let same = FieldReading(length: 2, digest: PasteChecker.digest("ab"), selection: caret0)
+        func restoreTime(_ p: PasteParams) -> Double {
+            let verify = Double(p.verifyMs ?? 0)
+            return verify + PasteChecker.restoreWaitMs(before: same, after: same, elapsedMs: verify, verifyMs: verify,
+                                                       restoreDelayMs: Double(p.restoreDelayMs ?? 500))
+        }
+        var dictation = PasteParams(typing: "hello", verifyMs: 1000)
+        dictation.restoreDelayMs = nil
+        XCTAssertEqual(restoreTime(PasteParams(typing: "hello", verifyMs: 500)), restoreTime(dictation))
+    }
+
     func testState() {
         XCTAssertNil(FieldReading(length: nil, selection: nil).state)
         XCTAssertEqual(FieldReading(length: nil, selection: caret0).state, FieldState(length: 0, selection: caret0))

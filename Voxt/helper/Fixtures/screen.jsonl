@@ -21,11 +21,39 @@
 {"to":"helper","msg":{"id":"s11","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":1}}}
 {"to":"app","msg":{"id":"s11","result":{"target":"6F1C2B0E-3C55-4C6B-9B0B-7C2E4D1A9F10","labels":["Send"]}}}
 {"to":"helper","msg":{"id":"01JB0C4000000000000000000S","method":"screen.act","params":{"target":"6F1C2B0E-3C55-4C6B-9B0B-7C2E4D1A9F10"}}}
-{"to":"app","msg":{"id":"01JB0C4000000000000000000S","result":{"result":"done","via":"ax"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000000S","result":{"result":"done","via":"ax","change":"seen","checked":"control"}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000000V","method":"screen.act","params":{"target":"3D2E9A41-6B0F-4E57-8A1C-5F7B2C9D0E64"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000000V","result":{"result":"done","via":"mouse","change":"none"}}}
 {"to":"helper","msg":{"id":"s12","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":2}}}
 {"to":"app","msg":{"id":"s12","result":{"result":"view_changed","message":"Something covers the control"}}}
+{"to":"helper","msg":{"id":"s14","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"type","text":"Hello\nworld"}}}
+{"to":"app","msg":{"id":"s14","result":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000000"}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000001A","method":"screen.act","params":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000000"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000001A","result":{"result":"done","via":"key","change":"seen","checked":"value"}}}
+{"to":"helper","msg":{"id":"s15","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"type","text":"Hello"}}}
+{"to":"app","msg":{"id":"s15","result":{"result":"failed","message":"No text field has the keyboard focus. Click the field first, then type"}}}
+{"to":"helper","msg":{"id":"s16","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"key","key":"Enter"}}}
+{"to":"app","msg":{"id":"s16","result":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000001","labels":["Note","Send"],"editable":true}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000001B","method":"screen.act","params":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000001"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000001B","result":{"result":"done","via":"key"}}}
+{"to":"helper","msg":{"id":"s17","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"key","key":"ArrowRight+d","ms":3000}}}
+{"to":"app","msg":{"id":"s17","result":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000002"}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000001C","method":"screen.act","params":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000002"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000001C","result":{"result":"unsure","message":"Stopped in the middle","via":"key"}}}
+{"to":"helper","msg":{"id":"s18","method":"screen.target","params":{"view":"","action":"key","key":"Command+a","front":812}}}
+{"to":"app","msg":{"id":"s18","result":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000003","editable":true}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000001D","method":"screen.act","params":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000003"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000001D","result":{"result":"done","via":"key","change":"none"}}}
+{"to":"helper","msg":{"id":"s19","method":"screen.target","params":{"view":"","action":"open_app","name":"TextEdit"}}}
+{"to":"app","msg":{"id":"s19","result":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000004"}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000001E","method":"screen.act","params":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000004"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000001E","result":{"result":"done","via":"app"}}}
+{"to":"helper","msg":{"id":"s20","method":"screen.target","params":{"view":"","action":"open_app","name":"Nothing"}}}
+{"to":"app","msg":{"id":"s20","result":{"result":"failed","message":"There is no app of that name"}}}
 {"to":"helper","msg":{"id":"s26","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"click","control":2}}}
 {"to":"app","msg":{"id":"s26","result":{"target":"6F1C2B0E-3C55-4C6B-9B0B-7C2E4D1A9F18","labels":["Start"],"presses":[{"control":"button","name":"Start","pages":["https://card.bank.test/form","https://www.shop.test/#/checkout"]}]}}}
+{"to":"helper","msg":{"id":"s27","method":"screen.target","params":{"view":"1B4E28BA-2FA1-41D2-883F-0016D3CCA427","action":"key","key":"Enter"}}}
+{"to":"app","msg":{"id":"s27","result":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000005","labels":["Email"],"editable":true,"presses":[{"control":"field","name":"Email","pages":["https://checkout.shop.test/start"]}]}}}
 {"to":"app","msg":{"method":"screen.userInput","params":{}}}
 {"to":"helper","msg":{"id":"01JB0C4000000000000000000T","method":"screen.act","params":{"target":"0A7D5B7E-91C4-4C0B-8F43-2C6B1D9E7F21"}}}
 {"to":"app","msg":{"id":"01JB0C4000000000000000000T","result":{"result":"refused","reason":"user_input"}}}
@@ -33,5 +61,11 @@
 {"to":"app","msg":{"id":"s13","result":{}}}
 {"to":"helper","msg":{"id":"01JB0C4000000000000000000U","method":"screen.act","params":{"target":"0A7D5B7E-91C4-4C0B-8F43-2C6B1D9E7F21"}}}
 {"to":"app","msg":{"id":"01JB0C4000000000000000000U","error":{"code":"bad_request","message":"screen.act needs screen.watch on"}}}
-{"to":"helper","msg":{"id":"s14","method":"screen.look","params":{"hide":4100,"front":530}}}
-{"to":"app","msg":{"id":"s14","error":{"code":"internal","message":"macOS is asking the user something in a system dialog, which only the user may answer","data":{"reason":"system_prompt"}}}}
+{"to":"helper","msg":{"id":"s28","method":"screen.look","params":{"hide":4100,"front":530}}}
+{"to":"app","msg":{"id":"s28","error":{"code":"internal","message":"macOS is asking the user something in a system dialog, which only the user may answer","data":{"reason":"system_prompt"}}}}
+{"to":"helper","msg":{"id":"s29","method":"screen.target","params":{"view":"","action":"key","key":"Command+a","front":530}}}
+{"to":"app","msg":{"id":"s29","result":{"result":"view_changed","reason":"system_prompt","message":"macOS is asking the user something in a system dialog, which only the user may answer"}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000001F","method":"screen.act","params":{"target":"0A7D5B7E-91C4-4C0B-8F43-2C6B1D9E7F21"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000001F","result":{"result":"view_changed","reason":"system_prompt","message":"macOS is asking the user something in a system dialog, which only the user may answer"}}}
+{"to":"helper","msg":{"id":"01JB0C4000000000000000001G","method":"screen.act","params":{"target":"7D2E4A10-0B1C-4E5F-8A90-000000000004"}}}
+{"to":"app","msg":{"id":"01JB0C4000000000000000001G","result":{"result":"unsure","reason":"system_prompt","message":"macOS is asking the user something in a system dialog, which only the user may answer","via":"app"}}}

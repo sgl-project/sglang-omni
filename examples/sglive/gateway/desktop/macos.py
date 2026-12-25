@@ -642,8 +642,8 @@ class DesktopPage:
     def presses_checkout(
         hit: tuple[AX.AXUIElementRef, str], enter: bool = False
     ) -> bool:
-        """Whether a hit presses a button of a checkout page, other than one that leaves it, or Enter in a field."""
-        if enter and ax.attribute(hit[0], "AXRole") in ax.LINE_ROLES:
+        """Whether a hit presses a button of a checkout page, other than one that leaves it, or Enter in a form."""
+        if enter and ax.attribute(hit[0], "AXRole") in ax.SUBMIT_ROLES:
             return any(map(is_checkout, ax.page_urls(hit[0])))
         button = ax.pressed_button(hit[0])
         return (

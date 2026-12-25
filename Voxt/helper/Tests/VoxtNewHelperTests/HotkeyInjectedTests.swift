@@ -35,11 +35,11 @@ final class HotkeyInjectedTests: XCTestCase {
         }
     }
 
-    /// A key or a paste of Voxt must not start a recording when the user has
-    /// a shortcut on that key, and must reach the app.
+    /// A task's "press Backspace" or a paste must not start a recording when
+    /// the user has a shortcut on that key, and must reach the app.
     func testVoxtsOwnKeysAreNoShortcut() throws {
         let posted: [(String, () -> [CGEvent])] = [
-            ("a key", { keyEvents(self.deleteKey, flags: []) }), ("⌘V", { keyEvents(9, flags: .maskCommand) }),
+            ("a task's key", { keyEvents(self.deleteKey, flags: []) }), ("⌘V", { keyEvents(9, flags: .maskCommand) }),
             ("a task's paste", { TaskPaste.events() }),
         ]
         for (what, events) in posted {

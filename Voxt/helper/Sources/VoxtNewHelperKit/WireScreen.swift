@@ -83,19 +83,34 @@ public struct ScreenTargetParams: Codable, Sendable {
     public var view: String
     /// ScreenAction.
     public var action: String
-    /// Its number in that look, from 1.
-    public var control: Int
+    /// Of click: its number in that look, from 1.
+    public var control: Int?
+    /// Of type.
+    public var text: String?
+    /// Of key: KeyCombo.
+    public var key: String?
+    /// Of key: how long it stays down; nil: a tap.
+    public var ms: Int?
+    /// Of open_app.
+    public var name: String?
+    /// Of key without a view: the process that must be in front.
+    public var front: Int?
 }
 
 public enum ScreenAction {
     public static let click = "click"
+    public static let type = "type"
+    public static let key = "key"
+    public static let openApp = "open_app"
 }
 
 /// What a press does in a web page.
 public struct ScreenPressed: Codable, Hashable, Sendable {
     public static let button = "button"
+    /// A field of one line, which Return submits.
+    public static let field = "field"
 
-    /// Only button so far.
+    /// button or field.
     public var control: String
     /// Its full name, which may be empty.
     public var name: String
@@ -113,19 +128,39 @@ public struct ScreenPressed: Codable, Hashable, Sendable {
 public struct ScreenTargetResult: Codable, Sendable {
     public var target: String?
     public var labels: [String]?
+    /// Of key: the focus is in a text field that can be edited.
+    public var editable: Bool?
+    /// Of click and key.
     public var presses: [ScreenPressed]?
     /// ScreenOutcome.viewChanged or failed.
     public var result: String?
+    /// ScreenReason.anotherApp, of a key without a view, or systemPrompt.
+    public var reason: String?
     public var message: String?
 
+    /// Of type and open_app.
+    public init(target: String) { self.target = target }
+
+    /// Of click.
     public init(target: String, _ found: PressFound) {
+        self.init(target: target, labels: found.labels, presses: found.presses)
+    }
+
+    /// Of key.
+    public init(target: String, _ found: KeyFound) {
+        self.init(target: target, labels: found.labels, presses: found.presses)
+        editable = found.editable
+    }
+
+    private init(target: String, labels: [String], presses: [ScreenPressed]) {
         self.target = target
-        labels = found.labels
-        presses = found.presses.isEmpty ? nil : found.presses
+        self.labels = labels.isEmpty ? nil : labels
+        self.presses = presses.isEmpty ? nil : presses
     }
 
     public init(_ miss: ScreenMiss) {
         result = miss.result
+        reason = miss.reason
         message = miss.message
     }
 }
@@ -138,20 +173,35 @@ public struct ScreenActParams: Codable, Sendable {
 public struct ScreenActResult: Codable, Equatable, Sendable {
     /// ScreenOutcome.
     public var result: String
-    /// Of refused: ScreenReason.
+    /// ScreenReason: of refused, or systemPrompt of viewChanged and unsure.
     public var reason: String?
     public var message: String?
     /// Of done and unsure: ScreenVia.
     public var via: String?
+    /// Of done: ScreenChanged; nil when nobody checked.
+    public var change: String?
+    /// Of seen: ScreenChecked.
+    public var checked: String?
 
-    public init(result: String, reason: String? = nil, message: String? = nil, via: String? = nil) {
+    public init(result: String, reason: String? = nil, message: String? = nil, via: String? = nil, change: String? = nil, checked: String? = nil) {
         self.result = result
         self.reason = reason
         self.message = message
         self.via = via
+        self.change = change
+        self.checked = checked
     }
 
-    public init(_ miss: ScreenMiss) { self.init(result: miss.result, message: miss.message) }
+    public init(_ miss: ScreenMiss) { self.init(result: miss.result, reason: miss.actReason, message: miss.message) }
+
+    /// With what look finds after a done act. nil: not known, and the act stays done.
+    public func compared(_ look: () -> ScreenChange?) -> ScreenActResult {
+        guard result == ScreenOutcome.done, let found = look() else { return self }
+        var told = self
+        told.change = found.change
+        told.checked = found.checked
+        return told
+    }
 }
 
 public enum ScreenOutcome {
@@ -165,16 +215,37 @@ public enum ScreenOutcome {
 public enum ScreenReason {
     public static let cancelled = "cancelled"
     public static let userInput = "user_input"
-    /// The user spoke in another app than the one in front. In the data of
-    /// screen.look's error.
+    /// The user spoke in another app than the one in front. Of screen.target,
+    /// and in the data of screen.look's error.
     public static let anotherApp = "another_app"
-    /// macOS asks the user something (SystemPrompts). In the data of the
-    /// error of screen.look.
+    /// macOS asks the user something (SystemPrompts). Of screen.target and
+    /// screen.act, and in the data of screen.look's error.
     public static let systemPrompt = "system_prompt"
+}
+
+public enum ScreenChanged {
+    public static let seen = "seen"
+    public static let none = "none"
+}
+
+/// What showed the change.
+public enum ScreenChecked {
+    /// Typed text that reads back the same.
+    public static let value = "value"
+    /// The control, the focus, the window's title or the window in front.
+    public static let control = "control"
+    /// Only pictures, within 96 points of the act.
+    public static let near = "near"
+    /// Only pictures, elsewhere in the window.
+    public static let window = "window"
 }
 
 public enum ScreenVia {
     /// The control's press action.
     public static let ax = "ax"
     public static let mouse = "mouse"
+    /// Posted keys, also those of a paste.
+    public static let key = "key"
+    /// An app was opened.
+    public static let app = "app"
 }

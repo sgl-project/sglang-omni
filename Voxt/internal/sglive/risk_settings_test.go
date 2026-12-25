@@ -42,7 +42,11 @@ type settingsScreen struct {
 }
 
 func (s *settingsScreen) Look(context.Context) (Look, error) {
-	return Look{View: "v1", App: "System Settings", Title: s.title, Controls: []proto.ScreenControl{{}, {}, {Role: s.role, Name: s.labels[0]}}}, nil
+	name := ""
+	if len(s.labels) > 0 {
+		name = s.labels[0]
+	}
+	return Look{View: "v1", App: "System Settings", Title: s.title, Controls: []proto.ScreenControl{{}, {}, {Role: s.role, Name: name}}}, nil
 }
 
 // The page and the kind of a control are from the look that the click was planned on.
@@ -70,10 +74,56 @@ func TestHandAsksBeforeASecuritySwitch(t *testing.T) {
 			}
 			steps := []string{"watch", "front", "target", "press t1"}
 			if tc.ask != "" {
-				steps = []string{"watch", "front", "target", "confirm " + tc.ask, "front", "press t1"}
+				steps = []string{"watch", "front", "target", "confirm click " + tc.ask, "front", "press t1"}
 			}
 			if !slices.Equal(screen.steps[2:], steps) { // after the look
 				t.Errorf("steps %q, want %q", screen.steps, steps)
+			}
+		})
+	}
+}
+
+// Nobody says what kind of control a key presses, so it asks unless the page or the name is harmless.
+func TestHandAsksBeforeAKeyOnASwitch(t *testing.T) {
+	for name, tc := range map[string]struct {
+		title, key string
+		labels     []string
+		field      bool
+		view       string
+		after      bool // another act since the look
+		ask        string
+	}{
+		"Space on a switch":           {"Full Disk Access", "Space", []string{"Terminal"}, false, "v1", false, "Space (Terminal (Full Disk Access))"},
+		"Return on a switch":          {"Network", "Enter", []string{"Firewall"}, false, "v1", false, "Enter (Firewall)"},
+		"without a name":              {"Sharing", "Space", nil, false, "v1", false, "Space (Sharing)"},
+		"without a name or a page":    {"", "Space", nil, false, "v1", false, "Space"},
+		"a harmless page":             {"Displays", "Space", []string{"True Tone"}, false, "v1", false, ""},
+		"a harmless page, now behind": {"Displays", "Space", []string{"Terminal"}, false, "v1", true, "Space (Terminal)"},
+		"a harmless switch":           {"Network", "Space", []string{"Wi-Fi"}, false, "v1", false, ""},
+		"Return in the search field":  {"Privacy & Security", "Enter", []string{"Search"}, true, "v1", false, ""},
+		"Return with a default":       {"Privacy & Security", "Enter", []string{"Password", "Turn Off…"}, true, "v1", false, "Enter (Turn Off… (Privacy & Security))"},
+		"a key that presses nothing":  {"Privacy & Security", "ArrowDown", nil, false, "v1", false, ""},
+		"a spoken key":                {"Privacy & Security", "Space", []string{"FileVault"}, false, "", false, ""}, // a known gap
+	} {
+		t.Run(name, func(t *testing.T) {
+			var h Hand
+			screen := &settingsScreen{clickScreen{labels: tc.labels, field: tc.field, press: Result{Result: Done}}, tc.title, "checkbox"}
+			h.Begin("a", screen)
+			outcome(&h, Event{Request: "a", Name: "look"})
+			if tc.after {
+				outcome(&h, Event{Request: "a", Name: "act", Arguments: Act{Action: proto.ScreenKey, View: "v1", Key: "Tab"}})
+			}
+			screen.steps, screen.asked = nil, ""
+			got := outcome(&h, Event{Request: "a", Name: "act", Arguments: Act{Action: proto.ScreenKey, View: tc.view, Key: tc.key}})
+			if want := (Result{Result: Done}); got != want {
+				t.Errorf("%+v, want %+v", got, want)
+			}
+			want := tc.ask
+			if want != "" {
+				want = "key " + want
+			}
+			if screen.asked != want {
+				t.Errorf("asked %q, want %q", screen.asked, want)
 			}
 		})
 	}

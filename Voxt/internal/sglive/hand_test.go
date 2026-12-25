@@ -32,8 +32,7 @@ func typing(request string) Event {
 func TestHandRefuses(t *testing.T) {
 	long := typing("a")
 	long.Arguments.Text = strings.Repeat("天", maxTyped+1)
-	planned := typing("a")
-	planned.Arguments.View = "v1"
+	act := func(a Act) Event { return Event{Request: "a", Name: "act", Arguments: a} }
 	for name, tc := range map[string]struct {
 		before func(*Hand)
 		call   Event
@@ -45,9 +44,13 @@ func TestHandRefuses(t *testing.T) {
 		"while the user speaks": {func(h *Hand) { h.Composing(true) }, typing("a"), "user_spoke"},
 		"while words come":      {func(h *Hand) { h.Coming("b") }, typing("a"), "user_spoke"},
 		"more words come":       {func(h *Hand) { h.Coming("b"); h.Coming("c"); h.Heard("b") }, typing("a"), "user_spoke"},
-		"another action":        {func(*Hand) {}, Event{Request: "a", Name: "act", Arguments: Act{Action: "scroll"}}, ""},
+		"another action":        {func(*Hand) {}, act(Act{Action: "right_click", View: "v1"}), ""},
 		"too much text":         {func(*Hand) {}, long, ""},
-		"text for a look":       {func(*Hand) {}, planned, ""},
+		"no text":               {func(*Hand) {}, act(Act{Action: "type", View: "v1"}), ""},
+		"no key":                {func(*Hand) {}, act(Act{Action: "key", Key: " "}), ""},
+		"a key held too long":   {func(*Hand) {}, act(Act{Action: "key", Key: "a", MS: 3001}), ""},
+		"a key held for less":   {func(*Hand) {}, act(Act{Action: "key", Key: "a", MS: -1}), ""},
+		"no app":                {func(*Hand) {}, act(Act{Action: "open_app"}), ""},
 	} {
 		var h Hand
 		h.Begin("a", nil) // a call that gets through panics

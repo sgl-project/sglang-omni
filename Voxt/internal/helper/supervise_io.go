@@ -180,7 +180,7 @@ const endGrace = time.Second
 // end closes the helper's input, at which it exits, and kills it if it does
 // not within grace. It returns once the process is gone.
 //
-// Note (Jiaxin Deng): only a helper that exits by itself lets go of a mouse button that it holds.
+// Note (Jiaxin Deng): only a helper that exits by itself lets go of a key or a mouse button that it holds.
 func (p *proc) end(grace time.Duration) {
 	_ = p.stdin.Close() // closed already: it is exiting
 	select {

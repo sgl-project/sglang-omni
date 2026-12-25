@@ -1,7 +1,7 @@
 package main
 
-// Looks and clicks for an SGLive gateway that has no screen of its own: what a
-// sgliveScreen (tasks_sglive_screen.go) does through the helper. The order of
+// Looks and planned acts for an SGLive gateway that has no screen of its own:
+// what a sgliveScreen (tasks_sglive_screen.go) does through the helper. The order of
 // the steps and the risk are sglive.Hand's.
 
 import (
@@ -25,8 +25,8 @@ const (
 	sgliveAskWait = 2 * time.Second
 	// sgliveTargetWait bounds screen.target. A page's tree can take 3 seconds to come.
 	sgliveTargetWait = 6 * time.Second
-	// sglivePressWait bounds one press with the helper's checks.
-	sglivePressWait = 10 * time.Second
+	// sglivePressWait bounds one act with the helper's checks. An app may take 12 seconds to open.
+	sglivePressWait = 20 * time.Second
 )
 
 // sgliveWatchState is what the rest of the app needs to know of the watch.
@@ -37,14 +37,14 @@ type sgliveWatchState struct {
 }
 
 // sgliveWatch is the helper's watch for the user's own input. It runs from the
-// first look or click of a task until no request goes on.
+// first look or act of a task until no request goes on.
 type sgliveWatch struct {
 	mu   sync.Mutex // one change at a time; held during the calls
 	on   bool
-	live atomic.Bool // else the input came, or its helper is gone: the next look or click needs a new one
+	live atomic.Bool // else the input came, or its helper is gone: the next look or act needs a new one
 }
 
-// sglivePress is a click that waits for the user's yes.
+// sglivePress is an act that waits for the user's yes.
 type sglivePress struct {
 	ask    harness.Ask
 	answer chan bool // takes one answer without a reader
@@ -176,14 +176,34 @@ func (s *sgliveScreen) Front(ctx context.Context) {
 	}
 }
 
-func (s *sgliveScreen) Target(ctx context.Context, view string, control int) proto.ScreenTargetResult {
+func (s *sgliveScreen) Keyboard(ctx context.Context) {
+	released := make(chan struct{})
+	s.a.post(func() {
+		defer close(released)
+		if ctx.Err() == nil && s.a.panel.keyed { // rule 4
+			s.a.panel.keyed = false
+			s.a.syncTaskPanel()
+		}
+	})
+	select {
+	case <-released:
+	case <-ctx.Done():
+	}
+}
+
+func (s *sgliveScreen) Target(ctx context.Context, act proto.ScreenTargetParams) proto.ScreenTargetResult {
 	ctx, done := context.WithTimeout(ctx, sgliveTargetWait)
 	defer done()
 	var got proto.ScreenTargetResult
-	params := proto.ScreenTargetParams{View: view, Action: proto.ScreenClick, Control: control}
-	if err := s.a.askHelper(ctx, proto.MethodScreenTarget, params, &got); err != nil {
+	if act.Action == proto.ScreenKey && act.View == "" {
+		if act.Front = cmp.Or(s.again, s.spoken().PID); act.Front == 0 {
+			return proto.ScreenTargetResult{Result: proto.ScreenFailed, Message: "Voxt does not know which app the key is for."}
+		}
+	}
+	if err := s.a.askHelper(ctx, proto.MethodScreenTarget, act, &got); err != nil {
 		return proto.ScreenTargetResult{Result: proto.ScreenFailed, Message: screenError(err).Error()}
 	}
+	s.run.blocks(blockedBy(got.Reason))
 	return got
 }
 
@@ -235,6 +255,9 @@ func (s *sgliveScreen) press(ctx context.Context, target string) sglive.Result {
 	if errors.As(err, &refused) && refused.Code == proto.CodeBadRequest {
 		s.run.link.unwatched() // the helper's watch can have ended by itself
 	}
+	if got.Reason == proto.ScreenSystemPrompt {
+		s.run.blocks(reasonSGLivePrompt) // no look follows a spoken key
+	}
 	return pressed(got, err)
 }
 
@@ -246,13 +269,13 @@ func pressed(got proto.ScreenActResult, err error) sglive.Result {
 	case errors.As(err, &refused):
 		return sglive.Result{Result: sglive.Failed, Message: screenError(err).Error()}
 	case err != nil:
-		return sglive.Result{Result: sglive.Unsure, Message: "Voxt lost track of the click. It may have worked."}
+		return sglive.Result{Result: sglive.Unsure, Message: "Voxt lost track of the action. It may have worked."}
 	case got.Result == proto.ScreenRefused && got.Reason == proto.ScreenUserInput:
 		return sglive.Result{Result: sglive.Refused, Reason: sglive.UserInput, Message: "The user took over the mouse or the keyboard."}
 	case got.Result == proto.ScreenRefused: // after a stop, the Hand says so instead
-		return sglive.Result{Result: sglive.Failed, Message: "The click took too long and was not done."}
+		return sglive.Result{Result: sglive.Failed, Message: "The action took too long and was not done."}
 	}
-	return sglive.Result{Result: got.Result, Message: got.Message}
+	return sglive.Result{Result: got.Result, Message: got.Message, Change: got.Change, Checked: got.Checked}
 }
 
 // lookRefused says whether err is about what is in front, which the user can change.
@@ -265,7 +288,12 @@ func lookRefused(err error) harness.Reason {
 		Reason string `json:"reason"`
 	}
 	_ = json.Unmarshal(refused.Data, &data) // without it, the card has the general words
-	switch data.Reason {
+	return blockedBy(data.Reason)
+}
+
+// blockedBy is the card's reason for one of the helper's, or "".
+func blockedBy(reason string) harness.Reason {
+	switch reason {
 	case proto.ScreenAnotherApp:
 		return reasonSGLiveMoved
 	case proto.ScreenSystemPrompt:

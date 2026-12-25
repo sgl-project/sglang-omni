@@ -14,7 +14,7 @@ import (
 // only goes on with the same words shares it.
 type sgliveDid struct {
 	home     proto.App    // where the user said them; zero if that is not known
-	acts     atomic.Int32 // on what a look showed
+	acts     atomic.Int32 // on what a look showed, spoken keys and opened apps
 	typed    atomic.Int32 // dictations
 	dictates atomic.Bool  // the words are a dictation
 }

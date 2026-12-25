@@ -101,7 +101,8 @@ package helpertest
 //	                 screen.window fails with permission_denied (else it answers
 //	                 Shot(pid) for any pid but 0); screen.look too (screen.go)
 //	screen-act=R     screen.act comes to R (default done): user_input (the user's input
-//	                 comes first, with screen.userInput) or hang (until job.cancel)
+//	                 comes first, with screen.userInput), hang (until job.cancel),
+//	                 or seen or none (done, with that change)
 //	screen-page=URL  a click on any control of the look presses the button Start of
 //	                 the page URL too
 //	screen-icon=1    that button has no name
@@ -355,6 +356,11 @@ func (f *fake) front() proto.App {
 	if moved != nil {
 		return *moved
 	}
+	return f.first()
+}
+
+// first is the app in front until the test moves it.
+func (f *fake) first() proto.App {
 	if a, ok := Apps[f.opts["front"]]; ok {
 		return a
 	}

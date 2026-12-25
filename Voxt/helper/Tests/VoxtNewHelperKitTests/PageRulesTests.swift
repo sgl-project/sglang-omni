@@ -22,13 +22,16 @@ final class PageRulesTests: XCTestCase {
             "text": Node(role: "AXStaticText", name: "Start", parent: "start"),
             "link": Node(role: "AXLink", name: "Terms", parent: "group"),
             "email": Node(role: "AXTextField", name: "Email", parent: "group"),
+            "card": Node(role: "AXRadioButton", name: "Credit card", parent: "group"),
+            "agree": Node(role: "AXCheckBox", name: "I agree", parent: "group"),
+            "notes": Node(role: "AXTextArea", name: "Notes", parent: "group"),
             "inner": Node(role: "AXWebArea", parent: "group", url: frame),
             "next": Node(role: "AXButton", parent: "inner"),
         ]
     }
 
-    private func pressed(_ elements: String...) -> [ScreenPressed] {
-        PageRules.pressed(elements, in: Tree(nodes: nodes))
+    private func pressed(_ elements: String..., submits: Bool = false) -> [ScreenPressed] {
+        PageRules.pressed(elements, submits: submits, in: Tree(nodes: nodes))
     }
 
     private func button(_ name: String, _ pages: String...) -> ScreenPressed { ScreenPressed(control: "button", name: name, pages: pages) }
@@ -39,6 +42,20 @@ final class PageRulesTests: XCTestCase {
         XCTAssertEqual(pressed("group", "start"), [button("Start", shop)], "an app may answer with the group around it")
         XCTAssertEqual(pressed("next"), [button("", frame, shop)], "a frame, and the page around it")
         for other in ["link", "group", "web", "email", "reload", "address"] { XCTAssertEqual(pressed(other), [], other) }
+    }
+
+    func testReturnInAField() {
+        XCTAssertEqual(pressed("email", submits: true), [ScreenPressed(control: "field", name: "Email", pages: [shop])])
+        for (element, name) in ["card": "Credit card", "agree": "I agree"] {
+            XCTAssertEqual(pressed(element, submits: true), [ScreenPressed(control: "field", name: name, pages: [shop])], "a browser submits the form there too")
+            XCTAssertEqual(pressed(element), [], "Space and a click only choose it")
+        }
+        XCTAssertEqual(pressed("start", submits: true), [button("Start", shop)])
+        XCTAssertEqual(pressed("notes", submits: true), [], "Return makes a new line there")
+        XCTAssertEqual(pressed("address", submits: true), [], "the browser's own")
+        for (key, submits) in ["Enter": true, "return": true, "NumpadEnter": true, "ArrowRight+Enter": true, "Space": false, "Tab": false] {
+            XCTAssertEqual(KeyCombo(key, layout: nil)?.submits, submits, key)
+        }
     }
 
     func testAPageWithoutAnAddress() {
@@ -89,6 +106,16 @@ final class PageRulesTests: XCTestCase {
         let clicked = ScreenTargetResult(target: "t", try click(nodes))
         XCTAssertEqual(clicked.labels, ["Start"])
         XCTAssertEqual(clicked.presses, [button("Start", shop)])
-        XCTAssertNil(ScreenTargetResult(target: "t", PressFound(labels: ["Start"], point: .zero, via: ScreenVia.ax)).presses)
+        for (key, focus, presses) in [
+            ("Enter", "email", [ScreenPressed(control: "field", name: "Email", pages: [shop])]), ("Space", "email", nil),
+            ("Space", "start", [button("Start", shop)]), ("Tab", "start", nil),
+        ] as [(String, String, [ScreenPressed]?)] {
+            let combo = KeyCombo(key, layout: nil)
+            let found = KeyRules.find(try XCTUnwrap(combo), focus: focus, window: "window", editable: true, in: Tree(nodes: nodes))
+            let answer = ScreenTargetResult(target: "t", found)
+            XCTAssertEqual(answer.presses, presses, "\(key) in \(focus)")
+            XCTAssertEqual(answer.labels == nil, key == "Tab", key)
+            XCTAssertEqual(answer.editable, true)
+        }
     }
 }

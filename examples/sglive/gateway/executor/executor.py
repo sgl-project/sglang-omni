@@ -47,13 +47,14 @@ from gateway.executor.screen import (
     STOPPED_NOTE,
     ScreenSample,
     history_parts,
+    no_effect,
     screen_change,
     small_change,
 )
 from gateway.executor.tabs import Tabs
 from gateway.executor.targets import control_key
 from gateway.executor.wait import WaitPace
-from gateway.remote import ClientLook, TakenOver, client_result
+from gateway.remote import NO_CHANGE_SEEN, ClientLook, TakenOver, client_result
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, async_playwright
 
@@ -186,9 +187,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     notes: list[tuple[str, str]] = field(default_factory=list)
     # The tab and URL of each page, or the window and its title on the desktop, that has a note or that the model was told
     # it is leaving without one.
-    noted: set[tuple[Page | int, str]] = field(default_factory=set)
+    noted: set[tuple[Page | int | str, str]] = field(default_factory=set)
     # The titles of the desktop windows that were left without a note, by the same key; a later note removes its window.
-    unnoted: dict[tuple[int, str], str] = field(default_factory=dict)
+    unnoted: dict[tuple[int | str, str], str] = field(default_factory=dict)
     # The last screenshot was possible only after the page's loading was stopped.
     load_stopped: bool = False
     # Resolves to the action a listen-ahead draft performed for this request, or None if it performed none.
@@ -257,13 +258,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     async def act_on_client(
         self, action: dict, number: int | None, look: ClientLook
     ) -> tuple[str, str]:
-        if action["action"] != "click" or "modifiers" in action:
-            # TODO (Jiaxin Deng): the other actions. Until then the client would type where the user spoke.
-            return "failed", "only click works on this screen yet"
-        output = await self.page.click(action, number, look)
+        if "modifiers" in action:
+            # TODO (Jiaxin Deng): clicks with a key held, once the client can do them.
+            return "failed", "a click with a key held does not work on this screen yet"
+        output = await self.page.perform(action, number, look)
         if output.get("confirmed") is True and output.get("result") == "done":
             self.irreversible.append(action)
-        return client_result(output)
+        return client_result(output, action)
 
     async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
@@ -283,6 +284,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         screen_action_history_indices: list[int] = []
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
+        # The last action after which the client itself saw a change where it acted, and those of which the looks show little.
+        seen_change_index: int | None = None
+        hidden_little: set[int | None] = set()
         idle_waits = 0
         communication_history_count = 0
         previous_shot = None
@@ -491,9 +495,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if fence != last_fence:
                     repetitions = 0
                 last_fence = fence
+                # Note (Jiaxin Deng): the client compared right after the action, which this later look can miss.
+                client_saw = (
+                    last_screen_history_index is not None
+                    and last_screen_history_index == seen_change_index
+                )
+                if client_saw and no_effect(sample, previous_shot, screen_history):
+                    hidden_little.add(last_screen_history_index)
+                else:
+                    pass
                 note = await self.screen_note(
                     sample,
-                    previous_shot,
+                    None if client_saw else previous_shot,
                     screen_history,
                     clicked_at,
                     last_batch,
@@ -606,12 +619,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 recent_screen_actions = repeats[-3:]
                 only_small = (
                     len(repeats) == SMALL_CHANGE_REPEATS
+                    # A requested number of clicks ends by itself.
+                    and not (client_saw and self.click_count is not None)
                     and len({history_parts(line)[0] for line in repeats}) == 1
                     and all(
-                        history_parts(line)[1].startswith(
+                        index in hidden_little
+                        or history_parts(history[index])[1].startswith(
                             ("SMALL CHANGE:", "NO EFFECT:")
                         )
-                        for line in repeats
+                        for index in screen_action_history_indices[
+                            -SMALL_CHANGE_REPEATS:
+                        ]
                     )
                     # A count can show in another control's name, so such a click may still be working.
                     and relisted.isdisjoint(
@@ -679,7 +697,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     title = title or self.page.url
                     # Two pages or windows often share a title, so it only labels the note.
                     if DESKTOP:
-                        window = fence.window if MACOS else fence
+                        if MACOS:
+                            window = fence.window
+                        elif CLIENT:
+                            window = fence.anywhere
+                        else:
+                            window = fence
                         clicked_since = any(
                             metric.action["action"] in ("click", "double_click")
                             for metric in self.metrics[looked_at_metric:]
@@ -1212,7 +1235,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             else:
                                 pass
                             history.append(
-                                f"SKIPPED: {planned} was not done: {client_message} Look at this screenshot again"
+                                f"SKIPPED: {planned} was not done: {client_message.rstrip('.')}. Look at this screenshot again"
                                 if client_message
                                 else f"SKIPPED: the screen {changed}"
                             )
@@ -1248,9 +1271,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             elif CLIENT:
                                 if client_outcome == "unsure":
                                     raise Unanswered(client_message)
-                                elif client_outcome == "unchanged":
+                                elif client_outcome in NO_CHANGE_SEEN:
                                     status, message = "uncertain", client_message
-                                elif client_outcome != "done":
+                                elif client_outcome not in ("done", "moving"):
                                     raise PlaywrightError(client_message)
                             elif MACOS and action["action"] != "wait":
                                 if self.stopped.is_set() or not self.may_act.is_set():
@@ -1323,10 +1346,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             results.append(f"{line}   ok")
                         except Unanswered:
                             status = "uncertain"
-                            message = "The app did not answer in time."
+                            if CLIENT:
+                                message = client_message
+                                why = message.rstrip(".")
+                            else:
+                                message = "The app did not answer in time."
+                                why = "the app did not answer in time, so this may have been done"
                             history.append(
-                                f"{line}   UNSURE: the app did not answer in time, so this may have been done; "
-                                "check this screenshot before doing it again"
+                                f"{line}   UNSURE: {why}; check this screenshot before doing it again"
                             )
                             results.append(history[-1])
                         except PlaywrightError as exc:
@@ -1339,6 +1366,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             results.append(history[-1])
                         last_screen_result = results[-1]
                         last_screen_history_index = len(history) - 1
+                        # Note (Jiaxin Deng): an app that opens says nothing about a change: it may have been in front already.
+                        if client_outcome == "done" and action["action"] != "open_app":
+                            seen_change_index = last_screen_history_index
+                        else:
+                            pass
                         observed_wait_index = (
                             last_screen_history_index
                             if observed_wait and status == "succeeded"
@@ -1378,6 +1410,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "status": status,
                                 "message": message,
                                 "failed": status == "failed",
+                                **(
+                                    {"code": client_outcome}
+                                    if client_outcome in NO_CHANGE_SEEN
+                                    else {}
+                                ),
                                 **{
                                     key: value
                                     for key, value in metric.__dict__.items()
@@ -1400,7 +1437,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 or action.get("disabled")
                                 or (
                                     status != "succeeded"
-                                    and client_outcome != "unchanged"
+                                    and client_outcome not in NO_CHANGE_SEEN
                                 )
                                 or action["action"] not in ("click", "wait")
                             ):
