@@ -454,7 +454,7 @@ def test_handoff_events_reuse_one_ring_per_stream(
     assert handoff_events.record(torch.cuda.Stream()) not in (first, second)
 
 
-def test_only_a_backlog_of_v2_wav_requests_waits_for_free_rows(
+def test_only_a_backlog_of_wav_requests_waits_for_free_rows(
     scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
@@ -467,7 +467,6 @@ def test_only_a_backlog_of_v2_wav_requests_waits_for_free_rows(
     for index, request in enumerate(pending):
         request.req.rid = str(index)
         request.req.omni_data = request
-        request.stage_payload.data.speaker_embedding = torch.zeros(1, 20480)
     running = ScheduleBatch(
         reqs=[build_request(100, 4096).req for _ in range(31)], batch_is_full=False
     )
@@ -483,10 +482,6 @@ def test_only_a_backlog_of_v2_wav_requests_waits_for_free_rows(
     second = pending[1].stage_payload
     assert second is not None
     second.request.params["stream"] = True
-    assert scheduler.get_new_batch_prefill(running) is running
-    second.request.params["stream"] = False
-    second.data.speaker_embedding = None
-    second.data.reference_mel = torch.ones(1, 80, 5)
     assert scheduler.get_new_batch_prefill(running) is running
 
 

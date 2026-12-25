@@ -37,13 +37,13 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler, OmniSchedulerAr
 # note (XXXXRT666): refilling eight document rows together reduced 177 prefills to 31 at a 32-row limit on H200.
 DOCUMENT_REFILL_ROWS = 8
 MIN_REFILL_BATCH_SIZE = 32
-# note (XXXXRT666): Coalesce queued V2 requests into the six-row prefill graph without holding streaming or sparse traffic.
+# note (XXXXRT666): Coalesce queued WAV requests into the six-row prefill graph without holding streaming or sparse traffic.
 WAV_REFILL_ROWS = 6
-# note (XXXXRT666): the engine rests while this many full vocoder batches wait. A faster decoder otherwise takes GPU time from the vocoder to finish sentences that would only queue.
-BACKLOG_BATCHES = 3
 # note (XXXXRT666): Six steps amortize scheduling for a busy decoder, while three keep the short and single-row tails responsive.
 LARGE_BURST_MIN_ROWS = 12
 SMALL_BATCH_BURST_STEPS = 3
+# note (XXXXRT666): the engine rests while this many full vocoder batches wait. A faster decoder otherwise takes GPU time from the vocoder to finish sentences that would only queue.
+BACKLOG_BATCHES = 3
 
 
 def engine_stream_targets(request_id: str, output: StagePayload) -> list[str]:
@@ -140,7 +140,7 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         return self.sentence_rows.get(row_id, (row_id,))[0]
 
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
-        """Group refills for one long document or a backlog of independent V2 WAV requests."""
+        """Group refills for one long document or a backlog of independent WAV requests."""
         waiting = self.waiting_queue
         free_rows = self.max_running_requests - len(running_batch.reqs)
         if (
@@ -153,10 +153,7 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             for request in islice(waiting, WAV_REFILL_ROWS):
                 payload = request.omni_data.stage_payload
                 assert payload is not None and isinstance(payload.data, GPTSoVITSState)
-                if (
-                    payload.data.speaker_embedding is None
-                    or payload.request.params.get("stream")
-                ):
+                if payload.request.params.get("stream"):
                     break
                 else:
                     pass
