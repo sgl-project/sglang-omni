@@ -177,7 +177,7 @@
                 "id": "gemini",
                 "account": "llm.gemini",
                 "name": "Google Gemini",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.5-flash-lite",
                 "where": "",
                 "configured": false,
                 "missing": "key",

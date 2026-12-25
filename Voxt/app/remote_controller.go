@@ -33,8 +33,10 @@ func (a *app) prepareRemoteDialog() {
 		a.cancelChatGPTLogin()
 		return
 	}
-	setup := a.provDlg.setup()
-	a.provDlg.gen.fit(providers.Capabilities(a.provDlg.id, setup.Model))
+	if a.provDlg.kind == local.LLM {
+		setup := a.provDlg.setup()
+		a.provDlg.gen.fit(providers.Capabilities(a.provDlg.id, setupModel(a.provDlg.kind, setup)))
+	}
 }
 
 func (a *app) remoteDialogStateInput() *remoteDialogStateInput {
@@ -43,10 +45,11 @@ func (a *app) remoteDialogStateInput() *remoteDialogStateInput {
 		return nil
 	}
 	setup := d.setup()
+	model := setupModel(d.kind, setup)
 	account := providers.Account(d.kind, d.id)
 	return &remoteDialogStateInput{
-		Dialog: d, Service: lookupService(d.kind, d.id), Model: setupModel(d.kind, setup),
-		Capabilities: providers.Capabilities(d.id, setup.Model), Mask: a.keyMasks[account],
+		Dialog: d, Service: lookupService(d.kind, d.id), Model: model,
+		Capabilities: providers.Capabilities(d.id, model), Mask: a.keyMasks[account],
 		KeySpaced: a.keySpaced[account], ChatEmail: a.keyMasks[chatgptAccount()], ChatLogin: a.chatLogin, Unsaved: d.unsaved(),
 	}
 }

@@ -1,7 +1,10 @@
 package providers
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +24,18 @@ func TestCapabilities(t *testing.T) {
 		{"openai", "", []string{"", "effort"}, effortsOpenAI, func(c GenCaps) bool { return c.Verbosity && c.Logprobs && c.ResponseFormat && !c.TopK }},
 		{"custom", "", []string{"", "effort"}, effortsCustom, func(c GenCaps) bool { return c.Verbosity && slices.Contains(c.Efforts, "max") }},
 		{"anthropic", "", []string{"", "budget"}, nil, func(c GenCaps) bool { return c.TopK && !c.ResponseFormat }},
+		{"gemini", "", []string{"", "effort"}, []string{"minimal", "low", "medium", "high"}, func(c GenCaps) bool { return c.TopK && c.ResponseFormat }},
+		{"gemini", "gemini-3.5-flash-lite", []string{"", "effort"}, []string{"minimal", "low", "medium", "high"}, nil},
+		{"gemini", "gemini-helium", []string{"", "effort"}, []string{"minimal", "low", "medium", "high", "xhigh"}, nil},
+		{"gemini", "gemini-3.8-flash", []string{"", "effort"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-4-neon", []string{"", "effort"}, []string{"low", "medium", "high", "xhigh"}, nil},
+		{"gemini", "gemini-4-hydrogen", []string{"", "effort"}, []string{"low", "medium", "high", "xhigh"}, nil},
+		{"gemini", "gemini-4-carbon", []string{"", "effort"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-3.1-pro-preview", []string{"", "effort"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-2.5-flash-lite", []string{"", "off", "effort", "budget"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-2.5-pro", []string{"", "effort", "budget"}, []string{"low", "medium", "high"}, nil},
+		{"gemini", "gemini-2.0-flash", nil, nil, nil},
+		{"gemini", "gemini-5-preview", []string{"", "effort"}, []string{"minimal", "low", "medium", "high", "xhigh"}, nil},
 		{"ollama", "", []string{"", "off", "on", "effort"}, []string{"low", "medium", "high"}, func(c GenCaps) bool {
 			return c.KeepAlive && c.JSONSchema && c.MinP && c.Seed && c.Penalties
 		}},
@@ -111,5 +126,72 @@ func TestAPIFormat(t *testing.T) {
 	raw, _ := json.Marshal(old)
 	if strings.Contains(string(raw), "apiFormat") {
 		t.Errorf("the default is written: %s", raw)
+	}
+}
+
+// TestGeminiThinkingEffort (#6107): every thinking mode and effort that
+// Capabilities exposes for a Gemini model sends the matching wire parameter
+// without combining mutually exclusive reasoning_effort and thinking_config.
+func TestGeminiThinkingEffort(t *testing.T) {
+	pr, ok := llm.LookupPreset("gemini")
+	if !ok {
+		t.Fatal("missing gemini preset")
+	}
+	models := append([]string{""}, pr.Models...)
+	models = append(models, "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-5-preview")
+
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	send := func(model string, g settings.Generation) map[string]any {
+		t.Helper()
+		b, err := NewLLM(settings.Provider{ID: "gemini", Endpoint: srv.URL + "/v1", Model: model, Generation: g}, "k", srv.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Chat(context.Background(), llm.Request{Messages: []llm.Message{{Role: llm.User, Content: "hi"}}}); err != nil {
+			t.Fatalf("model %q %+v: %v", model, g, err)
+		}
+		return got
+	}
+
+	for _, model := range models {
+		caps := Capabilities("gemini", model)
+		minEffort := llm.GeminiThinking(model).MinEffort
+		body := send(model, settings.Generation{})
+		if minEffort == "" {
+			if body["reasoning_effort"] != nil {
+				t.Errorf("model %q default sent reasoning_effort=%v", model, body["reasoning_effort"])
+			}
+		} else if body["reasoning_effort"] != minEffort {
+			t.Errorf("model %q default reasoning_effort=%v, want %q", model, body["reasoning_effort"], minEffort)
+		}
+		for _, mode := range caps.ThinkModes {
+			switch mode {
+			case llm.ThinkOff:
+				body := send(model, settings.Generation{Thinking: llm.ThinkOff})
+				if body["reasoning_effort"] != minEffort || body["extra_body"] != nil {
+					t.Errorf("model %q off: %v", model, body)
+				}
+			case llm.ThinkEffort:
+				for _, effort := range caps.Efforts {
+					body := send(model, settings.Generation{Thinking: llm.ThinkEffort, ThinkingEffort: effort})
+					if body["reasoning_effort"] != effort || body["extra_body"] != nil {
+						t.Errorf("model %q effort %q: %v", model, effort, body)
+					}
+				}
+			case llm.ThinkBudget:
+				body := send(model, settings.Generation{Thinking: llm.ThinkBudget, ThinkingBudget: 1024})
+				if body["reasoning_effort"] != nil || body["extra_body"] == nil {
+					t.Errorf("model %q budget: %v", model, body)
+				}
+			}
+		}
 	}
 }

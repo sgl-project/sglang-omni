@@ -95,7 +95,7 @@ func (value sessionThinkingValue) thinking() *llm.Thinking {
 var thinkBudgets = []int{1024, 4096, 16384}
 
 func thinkLevels(provider settings.Provider) []*llm.Thinking {
-	capabilities := providers.Capabilities(provider.ID, provider.Model)
+	capabilities := providers.Capabilities(provider.ID, providers.Model(provider))
 	if len(capabilities.ThinkModes) == 0 {
 		return nil
 	}
