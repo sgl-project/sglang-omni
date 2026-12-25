@@ -93,20 +93,24 @@ class ScreenPrefill(FramePrefill):
     # in between, and the step then still shares what comes before that line.
     head: str = ""
 
-    async def bodies(self, shot: bytes, task: str = "") -> list[dict]:
+    async def bodies(
+        self, shot: bytes, task: str = "", *, help_lines: tuple[str, str] | None = None
+    ) -> list[dict]:
         # Note (Jiaxin Deng): with the help step 0 gets on this page; words that ask to hold come too late for a prefill.
-        self.camera.draw_help, self.camera.hold_help = await self.camera.offers(
-            task or self.head
+        self.camera.draw_help, self.camera.hold_help = (
+            help_lines or await self.camera.offers(task or self.head)
         )
+        image = data_url(shot)
+        system = self.camera.line_system_prompt()
         # Note (Jiaxin Deng): sglang may keep its state just past the shared text, where no other text can reuse it;
         # a second request with a different ending makes it keep one before that.
         return [
             self.camera.request(
                 line_body(
                     self.camera.model,
-                    data_url(shot),
+                    image,
                     REQUEST + self.head + ending,
-                    self.camera.line_system_prompt(),
+                    system,
                 )
             )
             for ending in ("", "-")
