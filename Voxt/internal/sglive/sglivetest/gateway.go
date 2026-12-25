@@ -12,21 +12,21 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Modes of a fake gateway. Without one it shows its bar and does as it is told.
 const (
 	ModeExits  = "exits"  // it fails before it is ready, and writes its input on stderr
 	ModeSilent = "silent" // it is never ready
-	ModeStuck  = "stuck"  // only SIGKILL ends it
+	ModeStuck  = "stuck"  // only a kill ends it
 	ModeDeaf   = "deaf"   // its microphone does not open
 	ModeFails  = "fails"  // its first request fails, and it writes its input on stderr with that
 )
 
-const gatewayEnv = "SGLIVE_FAKE_GATEWAY"
-
 // Gateway is a program that behaves as the gateway in the app: the test binary
-// itself, whose TestMain calls GatewayMain.
+// itself, whose TestMain calls GatewayMain. It gets almost nothing of the
+// environment, so a link to it in a directory of its own says what to do.
 type Gateway struct {
 	Program string
 	dir     string
@@ -43,36 +43,34 @@ type Run struct {
 // NewGateway makes a fake gateway, whose runs end with the test.
 func NewGateway(t *testing.T, mode string) *Gateway {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the gateway is only in Voxt for Mac")
-	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	g := &Gateway{dir: t.TempDir()}
 	g.Program = filepath.Join(g.dir, "python3.12")
-	// The gateway gets almost nothing of the environment, so the script sets it.
-	script := fmt.Sprintf("#!/bin/sh\n%s='%s' exec '%s' \"$@\"\n", gatewayEnv, g.dir, self)
-	if err := os.WriteFile(g.Program, []byte(script), 0o755); err != nil {
+	if runtime.GOOS == "windows" {
+		g.Program += ".exe"
+	}
+	if err := os.Link(self, g.Program); err != nil {
 		t.Fatal(err)
 	}
 	g.SetMode(t, mode)
 	g.Allow(t, `{"accessibility": true, "screen_recording": true, "input_monitoring": true}`)
 	t.Cleanup(func() {
 		for _, run := range g.Runs(t) {
-			_ = signalTo(run.PID, os.Kill)
+			_ = kill(run.PID)
 		}
 	})
 	return g
 }
 
-func signalTo(pid int, signal os.Signal) error {
+func kill(pid int) error {
 	process, err := os.FindProcess(pid)
 	if err != nil {
 		return err
 	}
-	return process.Signal(signal)
+	return process.Kill()
 }
 
 // SetMode is for the runs from now on.
@@ -99,22 +97,39 @@ func (g *Gateway) Said(t *testing.T) []string {
 }
 
 // ClickX is the user who closes the bar of the run.
-func (g *Gateway) ClickX(t *testing.T, run Run) { signalRun(t, run, syscall.SIGHUP) }
+func (g *Gateway) ClickX(t *testing.T, run Run) { g.click(t, run, "x") }
 
 // ClickMic is a click on the bar's icon.
-func (g *Gateway) ClickMic(t *testing.T, run Run) { signalRun(t, run, syscall.SIGINT) }
+func (g *Gateway) ClickMic(t *testing.T, run Run) { g.click(t, run, "mic") }
 
 // ClickField is a click on the bar's text field, and the next one ends the typing.
-func (g *Gateway) ClickField(t *testing.T, run Run) { signalRun(t, run, syscall.SIGQUIT) }
+func (g *Gateway) ClickField(t *testing.T, run Run) { g.click(t, run, "field") }
 
 // Crash ends the run without a chance to clean up.
-func (g *Gateway) Crash(t *testing.T, run Run) { signalRun(t, run, os.Kill) }
-
-func signalRun(t *testing.T, run Run, signal os.Signal) {
+func (g *Gateway) Crash(t *testing.T, run Run) {
 	t.Helper()
-	if err := signalTo(run.PID, signal); err != nil {
+	if err := kill(run.PID); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func clicksOf(pid int) string { return fmt.Sprintf("clicks-%d", pid) }
+
+func (g *Gateway) click(t *testing.T, run Run, on string) {
+	t.Helper()
+	if err := appendLine(filepath.Join(g.dir, clicksOf(run.PID)), on); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendLine(path, line string) error {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.WriteString(line + "\n")
+	return err
 }
 
 // Runs are the runs so far that got their input, in order.
@@ -140,7 +155,7 @@ func (g *Gateway) Left(t *testing.T) []int {
 	t.Helper()
 	var left []int
 	for _, run := range g.Runs(t) {
-		if signalTo(run.PID, syscall.Signal(0)) == nil {
+		if alive(run.PID) {
 			left = append(left, run.PID)
 		}
 	}
@@ -149,11 +164,13 @@ func (g *Gateway) Left(t *testing.T) []int {
 
 // GatewayMain is the fake gateway, and returns at once in any other process.
 func GatewayMain() {
-	dir := os.Getenv(gatewayEnv)
-	if dir == "" {
-		return
+	self, err := os.Executable()
+	if err != nil {
+		panic(err)
 	}
-	os.Exit(gateway(dir))
+	if strings.HasPrefix(filepath.Base(self), "python3.12") {
+		os.Exit(gateway(filepath.Dir(self)))
+	}
 }
 
 func gateway(dir string) int {
@@ -168,23 +185,24 @@ func gateway(dir string) int {
 	mode := read("mode")
 	input := bufio.NewReader(os.Stdin)
 	line, _ := input.ReadString('\n')
-	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, gatewayEnv+"=") })
-	record, err := json.Marshal(Run{PID: os.Getpid(), Args: os.Args, Env: env, Input: strings.TrimSpace(line)})
+	record, err := json.Marshal(Run{PID: os.Getpid(), Args: os.Args, Env: os.Environ(), Input: strings.TrimSpace(line)})
 	if err != nil {
 		panic(err)
 	}
 	note := func(name, line string) {
-		file, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-		if err != nil {
-			panic(err)
-		}
-		defer file.Close()
-		if _, err := file.WriteString(line + "\n"); err != nil {
+		if err := appendLine(filepath.Join(dir, name), line); err != nil {
 			panic(err)
 		}
 	}
-	clicks := make(chan os.Signal, 1)
-	signal.Notify(clicks, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT)
+	clicks := make(chan string)
+	go func() {
+		for done := 0; ; time.Sleep(5 * time.Millisecond) {
+			for _, click := range strings.Fields(read(clicksOf(os.Getpid())))[done:] {
+				clicks <- click
+				done++
+			}
+		}
+	}()
 	note("runs", string(record))
 
 	if mode == ModeExits {
@@ -219,9 +237,9 @@ func gateway(dir string) int {
 	for {
 		select {
 		case click := <-clicks:
-			if click == syscall.SIGHUP {
+			if click == "x" {
 				return 0
-			} else if click == syscall.SIGQUIT {
+			} else if click == "field" {
 				typing = !typing
 				fmt.Printf("{\"event\": \"typing\", \"active\": %t}\n", typing)
 				continue

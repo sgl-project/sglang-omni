@@ -89,6 +89,7 @@ func TestSGLivePageHistory(t *testing.T) {
 // a failure and after a wait for a permission. The same button closes it, and the
 // second click of a double click does nothing.
 func TestSGLivePageOpens(t *testing.T) {
+	needsAllOfMacOS(t)
 	b := newBarApp(t, "")
 	waitForPermissions(t, time.Minute)
 	tt := ui.NewTester(b.view, windowWidth, 900)
