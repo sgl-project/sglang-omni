@@ -242,6 +242,13 @@ class ModelCalls:
             if self.messages[-1]["role"] == "assistant":
                 # The outcome of the previous calls, so a failed action is visible to the model.
                 self.messages.append({"role": "tool", "content": outcome or "done"})
+            elif self.messages[-1]["role"] == "user" and isinstance(
+                self.messages[-1]["content"], list
+            ):
+                # note (Yanyadua): Retrying a reply lost before its first call must not cost another turn of history.
+                self.messages.pop()
+            else:
+                pass
         self.messages[1]["content"] = task
         self.messages.append(
             {
