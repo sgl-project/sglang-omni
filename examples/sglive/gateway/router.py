@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import string
@@ -90,6 +91,8 @@ MESSAGE_THANKS_RULE = (
     'praise belong in the message. For example, "Dear Jo," followed by "Thanks, that works for me." '
     'or "小张你好，" followed by "谢谢你帮我搬家。" calls for dictate.'
 )
+# Note (Jiaxin Deng): httpx limits only the silence between two pieces, so a server that kept sending a little held a request forever.
+ROUTE_LIMIT_S = 60
 PROGRESS_RULE = (
     "\nprogress: the user asks only for an update on the task you are doing, in any language. This includes how "
     "far along you are (做到哪一步了, ¿cómo vas?), whether you have finished (are you done yet?) and how much "
@@ -606,11 +609,17 @@ async def route_request(
             },
         ],
     }
-    response = await http.post(
-        f"{base_url}/chat/completions",
-        json=with_reasoning(body, reasoning),
-        headers=executor_headers(),
-    )
+    try:
+        async with asyncio.timeout(ROUTE_LIMIT_S):
+            response = await http.post(
+                f"{base_url}/chat/completions",
+                json=with_reasoning(body, reasoning),
+                headers=executor_headers(),
+            )
+    except TimeoutError as exc:
+        raise httpx.ReadTimeout(
+            f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
+        ) from exc
     reply = response.raise_for_status().json()
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
