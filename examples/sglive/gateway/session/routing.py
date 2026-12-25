@@ -687,20 +687,15 @@ class Routing:
                 self.release()
 
     def locked_task(self) -> asyncio.Task | None:
-        """The screen task that new words are judged against. A client that names its requests replaces a task instead."""
-        if (
-            self.task_words
-            and self.task is not None
-            and not self.task.done()
-            and REQUEST_ID.get() is None
-        ):
+        """The screen task that new words are judged against."""
+        if self.task_words and self.task is not None and not self.task.done():
             return self.task
         else:
             return None
 
     def with_offer(self, answer: str) -> str:
         """The answer of a task that is over, with a question about the request that waited for it."""
-        if not self.waiting or REQUEST_ID.get() is not None:
+        if not self.waiting:
             return answer
         request = self.waiting.popleft()
         self.offer = request, time.monotonic() + OFFER_S
@@ -712,7 +707,7 @@ class Routing:
 
     async def ask_about_waiting(self) -> None:
         """Asks on its own when no answer of the task could carry the question, such as after a declined action."""
-        if self.waiting and REQUEST_ID.get() is None:
+        if self.waiting:
             await self.broadcast(
                 {
                     "type": "assistant_message",
@@ -871,7 +866,7 @@ class Routing:
                 return
             partial = False
         is_offered = False
-        if self.offer is not None and REQUEST_ID.get() is None:
+        if self.offer is not None:
             await final.wait()
             if self.pending is not asyncio.current_task():
                 return
@@ -1067,7 +1062,7 @@ class Routing:
                     draft=draft,
                     click_count=route.get("click_count") if look else None,
                 )
-                if look and REQUEST_ID.get() is None:
+                if look:
                     self.task_words = [*earlier, text]
                 else:
                     pass
@@ -1077,7 +1072,7 @@ class Routing:
                 previous_memory = deepcopy(self.memory) if look else None
                 self.memory.record(EventKind.INSTRUCTION, text)
                 request_number = self.memory.request_number
-                if look and REQUEST_ID.get() is None:
+                if look:
                     self.task_progress = TaskProgress(desktop=DESKTOP)
                 else:
                     pass

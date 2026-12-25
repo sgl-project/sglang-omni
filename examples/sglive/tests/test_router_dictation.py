@@ -155,6 +155,8 @@ def test_stop_is_offered_only_while_a_task_runs() -> None:
         ("<think>a change?</think>progress", "progress"),
         ("", "ignore"),
         ("I cannot tell.", "ignore"),
+        ("It is not a change, so ignore.", "ignore"),
+        ("The words are a change.", "change"),
     ],
 )
 def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -> None:
@@ -191,6 +193,31 @@ def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -
         < asked.index("改成周六的")
     )
     assert "Steps so far: 30" in asked and "click 25" not in asked
+
+
+@pytest.mark.parametrize(
+    ("content", "action"),
+    [
+        ("ignore", "ignore"),
+        (' {"tool": "ignore"}\n', "ignore"),
+        ("Do not ignore the form.", "look"),
+        ("", "look"),
+    ],
+)
+def test_an_ignore_written_as_text_starts_no_task(content: str, action: str) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            route = await router.route_request(
+                http, "http://model/v1", "model", "他说明天来", [], "", ""
+            )
+            assert route == {"action": action}
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

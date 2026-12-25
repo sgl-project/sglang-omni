@@ -324,6 +324,31 @@ def test_an_ignored_follow_up_leaves_the_task_running(
     asyncio.run(run())
 
 
+def test_words_with_an_id_are_judged_against_the_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The router took a remark for a request, and the task that was running ended as superseded."""
+
+    async def judge(http, url, model, words: str, *context) -> str:
+        return {"nice weather": "ignore", "open": "other"}[words]
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            patch_all(monkeypatch, "session", "judge_for_task", judge)
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            socket.send(text("nice weather", "b"))
+            await until(lambda: socket.ended() == ["b"])
+            socket.send(text("open", "c"))
+            await until(lambda: socket.ended() == ["b", "c"])
+            session.steps.release()
+            await until(lambda: session.acted == ["work"])
+            assert socket.ended() == ["b", "c"]
+            assert [event["request"] for event in socket.of("task")] == ["a"]
+
+    asyncio.run(run())
+
+
 def test_speech_that_interrupts_a_routed_text_names_it_before_it_ends(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

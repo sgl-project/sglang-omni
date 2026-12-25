@@ -538,6 +538,8 @@ async def ask_router(
     return response.raise_for_status().json()
 
 
+WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
+
 TASK_WORDS = ("change", "stop", "progress", "other", "ignore")
 TASK_PROMPT = (
     "You listen while an agent does one task on the user's {target}. The microphone hears everything in the room. The "
@@ -597,9 +599,15 @@ async def judge_for_task(
     if not isinstance(message, dict):
         raise ValueError("Expected a routing message")
     content = str(message.get("content") or "").split("</think>")[-1].lower()
-    found = [word for word in re.findall(r"[a-z]+", content) if word in TASK_WORDS]
-    # Note (Jiaxin Deng): an answer that cannot be read keeps the task; reading it as a request ended the task.
-    return found[0] if found else "ignore"
+    words = re.findall(r"[a-z]+", content)
+    found = {word for word in words if word in TASK_WORDS}
+    # Note (Jiaxin Deng): an answer that is cut off or names several without leading with one keeps the task as it is.
+    if not found or choices[0].get("finish_reason") == "length":
+        return "ignore"
+    elif words[0] in found:
+        return words[0]
+    else:
+        return found.pop() if len(found) == 1 else "ignore"
 
 
 async def route_request(
@@ -690,6 +698,15 @@ async def route_request(
     calls = message.get("tool_calls")
     if calls is None or calls == []:
         content = message.get("content") or ""
+        # Note (Jiaxin Deng): Kimi K3 often writes this tool's name instead of calling it, and a remark became a task.
+        if (
+            "ignore" in active_parameters
+            and isinstance(content, str)
+            and WRITTEN_IGNORE.fullmatch(content)
+        ):
+            return {"action": "ignore"}
+        else:
+            pass
         xml_calls = (
             TOOL_CALL.findall(content.split("</think>")[-1])
             if isinstance(content, str)
