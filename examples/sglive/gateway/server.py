@@ -376,10 +376,14 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
-                    await gateway.open_conversation(
-                        valid_request_id(event.get("conversation"))
-                    )
-                    gateway.start_text(event["text"], received, event.get("id"))
+                    if await gateway.open_conversation(
+                        valid_request_id(event.get("conversation")), client=socket
+                    ):
+                        gateway.start_text(event["text"], received, event.get("id"))
+                    elif request := valid_request_id(event.get("id")):
+                        await gateway.broadcast({"type": "ended", "request": request})
+                    else:
+                        pass
                 elif event["type"] == "composing":
                     if event.get("on") is True:
                         gateway.composing_clients.add(socket)

@@ -160,6 +160,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.confirm_declined = False
         self.stop_generation = 0
         self.speech_generation = 0
+        self.input_generation = 0
         self.consumed_speech_reason: str | None = None
         self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
@@ -229,16 +230,32 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             budget_characters=MEMORY_BUDGET_CHARACTERS,
         )
 
-    async def open_conversation(self, conversation: str | None) -> None:
-        """Continues with the memory of this conversation. What another one still does ends first."""
+    async def open_conversation(
+        self, conversation: str | None, *, client: WebSocket | None = None
+    ) -> bool:
+        """Switch memories unless a later input or stop overtook this request."""
         if conversation == self.conversation:
-            return
+            return True
         else:
             pass
+        self.input_generation += 1
+        generation = self.input_generation
         working = self.task is not None and not self.task.done()
         routing = self.pending is not None and not self.pending.done()
         if working or (routing and not self.dictating):
             await self.stop("other conversation")
+        elif self.tts is not None:
+            # Note (Zihao Wang): a reply can outlive its task. Keep its interruption in the old memory.
+            await self.tts.cancel("other conversation", stop_queued_audio=True)
+        else:
+            pass
+        sender = self.browser_senders.get(client) if client is not None else None
+        if (
+            generation != self.input_generation
+            or (client is not None and client not in self.clients)
+            or (sender is not None and sender.closed)
+        ):
+            return False
         else:
             pass
         self.other_memories[self.conversation] = self.memory
@@ -246,8 +263,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.conversation = conversation
         while len(self.other_memories) >= MAX_CONVERSATIONS:
             del self.other_memories[next(iter(self.other_memories))]
+        return True
 
     def forget_conversations(self) -> None:
+        self.input_generation += 1
         self.memory.reset()
         self.other_memories.clear()
         self.conversation = None
@@ -490,6 +509,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pending = None
         else:
             self.stop_generation += 1
+            # Note (Zihao Wang): the stop inside open_conversation belongs to the waiting request.
+            if reason != "other conversation":
+                self.input_generation += 1
+            else:
+                pass
             self.dictating, self.typed_target = False, None
             pending, self.pending = self.pending, None
             self.checking_stop = False
