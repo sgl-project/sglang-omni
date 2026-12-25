@@ -386,6 +386,14 @@ def create_sglang_talker_executor_from_config(
             prefill_graph_max_tokens
         ),
     )
+    if "context_length" in overrides:
+        context_length = overrides.pop("context_length")
+        if context_length is not None:
+            max_seq_len = int(context_length)
+        else:
+            pass
+    else:
+        pass
     overrides.setdefault("trust_remote_code", False)
     if session_mode:
         overrides.update(
@@ -644,6 +652,14 @@ def create_sglang_thinker_executor_from_config(
         chunked_prefill_size=8192,
         sampling_backend="pytorch",
     )
+    if "context_length" in overrides:
+        context_length = overrides.pop("context_length")
+        if context_length is not None:
+            max_seq_len = int(context_length)
+        else:
+            pass
+    else:
+        pass
     overrides.setdefault("trust_remote_code", False)
     overrides["tp_size"] = tp_size
     draft_model_path = overrides.get("speculative_draft_model_path")
