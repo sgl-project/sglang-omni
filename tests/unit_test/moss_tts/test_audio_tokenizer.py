@@ -21,6 +21,7 @@ from sglang_omni.models.moss_tts.audio_tokenizer import (
     ResidualLFQ,
     RotaryEmbedding,
 )
+from sglang_omni.platforms import current_platform
 
 
 class FakeLayerScale(nn.Module):
@@ -1316,6 +1317,57 @@ def test_residual_lfq_decode_cache_is_bit_identical(
     assert quantizer.decode_cache is None
     assert torch.equal(quantizer.decode_codes(codes), reference)
     decode_cached.assert_called_once_with(codes)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "npu",
+            marks=[
+                pytest.mark.accelerator,
+                pytest.mark.skipif(
+                    not current_platform.is_npu(), reason="Ascend NPU is required"
+                ),
+            ],
+        ),
+    ],
+)
+@pytest.mark.parametrize(("rvq_dim", "output_dim"), [(512, 768), (1024, 1024)])
+def test_residual_lfq_grouped_projection(
+    monkeypatch, device: str, rvq_dim: int, output_dim: int
+) -> None:
+    torch.manual_seed(23)
+    quantizer = ResidualLFQ(
+        {
+            "input_dim": rvq_dim,
+            "rvq_dim": rvq_dim,
+            "output_dim": output_dim,
+            "num_quantizers": 32,
+            "codebook_size": 7,
+            "codebook_dim": 8,
+        },
+        device="cpu",
+    ).to(device)
+    convolution = Mock(wraps=F.conv1d)
+    monkeypatch.setattr(F, "conv1d", convolution)
+    for count, batch, frames, npu_groups in (
+        (32, 1, 4, 32),
+        (32, 1, 16, 32),
+        (32, 8, 16, 32),
+        (32, 8, 17, 1),
+        (17, 1, 4, 1),
+    ):
+        codes = torch.randint(0, 7, (batch, frames, count)).to(device).permute(2, 0, 1)
+        quantizer.clear_decode_cache()
+        expected = quantizer.decode_codes(codes)
+        quantizer.build_decode_cache()
+        convolution.reset_mock()
+        actual = quantizer.decode_codes(codes)
+        assert torch.equal(actual, expected)
+        groups = convolution.call_args_list[0].kwargs.get("groups", 1)
+        assert groups == (npu_groups if device == "npu" else 1)
 
 
 def test_streaming_attention_matches_dense_reference() -> None:
