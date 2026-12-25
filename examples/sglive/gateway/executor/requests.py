@@ -53,6 +53,14 @@ def uses_sglang_extensions(model: str) -> bool:
     return not name.startswith("gpt-") or name.startswith("gpt-oss")
 
 
+def rejects_custom_temperature(model: str) -> bool:
+    """Whether OpenAI's hosted API for this model only accepts the default temperature (1), rejecting any
+    other value outright. True of the gpt-6 family; gpt-4o and gpt-5 still accept temperature 0.
+    """
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return name.startswith("gpt-6")
+
+
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
@@ -66,6 +74,10 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body.pop("priority", None)
         if isinstance(body.get("stream_options"), dict):
             body["stream_options"].pop("continuous_usage_stats", None)
+        if "max_tokens" in body:
+            body["max_completion_tokens"] = body.pop("max_tokens")
+        if rejects_custom_temperature(body["model"]):
+            body.pop("temperature", None)
     return body
 
 
