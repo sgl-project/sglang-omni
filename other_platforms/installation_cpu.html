@@ -672,6 +672,8 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#numa-placement">NUMA placement</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#kv-cache-memory">KV cache memory</a></li>
 </ul>
             </nav>
         </div>
@@ -808,7 +810,94 @@ of them. Pin an older major if needed. Docker users get a supported major from
 </pre></div>
 </div>
 <p>The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the <a class="reference internal" href="../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS cookbook</span></a> for request examples and other checkpoints.</p>
+<p><a id="numa"></a></p>
 </section>
+</section>
+<section id="numa-placement">
+<h2>NUMA placement<a class="headerlink" href="#numa-placement" title="Link to this heading">#</a></h2>
+<p>Each stage worker process is bound to one NUMA node. By default the launcher
+picks the least-used node for each process, and every tensor-parallel rank gets
+its own node. Tensor-parallel groups choose their nodes first, then the KV
+workers (the processes with an SGLang engine), before the other stages, so start
+order does not decide who shares. A warning is logged when two KV workers end
+up on the same node, since they then split its cores.</p>
+<p>CPU and memory restrictions are independent. With <code class="docutils literal notranslate"><span class="pre">--cpuset-cpus=0-3,40-43</span> <span class="pre">--cpuset-mems=0</span></code>, workers can use both CPU groups, but all KV workers share the memory budget of node 0. If any node in the native memory binding range is outside <code class="docutils literal notranslate"><span class="pre">Mems_allowed_list</span></code>, the worker keeps its CPU affinity and thread count without native per-thread pinning or memory migration.</p>
+<p><code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> pins stages to nodes, using the node ids <code class="docutils literal notranslate"><span class="pre">lscpu</span></code>
+reports:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># one node per stage</span>
+<span class="nv">SGLANG_OMNI_CPU_NUMA_MAP</span><span class="o">=</span><span class="s2">"thinker=0,talker=2"</span><span class="w"> </span><span class="se">\</span>
+<span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>&lt;model&gt;<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+
+<span class="c1"># a stage with tp_size=2 takes two nodes joined by '+', one per tensor-parallel rank</span>
+<span class="nv">SGLANG_OMNI_CPU_NUMA_MAP</span><span class="o">=</span><span class="s2">"thinker=0+1,talker=2"</span>
+</pre></div>
+</div>
+<p>Nodes named in the map are reserved, so other workers avoid them while free
+nodes remain, including nodes named in the <code class="docutils literal notranslate"><span class="pre">env</span></code> of any stage. Only the node a
+stage actually resolves to is reserved, so a <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> node that the
+stage’s own map entry overrides stays free. A replica such as
+<code class="docutils literal notranslate"><span class="pre">talker&#64;r0</span></code> uses its own map entry if it has one, otherwise the entry of its
+stage <code class="docutils literal notranslate"><span class="pre">talker</span></code>. A stage must list either one node or <code class="docutils literal notranslate"><span class="pre">tp_size</span></code> nodes, and an
+unknown node id is rejected at startup.</p>
+<p>A <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> flag on the command line also names NUMA nodes on CPU, so
+<code class="docutils literal notranslate"><span class="pre">--thinker.tp_size</span> <span class="pre">2</span> <span class="pre">--thinker.gpu</span> <span class="pre">&quot;[0,</span> <span class="pre">1]&quot;</span> <span class="pre">--talker_ar.gpu</span> <span class="pre">2</span></code> binds the thinker
+ranks to nodes 0 and 1 and the talker to node 2. A stage that
+<code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP</span></code> names, in the environment or a stage <code class="docutils literal notranslate"><span class="pre">env</span></code>, keeps the
+map’s entry. Preset and YAML <code class="docutils literal notranslate"><span class="pre">gpu</span></code> values are not read this way, so the
+automatic placement still applies to them. The CLI node ids do not change the GPU topology of stages sharing a process.</p>
+<p>Worker processes that hold a KV cache and land on the same node split its cores
+between them, so their engines never pin the same cores. Each such engine runs
+one OMP thread per core of its share rather than the host-wide equal share of
+all workers. Under a container CPU quota, such an engine is also capped to the
+quota divided by the number of KV workers, so light workers do not shrink it.
+Other workers on the node keep the whole node.</p>
+<p>Setting <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code> yourself overrides the placement for that
+worker, which still shares the allowed memory nodes with the other KV workers.
+The OMP thread count of each worker is capped to the size of its bound CPU set,
+restricted to the CPUs the launcher may use, and to its share of the container
+CPU quota. A bind list that spans several nodes is applied whole, so
+its thread count is the length of the list rather than the OMP cap.</p>
+<p>For an AR worker, <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND=all</span></code> keeps SGLang’s default CPU group within the worker’s existing affinity, and Omni accounts for the NUMA nodes it covers. Omni does not apply this engine binding to other workers.</p>
+</section>
+<section id="kv-cache-memory">
+<h2>KV cache memory<a class="headerlink" href="#kv-cache-memory" title="Link to this heading">#</a></h2>
+<p>Unless you set its <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code>, each AR stage (for example the thinker and the
+talker) sizes its KV cache from the allowed NUMA memory nodes: their total memory ×
+the stage’s static fraction × the process’s share, minus what the process already
+holds there. The share is 1 / the number of KV workers; a worker without an
+SGLang engine does not shrink it. The budget assumes every KV worker may allocate
+on any node in <code class="docutils literal notranslate"><span class="pre">Mems_allowed_list</span></code>, even when native memory binding was requested:
+container restrictions can prevent binding, and allocations need not be evenly
+distributed. The result is capped by the worker’s share of <strong>each</strong> allowed node’s
+free memory after the non-static reserve. This conservative cap can substantially
+reduce KV capacity on multi-node hosts. It also applies when a stage declares a
+<code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> (without a separate non-static reserve); workers starting
+sequentially may size conservatively. The cap is a snapshot, not an atomic
+reservation, so subsequent external allocations can still exhaust a node.
+When a cgroup memory limit applies, the container is one pool that every
+worker draws on: the limit × the static fraction, minus everything the container
+already holds (reclaimable inactive file cache excluded), divided among the KV workers (the processes with an SGLang engine).
+With nested limits, the smallest of these budgets over the cgroup and its limited ancestors applies.
+Tensor-parallel ranks use the smallest budget among them. A stage
+<code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> replaces the static fraction × share term; the node free memory,
+container and tensor-parallel caps still apply. Against the limit it is a share of the
+limit, as on a GPU, also capped by the limit’s current headroom divided among the KV
+workers. A stage <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code> takes priority over all of this.</p>
+<p>Setting <code class="docutils literal notranslate"><span class="pre">engine.mem_fraction_static</span></code> yourself, with <code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span></code>, a
+<code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.engine.mem_fraction_static</span></code> flag, a YAML config or an example launcher’s
+<code class="docutils literal notranslate"><span class="pre">--*-mem-fraction-static</span></code> flag, keeps SGLang’s own
+sizing (free memory minus the non-static reserve) for those stages instead of
+this budget, as on GPU, unless the stage also declares a <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code>.
+A model’s built-in default does not count as setting it. A pipeline built in Python marks
+the stages it sets with <code class="docutils literal notranslate"><span class="pre">env={&quot;SGLANG_OMNI_CPU_MEM_FRACTION_STATIC_SET&quot;:</span> <span class="pre">&quot;1&quot;}</span></code>. If any
+tensor-parallel rank of a stage is not bound to NUMA nodes, the stage keeps SGLang’s own sizing too. SGLang reads the host’s free memory,
+not a container limit, so under a cgroup memory limit the limit × the fraction you
+passed, minus what the container already holds and divided among the KV workers,
+only ever lowers that size. The cap bounds the hybrid state pool and draft KV ring
+together with the KV cache, and a stage <code class="docutils literal notranslate"><span class="pre">gpu_memory_fraction</span></code> is charged with the
+process’s resident memory. Workers left unbound or whose NUMA binding cannot be
+determined still split the container among all KV workers.
+Tensor-parallel ranks still use the smallest result.</p>
 </section>
 </section>
 
@@ -871,6 +960,8 @@ of them. Pin an older major if needed. Docker users get a supported major from
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#numa-placement">NUMA placement</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#kv-cache-memory">KV cache memory</a></li>
 </ul>
   </nav></div>
 
