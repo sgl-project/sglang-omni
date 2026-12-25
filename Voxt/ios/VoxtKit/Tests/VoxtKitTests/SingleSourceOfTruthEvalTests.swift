@@ -420,4 +420,167 @@ struct SingleSourceOfTruthEvalTests {
         validInference.speechModel = "fun-asr-realtime"
         #expect(KeyboardRealtimeStreamer.supports(config: validInference, apiKey: "sk-test"))
     }
+
+    // MARK: - 7. Dual-Capability Connection Test & Dated Snapshot Decluttering (leb follow-up)
+
+    private final class DualTestCore: CoreService, @unchecked Sendable {
+        var providerCalls = 0
+        var speechCalls = 0
+        var testedSpeechModels: [String?] = []
+        var providerResult: Result<TestResult, Error> = .success(TestResult(latencyMillis: 400))
+        var speechResults: [Result<TestResult, Error>] = [.success(TestResult(latencyMillis: 320))]
+
+        func process(_ request: ProcessRequest) async throws -> ProcessResult { ProcessResult(text: request.text, latencyMillis: 1) }
+        func transcribe(_ request: SpeechRequest) async throws -> SpeechResult { SpeechResult(text: "ok") }
+        func testProvider(_ provider: CoreProvider) async throws -> TestResult {
+            providerCalls += 1
+            return try providerResult.get()
+        }
+        func testSpeech(_ provider: SpeechProvider) async throws -> TestResult {
+            speechCalls += 1
+            testedSpeechModels.append(provider.model)
+            let idx = min(speechCalls - 1, speechResults.count - 1)
+            return try speechResults[idx].get()
+        }
+        func presets() async throws -> [Preset] {
+            [Preset(id: "dashscope", name: "Aliyun", baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", models: ["qwen-plus", "qwen-plus-2025-12-01", "qwen-max"], defaultModel: "qwen-plus")]
+        }
+        func speechPresets() async throws -> [SpeechPreset] {
+            [SpeechPreset(
+                id: "aliyun",
+                name: "Aliyun Bailian ASR",
+                endpoint: "wss://dashscope.aliyuncs.com/api-ws/v1/inference",
+                models: [
+                    "qwen3-asr-flash",
+                    "qwen3-asr-flash-2025-09-08",
+                    "qwen-audio-3.0-asr-flash-streaming",
+                    "qwen3-asr-flash-realtime",
+                    "qwen3-asr-flash-realtime-2026-02-10",
+                    "qwen3-asr-flash-realtime-2025-10-27",
+                    "fun-asr-realtime",
+                    "fun-asr-realtime-2026-02-28",
+                    "fun-asr-realtime-2025-11-07",
+                    "fun-asr-realtime-2025-09-15",
+                    "paraformer-realtime-v2",
+                    "paraformer-realtime-v1",
+                ],
+                defaultModel: "fun-asr-realtime"
+            )]
+        }
+        func languages() async throws -> [Language] { [] }
+    }
+
+    @Test @MainActor func dualCapabilityAccountTestReportsSpeechFailureEvenWhenLanguageSucceeds() {
+        let langOutcome: Result<(result: TestResult, switchedModel: String?), Error> = .success((TestResult(latencyMillis: 400), nil))
+        let speechErr = CoreError(code: "speech", message: "asr aliyun: network: EOF")
+        let speechOutcome: Result<(result: TestResult, switchedModel: String?), Error> = .failure(speechErr)
+
+        let combined = AppModel.evaluateDualConnectionTest(languageResult: langOutcome, speechResult: speechOutcome)
+        #expect(combined.isError)
+        #expect(combined.message.contains("400"))
+        #expect(combined.message.contains(VoxtErrorDisplay.message(for: speechErr)))
+        #expect(combined.message.contains("Speech failed"))
+    }
+
+    @Test @MainActor func dualCapabilityAccountTestSucceedsOnlyWhenBothLanguageAndSpeechPass() {
+        let langOutcome: Result<(result: TestResult, switchedModel: String?), Error> = .success((TestResult(latencyMillis: 400), nil))
+        let speechOutcome: Result<(result: TestResult, switchedModel: String?), Error> = .success((TestResult(latencyMillis: 320), nil))
+
+        let combined = AppModel.evaluateDualConnectionTest(languageResult: langOutcome, speechResult: speechOutcome)
+        #expect(!combined.isError)
+        #expect(combined.message.contains("400"))
+        #expect(combined.message.contains("320"))
+    }
+
+    @Test @MainActor
+    func aliyunDefaultSpeechPickerPrioritizesDefaultAndCanonicalAliasesOverDatedSnapshots() async throws {
+        #expect(ProviderModelDiscovery.isDatedModelSnapshot("qwen3-asr-flash-2025-09-08"))
+        #expect(ProviderModelDiscovery.isDatedModelSnapshot("fun-asr-realtime-2026-02-28"))
+        #expect(ProviderModelDiscovery.isDatedModelSnapshot("qwen3-asr-flash-realtime-20260210"))
+        #expect(!ProviderModelDiscovery.isDatedModelSnapshot("glm-asr-2512"))
+        #expect(!ProviderModelDiscovery.isDatedModelSnapshot("fun-asr-realtime"))
+        #expect(!ProviderModelDiscovery.isDatedModelSnapshot("qwen3-asr-flash"))
+
+        let dir = scratchDirectory()
+        let suite = "voxt.leb.order.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+        let entry = try #require(AIProviderCatalog.entry(id: "aliyun"))
+        let (acct, err) = app.createProviderAccount(for: entry, apiKey: "sk-test")
+        #expect(err == nil)
+
+        let top4 = app.enabledSpeechModels(for: acct)
+        #expect(top4.first == "fun-asr-realtime")
+        #expect(top4.allSatisfy { !ProviderModelDiscovery.isDatedModelSnapshot($0) }, "Default top-4 speech picker must not show dated snapshots: \(top4)")
+    }
+
+    @Test @MainActor
+    func testSpeechProviderWithModelFallbackRecoversFromUnsupportedAliyunModelToDefault() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.leb.unsupported.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let core = DualTestCore()
+        core.speechResults = [
+            .failure(CoreError(code: "speech", message: "asr aliyun: config: model fun-asr-flash-2026-06-15 is a batch/file model and does not support realtime streaming")),
+            .success(TestResult(latencyMillis: 280)),
+        ]
+        // Cache contains another file-only model that must NOT be chosen.
+        ProviderModelDiscovery.saveCachedModels(
+            ["fun-asr-flash-2026-07-01", "qwen-max"],
+            for: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            defaults: defaults
+        )
+
+        let app = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+        let entry = try #require(AIProviderCatalog.entry(id: "aliyun"))
+        let (acct, err) = app.createProviderAccount(for: entry, apiKey: "sk-test")
+        #expect(err == nil)
+
+        let outcome = try await app.testSpeechProviderWithModelFallback(
+            preset: "aliyun",
+            endpoint: nil,
+            model: "fun-asr-flash-2026-06-15",
+            key: "sk-test",
+            appID: nil,
+            accountID: acct.id
+        )
+        #expect(outcome.switchedModel == "fun-asr-realtime")
+        #expect(outcome.result.latencyMillis == 280)
+        #expect(core.testedSpeechModels == ["fun-asr-flash-2026-06-15", "fun-asr-realtime"])
+    }
+
+    @Test @MainActor
+    func resolvedTestSpeechModelIDIgnoresLanguageModelsInCustomIDs() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.leb.customids.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let app = AppModel(core: DualTestCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+        let entry = try #require(AIProviderCatalog.entry(id: "aliyun"))
+        var (acct, err) = app.createProviderAccount(for: entry, apiKey: "sk-test")
+        #expect(err == nil)
+        acct.customModelIDs = ["qwen-max", "fun-asr-flash-2026-06-15", "qwen3-asr-flash-realtime"]
+        acct.enabledModels = ["qwen-max"]
+        _ = app.saveProviderAccount(acct)
+        app.settings.savedSpeechServices = []
+
+        let resolved = app.resolvedTestSpeechModelID(for: acct)
+        #expect(resolved == "fun-asr-realtime" || resolved == "qwen3-asr-flash-realtime")
+        #expect(resolved != "qwen-max")
+        #expect(resolved != "fun-asr-flash-2026-06-15")
+    }
 }

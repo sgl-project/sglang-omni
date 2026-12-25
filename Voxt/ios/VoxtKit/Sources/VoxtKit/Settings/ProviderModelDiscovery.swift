@@ -105,6 +105,14 @@ public enum ProviderModelDiscovery {
         SpeechModelCompatibility.isSupportedSpeechModel(id, forProvider: providerID)
     }
 
+    public static func isDatedModelSnapshot(_ id: String) -> Bool {
+        SpeechModelCompatibility.isDatedModelSnapshot(id)
+    }
+
+    public static func prioritizeCanonicalModels(_ models: [String], defaultModel: String? = nil) -> [String] {
+        SpeechModelCompatibility.prioritizeCanonicalModels(models, defaultModel: defaultModel)
+    }
+
     public static func modelsEndpointURL(from rawBaseURL: String) -> URL? {
         var trimmed = rawBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") {
@@ -223,6 +231,16 @@ public enum ProviderModelDiscovery {
         return false
     }
 
+    public static func isUnsupportedSpeechModelError(_ error: Error) -> Bool {
+        let text = ((error as? LocalizedError)?.errorDescription ?? String(describing: error)).lowercased()
+        let rawDesc = String(describing: error).lowercased()
+        let combined = text + " " + rawDesc
+        return combined.contains("not a speech-to-text")
+            || combined.contains("batch/file model")
+            || combined.contains("does not support realtime")
+            || combined.contains("takes 8 khz")
+    }
+
     public static func isLikelyLanguageModel(_ id: String) -> Bool {
         let lower = id.lowercased()
         return !nonLanguageModelTokens.contains(where: { lower.contains($0) })
@@ -235,8 +253,15 @@ public enum ProviderModelDiscovery {
         return models.first
     }
 
-    public static func pickDefaultSpeechModel(from models: [String], allowAnyFallback: Bool = false) -> String? {
-        if let preferred = models.first(where: { isLikelySpeechModel($0) }) {
+    public static func pickDefaultSpeechModel(from models: [String], providerID: String? = nil, allowAnyFallback: Bool = false) -> String? {
+        let candidates: [String]
+        if let providerID, !providerID.isEmpty {
+            candidates = models.filter { isSupportedSpeechModel($0, forProvider: providerID) }
+        } else {
+            candidates = models.filter { isLikelySpeechModel($0) }
+        }
+        let ordered = prioritizeCanonicalModels(candidates)
+        if let preferred = ordered.first {
             return preferred
         }
         return allowAnyFallback ? models.first : nil

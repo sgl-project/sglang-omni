@@ -1135,3 +1135,7 @@
 "Your transcripts appear here." = "你的转录稿会显示在这里。";
 "Your voice snapshot" = "你的语音统计";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“嗨凯伦，嗯，4B 的暖气周二就坏了，呃，这周能派人来看看吗？谢谢”";
+"Connected (Language %d ms, Speech %d ms)" = "连接成功（语言模型 %d 毫秒，语音识别 %d 毫秒）";
+"Language OK (%d ms), Speech failed: %@" = "语言模型正常（%d 毫秒），语音识别失败：%@";
+"Speech OK (%d ms), Language failed: %@" = "语音识别正常（%d 毫秒），语言模型失败：%@";
+"Speech and Language both failed: %@" = "语音识别和语言模型均失败：%@";

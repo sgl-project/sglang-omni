@@ -1514,18 +1514,20 @@ struct ProviderAccountDetailView: View {
         let cleanLLMURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSpeechURL = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAppID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            if supportsLanguage, let llmSlot = model.llmSlotID(for: account) ?? (isCustom ? account.id : nil) {
-                let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
-                let testModel = model.resolvedTestLanguageModelID(
-                    for: account,
-                    preferredModel: isCustom ? defaultModelID : nil
-                )
-                if isCustom && testModel.isEmpty {
-                    statusIsError = true
-                    statusMessage = L("Enter a model ID or add one in Manage models.")
-                    return
-                }
+
+        var languageOutcome: Result<(result: TestResult, switchedModel: String?), Error>?
+        if supportsLanguage, let llmSlot = model.llmSlotID(for: account) ?? (isCustom ? account.id : nil) {
+            let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+            let testModel = model.resolvedTestLanguageModelID(
+                for: account,
+                preferredModel: isCustom ? defaultModelID : nil
+            )
+            if isCustom && testModel.isEmpty {
+                statusIsError = true
+                statusMessage = L("Enter a model ID or add one in Manage models.")
+                return
+            }
+            do {
                 let outcome = try await model.testLanguageProviderWithModelFallback(
                     preset: canonical,
                     baseURL: cleanLLMURL.isEmpty ? nil : cleanLLMURL,
@@ -1534,20 +1536,21 @@ struct ProviderAccountDetailView: View {
                     accountID: account.id
                 )
                 model.persistRotatedLanguageModelKey(outcome.result.rotatedKey, preset: llmSlot)
-                if let switched = outcome.switchedModel {
-                    if isCustom {
-                        defaultModelID = switched
-                        initialSavedModelID = switched
-                    }
-                    statusIsError = false
-                    statusMessage = L("Connected with %@ (%d ms).", switched, outcome.result.latencyMillis)
-                } else {
-                    statusIsError = false
-                    statusMessage = L("Connected (%d ms)", outcome.result.latencyMillis)
+                if let switched = outcome.switchedModel, isCustom {
+                    defaultModelID = switched
+                    initialSavedModelID = switched
                 }
-            } else if supportsSpeech, let speechSlot = model.speechSlotID(for: account) ?? (isCustom ? account.id : nil) {
-                let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-                let testModel = model.resolvedTestSpeechModelID(for: account)
+                languageOutcome = .success(outcome)
+            } catch {
+                languageOutcome = .failure(error)
+            }
+        }
+
+        var speechOutcome: Result<(result: TestResult, switchedModel: String?), Error>?
+        if supportsSpeech, let speechSlot = model.speechSlotID(for: account) ?? (isCustom ? account.id : nil) {
+            let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+            let testModel = model.resolvedTestSpeechModelID(for: account)
+            do {
                 let outcome = try await model.testSpeechProviderWithModelFallback(
                     preset: canonical,
                     endpoint: cleanSpeechURL.isEmpty ? nil : cleanSpeechURL,
@@ -1556,17 +1559,15 @@ struct ProviderAccountDetailView: View {
                     appID: cleanAppID.isEmpty ? nil : cleanAppID,
                     accountID: account.id
                 )
-                statusIsError = false
-                if let switched = outcome.switchedModel {
-                    statusMessage = L("Connected with %@ (%d ms).", switched, outcome.result.latencyMillis)
-                } else {
-                    statusMessage = L("Connected (%d ms)", outcome.result.latencyMillis)
-                }
+                speechOutcome = .success(outcome)
+            } catch {
+                speechOutcome = .failure(error)
             }
-        } catch {
-            statusIsError = true
-            statusMessage = VoxtErrorDisplay.message(for: error)
         }
+
+        let evaluated = AppModel.evaluateDualConnectionTest(languageResult: languageOutcome, speechResult: speechOutcome)
+        statusIsError = evaluated.isError
+        statusMessage = evaluated.message
     }
 }
 

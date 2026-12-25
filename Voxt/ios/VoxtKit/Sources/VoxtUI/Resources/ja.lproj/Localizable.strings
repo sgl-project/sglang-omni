@@ -1135,3 +1135,7 @@
 "Your transcripts appear here." = "文字起こし結果がここに表示されます。";
 "Your voice snapshot" = "音声スナップショット";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "「あーカレンさん、えっと 4B の暖房が火曜日から動かなくなってて、うーん、今週だれか見に来てもらえますか？ありがとう」";
+"Connected (Language %d ms, Speech %d ms)" = "接続済み（言語 %d ms、音声 %d ms）";
+"Language OK (%d ms), Speech failed: %@" = "言語モデルは正常（%d ms）、音声認識に失敗：%@";
+"Speech OK (%d ms), Language failed: %@" = "音声認識は正常（%d ms）、言語モデルに失敗：%@";
+"Speech and Language both failed: %@" = "音声認識と言語モデルの両方が失敗：%@";

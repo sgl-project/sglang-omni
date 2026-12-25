@@ -508,9 +508,12 @@ extension AppModel {
     public func suggestedSpeechModels(for account: ProviderAccount) -> [String] {
         guard let speechSlot = speechSlotID(for: account) else { return [] }
         let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-        var list = speechPresets.first(where: { $0.id == canonical })?.models ?? []
+        let preset = speechPresets.first(where: { $0.id == canonical })
+        var list = preset?.models ?? []
         if let saved = settings.savedSpeechServices.first(where: { $0.id == speechSlot })?.model,
-           !saved.isEmpty, !list.contains(saved) {
+           !saved.isEmpty,
+           ProviderModelDiscovery.isSupportedSpeechModel(saved, forProvider: canonical),
+           !list.contains(saved) {
             list.insert(saved, at: 0)
         }
         let cachedBase = discoveryBaseURL(for: account)
@@ -526,14 +529,15 @@ extension AppModel {
                 list.append(custom)
             }
         }
-        return list
+        return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: preset?.defaultModel)
     }
 
     /// Full Layer 2 Language catalog for a provider account (preset models + saved + cached live models + custom).
     public func suggestedLanguageModels(for account: ProviderAccount) -> [String] {
         guard let llmSlot = llmSlotID(for: account) else { return [] }
         let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
-        var list = presets.first(where: { $0.id == canonical })?.models ?? []
+        let preset = presets.first(where: { $0.id == canonical })
+        var list = preset?.models ?? []
         if let saved = settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model,
            !saved.isEmpty, !list.contains(saved) {
             list.insert(saved, at: 0)
@@ -551,7 +555,7 @@ extension AppModel {
                 list.append(custom)
             }
         }
-        return list
+        return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: preset?.defaultModel)
     }
 
     /// Resolves the first HTTP(S)/loopback models-capable URL for either a Speech or Language account.
@@ -688,7 +692,10 @@ extension AppModel {
            !firstEnabled.isEmpty {
             return firstEnabled
         }
-        if let firstCustom = account.customModelIDs.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        if let firstCustom = account.customModelIDs.first(where: {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && (!account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(trimmed))
+        }) {
             return firstCustom.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
@@ -702,21 +709,94 @@ extension AppModel {
             return preferred
         }
         guard let speechSlot = speechSlotID(for: account) else { return "" }
+        let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
         let savedModel = settings.savedSpeechServices
             .first(where: { $0.id == speechSlot })?.model
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !savedModel.isEmpty, account.enabledModels.isEmpty || isModelEnabled(savedModel, on: account) {
+        if !savedModel.isEmpty,
+           ProviderModelDiscovery.isSupportedSpeechModel(savedModel, forProvider: canonical),
+           account.enabledModels.isEmpty || isModelEnabled(savedModel, on: account) {
             return savedModel
         }
         if let firstEnabled = enabledSpeechModels(for: account).first?.trimmingCharacters(in: .whitespacesAndNewlines),
            !firstEnabled.isEmpty {
             return firstEnabled
         }
-        if let firstCustom = account.customModelIDs.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        if let firstCustom = account.customModelIDs.first(where: {
+            let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: canonical)
+        }) {
             return firstCustom.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
         return speechPresets.first(where: { $0.id == canonical })?.defaultModel ?? ""
+    }
+
+    public struct ProviderConnectionTestOutcome: Sendable {
+        public let isError: Bool
+        public let message: String
+        public let switchedLanguageModel: String?
+        public let switchedSpeechModel: String?
+
+        public init(
+            isError: Bool,
+            message: String,
+            switchedLanguageModel: String? = nil,
+            switchedSpeechModel: String? = nil
+        ) {
+            self.isError = isError
+            self.message = message
+            self.switchedLanguageModel = switchedLanguageModel
+            self.switchedSpeechModel = switchedSpeechModel
+        }
+    }
+
+    public static func evaluateDualConnectionTest(
+        languageResult: Result<(result: TestResult, switchedModel: String?), Error>?,
+        speechResult: Result<(result: TestResult, switchedModel: String?), Error>?
+    ) -> ProviderConnectionTestOutcome {
+        switch (languageResult, speechResult) {
+        case let (.success(lang)?, .success(speech)?):
+            return ProviderConnectionTestOutcome(
+                isError: false,
+                message: L("Connected (Language %d ms, Speech %d ms)", lang.result.latencyMillis, speech.result.latencyMillis),
+                switchedLanguageModel: lang.switchedModel,
+                switchedSpeechModel: speech.switchedModel
+            )
+        case let (.success(lang)?, .failure(speechErr)?):
+            return ProviderConnectionTestOutcome(
+                isError: true,
+                message: L("Language OK (%d ms), Speech failed: %@", lang.result.latencyMillis, VoxtErrorDisplay.message(for: speechErr)),
+                switchedLanguageModel: lang.switchedModel
+            )
+        case let (.failure(langErr)?, .success(speech)?):
+            return ProviderConnectionTestOutcome(
+                isError: true,
+                message: L("Speech OK (%d ms), Language failed: %@", speech.result.latencyMillis, VoxtErrorDisplay.message(for: langErr)),
+                switchedSpeechModel: speech.switchedModel
+            )
+        case let (.failure(langErr)?, .failure(speechErr)?):
+            let combined = "\(VoxtErrorDisplay.message(for: langErr)); \(VoxtErrorDisplay.message(for: speechErr))"
+            return ProviderConnectionTestOutcome(
+                isError: true,
+                message: L("Speech and Language both failed: %@", combined)
+            )
+        case let (.success(lang)?, nil):
+            let msg = lang.switchedModel.map {
+                L("Connected with %@ (%d ms).", $0, lang.result.latencyMillis)
+            } ?? L("Connected (%d ms)", lang.result.latencyMillis)
+            return ProviderConnectionTestOutcome(isError: false, message: msg, switchedLanguageModel: lang.switchedModel)
+        case let (.failure(langErr)?, nil):
+            return ProviderConnectionTestOutcome(isError: true, message: VoxtErrorDisplay.message(for: langErr))
+        case let (nil, .success(speech)?):
+            let msg = speech.switchedModel.map {
+                L("Connected with %@ (%d ms).", $0, speech.result.latencyMillis)
+            } ?? L("Connected (%d ms)", speech.result.latencyMillis)
+            return ProviderConnectionTestOutcome(isError: false, message: msg, switchedSpeechModel: speech.switchedModel)
+        case let (nil, .failure(speechErr)?):
+            return ProviderConnectionTestOutcome(isError: true, message: VoxtErrorDisplay.message(for: speechErr))
+        case (nil, nil):
+            return ProviderConnectionTestOutcome(isError: false, message: "")
+        }
     }
 
     public func addCustomModelID(_ modelID: String, to accountID: String) {
@@ -1112,7 +1192,8 @@ extension AppModel {
             )
             return (res, nil)
         } catch {
-            guard ProviderModelDiscovery.isModelNotFoundError(error) else {
+            guard ProviderModelDiscovery.isModelNotFoundError(error)
+                    || ProviderModelDiscovery.isUnsupportedSpeechModelError(error) else {
                 throw error
             }
             let speechPreset = speechPresets.first(where: { $0.id == canonical })
@@ -1121,6 +1202,16 @@ extension AppModel {
             var candidate = ProviderModelDiscovery.extractSuggestedReplacementModel(from: errorText)
             if candidate == failedModel {
                 candidate = nil
+            }
+            if let candidateVal = candidate, !ProviderModelDiscovery.isSupportedSpeechModel(candidateVal, forProvider: canonical) {
+                candidate = nil
+            }
+            if candidate == nil,
+               let presetDefault = speechPreset?.defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !presetDefault.isEmpty,
+               presetDefault != failedModel,
+               ProviderModelDiscovery.isSupportedSpeechModel(presetDefault, forProvider: canonical) {
+                candidate = presetDefault
             }
             let acct = accountID.flatMap { aid in configuredProviderAccounts.first(where: { $0.id == aid }) }
             if candidate == nil {
@@ -1158,7 +1249,7 @@ extension AppModel {
                     }
                     let filtered = liveOrCached.filter { $0 != failedModel }
                     let isSpeechOnly = acct.map { !$0.supportsLanguage } ?? (presets.first(where: { $0.id == canonical }) == nil)
-                    candidate = ProviderModelDiscovery.pickDefaultSpeechModel(from: filtered, allowAnyFallback: isSpeechOnly)
+                    candidate = ProviderModelDiscovery.pickDefaultSpeechModel(from: filtered, providerID: canonical, allowAnyFallback: isSpeechOnly)
                 }
             }
             guard let replacement = candidate, !replacement.isEmpty, replacement != failedModel else {

@@ -1135,3 +1135,7 @@
 "Your transcripts appear here." = "Здесь появятся ваши расшифровки.";
 "Your voice snapshot" = "Ваша голосовая сводка";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "«привет, карен, эээ, в квартире 4B во вторник сломался обогреватель, мм, можешь прислать кого-нибудь на этой неделе? спасибо»";
+"Connected (Language %d ms, Speech %d ms)" = "Подключено (Язык %d мс, Речь %d мс)";
+"Language OK (%d ms), Speech failed: %@" = "Языковая модель ОК (%d мс), ошибка распознавания речи: %@";
+"Speech OK (%d ms), Language failed: %@" = "Распознавание речи ОК (%d мс), ошибка языковой модели: %@";
+"Speech and Language both failed: %@" = "Ошибка распознавания речи и языковой модели: %@";

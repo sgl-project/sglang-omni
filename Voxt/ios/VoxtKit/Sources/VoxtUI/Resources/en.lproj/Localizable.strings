@@ -1135,3 +1135,7 @@
 "Your transcripts appear here." = "Your transcripts appear here.";
 "Your voice snapshot" = "Your voice snapshot";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”";
+"Connected (Language %d ms, Speech %d ms)" = "Connected (Language %d ms, Speech %d ms)";
+"Language OK (%d ms), Speech failed: %@" = "Language OK (%d ms), Speech failed: %@";
+"Speech OK (%d ms), Language failed: %@" = "Speech OK (%d ms), Language failed: %@";
+"Speech and Language both failed: %@" = "Speech and Language both failed: %@";

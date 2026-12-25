@@ -67,6 +67,41 @@ public enum SpeechModelCompatibility {
         return true
     }
 
+    /// Reports whether `id` is a pinned dated snapshot (e.g. `qwen3-asr-flash-2025-09-08`
+    /// or `qwen3-asr-flash-realtime-20260210`) rather than a canonical alias like
+    /// `fun-asr-realtime` or short tag like `glm-asr-2512`.
+    public static func isDatedModelSnapshot(_ id: String) -> Bool {
+        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pattern = #"-20\d{2}(?:-\d{2}-\d{2}|\d{4})(?:$|-)"#
+        return lower.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// Deduplicates `models` while preserving relative order, placing `defaultModel`
+    /// (if present) first, then canonical non-dated aliases, then dated snapshots last.
+    public static func prioritizeCanonicalModels(_ models: [String], defaultModel: String? = nil) -> [String] {
+        var seen = Set<String>()
+        var unique: [String] = []
+        for raw in models {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            unique.append(trimmed)
+        }
+        let trimmedDefault = defaultModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var head: [String] = []
+        var canonical: [String] = []
+        var dated: [String] = []
+        for id in unique {
+            if !trimmedDefault.isEmpty && id == trimmedDefault {
+                head.append(id)
+            } else if isDatedModelSnapshot(id) {
+                dated.append(id)
+            } else {
+                canonical.append(id)
+            }
+        }
+        return head + canonical + dated
+    }
+
     private static func canonicalProviderID(_ raw: String) -> String {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let dash = lower.lastIndex(of: "-"),

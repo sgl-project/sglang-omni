@@ -187,8 +187,9 @@ func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (Tes
 	return TestResult{LatencyMillis: res.Latency.Milliseconds()}, res.Err
 }
 
-func streamFeed(pcm []byte) asr.Feed {
-	if len(pcm) > 3200 {
+func streamFeed(pcm []byte, attempt int) asr.Feed {
+	// Keep attempt 0 at full speed (Pace: 0); only pace retry after a retryable network/server drop.
+	if attempt > 0 && len(pcm) > 3200 {
 		return asr.Feed{Pace: 6}
 	}
 	return asr.Feed{}
@@ -249,8 +250,8 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		return SpeechResult{}, fmt.Errorf("voxtcore: expected %d Hz mono PCM WAV, got %d Hz %d channels", asr.SampleRate, rate, channels)
 	}
 	const maxAttempts = 2
-	feed := streamFeed(pcm)
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		feed := streamFeed(pcm, attempt)
 		var p asr.Provider
 		p, err = providers.NewASR(settings.Provider{
 			ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,

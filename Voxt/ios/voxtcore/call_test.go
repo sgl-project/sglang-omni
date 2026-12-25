@@ -445,3 +445,16 @@ func TestTranscribeRetriesRetryableStreamEOF(t *testing.T) {
 		t.Fatalf("attempts = %d, want >= 2", attempts.Load())
 	}
 }
+
+func TestStreamFeedAttemptZeroIsUnpacedAndRetryIsPaced(t *testing.T) {
+	pcm := make([]byte, 6400)
+	if got := streamFeed(pcm, 0); got.Pace != 0 {
+		t.Fatalf("attempt 0 Pace = %v, want 0", got.Pace)
+	}
+	if got := streamFeed(pcm, 1); got.Pace != 6 {
+		t.Fatalf("attempt 1 Pace = %v, want 6", got.Pace)
+	}
+	if got := streamFeed(make([]byte, 3200), 1); got.Pace != 0 {
+		t.Fatalf("short pcm retry Pace = %v, want 0", got.Pace)
+	}
+}

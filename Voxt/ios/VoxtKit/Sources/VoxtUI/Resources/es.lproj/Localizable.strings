@@ -1135,3 +1135,7 @@
 "Your transcripts appear here." = "Tus transcripciones aparecerán aquí.";
 "Your voice snapshot" = "Tu resumen de voz";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“hola karen em la calefacción del 4B dejó de funcionar el martes, eh, ¿puedes enviar a alguien esta semana? gracias”";
+"Connected (Language %d ms, Speech %d ms)" = "Conectado (Idioma %d ms, Voz %d ms)";
+"Language OK (%d ms), Speech failed: %@" = "Modelo de lenguaje OK (%d ms), falló el reconocimiento de voz: %@";
+"Speech OK (%d ms), Language failed: %@" = "Reconocimiento de voz OK (%d ms), falló el modelo de lenguaje: %@";
+"Speech and Language both failed: %@" = "Fallaron voz y modelo de lenguaje: %@";

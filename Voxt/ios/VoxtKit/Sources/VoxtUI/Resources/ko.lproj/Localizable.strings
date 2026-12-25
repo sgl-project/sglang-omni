@@ -1135,3 +1135,7 @@
 "Your transcripts appear here." = "받아쓴 기록이 여기에 표시됩니다.";
 "Your voice snapshot" = "나의 음성 스냅샷";
 "“hi karen um the heater in 4B stopped working on tuesday, uh, can you send someone this week? thanks”" = "“안녕하세요 카렌, 음 4B호 히터가 화요일부터 안 나오는데, 어 이번 주에 사람 좀 보내주실 수 있나요? 감사합니다”";
+"Connected (Language %d ms, Speech %d ms)" = "연결됨(언어 %d ms, 음성 %d ms)";
+"Language OK (%d ms), Speech failed: %@" = "언어 모델 정상(%d ms), 음성 인식 실패: %@";
+"Speech OK (%d ms), Language failed: %@" = "음성 인식 정상(%d ms), 언어 모델 실패: %@";
+"Speech and Language both failed: %@" = "음성 인식과 언어 모델 모두 실패: %@";
