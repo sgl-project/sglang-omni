@@ -4,6 +4,8 @@ import asyncio
 import html
 import io
 import json
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -3349,3 +3351,38 @@ def test_parse_action_scroll_rejects_invalid(line: str) -> None:
 def test_scroll_prompts_document_direction() -> None:
     assert "positive down, negative up" in executor_prompts.BROWSER_LINES
     assert "positive down, negative up" in executor_prompts.DESKTOP_LINES
+
+
+@pytest.mark.parametrize(
+    "flags, expected_commands",
+    [
+        ([], {"click", "done"}),
+        (["--desktop"], {"click", "open_app", "done"}),
+        (["--client-screen"], {"click", "done"}),
+    ],
+)
+def test_no_action_note_forbids_tool_calls_and_shows_valid_examples(
+    flags: list[str], expected_commands: set[str]
+) -> None:
+    code = (
+        "import json;"
+        "from gateway import config;"
+        f"config.settings = config.from_command_line({flags!r});"
+        "from gateway.executor import actions, prompts;"
+        "examples = [line.strip() for line in prompts.NO_ACTION_EXAMPLE.splitlines() if line.strip()];"
+        "parsed = [actions.parse_action(line)['action'] for line in examples if actions.is_command(line)];"
+        "print(json.dumps({'note': prompts.NO_ACTION_NOTE, 'examples': examples, 'parsed': parsed}))"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    result = json.loads(run.stdout)
+    assert "tool calls" in result["note"]
+    assert len(result["examples"]) == len(result["parsed"])
+    assert set(result["parsed"]) == expected_commands
+    for line in result["examples"]:
+        assert line in result["note"]
