@@ -44,6 +44,40 @@ func TestLiveLinesAreWhole(t *testing.T) {
 	}
 }
 
+// TestLiveLinesScrollBack: the wheel takes the live text back to what came
+// before, where new words leave it; at its end again, it follows them.
+func TestLiveLinesScrollBack(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	words := strings.TrimSpace(strings.Repeat("and then the meeting moves to Thursday ", 60))
+	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Partial: words}
+	a.overlaySync()
+	tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+	frames(tt)
+	x, y := float32(layout.Pad+a.ov.w/2), float32(layout.Pad+a.ov.h/2)
+	hear := func(more string) (at, end float32) {
+		a.sess.Partial += more
+		a.overlaySync()
+		frames(tt)
+		return a.ov.ui.lines.st.Y, a.ov.ui.lines.st.MaxY
+	}
+	if at, end := hear(""); end <= 0 || at != end {
+		t.Fatalf("at %v of %v before the wheel, want the newest words", at, end)
+	}
+	tt.Scroll(x, y, 0, -100)
+	frames(tt)
+	back := a.ov.ui.lines.st.Y
+	if back >= a.ov.ui.lines.st.MaxY-50 {
+		t.Fatalf("the wheel left the text at %v of %v", back, a.ov.ui.lines.st.MaxY)
+	}
+	if at, end := hear(strings.Repeat(" and one more thing", 20)); at != back || at >= end {
+		t.Errorf("new words moved the text from %v to %v of %v", back, at, end)
+	}
+	tt.Scroll(x, y, 0, 5000)
+	if at, end := hear(strings.Repeat(" and the last thing", 20)); at != end {
+		t.Errorf("back at the end: at %v of %v, want the newest words", at, end)
+	}
+}
+
 // TestRecordingSizeIsTheMost: a height the user gave the bar is the most it
 // grows to: a short recording leaves no empty room, and a drag of its width
 // alone saves no height.
