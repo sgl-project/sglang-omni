@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/hehehai/actnowkit/sounds"
@@ -118,4 +119,29 @@ func TestSGLiveInTheVoicePanel(t *testing.T) {
 		t.Error("the card is still open")
 	}
 	b.said(`{"stop":true}`, 1)
+}
+
+// TestSGLiveTypingBesideACard: a card that waits to replace a selection has C and
+// Return wherever the pointer is, but not while the user types in SGLive's bar.
+func TestSGLiveTypingBesideACard(t *testing.T) {
+	b := newBarApp(t, "")
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	b.app.answer = answerCard{open: true, id: "1", kind: store.KindRewrite, text: "an answer", replace: true}
+	b.syncHotkeys()
+	keys := func(want bool) {
+		t.Helper()
+		b.pump("the keys of the card", func() bool {
+			return strings.Contains(b.hotkeysSent, `"card.copy/`) == want && strings.Contains(b.hotkeysSent, `"card.insert/`) == want
+		})
+	}
+	keys(true)
+	b.gateway.ClickField(t, b.run(1))
+	keys(false)
+	b.gateway.ClickField(t, b.run(1))
+	keys(true)
+	b.gateway.ClickField(t, b.run(1))
+	keys(false)
+	b.gateway.Crash(t, b.run(1))
+	keys(true)
 }

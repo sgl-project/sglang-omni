@@ -61,7 +61,7 @@ type Run struct {
 func (g Gateway) spawn(args []string, start startLine) (*Run, error) {
 	r := &Run{cmd: g.command(context.Background(), args...), secrets: []string{start.Token, start.Key, start.ASRBaseURL},
 		ready: make(chan int, 1), exited: make(chan struct{}), gone: make(chan struct{})}
-	r.out.each = func(line []byte) { r.said(line, g.Mic) }
+	r.out.each = func(line []byte) { r.said(line, g) }
 	r.requests.each = func(line []byte) {
 		if bytes.HasPrefix(line, []byte(failedRequest)) {
 			g.log("warning", r.scrub(string(line)))
@@ -123,7 +123,7 @@ func (r *Run) SetHold(on bool) { r.send(map[string]bool{"hold": on}) }
 func (r *Run) StopTask() { r.send(map[string]bool{"stop": true}) }
 
 // said takes a line of the gateway's output.
-func (r *Run) said(line []byte, mic func(bool)) {
+func (r *Run) said(line []byte, g Gateway) {
 	var event struct {
 		Event  string `json:"event"`
 		Port   int    `json:"port"`
@@ -138,8 +138,10 @@ func (r *Run) said(line []byte, mic func(bool)) {
 		case r.ready <- event.Port:
 		default:
 		}
-	case event.Event == "mic" && mic != nil:
-		mic(event.Active)
+	case event.Event == "mic" && g.Mic != nil:
+		g.Mic(event.Active)
+	case event.Event == "typing" && g.Typing != nil:
+		g.Typing(event.Active)
 	}
 }
 

@@ -275,6 +275,9 @@ class SupervisedServer(uvicorn.Server):
             else:
                 pass
             self.commands.put_nowait(None)
+        elif event["type"] == "composing":
+            # The supervisor has shortcuts of one letter, which must not take what the user types in the bar.
+            self.supervisor.send({"event": "typing", "active": event["on"]})
         else:
             pass
 

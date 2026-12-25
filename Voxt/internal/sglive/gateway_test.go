@@ -60,7 +60,7 @@ func next(t *testing.T, mic chan bool) bool {
 	case on := <-mic:
 		return on
 	case <-time.After(10 * time.Second):
-		t.Fatal("nothing said about the microphone")
+		t.Fatal("the gateway said nothing")
 		return false
 	}
 }
@@ -70,8 +70,8 @@ func next(t *testing.T, mic chan bool) bool {
 func TestGatewayRuns(t *testing.T) {
 	fake := sglivetest.NewGateway(t, "")
 	var hooks []string
-	mic := make(chan bool, 4)
-	r := startGateway(t, Gateway{Program: fake.Program, Mic: func(on bool) { mic <- on },
+	mic, typing := make(chan bool, 4), make(chan bool, 4)
+	r := startGateway(t, Gateway{Program: fake.Program, Mic: func(on bool) { mic <- on }, Typing: func(on bool) { typing <- on },
 		Started: func(int) { hooks = append(hooks, "started") }, Ended: func(int) { hooks = append(hooks, "ended") }})
 	r.SetHold(true)
 	r.SetHold(false)
@@ -82,6 +82,11 @@ func TestGatewayRuns(t *testing.T) {
 	fake.ClickMic(t, fake.Runs(t)[0])
 	if next(t, mic) {
 		t.Error("the microphone is on after a click")
+	}
+	for _, want := range []bool{true, false} {
+		if fake.ClickField(t, fake.Runs(t)[0]); next(t, typing) != want {
+			t.Errorf("typing in the bar is not %t", want)
+		}
 	}
 	r.Stop()
 	if err := r.Wait(); err != nil {

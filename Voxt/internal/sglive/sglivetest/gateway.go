@@ -104,6 +104,9 @@ func (g *Gateway) ClickX(t *testing.T, run Run) { signalRun(t, run, syscall.SIGH
 // ClickMic is a click on the bar's icon.
 func (g *Gateway) ClickMic(t *testing.T, run Run) { signalRun(t, run, syscall.SIGINT) }
 
+// ClickField is a click on the bar's text field, and the next one ends the typing.
+func (g *Gateway) ClickField(t *testing.T, run Run) { signalRun(t, run, syscall.SIGQUIT) }
+
 // Crash ends the run without a chance to clean up.
 func (g *Gateway) Crash(t *testing.T, run Run) { signalRun(t, run, os.Kill) }
 
@@ -181,7 +184,7 @@ func gateway(dir string) int {
 		}
 	}
 	clicks := make(chan os.Signal, 1)
-	signal.Notify(clicks, syscall.SIGHUP, syscall.SIGINT)
+	signal.Notify(clicks, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT)
 	note("runs", string(record))
 
 	if mode == ModeExits {
@@ -208,7 +211,7 @@ func gateway(dir string) int {
 	if mode == ModeFails {
 		fmt.Fprintf(os.Stderr, "the user said something\nSGLive could not do a request: ConnectError: %s", line)
 	}
-	mic, held := false, false
+	mic, held, typing := false, false, false
 	set := func(on bool) {
 		mic = on && mode != ModeDeaf && (mic || !held)
 		fmt.Printf("{\"event\": \"mic\", \"active\": %t}\n", mic)
@@ -218,6 +221,10 @@ func gateway(dir string) int {
 		case click := <-clicks:
 			if click == syscall.SIGHUP {
 				return 0
+			} else if click == syscall.SIGQUIT {
+				typing = !typing
+				fmt.Printf("{\"event\": \"typing\", \"active\": %t}\n", typing)
+				continue
 			}
 			set(!mic)
 		case line, open := <-lines:

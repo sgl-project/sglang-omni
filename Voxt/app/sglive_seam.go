@@ -17,6 +17,8 @@ const (
 type sgliveView struct {
 	Phase sglivePhase
 	Mic   bool
+	// Typing is that the user types in the bar.
+	Typing bool
 	// Problem is what the user can do about a failure, or about what is
 	// missing before a start; empty: nothing is wrong.
 	Problem string

@@ -234,6 +234,24 @@ def test_the_microphone_follows_the_supervisor_and_the_bar(launch) -> None:
     assert {event["event"] for event in gateway.events} == {"ready", "mic"}
 
 
+def test_typing_in_the_bar_is_reported(launch) -> None:
+    """Voxt has shortcuts of one letter, which must not take what is typed here."""
+    gateway = launch()
+    gateway.begin()
+    # Every way out of the field: Esc, a sent command, and an answer to a question.
+    for ending in (
+        {"type": "bar_command", "command": "cancel_compose"},
+        {"type": "bar_text", "text": "go left"},
+        {"type": "question_response", "id": 1, "text": "yes"},
+    ):
+        del gateway.events[1:]
+        gateway.press("compose")
+        wait_for(lambda: gateway.events[1:] == [{"event": "typing", "active": True}])
+        gateway.tell("bar.pipe", json.dumps(ending))
+        wait_for(lambda: len(gateway.events) == 3)
+        assert gateway.events[2] == {"event": "typing", "active": False}
+
+
 def test_a_microphone_that_does_not_open_is_reported(launch) -> None:
     """The supervisor went on believing that it was on, so the user's next press asked for off and did nothing."""
     gateway = launch("microphone-fails")

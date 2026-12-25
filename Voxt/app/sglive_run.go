@@ -168,6 +168,15 @@ func (a *app) sgliveMicIs(start int, on bool) {
 	a.showSGLive(view)
 }
 
+// sgliveTyping is that the user starts or ends typing in the bar.
+func (a *app) sgliveTyping(start int, on bool) {
+	if start == a.bar.start {
+		view := a.bar.view
+		view.Typing = on
+		a.showSGLive(view)
+	}
+}
+
 // sgliveKeyPressed is SGLive's shortcut.
 func (a *app) sgliveKeyPressed() {
 	if a.bar.view.Phase == sgliveOpen {
@@ -252,6 +261,7 @@ func (a *app) showSGLive(view sgliveView) {
 	if a.bar.view != view {
 		a.bar.view = view
 		a.buildTrayMenu()
+		a.syncHotkeys() // a card has no keys while the user types in the bar
 	}
 }
 

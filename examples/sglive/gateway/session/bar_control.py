@@ -6,6 +6,7 @@ import asyncio
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 
 from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
@@ -22,6 +23,7 @@ class BarControl:
 
     current_progress: CurrentProgress
     bar_progress: TaskProgress | None
+    observer: Callable[[dict[str, object]], None] | None
 
     def start_bar(self) -> None:
         args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
@@ -67,6 +69,10 @@ class BarControl:
         )
 
     def set_composing(self, composing: bool) -> None:
+        if self.observer is not None and composing != self.composing:
+            self.observer({"type": "composing", "on": composing})
+        else:
+            pass
         self.composing = composing
         if MACOS and self.tabs and hasattr(self.tabs.page, "monitor"):
             self.tabs.page.monitor.composing = composing

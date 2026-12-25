@@ -298,6 +298,7 @@ The SGLive in Voxt: nothing but the shortcut and the bar opens the microphone, a
 The SGLive in Voxt: starts nothing without a model, a recognizer, a consent or a permission, and says what is missing	L	TestSGLiveNeeds	The permission dialogs of macOS are not checked
 The SGLive in Voxt: asks for one missing permission after the other, names it, and goes on by itself	L	TestSGLiveAsksForOnePermission	The permission dialogs of macOS are not checked
 The SGLive in Voxt: Esc stops its task also when Voxt swallows it	L	TestSGLiveEscape	The order of the real event taps is not checked
+The SGLive in Voxt: what the user types in its bar is for the bar, also C and Return beside a card that waits to replace a selection	L	TestSGLiveTypingBesideACard	The real bar and real keys are not checked
 The SGLive in Voxt: after a microphone that did not open, the next press asks again	L	TestSGLiveMicDoesNotOpen	A real microphone is not checked
 The SGLive in Voxt: quitting does not wait for a question of the Keychain	L	TestSGLiveQuitsWhileTheKeychainAsks	The real Keychain is not checked
 The SGLive in Voxt: utterances go to the recognizer of Transcribe and leave nothing in the history	L	TestSGLiveHears	Measured by hand with Qwen3-ASR 1.7B

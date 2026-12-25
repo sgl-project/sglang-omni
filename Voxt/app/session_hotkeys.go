@@ -81,7 +81,7 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	if identity == "" && a.panelLetterKeys() { // tasks_panel_window.go: the task panel's r and c
 		identity = "task/" + a.panel.current
 	}
-	if identity == "" {
+	if identity == "" || a.bar.view.Typing { // SGLive's bar has a field too
 		a.hotkeyCardIdentity = ""
 		return 0
 	}
