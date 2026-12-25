@@ -62,6 +62,19 @@ func (a *app) slotIndex(id int) int {
 	return slices.IndexFunc(a.sessions(), func(p parkedSlot) bool { return p.id == id })
 }
 
+// A temporary result can also sit under a streaming answer. Neither a
+// switch nor a restart should bring it back as the session's own card.
+func (a *app) cardsForSlot() (answerCard, answerCard) {
+	under := a.under
+	if under.temporary {
+		under = answerCard{}
+	}
+	if a.answer.temporary {
+		return under, answerCard{}
+	}
+	return a.answer, under
+}
+
 // switchSlot parks the current session's cards and restores session
 // id's. While a session records or works it does nothing; a streaming
 // answer finishes in the background in its own session. An open Rewrite
@@ -103,10 +116,8 @@ func (a *app) switchSlot(id int) {
 		a.under = from.answer // the card that waited here since the restart, never shown
 	}
 	if a.answer.open || !from.answer.open {
-		from.answer, from.under, from.followUp = a.answer, a.under, a.followUp
-		if from.answer.open && !a.inSession(from.answer.kind) {
-			from.answer, from.under = a.under, answerCard{} // a card outside the sessions stays behind: the one under it is the session's
-		}
+		from.answer, from.under = a.cardsForSlot()
+		from.followUp = a.followUp
 	}
 	to := &a.slots[n]
 	a.slot = id
@@ -143,6 +154,17 @@ func cardLog(c answerCard) string {
 // switchSession is the user's own switch to session id (a session on
 // the card, a session shortcut): it counts in Settings' use counts.
 func (a *app) switchSession(id int) {
+	if a.taskInFront() || a.panel.open && a.panelVisible() {
+		if a.sess.State.Live() || a.slotIndex(id) < 0 {
+			return
+		}
+		a.panel.selected = false
+		if id == a.slot {
+			a.showSession(id)
+			a.overlaySync()
+			return
+		}
+	}
 	from := a.slot
 	a.switchSlot(id)
 	if a.slot == from {
@@ -160,6 +182,9 @@ func (a *app) switchSession(id int) {
 // newSession adds an empty session at the end of the list and switches
 // to it (the session row's "+").
 func (a *app) newSession() {
+	if a.taskVoiceOnCard() {
+		return
+	}
 	a.sessions()
 	a.slotSeq++
 	a.slots = append(a.slots, parkedSlot{id: a.slotSeq})
@@ -292,9 +317,13 @@ func (a *app) sessionsMenu(act func(func()) func(*mygo.MenuItem, *mygo.Window)) 
 		label := strconv.Itoa(i+1) + " " + cmpOr(cmpOr(p.name, p.title), i18n.T("New session"))
 		items = append(items, &mygo.MenuItem{Label: label, Type: mygo.MenuItemCheckbox, Checked: id == a.slot, Click: act(func() { a.showSession(id) })})
 	}
-	return append(items,
+	items = append(items,
 		&mygo.MenuItem{Label: i18n.T("New session"), Click: act(a.newSession)},
 		&mygo.MenuItem{Label: i18n.T("Rename session"), Click: act(a.renameCurrentSession)})
+	if len(a.slots) > 1 {
+		items = append(items, &mygo.MenuItem{Label: i18n.T("Clear all sessions…"), Click: act(a.askClearSessions)})
+	}
+	return items
 }
 
 // sessionTitleMax is how many characters of a title the current

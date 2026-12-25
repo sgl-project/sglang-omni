@@ -256,7 +256,7 @@ func TestRemoteSpeechPage(t *testing.T) {
 		t.Fatal("no speech services in Settings → Speech models, or a Set up group with none set up")
 	}
 	// A service that takes no key from a server on this Mac says so.
-	keyless := "Optional for a server on this Mac. Saved in this Mac's Keychain."
+	keyless := platformText("Optional for a server on this Mac. Saved in this Mac's Keychain.")
 	scrollToText(tt, "OpenAI Transcribe")
 	click(t, tt, "OpenAI Transcribe")
 	frames(tt)
@@ -269,7 +269,7 @@ func TestRemoteSpeechPage(t *testing.T) {
 	scrollToText(tt, "Doubao (Volcengine)")
 	click(t, tt, "Doubao (Volcengine)")
 	frames(tt)
-	if has(tt, keyless) || !has(tt, "Saved in this Mac's Keychain.") {
+	if has(tt, keyless) || !has(tt, platformText("Saved in this Mac's Keychain.")) {
 		t.Errorf("Doubao's key hint: %q", tt.Texts())
 	}
 	a.provDlg.key, a.provDlg.appID = "token-0123456789", "app-42"
@@ -331,4 +331,54 @@ func speechShots(a *app, tt *ui.Tester, save func(string)) {
 	a.updateSettings(func(s *settings.Settings) { providers.RemoveSpeech(s, "doubao") })
 	delete(a.keyMasks, "asr.doubao")
 	delete(a.provTests, "asr.doubao")
+}
+
+func TestMuseSpeechSetup(t *testing.T) {
+	keys := &memKeys{m: map[string]string{}}
+	useKeys(t, keys)
+	a, _, tt := newTestApp(t)
+	a.navigate(modelsPath)
+	frames(tt)
+	scrollToText(tt, "Meta Muse Voice")
+	click(t, tt, "Meta Muse Voice")
+	frames(tt)
+	d := &a.provDlg
+	if d.model != "muse-voice-transcribe-1.0" || d.kind != local.ASR || hasExact(tt, "Recognition prompt") ||
+		!has(tt, "Remote speech recognition · realtime, while you speak") {
+		t.Fatalf("Muse setup: %q, %q", d.model, tt.Texts())
+	}
+	d.key = "mock-muse-key"
+	d.endpoint = asrtest.WSServer(t, "/v1/asr/realtime", func(c *asrtest.Conn) {
+		_, handshake := c.Read()
+		if !strings.Contains(string(handshake), "Bearer mock-muse-key") {
+			t.Error("missing handshake credential")
+		}
+		c.WriteText(`{"sessionId":"check"}`)
+		sent := 0
+		for {
+			_, frame, ok := c.TryRead()
+			if !ok {
+				t.Error("connection test abandoned")
+				return
+			}
+			if string(frame) == `{"type":"endStream"}` {
+				break
+			}
+			sent += len(frame)
+		}
+		if sent != asr.BytesPerSecond {
+			t.Errorf("test sent %d bytes of audio", sent)
+		}
+		c.WriteText(`{"type":"transcript","transcript":"","final":true,"audioProcessedMs":1000}`)
+	})
+	click(t, tt, "Test connection")
+	if d.test.res.Err != nil || !hasPrefix(tt, "Connection OK") {
+		t.Fatalf("test connection: %v, %q", d.test.res.Err, firstTexts(tt))
+	}
+	click(t, tt, "Save")
+	frames(tt)
+	model, ok := a.featureModel(local.ASR, hotkey.Transcribe)
+	if !ok || model.ID != "muse" || !model.Stream || keys.m["asr.muse"] != "mock-muse-key" || len(a.installed(local.LLM)) != 0 {
+		t.Fatalf("Transcribe's speech model: %+v, ready %v", model, ok)
+	}
 }

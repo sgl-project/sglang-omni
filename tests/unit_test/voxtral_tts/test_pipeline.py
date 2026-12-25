@@ -728,8 +728,10 @@ def test_voxtral_forward_returns_graph_compatible_logits() -> None:
     assert output.next_token_logits.device == output.hidden_states.device
 
 
-def test_voxtral_generation_reenables_cuda_graph_after_bootstrap(
+@pytest.mark.parametrize("device", ["cuda", "xpu"])
+def test_voxtral_generation_graph_policy_after_bootstrap(
     monkeypatch: pytest.MonkeyPatch,
+    device: str,
 ) -> None:
     from sglang_omni.models.voxtral_tts import model_runner as model_runner_mod
     from sglang_omni.models.voxtral_tts import request_builders
@@ -842,10 +844,12 @@ def test_voxtral_generation_reenables_cuda_graph_after_bootstrap(
         lambda **kwargs: SimpleNamespace(**kwargs),
     )
 
-    monkeypatch.setattr(current_platform, "device_type", "cuda", raising=False)
+    monkeypatch.setattr(current_platform, "device_type", device, raising=False)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: device == "xpu")
     scheduler = stages.create_generation_executor(
         "model",
-        device="cuda",
+        device=device,
         gpu_id=0,
         enable_async_decode=True,
         async_decode_min_batch_size=2,
@@ -855,20 +859,27 @@ def test_voxtral_generation_reenables_cuda_graph_after_bootstrap(
     assert scheduler.async_decode_min_batch_size == 2
     assert scheduler.async_decode_resolve_before_prefill is True
 
-    assert build_kwargs["disable_cuda_graph"] is False
-    assert build_kwargs["cuda_graph_bs"] == [1, 2, 4, 8, 12, 16]
-    assert build_kwargs["cuda_graph_max_bs"] == 16
-    assert build_kwargs["enable_torch_compile"] is True
     assert build_kwargs["sampling_backend"] == "pytorch"
-    assert build_kwargs["torch_compile_max_bs"] == 16
-    assert infrastructure_saw_deferred_capture == [True]
-    assert init_graph_calls == [True]
-    assert acoustic_graph_sizes == [[1, 2, 4, 8, 12, 16]]
-    assert scheduler.server_args.cuda_graph_bs == [1, 2, 4, 8, 12, 16]
-    assert scheduler.server_args.cuda_graph_max_bs == 16
-    assert scheduler.server_args.disable_cuda_graph is False
-    assert scheduler.server_args.enable_torch_compile is True
-    assert scheduler.server_args.torch_compile_max_bs == 16
+    if device == "xpu":
+        assert scheduler.server_args.disable_cuda_graph is True
+        assert scheduler.server_args.enable_torch_compile is False
+        assert infrastructure_saw_deferred_capture == [False]
+        assert init_graph_calls == []
+        assert acoustic_graph_sizes == []
+    else:
+        assert build_kwargs["disable_cuda_graph"] is False
+        assert build_kwargs["cuda_graph_bs"] == [1, 2, 4, 8, 12, 16]
+        assert build_kwargs["cuda_graph_max_bs"] == 16
+        assert build_kwargs["enable_torch_compile"] is True
+        assert build_kwargs["torch_compile_max_bs"] == 16
+        assert infrastructure_saw_deferred_capture == [True]
+        assert init_graph_calls == [True]
+        assert acoustic_graph_sizes == [[1, 2, 4, 8, 12, 16]]
+        assert scheduler.server_args.cuda_graph_bs == [1, 2, 4, 8, 12, 16]
+        assert scheduler.server_args.cuda_graph_max_bs == 16
+        assert scheduler.server_args.disable_cuda_graph is False
+        assert scheduler.server_args.enable_torch_compile is True
+        assert scheduler.server_args.torch_compile_max_bs == 16
 
 
 @pytest.mark.parametrize(

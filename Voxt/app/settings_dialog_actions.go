@@ -10,10 +10,12 @@ type settingsDialogActions interface {
 	settingsOverlayActions
 	settingsShortcutsActions
 	settingsExperimentalActions
+	settingsTasksActions
 	settingsAppearanceActions
 	settingsPrivacyActions
 	settingsStorageActions
 	settingsAboutActions
 	updatesActions
 	navigate(path string)
+	answerSGLive(on bool)
 }

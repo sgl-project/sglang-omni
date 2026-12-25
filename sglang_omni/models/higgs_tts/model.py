@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Tuple
+from typing import Iterable
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -591,7 +591,7 @@ class HiggsTTSModel(nn.Module):
             pass
         return int(getattr(forward_batch, "batch_size", 1))
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> set[str]:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Remap Higgs ckpt names then split between backbone and own modules.
 
         Returns the set of *own* parameter names loaded (multimodal embedding +
@@ -604,8 +604,8 @@ class HiggsTTSModel(nn.Module):
             tie_modality=self.tie_modality,
         )
 
-        backbone_weights: list[Tuple[str, torch.Tensor]] = []
-        self_weights: list[Tuple[str, torch.Tensor]] = []
+        backbone_weights: list[tuple[str, torch.Tensor]] = []
+        self_weights: list[tuple[str, torch.Tensor]] = []
         loaded: set[str] = set()
         own_names = self.own_param_names()
 

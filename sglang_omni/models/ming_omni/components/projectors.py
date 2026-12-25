@@ -14,7 +14,7 @@ Weight checkpoint mapping (direct, no remapping needed):
 from __future__ import annotations
 
 import logging
-from typing import Iterable, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
@@ -62,7 +62,7 @@ class VisionProjector(nn.Module):
                 out = layer(out)
         return out
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> set[str]:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Load weights with prefix normalization.
 
         Checkpoint keys like 0.weight get prepended with proj.

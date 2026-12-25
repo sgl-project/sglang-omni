@@ -75,9 +75,12 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 	mistake := meetingFixtureSnapshot()
 	mistake.State, mistake.Mistake = meeting.StateAsking, true
 	addOverlay("state-asking-mistake", mistake)
-	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeRecording} {
+	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeCaptions, meeting.ModeRecording} {
 		snapshot := meetingFixtureSnapshot()
 		snapshot.Mode = mode
+		if mode == meeting.ModeCaptions {
+			snapshot.Presenting, snapshot.Translate = true, "zh-Hans"
+		}
 		addOverlay("state-recording-"+string(mode), snapshot)
 	}
 	for _, stage := range []meeting.Stage{meeting.StageSaving, meeting.StageTranscribing, meeting.StageSummary} {
@@ -139,7 +142,10 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 		mutate func(*meetingsViewStateInput)
 	}{
 		{"page-loading", func(input *meetingsViewStateInput) { input.Read, input.Loading = false, true }},
-		{"page-empty", func(input *meetingsViewStateInput) { input.List, input.Active = nil, false }},
+		{"page-empty", func(input *meetingsViewStateInput) {
+			input.List, input.Active = nil, false
+			input.NextContext = "Roadmap review with Priya. Terms: SGLang, Voxt." // the field shows between meetings
+		}},
 		{"page-normal", func(input *meetingsViewStateInput) {}},
 		{"page-error", func(input *meetingsViewStateInput) { input.Error = "fixture read failed" }},
 		{"page-search-empty", func(input *meetingsViewStateInput) { input.Query, input.List = "missing", nil }},
@@ -175,6 +181,7 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 		{"detail-correcting", func(input *meetingsViewStateInput) {
 			input.Detail = meetingFixtureDetailInput()
 			input.Detail.Correcting = true
+			input.Detail.Meeting.Context = "Roadmap review with Priya. Terms: SGLang, Voxt." // its own context, unfolded in the demo
 		}},
 		{"detail-answering", func(input *meetingsViewStateInput) {
 			input.Detail = meetingFixtureDetailInput()

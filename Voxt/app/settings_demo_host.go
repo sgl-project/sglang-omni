@@ -172,6 +172,19 @@ func (host *meetingDemoHost) setSessionKeys(slot int, keys string) {
 	host.record("setSessionKeys %d %s", slot, keys)
 }
 
+func (host *meetingDemoHost) setTaskModel(id string)     { host.record("setTaskModel %s", id) }
+func (host *meetingDemoHost) setTaskTrigger(trigger int) { host.record("setTaskTrigger %d", trigger) }
+func (host *meetingDemoHost) setTaskKeys(keys string)    { host.record("setTaskKeys %s", keys) }
+func (host *meetingDemoHost) chooseTasksFolder()         { host.record("chooseTasksFolder") }
+func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
+func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskBackup %t", on) }
+func (host *meetingDemoHost) showTaskBackups(versions bool) {
+	host.record("showTaskBackups %t", versions)
+}
+func (host *meetingDemoHost) setTaskAsk(on bool) { host.record("setTaskAsk %t", on) }
+
+func (host *meetingDemoHost) setTasksOn(on bool)    { host.record("setTasksOn %t", on) }
+func (host *meetingDemoHost) answerSGLive(on bool)  { host.record("answerSGLive %t", on) }
 func (host *meetingDemoHost) setSessionsOn(on bool) { host.record("setSessionsOn %t", on) }
 func (host *meetingDemoHost) setMeetingPowerSaving(on bool) {
 	host.record("setMeetingPowerSaving %t", on)
@@ -215,8 +228,11 @@ func (host *meetingDemoHost) cancelStorageDataMove()    { host.record("cancelSto
 func (host *meetingDemoHost) cancelStorageModelMove()   { host.record("cancelStorageModelMove") }
 func (host *meetingDemoHost) resetLook()                { host.record("resetLook") }
 func (host *meetingDemoHost) resetSettings()            { host.record("resetSettings") }
-func (host *meetingDemoHost) exportLibrary()            { host.record("exportLibrary") }
-func (host *meetingDemoHost) importLibrary()            { host.record("importLibrary") }
+func (host *meetingDemoHost) manageTransfer(in settingsTransferIntent) {
+	host.record("manageTransfer %s", in.Op)
+}
+func (host *meetingDemoHost) exportLibrary(withKeys bool) { host.record("exportLibrary %t", withKeys) }
+func (host *meetingDemoHost) importLibrary(withKeys bool) { host.record("importLibrary %t", withKeys) }
 func (host *meetingDemoHost) askErase() {
 	host.settingsStorageUI.resetAsk = "everything"
 	host.settingsStorageUI.resetText = ""
@@ -242,6 +258,9 @@ func (host *meetingDemoHost) navigate(path string)      { host.record("navigate 
 
 func (host *meetingDemoHost) setMeetingCaptureMode(captureMode string) {
 	host.record("setMeetingCaptureMode %s", captureMode)
+}
+func (host *meetingDemoHost) setMeetingPresentation(seconds int) {
+	host.record("setMeetingPresentation %d", seconds)
 }
 func (host *meetingDemoHost) setMeetingAutoStart(auto bool) {
 	host.record("setMeetingAutoStart %t", auto)

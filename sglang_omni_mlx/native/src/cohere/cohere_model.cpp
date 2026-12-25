@@ -15,6 +15,7 @@
 namespace cohere_transcribe {
 
 namespace mx = mlx::core;
+using omni_common::SplitHeads;
 
 namespace {
 
@@ -113,13 +114,6 @@ CohereConfig ReadConfig(const std::filesystem::path &model_directory) {
           decoder.at("num_attention_heads").get<int>(),
           decoder.at("num_layers").get<int>(),
           decoder.at("max_sequence_length").get<int>()};
-}
-
-// [batch, length, width] to [batch, heads, length, width / heads].
-mx::array SplitHeads(const mx::array &x, int head_count) {
-  return mx::transpose(
-      mx::reshape(x, {x.shape(0), -1, head_count, x.shape(2) / head_count}),
-      {0, 2, 1, 3});
 }
 
 // The checkpoint's weights, renamed and laid out channels-last, with each

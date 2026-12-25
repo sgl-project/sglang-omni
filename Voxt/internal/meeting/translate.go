@@ -2,7 +2,8 @@ package meeting
 
 import (
 	"context"
-	"fmt"
+
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -80,17 +81,6 @@ type TranslationChat interface {
 	Chat(ctx context.Context, req llm.Request) (llm.Response, error)
 }
 
-// TranslateBatchPrompt builds the user message for a translation batch.
-func TranslateBatchPrompt(targetLang string, batch []Segment) string {
-	var b strings.Builder
-	name := compose.LanguageName(targetLang, compose.English)
-	fmt.Fprintf(&b, "Translate each line into %s. Reply with one translated line per input line, same order, no numbering. Repeat a line already in %s unchanged.\n\n", name, name)
-	for _, seg := range batch {
-		fmt.Fprintln(&b, strings.TrimSpace(seg.Text))
-	}
-	return strings.TrimSpace(b.String())
-}
-
 // ParseTranslationLines splits model output into per-segment translations.
 func ParseTranslationLines(batch []Segment, raw string) []string {
 	lines := strings.Split(strings.TrimSpace(raw), "\n")
@@ -113,25 +103,43 @@ type LiveTranslator struct {
 	// Main is the user's main language when Target is Automatic (Translate's
 	// rule, compose.TranslateInto): a line already in Target goes into Main
 	// instead. "" when the user picked Target: every line goes into it.
-	Main   string
-	OnDone func(segIdx int, translation string)
+	Main string
+	// OnDone gets each translation with the generation it was asked in
+	// (Gen): a reply from before a Reset or a new target is stale.
+	OnDone func(gen uint64, segIdx int, translation string)
+	input  speechInput
 
 	mu    sync.Mutex
 	queue TranslationQueue
-	busy  bool
+	// backlog holds lines shown before translation turned on; drain takes
+	// them a batch at a time when no new speech waits, so none is evicted.
+	backlog []Segment
+	busy    bool
+	gen     uint64
+}
+
+// Gen is the current generation; Reset and a new target advance it.
+func (t *LiveTranslator) Gen() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.gen
 }
 
 // Reset clears queued work for a new meeting.
 func (t *LiveTranslator) Reset() {
 	t.mu.Lock()
-	t.queue = TranslationQueue{}
+	t.queue, t.backlog = TranslationQueue{}, nil
 	t.busy = false
+	t.gen++
 	t.mu.Unlock()
 }
 
 // SetTarget changes the language mid-meeting; a nil chat keeps the one set.
 func (t *LiveTranslator) SetTarget(target, main string, chat TranslationChat) {
 	t.mu.Lock()
+	if t.Target != target || t.Main != main {
+		t.gen++ // a reply in flight is in the old language; queued lines take the new one
+	}
 	t.Target, t.Main = target, main
 	if chat != nil {
 		t.Chat = chat
@@ -162,22 +170,45 @@ func (t *LiveTranslator) Enqueue(pending []Segment) {
 	}
 }
 
+// Backfill replaces the lines waiting from before translation turned on.
+func (t *LiveTranslator) Backfill(shown []Segment) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	on := t.Chat != nil && strings.TrimSpace(t.Target) != ""
+	t.backlog = nil
+	if on {
+		t.backlog = slices.Clone(shown)
+	}
+	start := on && !t.busy && len(shown) > 0
+	t.busy = t.busy || start
+	t.mu.Unlock()
+	if start {
+		go t.drain()
+	}
+}
+
 func (t *LiveTranslator) drain() {
 	for {
 		t.mu.Lock()
 		batch, ok := t.queue.Pop()
+		if !ok && len(t.backlog) > 0 {
+			n := min(len(t.backlog), maxTranslateBatchSentences)
+			batch, t.backlog, ok = slices.Concat(TranslateBatches(t.backlog[:n])...), t.backlog[n:], true
+		}
 		if !ok {
 			t.busy = false
 			t.mu.Unlock()
 			return
 		}
-		chat, target, main := t.Chat, t.Target, t.Main
+		chat, target, main, gen := t.Chat, t.Target, t.Main, t.gen
 		t.mu.Unlock()
 		if len(batch) == 0 {
 			continue
 		}
 		for _, group := range byTarget(batch, target, main) {
-			t.translate(chat, group.target, group.segs)
+			t.translate(chat, gen, group.target, group.segs)
 		}
 	}
 }
@@ -210,16 +241,21 @@ func byTarget(batch []Segment, target, main string) []targetGroup {
 	return groups
 }
 
-func (t *LiveTranslator) translate(chat TranslationChat, target string, segs []Segment) {
-	prompt := TranslateBatchPrompt(target, segs)
-	resp, err := chat.Chat(context.Background(), llm.Request{Messages: []llm.Message{{Role: llm.User, Content: prompt}}})
-	if err != nil || t.OnDone == nil {
+func (t *LiveTranslator) translate(chat TranslationChat, gen uint64, target string, segs []Segment) {
+	ctx := context.Background()
+	var lines []string
+	for _, seg := range segs {
+		lines = append(lines, strings.TrimSpace(seg.Text))
+	}
+	in := t.input.build(ctx, compose.Translate, strings.Join(lines, "\n"), target)
+	answer, ok := speechAnswer(ctx, chat, in, len(segs) > 1)
+	if !ok || t.OnDone == nil {
 		return
 	}
-	lines := ParseTranslationLines(segs, resp.Text)
+	lines = ParseTranslationLines(segs, answer)
 	for i, seg := range segs {
 		if i < len(lines) && lines[i] != "" && !sameText(lines[i], seg.Text) {
-			t.OnDone(seg.StoreIdx, lines[i])
+			t.OnDone(gen, seg.StoreIdx, lines[i])
 		}
 	}
 }

@@ -80,7 +80,7 @@ func TestMeetingProblemMessageKeys(t *testing.T) {
 		{meeting.ProblemKeyHelperOld, "Recording system audio needs a newer Voxt helper. Update Voxt, or record the microphone only."},
 		{"meeting.track.degraded.system", "One audio track stopped. Voxt switched to a simpler capture mode."},
 	} {
-		if got := meetingOverlayProblemText(tc.key); got != tc.want {
+		if got := meetingOverlayProblemText(tc.key); got != platformText(tc.want) {
 			t.Errorf("key %q: got %q want %q", tc.key, got, tc.want)
 		}
 	}
@@ -202,5 +202,17 @@ func TestMeetingOverlayTranslation(t *testing.T) {
 	// The window grows by the translation lines, or they fall outside it.
 	if without := meetingOverlayBodyHeight(rows, meetingOvWidths[0]); withTranslation <= without {
 		t.Fatalf("body %d with translations, %d without: want taller", withTranslation, without)
+	}
+}
+
+func TestMeetingOverlayTranslationWrapsAtLargerSize(t *testing.T) {
+	text := strings.Repeat("This is a long translated sentence. ", 4)
+	width := meetingOvWidths[0] - 2*layout.CardPadX - layout.CardInset
+	rows := []meetingOverlayTranscriptRow{{Text: text}}
+	source := meetingOverlayBodyHeight(rows, width)
+	rows[0].Translation = text
+	translation := meetingOverlayBodyHeight(rows, width) - source - 2
+	if translation <= source {
+		t.Fatalf("same text needs more height as a translation: got %d, source %d", translation, source)
 	}
 }

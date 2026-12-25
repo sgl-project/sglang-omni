@@ -43,6 +43,13 @@ func newCaptureRig(t *testing.T) captureRig {
 		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
 		FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
 	})
+	t.Cleanup(func() {
+		// An unfinished meeting holds its WAVs open; Windows cannot
+		// remove the temporary folder with them open.
+		if cur := r.m.Current(); cur.ID != "" && (cur.State == meeting.StateRecording || cur.State == meeting.StatePaused || cur.State == meeting.StateStarting) {
+			_ = r.m.Finish(context.Background(), cur.ID)
+		}
+	})
 	return r
 }
 
@@ -64,6 +71,8 @@ func TestSetModeKeepsSharedTracks(t *testing.T) {
 		{"recording to meeting", meeting.ModeRecording, meeting.ModeMeeting, 1, 1, 1, 1, true, false},
 		{"subtitles to meeting", meeting.ModeSubtitles, meeting.ModeMeeting, 1, 1, 1, 1, false, true},
 		{"subtitles to recording", meeting.ModeSubtitles, meeting.ModeRecording, 1, 1, 1, 0, false, false},
+		// 12-14: a presenter picked Subtitles in the overlay; the microphone stopped.
+		{"recording to subtitles", meeting.ModeRecording, meeting.ModeSubtitles, 1, 1, 0, 1, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -457,7 +466,7 @@ func TestSetModeKeepsTheMergedStream(t *testing.T) {
 
 // TestPauseAndFinishEndTheMergedStreamOnce: a meeting finished while a pause
 // ends its merged stream waits for that end, its last lines included,
-// instead of ending it again.
+// instead of ending it again, and ends: the pause does not take it back.
 func TestPauseAndFinishEndTheMergedStreamOnce(t *testing.T) {
 	ctx := context.Background()
 	r := newCaptureRig(t)
@@ -491,8 +500,15 @@ func TestPauseAndFinishEndTheMergedStreamOnce(t *testing.T) {
 		default:
 		}
 	}
-	_ = r.m.Pause(ctx, id)
-	<-finished // racing the pause, it may find the meeting paused
+	if err := r.m.Pause(ctx, id); err != nil {
+		t.Errorf("pause: %v", err)
+	}
+	if err := <-finished; err != nil {
+		t.Errorf("finish: %v", err)
+	}
+	if s := r.m.Current().State; s != meeting.StateAsking {
+		t.Errorf("after the end the meeting is %s, want asking to keep it (it is this short)", s)
+	}
 	if n := stereo.finishes.Load(); n != 1 {
 		t.Errorf("the merged stream was ended %d times, want once", n)
 	}

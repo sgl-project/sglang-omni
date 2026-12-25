@@ -142,7 +142,41 @@ Qwen3ASRTranscriber::Qwen3ASRTranscriber(
       asr_text_ids_(tokenizer_.Encode(kAsrTextMarker)) {
   if (!draft.directory.empty()) {
     draft_.emplace(draft, model_.decoder().config());
+    draft_bits_ = draft.quantization_bits;
   } else {
+  }
+}
+
+void Qwen3ASRTranscriber::WarmKernels() const {
+  const std::atomic<bool> cancel{false};
+  TranscriptionOptions options;
+  options.max_new_tokens = 1;
+  Transcribe(std::vector<float>(omni_common::kSampleRate), options, cancel);
+  // Note (Jiaxin Deng): CUDA picks a quantized matmul's row tile (16, 32 or 64)
+  // from the rows of a prefill, and each tile is a separate ~30 s NVRTC
+  // compile.
+  for (int rows : {12, 24, 48}) {
+    std::vector<int> ids(rows, end_of_text_id_);
+    std::vector<omni_common::KVCache> caches = model_.NewCaches();
+    mx::eval(model_.Decode(
+        model_.EmbedTokens(mx::array(ids.data(), {1, rows}, mx::int32)),
+        caches));
+  }
+  // Note (Jiaxin Deng): the draft is quantized on load, often to other bits
+  // than the model (0.6B: 4 vs 8): its matmuls and gathers compile apart.
+  if (draft_bits_ != 0) {
+    const int group = omni_common::kDraftQuantizationGroupSize;
+    const std::vector<mx::array> weight = mx::quantize(
+        mx::zeros({256, 4 * group}, mx::bfloat16), group, draft_bits_);
+    for (int rows : {12, 24, 48}) {
+      mx::eval(mx::quantized_matmul(mx::zeros({rows, 4 * group}, mx::bfloat16),
+                                    weight[0], weight[1], weight[2], true,
+                                    group, draft_bits_));
+    }
+    const mx::array index = mx::array({0, 1}, mx::uint32);
+    for (mx::Dtype dtype : {mx::bfloat16, mx::int64, mx::uint32}) {
+      mx::eval(mx::take(mx::zeros({2, 4}, dtype), index, 0));
+    }
   }
 }
 
@@ -238,7 +272,7 @@ Qwen3ASRTranscriber::BuildPrompt(const std::vector<float> &samples,
                                            {filled, audio_features.shape(1)}),
                                  embeddings.dtype()),
                       0),
-      {0, audio_start, 0}, {1, audio_start + filled, hidden});
+      mx::Shape{0, audio_start, 0}, mx::Shape{1, audio_start + filled, hidden});
   return {embeddings, MaxNewTokens(samples.size(), options)};
 }
 
@@ -329,7 +363,8 @@ Qwen3ASRTranscriber::RefreshPrompt Qwen3ASRTranscriber::BuildRefreshPrompt(
                                            {pass_filled, pass_rows.shape(1)}),
                                  embeddings.dtype()),
                       0),
-      {0, rows_start, 0}, {1, rows_start + pass_filled, hidden});
+      mx::Shape{0, rows_start, 0},
+      mx::Shape{1, rows_start + pass_filled, hidden});
 
   const int complete_rows =
       complete_frames > 0 ? TokenCount(complete_frames, options.layout) : 0;
@@ -692,7 +727,11 @@ struct Qwen3ASRTranscriber::BatchRow {
   size_t request_index;
   int max_new_tokens;
   omni_common::PrefilledSequence sequence;
+  // The draft's context over the prompt; empty without the draft.
+  std::vector<KVCache> draft_caches;
   std::vector<int> output_ids;
+  // Set once the row is done.
+  BatchOutcome outcome;
 };
 
 void Qwen3ASRTranscriber::TranscribeBatch(
@@ -721,13 +760,20 @@ Qwen3ASRTranscriber::PrefillRows(const std::vector<BatchRequest> &requests,
       const Prompt prompt =
           BuildPrompt(*requests[i].samples, *requests[i].options);
       std::vector<KVCache> caches = model_.NewCaches();
-      const mx::array first_token =
-          mx::argmax(model_.Decode(prompt.embeddings, caches));
+      std::vector<KVCache> draft_caches =
+          draft_.has_value() ? draft_->NewCaches() : std::vector<KVCache>();
+      const mx::array first_token = mx::argmax(
+          draft_.has_value()
+              ? model_.decoder().LastLogits(draft_->Prefill(
+                    model_.decoder(), prompt.embeddings, caches, draft_caches))
+              : model_.Decode(prompt.embeddings, caches));
       mx::async_eval({first_token});
       rows.push_back(
           {i,
            prompt.max_new_tokens,
            {std::move(caches), prompt.embeddings.shape(1), first_token},
+           std::move(draft_caches),
+           {},
            {}});
     } catch (...) {
       on_finished(i, {std::nullopt, std::current_exception()});
@@ -760,27 +806,48 @@ bool Qwen3ASRTranscriber::AcceptToken(BatchRow &row, int token_id,
 void Qwen3ASRTranscriber::DecodeRows(const std::vector<BatchRequest> &requests,
                                      std::vector<BatchRow> &rows,
                                      const BatchFinished &on_finished) const {
-  std::vector<omni_common::PrefilledSequence> sequences;
-  for (BatchRow &row : rows) {
-    sequences.push_back(std::move(row.sequence));
+  // Appends the token to its row; true once the row is done, its outcome set.
+  const auto accept = [&](size_t index, int token_id) {
+    BatchRow &row = rows[index];
+    const BatchRequest &request = requests[row.request_index];
+    if (request.cancel->load()) {
+      row.outcome.error = std::make_exception_ptr(GenerationCancelled());
+      return true;
+    } else {
+      return AcceptToken(row, token_id, *request.options, row.outcome);
+    }
+  };
+  if (draft_.has_value()) {
+    std::vector<omni_common::DraftSequence> sequences;
+    for (BatchRow &row : rows) {
+      sequences.push_back({std::move(row.sequence), std::move(row.draft_caches),
+                           row.max_new_tokens});
+    }
+    draft_->DecodeGreedyBatch(
+        model_.decoder(), sequences, accept,
+        [&](size_t index, const DraftStatistics &statistics) {
+          BatchRow &row = rows[index];
+          if (row.outcome.result.has_value()) {
+            row.outcome.result->draft_statistics = statistics;
+          } else {
+          }
+          on_finished(row.request_index, std::move(row.outcome));
+        });
+  } else {
+    std::vector<omni_common::PrefilledSequence> sequences;
+    for (BatchRow &row : rows) {
+      sequences.push_back(std::move(row.sequence));
+    }
+    model_.decoder().DecodeGreedyBatch(sequences, [&](size_t index,
+                                                      int token_id) {
+      const bool is_done = accept(index, token_id);
+      if (is_done) {
+        on_finished(rows[index].request_index, std::move(rows[index].outcome));
+      } else {
+      }
+      return is_done;
+    });
   }
-  model_.decoder().DecodeGreedyBatch(
-      sequences, [&](size_t index, int token_id) {
-        BatchRow &row = rows[index];
-        const BatchRequest &request = requests[row.request_index];
-        BatchOutcome outcome;
-        bool is_done = true;
-        if (request.cancel->load()) {
-          outcome.error = std::make_exception_ptr(GenerationCancelled());
-        } else {
-          is_done = AcceptToken(row, token_id, *request.options, outcome);
-        }
-        if (is_done) {
-          on_finished(row.request_index, std::move(outcome));
-        } else {
-        }
-        return is_done;
-      });
 }
 
 std::pair<std::string, std::optional<std::string>>

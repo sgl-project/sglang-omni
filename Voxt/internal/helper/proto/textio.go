@@ -18,6 +18,9 @@ type FocusResult struct {
 	Selection   *TextRange `json:"selection,omitempty"`
 	ValueLength int        `json:"valueLength"` // UTF-16 units of its value (0: none or unknown)
 	Error       string     `json:"error,omitempty"`
+	// SystemPrompt: the app in front or that of the element asks the user for
+	// a permission, a password or the keychain.
+	SystemPrompt bool `json:"systemPrompt,omitempty"`
 }
 
 // TextRange is a range of UTF-16 units.
@@ -33,6 +36,8 @@ type TextRange struct {
 // then put back. The app decides AllowCopy (not where ⌘C copies a whole
 // line on an empty selection: VS Code, Cursor…).
 type SelectionParams struct {
+	// BindTaskField asks the helper to remember the original field and selection for Insert.
+	BindTaskField bool `json:"bindTaskField,omitempty"`
 	AllowCopy     bool `json:"allowCopy,omitempty"`
 	CopyTimeoutMS int  `json:"copyTimeoutMs,omitempty"`
 	// CaretSettleMS (default 600) and CaretPollMS (default 60): a
@@ -56,11 +61,12 @@ type SelectionParams struct {
 // is the JPEG from the image the copy fallback captured before restoring
 // the old clipboard, so a selected image is not an earlier copied one.
 type SelectionResult struct {
-	Text  string   `json:"text,omitempty"`
-	Image []byte   `json:"image,omitempty"`
-	Via   string   `json:"via"` // Via*
-	MS    float64  `json:"ms"`
-	Steps []string `json:"steps,omitempty"` // what was tried, for the log
+	TaskField string   `json:"taskField,omitempty"` // Opaque, valid only in this helper process.
+	Text      string   `json:"text,omitempty"`
+	Image     []byte   `json:"image,omitempty"`
+	Via       string   `json:"via"` // Via*
+	MS        float64  `json:"ms"`
+	Steps     []string `json:"steps,omitempty"` // what was tried, for the log
 }
 
 // How a selection was read.
@@ -88,6 +94,12 @@ type PasteParams struct {
 	// is pasted (Posted false, Front says who is in front). The app activates
 	// the target itself (macx.Activate) when it has to.
 	TargetPID int `json:"targetPid,omitempty"`
+	// TargetOnly sends the paste directly to TargetPID, never to the global keyboard.
+	TargetOnly bool   `json:"targetOnly,omitempty"`
+	TaskField  string `json:"taskField,omitempty"`
+	// YieldToPrompt, with TargetOnly, pastes nothing while macOS asks the user
+	// for a permission, a password or the keychain (PasteResult.SystemPrompt).
+	YieldToPrompt bool `json:"yieldToPrompt,omitempty"`
 	// Press are keys posted after ⌘V (app enhancement's auto key: Return,
 	// ⌘Return…), PressDelayMS (default 120) after it.
 	Press        []KeyPress `json:"press,omitempty"`
@@ -135,6 +147,8 @@ type PasteResult struct {
 	// change: the user can paste it).
 	PressSkipped bool `json:"pressSkipped,omitempty"`
 	Kept         bool `json:"kept,omitempty"`
+	// SystemPrompt: not posted because of PasteParams.YieldToPrompt.
+	SystemPrompt bool `json:"systemPrompt,omitempty"`
 }
 
 // PasteField is the focused element a paste's check watched: its role
@@ -201,9 +215,10 @@ const (
 // ---- browser.url ----
 
 // BrowserURLParams asks for the front tab's URL of a browser, read
-// through Accessibility only (no AppleScript, no Automation consent): the
-// web area that holds the focus, the focused window's AXDocument, then the
-// first web area's AXURL. PID picks the process (the hotkey's front);
+// through Accessibility only (AX on macOS, UIA on Windows; no AppleScript,
+// no Automation consent): the web area that holds the focus, the focused
+// window's AXDocument, then the first web area's AXURL on macOS, or the
+// window's address bar on Windows. PID picks the process (the hotkey's front);
 // else BundleID's first running one; neither: the app in front.
 type BrowserURLParams struct {
 	BundleID string `json:"bundleId,omitempty"`
@@ -231,7 +246,7 @@ type BrowserURLResult struct {
 // How a URL was read.
 const (
 	URLViaAXFocus    = "ax-focus"    // the AXURL of the web area around the focused element
-	URLViaAXDocument = "ax-document" // the focused window's AXDocument
+	URLViaAXDocument = "ax-document" // the focused window's AXDocument on macOS, its UIA address bar on Windows
 	URLViaAXWebURL   = "ax-weburl"   // the AXURL of the window's first web area
 	URLViaNone       = "none"
 )

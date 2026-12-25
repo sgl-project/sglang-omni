@@ -38,6 +38,7 @@ import (
 //	muteState         mute_link.go    the system's output, muted while recording
 //	updateState       updates.go      the updater, an update installed while running
 //	notesState        notes_controller.go   the Notes page
+//	tasksState        tasks_controller.go   the Tasks page: DeepSeek Harness in the background
 //	learnState        learn_link.go   the watch that learns from the user's corrections
 //	historyAccessState history_access_controller.go  other programs reading the history
 //	transcribeSocketState transcribe_socket.go  `Voxt transcribe`'s socket
@@ -65,6 +66,7 @@ type app struct {
 
 	shellState
 	settingsState
+	transferUI transferController
 	helperLink
 	trayState
 	permissionsState
@@ -91,6 +93,9 @@ type app struct {
 	muteState
 	updateState
 	notesState
+	tasksState
+	answerVoice // tasks_sglive_speak.go
+	sgliveState // tasks_sglive.go
 	announcementsState
 	learnState
 	historyAccessState
@@ -114,6 +119,7 @@ func newApp(lib *library, h *helperHost) *app {
 	a.openAudio()           // settings_audio.go
 	a.openHistorySettings() // history_settings_ops.go: the recordings folder, the clean-up
 	a.openDictionary()      // dictionary_suggest.go: the suggestions, for the sidebar's count
+	a.openTasks()           // tasks_store.go: the tasks of earlier runs
 	return a
 }
 
@@ -148,6 +154,7 @@ func (a *app) toast(msg string) {
 // quit releases what the app holds; it runs in App.OnQuit, before the
 // library closes.
 func (a *app) quit() {
+	a.stopTransferWatch()
 	a.closeHistoryAccess() // history_access.go: the socket goes first
 	a.setVoiceMatching(false)
 	a.closeTranscribeSocket()
@@ -156,8 +163,12 @@ func (a *app) quit() {
 		a.stopLearning() // learn_link.go: no read goes to a helper that stopped
 	}
 	a.closeSessions() // session_link.go
+	a.closeTasks()    // tasks_controller.go
+	a.silenceAnswer() // tasks_sglive_speak.go
 	a.closeOverlay()  // overlay.go
 	a.closeBoxWindow()
+	a.closeTaskPanel()
+	a.destroyTaskResults()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.destroyMeetingOverlay()
 	a.destroyMeetingAsk()

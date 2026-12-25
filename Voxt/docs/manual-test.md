@@ -511,6 +511,14 @@
 
 ---
 
+### 翻译会话的删除与清空
+
+在独立测试资料库中开启会话、保存历史和翻译卡片。依次生成改写、翻译和另一条改写，然后关闭翻译卡片设置。
+
+1. 点最后一个会话的 ×。回到翻译时，确认会话栏仍在，能切换并删除这条翻译会话。
+2. 再新建几个会话，输入一段草稿。点会话栏右端的垃圾桶，检查确认框中的数量，按 Esc 后草稿和会话都保留。
+3. 从菜单栏或程序坞菜单选择「清空所有会话…」并确认。重启后检查只剩一个新会话，已保存的历史记录仍可查看。
+
 ## 4. 改写（约 5 分钟）
 
 **4.1 改写选中的文字**
@@ -791,7 +799,7 @@
 
 **8.1 不说话**
 - **做**：按右 ⌥，不说话，等 3 秒再按右 ⌥。
-- **应看到**：浮窗显示“没有听到说话。”，不插入任何东西；历史里有一条，详情“录音”一行没有“送去识别”；日志里有 `no speech in … nothing sent to asr.accurate`（Silero 判断没有说话，一个字也没送去识别）。在 设置 → 音频 里关掉“跳过静音”再做一次：会送去识别，识别结果为空时同样提示。做完打开。
+- **应看到**：3 秒时浮窗显示“没有听到说话。”，不插入任何东西；历史里有一条，详情“录音”一行没有“送去识别”；日志里有 `no speech in … stopped asr.accurate without a final result`。再录 7 秒：同样提示、不插入；历史可能显示“送去识别 约 2 秒”（超过 5 秒限时后音频已发过，但不会使用结果）。在 设置 → 音频 里关掉“跳过静音”再做一次：会送去识别，识别结果为空时同样提示。做完打开。
 
 **8.2 前后停顿**
 - **做**：按右 ⌥，停 3 秒再说一句话，说完停 3 秒再按右 ⌥。
@@ -1446,6 +1454,13 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
   - 第 4 步：第二次清理那行的 `cached` 不是 0，约等于指令的长度（1,000 多 tokens）；第一次只写入缓存，还是 0。
   - 第 5 步：照常出结果，“提示词缓存”不见了。
 - **不对时看**：日志里 `connection test of remote language model anthropic`；`llm.bad_request` 的 detail 是 Anthropic 返回的原话（`invalid_request_error: …`）。
+
+### Presentation captions
+
+1. In Meetings, select a language model and a translation language. Click Start meeting, then choose Subtitles in the card's mode menu (or set Capture mode to Subtitles first). Change the language with the → button that shows when the pointer is over the captions; the mode menu there returns to Meeting or Live translation.
+2. With permission to record and send speech text to the selected model, turn on captions. Check the audience display itself. For screen sharing, check the Hide from screen sharing setting and share the screen containing the overlay.
+3. Speak for 15 minutes. Include pauses, a long sentence, names and numbers. Check that each edited line and its translation appear together, that earlier lines stay unchanged, and that resizing works. Note delays and missing captions. The saved transcript is separate from the projected captions.
+4. Interrupt the model connection. Expect a warning, no raw text and no replay of old lines when service resumes. End the meeting, then start another one. No old caption should appear. Turn Presentation captions off and check that normal live previews return.
 
 ### Meeting detection review follow-up
 

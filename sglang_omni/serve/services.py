@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from sglang_omni.config.schema import ServiceConfig
+from sglang_omni.utils import gpu_compat
 from sglang_omni.utils.gpu_memory import narrow_visible_devices
 
 logger = logging.getLogger(__name__)
@@ -128,7 +129,18 @@ class ServiceProcesses:
         await self.start(service)
 
     def service_environment(self, service: ServiceConfig) -> dict[str, str]:
-        environment = {**os.environ, **service.env}
+        environment = os.environ.copy()
+        if (
+            "SGLANG_CACHE_DIR" in service.env
+            and gpu_compat.DEFAULTED_JIT_CACHE_DIR is not None
+            and environment.get("SGLANG_JIT_CACHE_DIR")
+            == gpu_compat.DEFAULTED_JIT_CACHE_DIR
+        ):
+            environment.pop("SGLANG_JIT_CACHE_DIR", None)
+        else:
+            pass
+        environment.update(service.env)
+        gpu_compat.apply_sglang_jit_cache_env(environment)
         pinned_devices = [
             device.strip()
             for device in service.env.get("CUDA_VISIBLE_DEVICES", "").split(",")
@@ -141,6 +153,40 @@ class ServiceProcesses:
                     os.environ.get("CUDA_VISIBLE_DEVICES"),
                     [int(device) for device in pinned_devices],
                     "CUDA_VISIBLE_DEVICES",
+                )
+            except ValueError as error:
+                raise ValueError(f"service {service.name!r}: {error}") from error
+        else:
+            pass
+        if "ZE_AFFINITY_MASK" in service.env:
+            pinned_mask = service.env["ZE_AFFINITY_MASK"]
+            caller_mask = os.environ.get("ZE_AFFINITY_MASK") or ""
+            pinned_entries = [entry.strip() for entry in pinned_mask.split(",")]
+            caller_entries = [
+                entry.strip() for entry in caller_mask.split(",") if entry.strip()
+            ]
+            # note (siju-samuel): Level Zero exposes every card for an empty mask and crashes on a malformed one.
+            if not all(
+                entry.isascii() and entry.isdecimal() for entry in pinned_entries
+            ):
+                raise ValueError(
+                    f"service {service.name!r}: ZE_AFFINITY_MASK={pinned_mask!r} must list XPU indexes, such as 0 or 0,1"
+                )
+            elif not all(
+                entry.isascii() and entry.isdecimal() for entry in caller_entries
+            ):
+                raise ValueError(
+                    f"service {service.name!r}: the caller's ZE_AFFINITY_MASK={caller_mask!r} must list whole XPUs to place a service among them"
+                )
+            else:
+                pass
+            # note (siju-samuel): Level Zero numbers the cards a mask exposes in ascending order, whatever order the mask lists them in.
+            caller_cards = sorted({int(entry) for entry in caller_entries})
+            try:
+                environment["ZE_AFFINITY_MASK"] = narrow_visible_devices(
+                    ",".join(str(card) for card in caller_cards),
+                    [int(entry) for entry in pinned_entries],
+                    "ZE_AFFINITY_MASK",
                 )
             except ValueError as error:
                 raise ValueError(f"service {service.name!r}: {error}") from error
@@ -237,8 +283,13 @@ class ServiceProcesses:
         else:
             pass
         environment = self.service_environment(service)
+        visibility_variable = (
+            "ZE_AFFINITY_MASK"
+            if "ZE_AFFINITY_MASK" in service.env
+            else "CUDA_VISIBLE_DEVICES"
+        )
         logger.info(
-            f"starting service {service.name!r} with CUDA_VISIBLE_DEVICES={environment.get('CUDA_VISIBLE_DEVICES', 'unset')}: {' '.join(service.command)}"
+            f"starting service {service.name!r} with {visibility_variable}={environment.get(visibility_variable, 'unset')}: {' '.join(service.command)}"
         )
         process = subprocess.Popen(
             service.command,

@@ -22,6 +22,7 @@ type remoteDialogViewState struct {
 	Name              string                     `json:"name"`
 	Subtitle          string                     `json:"subtitle"`
 	What              string                     `json:"what"`
+	TaskKey           bool                       `json:"task_key,omitempty"`
 	HasKeyURL         bool                       `json:"has_key_url,omitempty"`
 	ShowAppID         bool                       `json:"show_app_id,omitempty"`
 	ChatGPT           *remoteChatGPTViewState    `json:"chatgpt,omitempty"`
@@ -155,7 +156,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		What:      translator.T("Recognised and selected text is sent to %s.", sv.name),
 		HasKeyURL: sv.keyURL != "", ShowAppID: sv.appID,
 		ModelOptions: remoteModelOptions(sv.models, d.served, d.model, otherModelFor(translator)), OtherModel: otherModelFor(translator),
-		RecognitionPrompt: d.kind == local.ASR,
+		RecognitionPrompt: d.kind == local.ASR && !sv.speech.NoPrompt,
 		Error:             d.err, ErrorMore: d.errMore, CanTest: !d.test.running && !d.saving && (!sv.signIn || input.ChatEmail != ""),
 		Test: buildRemoteTestViewState(translator, d.test), ShowRemove: d.exists, Saving: d.saving, Unsaved: input.Unsaved,
 		Form: remoteDialogFormStateOf(d),
@@ -177,9 +178,9 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		state.ChatGPT = &remoteChatGPTViewState{Running: input.ChatLogin.running, SignedIn: input.ChatEmail != "", Email: input.ChatEmail,
 			Error: input.ChatLogin.err, ErrorMore: input.ChatLogin.more, Code: input.ChatLogin.code}
 	} else {
-		keyInfo := translator.T("Saved in this Mac's Keychain.")
+		keyInfo := i18n.PlatformFor(translator, "Saved in this Mac's Keychain.", "Saved in this PC's Credential Manager.")
 		if sv.keyOptional {
-			keyInfo = translator.T("Optional for a server on this Mac. Saved in this Mac's Keychain.")
+			keyInfo = i18n.PlatformFor(translator, "Optional for a server on this Mac. Saved in this Mac's Keychain.", "Optional for a server on this PC. Saved in this PC's Credential Manager.")
 		}
 		placeholder := translator.T("Paste the key")
 		if input.Mask != "" && !d.removeKey {
@@ -195,12 +196,25 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		case d.key == "" && input.KeySpaced:
 			state.Key.Warning = translator.T("The saved key has a space or line break in it, so the service refuses it. Paste the key again.")
 		}
+		if d.taskKeyOnly {
+			state.TaskKey = true
+			state.Subtitle = translator.T("Tasks · %s", "deepseek-flash")
+			state.What = translator.T("Save your DeepSeek key to return to your draft.")
+			if d.endpoint != "" {
+				state.What = translator.T("DeepSeek in Language models shares this key. Check its custom address before replacing the key.")
+			} else if d.exists {
+				state.What = translator.T("Replacing this key also updates DeepSeek in Language models. Your draft stays unsent.")
+			}
+			state.CanTest, state.ShowRemove = false, false
+			state.ModelOptions = nil
+			return state
+		}
 		endpointInfo := translator.T("The API root, ending in /v1. Leave it empty for the service's own. HTTP sends the API key and text without encryption.")
 		switch {
 		case streams:
-			endpointInfo = translator.T("Leave it empty for the service's own. Only wss://, or ws:// to this Mac.")
+			endpointInfo = i18n.PlatformFor(translator, "Leave it empty for the service's own. Only wss://, or ws:// to this Mac.", "Leave it empty for the service's own. Only wss://, or ws:// to this PC.")
 		case d.kind == local.ASR:
-			endpointInfo = translator.T("Leave it empty for the service's own. Only https://, or http:// to this Mac.")
+			endpointInfo = i18n.PlatformFor(translator, "Leave it empty for the service's own. Only https://, or http:// to this Mac.", "Leave it empty for the service's own. Only https://, or http:// to this PC.")
 		case sv.endpoint == "":
 			endpointInfo = translator.T("The API root of any OpenAI-compatible server, ending in /v1. HTTP sends the API key and text without encryption.")
 		}

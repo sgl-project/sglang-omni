@@ -22,7 +22,7 @@
     "starting": false,
     "status_text": "会议进行中",
     "elapsed_text": "1:05:02",
-    "mode_title": "字幕",
+    "mode_title": "仅系统音频",
     "mode_hint": "仅系统音频",
     "finishing_text": "正在结束会议…",
     "problem_key": "meeting.track.degraded.mic",
@@ -89,10 +89,10 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "captions",
         "title": "字幕",
-        "hint": "仅系统音频",
-        "selected": true
+        "hint": "在字幕条中显示最新一句",
+        "selected": false
       },
       {
         "id": "recording",
@@ -103,8 +103,8 @@
     ],
     "more_items": [
       {
-        "id": "translate",
-        "label": "实时翻译",
+        "id": "dictionary",
+        "label": "词典…",
         "selected": false,
         "danger": false
       },

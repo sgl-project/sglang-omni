@@ -56,6 +56,7 @@ package helpertest
 //	events=PATH      once the tap is installed, play a script: JSON lines
 //	                 {"afterMs":N,"method":"hotkey.event","params":{…}}, any notification;
 //	                 an app.activated line also brings its app to the front (the user moved on)
+//	events-once      a restarted helper does not play events= again
 //	press=ID         once the tap is installed, binding ID fires (a trigger, with Front)
 //	front=BUNDLE     the app in front (default com.tinyspeck.slackmacgap, Slack, pid 812)
 //	selection=TEXT   textio.selection reads TEXT through Accessibility
@@ -98,7 +99,12 @@ package helpertest
 //	speech-perm=STATE  Speech Recognition, as mic=
 //	no-screen        no Screen Recording until permissions.request asks for it:
 //	                 screen.window fails with permission_denied (else it answers
-//	                 Shot(pid) for any pid but 0)
+//	                 Shot(pid) for any pid but 0); screen.look too (screen.go)
+//	screen-act=R     screen.act comes to R (default done): user_input (the user's input
+//	                 comes first, with screen.userInput) or hang (until job.cancel)
+//	screen-page=URL  a click on any control of the look presses the button Start of
+//	                 the page URL too
+//	screen-icon=1    that button has no name
 //	clipboard-image  clipboard.image answers ClipImage (else no picture)
 //	clipboard-too-large  clipboard.image rejects the source as too large
 //	clipboard-error  clipboard.image fails
@@ -234,6 +240,8 @@ type fake struct {
 	outSim     *OutputHelper         // output.* (output.go)
 	moved      *proto.App            // the app in front since a script's app.activated
 	reads      int                   // textio.read calls so far (read=)
+	looks      int                   // screen.look calls so far
+	press      fakePress             // screen.watch, screen.target and screen.act (screen.go)
 }
 
 // Run serves the protocol on stdin and stdout with opts (see the top of
@@ -394,7 +402,7 @@ func (f *fake) serve(m proto.Message) {
 	case proto.MethodJobCancel:
 		var p proto.CancelParams
 		m.DecodeParams(&p)
-		if f.cancelSpeech(p.Job) {
+		if f.cancelSpeech(p.Job) || f.cancelAct(p.Job) {
 			f.result(m.ID, proto.CancelResult{Cancelled: true})
 			return
 		}
@@ -498,6 +506,10 @@ func (f *fake) serve(m proto.Message) {
 		default:
 			f.result(m.ID, proto.ScreenWindowResult{JPEG: Shot(p.PID)})
 		}
+	case proto.MethodScreenLook:
+		f.screenLook(m)
+	case proto.MethodScreenWatch, proto.MethodScreenTarget, proto.MethodScreenAct:
+		f.screenPress(m)
 	case proto.MethodClipboardImage:
 		if f.has("clipboard-error") {
 			f.fail(m.ID, proto.CodeInternal, "clipboard.image failed")

@@ -40,9 +40,9 @@
         "selected": false
       },
       {
-        "id": "subtitles",
+        "id": "captions",
         "title": "Subtitles",
-        "hint": "System audio only",
+        "hint": "Show the latest phrase in a subtitle band",
         "selected": false
       },
       {
@@ -54,8 +54,8 @@
     ],
     "more_items": [
       {
-        "id": "translate",
-        "label": "Live translation",
+        "id": "dictionary",
+        "label": "Dictionary…",
         "selected": false,
         "danger": false
       },
