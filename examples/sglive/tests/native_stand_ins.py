@@ -105,6 +105,12 @@ def replace_the_mac() -> None:
         def focus(self, target: str) -> None:
             return None
 
+        async def title(self) -> str:
+            return "a window"
+
+        def apps_on_other_screens(self) -> list[str]:
+            return []
+
     async def microphone_executable(client: native_client.NativeDesktopClient) -> str:
         return str(FOLDER / "microphone")
 
@@ -128,7 +134,8 @@ def replace_the_mac() -> None:
     native_client.NativeDesktopClient.microphone_executable = microphone_executable
     server.InputMonitor, server.DesktopPage = Monitor, Page
     bar_control.BAR_MODULE = "tests.native_stand_ins"
-    Gateway.start_text, Gateway.route_utterance = start_text, route_utterance
+    if "requests-are-routed" not in MODES:
+        Gateway.start_text, Gateway.route_utterance = start_text, route_utterance
     print("a library that prints", flush=True)
 
 

@@ -44,7 +44,9 @@ def is_running(process_id: str) -> bool:
 
 
 class Gateway:
-    def __init__(self, folder: Path, address: str, modes: str) -> None:
+    def __init__(
+        self, folder: Path, address: str, modes: str, session_logs: Path
+    ) -> None:
         self.folder = folder
         for name in ("bar.pipe", "keys.pipe"):
             os.mkfifo(folder / name)
@@ -64,6 +66,8 @@ class Gateway:
                 "--native-client",
                 "--executor-base-url",
                 f"{address}/v1",
+                "--session-log-dir",
+                str(session_logs),
             ],
             cwd=ROOT,
             stdin=subprocess.PIPE,
@@ -135,13 +139,18 @@ def recognizer() -> Iterator[http.server.ThreadingHTTPServer]:
     class Reply(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers["Content-Length"]))
+            is_request = self.path == "/v1/chat/completions"
+            if is_request:
+                self.server.requests.append(body.decode())
             is_speech = self.path == f"/{SECRET}/v1/audio/transcriptions"
             # The warm-up sends silence.
             if is_speech and b"\x00\x40" * 64 in body:
                 self.server.heard.append(len(body))
                 self.server.may_reply.wait(20)
-            text = json.dumps({"text": "hello"}).encode()
-            self.send_response(self.server.status if is_speech else 401)
+            # A router that names no action leaves the request to the executor.
+            choice = {"message": {"content": ""}, "finish_reason": "stop"}
+            text = json.dumps({"text": "hello", "choices": [choice]}).encode()
+            self.send_response(self.server.status if is_speech or is_request else 401)
             self.send_header("Content-Length", str(len(text)))
             self.end_headers()
             self.wfile.write(text)
@@ -153,7 +162,8 @@ def recognizer() -> Iterator[http.server.ThreadingHTTPServer]:
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Reply)
-    server.heard, server.status, server.may_reply = [], 200, threading.Event()
+    server.heard, server.requests = [], []
+    server.status, server.may_reply = 200, threading.Event()
     server.may_reply.set()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
@@ -168,8 +178,10 @@ def launch(tmp_path: Path, recognizer) -> Iterator[Callable[..., Gateway]]:
 
     def start(modes: str = "") -> Gateway:
         address = f"http://127.0.0.1:{recognizer.server_port}"
-        gateways.append(Gateway(tmp_path, address, modes))
-        return gateways[0]
+        folder = tmp_path / str(len(gateways))
+        folder.mkdir()
+        gateways.append(Gateway(folder, address, modes, tmp_path / "session-logs"))
+        return gateways[-1]
 
     yield start
     for gateway in gateways:
@@ -377,6 +389,41 @@ def test_the_end_releases_keys_and_closes_the_bar_and_the_microphone(
     assert gateway.process.wait(20) == (0 if ending == "input" else -signal.SIGTERM)
     assert time.monotonic() - started < 4
     assert gateway.children_are_gone()
+
+
+@pytest.mark.parametrize("ending", ["x", "input"])
+def test_a_new_start_knows_nothing_of_the_last_conversation(
+    launch, recognizer, tmp_path: Path, ending: str
+) -> None:
+    def ask(gateway: Gateway, text: str) -> str:
+        """The request for the router, which has the session's memory in it."""
+        gateway.tell("bar.pipe", json.dumps({"type": "bar_text", "text": text}))
+        asked = f'The user now says: \\"{text}'
+        found = wait_for(
+            lambda: [request for request in recognizer.requests if asked in request]
+        )
+        # The task cannot see a screen here, so it fails, and the bar can be asked again.
+        wait_for(lambda: '"type": "error"' in gateway.read("bar.events"))
+        return found[0]
+
+    first = launch("requests-are-routed")
+    first.begin()
+    assert "blue door" not in ask(first, "hello")
+    ask(first, "remember the blue door")
+    assert "blue door" in ask(first, "what did I say")
+    if ending == "x":
+        first.press("end")
+    else:
+        first.process.stdin.close()
+    assert first.process.wait(20) == 0
+
+    second = launch("requests-are-routed")
+    second.begin()
+    recognizer.requests.clear()
+    request = ask(second, "what did I say")
+    assert "blue door" not in request and "hello" not in request
+    logs = tmp_path / "session-logs"
+    assert not any(path.is_file() for path in logs.rglob("*"))
 
 
 @pytest.mark.parametrize("modes", ["bar-is-mute", "bar-is-mute bar-hangs"])

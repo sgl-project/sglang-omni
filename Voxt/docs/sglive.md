@@ -69,6 +69,8 @@ sglive/bin/python3.12 -I -B -m gateway --supervised --client-screen --executor-b
    The gateway writes `{"event": "mic", "active": true}` or `false` to standard output at each change, also when the user clicks the icon or the microphone fails.
 5. **End.** Voxt closes standard input. A crash of Voxt closes it too. The gateway then ends the connection and the task, lets go of a key or a mouse button that the task holds, closes the bar and the microphone, also if they hang, and exits, at the latest after 4.5 seconds. SIGTERM does the same but has no time limit. After SIGKILL the gateway can let go of nothing, so Voxt sends it only if the process still runs well after that, and then has to release the keys and the mouse button itself.
 
+While it is open, SGLive remembers the conversation, so asking the same thing again can get an answer from memory. Closing SGLive and opening it again begins a new conversation. The memory is not written to a file, also not to `--session-log-dir`. Only `--dump-dir`, which is for debugging, keeps what was said and done.
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Standard input ended, or the user closed the bar with x |
