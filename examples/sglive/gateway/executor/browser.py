@@ -669,11 +669,18 @@ class BrowserActions:
         repetitions: int,
         *,
         observed_wait: bool = False,
+        named_click: bool = False,
     ) -> str:
         """no_effect's note, naming the focused text field when the no-effect click landed on it."""
         if self.load_stopped and history:
             return STOPPED_NOTE
-        note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
+        note = no_effect(
+            sample,
+            previous,
+            history,
+            pixels=self.pixel_coordinates,
+            named_click=named_click,
+        )
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if observed_wait and note == WAITED_NOTE:
@@ -706,6 +713,7 @@ class BrowserActions:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]] = (),
         repetitions: int = 0,
+        named_click: bool = False,
     ) -> bytes | None:
         """Waits SETTLE_S after a pointer action or browser submission, sending early frames meanwhile; or less, and returns the last frame, if the page has already answered."""
         started = time.perf_counter()
@@ -718,7 +726,13 @@ class BrowserActions:
                 else ScreenSample(shot)
             )
             note = await self.screen_note(
-                sample, previous_shot, history, clicked_at, last_batch, repetitions
+                sample,
+                previous_shot,
+                history,
+                clicked_at,
+                last_batch,
+                repetitions,
+                named_click=named_click,
             )
             change = page_change(self.page_lines, await self.read_page_lines())
             seen = history.copy()

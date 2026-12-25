@@ -45,6 +45,7 @@ from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
+    UNCHANGED_NOTES,
     ScreenSample,
     history_parts,
     screen_change,
@@ -310,6 +311,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_fence = None
         action_id = 0
         last_screen_action_id = None
+        named_click = False
         last_screen_history_index: int | None = None
         last_screen_tool_id: str | None = None
         if self.http is not None:
@@ -349,6 +351,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         clicked_at,
                         last_batch,
                         repetitions,
+                        named_click,
                     )
                 if not DESKTOP:
                     self.tabs.follow()
@@ -511,6 +514,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     last_batch,
                     # A held proposal adds no action. The last round already has its count.
                     0 if review and review.proposal else repetitions,
+                    named_click=named_click,
                     observed_wait=(
                         observed_wait_index is not None
                         and observed_wait_index == last_screen_history_index
@@ -550,7 +554,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         outcome += f"\nScreen feedback for {screen_action}: {feedback}"
                     # Only a step with one successful action can attribute a screen comparison to that action.
                     if last_screen_action_id is not None and note.startswith(
-                        "NO EFFECT:"
+                        UNCHANGED_NOTES
                     ):
                         await self.emit(
                             {
@@ -621,7 +625,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     and len({history_parts(line)[0] for line in repeats}) == 1
                     and all(
                         history_parts(line)[1].startswith(
-                            ("SMALL CHANGE:", "NO EFFECT:")
+                            ("SMALL CHANGE:", *UNCHANGED_NOTES)
                         )
                         for line in repeats
                     )
@@ -655,7 +659,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
                             or (
                                 history_parts(recent_screen_actions[-1])[1].startswith(
-                                    "NO EFFECT:"
+                                    UNCHANGED_NOTES
                                 )
                                 and not (
                                     len(self.expected_clicks) == 1
@@ -735,6 +739,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 batch: list[tuple[int, int]] = []
                 communication_results = 0
                 last_screen_result = ""
+                named_click = False
                 pending_question = None
                 self.usage = {}
                 if review is not None and review.proposal:
@@ -1317,6 +1322,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     expected_text_focus=self.approved_desktop_text_focus,
                                     accept_rebuilt_field=self.approved_rebuilt_field,
                                 )
+                                hits = self.approved_desktop_hits
+                                name = action.get("element")
+                                named_click = bool(
+                                    action["action"] == "click"
+                                    and not action.get("disabled")
+                                    and name
+                                    and (
+                                        entry
+                                        or (hits and hits[0] and hits[0][1] == name)
+                                    )
+                                )
                                 if isinstance(observation, dict):
                                     typed_in_rebuilt_field = observation.get(
                                         "typed_in_rebuilt_field", False
@@ -1598,6 +1614,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     and last_screen_result.endswith("   ok")
                     else None
                 )
+                named_click = named_click and last_screen_action_id is not None
                 if review is not None and review.proposal:
                     # The next step captures a fresh full frame and controls. The discarded plan never enters history.
                     await self.may_act.wait()

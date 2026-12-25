@@ -89,6 +89,14 @@ def sequence_feedback(
     return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
+CLICK_SENT = "Click sent once to this target."
+CLICK_COUNT_HINT = (
+    "If asked to click it once, do not click it again. "
+    "If this completes the request, write done. Otherwise continue with what remains"
+)
+UNCHANGED_CLICK = f"{CLICK_SENT} The screen looks the same. {CLICK_COUNT_HINT}"
+UNCHANGED_NOTES = ("NO EFFECT:", UNCHANGED_CLICK)
+
 WAITED_NOTE = (
     "NOTHING HAPPENED yet. What you did before this wait still counts: do not do it again while the screen "
     "says that it is running. Wait again, or make a different move"
@@ -117,17 +125,19 @@ def no_effect(
     history: list[str],
     *,
     pixels: bool = False,
+    named_click: bool = False,
 ) -> str:
-    """The note the last action gets when the screen did not change after it, or an empty string."""
+    """Describe the screen comparison and count a verified click even without visible feedback."""
     if not (
         previous is not None
         and previous.data
         and history
         and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
-        and looks_same(sample, previous)
     ):
         return ""
+    elif not looks_same(sample, previous):
+        return f"{CLICK_SENT} {CLICK_COUNT_HINT}" if named_click else ""
     elif history[-1] == "wait":
         # A line of text or a clock moves the thumbnails too little to count, and "your move" after it had Start clicked again.
         moved = sample is not previous and small_change(sample, previous)
@@ -142,6 +152,8 @@ def no_effect(
                 "That area shows the result: if it is what was asked, write done. "
                 "Hold again only if it says that the hold was too short"
             )
+        if named_click:
+            return f"SMALL CHANGE: look at the area from {area}. {CLICK_SENT} {CLICK_COUNT_HINT}"
         # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
         # Told that the change may not be from its action, it clicked 9 to 23 times.
         return (
@@ -150,7 +162,9 @@ def no_effect(
             "If that area has nothing to do with your action, the action had no effect"
         )
     else:
-        return "NO EFFECT: the screen did not change"
+        return (
+            UNCHANGED_CLICK if named_click else "NO EFFECT: the screen did not change"
+        )
 
 
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki

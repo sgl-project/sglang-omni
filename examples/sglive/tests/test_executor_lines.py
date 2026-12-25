@@ -2741,9 +2741,16 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
 
 
 def two_acts_on_a_mac(
-    monkeypatch, second: str, draw, controls=(), hit: str = "", replies=()
+    monkeypatch,
+    second: str,
+    draw,
+    controls=(),
+    hit: str = "",
+    replies=(),
+    first_hit: str = "",
+    first: str = "click 100 100 Mail",
 ) -> tuple[Mock, list[str], AsyncMock]:
-    """Runs a reply that clicks at 100 100 and then does second. draw(acts) is the screen after so many acts."""
+    """Run the two lines in one reply. draw(acts) is the screen after so many acts."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
@@ -2755,9 +2762,13 @@ def two_acts_on_a_mac(
     page.page_ready = AsyncMock(return_value=False)
     page.elements = AsyncMock(return_value=list(controls))
     page.in_place = Mock(return_value=True)
-    page.action_hits = AsyncMock(
-        side_effect=lambda *_: (("element", hit),) if page.act.await_count else ()
-    )
+
+    async def action_hits(*_):
+        if page.act.await_count:
+            return (("element", hit),)
+        return (("first", first_hit),) if first_hit else ()
+
+    page.action_hits = action_hits
     page.security_switch.return_value = None
     page.buttons_within.return_value = []
     page.presses_checkout.return_value = False
@@ -2769,7 +2780,7 @@ def two_acts_on_a_mac(
         return output.getvalue()
 
     page.screenshot = AsyncMock(side_effect=screenshot)
-    lines = iter([f"click 100 100 Mail\n{second}\n", *replies, "done over\n"])
+    lines = iter([f"{first}\n{second}\n", *replies, "done over\n"])
 
     async def deltas(self, *args):
         prompts.append(str(args[-1]))
@@ -2809,6 +2820,76 @@ def new_corner(acts: int) -> Image.Image:
     if acts:
         ImageDraw.Draw(image).rectangle((100, 60, 180, 100), fill="black")
     return image
+
+
+def test_unchanged_mac_click_reports_dispatch_and_still_stops_retries(monkeypatch):
+    monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch,
+        "",
+        lambda _: Image.new("RGB", (1280, 800)),
+        first_hit="Mail",
+        hit="Mail",
+        replies=["click 100 100 Mail\n"] * 4,
+    )
+    assert "Click sent" in prompts[1]
+    assert "NO EFFECT" not in prompts[1]
+    assert acts_of(page) == ["click"] * 3
+
+
+@pytest.mark.parametrize(
+    ("second", "hit"), [("", ""), ("", "Other"), ("click 300 300 Old", "Mail")]
+)
+def test_mac_click_batch_or_unverified_hit_keeps_screen_comparison(
+    monkeypatch, second, hit
+):
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch,
+        second,
+        lambda _: Image.new("RGB", (1280, 800)),
+        first_hit=hit,
+        hit="Old",
+    )
+    assert acts_of(page) == ["click"] * (2 if second else 1)
+    assert "NO EFFECT" in prompts[1]
+    assert "Click sent" not in prompts[1]
+
+
+def test_unchanged_mac_click_on_numbered_button(monkeypatch):
+    control = {"role": "button", "name": "Apply", "rect": (100, 60, 180, 100)}
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch,
+        "",
+        lambda _: Image.new("RGB", (1280, 800)),
+        controls=[control],
+        first="click #1",
+    )
+    assert acts_of(page) == ["click"]
+    assert "Click sent" in prompts[1]
+    assert "NO EFFECT" not in prompts[1]
+
+
+def test_mac_click_with_small_change_keeps_the_hint(monkeypatch):
+    def counter(acts: int) -> Image.Image:
+        image = Image.new("RGB", (1280, 800), "white")
+        if acts:
+            ImageDraw.Draw(image).rectangle((400, 300, 412, 312), fill="black")
+        return image
+
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, "", counter, first_hit="Mail")
+    assert acts_of(page) == ["click"]
+    assert "SMALL CHANGE" in prompts[1]
+    assert "area from" in prompts[1]
+    assert "Click sent" in prompts[1]
+    assert "had no effect" not in prompts[1]
+
+
+def test_mac_click_with_visible_result_still_counts(monkeypatch):
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, "", new_page, first_hit="Mail")
+    assert acts_of(page) == ["click"]
+    assert "Click sent" in prompts[1]
+    assert "screen looks the same" not in prompts[1]
+    assert "SMALL CHANGE" not in prompts[1]
 
 
 @pytest.mark.parametrize("second", LATER_ACTS)
