@@ -36,7 +36,7 @@ func (r *run) writeInput(raw, selection string) compose.Input {
 	switch r.kindNow() {
 	case store.KindTranslate:
 		in.TargetLanguage = r.target
-		if strings.TrimSpace(r.req.TargetLanguage) == "" { // a language picked for this text stays
+		if r.chosenTarget() == "" { // a language picked for this text stays
 			in.BackLanguage = in.MainLanguage
 		}
 		if selection != "" {
@@ -171,8 +171,8 @@ func (r *run) write(raw, selection string) {
 		r.endWriteFailed(&Problem{Code: ProblemNoLLM, Err: errors.New("no language model is ready")}, false)
 		return
 	}
-	if kind == store.KindTranslate && strings.TrimSpace(r.req.TargetLanguage) == "" {
-		r.target = compose.TranslateInto(r.target, MainLanguage(r.settings, cfg.Locale()), cmp.Or(selection, raw))
+	if kind == store.KindTranslate && r.chosenTarget() == "" {
+		r.target = compose.TranslateInto(r.target, MainLanguage(r.settings, cfg.Locale()), cmp.Or(selection, raw), TranslateOthers(r.settings)...)
 	}
 	in := r.writeInput(raw, selection)
 	// The feature's card switch: on, the answer waits in the answer card,
@@ -298,7 +298,7 @@ func (r *run) write(raw, selection string) {
 	r.logf("info", "wrote %s in %v", r.logText(res.Content), llmTime.Round(time.Millisecond))
 	if res.Content == "" {
 		if kind == store.KindTranslate && selection == "" {
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+			r.finish(Done, &Problem{Code: ProblemNoWords}, "", finishOpts{})
 			return
 		}
 		r.endWriteFailed(&Problem{Code: ProblemEmpty, Err: errors.New("the language model returned an empty answer")}, true)

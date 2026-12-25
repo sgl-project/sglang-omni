@@ -5,103 +5,18 @@
     "feature": "translate",
     "prefix": "tl",
     "title": "Translate",
-    "caption": "Translates the selected text in place, or what you say when nothing is selected.",
-    "refresh_recording": false,
+    "caption": "Speak, or select text, and get it in another language",
     "shortcuts": {
       "prefix": "tl",
       "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
-      "hotkeys_installed": true,
-      "helper_records_keys": false,
-      "empty_text": "",
-      "rewrite_hint": false,
-      "rows": [
-        {
-          "keys": "RightOption+Shift",
-          "value": "Right ⌥ ⇧",
-          "trigger": 0,
-          "custom_editing": false,
-          "typing": false,
-          "edited": false,
-          "record_denied": false,
-          "unknown": false,
-          "recorder_focused": false,
-          "options": [
-            {
-              "label": "Right ⌥",
-              "value": "RightOption",
-              "custom": false
-            },
-            {
-              "label": "Right ⌥ ⇧",
-              "value": "RightOption+Shift",
-              "custom": false
-            },
-            {
-              "label": "⌃ Right ⌥",
-              "value": "Control+RightOption",
-              "custom": false
-            },
-            {
-              "label": "Right ⌘",
-              "value": "RightCommand",
-              "custom": false
-            },
-            {
-              "label": "Right ⇧",
-              "value": "RightShift",
-              "custom": false
-            },
-            {
-              "label": "fn",
-              "value": "Fn",
-              "custom": false
-            },
-            {
-              "label": "fn ⇧",
-              "value": "Fn+Shift",
-              "custom": false
-            },
-            {
-              "label": "fn ⌃",
-              "value": "Fn+Control",
-              "custom": false
-            },
-            {
-              "label": "⌥Space",
-              "value": "Option+Space",
-              "custom": false
-            },
-            {
-              "label": "⌃⌥Space",
-              "value": "Control+Option+Space",
-              "custom": false
-            },
-            {
-              "label": "Custom…",
-              "value": "",
-              "custom": true
-            }
-          ],
-          "custom": {
-            "input_text": "",
-            "keys_text": "",
-            "canonical": "",
-            "parsed": false,
-            "error_text": "Type the keys, as in Control+Option+Space."
-          },
-          "needs_accessibility": true,
-          "problems": null,
-          "problem_codes": null,
-          "used_by": null
-        }
-      ]
+      "hotkeys_installed": true
     },
     "models": {
       "prefix": "tl",
       "before": null,
       "after": null,
       "asr_label": "Speech model for Translate",
-      "llm_label": "Language model for Translate",
+      "llm_label": "AI service for Translate",
       "asr": {
         "value": "Automatic (now: Fixture speech model)",
         "options": [
@@ -139,43 +54,25 @@
         "cleanup": true,
         "structure": false,
         "when": {
-          "value": "Fastest: clean up at each pause",
+          "value": "Fastest",
           "options": [
             {
-              "label": "Fastest: clean up at each pause",
+              "label": "Fastest",
               "value": "ahead",
               "custom": false,
-              "note": "The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests.",
-              "short": "Fastest",
-              "effects": [
-                "After you stop: well under a second, however long you spoke.",
-                "Up to 20 requests a recording.",
-                "Past 45 s: about 12 times the input tokens, and some models leave more fillers in."
-              ]
+              "note": "The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests."
             },
             {
-              "label": "Balanced: clean up finished sentences",
+              "label": "Balanced",
               "value": "turns",
               "custom": false,
-              "note": "Sends each sentence once you finish it. Fewer requests; the result comes a little later.",
-              "short": "Balanced",
-              "effects": [
-                "After you stop: about a second, however long you spoke.",
-                "Clean-up within 2 points of Fewest requests in the evaluation.",
-                "One request per block of sentences."
-              ]
+              "note": "Sends each sentence once you finish it. Fewer requests; the result comes a little later."
             },
             {
-              "label": "Fewest requests: clean up once you stop",
+              "label": "After you stop",
               "value": "stop",
               "custom": false,
-              "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up.",
-              "short": "Fewest requests",
-              "effects": [
-                "One request: the fewest tokens.",
-                "The wait grows with the recording: about 7 s for 5 minutes, 50 s for 40 minutes, on a fast remote model.",
-                "The model reads the whole text at once and catches every correction: the best clean-up in the evaluation."
-              ]
+              "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."
             }
           ],
           "disabled": false
@@ -305,65 +202,13 @@
         "disabled": false
       },
       "target_warning": true,
+      "languages": "English",
       "cleanup": true,
       "card": {
         "show": false,
         "size": 0
-      },
-      "rules": {
-        "open": true,
-        "preview_open": true,
-        "find_query": "",
-        "settings_open": false,
-        "prompt": "Translate Chinese into English.",
-        "summary": "31 characters",
-        "reset_disabled": false,
-        "matches": null,
-        "variables": [
-          {
-            "name": "USER_MAIN_LANGUAGE",
-            "token": "{{USER_MAIN_LANGUAGE}}",
-            "text": "Your main language, from General settings. Every feature. Now: English"
-          },
-          {
-            "name": "USER_OTHER_LANGUAGES",
-            "token": "{{USER_OTHER_LANGUAGES}}",
-            "text": "Your other languages, from General settings. Every feature. Now: (none)"
-          },
-          {
-            "name": "TARGET_LANGUAGE",
-            "token": "{{TARGET_LANGUAGE}}",
-            "text": "The Target language menu on the Translate page. Translate only. Now: Simplified Chinese"
-          },
-          {
-            "name": "APP_NAME",
-            "token": "{{APP_NAME}}",
-            "text": "The app in front, when an App enhancement group matches it. The features that group applies to. Now: (none)"
-          }
-        ],
-        "enhance_off": false,
-        "preview_error": "",
-        "preview_prompt": "Translate Chinese into English.\n\n\u003cinput\u003e\nUm, can you send the, uh, the weekly report to Tom, sorry, I mean to Anna, before five? I need it before five, I really, I really need it before five.\n\u003c/input\u003e\n\n你能在 5 点前把周报发给 Anna 吗？我 5 点前真的要用。\n\n\u003cinput\u003e\num so the meeting moves to Thursday at three, no, at four\n\u003c/input\u003e",
-        "preview_values": [
-          "English",
-          "",
-          "Simplified Chinese",
-          ""
-        ]
       }
     },
-    "try": {
-      "prefix": "tl",
-      "feature": "translate",
-      "state": "",
-      "problem_code": "",
-      "mode": "idle",
-      "intro": "Press Right ⌥ ⇧ or Start, then say a sentence or two. The translation shows here and is not typed anywhere.",
-      "start_label": "Start",
-      "busy": false,
-      "busy_text": "",
-      "working_text": "",
-      "draft": ""
-    }
+    "lab_note": "Your voice or selected text, in another language"
   }
 }

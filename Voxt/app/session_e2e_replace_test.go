@@ -35,8 +35,8 @@ func TestDictateOverASelectionReplaces(t *testing.T) {
 	if len(card.Inputs) != 1 || !strings.Contains(fmt.Sprint(card.Inputs[0]), "Good morning.") {
 		t.Errorf("the card quotes %+v, want the selection", card.Inputs)
 	}
-	if !card.Replace || card.InsertTooltip != i18n.T("Replace the selection in %s (R)", "Slack") {
-		t.Errorf("the card's button: replace %v, tip %q", card.Replace, card.InsertTooltip)
+	if !card.Replace || card.MainKey != "↵" {
+		t.Errorf("the card's button: replace %v, key %q", card.Replace, card.MainKey)
 	}
 	a.insertAnswer()
 	a.pump("the replace", func() bool { return !a.answer.open })
@@ -79,7 +79,7 @@ func TestNoPillBesideItsOwnCard(t *testing.T) {
 	snap(a, session.Snapshot{ID: "d1", Kind: store.KindTranscribe, State: session.Recording})
 	snap(a, session.Snapshot{ID: "d1", Kind: store.KindTranscribe, State: session.Composing})
 	snap(a, session.Snapshot{ID: "d1", Kind: store.KindTranscribe, State: session.Composing, Draft: "你好", Card: true, Replace: true, Result: "你好", Delivery: deliver.ReasonReplace})
-	if main := a.overlayModeNow(); a.pillModeNow(main) != ovHidden {
-		t.Fatalf("main %s, the pill window shows %s", main, a.pillModeNow(main))
+	if main := a.overlayModeNow(); main != ovAnswer {
+		t.Fatalf("main %s, want the result card", main)
 	}
 }

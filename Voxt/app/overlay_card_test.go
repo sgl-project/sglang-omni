@@ -30,7 +30,7 @@ func TestCardRedoKeepsScrollKeyWhenWritingStarts(t *testing.T) {
 	local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
 	card := &sessionCardViewState{ID: "old-card", Blocks: []sessionCardBlock{{Kind: sessionCardBody, Text: "old answer"}}}
 	tester := ui.NewTester(func(context *ui.Context) {
-		cardBody(context, "redo-session", card, 120, layout.AnswerW, false, 1, "", a, local, nil)
+		cardBody(context, "redo-session", card, 120, layout.CardPadX, sessionOverlayLayout{Width: layout.AnswerW, Alpha: 1}, false, a, local, nil)
 	}, 400, 300)
 	frames(tester)
 	card.Writing = true
@@ -71,7 +71,7 @@ func cardSteps() []cardStep {
 	arc := proto.App{PID: 77, BundleID: "company.thebrowser.Browser", Name: "Arc"}
 	sel := "A goroutine is a lightweight thread managed by the Go runtime."
 	tr := func(st session.State, result, draft string) session.Snapshot {
-		return session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: st, Card: true, Delivery: deliver.ReasonNotEditable, Target: arc,
+		return session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: st, Card: true, Delivery: deliver.ReasonCard, Target: arc,
 			Selection: sel, TargetLanguage: "zh-Hans", Result: result, Draft: draft}
 	}
 	return []cardStep{
@@ -178,14 +178,14 @@ func TestAnswerCardStates(t *testing.T) {
 	for _, pos := range []string{"bottom", "top"} {
 		t.Run(pos, func(t *testing.T) {
 			a, _, _ := newTestApp(t)
-			shortScreen(t, a)
 			// Saved, so that a later save (Setup.Tried) keeps it.
-			a.updateSettings(func(s *settings.Settings) { s.Overlay.Position = pos })
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.Position, s.Overlay.Margin = pos, 96 })
+			shortScreen(t, a)
 			for _, st := range cardSteps() {
 				st.apply(a)
 				a.overlaySync()
 				v := a.cachedCard()
-				if a.ov.mode != ovAnswer || !a.ov.shown || a.ov.passThrough || a.ov.w != layout.AnswerW {
+				if a.ov.mode != ovAnswer || !a.ov.shown || a.ov.passThrough || a.ov.w != cardWidthForTest(&v) {
 					t.Fatalf("%s: %s shown %v pass %v %d wide", st.name, a.ov.mode, a.ov.shown, a.ov.passThrough, a.ov.w)
 				}
 				body, _ := a.cardBodyHeight(&v)
@@ -195,9 +195,9 @@ func TestAnswerCardStates(t *testing.T) {
 					if body != int(line) {
 						t.Errorf("%s: the text is %d high, not a line (%v)", st.name, body, line)
 					}
-				case layout.CardBodyMax:
-					if body != layout.CardBodyMax {
-						t.Errorf("%s: the text is %d high, not %d", st.name, body, layout.CardBodyMax)
+				case layout.CardBodyMax: // all a short screen gives it
+					if body != cardBodyLeast {
+						t.Errorf("%s: the text is %d high, not %d", st.name, body, cardBodyLeast)
 					}
 				default:
 					if body <= int(line) || body > layout.CardBodyMax {
@@ -307,8 +307,8 @@ func TestAnswerCardMarkdown(t *testing.T) {
 	snap(a, long)
 	a.overlaySync()
 	frames(tt)
-	if body, _ := a.cardBodyHeight(a.cachedCardRef()); body != layout.CardBodyMax {
-		t.Errorf("a long Markdown answer is %d high, not %d", body, layout.CardBodyMax)
+	if body, _ := a.cardBodyHeight(a.cachedCardRef()); body != cardBodyLeast {
+		t.Errorf("a long Markdown answer is %d high, not %d", body, cardBodyLeast)
 	}
 }
 
@@ -345,23 +345,19 @@ func TestAnswerCardInk(t *testing.T) {
 }
 
 // TestAnswerCardInteraction: the header's buttons, the language menu,
-// Continue and Done, the bubbles' Copy under the pointer, and Escape:
+// Continue and Done, and Escape:
 // it closes the card, and only cancels a follow-up (Voxt's).
 func TestAnswerCardInteraction(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	ft := new(fakeTimers).install(a)
+	new(fakeTimers).install(a)
 	steps := cardSteps()
 	steps[0].apply(a) // the short answer
 	tt := cardTester(t, a)
 	frames(tt)
-	for _, s := range []string{"goroutine 是由 Go 运行时管理的轻量级线程。", "Simplified Chinese", "Continue", "Insert", "Copy", "Close"} {
+	for _, s := range []string{"goroutine 是由 Go 运行时管理的轻量级线程。", "Simplified Chinese", "Ask about this", "Insert", "Copy", "Close"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
 		}
-	}
-	// No line of orange: why it is in the card is Insert's tip.
-	if has(tt, a.answer.why) || !strings.HasPrefix(a.answer.why, "The selection in Arc cannot be edited") {
-		t.Errorf("why %q shows", a.answer.why)
 	}
 	// The language menu: ours, in a window of its own; the language
 	// checked; another asks again (here nothing is set up: the line says
@@ -393,15 +389,6 @@ func TestAnswerCardInteraction(t *testing.T) {
 	if a.answer.ui.langOpen || a.ov.lang.shown || !a.answer.open {
 		t.Errorf("Escape on the menu: open %v, card %v", a.answer.ui.langOpen, a.answer.open)
 	}
-	// Copy: the mark, then Copy again.
-	click(t, tt, "Copy")
-	if !has(tt, "Copied") || tt.Clipboard() != a.answer.text || !a.answer.open {
-		t.Errorf("copied: %q", tt.Clipboard())
-	}
-	ft.advance(copyMark)
-	if !has(tt, "Copy") || a.answer.copied {
-		t.Error("the mark stays")
-	}
 	// Escape closes it.
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger})
 	if a.answer.open || a.ov.shown {
@@ -412,7 +399,7 @@ func TestAnswerCardInteraction(t *testing.T) {
 	// a notice, the card stays as it was).
 	steps[6].apply(a) // a Rewrite answer
 	frames(tt)
-	click(t, tt, "Continue")
+	click(t, tt, "Ask about this")
 	if !a.answer.open || a.answer.conversation || a.notice == nil || a.notice.text != "No speech model is installed." {
 		t.Errorf("continue: %+v %+v", a.answer, a.notice)
 	}
@@ -420,7 +407,7 @@ func TestAnswerCardInteraction(t *testing.T) {
 	// the card staying with its answer; a second Escape closes it.
 	steps[7].apply(a) // its follow-up, recording
 	frames(tt)
-	if !has(tt, "Done") || !has(tt, "shorter") || has(tt, "You") || has(tt, "Continue") {
+	if !has(tt, "Done") || !has(tt, "shorter") || has(tt, "You") || has(tt, "Ask about this") {
 		t.Errorf("recording: %q", firstTexts(tt))
 	}
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger})
@@ -430,28 +417,6 @@ func TestAnswerCardInteraction(t *testing.T) {
 	}
 	if v := a.cachedCard(); !v.Conversation || !v.CanFollowUp || len(cardBubblesForTest(v)) != 2 {
 		t.Errorf("after the cancel %+v", v)
-	}
-	// An answer's bubble shows Copy under the pointer.
-	frames(tt)
-	r, ok := tt.Find("Sorry, I am running about ten minutes late: please start without me.")
-	if !ok {
-		t.Fatalf("no answer bubble in %q", firstTexts(tt))
-	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
-	frames(tt)
-	title, ok := tt.Find("Running late") // the bubble's heading, 12 inside it
-	if !ok {
-		t.Fatalf("no heading in %q", firstTexts(tt))
-	}
-	// Its Copy: a 24 icon right of the bubble, level with its top.
-	tt.ClickAt(title.X-layout.BubblePadX+layout.BubbleW+bubbleCopyGap+12, title.Y-layout.BubblePadY+12)
-	frames(tt)
-	if tt.Clipboard() != "Running late\n\nSorry, I am running about ten minutes late: please start without me." || a.ov.ui.bubbleCopied == "" {
-		t.Errorf("bubble copied %q", tt.Clipboard())
-	}
-	ft.advance(bubbleMark)
-	if a.ov.ui.bubbleCopied != "" {
-		t.Error("the bubble's mark stays")
 	}
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger})
 	if a.answer.open {
@@ -477,14 +442,14 @@ func TestRewriteInputBubbleFitsText(t *testing.T) {
 			card := &sessionCardViewState{Conversation: true, Blocks: []sessionCardBlock{{Kind: sessionCardBubble, User: true, Text: tc.text}}}
 			local := sessionOverlayLocal{Overlay: &sessionOverlayLocalUI{}, Card: &answerCardUI{}}
 			tt := hudTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Background(ui.RGB(30, 31, 36)).Children(func() { cardBlockView(c, "", card, card.Blocks[0], 0, layout.AnswerW, "", a, local, nil) })
+				ui.Column(c).Fill().Background(ui.RGB(30, 31, 36)).Children(func() { cardBlockView(c, "", card, card.Blocks[0], 0, layout.AnswerW, "", false, a, local, nil) })
 			}, layout.AnswerW, 500)
 			frames(tt)
 			said, ok := tt.Find(tc.text)
 			if !ok {
 				t.Fatalf("no input text in %q", firstTexts(tt))
 			}
-			img, y, left, right := tt.Image(), int(said.Y)/2, -1, -1
+			img, y, left, right := tt.Image(), int(said.Y), -1, -1 // the text's first line: past the corners
 			background := img.RGBAAt(0, y)
 			for x := range img.Bounds().Dx() {
 				if img.RGBAAt(x, y) == background {
@@ -568,9 +533,9 @@ func TestLanguageMenuPlace(t *testing.T) {
 	for _, pos := range []string{"bottom", "top"} {
 		t.Run(pos, func(t *testing.T) {
 			a, _, _ := newTestApp(t)
-			shortScreen(t, a)
 			// Saved, so that a later save (Setup.Tried) keeps it.
-			a.updateSettings(func(s *settings.Settings) { s.Overlay.Position = pos })
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.Position, s.Overlay.Margin = pos, 96 })
+			shortScreen(t, a)
 			cardSteps()[0].apply(a) // a translation in the card
 			a.overlaySync()
 			card := a.ov.frame
@@ -587,7 +552,7 @@ func TestLanguageMenuPlace(t *testing.T) {
 			switch {
 			case pos == "bottom" && m.Y+m.Height-layout.Pad != faceY-ovLangGap:
 				t.Errorf("bottom: the menu ends at %d, the card's top is %d", m.Y+m.Height-layout.Pad, faceY)
-			case pos == "top" && m.Y+layout.Pad != faceY+layout.CardPadTop+layout.CardHeadH+ovLangGap:
+			case pos == "top" && m.Y+layout.Pad != faceY+card.Height-2*layout.Pad+ovLangGap:
 				t.Errorf("top: the menu starts at %d", m.Y+layout.Pad)
 			}
 			if len(compose.TargetLanguages)*ovLangRowH+2*ovLangPad > ovLangMaxH && langMenuHeight() != ovLangMaxH {
@@ -608,34 +573,31 @@ func TestLanguageMenuPlace(t *testing.T) {
 	}
 }
 
-// TestCardHeaderFits: at 480 the header holds its actions whatever the
-// title: the language capsule at its widest (128 of name) and three
-// buttons; Continue and three; Done and three over a conversation. A long
-// title ends in "…" before them; nothing overlaps or leaves the card.
+// TestCardHeaderFits checks the isolated close control and footer actions at minimum width.
 func TestCardHeaderFits(t *testing.T) {
 	long := "A very long answer title that the model wrote, longer than any header could hold in one line"
 	for _, c := range []struct {
 		name    string
 		apply   func(a *app)
-		actions []string // left to right
+		actions []string // left to right, the header's row then the footer's
 	}{
 		{"translate", func(a *app) {
 			snap(a, session.Snapshot{ID: "h1", Kind: store.KindTranslate, State: session.Recording})
 			snap(a, session.Snapshot{ID: "h1", Kind: store.KindTranslate, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 				Selection: "x", TargetLanguage: "zh-Hant", Result: "你好。"}) // "Traditional Chinese": the widest name
-		}, []string{"Translate into", "Continue", "Insert", "Copy", "Close"}},
+		}, []string{"Close", "Insert", "Translate into", "Copy", "Ask about this", "More"}},
 		{"rewrite", func(a *app) {
 			snap(a, session.Snapshot{ID: "h2", Kind: store.KindRewrite, State: session.Recording})
 			snap(a, session.Snapshot{ID: "h2", Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 				Raw: "write", Title: long, Result: "Text."})
-		}, []string{"Continue", "Insert", "Copy", "Close"}},
+		}, []string{"Close", "Insert", "Copy", "Ask about this"}},
 		{"conversation", func(a *app) {
 			snap(a, session.Snapshot{ID: "h3", Kind: store.KindRewrite, State: session.Recording})
 			snap(a, session.Snapshot{ID: "h3", Kind: store.KindRewrite, State: session.Done, Card: true, Delivery: deliver.ReasonCard,
 				Raw: "write", Title: long, Result: "Text."})
 			a.followUp, a.answer.conversation = "h3", true
 			snap(a, session.Snapshot{ID: "h4", Kind: store.KindRewrite, State: session.Recording, StartedAt: time.Now(), HeardAt: time.Now(), Levels: wave()})
-		}, []string{"Done", "Insert", "Copy", "Close"}},
+		}, []string{"Close", "Copy", "Done"}},
 	} {
 		for _, lang := range []string{"en", "zh-Hans"} {
 			t.Run(c.name+"/"+lang, func(t *testing.T) {
@@ -648,18 +610,21 @@ func TestCardHeaderFits(t *testing.T) {
 				tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
 				frames(tt)
 				right := float32(layout.Pad + layout.AnswerW - layout.CardPadX)
-				prev := float32(-1)
+				prev, rowY := float32(-1), float32(-1)
 				for _, label := range c.actions {
 					r, ok := tt.Find(i18n.T(label))
 					if !ok {
 						t.Fatalf("no %q in %q", i18n.T(label), firstTexts(tt))
 					}
-					if r.X < prev || r.X+r.W > right+0.5 || r.H > layout.CardBtn+0.5 {
+					if r.Y > rowY+layout.CardBtn { // the next row
+						prev, rowY = -1, r.Y
+					}
+					if r.X < prev || r.X+r.W > right+0.5 && label != "Close" || r.X+r.W > layout.Pad+layout.AnswerW-6 || r.H > layout.CardFootH+0.5 {
 						t.Errorf("%q at %+v (after %v, the card's padding at %v)", label, r, prev, right)
 					}
 					prev = r.X + r.W
 				}
-				first, _ := tt.Find(i18n.T(c.actions[0]))
+				first, _ := tt.Find(i18n.T("Translate into"))
 				// The name at its widest (112) and the capsule's padding and
 				// chevron; Chinese names are short.
 				want := map[string]float32{"en": 140, "zh-Hans": 70}[lang]
@@ -677,14 +642,8 @@ func TestCardHeaderFits(t *testing.T) {
 						t.Errorf("a title %+v beside the capsule", title)
 					}
 				}
-				if c.name == "rewrite" {
-					title, ok := tt.Find(long)
-					if !ok {
-						t.Fatalf("no title in %q", firstTexts(tt))
-					}
-					if title.X+title.W > first.X-layout.CardHeadGap+0.5 {
-						t.Errorf("the title %+v runs into %q at %v", title, c.actions[0], first.X)
-					}
+				if hasExact(tt, long) {
+					t.Error("a result card still shows its generated title")
 				}
 			})
 		}
@@ -699,14 +658,13 @@ func TestCardDragged(t *testing.T) {
 	a.answer = answerCard{open: true, kind: store.KindRewrite, text: "Short."}
 	a.overlaySync()
 	anchored := a.ov.frame
-	a.ov.dragged.x, a.ov.dragged.y = -300, -200
+	moveVoice(a, -300, 100)
 	a.answer.text = strings.Repeat("A longer answer, a few lines more. ", 12)
 	a.overlaySync()
-	if f := a.ov.frame; f.Height <= anchored.Height || f.X != anchored.X-300 || f.Y+f.Height != anchored.Y+anchored.Height-200 {
+	if f := a.ov.frame; f.Height <= anchored.Height || f.X+f.Width/2 != anchored.X+anchored.Width/2-300 || f.Y != anchored.Y+100 {
 		t.Errorf("dragged, then grown: %+v; anchored %+v", f, anchored)
 	}
-	a.ov.dragged.y = -5000
-	a.overlaySync()
+	moveVoice(a, 0, -5000)
 	if a.ov.frame.Y != a.ov.area.Y-layout.Pad {
 		t.Errorf("dragged past the top: %+v", a.ov.frame)
 	}
@@ -718,4 +676,12 @@ func TestCardDragged(t *testing.T) {
 	if a.ov.frame != moved {
 		t.Errorf("the reopened card: %+v, want %+v", a.ov.frame, moved)
 	}
+}
+
+// cardWidthForTest is a small card's width: a long result's is its own.
+func cardWidthForTest(card *sessionCardViewState) int {
+	if card.Long {
+		return layout.CardLongW
+	}
+	return layout.AnswerW
 }

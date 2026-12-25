@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -501,6 +502,34 @@ func (r *run) streamDSP() (*dsp.HighPass, *dsp.Leveler) {
 		lev = dsp.NewLeveler(asr.SampleRate, dp, vp)
 	}
 	return hp, lev
+}
+
+// The loudest sample of a recording from a muted input, and from one whose
+// volume is next to nothing. A quiet room is louder.
+const (
+	mutedPeak = 2  // -84 dBFS: digital silence, but for a rounding
+	quietPeak = 10 // -70 dBFS
+)
+
+// inputProblem is what is wrong with the input when the recording has next
+// to no sound, nil for none.
+func (r *run) inputProblem() *Problem {
+	pcm, err := r.pcm.bytes()
+	if err != nil || len(pcm) < 2 {
+		return nil
+	}
+	peak := 0
+	for i := 0; i+1 < len(pcm); i += 2 {
+		v := int(int16(binary.LittleEndian.Uint16(pcm[i:])))
+		peak = max(peak, v, -v)
+	}
+	switch {
+	case peak <= mutedPeak:
+		return &Problem{Code: ProblemMicMuted}
+	case peak <= quietPeak:
+		return &Problem{Code: ProblemMicQuiet, Device: r.m.snapshot(r).Device}
+	}
+	return nil
 }
 
 // pcmDuration is how long n bytes of the recording's PCM play.

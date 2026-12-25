@@ -68,15 +68,17 @@ func (a *app) switchFeatureTo(feature string) {
 		return
 	}
 	boxed := a.box.open && a.box.session == a.sess.ID
-	target := a.box.target.PID
 	if !a.mgr.Switch(a.sess.ID, store.Kind(feature)) {
 		return
 	}
 	switch {
 	case boxed && feature != hotkey.Rewrite:
+		back := a.giveFrontBack(a.box.target.PID)
+		a.rememberAskDraft()
+		a.closeBoxWindow()
 		a.dropBox()
 		a.boxSync()
-		a.giveFrontBack(target)
+		back()
 	case !boxed && feature == hotkey.Rewrite:
 		a.showBox(a.sess.Target, a.sess.ID)
 	}

@@ -678,11 +678,11 @@ func TestSwitchBackToAShortcutSessionShowsTheConversation(t *testing.T) {
 	rewriteSaid(t, a, tr, textEditApp, "write a haiku", "two")
 	second := a.slot
 	self := proto.App{Name: "VoxtNew", BundleID: selfBundleID}
-	startSaying(a, tr, "transcribe/0", self, "shorter")
+	startSaying(a, tr, "rewrite/0", self, "shorter")
 	if a.followUp != a.answer.id {
 		t.Fatalf("the dictation shortcut in the card did not follow up: followUp %q, card %q", a.followUp, a.answer.id)
 	}
-	tap(a, "transcribe/0", self)
+	tap(a, "rewrite/0", self)
 	a.pump("the follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	turns := len(a.answer.turns)
 	a.newSession()

@@ -1,7 +1,9 @@
 package session
 
 import (
+	"cmp"
 	"context"
+	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -28,7 +30,7 @@ func (r *run) kindNow() Kind {
 // retry.
 func (r *run) switchable() bool {
 	q := r.req
-	return !q.Try && !q.Note && !q.Task && q.Text == nil && len(q.Previous) == 0 && !q.Card && !r.historyRetry
+	return !q.Try && !q.Note && !q.Task && !q.Composer && q.Text == nil && len(q.Previous) == 0 && !q.Card && !r.historyRetry
 }
 
 // Switch makes kind the feature of session id while it records or its
@@ -71,7 +73,7 @@ func (m *Manager) Switch(id string, kind Kind) bool {
 	// with Rewrite's shortcut, and closes with a Switch away.
 	r.box = kind == store.KindRewrite
 	if kind == store.KindTranslate {
-		r.target = TranslateTarget(r.settings, m.cfg.Locale(), r.req.TargetLanguage)
+		r.target = TranslateTarget(r.settings, m.cfg.Locale(), r.chosenTarget())
 	}
 	// Rewrite, and Translate (which translates it when nothing is said),
 	// read the selection, once.
@@ -104,6 +106,29 @@ func (m *Manager) Switch(id string, kind Kind) bool {
 		}()
 	}
 	return true
+}
+
+// Retarget makes language the target of session id's translation while it
+// records or its speech is recognised. As one picked in the card, it
+// holds for this text, whatever language the words turn out to be in. It
+// reports whether it took.
+func (m *Manager) Retarget(id, language string) bool {
+	m.mu.Lock()
+	r, snap := m.find(id)
+	if language == "" || r == nil || r.ended || r.kindFixed || r.kindNow() != store.KindTranslate || !r.switchable() || snap.State != Recording && snap.State != Recognizing {
+		m.mu.Unlock()
+		return false
+	}
+	r.picked, r.target = language, language
+	m.mu.Unlock()
+	m.update(r, func(s *Snapshot) { s.TargetLanguage = language })
+	return true
+}
+
+// chosenTarget is the target language the user picked for this text ("":
+// none, the settings' and the text's own language decide).
+func (r *run) chosenTarget() string {
+	return cmp.Or(r.picked, strings.TrimSpace(r.req.TargetLanguage))
 }
 
 // fixKind ends the time a Switch may change the feature, once the speech

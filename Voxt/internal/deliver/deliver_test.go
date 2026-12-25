@@ -241,6 +241,8 @@ func TestInsertChecked(t *testing.T) {
 			reason: ReasonUnconfirmed, diag: "check unchanged after 1000 ms (AXTextArea: value 12 → value 12), the clipboard keeps the text, auto key skipped"},
 		{name: "unchanged, secure input on", paste: proto.PasteResult{Posted: true, Check: proto.CheckUnchanged, CheckMS: 1000, Field: field, Kept: true, SecureInput: terminal},
 			reason: ReasonSecureInput, diag: "secure input on (Terminal, pid 1702)"},
+		{name: "a web area whose app never took the text", paste: proto.PasteResult{Posted: true, Check: proto.CheckUnchanged, CheckMS: 1000, Kept: true, Field: &proto.PasteField{Role: "AXWebArea"}},
+			reason: ReasonUnconfirmed, diag: "the clipboard keeps the text"},
 		{name: "unchanged web area", paste: proto.PasteResult{Posted: true, Restored: true, Check: proto.CheckUnchanged, CheckMS: 1000,
 			Field: &proto.PasteField{Role: "AXWebArea", Before: &proto.FieldState{Length: 0, Marker: true}, After: &proto.FieldState{Length: 0, Marker: true}}},
 			inserted: true, diag: "check unchanged after 1000 ms (AXWebArea: value 0, marker → value 0, marker), clipboard restored"},

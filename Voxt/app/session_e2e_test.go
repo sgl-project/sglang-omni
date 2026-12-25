@@ -230,7 +230,7 @@ func TestSessionEndToEnd(t *testing.T) {
 	if end.State != session.Done || end.Result != "Hello, VoxtNew." || end.Raw != "hello aura link" || !end.Inserted || end.Target.Name != "Slack" {
 		t.Fatalf("end %+v", end)
 	}
-	if got := fmt.Sprint(modes); got != "[recording working hidden]" { // nothing after the insert
+	if got := fmt.Sprint(modes); got != "[recording working hidden]" {
 		t.Errorf("overlay modes %s", got)
 	}
 	a.pump("the second paste", func() bool { return len(a.pasted()) == 2 })
@@ -491,7 +491,7 @@ func TestSessionEscapeAndFailures(t *testing.T) {
 			frames(tt)
 			drain(a)
 			frames(tt)
-			if len(a.hist.list) != 0 || !has(tt, "No transcriptions yet") {
+			if len(a.hist.list) != 0 || !has(tt, "No history yet") {
 				t.Fatalf("initial history: %+v, texts %q", a.hist.list, firstTexts(tt))
 			}
 			a.pump("the end", func() bool { return a.sess.State.Ended() })
@@ -500,8 +500,8 @@ func TestSessionEscapeAndFailures(t *testing.T) {
 			if len(a.hist.list) != 1 || a.hist.list[0].Status != store.StatusCancelled {
 				t.Fatalf("open History did not refresh after cancel: %+v", a.hist.list)
 			}
-			if !has(tt, "No text") || !has(tt, "Retry") || !has(tt, "1 entry") {
-				t.Errorf("open History missing No text/Retry/1 entry: %q", firstTexts(tt))
+			if !has(tt, "Nothing came through") || !strings.HasSuffix(rowMeta(t, a.app, a.hist.list[0].ID), " · Can retry") {
+				t.Errorf("open History does not say the entry can be retried: %q", firstTexts(tt))
 			}
 			if !a.hm.stale {
 				t.Error("Home was not marked stale after cancel")
@@ -699,13 +699,13 @@ func TestSessionSystemDictation(t *testing.T) {
 	t.Run("nothing heard", func(t *testing.T) {
 		a := newSessionApp(t, "speech,speech-empty,"+keys(t), func(s *settings.Settings) { s.Features.Transcribe.Enhance = false }, nil)
 		a.pump("the end", func() bool { return a.sess.State.Ended() })
-		if end := a.sess; end.State != session.Done || end.Result != "" || end.Inserted || end.Problem == nil || end.Problem.Code != session.ProblemNoSpeech {
+		if end := a.sess; end.State != session.Done || end.Result != "" || end.Inserted || end.Problem == nil || end.Problem.Code != session.ProblemNoWords {
 			t.Fatalf("end %+v", end)
 		}
 		if p := a.pasted(); len(p) != 0 {
 			t.Errorf("pasted %+v", p)
 		}
-		if a.notice == nil || !a.notice.warn || a.ov.mode != ovNotice || a.notice.text != "Nothing was heard." {
+		if a.notice == nil || !a.notice.quiet || a.ov.mode != ovNotice || a.notice.text != "Nothing came through" {
 			t.Errorf("notice %+v, overlay %s", a.notice, a.ov.mode)
 		}
 		// The recording stays, for Retry.

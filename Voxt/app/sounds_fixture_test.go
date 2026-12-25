@@ -4,6 +4,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/egoist/mygo/audio"
 	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/cues"
 )
@@ -48,4 +49,14 @@ func useTestSounds(t testing.TB, a *app) {
 	a.soundCat = cat
 	a.cuePlayer = sounds.NewPlayer(cat, sounds.Silent{})
 	a.sysSounds, a.sysRead = sounds.KnownSystemSounds, true
+}
+
+// TestTestsAreSilent: an app a test makes itself, without useTestSounds, plays its cues on the silent output.
+func TestTestsAreSilent(t *testing.T) {
+	if _, silent := cueOutput.(sounds.Silent); !silent {
+		t.Errorf("cues play on %T", cueOutput)
+	}
+	if v := audio.Volume(); v != 0 {
+		t.Errorf("recordings play at volume %v", v)
+	}
 }

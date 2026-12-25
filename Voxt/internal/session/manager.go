@@ -87,9 +87,9 @@ type Manager struct {
 	foregroundPub *publisher
 	backgroundPub *publisher
 	cur           *run
-	// bg is the backgrounded run; its snapshots are its own (run.own),
-	// published like the current session's (their IDs differ).
-	bg   *run
+	// bg are the backgrounded runs; their snapshots are their own
+	// (run.own), published like the current session's (their IDs differ).
+	bg   []*run
 	snap Snapshot // the current (or last) session's
 	rev  uint64
 	last string // the last result delivered or shown, for "paste the last result"
@@ -168,12 +168,12 @@ func (m *Manager) Current() Snapshot {
 	return m.snap.clone()
 }
 
-// snapshot is run r's own snapshot: the backgrounded run's is not the
+// snapshot is run r's own snapshot: a backgrounded run's is not the
 // current session's.
 func (m *Manager) snapshot(r *run) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.bg == r {
+	if slices.Contains(m.bg, r) {
 		return r.own.clone()
 	}
 	return m.snap.clone()
@@ -198,16 +198,10 @@ func (m *Manager) SetLast(text string) {
 }
 
 // Start begins a session: it records at once, and resolves the services
-// meanwhile. It fails with ErrBusy while the current session is live, or
-// while a background answer is live and the new one has a card of its
-// own: only Transcribe, or Translate with its card off, runs beside it.
+// meanwhile. It fails with ErrBusy while the current session is live; a
+// backgrounded answer does not hold it up.
 func (m *Manager) Start(req StartRequest) (string, error) {
 	m.mu.Lock()
-	cardless := req.Kind == store.KindTranscribe || req.Kind == store.KindTranslate && !m.cfg.Settings().Features.Translate.ShowCard
-	if m.bg != nil && m.bg.own.State.Live() && (!cardless || req.Try) {
-		m.mu.Unlock()
-		return "", ErrBusy
-	}
 	if m.cur != nil && m.snap.State.Live() {
 		m.mu.Unlock()
 		return "", ErrBusy
@@ -258,23 +252,25 @@ func (m *Manager) Background(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.cur
-	if r == nil || r.id != id || m.snap.State != Composing || m.bg != nil ||
+	if r == nil || r.id != id || m.snap.State != Composing ||
 		!slices.Contains([]store.Kind{store.KindRewrite, store.KindTranslate}, r.kindNow()) {
 		return false
 	}
 	r.own = m.snap.clone()
-	m.bg, m.cur = r, nil
+	m.bg, m.cur = append(m.bg, r), nil
 	return true
 }
 
 // find is the run session id names and its snapshot: the current
-// session's, or the backgrounded one's.
+// session's, or a backgrounded one's.
 func (m *Manager) find(id string) (*run, *Snapshot) {
 	if r := m.cur; r != nil && r.id == id {
 		return r, &m.snap
 	}
-	if r := m.bg; r != nil && r.id == id {
-		return r, &r.own
+	for _, r := range m.bg {
+		if r.id == id {
+			return r, &r.own
+		}
 	}
 	return nil, nil
 }
@@ -381,7 +377,7 @@ func (m *Manager) update(r *run, fn func(*Snapshot)) bool {
 	})
 }
 
-// updateIf routes snapshot changes for the current session or the one
+// updateIf routes snapshot changes for the current session or a
 // background answer. History retries own a private snapshot instead and
 // may report Draft changes to History without publishing a session.
 func (m *Manager) updateIf(r *run, snapshotUpdate func(*Snapshot) bool) bool {
@@ -391,7 +387,7 @@ func (m *Manager) updateIf(r *run, snapshotUpdate func(*Snapshot) bool) bool {
 	switch {
 	case m.cur == r && !r.ended:
 		snap, pub = &m.snap, m.foregroundPub
-	case m.bg == r && !r.ended:
+	case slices.Contains(m.bg, r) && !r.ended:
 		snap, pub = &r.own, m.backgroundPub
 	case r.historyRetry && !r.ended:
 		was := r.own.Draft
@@ -426,7 +422,7 @@ func (m *Manager) updateIf(r *run, snapshotUpdate func(*Snapshot) bool) bool {
 func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot)) bool {
 	m.mu.Lock()
 	if m.cur != r || r.ended {
-		if m.bg != r || r.ended {
+		if r.ended || !slices.Contains(m.bg, r) {
 			m.mu.Unlock()
 			return false
 		}
@@ -442,7 +438,7 @@ func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot))
 		m.rev++
 		r.own.Rev = m.rev
 		s := r.own.clone()
-		m.bg = nil
+		m.bg = slices.DeleteFunc(m.bg, func(b *run) bool { return b == r })
 		queued := r.publishEnd(m.backgroundPub, s, kept)
 		m.mu.Unlock()
 		if !queued {

@@ -9,7 +9,9 @@ import "github.com/sgl-project/sglang-omni/Voxt/internal/session"
 // reports that, and its notice is not shown: the box says it.
 func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 	quiet = s.ID == a.box.session && !a.boxAnswered() && s.Problem != nil &&
-		(s.Problem.Code == session.ProblemNoSpeech || s.Problem.Code == session.ProblemTooShort)
+		(s.Problem.HeardNothing() || s.Problem.Code == session.ProblemTooShort)
+	unsent := s.ID != "" && s.ID == a.box.unsent && s.State == session.Cancelled
+	a.box.unsent = ""
 	switch s.ID {
 	case a.box.session:
 		a.box.session = ""
@@ -27,11 +29,13 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 		} else {
 			a.dropBox() // inserted, or nothing to show
 		}
-	case s.State == session.Failed:
+	case s.State == session.Failed, unsent:
 		// Nothing of the box's is dropped: it comes back with the
-		// error, the text and the pictures kept, the instruction ready
-		// for Enter. A model failure replaces an informational skip notice.
-		if a.box.err == "" || s.Problem != nil && s.Problem.Code == session.ProblemLLM {
+		// error (none when the stop square withdrew it), the text and
+		// the pictures kept, the instruction ready for Enter. A model
+		// failure replaces an informational skip notice.
+		a.box.failed = !unsent
+		if !unsent && (a.box.err == "" || s.Problem != nil && s.Problem.Code == session.ProblemLLM) {
 			a.box.err, _, _ = sessionProblemText(s.Problem)
 		}
 		if s.Spoken != "" {
@@ -47,6 +51,7 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 		if a.boxAnswered() {
 			a.boxKeep()
 		} else {
+			a.rememberAskDraft()
 			a.dropBox()
 		}
 	}

@@ -105,8 +105,15 @@ const (
 	// raw text went on (Degraded); Translate and Rewrite: the answer card
 	// shows the error, to try again.
 	ProblemLLM = "llm"
-	// ProblemNoSpeech: nothing was recognised.
+	// ProblemNoSpeech: no speech in the recording. Nothing is kept of it.
 	ProblemNoSpeech = "noSpeech"
+	// ProblemMicMuted: the recording is silence, as from a muted input.
+	// ProblemMicQuiet: next to it (Device is the input). Nothing is kept.
+	ProblemMicMuted = "micMuted"
+	ProblemMicQuiet = "micQuiet"
+	// ProblemNoWords: someone spoke, and the models gave no words. The
+	// history keeps the recording, for Retry.
+	ProblemNoWords = "noWords"
 	// ProblemTooShort: the recording was too short to send (the session
 	// is cancelled quietly).
 	ProblemTooShort = "tooShort"
@@ -135,6 +142,17 @@ type Problem struct {
 	Err  error
 	// Degraded: the session went on without the failed part.
 	Degraded bool
+	Device   string // ProblemMicQuiet's input
+}
+
+// HeardNothing reports whether the session ended for want of words, not
+// because something failed.
+func (p *Problem) HeardNothing() bool {
+	switch p.Code {
+	case ProblemNoSpeech, ProblemMicMuted, ProblemMicQuiet, ProblemNoWords:
+		return true
+	}
+	return false
 }
 
 // Timings are a session's stage times. Sent is how much of the
@@ -419,6 +437,9 @@ type StartRequest struct {
 	// SelectionSource is the app whose selection Rewrite reads when it
 	// differs from Target, such as Continue in another app. Zero uses Target.
 	SelectionSource proto.App
+	// Selection is the selection when it is known already (made in the
+	// answer card): none is read.
+	Selection string
 	// HoldBinding: a long press of this binding started it.
 	HoldBinding string
 	// Try: from a page's Try area; nothing is inserted and nothing kept
@@ -447,6 +468,8 @@ type StartRequest struct {
 	// follow-up or a new take on the card's answer).
 	Box    bool
 	Images [][]byte
+	// Composer returns dictation to the Ask editor without pasting into another app.
+	Composer bool
 	// TargetLanguage overrides Translate's target ("": the settings').
 	TargetLanguage string
 	// Thinking overrides the language model's thinking for Translate's

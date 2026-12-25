@@ -21,8 +21,9 @@
 // clipboard keeps the text, the auto key is not pressed and the caller
 // shows the card (ReasonUnconfirmed; ReasonSecureInput when another app
 // had secure event input on, which may keep posted keys away). An element
-// that tells nothing (no value nor selection, a web area) is trusted as
-// before.
+// that tells nothing (no value nor selection, a web area) is trusted when
+// its app took the text from the clipboard; when none did, there was no
+// cursor, and the paste counts as unchanged.
 //
 // Policy is here, the mechanics in the helper: the restore delay, the
 // keys after the paste, whether the clipboard keeps the text and how
@@ -283,7 +284,7 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 		return res
 	}
 	if p.Check == proto.CheckUnchanged {
-		if p.Field != nil && p.Field.Role == "AXWebArea" && p.SecureInput == nil {
+		if p.Field != nil && p.Field.Role == "AXWebArea" && p.SecureInput == nil && !p.Kept {
 			// A web page container often does not update AXValue after ⌘V; trust the paste.
 			res.Inserted = true
 			return res

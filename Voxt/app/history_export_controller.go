@@ -6,6 +6,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/historyapi"
@@ -31,6 +32,24 @@ func (a *app) exportShownHistoryText(shown bool, format historyTextFormat) {
 		apiFormat, name = historyapi.FormatJSONL, "voxt-history.jsonl"
 	}
 	chooseHistoryFile(a, name, func(destination string) { a.exportHistoryText(destination, apiFormat, shown) })
+}
+
+// exportHistory asks for the file, or with the recordings for a folder both go in.
+func (a *app) exportHistory(format historyTextFormat, recordings bool) {
+	if !recordings {
+		a.exportShownHistoryText(true, format)
+		return
+	}
+	chooseFolder(a, i18n.T("Export the history to…"), i18n.T("Export here"), func(folder string) {
+		apiFormat, extension := historyapi.FormatMarkdown, ".md"
+		if format == historyTextJSONL {
+			apiFormat, extension = historyapi.FormatJSONL, ".jsonl"
+		}
+		// The time in the name: an earlier export there stays.
+		name := "voxt-history-" + time.Now().Format("2006-01-02-150405") + extension
+		a.exportHistoryText(filepath.Join(folder, name), apiFormat, true)
+		a.exportRecordings(folder, true)
+	})
 }
 
 func (a *app) exportHistoryText(destination, format string, shown bool) {

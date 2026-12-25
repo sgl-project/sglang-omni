@@ -480,7 +480,7 @@ func TestCommandImportRefreshesTheOpenPage(t *testing.T) {
 	seedTerms(t, a)
 	a.loadDict()
 	frames(tt)
-	if !has(tt, "5 terms") {
+	if len(a.dv.list) != 5 {
 		t.Fatalf("before: %q", firstTexts(tt))
 	}
 	ctx := context.Background()
@@ -489,7 +489,7 @@ func TestCommandImportRefreshesTheOpenPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if !has(tt, "5 terms") || has(tt, "Sol") {
+	if len(a.dv.list) != 5 || has(tt, "Sol") {
 		t.Errorf("a dry run changed the page: %q", firstTexts(tt))
 	}
 	a.toasts = nil
@@ -497,7 +497,7 @@ func TestCommandImportRefreshesTheOpenPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if !has(tt, "6 terms") || !has(tt, "Sol") {
+	if len(a.dv.list) != 6 || !has(tt, "Sol") {
 		t.Errorf("after the import: %q", firstTexts(tt))
 	}
 	if !strings.Contains(strings.Join(a.toasts, "\n"), "Imported: 1 new, 0 updated.") && !has(tt, "Imported: 1 new, 0 updated.") {

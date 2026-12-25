@@ -75,22 +75,16 @@ func TestTranscribeClosesTheCard(t *testing.T) {
 // The notice of a transcription beside a streaming card (nothing heard)
 // shows in the pill's window, beside the card.
 func TestCardStaysAfterTranscribeNotice(t *testing.T) {
-	a, tr := streamingCard(t, false)
-	frame := a.ov.frame
-	tr.setText("")
-	first := a.sess.ID
-	tap(a, "transcribe/0", textEditApp)
-	a.pump("recording", func() bool { return a.sess.ID != first && a.sess.State == session.Recording })
-	a.pump("audio", func() bool { return len(a.sess.Levels) >= 5 })
-	tap(a, "transcribe/0", textEditApp)
-	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	if a.notice == nil || a.overlayModeNow() != ovAnswer || a.bgID == "" || a.pill.mode != ovNotice || a.ov.frame != frame {
-		t.Fatalf("notice=%+v mode=%s pill=%s bg=%q frame=%v (was %v): want the notice beside the unmoved card",
-			a.notice, a.overlayModeNow(), a.pill.mode, a.bgID, a.ov.frame, frame)
+	a, _, _ := newTestApp(t)
+	a.answer = answerCard{open: true, id: "answer", text: "Original answer"}
+	a.overlaySync()
+	a.showNotice(sessionNotice{text: "Notice", over: true})
+	if a.overlayModeNow() != ovAnswer || a.cachedCard().Message != "Notice" {
+		t.Fatal("notice replaced the card")
 	}
 	a.closeNotice()
-	if a.pill.shown {
-		t.Fatalf("the pill window stayed after the notice: %s", a.pill.mode)
+	if a.overlayModeNow() != ovAnswer || a.cachedCard().Message != "" || a.answer.text != "Original answer" {
+		t.Fatal("notice changed the answer")
 	}
 }
 

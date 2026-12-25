@@ -292,6 +292,9 @@ final class Server: @unchecked Sendable {
             return hotkeys.configure(try msg.decodeParams(HotkeyConfigureParams.self))
         case Method.hotkeyStatus:
             return hotkeys.status()
+        case Method.hotkeyPause:
+            hotkeys.pause(try msg.decodeParams(HotkeyPauseParams.self))
+            return Empty()
         case Method.hotkeyRecord:
             let p = try msg.decodeParams(HotkeyRecordParams.self)
             return try await keyRecorder.record(timeoutSeconds: p.timeoutSeconds ?? 15)

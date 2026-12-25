@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -23,7 +23,7 @@
       false
     ],
     "title": "Models",
-    "subtitle": "Voxt recognises speech with a model on this Mac and cleans up, translates and rewrites with a language model you set up. The model below is the best start, with others in Settings → Speech models.",
+    "subtitle": "Voxt recognises speech with a model on this Mac and polishes, translates and answers with an AI service you set up. The model below is the best start, with others in Settings › AI and speech.",
     "recording": false,
     "models": {
       "reuse_shown": true,

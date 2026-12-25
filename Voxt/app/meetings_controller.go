@@ -24,6 +24,7 @@ type meetingListCacheKey struct {
 	locale         string
 	liveID         string
 	liveState      string
+	liveMode       string
 	elapsedMinutes int64
 	year           int
 	month          time.Month
@@ -41,6 +42,7 @@ type meetingsView struct {
 	err        string
 	seq        int
 	lines      map[string]string
+	speakers   map[int64]int
 	hasMore    bool
 	detail     *meetingDetail
 	detailView *meetingDetailViewState
@@ -81,6 +83,14 @@ func (a *app) loadMeetings() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		list, err := repo.ListMeetings(ctx, request)
+		var speakers map[int64]int
+		if err == nil {
+			seqs := make([]int64, len(list))
+			for i, stored := range list {
+				seqs[i] = stored.Seq
+			}
+			speakers, err = repo.SpeakerCounts(ctx, seqs)
+		}
 		var lines map[string]string
 		if request.Search != "" && err == nil {
 			lines = map[string]string{}
@@ -104,7 +114,7 @@ func (a *app) loadMeetings() {
 			if n.hasMore {
 				list = list[:meetingsPageSize]
 			}
-			n.list, n.lines, n.err = list, lines, ""
+			n.list, n.speakers, n.lines, n.err = list, speakers, lines, ""
 		})
 	})
 }
@@ -164,7 +174,7 @@ func (a *app) meetingsPageModel(now time.Time) meetingsViewState {
 	_, zoneOffset := now.Zone()
 	key := meetingListCacheKey{
 		seq: a.mv.seq, listLen: len(a.mv.list), selectedID: selectedID, locale: i18n.Locale(),
-		liveID: a.meetSnap.ID, liveState: string(a.meetSnap.State), year: year, month: month, day: day,
+		liveID: a.meetSnap.ID, liveState: string(a.meetSnap.State), liveMode: string(a.meetSnap.Mode), year: year, month: month, day: day,
 		location: now.Location().String(), zoneOffset: zoneOffset, read: a.mv.read, loading: a.mv.loading,
 	}
 	if len(a.mv.list) > 0 {
@@ -175,23 +185,42 @@ func (a *app) meetingsPageModel(now time.Time) meetingsViewState {
 	}
 	if key != a.mv.listKey {
 		built := buildMeetingsViewState(i18n.NewTranslator(i18n.Locale()), meetingsViewStateInput{
-			List: a.mv.list, Lines: a.mv.lines, Read: a.mv.read, Loading: a.mv.loading,
+			List: a.mv.list, Speakers: a.mv.speakers, Lines: a.mv.lines, Read: a.mv.read, Loading: a.mv.loading,
 			Error: a.mv.err, Query: a.mvUI.query, Page: a.mvUI.page, HasMore: a.mv.hasMore,
 			Active: a.meetingActive(), SelectedID: selectedID, Live: a.meetSnap, Now: now,
 		})
 		a.mv.listItems, a.mv.listKey = built.Items, key
 	}
+	if view := a.mv.detailView; view != nil && view.Live {
+		translator := i18n.CurrentTranslator()
+		view.Title = meetingDisplayTitle(translator, a.mv.detail.meeting, a.meetSnap.Mode)
+		view.Meta = meetingLiveMeta(translator, a.meetSnap, a.callAppName())
+		view.Stopped = a.meetingStopped()
+		view.Untranslated = a.meetSnap.Translate == "" && !a.meetSnap.Presenting
+	}
 	state := meetingsViewState{
 		Read: a.mv.read, Loading: a.mv.loading, Error: a.mv.err, Query: a.mvUI.query,
-		Page: a.mvUI.page, HasMore: a.mv.hasMore, Active: a.meetingActive(), SettingsAvailable: true,
+		Page: a.mvUI.page, HasMore: a.mv.hasMore, Active: a.meetingActive(), Stopped: a.meetingStopped(), SettingsAvailable: true,
 		MeetingCount: len(a.mv.list), Items: a.mv.listItems, Detail: a.mv.detailView,
 		NextContext: a.prefs.Features.Meeting.NextContext,
 	}
 	return state
 }
 
+// closeMeetingDetail leaves a meeting's page for the one before.
 func (a *app) closeMeetingDetail() {
-	a.flushMeetingContext()
+	if meetingOf(a.router.Path()) != "" {
+		if a.router.CanGoBack() {
+			a.router.Back()
+		} else {
+			a.router.Replace("/meetings")
+		}
+		a.syncPage()
+	}
+	a.dropMeetingDetail()
+}
+
+func (a *app) dropMeetingDetail() {
 	a.stopMeetingPlayback()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.mv.detail, a.mv.detailView = nil, nil

@@ -274,7 +274,7 @@ func TestWrite(t *testing.T) {
 		},
 		{
 			name: "speech into nothing", kind: store.KindTranslate, sel: &fakeSelector{}, llm: &fakeLLM{text: " "},
-			speak: true, states: "reading recording recognizing composing done", state: Done, problem: ProblemNoSpeech,
+			speak: true, states: "reading recording recognizing composing done", state: Done, problem: ProblemNoWords,
 		},
 		{
 			name: "again with the text, into another language", kind: store.KindTranslate, sel: &fakeSelector{text: "unused"}, llm: &fakeLLM{text: "おはよう"},
@@ -504,6 +504,33 @@ func TestRewriteReadsTheSelectionOnceTheKeysLift(t *testing.T) {
 				t.Errorf("request %q", got)
 			}
 		})
+	}
+}
+
+// TestAskReadsTheSelectionAtItsEnd: with nothing selected at its start, an
+// Ask reads the app it is ended in once more, with ⌘C, without the settle.
+func TestAskReadsTheSelectionAtItsEnd(t *testing.T) {
+	sel, model := &fakeSelector{}, &fakeLLM{text: "It is a build log."}
+	h := newHarness(t, &fakeFile{text: "what is this"}, model, func(c *Config, _ *settings.Settings) { c.Select = sel })
+	id, err := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.rec.waitFor(t, "the first read", func(s Snapshot) bool { return s.State == Recording && !s.ReadingSelection })
+	sel.mu.Lock()
+	sel.copyText = "exit status 1"
+	sel.mu.Unlock()
+	h.waitRecorded(5)
+	h.m.StopIn(id, proto.App{PID: 77, BundleID: "com.example.terminal"})
+	if end := h.rec.wait(t); end.State != Done || end.Selection != "exit status 1" {
+		t.Fatalf("end %s, selection %q", end.State, end.Selection)
+	}
+	p := sel.params()
+	if last := p[len(p)-1]; len(p) != 2 || last.PID != 77 || !last.AllowCopy || *last.CaretSettleMS != 0 {
+		t.Errorf("reads %+v", p)
+	}
+	if got := model.requests()[0].Messages; !strings.Contains(got[len(got)-1].Content, "exit status 1") {
+		t.Errorf("request %+v", got)
 	}
 }
 

@@ -33,13 +33,18 @@ func homeFixtureScenarios() []meetingFixtureScenario {
 	add("home-hidden-features", func(input *homeViewStateInput, _ *homeReadinessInput) {
 		input.Features.Hidden = []string{settings.HideTranslate, settings.HideRewrite}
 	})
-	// Looking back and Activity, once the activity log was read; folded,
-	// Looking back keeps its title row.
-	add("home-looking-back", func(input *homeViewStateInput, _ *homeReadinessInput) {
+	// Two weeks of use, and a user past the first steps.
+	add("home-month", func(input *homeViewStateInput, _ *homeReadinessInput) {
 		input.Activity, input.ActivityRead = homeFixtureActivity(), true
 	})
-	add("home-looking-back-closed", func(input *homeViewStateInput, _ *homeReadinessInput) {
-		input.Activity, input.ActivityRead, input.InsightsClosed = homeFixtureActivity(), true, true
+	add("home-next", func(input *homeViewStateInput, _ *homeReadinessInput) { input.Usage.count = homeNewResults })
+	add("home-recent", func(input *homeViewStateInput, _ *homeReadinessInput) {
+		input.Usage.addRecent(recentItem{id: "slack", kind: "transcribe", title: "The design review moves to Thursday.", source: "Slack", at: meetingFixtureNow.Add(-2 * time.Minute)})
+		input.Usage.addRecent(recentItem{id: "idea", kind: "notes", title: "Start the download first.", source: "Slack", at: meetingFixtureNow.Add(-time.Hour)})
+		input.Usage.addRecent(recentItem{id: "sync", kind: "meetings", title: "Weekly sync", length: 32 * time.Minute, at: meetingFixtureNow.Add(-3 * time.Hour)})
+	})
+	add("home-llm-failed", func(input *homeViewStateInput, _ *homeReadinessInput) {
+		input.Language = homeModelViewState{State: "Test failed", Status: "danger"}
 	})
 
 	for _, state := range []struct {
@@ -143,7 +148,7 @@ func homeFixtureInput() homeViewStateInput {
 	return homeViewStateInput{
 		KeepHistory: true, Features: settings.Defaults().Features, Now: meetingFixtureNow,
 		Activity: log, ActivityRead: true,
-		Usage: homeUsage{asrMS: 4000, asrCount: 2, lastModel: "fixture-speech"},
+		Usage: homeUsage{count: 3, used: map[string]bool{"transcribe": true}},
 	}
 }
 

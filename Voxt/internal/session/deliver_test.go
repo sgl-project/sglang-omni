@@ -77,8 +77,7 @@ func TestDeliverWhereTyping(t *testing.T) {
 			}
 			e := es[0]
 			if tc.into.PID == 0 {
-				card := tc.kind == store.KindTranslate // a selection to replace elsewhere: the card; else the app copies it
-				if len(pasted) != 0 || end.Inserted || end.Card != card || end.Delivery != tc.reason || e.AppName != "Slack" || (e.Delivery == "card") != card || e.InsertedBundle != "" {
+				if len(pasted) != 0 || end.Inserted || !end.Card || end.Delivery != tc.reason || e.AppName != "Slack" || e.Delivery != "card" || e.InsertedBundle != "" {
 					t.Errorf("card: pasted %q, end %+v, entry %s %s", pasted, end, e.AppName, e.Delivery)
 				}
 				return
@@ -127,7 +126,7 @@ func TestDeliverIntoOwnWindow(t *testing.T) {
 			if tc.insert && (len(pasted) != 1 || pasted[0] != "Hello." || !end.Inserted || end.Card || end.Landing == nil || end.Landing.App.PID != 77) {
 				t.Errorf("not typed into its own field: pasted %q, end %+v", pasted, end)
 			}
-			if !tc.insert && (len(pasted) != 0 || end.Inserted || end.Card || end.Delivery != deliver.ReasonNotEditable) {
+			if !tc.insert && (len(pasted) != 0 || end.Inserted || !end.Card || end.Delivery != deliver.ReasonNotEditable) {
 				t.Errorf("pasted %q, end %+v", pasted, end)
 			}
 		})
@@ -224,9 +223,9 @@ func TestDeliverUnconfirmed(t *testing.T) {
 			}
 			want := "insert"
 			if !tc.inserted {
-				want = "" // card off: the app copies it and says so
+				want = "card"
 			}
-			if end.Inserted != tc.inserted || end.Card || end.Delivery != tc.reason || es[0].Delivery != want {
+			if end.Inserted != tc.inserted || end.Card == tc.inserted || end.Delivery != tc.reason || es[0].Delivery != want {
 				t.Errorf("end inserted %v card %v delivery %q, entry %q", end.Inserted, end.Card, end.Delivery, es[0].Delivery)
 			}
 			h.mu.Lock()
@@ -240,9 +239,8 @@ func TestDeliverUnconfirmed(t *testing.T) {
 }
 
 // TestCardSwitch: a text that does not go in (nothing editable has the
-// focus) opens the answer card only when the feature's card is on. With
-// it off (Transcribe's default) the session ends with no card and the
-// reason, and the app copies the text (Voxt opened the card anyway).
+// focus) opens the answer card whether the feature's card is on or off;
+// off (Transcribe's default), with the reason.
 func TestCardSwitch(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		h := newHarness(t, &fakeFile{text: "hello"}, nil, func(_ *Config, s *settings.Settings) { s.Features.Transcribe.ShowCard = on })
@@ -254,12 +252,12 @@ func TestCardSwitch(t *testing.T) {
 		h.speak(id, 3)
 		end := h.rec.wait(t)
 		es := h.hist.all()
-		want, reason := "", deliver.ReasonNotEditable
+		reason := deliver.ReasonNotEditable
 		if on {
-			want, reason = "card", deliver.ReasonCard
+			reason = deliver.ReasonCard
 		}
-		if end.State != Done || end.Inserted || end.Card != on || end.Delivery != reason || end.Result == "" ||
-			len(h.text.pastes()) != 0 || len(es) != 1 || es[0].Delivery != want {
+		if end.State != Done || end.Inserted || !end.Card || end.Delivery != reason || end.Result == "" ||
+			len(h.text.pastes()) != 0 || len(es) != 1 || es[0].Delivery != "card" {
 			t.Errorf("card on %v: end %+v, entries %+v", on, end, es)
 		}
 	}

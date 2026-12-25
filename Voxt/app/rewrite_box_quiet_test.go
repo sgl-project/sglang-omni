@@ -12,7 +12,7 @@ import (
 // TestAskWithoutSpeechKeepsTheBox: an Ask
 // that heard nothing, too short or silent, leaves its box open, the text
 // box focused for the instruction to be typed, Send off until there is
-// one, and no "Nothing was heard" notice. The box used to close.
+// one, and no heard-nothing notice. The box used to close.
 func TestAskWithoutSpeechKeepsTheBox(t *testing.T) {
 	for _, c := range []struct {
 		name      string
@@ -21,8 +21,8 @@ func TestAskWithoutSpeechKeepsTheBox(t *testing.T) {
 		want      string
 		problem   string
 	}{
-		{"silent, a selection", 500, "Good morning.", "Type what to do with the selected text", session.ProblemNoSpeech},
-		{"silent, no selection", 500, "", "Type what to do", session.ProblemNoSpeech},
+		{"silent, a selection", 500, "Good morning.", "Type what to do with the selected text", session.ProblemNoWords},
+		{"silent, no selection", 500, "", "Type what to do", session.ProblemNoWords},
 		{"too short", 50, "Good morning.", "Type what to do with the selected text", session.ProblemTooShort},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -40,6 +40,11 @@ type run struct {
 	// channel that tells it the recording ended; nil: none (guarded by m.mu).
 	selDone  chan string
 	listened chan struct{}
+	// quoted is the text selected while an Ask recorded (Quote);
+	// selectAgain the app to read once more after it (StopIn). Both
+	// guarded by m.mu.
+	quoted      string
+	selectAgain proto.App
 	// startFocus is the focused element read as the session started, done
 	// once it was read (target.go); nil: not read.
 	startFocus *proto.FocusResult
@@ -108,6 +113,8 @@ type run struct {
 	sc       sceneState // app enhancement (scene.go)
 	// target is Translate's target language (a code).
 	target string
+	// picked is the target chosen while it recorded (Manager.Retarget).
+	picked string
 	// asrLimit is recognition's limit after Stop (Config.asrLimit).
 	asrLimit time.Duration
 	// recognitionFailed: the Final failed or found no text; the history
@@ -382,7 +389,7 @@ func (r *run) main() {
 			r.write(text, "")
 		case sel == "":
 			// Switched to Translate, nothing said, nothing selected.
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+			r.endSilent()
 		case strings.TrimSpace(text) == "":
 			r.write("", sel) // nothing said: the selection, as Translate's shortcut
 		default:
@@ -393,7 +400,7 @@ func (r *run) main() {
 			r.write(text, "")
 		}
 	case store.KindRewrite:
-		r.write(text, sel)
+		r.write(text, r.latestSelection(sel))
 	}
 }
 
@@ -418,7 +425,7 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 	var dres deliver.Result
 	noted := false
 	switch {
-	case result == "" || r.req.Try || r.req.Task:
+	case result == "" || r.req.Try || r.req.Task || r.req.Composer:
 	case r.req.Note:
 		if err := r.saveNote(result); err != nil {
 			r.logf("error", "note not saved, the card shows it: %v", err)
@@ -487,14 +494,24 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		if l, ok := dres.Landing(); ok {
 			s.Landing = &l
 		}
-		// A text that did not go in shows in the card only when it must (a
-		// forced card, an unsaved note, Rewrite's follow-ups) or the
-		// feature's card is on; else the app copies it and says so.
-		s.Card = result != "" && !r.req.Try && !r.req.Task && !dres.Inserted && !noted &&
-			(o.card != "" || r.req.Note || r.kindNow() == store.KindRewrite || r.settings.Features.ShowsCard(string(r.kindNow())))
+		// A text that did not go in shows in the card, whatever the
+		// feature's setting: it has nowhere else to be read.
+		s.Card = result != "" && !r.req.Try && !r.req.Task && !r.req.Composer && !dres.Inserted && !noted
 		s.Delivery = dres.Reason
 		s.Timings.Deliver, s.Timings.Total = dres.Elapsed, total
 	}, func(s Snapshot) { r.keep(s, store.StatusDone) })
+}
+
+// endSilent ends a recording nobody spoke in: nothing is inserted, and
+// the history keeps nothing.
+func (r *run) endSilent() {
+	problem := r.inputProblem()
+	if problem == nil {
+		problem = &Problem{Code: ProblemNoSpeech}
+	}
+	r.logf("info", "nothing heard: %s", problem.Code)
+	total := r.now().Sub(r.m.snapshot(r).StartedAt)
+	r.m.end(r, Done, func(s *Snapshot) { s.Problem, s.Timings.Total = problem, total }, nil)
 }
 
 // fail ends the session failed before it recorded anything worth keeping.

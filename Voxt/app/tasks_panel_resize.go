@@ -2,7 +2,6 @@ package main
 
 import (
 	"github.com/egoist/mygo"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 // The task card has its own saved size. Folding it only measures the capsule.
@@ -29,10 +28,7 @@ func (c taskCardWindow) minFace() (int, int) {
 }
 func (taskCardWindow) sizeKey() string { return "task" }
 func (c taskCardWindow) placed(window mygo.Rectangle) {
-	w, h := c.panelFace()
-	anchor := layout.Frame(c.panel.win.area, c.prefs.Overlay, w, h)
-	c.ov.cardDragged.x, c.ov.cardDragged.y = window.X-anchor.X, window.Y-anchor.Y
-	c.ov.cardDraggedSet = true
+	c.keepVoicePlace(window, c.panel.win.area, !c.voiceOpensDown(c.panel.win.area), false)
 }
 func (c taskCardWindow) sync() { c.syncTaskPanel() }
 
@@ -56,6 +52,9 @@ func (a *app) endTaskPanelDrag() bool {
 	pw := &a.panel.win
 	moved := pw.drag != nil && pw.drag.moved
 	pw.drag = nil
+	if moved {
+		a.releaseVoice()
+	}
 	return moved
 }
 
@@ -79,20 +78,20 @@ func (a *app) dragTaskPanelAt(dx, dy float32, nearest func(mygo.Point) mygo.Disp
 			pw.drag.start = cursor
 		}
 	}
-	d := pw.drag
+	d, from := pw.drag, pw.area
 	frame := d.move(dx, dy, cursor, nearest != nil)
 	if !d.moved {
 		return
 	}
 	if nearest != nil {
 		// A wide card can still overlap the old display when the pointer crosses.
-		pw.area = nearest(cursor).WorkArea
+		pw.area = a.screenArea(nearest(cursor))
 	}
 	frame = a.onScreen(frame, pw.area)
 	if frame.X == pw.frame.X && frame.Y == pw.frame.Y {
 		return
 	}
-	taskCardWindow{a}.placed(frame)
+	a.holdVoice(frame, from, pw.area)
 	a.syncTaskPanel()
 }
 

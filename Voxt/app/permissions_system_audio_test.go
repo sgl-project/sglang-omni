@@ -21,7 +21,7 @@ import (
 func TestPermissionsMeetingSystemAudio(t *testing.T) {
 	a, fs, tt := newTestApp(t)
 	// Everything else allowed, so the row's Ask is the only one.
-	allowed := proto.PermissionsResult{Microphone: proto.PermGranted, Accessibility: true, SpeechRecognition: proto.PermGranted}
+	allowed := proto.PermissionsResult{Microphone: proto.PermGranted, Accessibility: true, SpeechRecognition: proto.PermGranted, ScreenRecording: true}
 	fs.handlers[proto.MethodPermissionsStatus] = func(json.RawMessage) (any, error) { return allowed, nil }
 	found := proto.PermGranted
 	request := fs.handlers[proto.MethodPermissionsRequest]
@@ -41,28 +41,28 @@ func TestPermissionsMeetingSystemAudio(t *testing.T) {
 	if !hasExact(tt, "System audio recording") { // one line in English, so its ⓘ sits beside it
 		t.Errorf("permissions: %q", firstTexts(tt))
 	}
-	// Its status and Ask sit under the name, as on the other rows, not at
-	// the far right of the name's line.
+	// Its status and Ask sit side by side at the row's end, as on the other rows.
 	name, _ := tt.Find("System audio recording")
 	status, _ := tt.Find("Not asked yet")
-	ask, _ := tt.Find("Ask")
-	if status.Y < name.Y+name.H || status.X > name.X+30 || ask.Y > status.Y+2 || ask.Y < status.Y-2 {
-		t.Errorf("name at %v, status at %v, Ask at %v: want status and Ask under the name", name, status, ask)
+	ask, _ := tt.Find("Allow…")
+	if status.X < name.X+name.W || ask.X < status.X+status.W || ask.Y > status.Y+2 || ask.Y < status.Y-2 {
+		t.Errorf("name at %v, status at %v, Ask at %v: want the status, then Ask, after the name", name, status, ask)
 	}
 	row := func(when, want string, open bool) {
 		t.Helper()
 		frames(tt)
-		if !has(tt, want) || hasExact(tt, "Ask") || has(tt, "Open System Settings") != open || hasExact(tt, "Checking…") {
+		if !has(tt, want) || hasExact(tt, "Allow…") || has(tt, "Open System Settings") != open || hasExact(tt, "Checking…") {
 			t.Errorf("%s: want %q, Open System Settings %v: %q", when, want, open, firstTexts(tt))
 		}
 	}
-	click(t, tt, "Ask")
-	row("after Ask", "Allowed", false)
+	click(t, tt, "Allow…")
+	row("after Allow", "Allowed", false)
 	if a.prefs.Setup.SystemAudio != proto.PermGranted {
 		t.Errorf("kept %q", a.prefs.Setup.SystemAudio)
 	}
 	found = proto.PermDenied
-	click(t, tt, "Check again")
+	a.checkPermissionsAgain() // the setup guide's Check again
+	frames(tt)
 	row("after Check again", "Not allowed", true)
 	a.perms.systemAudioChecking = true // as while it runs: a spinner for the status's icon, the rest as it was
 	if !hasExact(tt, "Checking…") || !has(tt, "Not allowed") || !has(tt, "Open System Settings") {

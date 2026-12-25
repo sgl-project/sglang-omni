@@ -10,7 +10,8 @@ import (
 
 // TestPillQuotesTheSelection: a recording
 // over a selection quotes it in the pill, on one line, after the mode's
-// name, and the pill grows for it; a selection whose text was not read
+// name, and the pill grows for it (but at its widest row, pillRowMax,
+// where the quote shrinks instead); a selection whose text was not read
 // is "Selected text". The quote goes when the recording ends.
 func TestPillQuotesTheSelection(t *testing.T) {
 	for _, c := range []struct {
@@ -39,9 +40,9 @@ func TestPillQuotesTheSelection(t *testing.T) {
 			plain := pill
 			plain.Quote = ""
 			measure := func(k ovSized) (float32, bool) { w, _ := guessText(k); return w, true }
-			with, _ := recordingPillRow(&pill, false, false, 0, measure)
-			without, _ := recordingPillRow(&plain, false, false, 0, measure)
-			if (c.want != "") != (with > without) {
+			with, _ := recordingPillRow(&pill, 0, measure)
+			without, _ := recordingPillRow(&plain, 0, measure)
+			if grows := with > without; c.want == "" && grows || c.want != "" && !grows && without < pillRowMax {
 				t.Errorf("row %d with the quote, %d without", with, without)
 			}
 			s.State = session.Recognizing

@@ -15,6 +15,8 @@
             "default": true,
             "installed": true,
             "size_text": "占用 2.5 GB",
+            "status_text": "已安装",
+            "used": "用于转录、翻译、提问、会议",
             "family_text": "与 AudioSmith 共用",
             "actions": [
               {
@@ -28,20 +30,26 @@
                 "model_id": "asr.accurate",
                 "model_kind": "asr",
                 "label": "应用到",
-                "accessibility_label": "将 Qwen3-ASR 1.7B (8bit) 应用到功能",
-                "tooltip": "选择使用此模型的功能"
+                "accessibility_label": "将 Qwen3-ASR 1.7B (8bit) 应用到功能"
               }
             ],
             "draft": {
               "model_id": "asr.accurate.draft",
               "parent_id": "asr.accurate",
-              "help": "使用推测解码：一个小的草稿模型（725.7 MB）每次先提出几个词，再由语音识别模型校验。需要先下载草稿模型。",
+              "help": "使用推测解码：小的草稿模型（725.7 MB）先猜出几个词，再由语音识别模型校验，速度更快。需要先下载草稿模型。",
               "installed": false,
               "needs_download": false,
               "size_text": "需下载 725.7 MB",
               "on": false,
-              "switch_label": "Qwen3-ASR 1.7B (8bit) 的转录加速",
-              "actions": null
+              "switch_label": "",
+              "actions": [
+                {
+                  "kind": "download",
+                  "model_id": "asr.accurate.draft",
+                  "label": "下载",
+                  "accessibility_label": "下载 Qwen3-ASR 1.7B DFlash draft"
+                }
+              ]
             }
           },
           {
@@ -51,17 +59,10 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 712.8 MB",
-            "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.fast",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Qwen3-ASR 0.6B (4bit)",
-                "tooltip": "不在功能页的模型菜单里列出"
-              }
-            ],
+            "status_text": "未下载",
+            "actions": null,
             "error": {
-              "message": "另一个 App 正在使用这个模型，请稍后再试。",
+              "message": "另一个 App 正在使用这个模型，请稍后再试",
               "detail": ". is held by another process",
               "retry_label": "重试"
             }
@@ -73,14 +74,8 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 2.0 GB",
+            "status_text": "未下载",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.qwen3-6bit",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Qwen3-ASR 1.7B (6bit)",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.qwen3-6bit",
@@ -101,15 +96,9 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 1.8 GB",
+            "status_text": "未下载",
             "languages": "中文和英语",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.moss",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 MOSS-Transcribe-Diarize",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.moss",
@@ -132,14 +121,8 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 1.6 GB",
+            "status_text": "未下载",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-turbo",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Whisper Large v3 Turbo",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-turbo",
@@ -155,14 +138,8 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 3.1 GB",
+            "status_text": "未下载",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-large",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Whisper Large v3",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-large",
@@ -178,14 +155,8 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 481.3 MB",
+            "status_text": "未下载",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-small",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Whisper Small",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-small",
@@ -206,15 +177,9 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 2.5 GB",
+            "status_text": "未下载",
             "languages": "25 种欧洲语言，包括英语、德语、法语、西班牙语和俄语",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.parakeet",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Parakeet TDT 0.6B v3",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.parakeet",
@@ -235,15 +200,9 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 936.5 MB",
+            "status_text": "未下载",
             "languages": "中文、粤语、英语、日语和韩语",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.sensevoice",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 SenseVoice Small",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.sensevoice",
@@ -264,15 +223,9 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 4.1 GB",
+            "status_text": "未下载",
             "languages": "14 种语言，包括中文、英语、日语和韩语",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.cohere",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Cohere Transcribe 03-2026 (fp16)",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.cohere",
@@ -293,15 +246,9 @@
             "default": false,
             "installed": false,
             "size_text": "需下载 755.8 MB",
+            "status_text": "未下载",
             "languages": "28 种语言，包括中文、英语、日语和韩语",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.nemotron",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Nemotron 3.5 ASR 0.6B (8bit)",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.nemotron",
@@ -322,23 +269,16 @@
           "name": "系统听写",
           "default": false,
           "installed": false,
-          "size_text": "内置",
+          "size_text": "macOS 自带",
+          "status_text": "就绪",
           "languages": "这台 Mac 可在本机识别的 macOS 听写语言（系统设置 → 键盘 → 听写）",
           "actions": [
-            {
-              "kind": "hide",
-              "model_id": "asr.system",
-              "label": "隐藏",
-              "accessibility_label": "隐藏 系统听写",
-              "tooltip": "不在功能页的模型菜单里列出"
-            },
             {
               "kind": "assign",
               "model_id": "asr.system",
               "model_kind": "asr",
               "label": "应用到",
-              "accessibility_label": "将 系统听写 应用到功能",
-              "tooltip": "选择使用此模型的功能"
+              "accessibility_label": "将 系统听写 应用到功能"
             }
           ]
         }
@@ -355,6 +295,7 @@
             "default": false,
             "installed": true,
             "size_text": "占用 1.1 GB",
+            "status_text": "已安装",
             "languages": "33 种语言互译，包括中文、英语、日语、韩语和粤语",
             "actions": [
               {
@@ -405,25 +346,7 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "source": 0,
-      "source_labels": [
-        "自动",
-        "只用 Hugging Face",
-        "只用 hf-mirror.com"
-      ],
-      "source_caption": "",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
     "speech_context": "",
     "speech_context_unused": false
