@@ -71,6 +71,7 @@ class Speech:
     """The part of the gateway that listens."""
 
     current_progress: CurrentProgress
+    input_generation: int
 
     def notify_speech_change(self) -> None:
         self.speech_event.set()
@@ -86,6 +87,7 @@ class Speech:
         self.notify_speech_change()
 
     def hold(self, *, keep_transcript: bool = False) -> None:
+        self.input_generation += 1
         self.track_progress = (
             settings.task_progress
             and not settings.front_ws
