@@ -21,6 +21,7 @@ from gateway.router import (
     ENGLISH_SELECT_ALL,
     ENGLISH_UNDO,
     KEYS,
+    can_route_system_volume,
     instant,
     route_request,
     shortcut_key,
@@ -752,6 +753,8 @@ class Routing:
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
             shortcut = instant(text)
+            recent_lines = self.memory.recent_lines()
+            volume_request = can_route_system_volume(text, recent_lines)
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -760,6 +763,7 @@ class Routing:
                 and not CLIENT
                 and progress is None
                 and shortcut is None
+                and not volume_request
                 and not (self.task and not self.task.done())
             ):
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
@@ -784,7 +788,7 @@ class Routing:
                     EXECUTOR_URL,
                     EXECUTOR_MODEL,
                     text,
-                    self.memory.recent_lines(),
+                    recent_lines,
                     await self.tabs.describe(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
@@ -794,14 +798,7 @@ class Routing:
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if (
-                        self.listen_ahead
-                        and progress is None
-                        and (
-                            shortcut is None
-                            or shortcut["action"] != "set_system_volume"
-                        )
-                    ):
+                    if self.listen_ahead and progress is None and not volume_request:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
@@ -1178,8 +1175,10 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
-            elif kind == "set_system_volume":
-                volume_percent = page.set_system_volume(action["percent"])
+            elif kind in ("set_system_volume", "adjust_system_volume"):
+                volume_percent = page.set_system_volume(
+                    action["percent"], relative=kind == "adjust_system_volume"
+                )
                 result["volume_percent"] = volume_percent
                 answer = (
                     f"当前系统音量为 {volume_percent}%。"

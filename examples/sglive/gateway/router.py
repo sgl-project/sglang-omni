@@ -101,6 +101,30 @@ PROGRESS_RULE = (
 PROGRESS_TOOL = tool(
     "progress", "Report progress on your current task without interrupting it", {}
 )
+RELATIVE_VOLUME_TOOL = tool(
+    "adjust_system_volume",
+    "Raise or lower Windows system output volume by a number of percentage points",
+    {
+        "direction": {"type": "string", "description": "up or down"},
+        "points": {
+            "type": "string",
+            "description": "The stated amount in decimal digits, or an empty string if no amount was stated",
+        },
+        "rest": {
+            "type": "string",
+            "description": "Any other work requested by the user, or an empty string when volume is the whole request",
+        },
+    },
+)
+RELATIVE_VOLUME_RULE = (
+    "\nadjust_system_volume: only when making Windows system output louder or quieter is the whole request. "
+    "Recognize natural requests like 小点声，太吵了, 能不能把声音往上提十个点, or turn the sound down by eight. "
+    "A follow-up like 再大一点 or a little quieter can omit the target if the preceding request adjusted system volume. "
+    "Use the stated amount as percentage points and leave points empty if the user gave no amount. "
+    "Use look for a target level, mute, a single app, a video, microphone gain, your speaking voice, "
+    "an unrelated control, or a request with other work. If you call adjust_system_volume, copy any other work into rest. "
+    "Use ignore for a remark that does not request a change.\n"
+)
 
 
 # Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
@@ -343,10 +367,16 @@ SYSTEM_VOLUME = re.compile(
     r"(?:(?:请|帮我)?\s*(?:把|将)?\s*(?:我的|系统|电脑|Windows)?\s*"
     r"音量\s*(?:调(?:整)?(?:到|至|成)|设置为|设为)\s*(?:百分之)?\s*"
     r"|(?:please\s+)?set\s+(?:(?:the|my)\s+)?(?:(?:system|windows)\s+)?volume\s+to\s+)"
-    r"(?:(-?\d{1,4})|([零〇一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?|一百))"
+    r"(?:(-?\d{1,4})|([零〇一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?|一?百))"
     r"\s*(?:[%％]|\s+(?:percent|per cent))?",
     re.IGNORECASE,
 )
+VOLUME_WORDS = re.compile(
+    r"音量|声音|太吵|太响|太轻|大[一]?点(?:儿)?声|小[一]?点(?:儿)?声|大小声|[大小]声[一]?点"
+    r"|\b(?:volume|sound|speakers?|louder|quieter)\b",
+    re.IGNORECASE,
+)
+DEFAULT_VOLUME_STEP_PERCENT = 5
 MACOS_APPS: dict[str, str] = {
     "文本编辑": "TextEdit",
     "记事本": "TextEdit",
@@ -485,7 +515,7 @@ def instant(text: str) -> dict[str, str | int] | None:
         digits = "零一二三四五六七八九"
         if match[1] is not None:
             percent = int(match[1])
-        elif match[2] == "一百":
+        elif match[2].endswith("百"):
             percent = 100
         elif "十" in match[2]:
             tens, _, ones = match[2].partition("十")
@@ -546,6 +576,23 @@ def is_dictating(log: list[str]) -> bool:
     )
 
 
+def can_route_system_volume(text: str, log: list[str]) -> bool:
+    """Offer the volume tool for audio wording or a follow-up to a system volume action."""
+    if not DESKTOP or MACOS or CLIENT or sys.platform != "win32":
+        return False
+    elif VOLUME_WORDS.search(in_simplified(text)):
+        return True
+    else:
+        for line in reversed(log):
+            if line.startswith("User") or line.startswith("  (interrupted:"):
+                break
+            elif re.fullmatch(r"  you: (?:set|adjust)_system_volume -?[0-9]+", line):
+                return True
+            else:
+                pass
+        return False
+
+
 async def route_request(
     http: httpx.AsyncClient,
     base_url: str,
@@ -578,6 +625,11 @@ async def route_request(
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
+        if can_route_system_volume(text, log):
+            prompt += RELATIVE_VOLUME_RULE
+            tools = [*tools, RELATIVE_VOLUME_TOOL]
+        else:
+            pass
         if allow_progress:
             prompt += PROGRESS_RULE
             tools = [*tools, PROGRESS_TOOL]
@@ -688,6 +740,25 @@ async def route_request(
             }
         else:
             return {"action": "look"}
+    if route["action"] == "adjust_system_volume":
+        direction, points = route["direction"], route["points"]
+        if re.search(r"\w", route.get("rest", "")):
+            return {"action": "look"}
+        elif direction not in ("up", "down") or (
+            points and not re.fullmatch(r"[0-9]{1,3}", points)
+        ):
+            raise ValueError("Invalid system volume adjustment")
+        else:
+            step_percent = int(points) if points else DEFAULT_VOLUME_STEP_PERCENT
+            if step_percent > 100:
+                raise ValueError(
+                    "System volume adjustment must be between 0 and 100 percentage points"
+                )
+            else:
+                return {
+                    "action": "adjust_system_volume",
+                    "percent": step_percent if direction == "up" else -step_percent,
+                }
     route.pop("click_count", None)
     if route["action"] == "open_app" and re.search(r"\w", route.pop("rest", "")):
         # Small models open the app whatever OPEN_APP_RULE says, but they do name what they would drop.

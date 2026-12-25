@@ -1189,6 +1189,7 @@ def test_instant_matches_exact_chinese_and_english_editing_commands(
         ("请把系统音量调整到百分之九十。", 90),
         ("音量设为十。", 10),
         ("音量调成一百。", 100),
+        ("音量调到百分之百。", 100),
         ("音量调到零。", 0),
         ("Set the system volume to 72 percent.", 72),
         ("Set volume to 101%.", 101),

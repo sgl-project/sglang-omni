@@ -2916,6 +2916,51 @@ def test_windows_volume_checks_the_range_and_reads_back_the_endpoint(
         create.assert_not_called()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize(
+    ("current_percent", "delta_percent", "expected_percent"),
+    [
+        (54, 5, 59),
+        (54, -12, 42),
+        (99, 5, 100),
+        (4, -8, 0),
+        (0, -5, 0),
+        (100, 5, 100),
+        (54, 0, 54),
+    ],
+)
+def test_windows_volume_applies_relative_changes_to_the_current_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    current_percent: int,
+    delta_percent: int,
+    expected_percent: int,
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMasterVolumeLevelScalar.side_effect = [
+        current_percent / 100,
+        expected_percent / 100,
+    ]
+    device = Mock(Activate=Mock(return_value=endpoint))
+    monkeypatch.setattr(
+        windows_volume.comtypes,
+        "CoCreateInstance",
+        Mock(return_value=Mock(GetDefaultAudioEndpoint=Mock(return_value=device))),
+    )
+
+    assert windows_volume.set_volume(delta_percent, relative=True) == expected_percent
+    calls = [call.GetMasterVolumeLevelScalar()]
+    if expected_percent != current_percent:
+        calls.extend(
+            [
+                call.SetMasterVolumeLevelScalar(expected_percent / 100, None),
+                call.GetMasterVolumeLevelScalar(),
+            ]
+        )
+    else:
+        pass
+    assert endpoint.method_calls == calls
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
 @pytest.mark.parametrize("minimized", [False, True], ids=["behind", "minimized"])
 def test_windows_open_app_restores_an_existing_window(

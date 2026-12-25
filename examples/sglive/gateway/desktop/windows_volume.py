@@ -84,15 +84,27 @@ class IMMDeviceEnumerator(IUnknown):
     ]
 
 
-def set_volume(percent: int) -> int:
-    """Set the default playback endpoint and return its reported volume percentage."""
-    if not 0 <= percent <= 100:
-        raise ValueError("System volume must be between 0 and 100 percent")
+def set_volume(percent: int, *, relative: bool = False) -> int:
+    """Set or adjust the default playback endpoint and return its reported level."""
+    minimum_percent = -100 if relative else 0
+    if not minimum_percent <= percent <= 100:
+        raise ValueError(
+            f"System volume amount must be between {minimum_percent} and 100"
+        )
     else:
         enumerator = comtypes.CoCreateInstance(MMDEVICE_ENUMERATOR, IMMDeviceEnumerator)
         device = enumerator.GetDefaultAudioEndpoint(RENDER, CONSOLE)
         endpoint = device.Activate(
             IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None
         )
+        if relative:
+            current_percent = round(endpoint.GetMasterVolumeLevelScalar() * 100)
+            percent = min(100, max(0, current_percent + percent))
+            if percent == current_percent:
+                return current_percent
+            else:
+                pass
+        else:
+            pass
         endpoint.SetMasterVolumeLevelScalar(percent / 100, None)
         return round(endpoint.GetMasterVolumeLevelScalar() * 100)

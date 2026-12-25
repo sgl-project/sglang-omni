@@ -871,10 +871,10 @@ class DesktopPage:
         except Exception:
             return ""
 
-    def set_system_volume(self, percent: int) -> int:
+    def set_system_volume(self, percent: int, *, relative: bool = False) -> int:
         self.leave_system_prompts()
         try:
-            return set_volume(percent)
+            return set_volume(percent, relative=relative)
         except comtypes.COMError as error:
             raise PlaywrightError(
                 "Could not set the default Windows output volume"

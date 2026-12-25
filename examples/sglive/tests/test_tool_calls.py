@@ -34,6 +34,84 @@ def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
+    async def test_relative_volume_tool_scope_and_percentage_points(self) -> None:
+        previous = ['User: "Set system volume to 54%."', "  you: set_system_volume 54"]
+        for text, log, platform, response, expected in (
+            ("小点声，太吵了。", [], "win32", ("down", "", ""), -5),
+            ("声音再提高十二个点。", [], "win32", ("up", "12", ""), 12),
+            ("稍微大一点点。", previous, "win32", ("up", "", ""), 5),
+            (
+                "声音调低一点，然后打开微信。",
+                [],
+                "win32",
+                ("down", "", "打开微信"),
+                None,
+            ),
+            ("小一点。", [], "win32", None, None),
+            ("小一点。", [*previous, 'User: "Change the font."'], "win32", None, None),
+            ("小点声。", [], "darwin", None, None),
+            ("系统音量降低一点。", [], "win32", ("down", "120", ""), None),
+        ):
+            with self.subTest(text=text, platform=platform, response=response):
+
+                def reply(request: httpx.Request) -> httpx.Response:
+                    tools = json.loads(request.content)["tools"]
+                    self.assertEqual(
+                        any(
+                            t["function"]["name"] == "adjust_system_volume"
+                            for t in tools
+                        ),
+                        response is not None,
+                    )
+                    function = {"name": "look", "arguments": {}}
+                    if response is not None:
+                        direction, points, rest = response
+                        function = {
+                            "name": "adjust_system_volume",
+                            "arguments": {
+                                "direction": direction,
+                                "points": points,
+                                "rest": rest,
+                            },
+                        }
+                    else:
+                        pass
+                    message = {"tool_calls": [{"function": function}]}
+                    return httpx.Response(200, json={"choices": [{"message": message}]})
+
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(reply)
+                ) as client:
+                    with (
+                        patch.multiple(
+                            router,
+                            DESKTOP=True,
+                            MACOS=platform == "darwin",
+                            CLIENT=False,
+                        ),
+                        patch.object(router.sys, "platform", platform),
+                    ):
+                        request = route_request(
+                            client, "https://example.org/v1", "test", text, log, "", ""
+                        )
+                        if response is not None and response[1] == "120":
+                            with self.assertRaisesRegex(
+                                ValueError, "between 0 and 100"
+                            ):
+                                await request
+                        else:
+                            self.assertEqual(
+                                await request,
+                                (
+                                    {
+                                        "action": "adjust_system_volume",
+                                        "percent": expected,
+                                    }
+                                    if expected is not None
+                                    else {"action": "look"}
+                                ),
+                            )
+
     async def test_wait_still_reuses_decoded_frames(self) -> None:
         """Compare every capture, decoding each distinct consecutive frame once."""
         for levels, expected_decodes in (((0, 2, 4, 5), 4), ((42, 42), 1)):
