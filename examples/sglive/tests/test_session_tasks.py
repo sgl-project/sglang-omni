@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import websockets
-from gateway import router
+from gateway import config, router
 from gateway.executor import browser as executor_browser
 from gateway.executor import options as executor_options
 from gateway.executor.executor import Executor
@@ -134,7 +134,7 @@ def script_models(
         self.turns = getattr(self, "turns", 0) + 1
         yield await reply(text, self.turns)
 
-    async def route_request(http, url, model, text, *context) -> dict:
+    async def route_request(http, url, model, text, *context, **options) -> dict:
         return {"action": (routes or {}).get(text, "look")}
 
     monkeypatch.setattr(Executor, "deltas", deltas)
@@ -213,6 +213,72 @@ def test_an_order_is_sent_once_across_a_reconnect(
             assert asked == [False, True]
             assert len(client.of("front_ready")) == 2
             assert (orders == ["POST"]) is not is_wrong, orders
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_progress_between_two_clicks(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """Only an active screen task can offer the router a progress tool."""
+    options = config.from_command_line(["--task-progress"] if enabled else [])
+    patch_all(monkeypatch, "session", "settings", options)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    question = "还要多久？"
+
+    def route(name: str) -> httpx.Response:
+        call = {"function": {"name": name, "arguments": "{}"}}
+        message = {"role": "assistant", "tool_calls": [call]}
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", options.executor_base_url),
+            json={"choices": [{"message": message}]},
+        )
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                if f'now says: "{question}"' in prompt:
+                    return "done"
+                elif step == 2:
+                    await hear(gateway)
+                else:
+                    pass
+                return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
+                    step, "done"
+                )
+
+            gateway.transcribe = AsyncMock(return_value=question)
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "route_request", router.route_request)
+            follow_up = route("progress" if enabled else "look")
+            post = AsyncMock(side_effect=[route("look"), follow_up, route("ignore")])
+            monkeypatch.setattr(gateway.http, "post", post)
+            gateway.start_text("press first, then second", 0)
+            original = gateway.pending
+            await asyncio.wait([original], timeout=10)
+            if gateway.pending:
+                await asyncio.wait_for(gateway.pending, timeout=10)
+            else:
+                await asyncio.wait_for(gateway.task, timeout=10)
+            assert await page.evaluate("clicks") == (
+                ["First", "Second"] if enabled else ["First"]
+            )
+            assert (gateway.task is original) == enabled
+            if enabled:
+                (answer,) = client.of("assistant_message")
+                assert answer["kind"] == "progress" and answer["requested"]
+                assert "First" in answer["text"] and not client.of("stopped")
+            else:
+                assert client.of("stopped")[0]["reason"] == "superseded"
+            await ask(gateway, question)
+            tools = [
+                {tool["function"]["name"] for tool in call.kwargs["json"]["tools"]}
+                for call in post.await_args_list
+            ]
+            assert ["progress" in names for names in tools] == [False, enabled, False]
 
     asyncio.run(run())
 
@@ -487,6 +553,68 @@ def test_browser_accepts_the_key_names_of_the_desktop(
             assert await page.evaluate("pressed") == pressed
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "edited"),
+    [
+        ("Control+a", "one two|0-7"),
+        ("ctrl+A", "one two|0-7"),
+        ("Control+x", "one|3-3"),
+        ("Control+z", "one|3-3"),
+    ],
+)
+def test_browser_editing_shortcuts_with_control_work_on_a_mac(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, edited: str
+) -> None:
+    """On a Mac, Control+a did not select the text, and cut and undo with Control did nothing."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = "<textarea autofocus>one</textarea>"
+        async with session(content) as (gateway, _, page):
+            await page.focus("textarea")
+            await page.keyboard.press("End")
+            await page.keyboard.type(" two")
+            if shortcut == "Control+x":
+                await page.keyboard.press("Shift+Home")
+                await page.keyboard.press("Shift+ArrowRight")
+                await page.keyboard.press("Shift+ArrowRight")
+                await page.keyboard.press("Shift+ArrowRight")
+            elif shortcut == "Control+z":
+                pass
+            else:
+                await page.keyboard.press("ArrowLeft")
+            await ask(gateway, f"Press {shortcut}")
+            state = "e=>`${e.value}|${e.selectionStart}-${e.selectionEnd}`"
+            assert await page.locator("textarea").evaluate(state) == edited
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("platform", "shortcut", "pressed"),
+    [
+        ("darwin", "Control+c", "ControlOrMeta+c"),
+        ("darwin", "ctrl+v", "ControlOrMeta+v"),
+        ("darwin", "Ctrl+Shift+z", "ControlOrMeta+Shift+z"),
+        ("darwin", "Shift+Control+Z", "Shift+ControlOrMeta+Z"),
+        # Other shortcuts keep Control: a page may listen for it, and Control+Alt is not an editing shortcut.
+        ("darwin", "Control+k", "Control+k"),
+        ("darwin", "Control+Enter", "Control+Enter"),
+        ("darwin", "Control+Alt+a", "Control+Alt+a"),
+        ("darwin", "Meta+a", "Meta+a"),
+        ("darwin", "a", "a"),
+        ("linux", "Control+a", "Control+a"),
+        ("win32", "ctrl+z", "Control+z"),
+    ],
+)
+def test_control_becomes_command_only_for_editing_shortcuts_on_a_mac(
+    monkeypatch: pytest.MonkeyPatch, platform: str, shortcut: str, pressed: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    assert executor_browser.normalize_shortcut(shortcut, desktop=False) == pressed
 
 
 @pytest.mark.parametrize(

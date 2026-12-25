@@ -32,7 +32,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -41,10 +40,12 @@
       "title": "Release notes",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "语音追问（⌃ 右 ⌥）。先选中的文字会一起加进对话。",
-      "insert_tooltip": "插入到 Slack（R）",
-      "copy_tooltip": "复制（C）",
+      "follow_tooltip": "就此提问 R",
+      "copy_tooltip": "复制 C",
+      "main_key": "↵",
+      "close_key": "Esc",
       "size_step": 0,
+      "long": true,
       "levels": [
         0,
         0,
@@ -76,7 +77,6 @@
           "key": "turn-0-answer",
           "kind": "bubble",
           "turn": 0,
-          "title": "Release notes",
           "text": "## Plan\n\n- **Bold** step\n- `code` span",
           "selectable": true,
           "markdown": true
@@ -93,7 +93,6 @@
           "key": "turn-1-answer",
           "kind": "bubble",
           "turn": 0,
-          "title": "Release notes",
           "text": "1. **Ship it** — see `main.go`.",
           "selectable": true,
           "markdown": true
@@ -136,10 +135,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

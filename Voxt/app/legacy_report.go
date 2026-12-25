@@ -55,7 +55,7 @@ func (r legacyReport) text() string {
 // it had none.
 func (l legacySettings) codexLeftOut() string {
 	var used []string
-	for i, name := range []string{i18n.T("Transcribe"), i18n.T("Translate"), i18n.T("Rewrite")} {
+	for i, name := range []string{i18n.T("Transcribe"), i18n.T("Translate"), i18n.X("voice feature", "Ask")} {
 		if l.codexFeatures[i] {
 			used = append(used, name)
 		}
@@ -64,7 +64,7 @@ func (l legacySettings) codexLeftOut() string {
 	case len(used) > 0:
 		return i18n.T("Codex (used by %s): sign in to ChatGPT (Codex) or choose another language model", strings.Join(used, i18n.T(", ")))
 	case l.codexSetup:
-		return i18n.T("Codex setup: sign in to ChatGPT (Codex) in Settings → Language models")
+		return i18n.T("Codex setup: sign in to ChatGPT (Codex) in Settings › AI and speech")
 	}
 	return ""
 }

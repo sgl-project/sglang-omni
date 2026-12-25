@@ -7,14 +7,19 @@ import (
 )
 
 // defaultPalette is settings.DefaultPalette: views do not import settings.
+// The saved identifier stays compatible with earlier profiles; the colour
+// it stands for is the prototype's green.
 const defaultPalette = "#0d9384"
 
-type paletteColors struct{ accent, background ui.Color }
+var defaultLightTokens = makeTokens(false, brand{
+	accent: ui.Hex("#007E68"), hover: ui.Hex("#00715D"), pressed: ui.Hex("#006653"), on: ui.Hex("#FFFFFF"),
+	ink: ui.Hex("#007E68"), live: ui.Hex("#12B896"), soft: ui.RGBA(0, 126, 104, .13),
+})
 
-// The default keeps Voxt's neutral surfaces and original teal accents.
-// A custom color tints the accents, and in dark mode the window and cards.
-var defaultLightTokens = makeTokens(false, paletteColors{accent: ui.Hex(defaultPalette)})
-var defaultDarkTokens = makeTokens(true, paletteColors{accent: ui.Hex("#2bb3a3")})
+var defaultDarkTokens = makeTokens(true, brand{
+	accent: ui.Hex("#2BCFAC"), hover: ui.Hex("#3ADCB9"), pressed: ui.Hex("#24B898"), on: ui.Hex("#03201A"),
+	ink: ui.Hex("#5DF0CE"), live: ui.Hex("#5DF0CE"), soft: ui.RGBA(43, 207, 172, .18),
+})
 
 func paletteTokens(hex string, dark bool) *tokens {
 	if hex == "" || hex == defaultPalette {
@@ -23,43 +28,29 @@ func paletteTokens(hex string, dark bool) *tokens {
 		}
 		return defaultLightTokens
 	}
-	return derivePaletteTokens(hex, dark)
+	return makeTokens(dark, customBrand(customAccent(hex, dark), dark))
 }
 
-// strongerTint increases the colour in a fill around its luma.
-func strongerTint(fill ui.Color) ui.Color {
-	luma := 0.2126*float32(fill.R) + 0.7152*float32(fill.G) + 0.0722*float32(fill.B)
-	channel := func(value uint8) uint8 {
-		return uint8(min(255, max(0, luma+1.4*(float32(value)-luma)+0.5)))
+// customAccent is the user's colour toned to serve as the green does: dark
+// enough for white text in the light appearance, bright in the dark one.
+func customAccent(hex string, dark bool) ui.Color {
+	lightness, chroma, hue := ui.Hex(hex).Oklch()
+	accentLightness := 0.48 + (lightness-0.55)*0.10
+	if dark {
+		accentLightness = max(0.73, 0.76+(lightness-0.55)*0.12)
 	}
-	return ui.RGB(channel(fill.R), channel(fill.G), channel(fill.B))
+	return ui.Oklch(accentLightness, min(0.14, chroma*0.85), hue).SRGB()
 }
 
-// readableTint keeps as much colour as the body text, captions and links
-// can all support at 4.5:1. The neutral surface is the readable endpoint.
-func readableTint(fill, base ui.Color, inks ...ui.Color) ui.Color {
-	readable := func(surface ui.Color) bool {
-		for _, ink := range inks {
-			if contrastRatio(ink, surface) < 4.5 {
-				return false
-			}
-		}
-		return true
+// customBrand derives the rest of the family from accent, as far apart as
+// the default's.
+func customBrand(accent ui.Color, dark bool) brand {
+	black, white := ui.Hex("#000000"), ui.Hex("#FFFFFF")
+	if dark {
+		bright := accent.Mix(white, .3)
+		return brand{accent, accent.Mix(white, .08), accent.Mix(black, .11), accent.Mix(black, .86), bright, bright, accent.Alpha(.18)}
 	}
-	if readable(fill) {
-		return fill
-	}
-	low, high := 0, 255
-	for high-low > 1 {
-		mid := (low + high) / 2
-		candidate := fill.Mix(base, float32(mid)/255)
-		if readable(candidate) {
-			high = mid
-		} else {
-			low = mid
-		}
-	}
-	return fill.Mix(base, float32(high)/255)
+	return brand{accent, accent.Mix(black, .1), accent.Mix(black, .19), white, accent, accent.Mix(white, .25), accent.Alpha(.13)}
 }
 
 var linearSRGB = func() [256]float64 {
@@ -81,18 +72,4 @@ func contrastRatio(a, b ui.Color) float64 {
 	}
 	x, y := luminance(a), luminance(b)
 	return (max(x, y) + 0.05) / (min(x, y) + 0.05)
-}
-
-func derivePaletteTokens(hex string, dark bool) *tokens {
-	lightness, chroma, hue := ui.Hex(hex).Oklch()
-	accentLightness := 0.48 + (lightness-0.55)*0.10
-	background := lightGreys[0]
-	if dark {
-		accentLightness = max(0.73, 0.76+(lightness-0.55)*0.12)
-		background = ui.Oklch(0.228, min(0.037, chroma*0.46), hue).SRGB()
-	}
-	return makeTokens(dark, paletteColors{
-		accent:     ui.Oklch(accentLightness, min(0.14, chroma*0.85), hue).SRGB(),
-		background: background,
-	})
 }

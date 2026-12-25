@@ -3,25 +3,21 @@ package main
 type settingsGeneralActions interface {
 	setAppLanguage(languageTag string)
 	setMainLanguage(languageCode string)
+	setChineseScript(script string)
 	addOtherLanguage(languageCode string)
 	removeOtherLanguage(languageCode string)
-	setCopyResult(on bool)
 	setMenuBar(on bool)
 	setDock(on bool)
-	setCloseToTray(on bool)
 	setOpenAtLogin(on bool)
-	setFeatureShown(featureID string, shown bool)
 	openOnboarding()
+	saveBundle()
 }
 
 type settingsAppearanceActions interface {
 	setTheme(theme string)
 	setInterfaceScale(scale float64)
 	setFont(font string)
-	setSidebarChoice(choice string)
 	setReduceMotion(on bool)
-	setOpening(on bool)
-	setOpeningLength(ms int)
 	setPaletteColor(color string) // "#0d9384"
 }
 
@@ -29,29 +25,23 @@ type settingsPrivacyActions interface {
 	historyAccessActions
 	setSendWindow(on bool)
 	setSendClipboardImage(on bool)
-	setSendClipboardImageWithSelection(on bool)
 	setKeepHistory(on bool)
 	setKeepAudio(on bool)
-	showHistorySettings()
+	setHistoryKeep(days int)
 	clearHistory()
 	setLogText(on bool)
 }
 
 type settingsMeetingActions interface {
-	setMeetingCaptureMode(captureMode string)
 	setMeetingHideFromSharing(hideFromSharing bool)
 	setMeetingDetect(detect bool)
 	setMeetingAutoStart(auto bool)
-	setMeetingLiveSpeakers(enabled bool)
-	setVoiceMatching(enabled bool)
+	setCaptionOffer(on bool)
 	setMeetingASR(speechModelID string)
-	setMeetingLanguage(languageCode string)
-	setMeetingSpeakers(on bool)
+	setMeetingLanguage(code string)
+	setMeetingSpeakers(when string)
+	downloadMeetingSpeakerModel()
 	setMeetingLLM(languageModelID string)
-	setMeetingTranslateTarget(languageCode string)
-	setMeetingPresentation(seconds int)
-	autosaveMeetingCorrectionStyle(changed, focused bool)
-	resetMeetingCorrectionStyle()
 }
 
 type settingsStorageActions interface {
@@ -70,6 +60,8 @@ type settingsStorageActions interface {
 	exportLibrary(withKeys bool)
 	importLibrary(withKeys bool)
 	setStorageModelBackup(on bool)
+	setProxyMode(mode int)
+	setDownloadSource(source int)
 }
 
 type settingsOverlayActions interface {
@@ -82,55 +74,46 @@ type shortcutPresetActions interface {
 
 type settingsShortcutsActions interface {
 	shortcutPresetActions
-	keyRecorderActions
+	keyActions
+	setShortcutTrigger(id string, trigger int)
+	removeShortcut(id string)
 	openShortcutPermissions()
-	openShortcutFeature(path string)
-	setStrictShortcuts(on bool)
-	setReturnFinishes(on bool)
 }
 
 type settingsTasksActions interface {
-	keyRecorderActions
-	setTaskKeys(keys string)
-	setTaskTrigger(trigger int)
 	setTaskModel(id string)
 	chooseTasksFolder()
-	setTaskAsk(on bool)
 	setTaskCapsule(on bool)
+	setTaskAsk(on bool)
 	setTaskBackup(on bool)
 	showTaskBackups(versions bool)
 }
 
-type settingsExperimentalActions interface {
-	keyRecorderActions
-	tuningActions
-	openShortcutFeature(path string)
-	setSessionKeys(slot int, keys string)
-	setSessionsOn(on bool)
-	setTasksOn(on bool)
+type settingsSGLiveActions interface {
+	keyActions
 	privacyActions
-	powerSavingActions
+	navigate(path string)
+	setSGLiveOn(on bool)
+	setSGLiveModel(code string)
+	retryPictureCheck()
+	allowSGLiveScreen()
+	allowSGLiveHearing()
+	openSGLiveBar()
+	closeSGLive()
 }
 
-// powerSavingActions: Power-saving meeting mode's row (meeting_ane.go).
-type powerSavingActions interface {
-	setMeetingPowerSaving(on bool)
-	setMeetingPowerSavingLiveOnly(on bool)
-	setMeetingANEModel(id string)
-	downloadMeetingANE(id string)
-	retryMeetingANENeeds()
-	cancelMeetingANE(id string)
-	deleteMeetingANE(id string)
+type settingsExperimentalActions interface {
+	navigate(path string)
+	setSessionsOn(on bool)
+	privacyActions
 }
 
-type keyRecorderActions interface {
-	beginHotkeyRecord(row *keyRow, save func(keys string)) string
-	saveShortcutRecorderKeys(keys string, row *keyRow, save func(keys string)) string
-	typeShortcutKeys(row *keyRow) customKeysViewState
-	saveTypedShortcutKeys(row *keyRow, save func(keys string)) customKeysViewState
-	cancelHotkeyRecord()
-	openShortcutPermissions()
-	markShortcutRecorderFocused()
+// keyActions are a key button's (key_recorder.go).
+type keyActions interface {
+	recordKeys(id string)
+	stopKeys()
+	pressKeys(keys string, known bool)
+	keysShown() // its button is in this frame
 }
 
 type shortcutPromptActions interface {
@@ -143,13 +126,10 @@ type settingsAudioActions interface {
 	settingsSoundsActions
 	loadDevices()
 	restartHelper()
+	chooseDevice(deviceID string) // "" is the system's own
 	addDevice(deviceID string)
 	moveDevice(deviceID string, delta int)
 	removeDevice(deviceID string)
-	setSkipSilence(on bool)
-	setCleanSound(on bool)
-	setLiveResult(on bool)
-	setUploadMB(megabytes float64)
 	setMaxMinutes(minutes float64)
 	setMuteOutput(on bool)
 }
@@ -159,7 +139,5 @@ type settingsSoundsActions interface {
 	chooseSoundPair(start, stop string)
 	previewSoundPair(start, stop string)
 	stopPreview()
-	chooseSystemSound(eventID, choice string)
-	tryCueSound(eventID string)
 	setSoundVolume(volume int)
 }

@@ -1,0 +1,363 @@
+{
+  "name": "settings-translate-normal",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/translate",
+    "shown_path": "/settings/translate",
+    "sections": [
+      {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "shortcuts",
+        "title": "Shortcuts",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
+        "id": "appearance",
+        "title": "Appearance",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "privacy",
+        "title": "Privacy",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "History and storage",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "about",
+        "title": "About",
+        "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
+      }
+    ],
+    "feature": {
+      "hints": true,
+      "feature": "translate",
+      "prefix": "tl",
+      "title": "Translate",
+      "caption": "Speak, or select text, and get it in another language",
+      "shortcuts": {
+        "prefix": "tl",
+        "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
+        "hotkeys_installed": false
+      },
+      "models": {
+        "prefix": "tl",
+        "before": [
+          {
+            "key": "tl-no-asr",
+            "text": "Translate can’t hear you yet",
+            "note": "It still translates text you select. Download a speech model to speak",
+            "warning": false,
+            "action": "models",
+            "action_label": "Choose a model…"
+          },
+          {
+            "key": "tl-no-llm",
+            "text": "Translate needs an AI service",
+            "note": "Connect one, and it works here and for your dictation",
+            "warning": true,
+            "action": "language",
+            "action_label": "Set up…"
+          }
+        ],
+        "after": null,
+        "asr_label": "Speech model for Translate",
+        "llm_label": "AI service for Translate",
+        "asr": {
+          "value": "Automatic",
+          "options": [
+            {
+              "label": "Automatic",
+              "value": "",
+              "custom": false
+            }
+          ],
+          "disabled": true
+        },
+        "llm": {
+          "value": "Automatic",
+          "options": [
+            {
+              "label": "Automatic",
+              "value": "",
+              "custom": false
+            }
+          ],
+          "disabled": true
+        },
+        "cleanup": {
+          "enhance": true,
+          "cleanup": true,
+          "structure": false,
+          "when": {
+            "value": "Fastest",
+            "options": [
+              {
+                "label": "Fastest",
+                "value": "ahead",
+                "custom": false,
+                "note": "The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests."
+              },
+              {
+                "label": "Balanced",
+                "value": "turns",
+                "custom": false,
+                "note": "Sends each sentence once you finish it. Fewer requests; the result comes a little later."
+              },
+              {
+                "label": "After you stop",
+                "value": "stop",
+                "custom": false,
+                "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."
+              }
+            ],
+            "disabled": false
+          }
+        },
+        "asr_status": {
+          "key": "tl-asr-model",
+          "text": "Qwen3-ASR 1.7B (8bit), 3.2 GB download",
+          "model_id": "asr.accurate",
+          "actions": [
+            {
+              "kind": "download",
+              "model_id": "asr.accurate",
+              "label": "Download",
+              "accessibility_label": "Download Qwen3-ASR 1.7B (8bit)"
+            }
+          ]
+        }
+      },
+      "prompt": {
+        "target": {
+          "value": "Automatic (now: Simplified Chinese)",
+          "options": [
+            {
+              "label": "Automatic (now: Simplified Chinese)",
+              "value": "",
+              "custom": false
+            },
+            {
+              "label": "English",
+              "value": "en",
+              "custom": false
+            },
+            {
+              "label": "Simplified Chinese",
+              "value": "zh-Hans",
+              "custom": false
+            },
+            {
+              "label": "Traditional Chinese",
+              "value": "zh-Hant",
+              "custom": false
+            },
+            {
+              "label": "Japanese",
+              "value": "ja",
+              "custom": false
+            },
+            {
+              "label": "Korean",
+              "value": "ko",
+              "custom": false
+            },
+            {
+              "label": "Spanish",
+              "value": "es",
+              "custom": false
+            },
+            {
+              "label": "French",
+              "value": "fr",
+              "custom": false
+            },
+            {
+              "label": "German",
+              "value": "de",
+              "custom": false
+            },
+            {
+              "label": "Italian",
+              "value": "it",
+              "custom": false
+            },
+            {
+              "label": "Portuguese",
+              "value": "pt",
+              "custom": false
+            },
+            {
+              "label": "Russian",
+              "value": "ru",
+              "custom": false
+            },
+            {
+              "label": "Dutch",
+              "value": "nl",
+              "custom": false
+            },
+            {
+              "label": "Turkish",
+              "value": "tr",
+              "custom": false
+            },
+            {
+              "label": "Polish",
+              "value": "pl",
+              "custom": false
+            },
+            {
+              "label": "Ukrainian",
+              "value": "uk",
+              "custom": false
+            },
+            {
+              "label": "Arabic",
+              "value": "ar",
+              "custom": false
+            },
+            {
+              "label": "Hebrew",
+              "value": "he",
+              "custom": false
+            },
+            {
+              "label": "Hindi",
+              "value": "hi",
+              "custom": false
+            },
+            {
+              "label": "Thai",
+              "value": "th",
+              "custom": false
+            },
+            {
+              "label": "Vietnamese",
+              "value": "vi",
+              "custom": false
+            },
+            {
+              "label": "Indonesian",
+              "value": "id",
+              "custom": false
+            },
+            {
+              "label": "Malay",
+              "value": "ms",
+              "custom": false
+            }
+          ],
+          "disabled": false
+        },
+        "target_warning": false,
+        "languages": "English",
+        "cleanup": true,
+        "card": {
+          "show": false,
+          "size": 0
+        }
+      },
+      "demo": {
+        "from": "The demo has moved, so let’s pick it up next week",
+        "to": "演示改期了，我们下周再说"
+      },
+      "lab_note": "Your voice or selected text, in another language"
+    },
+    "choice": {
+      "feature": "translate",
+      "asr": {
+        "value": "Automatic",
+        "options": [
+          {
+            "label": "Automatic",
+            "value": "",
+            "custom": false
+          }
+        ],
+        "disabled": true
+      },
+      "llm": {
+        "value": "Automatic",
+        "options": [
+          {
+            "label": "Automatic",
+            "value": "",
+            "custom": false
+          }
+        ],
+        "disabled": true
+      },
+      "asr_label": "Speech model for Translate",
+      "llm_label": "AI service for Translate",
+      "problems": [
+        {
+          "key": "tl-asr-model",
+          "text": "Qwen3-ASR 1.7B (8bit), 3.2 GB download",
+          "model_id": "asr.accurate",
+          "actions": [
+            {
+              "kind": "download",
+              "model_id": "asr.accurate",
+              "label": "Download",
+              "accessibility_label": "Download Qwen3-ASR 1.7B (8bit)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

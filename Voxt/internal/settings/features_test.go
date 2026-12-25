@@ -71,13 +71,16 @@ func TestTaskApprovalDefaultAndOptOut(t *testing.T) {
 	if err != nil || !s.Features.TaskAsk || s.Features.TasksOn || s.Features.TaskTold {
 		t.Fatalf("missing approval preference: %v, %v", s.Features, err)
 	}
+	if s, err := Migrate([]byte(`{"features":{}}`)); err != nil || !s.Features.TasksOn {
+		t.Fatalf("a document from before Tasks were on: %v, %v", s.Features.TasksOn, err)
+	}
 	s.Features.TaskAsk = false
 	b, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := Migrate(b)
-	if err != nil || got.Features.TaskAsk {
+	if err != nil || got.Features.TaskAsk || got.Features.TasksOn {
 		t.Fatalf("explicit opt-out lost: %v", err)
 	}
 }

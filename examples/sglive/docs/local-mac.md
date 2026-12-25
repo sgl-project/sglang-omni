@@ -42,7 +42,7 @@ Try "打开文本编辑", "Press Enter." or "Save this document please." For lon
 
 Set `vision_model` in the file, and `vision_base_url` if the model is on another server. Then remove `speculate: false`.
 
-- The gateway asks every model for coordinates from 0 to 1000, except `claude-*` and `deepseek*`, which give pixels. Qwen3-VL uses 0 to 1000. Qwen2.5-VL uses pixels, and no setting changes what the gateway asks for.
+- The gateway asks every model for coordinates from 0 to 1000, except `claude-*`, `deepseek*` and `kimi-k3*`, which give pixels. Qwen3-VL uses 0 to 1000. Qwen2.5-VL uses pixels, and no setting changes what the gateway asks for.
 - `qwen3-vl:30b` in Ollama 0.40.25 keeps thinking with `vision_reasoning: none`. A one-word reply took 143 tokens, and some steps used all 6096 tokens without an action.
 - If the router and the vision model do not fit in memory together, Ollama unloads one to load the other.
 

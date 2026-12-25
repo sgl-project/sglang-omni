@@ -1,6 +1,7 @@
 package main
 
-// The Meetings page: a searchable list and an optional detail panel.
+// The Meetings page: the meetings by day, and one meeting opened over
+// the list (meetings_detail.go).
 
 import (
 	"strings"
@@ -10,30 +11,28 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
-const (
-	meetingListW      = 300
-	meetingDetailMinW = 520
-)
+// meetingPageMaxW is the widest the list and a meeting grow.
+const meetingPageMaxW = 860 + 2*pagePadX
 
 type meetingsLocalUI struct {
-	query   string
-	page    int
-	find    finder
-	listUI  ui.ListState
-	setOpen bool
-	delID   string
-	detail  *meetingDetailLocalUI
-	// next is the Context for the next meeting field.
-	next speechContextState
+	query  string
+	page   int
+	find   finder
+	delID  string
+	detail *meetingDetailLocalUI
+	// context is the sheet of a meeting's context (meeting_context.go).
+	context labSheetUI
 }
 
-func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActions, local *meetingsLocalUI, pageWidth float32) {
+func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActions, local *meetingsLocalUI) {
 	t := c.Theme()
+	if state.Detail != nil {
+		meetingPage(c, state, actions, local)
+		return
+	}
 	query := strings.TrimSpace(local.query)
-	var hits []int
-	if query == "" {
-		hits = make([]int, len(state.Items)+1)
-	} else {
+	hits := make([]int, len(state.Items)+1)
+	if query != "" {
 		hits = findHits(query, len(state.Items), func(index int) []string {
 			if row := state.Items[index].Meeting; row != nil {
 				return []string{row.Title, row.Snippet}
@@ -41,161 +40,139 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 			return nil
 		})
 	}
-	if local.find.advance(hits[len(state.Items)]) {
-		row, _ := rowOf(hits, local.find.cur)
-		local.listUI.ScrollIntoView(row)
-	}
+	scrollTo := -1
 	current, currentAt := rowOf(hits, local.find.cur)
-	widePageHeader(c, i18n.T("Meetings"), func() {
+	if local.find.advance(hits[len(state.Items)]) {
+		current, currentAt = rowOf(hits, local.find.cur)
+		scrollTo = current
+	}
+	topBar(c, i18n.T("Meetings"), i18n.T("Records both sides of a call, then writes the summary"), func() {
+		if state.MeetingCount == 0 && local.query == "" && local.page == 0 && !state.Active {
+			return // the empty page has Start meeting
+		}
 		if state.MeetingCount > 0 || local.query != "" || local.page > 0 {
-			if local.find.field(c, "meetings-search", &local.query, i18n.T("Search"), px(t, 240)).
-				Label(i18n.T("Search meetings")).Changed() {
-				actions.searchMeetings(local.query)
-			}
 			if hits[len(state.Items)] > 0 {
 				local.find.count(c, query, hits[len(state.Items)])
 			}
-		}
-		if state.SettingsAvailable && iconButton(c.Key("mt-settings"), icons.Tuning2, i18n.T("Meeting settings")).Shrink(0).Clicked() {
-			local.setOpen = true
-		}
-		if state.Active {
-			if primaryButton(c.Key("mt-end"), i18n.T("End meeting")).Clicked() {
-				actions.meetingFinish()
+			if local.find.field(c, "meetings-search", &local.query, i18n.T("Search meetings"), px(t, 190)).Changed() {
+				actions.searchMeetings(local.query)
 			}
-		} else {
-			if primaryButton(c.Key("mt-start"), i18n.T("Start meeting")).Clicked() {
-				actions.startMeeting()
+		}
+		if state.SettingsAvailable && iconButton(c.Key("mt-settings"), icons.LineSliders, i18n.T("Meeting settings")).Shrink(0).Clicked() {
+			actions.navigate("/settings/meetings")
+		}
+		if state.Stopped {
+			if primaryButton(c.Key("mt-keep"), i18n.T("Continue recording")).Shrink(0).Clicked() {
+				actions.keepMeetingRecording()
 			}
+		} else if state.Active {
+			if primaryButton(c.Key("mt-end"), i18n.T("Stop and save")).Shrink(0).Clicked() {
+				actions.requestMeetingFinish()
+			}
+		} else if primaryButton(c.Key("mt-start"), i18n.T("Start meeting")).Shrink(0).Clicked() {
+			actions.startMeeting()
 		}
 	})
-	pageBody(c).Children(func() {
-		if state.Error != "" {
-			ui.Column(c).Padding(0, px(t, sp6), px(t, sp3)).Shrink(0).Children(func() {
+	if state.Read && state.Error == "" && state.MeetingCount == 0 {
+		pageColumn(c).Grow(1).Children(func() {
+			meetingsEmpty(c, state, local, actions)
+		})
+		return
+	}
+	pageScroll(c, "meetings-scroll").Grow(1).MinHeight(0).Children(func() {
+		pageColumn(c).MaxWidth(px(t, meetingPageMaxW)).Gap(px(t, 14)).Children(func() {
+			if state.Error != "" {
 				notice(c, "mt-err", noticeError, i18n.T("Could not read the meetings."), state.Error, func() {
 					if ghostButton(c.Key("mt-retry"), i18n.T("Try again")).Clicked() {
 						actions.loadMeetings()
 					}
 				}, nil)
-			})
-		}
-		split := pageWidth-px(t, meetingListW) >= px(t, meetingDetailMinW)
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			if state.Detail == nil || split {
-				column := ui.Column(c).MinWidth(0)
-				if state.Detail != nil {
-					column = column.Width(px(t, meetingListW)).Shrink(0)
-				} else {
-					column = column.Grow(1)
+			}
+			meetingContextRow(c, i18n.T("Context for the next meeting"), i18n.T("Context for the next meeting"), i18n.T("Topic, names and terms to listen for"), state.NextContext, func() { local.context.edit(nextMeetingContextID) })
+			for from := 0; from < len(state.Items); {
+				to := from + 1
+				for to < len(state.Items) && state.Items[to].Meeting != nil {
+					to++
 				}
-				column.Children(func() {
-					if !state.Active { // the meeting that records has taken it
-						meetingNextContext(c, state.NextContext, actions, &local.next)
-					}
-					meetingsList(c, state, actions, local, query, current, currentAt)
+				ui.Column(c.Key(state.Items[from].Key)).Shrink(0).Children(func() {
+					listTitle(c, state.Items[from].Heading)
+					groupCard(c).Padding(px(t, sp1)).Children(func() {
+						for index := from + 1; index < to; index++ {
+							at := -1
+							if index == current {
+								at = currentAt
+							}
+							row := meetingRow(c, state.Items[index].Meeting, query, at, actions)
+							if index == scrollTo {
+								row.ScrollIntoView()
+							}
+						}
+					})
 				})
+				from = to
 			}
-			if state.Detail != nil {
-				if split {
-					ui.Box(c).Width(1).Background(tok(t).Line).Shrink(0)
-				}
-				meetingDetailSection(c, *state.Detail, actions, local)
+			if local.page > 0 || state.HasMore {
+				meetingsPager(c, state, actions, local)
 			}
 		})
 	})
 }
 
-// meetingNextContext is the context the next meeting starts with.
-func meetingNextContext(c *ui.Context, saved string, actions meetingsActions, field *speechContextState) {
-	t := c.Theme()
-	title := i18n.T("Context for the next meeting")
-	ui.Column(c).Padding(0, px(t, sp6), px(t, sp3)).Gap(px(t, sp1)).Shrink(0).Children(func() {
-		ui.Text(c, title).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(tok(t).Text3)
-		actions.autosaveNextMeetingContext(meetingContextField(c, "mt-next-context", title, saved, field))
-	})
-}
-
-func meetingsList(c *ui.Context, state *meetingsViewState, actions meetingsActions, local *meetingsLocalUI, query string, current, currentAt int) {
-	t := c.Theme()
-	switch {
-	case !state.Read:
-	case state.MeetingCount == 0:
-		meetingsEmpty(c, local, actions)
-	default:
-		ui.List(c.Key("meetings-list"), &local.listUI, len(state.Items)).Grow(1).MinHeight(0).Gap(px(t, 2)).Padding(0, 0, px(t, sp2)).
-			ItemKey(func(index int) any { return state.Items[index].Key }).Rows(func(row ui.ListRow) {
-			item := state.Items[row.Index]
-			if item.Meeting != nil {
-				at := -1
-				if row.Index == current {
-					at = currentAt
-				}
-				meetingRow(c, item.Meeting, query, at, actions)
-			} else {
-				ui.Text(c, item.Heading).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(tok(t).Text3).
-					Padding(px(t, sp4), px(t, sp6), px(t, sp1))
-			}
-		})
-		if local.page > 0 || state.HasMore {
-			meetingsPager(c, state, actions, local)
-		}
-	}
-}
-
-func meetingsEmpty(c *ui.Context, local *meetingsLocalUI, actions meetingsActions) {
+func meetingsEmpty(c *ui.Context, state *meetingsViewState, local *meetingsLocalUI, actions meetingsActions) {
 	if query := strings.TrimSpace(local.query); query != "" {
-		emptyState(c, icons.Magnifer, i18n.T("Nothing matches “%s”", query),
-			i18n.T("Try another search, or clear the field to see every meeting."), func() {
-				if ghostButton(c.Key("meetings-clear"), i18n.T("Clear search")).Clicked() {
-					actions.searchMeetings("")
-				}
-			})
+		emptyState(c, icons.LineSearch, i18n.T("Nothing matches “%s”", query), "", func() {
+			if ghostButton(c.Key("meetings-clear"), i18n.T("Clear search")).Clicked() {
+				actions.searchMeetings("")
+			}
+		})
 		return
 	}
-	emptyState(c, meetingIcon, i18n.T("No meetings yet."),
-		i18n.T("Start a meeting to record your microphone and, when supported, audio from other apps."), nil)
+	emptyState(c, icons.LinePeople, i18n.T("No meetings yet"), i18n.T("Start one before your next call. You get a live transcript of both sides, then the summary."), func() {
+		if state.Active {
+			return
+		}
+		if primaryButton(c.Key("mt-start"), i18n.T("Start meeting")).Clicked() {
+			actions.startMeeting()
+		}
+	})
 }
 
-func meetingRow(c *ui.Context, row *meetingRowViewState, query string, at int, actions meetingsActions) {
+// meetingRow is a meeting: its title, then when and how long, or while searching the line that matched.
+func meetingRow(c *ui.Context, row *meetingRowViewState, query string, at int, actions meetingsActions) ui.Element {
 	t := c.Theme()
-	colors := tok(t)
-	button := ui.ButtonBase(c.Key("mt-row-"+row.ID)).Padding(px(t, sp3), px(t, sp3)).Margin(0, px(t, sp4)).Radius(px(t, radiusControl)).
-		Label(row.Title).Gap(px(t, sp2)).AlignItems(ui.Start)
-	switch {
-	case row.Selected:
-		button.Background(colors.Pressed)
-	case button.Hovered():
-		button.Background(colors.Hover)
+	k := tok(t)
+	meta := row.ClockText
+	if row.StoppedText != "" {
+		meta = row.StoppedText
+	} else if row.DurationText != "" {
+		meta = i18n.T("%s, %s", meta, row.DurationText)
 	}
-	if button.Clicked() {
-		if row.Selected {
-			actions.closeMeetingDetail()
-		} else {
-			actions.openMeetingDetail(row.ID)
-		}
+	if row.SpeakersText != "" {
+		meta = i18n.T("%s, %s", meta, row.SpeakersText)
 	}
-	button.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, sp1)).Children(func() {
-			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-				markedText(c, row.Title, query, curIn(at, 0)).FontSize(px(t, fsBody+1)).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-				if row.StatusLabel != "" {
-					tagChip(c, row.StatusLabel)
-				}
-				ui.Text(c, row.ClockText).FontSize(px(t, fsCaption)).TextColor(colors.Text3).SingleLine().Shrink(0)
-			})
-			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-				markedText(c, row.Snippet, query, curIn(at, len(findFolded(row.Title, query)))).FontSize(px(t, fsCaption)).TextColor(colors.Text2).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-				if row.DurationText != "" {
-					ui.Text(c, row.DurationText).FontSize(px(t, fsCaption)).TextColor(colors.Text3).SingleLine().Shrink(0)
+	return listRow(c, "mt-row-"+row.ID, false, func() { actions.openMeetingDetail(row.ID) }, func() {
+		ui.Icon(c, meetingModeIcon(row.ModeCode).Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Ink(.55)).Shrink(0)
+		rowText(c).Grow(1).Children(func() {
+			markedText(c, row.Title, query, curIn(at, 0)).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0)
+			ui.Row(c).Gap(px(t, 6)).MinWidth(0).Children(func() {
+				caption(c, meta).TextColor(k.Ink(.55)).SingleLine().Shrink(0)
+				if query != "" && row.Snippet != "" {
+					markedText(c, row.Snippet, query, curIn(at, len(findFolded(row.Title, query)))).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
 				}
 			})
 		})
-	})
+		switch {
+		case row.Recording:
+			tintChip(c, row.StatusLabel, k.Danger)
+		case row.StatusLabel != "":
+			tagChip(c, row.StatusLabel).TextColor(k.Warning).Background(k.Ink(.08))
+		}
+	}, nil)
 }
 
 func meetingsPager(c *ui.Context, state *meetingsViewState, actions meetingsActions, local *meetingsLocalUI) {
 	t := c.Theme()
-	ui.Row(c).Padding(0, px(t, sp6), px(t, sp3)).Gap(px(t, sp2)).AlignItems(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
+	ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
 		if ghostButton(c.Key("mt-page-prev"), i18n.T("Previous page")).Disabled(local.page == 0).Clicked() {
 			actions.showMeetingsPage(local.page - 1)
 		}

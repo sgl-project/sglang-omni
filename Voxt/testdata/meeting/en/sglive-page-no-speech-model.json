@@ -1,0 +1,23 @@
+{
+  "name": "sglive-page-no-speech-model",
+  "kind": "sglive-page",
+  "sglive_page": {
+    "status": "SGLive is closed.",
+    "problem": "SGLive needs a speech model to hear you. Download one, or set up an online service, in Settings › AI and speech.",
+    "first": {
+      "label": "Open AI and speech",
+      "action": "models"
+    },
+    "key": {
+      "id": "sglive/0",
+      "label": "SGLive",
+      "text": "Not set"
+    },
+    "model": "OpenAI · gpt-4.1",
+    "examples": [
+      "“Open Safari and look up the weather in Paris.”",
+      "“Create a note with three ideas for dinner.”",
+      "“Open the newest PDF in my Downloads folder.”"
+    ]
+  }
+}

@@ -96,7 +96,7 @@ func TestBoxSelectionUsesCollapsibleTextBlock(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: selection, SelectionVia: "copy"})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	if !hasExact(tt, "Selected text · 45 chars") || !has(tt, "Show all") || has(tt, "third line") || has(tt, "fourth line") {
+	if !hasExact(tt, "Selected text, 8 words") || !has(tt, "Show all") || has(tt, "third line") || has(tt, "fourth line") {
 		t.Fatalf("collapsed selection texts %q", firstTexts(tt))
 	}
 	click(t, tt, "Show all")
@@ -159,6 +159,8 @@ func TestBoxShortSelectionCanBeRemoved(t *testing.T) {
 		snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: selection})
 		tt := hudTester(a.boxView, boxWinW, boxWinH)
 		frames(tt)
+		click(t, tt, "More") // the selection is taken out from the header's ⋯
+		frames(tt)
 		click(t, tt, "Remove selected text")
 		frames(tt)
 		if !a.box.selectionSuppressed || a.boxViewState().Selection != "" {
@@ -175,7 +177,7 @@ func TestBoxTwoPastedBlocksKeepTrailingEditorVisible(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: "selected first\nselected second\nselected third\nselected fourth"})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	editor, ok := tt.Find("More text for the rewrite")
+	editor, ok := tt.Find("More text for Ask")
 	if !ok || editor.H <= 0 || editor.Y < 0 || editor.Y+editor.H > boxWinH {
 		t.Fatalf("the trailing editor is clipped: bounds %+v, present %v, window height %d", editor, ok, boxWinH)
 	}
@@ -191,7 +193,7 @@ func TestBoxLimitStaysVisibleWithEarlierInputs(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: "selected first\nselected second\nselected third\nselected fourth"})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	editor, editorOK := tt.Find("More text for the rewrite")
+	editor, editorOK := tt.Find("More text for Ask")
 	limit, limitOK := tt.Find("At most 4 images")
 	if !editorOK || !limitOK || limit.Y < 0 || limit.Y+limit.H > editor.Y {
 		t.Fatalf("the image limit is clipped: limit %+v (present %v), editor %+v (present %v)", limit, limitOK, editor, editorOK)
@@ -260,7 +262,7 @@ func TestBoxShortcutStopSendsWithoutReview(t *testing.T) {
 	}, keys)
 	a.pump("the recording", func() bool { return a.box.open && a.sess.State == session.Recording })
 	a.speak()
-	a.postQueue(a.boxShortcutSend)
+	a.postQueue(func() { a.boxShortcutSend(a.box.target) })
 	a.pump("the request, with no second Enter", func() bool { return len(chat.requests()) > 0 })
 }
 
@@ -731,6 +733,8 @@ func TestAutomaticInputsCanBeRemoved(t *testing.T) {
 	if len(a.boxViewState().Thumbnails) != 0 {
 		t.Fatal("the automatic image survived removal")
 	}
+	click(t, tt, "More") // the selection is taken out from the header's ⋯
+	frames(tt)
 	click(t, tt, "Remove selected text")
 	frames(tt)
 	if a.boxViewState().Selection != "" {

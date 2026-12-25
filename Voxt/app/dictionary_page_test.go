@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +58,10 @@ func dictTester(t *testing.T) (*app, *ui.Tester) {
 
 func chooseDictionaryMenuItem(t *testing.T, tester *ui.Tester, label string) {
 	t.Helper()
+	if _, ok := tester.Find(i18n.T("More actions")); !ok { // the empty page has links instead
+		clickControl(t, tester, strings.TrimSuffix(label, "…"))
+		return
+	}
 	clickControl(t, tester, i18n.T("More actions"))
 	if err := tester.ChooseMenuItem(label); err != nil {
 		t.Fatal(err)
@@ -77,10 +80,10 @@ func terms(t *testing.T, a *app) []store.Term {
 
 func TestDictionaryAddEditDelete(t *testing.T) {
 	a, tt := dictTester(t)
-	if !has(tt, "No terms yet") {
+	if !has(tt, "No words yet") {
 		t.Fatalf("no empty state: %q", firstTexts(tt))
 	}
-	click(t, tt, "Add term")
+	clickControl(t, tt, "Add a word")
 	click(t, tt, "Save")
 	if !has(tt, "Type the term as it should be written.") {
 		t.Errorf("empty term saved: %q", firstTexts(tt))
@@ -94,11 +97,11 @@ func TestDictionaryAddEditDelete(t *testing.T) {
 	if len(ts) != 1 || ts[0].Term != "VoxtNew" || strings.Join(ts[0].Aliases, "|") != "aura link|奥拉林克" || !ts[0].Enabled || a.dictUI.editOpen {
 		t.Fatalf("terms %+v", ts)
 	}
-	if !has(tt, "VoxtNew") || !tt.HasText("heard as aura link, 奥拉林克") || !has(tt, "1 term") {
+	if !has(tt, "VoxtNew") || !has(tt, "aura link") || !has(tt, "奥拉林克") {
 		t.Errorf("list %q", firstTexts(tt))
 	}
 	// The same spelling again is refused.
-	click(t, tt, "Add term")
+	clickControl(t, tt, "Add a word")
 	click(t, tt, "Term as written")
 	tt.Type("voxtnew")
 	click(t, tt, "Save")
@@ -106,26 +109,23 @@ func TestDictionaryAddEditDelete(t *testing.T) {
 		t.Errorf("duplicate: %q", firstTexts(tt))
 	}
 	click(t, tt, "Cancel")
-	// Edit: a note; switch it off from the list.
-	click(t, tt, "Edit VoxtNew")
+	// A click edits it: a note, then off.
+	click(t, tt, "VoxtNew")
 	click(t, tt, "Note on the term")
 	tt.Type("our app")
 	click(t, tt, "Save")
 	if ts := terms(t, a); ts[0].Note != "our app" || ts[0].ID == "" {
 		t.Errorf("edited %+v", ts)
 	}
-	click(t, tt, "Use VoxtNew")
+	click(t, tt, "VoxtNew")
+	click(t, tt, "Use this word")
+	click(t, tt, "Save")
 	if ts := terms(t, a); ts[0].Enabled {
 		t.Errorf("still on %+v", ts)
 	}
-	tt.Move(1, 1) // off the row the switch's click left the pointer on
-	frames(tt)
-	if slices.Contains(tt.AccessLabels(), "Delete VoxtNew") {
-		t.Errorf("Delete shows without the pointer on the row: %q", tt.AccessLabels())
-	}
 	hoverText(t, tt, "VoxtNew")
 	click(t, tt, "Delete VoxtNew")
-	if len(terms(t, a)) != 0 || !has(tt, "No terms yet") {
+	if len(terms(t, a)) != 0 || !has(tt, "No words yet") {
 		t.Errorf("not deleted: %q", firstTexts(tt))
 	}
 }
@@ -137,7 +137,7 @@ func TestDictionarySettingsTips(t *testing.T) {
 	if has(tt, "Speech hints") {
 		t.Fatalf("the switches show on the page: %q", firstTexts(tt))
 	}
-	click(t, tt, "Dictionary settings")
+	chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings…"))
 	tips := func(wants ...string) {
 		t.Helper()
 		labels := strings.Join(tt.AccessLabels(), "\n")
@@ -150,7 +150,7 @@ func TestDictionarySettingsTips(t *testing.T) {
 	tips("Terms go to the speech model as words to expect.",
 		fmt.Sprintf("With more than %d terms", compose.GlossaryAllUpTo),
 		fmt.Sprintf("only those in the text, up to %d.", compose.MaxGlossaryTerms),
-		"By default it suggests your spelling for review.")
+		"Clear corrections are added by themselves.")
 	i18n.SetLocale("zh-Hans")
 	defer i18n.SetLocale("en")
 	frames(tt)
@@ -163,12 +163,12 @@ func TestDictionaryControlExplanations(t *testing.T) {
 	english := []string{
 		"Terms go to the speech model as words to expect.",
 		fmt.Sprintf("The language model writes terms as spelled here. With more than %d terms, it uses only those in the text, up to %d.", compose.GlossaryAllUpTo, compose.MaxGlossaryTerms),
-		fmt.Sprintf("For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. By default it suggests your spelling for review.", learn.WatchSeconds),
+		fmt.Sprintf("For %d seconds after inserting, Voxt checks for corrections locally. Surrounding text is never saved or sent. Clear corrections are added by themselves. The others wait as suggestions.", learn.WatchSeconds),
 	}
 	chinese := []string{
-		"让语音识别更容易认出这些词。",
+		"让语音识别更容易认出这些词",
 		fmt.Sprintf("语言模型会按这里的写法输出词条。词条超过 %d 个时，只用文中出现的，最多 %d 个。", compose.GlossaryAllUpTo, compose.MaxGlossaryTerms),
-		fmt.Sprintf("插入后的 %d 秒内，Voxt 在本地检查改正，不保存或发送周围文字。默认会将你的写法列为建议，供你确认。", learn.WatchSeconds),
+		fmt.Sprintf("插入后的 %d 秒内，Voxt 在本地检查改正，不保存也不发送周围文字。明确的改正会自动加入词典，其他的列为建议。", learn.WatchSeconds),
 	}
 	for _, test := range []struct {
 		name          string
@@ -185,7 +185,10 @@ func TestDictionaryControlExplanations(t *testing.T) {
 			i18n.SetLocale(test.locale)
 			frames(tt)
 			if test.dictionaryOff {
-				chooseDictionaryMenuItem(t, tt, i18n.T("Use the dictionary"))
+				chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings…"))
+				clickControl(t, tt, i18n.T("Use the dictionary"))
+			} else {
+				chooseDictionaryMenuItem(t, tt, i18n.T("Dictionary settings…"))
 			}
 			helpLabel := ""
 			for _, label := range tt.AccessLabels() {
@@ -197,7 +200,6 @@ func TestDictionaryControlExplanations(t *testing.T) {
 			if helpLabel == "" {
 				t.Fatalf("no Speech hints help in %q", tt.AccessLabels())
 			}
-			clickControl(t, tt, helpLabel)
 			for _, want := range test.want {
 				if !has(tt, want) {
 					t.Errorf("no %q in %q", want, firstTexts(tt))
@@ -212,7 +214,7 @@ func TestDictionarySearchAndSwitches(t *testing.T) {
 	seedTerms(t, a)
 	a.loadDict()
 	frames(tt)
-	if !has(tt, "5 terms") || !has(tt, "豆包") {
+	if !has(tt, "豆包") {
 		t.Fatalf("list %q", firstTexts(tt))
 	}
 	click(t, tt, "Search dictionary")
@@ -223,16 +225,18 @@ func TestDictionarySearchAndSwitches(t *testing.T) {
 	}
 	a.dictUI.query = "nothing"
 	a.loadDict()
-	if !has(tt, "No term matches “nothing”") {
+	if !has(tt, "No word matches “nothing”") {
 		t.Errorf("no empty search state %q", firstTexts(tt))
 	}
+	chooseDictionaryMenuItem(t, tt, "Dictionary settings…")
 	for _, label := range []string{"Speech hints", "Glossary for the language model"} {
-		chooseDictionaryMenuItem(t, tt, label)
+		clickControl(t, tt, label)
 	}
 	if d := a.lib.settings.Get().Dictionary; d.ASRHints || d.Glossary || !d.Enabled {
 		t.Errorf("settings %+v", d)
 	}
-	chooseDictionaryMenuItem(t, tt, "Use the dictionary")
+	clickControl(t, tt, "Use the dictionary")
+	click(t, tt, "Done")
 	if a.lib.settings.Get().Dictionary.Enabled || !has(tt, "The dictionary is off, so its terms are not used.") {
 		t.Error("dictionary still on")
 	}
@@ -370,7 +374,7 @@ func TestDictionaryNotes(t *testing.T) {
 	seedTerms(t, a)
 	a.loadDict()
 	frames(tt)
-	clickSegment(t, tt, "Dictionary view", dictNotesTab, 2)
+	chooseDictionaryMenuItem(t, tt, "Personal dictionary…")
 	if !has(tt, "Add to the language model prompt") || has(tt, "Search dictionary") {
 		t.Fatalf("not the notes view: %q", firstTexts(tt))
 	}

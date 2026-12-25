@@ -3,7 +3,6 @@ package main
 import (
 	"slices"
 
-	"github.com/hehehai/actnowkit/shortcuts"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -11,17 +10,22 @@ import (
 )
 
 type settingsShortcutRowViewState struct {
-	Feature            string   `json:"feature"`
-	Index              int      `json:"index"`
-	Path               string   `json:"path"`
-	Title              string   `json:"title"`
-	PageTitle          string   `json:"page_title"`
-	Icon               string   `json:"icon"`
-	KeyText            string   `json:"key_text"`
-	TriggerText        string   `json:"trigger_text"`
-	HasShortcut        bool     `json:"has_shortcut"`
-	NeedsAccessibility bool     `json:"needs_accessibility"`
-	Problems           []string `json:"problems"`
+	Feature        string             `json:"feature"`
+	Index          int                `json:"index"`
+	WhileRecording bool               `json:"while_recording"` // a key for while you record, not a feature's own
+	Title          string             `json:"title"`
+	Icon           string             `json:"icon"`
+	KeyText        string             `json:"key_text"`
+	TriggerText    string             `json:"trigger_text"`
+	Triggered      bool               `json:"triggered,omitempty"` // pressed twice or held, not tapped
+	Trigger        int                `json:"trigger"`
+	Triggers       bool               `json:"triggers,omitempty"` // how it is pressed can be changed
+	Key            keyButtonViewState `json:"key"`
+	// Second is the same button under Second keys and press style.
+	Second             keyButtonViewState `json:"second"`
+	HasShortcut        bool               `json:"has_shortcut"`
+	NeedsAccessibility bool               `json:"needs_accessibility"`
+	Problems           []string           `json:"problems"`
 }
 
 type shortcutPresetOptionViewState struct {
@@ -44,41 +48,48 @@ type settingsShortcutsViewState struct {
 	ReturnFinishes         bool                           `json:"return_finishes"`
 	Preset                 shortcutPresetPickerViewState  `json:"preset"`
 	Rows                   []settingsShortcutRowViewState `json:"rows"`
+	// Added are the buttons of each feature's next shortcut, by feature.
+	Added map[string]keyButtonViewState `json:"added"`
 }
 
 type settingsShortcutsStateInput struct {
 	Features               settings.Features
-	FamilyConflicts        []shortcuts.Conflict
 	AccessibilityInstalled bool
+	Recording              keyRecording
 }
 
 func buildSettingsShortcutsViewState(translator *i18n.Translator, input settingsShortcutsStateInput) settingsShortcutsViewState {
 	state := settingsShortcutsViewState{
+		Added:                  map[string]keyButtonViewState{},
 		AccessibilityInstalled: input.AccessibilityInstalled,
 		NoTapNotice:            translator.T("Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.", uitext.HotkeyText("Control+Option+Space")),
 		StrictShortcuts:        input.Features.StrictShortcuts,
 		ReturnFinishes:         input.Features.ReturnFinishes,
 		Preset:                 buildShortcutPresetPickerViewState(translator, input.Features, input.AccessibilityInstalled, false),
 	}
-	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.PasteLast, hotkey.CancelID, hotkey.Note) {
-		if input.Features.IsHidden(feature) || (feature == hotkey.Note && input.Features.IsHidden(settings.HideNotes)) {
+	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.PasteLast, hotkey.CancelID) {
+		if feature == hotkey.Note && input.Features.IsHidden(settings.HideNotes) || feature == hotkey.Meeting && input.Features.IsHidden(settings.HideMeetings) ||
+			feature == hotkey.Task && !input.Features.TasksOn || feature == hotkey.SGLive && !input.Features.SGLive.On {
 			continue
 		}
 		bindings := hotkey.HotkeysOf(input.Features, feature)
 		problems := uitext.HotkeyProblemsFor(translator, input.Features, feature)
 		if len(bindings) == 0 {
-			state.Rows = append(state.Rows, buildSettingsShortcutRow(translator, feature, 0, nil, nil))
+			state.Rows = append(state.Rows, buildSettingsShortcutRow(translator, feature, 0, nil, nil, input.Recording))
 			continue
 		}
 		for index := range bindings {
-			lines := append(slices.Clone(problems[index]), conflictLinesFor(translator, input.FamilyConflicts, feature, index)...)
-			state.Rows = append(state.Rows, buildSettingsShortcutRow(translator, feature, index, &bindings[index], lines))
+			state.Rows = append(state.Rows, buildSettingsShortcutRow(translator, feature, index, &bindings[index], problems[index], input.Recording))
 		}
+	}
+	for _, feature := range hotkey.Features {
+		id := hotkey.ID(feature, len(hotkey.HotkeysOf(input.Features, feature))) + "/new"
+		state.Added[feature] = buildKeyButtonViewState(translator, input.Recording, id, uitext.FeatureTitleFor(translator, feature), "")
 	}
 	return state
 }
 
-func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index int, binding *settings.Hotkey, problems []string) settingsShortcutRowViewState {
+func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index int, binding *settings.Hotkey, problems []string, recording keyRecording) settingsShortcutRowViewState {
 	icon := "transcribe"
 	switch feature {
 	case hotkey.Translate:
@@ -92,24 +103,37 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 	case hotkey.Note:
 		icon = "note"
 	}
-	pageFeature := feature
-	if feature == hotkey.PasteLast || feature == hotkey.CancelID {
-		pageFeature = hotkey.Transcribe
-	}
 	row := settingsShortcutRowViewState{
-		Feature: feature, Index: index, Path: featurePath(feature),
-		Title: uitext.FeatureTitleFor(translator, feature), PageTitle: uitext.FeatureTitleFor(translator, pageFeature),
-		Icon: icon, KeyText: translator.T("None"), Problems: problems,
+		Feature: feature, Index: index, WhileRecording: feature == hotkey.PasteLast || feature == hotkey.CancelID,
+		Title: uitext.FeatureTitleFor(translator, feature),
+		Icon:  icon, KeyText: translator.T("Not set"), Problems: problems,
 	}
+	switch feature {
+	case hotkey.Note:
+		row.Title = translator.T("Save a note")
+	case hotkey.Meeting:
+		row.Title = translator.T("Start or end a meeting")
+	case hotkey.Task:
+		row.Title = translator.T("Speak a task")
+	case hotkey.CancelID:
+		row.Title = translator.T("Cancel")
+	}
+	if binding != nil {
+		row.KeyText = uitext.HotkeyTextFor(translator, binding.Keys)
+	}
+	id := hotkey.ID(feature, index)
+	row.Key = buildKeyButtonViewState(translator, recording, id, row.Title, row.KeyText)
+	row.Second = buildKeyButtonViewState(translator, recording, id+"/second", translator.T("Shortcut %d", index+1)+": "+row.Title, row.KeyText)
 	if binding == nil {
 		return row
 	}
 	row.HasShortcut = true
-	row.KeyText = uitext.HotkeyTextFor(translator, binding.Keys)
 	trigger := binding.Trigger
-	if feature == hotkey.PasteLast || feature == hotkey.CancelID || feature == hotkey.Note {
+	if feature != hotkey.Meeting && feature != hotkey.Task && !slices.Contains(hotkey.Features, feature) {
 		trigger = settings.TriggerTap
 	}
+	row.Trigger, row.Triggers = triggerIndex(trigger), feature == hotkey.Task || slices.Contains(hotkey.Features, feature)
+	row.Triggered = trigger != "" && trigger != settings.TriggerTap
 	row.TriggerText = uitext.TriggerTextFor(translator, trigger)
 	row.NeedsAccessibility = feature == hotkey.CancelID || hotkey.NeedsTap(*binding)
 	return row
@@ -141,7 +165,7 @@ func presetAboutFor(translator *i18n.Translator, preset string) string {
 	case settings.PresetCommand:
 		return translator.T("%s combination: %s only, away from the letter keys. Good if you keep Option for typing.", uitext.HotkeyTextFor(translator, "RightCommand"), uitext.HotkeyTextFor(translator, "RightCommand"))
 	case settings.PresetMouseMiddle:
-		return translator.T("Middle mouse + %s: click the wheel to transcribe, double-click to rewrite. Mouse shortcuts need Accessibility.", uitext.HotkeyTextFor(translator, "Fn+Shift"))
+		return translator.T("Middle mouse + %s: click the wheel to transcribe, %s to ask. Mouse shortcuts need Accessibility.", uitext.HotkeyTextFor(translator, "Fn+Shift"), uitext.HotkeyTextFor(translator, "Fn+Control"))
 	}
 	return ""
 }
@@ -153,7 +177,7 @@ func buildShortcutPresetPickerViewState(translator *i18n.Translator, features se
 		About:    translator.T("Shortcuts you changed yourself stay as they are."),
 	}
 	if onboarding {
-		state.About = translator.T("You can change them later in Settings → Shortcuts.")
+		state.About = translator.T("You can change them later in Settings › Shortcuts.")
 	}
 	for _, preset := range settings.Presets {
 		state.Options = append(state.Options, shortcutPresetOptionViewState{
