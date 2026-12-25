@@ -13,6 +13,7 @@ import wave
 from typing import TypedDict
 from urllib.parse import unquote, urlparse
 
+import av
 import httpx
 import numpy as np
 import pybase64
@@ -48,7 +49,7 @@ def check_torchcodec_ready() -> bool:
     torchaudio 2.10+ delegates decoding to torchcodec. CPU-only torch images
     (e.g. Ascend NPU containers) may ship torchcodec wheels that cannot load
     because they link CUDA-only libraries (libnvrtc/libc10_cuda); in that case
-    audio decoding falls back to the soundfile backend.
+    audio decoding falls back to soundfile and PyAV.
     """
     global _TORCHCODEC_USABLE
     if _TORCHCODEC_USABLE is None:
@@ -67,7 +68,7 @@ def check_torchcodec_ready() -> bool:
             _TORCHCODEC_USABLE = False
             logger.warning(
                 "TorchCodec decoder is unavailable; falling back to soundfile "
-                "for audio decoding: %s",
+                "and PyAV for audio decoding: %s",
                 exc,
             )
         else:
@@ -94,10 +95,87 @@ def decode_with_soundfile(
     decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
     try:
         data, sample_rate = sf.read(decoder_source, dtype="float32", always_2d=True)
+    except (MemoryError, torch.OutOfMemoryError):
+        raise
     except Exception as exc:
         # openai_errors.py regex-matches this message to return 400, not 500.
         raise AudioDecodeError(f"Could not decode {source_name} audio input") from exc
     return torch.from_numpy(np.ascontiguousarray(data.T)), int(sample_rate)
+
+
+def decode_with_pyav(
+    source: str | bytes | io.BytesIO,
+    *,
+    source_name: str,
+) -> tuple[torch.Tensor, int]:
+    """Decode audio with PyAV when SoundFile cannot read the container format."""
+    decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
+    if isinstance(decoder_source, io.BytesIO):
+        decoder_source.seek(0)
+    else:
+        pass
+    try:
+        with av.open(decoder_source) as container:
+            audio_stream = next(
+                (stream for stream in container.streams if stream.type == "audio"),
+                None,
+            )
+            if audio_stream is None:
+                raise ValueError("No audio stream found")
+            else:
+                pass
+            sample_rate = audio_stream.rate
+            frames: list[NDArray[np.float32]] = []
+            for frame in container.decode(audio_stream):
+                samples = frame.to_ndarray()
+                channels = len(frame.layout.channels)
+                if samples.size == 0 or channels == 0:
+                    continue
+                else:
+                    pass
+                if np.issubdtype(samples.dtype, np.unsignedinteger):
+                    midpoint = (np.iinfo(samples.dtype).max + 1) / 2
+                    samples = (samples.astype(np.float32) - midpoint) / midpoint
+                elif np.issubdtype(samples.dtype, np.signedinteger):
+                    full_scale = -float(np.iinfo(samples.dtype).min)
+                    samples = samples.astype(np.float32) / full_scale
+                else:
+                    samples = samples.astype(np.float32, copy=False)
+                # Planar frames are (channels, samples); packed frames interleave channels in one row.
+                if frame.format.is_planar:
+                    samples = samples.reshape(channels, -1)
+                else:
+                    samples = samples.reshape(-1, channels).T
+                if frame.sample_rate:
+                    sample_rate = frame.sample_rate
+                else:
+                    pass
+                frames.append(samples)
+        if not frames or not sample_rate:
+            raise ValueError("No audio frames decoded")
+        else:
+            pass
+        waveform = np.ascontiguousarray(
+            np.concatenate(frames, axis=1), dtype=np.float32
+        )
+    except (MemoryError, torch.OutOfMemoryError):
+        raise
+    except Exception as exc:
+        # openai_errors.py regex-matches this message to return 400, not 500.
+        raise AudioDecodeError(f"Could not decode {source_name} audio input") from exc
+    return torch.from_numpy(waveform), int(sample_rate)
+
+
+def decode_without_torchcodec(
+    source: bytes | str,
+    *,
+    source_name: str,
+) -> tuple[torch.Tensor, int]:
+    """Decode audio with SoundFile first, then PyAV for containers libsndfile rejects."""
+    try:
+        return decode_with_soundfile(source, source_name=source_name)
+    except AudioDecodeError:
+        return decode_with_pyav(source, source_name=source_name)
 
 
 def has_operational_decoder_cause(exc: BaseException) -> bool:
@@ -118,11 +196,6 @@ def has_operational_decoder_cause(exc: BaseException) -> bool:
 
 
 def is_invalid_audio_source(source: bytes | str) -> bool:
-    try:
-        import av
-    except (ImportError, RuntimeError):
-        return False
-
     candidate = io.BytesIO(source) if isinstance(source, bytes) else source
     try:
         container = av.open(candidate)
@@ -156,11 +229,11 @@ def is_invalid_audio_source(source: bytes | str) -> bool:
 def load_with_torchaudio(
     source: bytes | str, *, source_name: str
 ) -> tuple[torch.Tensor, int]:
-    decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
     if not check_torchcodec_ready():
-        return decode_with_soundfile(decoder_source, source_name=source_name)
+        return decode_without_torchcodec(source, source_name=source_name)
     else:
         pass
+    decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
     try:
         # Function-scoped import so torchaudio is resolved from sys.modules at
         # call time (upstream stages.py did the same, and unit tests rely on
@@ -169,7 +242,7 @@ def load_with_torchaudio(
 
         return _torchaudio.load(decoder_source)
     except ImportError:
-        return decode_with_soundfile(decoder_source, source_name=source_name)
+        return decode_without_torchcodec(source, source_name=source_name)
     except (MemoryError, torch.OutOfMemoryError):
         raise
     except RuntimeError as exc:

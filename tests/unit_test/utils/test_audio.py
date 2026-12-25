@@ -10,6 +10,7 @@ import wave
 from pathlib import Path
 from types import ModuleType
 
+import av
 import numpy as np
 import pybase64
 import pytest
@@ -94,6 +95,178 @@ def test_load_audio_falls_back_when_torchcodec_is_unavailable(monkeypatch) -> No
     samples = load_audio(wav_bytes(), mono=False)
 
     assert samples.shape == (1, 1600)
+
+
+def m4a_bytes(
+    sample_rate: int = 16000,
+    num_channels: int = 1,
+    duration_s: float = 0.5,
+) -> bytes:
+    num_samples = int(sample_rate * duration_s)
+    t = np.arange(num_samples, dtype=np.float32) / sample_rate
+    left = (0.5 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
+    if num_channels == 1:
+        layout = "mono"
+        planar = left.reshape(1, -1)
+    elif num_channels == 2:
+        layout = "stereo"
+        right = (0.25 * np.cos(2 * np.pi * 660.0 * t)).astype(np.float32)
+        planar = np.stack([left, right])
+    else:
+        raise ValueError(f"Unsupported channel count: {num_channels}")
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as container:
+        audio_stream = container.add_stream("aac", rate=sample_rate)
+        audio_stream.layout = layout
+        frame = av.AudioFrame.from_ndarray(planar, format="fltp", layout=layout)
+        frame.sample_rate = sample_rate
+        for packet in audio_stream.encode(frame):
+            container.mux(packet)
+        for packet in audio_stream.encode():
+            container.mux(packet)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("source_kind", ["bytes", "path"])
+@pytest.mark.parametrize("mono", [True, False])
+def test_load_audio_falls_back_to_pyav_for_m4a_when_torchcodec_is_unavailable(
+    monkeypatch,
+    tmp_path: Path,
+    source_kind: str,
+    mono: bool,
+) -> None:
+    """Valid M4A uploads failed with AudioDecodeError when TorchCodec was unavailable because libsndfile cannot read MP4/AAC containers."""
+    clip = m4a_bytes(sample_rate=44100, num_channels=2, duration_s=0.5)
+    with pytest.raises(sf.LibsndfileError):
+        sf.read(io.BytesIO(clip))
+
+    def fail_torchaudio_load(source):
+        raise AssertionError("torchaudio.load must not be called without TorchCodec")
+
+    monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: False)
+    monkeypatch.setattr(audio.torchaudio, "load", fail_torchaudio_load)
+    if source_kind == "path":
+        clip_path = tmp_path / "upload.m4a"
+        clip_path.write_bytes(clip)
+        source: bytes | str = str(clip_path)
+    else:
+        source = clip
+
+    samples = load_audio(source, source_name="Qwen3-ASR", mono=mono)
+
+    assert samples.dtype == np.float32
+    assert np.isfinite(samples).all()
+    if mono:
+        assert samples.ndim == 1
+        assert 7500 <= samples.shape[0] <= 10500
+        assert float(np.max(np.abs(samples))) > 0.2
+    else:
+        assert samples.ndim == 2
+        assert samples.shape[0] == 2
+        assert 7500 <= samples.shape[1] <= 10500
+        left_rms = float(np.sqrt(np.mean(samples[0] ** 2)))
+        right_rms = float(np.sqrt(np.mean(samples[1] ** 2)))
+        assert left_rms > 0.25
+        assert 0.1 < right_rms < left_rms
+
+
+def test_load_audio_falls_back_to_pyav_for_m4a_when_torchaudio_import_fails(
+    monkeypatch,
+) -> None:
+    """M4A decoding must also fall back to PyAV when importing torchaudio raises ImportError."""
+    clip = m4a_bytes(sample_rate=16000, num_channels=1, duration_s=0.5)
+    monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: True)
+    monkeypatch.setitem(sys.modules, "torchaudio", None)
+
+    samples = load_audio(clip, source_name="Qwen3-ASR", target_sample_rate=16000)
+
+    assert samples.ndim == 1
+    assert samples.dtype == np.float32
+    assert 7500 <= samples.shape[0] <= 10500
+    assert float(np.max(np.abs(samples))) > 0.3
+
+
+def test_load_audio_pyav_fallback_preserves_packed_stereo_channels(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Packed multi-channel PCM streams decoded via PyAV must preserve channel assignment and amplitude."""
+    sample_rate = 16000
+    num_samples = 1600
+    values = np.tile([0.25, -0.125], (num_samples, 1))
+    packed = (values * 32768).astype(np.int16).reshape(1, -1)
+    mkv_path = tmp_path / "packed_stereo.mkv"
+    with av.open(str(mkv_path), mode="w") as container:
+        stream = container.add_stream("pcm_s16le", rate=sample_rate)
+        stream.layout = "stereo"
+        frame = av.AudioFrame.from_ndarray(packed, format="s16", layout="stereo")
+        frame.sample_rate = sample_rate
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    with pytest.raises(sf.LibsndfileError):
+        sf.read(str(mkv_path))
+    monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: False)
+
+    samples = load_audio(str(mkv_path), target_sample_rate=sample_rate, mono=False)
+
+    assert samples.shape == (2, num_samples)
+    assert samples.dtype == np.float32
+    np.testing.assert_allclose(samples[0], 0.25, atol=1e-7)
+    np.testing.assert_allclose(samples[1], -0.125, atol=1e-7)
+
+
+@pytest.mark.parametrize(
+    "case_name", ["random_bytes", "truncated_m4a", "video_only_mp4", "missing_path"]
+)
+def test_load_audio_fallback_rejects_invalid_and_audio_less_inputs(
+    monkeypatch, tmp_path: Path, case_name: str
+) -> None:
+    """Genuinely corrupt, missing, or audio-less inputs must still raise AudioDecodeError when TorchCodec is unavailable."""
+    monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: False)
+    if case_name == "random_bytes":
+        source: bytes | str = b"not audio data"
+    elif case_name == "truncated_m4a":
+        source = m4a_bytes(sample_rate=16000, num_channels=1, duration_s=0.25)[:64]
+    elif case_name == "video_only_mp4":
+        video_path = tmp_path / "silent.mp4"
+        with av.open(str(video_path), mode="w") as container:
+            stream = container.add_stream("mpeg4", rate=25)
+            stream.width = 16
+            stream.height = 16
+            stream.pix_fmt = "yuv420p"
+            frame = av.VideoFrame.from_ndarray(
+                np.zeros((16, 16, 3), dtype=np.uint8), format="rgb24"
+            )
+            for packet in stream.encode(frame):
+                container.mux(packet)
+            for packet in stream.encode():
+                container.mux(packet)
+        source = video_path.read_bytes()
+    elif case_name == "missing_path":
+        source = str(tmp_path / "missing.m4a")
+    else:
+        raise ValueError(f"Unknown case: {case_name}")
+
+    with pytest.raises(
+        AudioDecodeError, match=r"^Could not decode Qwen3-ASR audio input$"
+    ) as exc_info:
+        load_audio(source, source_name="Qwen3-ASR")
+
+    assert exc_info.value.__cause__ is not None
+
+
+def test_load_audio_pyav_fallback_preserves_memory_error(monkeypatch) -> None:
+    """Operational MemoryError in the PyAV fallback must not be reclassified as AudioDecodeError."""
+
+    def raise_memory_error(*args, **kwargs):
+        raise MemoryError("pyav out of memory")
+
+    monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: False)
+    monkeypatch.setattr(audio.av, "open", raise_memory_error)
+
+    with pytest.raises(MemoryError, match="pyav out of memory"):
+        load_audio(b"not-wav", source_name="Qwen3-ASR")
 
 
 def test_load_audio_soundfile_fallback_error_matches_bad_request_pattern(
