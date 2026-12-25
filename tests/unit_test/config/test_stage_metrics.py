@@ -74,53 +74,34 @@ def test_stage_factory_metrics_labels(
     assert labels == expected_labels
 
 
-@pytest.mark.parametrize(
-    "custom_labels",
-    [{}, {"stage": "shared", "omni_stage": "shared", "team": "audio"}],
-    ids=["default", "custom"],
-)
-def test_engine_metrics_do_not_conflict_with_request_stage(
-    custom_labels: dict[str, str],
-) -> None:
+@pytest.mark.parametrize("use_shared", [False, True], ids=["default", "custom"])
+def test_engine_metrics_do_not_conflict_with_request_stage(use_shared: bool) -> None:
+    """Engine labels must leave stage available for the request latency histogram."""
+    stages = ("thinker", "talker")
+    shared = {"stage": "shared", "omni_stage": "shared", "team": "audio"}
+    custom_labels = shared if use_shared else {}
+    writes = {}
+    for name in stages:
+        writes[f"stages.{name}.engine.enable_metrics"] = True
+        writes[f"stages.{name}.engine.extra_metric_labels"] = custom_labels
     config = apply_engine_writes(
-        MiniCPMOSpeechPipelineConfig(model_path="openbmb/MiniCPM-o-4_5"),
-        {
-            f"stages.{stage_name}.engine.{field_name}": value
-            for stage_name in ("thinker", "talker")
-            for field_name, value in (
-                ("enable_metrics", True),
-                ("extra_metric_labels", custom_labels),
-            )
-        },
+        MiniCPMOSpeechPipelineConfig(model_path="openbmb/MiniCPM-o-4_5"), writes
     )
     config = apply_engine_writes(config, metrics_label_engine_writes(config))
-    registry = CollectorRegistry()
     engine_labels = [
-        config.stage_named(stage_name).engine.overrides()["extra_metric_labels"]
-        for stage_name in ("thinker", "talker")
+        config.stage_named(name).engine.overrides()["extra_metric_labels"]
+        for name in stages
     ]
-    # SGLang appends its request-phase stage label to the engine's labels.
-    histogram = Histogram(
-        "sglang:per_stage_req_latency_seconds",
-        "Request phase latency",
-        labelnames=["model_name", *engine_labels[0], "stage"],
-        registry=registry,
-    )
+
+    registry = CollectorRegistry()
+    metric = "sglang:per_stage_req_latency_seconds"
+    label_names = ["model_name", *engine_labels[0], "stage"]
+    histogram = Histogram(metric, "Phase latency", label_names, registry=registry)
+    request_labels = {"model_name": config.model_path, "stage": "prefill_forward"}
     for labels in engine_labels:
-        histogram.labels(
-            model_name=config.model_path, **labels, stage="prefill_forward"
-        ).observe(0.01)
-    for stage_name in ("thinker", "talker"):
-        expected_labels = {
-            "model_name": config.model_path,
-            "omni_stage": stage_name,
-            "stage": "prefill_forward",
-        }
-        if custom_labels:
-            expected_labels["team"] = "audio"
-        assert (
-            registry.get_sample_value(
-                "sglang:per_stage_req_latency_seconds_count", expected_labels
-            )
-            == 1
-        )
+        histogram.labels(**request_labels, **labels).observe(0.01)
+
+    retained = {"team": "audio"} if use_shared else {}
+    for name in stages:
+        expected = {**request_labels, **retained, "omni_stage": name}
+        assert registry.get_sample_value(f"{metric}_count", expected) == 1
