@@ -76,6 +76,62 @@ Try these voice commands.
 * "开始听写" … "结束听写"
 * "帮我打这场战斗" in a card game, then "这回合先防御", then "停"
 
+## Act on a live screen: the tick executor
+
+The screenshot executor works in turns: it takes a screenshot, waits for the model's reply, acts, and looks again. Whatever has to be done while it is on screen, such as answering a call that rings for a second, is over before the reply arrives.
+
+`--executor-style tick` replaces the router and the screenshot executor with a policy trained to watch the screen as video, [gui-duplex-agent-tick-r3991-it120](https://huggingface.co/gui-duplex-agent/gui-duplex-agent-tick-r3991-it120) (a Qwen3-VL-4B fine-tune):
+
+* Every 0.2 s the page's newest frame joins a window of the last 4 frames.
+* When the previous request has returned, the policy gets the request, its event log (earlier actions and short memos, with their times) and the window. Otherwise the tick is skipped, so at most one request is in flight.
+* It answers `<ANSWER>WAIT, an action or COMPLETE</ANSWER><MEMO>a note of up to 24 characters</MEMO>`. The reply is streamed, and the action runs as soon as `</ANSWER>` arrives, while the memo is still being decoded.
+* The page is a 360 x 800 phone screen with touch input, the screen the policy was trained on.
+
+Serve the policy with SGLang and start the gateway in tick style:
+
+```bash
+python -m sglang.launch_server --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
+    --served-model-name gui-duplex-agent-tick --dtype bfloat16 --mem-fraction-static 0.3 \
+    --context-length 65536 --max-running-requests 16 --host 127.0.0.1 --port 28904
+cd examples/sglive
+python -m gateway --executor-style tick --start-url "file://$PWD/testpage/call.html"
+```
+
+Every request goes to the policy word for word, so the router model is not needed. Stop words and the confirmation prompt for sensitive actions work as in the other styles. The tick style drives the browser only.
+
+To run the policy on a page without the gateway:
+
+```bash
+python -m gateway.tick "The courier will call any second now. Answer the call." \
+    --start-url testpage/call.html --base-url http://127.0.0.1:28904/v1 --out episode.json
+```
+
+`--out` writes every request with its decision latency, and `--video DIR` records the page.
+
+### Measured on SGLang
+
+DynaCU-Bench, the official protocol (49 tasks x 3 trials, scored by each page at the end of its time limit), one B200 serving the policy for 4 episodes at a time:
+
+| Metric | Value |
+| --- | --- |
+| Success | 0.52 |
+| Decision latency (request sent to decision decoded), p50 / p90 | 0.19 s / 0.27 s |
+| Decode | 3.4 ms per token (p50) |
+| Ticks skipped because a request was still running | 48% |
+
+The score is in the range of the policy's reference runs, 0.50 to 0.55. A request with its memo takes 0.26 s at the median, longer than a tick, so about every other tick is skipped; the frames of skipped ticks still reach the policy in the next window.
+
+### Side by side with the turn-based executor
+
+`examples/sglive/bench/tick_vs_turn.py` plays a test page twice per seed at the same moment, once with the tick policy and once with the turn-based screenshot executor, scores both by the page and records them. `--video` puts a pair side by side in `OUT/side_by_side.mp4`:
+
+```bash
+cd examples/sglive
+python bench/tick_vs_turn.py --tick-url http://127.0.0.1:28904/v1 --turn-url http://127.0.0.1:30001/v1 \
+    --turn-model Qwen/Qwen3.8-27B --page call --show 0.5 0.8 1.2 2 --budget 10 \
+    --out results/tick_vs_turn --video
+```
+
 ## Measured results
 
 Recorded or synthesized speech, one H200 serving the ASR and router, gateway on a laptop behind an SSH tunnel that adds

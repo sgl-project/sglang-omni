@@ -10,7 +10,7 @@ from contextlib import suppress
 
 import httpx
 from gateway.executor.executor import Executor
-from gateway.executor.options import VIEWPORT
+from gateway.executor.options import STYLE, VIEWPORT
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.requests import is_own_server
 from gateway.executor.tabs import Tabs
@@ -60,7 +60,11 @@ async def warm_models(gateway, vocabulary: str) -> str:
     vision = gateway.make_executor(True, no_events, never)
     vision.tabs = NoScreen([])
     # Note (Jiaxin Deng): asked before the first request, which would count as load on a server that does both.
-    routes, looks = await is_warmable(router), await is_warmable(vision)
+    if STYLE == "tick":
+        # The first request of the tick policy is unlike those below, and it needs no router.
+        routes = looks = False
+    else:
+        routes, looks = await is_warmable(router), await is_warmable(vision)
     await gateway.models_loading(("router",) * routes + ("executor",) * looks)
     router_report = executor_report = "skipped"
     # Note (Jiaxin Deng): a server that has replied is warm, even if its reply cannot be read as an action.

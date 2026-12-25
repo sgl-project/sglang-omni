@@ -89,6 +89,12 @@ class Settings(BaseModel):
     vision_reasoning: str | None = option(
         None, "models", "reasoning_effort of the screenshot executor, for example low"
     )
+    tick_base_url: str = option(
+        "http://127.0.0.1:28904/v1", "models", "tick policy endpoint, in tick style"
+    )
+    tick_model: str = option(
+        "gui-duplex-agent-tick", "models", "tick policy model, in tick style"
+    )
     asr_base_url: str = option(
         "http://127.0.0.1:28902/v1", "models", "speech recognition endpoint"
     )
@@ -135,8 +141,10 @@ class Settings(BaseModel):
         allow_inf_nan=False,
     )
 
-    executor_style: Literal["line", "tools"] = option(
-        "line", "executor", "action lines or streamed function calls"
+    executor_style: Literal["line", "tools", "tick"] = option(
+        "line",
+        "executor",
+        "action lines, streamed function calls, or a policy that decides every 0.2 s",
     )
     max_steps: int = option(25, "executor", "most steps in one request", ge=1)
     speculate: bool = option(
@@ -197,7 +205,11 @@ class Settings(BaseModel):
     )
 
     @field_validator(
-        "executor_base_url", "vision_base_url", "asr_base_url", "tts_base_url"
+        "executor_base_url",
+        "vision_base_url",
+        "tick_base_url",
+        "asr_base_url",
+        "tts_base_url",
     )
     @classmethod
     def strip_trailing_slashes(cls, value: str) -> str:
@@ -243,9 +255,18 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def validate_client_screen(self) -> Settings:
-        if self.client_screen and self.executor_style == "tools":
-            # Tool calls neither get the list of controls nor can name one of its numbers.
+        if self.client_screen and self.executor_style != "line":
+            # Tool calls neither get the list of controls nor can name one of its numbers, and the tick policy sees only a phone page.
             raise ValueError("--client-screen requires --executor-style line")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_tick(self) -> Settings:
+        if self.desktop and self.executor_style == "tick":
+            raise ValueError(
+                "--executor-style tick drives a phone-sized browser page; leave out --desktop"
+            )
         else:
             return self
 

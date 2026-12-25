@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import websockets
+from gateway.executor.options import PREVIEW_SCALE
 from gateway.executor.requests import LOOPBACK_HOSTS, screen_upload
 from gateway.session.options import FRONT_WS
 
@@ -258,7 +259,9 @@ class Front:
             try:
                 page = self.tabs.page
                 url = page.url
-                shot = await page.screenshot(type="jpeg", quality=55, timeout=2000)
+                shot = await page.screenshot(
+                    type="jpeg", quality=55, timeout=2000, **PREVIEW_SCALE
+                )
                 if preview:
                     titles = await self.tabs.titles()
                 if self.tabs.page is not page or page.url != url:

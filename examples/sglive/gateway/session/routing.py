@@ -14,8 +14,9 @@ from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
-from gateway.executor.options import CLIENT, DESKTOP, MACOS
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import executor_headers
+from gateway.executor.tick_executor import TickExecutor
 from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
@@ -66,9 +67,14 @@ TITLE_TIMEOUT_S = 0.2
 # The page chooses its title, and a very long one would slow every routing call.
 MAX_TITLE_LENGTH = 200
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
-SPECULATE = settings.speculate
+SPECULATE = settings.speculate and STYLE != "tick"
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
+
+
+async def straight_to_the_policy() -> dict[str, str]:
+    """The route of every request in tick style, which needs no router."""
+    return {"action": "look"}
 
 
 class Routing:
@@ -357,12 +363,15 @@ class Routing:
                     "call_id": call_id,
                 }
             )
-            prompt = (
-                f"Session so far:\n{session}\n"
-                f'The user now asks: "{task_text}"\n'
-                f"(Delegated task; fix misheard names, for example {VOCABULARY}. "
-                "If the new words revise or continue an earlier request, carry on from the current state of the screen.)"
-            )
+            if STYLE == "tick":
+                prompt = task_text
+            else:
+                prompt = (
+                    f"Session so far:\n{session}\n"
+                    f'The user now asks: "{task_text}"\n'
+                    f"(Delegated task; fix misheard names, for example {VOCABULARY}. "
+                    "If the new words revise or continue an earlier request, carry on from the current state of the screen.)"
+                )
             result = await self.executor.run(prompt)
             if result is IGNORED:
                 if (
@@ -454,7 +463,8 @@ class Routing:
                 pass
             return await self.ask_user(question, executor)
 
-        executor = Executor(
+        kind = TickExecutor if vision and STYLE == "tick" else Executor
+        executor = kind(
             VISION_URL if vision else EXECUTOR_URL,
             VISION_MODEL if vision else EXECUTOR_MODEL,
             self.tabs,
@@ -795,19 +805,22 @@ class Routing:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 run = asyncio.create_task(executor.run(self.look_task(text)))
             try:
-                routing = route_request(
-                    self.http,
-                    EXECUTOR_URL,
-                    EXECUTOR_MODEL,
-                    text,
-                    self.memory.recent_lines(),
-                    await self.screen_for_router(),
-                    VOCABULARY,
-                    EXECUTOR_REASONING,
-                    is_same_window,
-                    **({"allow_progress": True} if progress is not None else {}),
-                    **({"allow_stop": True} if is_busy else {}),
-                )
+                if STYLE == "tick":
+                    routing = straight_to_the_policy()
+                else:
+                    routing = route_request(
+                        self.http,
+                        EXECUTOR_URL,
+                        EXECUTOR_MODEL,
+                        text,
+                        self.memory.recent_lines(),
+                        await self.screen_for_router(),
+                        VOCABULARY,
+                        EXECUTOR_REASONING,
+                        is_same_window,
+                        **({"allow_progress": True} if progress is not None else {}),
+                        **({"allow_stop": True} if is_busy else {}),
+                    )
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
@@ -971,6 +984,11 @@ class Routing:
                     await asyncio.gather(run, return_exceptions=True)
 
     def look_task(self, text: str) -> str:
+        if STYLE == "tick":
+            # note (luojiaxuan): the tick policy reads the request as its task, word for word.
+            return text
+        else:
+            pass
         # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
         entries = self.memory.lines()
         self.record("context_characters", len("\n".join(entries)))

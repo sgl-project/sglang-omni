@@ -108,6 +108,26 @@ SOPHON_MODE=brain python -m gateway --port 8900 \
 * The voice reaches the page at most `SOPHON_AUDIO_LEAD_S` (0.3 s) ahead of playback, so little is left to hear when the user talks over it.
 * Tests without model services: `python -m pytest tests/test_sophon.py`.
 
+## Tick executor
+
+The screenshot executor works in turns: screenshot, reply, act, look again. What appears and is gone between two screenshots never reaches it. The tick executor (`gateway/tick.py`) runs a policy trained for a live screen, [gui-duplex-agent-tick-r3991-it120](https://huggingface.co/gui-duplex-agent/gui-duplex-agent-tick-r3991-it120), a Qwen3-VL-4B fine-tune. Every 0.2 s the page's newest screencast frame joins a window of the last 4. When the previous request has returned, the policy gets the request, its event log (earlier actions and memos with their times) and the window, and answers `<ANSWER>WAIT, an action or COMPLETE</ANSWER><MEMO>a short note</MEMO>`; otherwise the tick is skipped. The reply is streamed and the action runs as soon as `</ANSWER>` arrives, while the memo is still decoding. The page is a 360 x 800 phone screen with touch input, the screen the policy was trained on.
+
+```bash
+python -m sglang.launch_server --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
+    --served-model-name gui-duplex-agent-tick --dtype bfloat16 --mem-fraction-static 0.3 \
+    --context-length 65536 --max-running-requests 16 --host 127.0.0.1 --port 28904
+python -m gateway --executor-style tick --start-url "file://$PWD/testpage/call.html"
+```
+
+Without the gateway, on any page:
+
+```bash
+python -m gateway.tick "The courier will call any second now. Answer the call." \
+    --start-url testpage/call.html --base-url http://127.0.0.1:28904/v1 --out episode.json
+```
+
+`testpage/call.html` rings `?at=` milliseconds after it loads (3000 by default) and can be answered only while the call is on screen, `?for=` milliseconds (1200). `bench/tick_vs_turn.py` plays it with the tick policy and the turn-based executor at the same time over several seeds and records them side by side; `testpage/code.html`, a sign-in code shown for a moment, is its other page.
+
 ## Desktop setup
 
 Use the gateway dependencies above. Install the additional packages for the machine you want to control. Desktop mode does not need a Chromium download.
