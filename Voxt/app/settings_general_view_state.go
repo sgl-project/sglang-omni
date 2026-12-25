@@ -14,33 +14,42 @@ type settingsLanguageViewState struct {
 	Label string `json:"label"`
 }
 
-type settingsFeatureViewState struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Shown bool   `json:"shown"`
-}
-
 type settingsGeneralViewState struct {
 	Language            string                      `json:"language"`
 	LanguageOptions     []settingsLanguageViewState `json:"language_options"`
 	MainLanguage        string                      `json:"main_language"`
 	MainLanguageOptions []settingsLanguageViewState `json:"main_language_options"`
-	OtherLanguages      []settingsLanguageViewState `json:"other_languages"`
-	AvailableLanguages  []settingsLanguageViewState `json:"available_languages"`
-	CopyResult          bool                        `json:"copy_result"`
-	MenuBar             bool                        `json:"menu_bar"`
-	Dock                bool                        `json:"dock"`
-	CloseToTray         bool                        `json:"close_to_tray"`
-	OpenAtLogin         bool                        `json:"open_at_login"`
-	TasksBusy           bool                        `json:"tasks_busy,omitempty"`
-	Features            []settingsFeatureViewState  `json:"features"`
+	// Chinese is how Chinese speech is written, nil when the main language
+	// is not Chinese or Cantonese.
+	Chinese            *settingsChineseViewState   `json:"chinese,omitempty"`
+	OtherLanguages     []settingsLanguageViewState `json:"other_languages"`
+	AvailableLanguages []settingsLanguageViewState `json:"available_languages"`
+	CopyResult         bool                        `json:"copy_result"`
+	MenuBar            bool                        `json:"menu_bar"`
+	Dock               bool                        `json:"dock"`
+	CloseToTray        bool                        `json:"close_to_tray"`
+	OpenAtLogin        bool                        `json:"open_at_login"`
+	Tasks              *settingsTasksViewState     `json:"tasks,omitempty"` // while Tasks is on
+}
+
+// settingsChineseViewState is the script the main language's tag names,
+// "zh-Hans" or "zh-Hant", or the one Voxt picks while the tag names none.
+type settingsChineseViewState struct {
+	Written string `json:"written"`
+}
+
+func buildSettingsChineseViewState(translator *i18n.Translator, main string, reads []string) *settingsChineseViewState {
+	if code := lang.Canonical(main); code != "zh" && code != "yue" {
+		return nil
+	}
+	return &settingsChineseViewState{Written: lang.ChineseScript(main, append(slices.Clip(reads), translator.Locale()))} // as session.SpeechScript
 }
 
 // mainLanguages are the languages the main language select offers (lang
 // codes), most spoken by VoxtNew's users first.
 var mainLanguages = []string{"zh", "en", "ja", "ko", "yue", "fr", "de", "es", "pt", "ru", "it", "vi", "th", "id", "ar"}
 
-func buildSettingsGeneralViewState(translator *i18n.Translator, prefs settings.Settings) settingsGeneralViewState {
+func buildSettingsGeneralViewState(translator *i18n.Translator, prefs settings.Settings, reads []string) settingsGeneralViewState {
 	state := settingsGeneralViewState{
 		LanguageOptions: settingsAppLanguageOptions(translator), MainLanguageOptions: settingsMainLanguageOptions(translator),
 		CopyResult: prefs.General.CopyResult, MenuBar: prefs.General.MenuBar, Dock: !prefs.General.HideDock,
@@ -53,10 +62,11 @@ func buildSettingsGeneralViewState(translator *i18n.Translator, prefs settings.S
 		}
 	}
 	state.MainLanguage = state.MainLanguageOptions[0].Label
-	if index := slices.Index(mainLanguages, prefs.General.MainLanguage); index >= 0 {
+	if index := slices.Index(mainLanguages, lang.Canonical(prefs.General.MainLanguage)); index >= 0 {
 		state.MainLanguage = state.MainLanguageOptions[index+1].Label
 	}
 
+	state.Chinese = buildSettingsChineseViewState(translator, session.MainLanguage(prefs, translator.Locale()), reads)
 	mainCode := lang.Canonical(session.MainLanguage(prefs, translator.Locale()))
 	otherCodes := withoutLanguage(prefs.General.OtherLanguages, mainCode)
 	for _, code := range otherCodes {
@@ -69,11 +79,6 @@ func buildSettingsGeneralViewState(translator *i18n.Translator, prefs settings.S
 			continue
 		}
 		state.AvailableLanguages = append(state.AvailableLanguages, settingsLanguageViewState{Code: code, Label: settingsLanguageLabel(translator, code)})
-	}
-	for _, featureID := range []string{settings.HideTranslate, settings.HideRewrite, settings.HideAppEnhancement, settings.HideNotes, "tasks", settings.HideMeetings} {
-		state.Features = append(state.Features, settingsFeatureViewState{
-			ID: featureID, Title: settingsFeatureTitle(translator, featureID), Shown: !prefs.Features.IsHidden(featureID),
-		})
 	}
 	return state
 }
@@ -101,27 +106,9 @@ func settingsLanguageLabel(translator *i18n.Translator, code string) string {
 	}
 	name := language.NameIn(translator.Locale())
 	if language.Native != "" && language.Native != name {
-		return name + " · " + language.Native
+		return translator.T("%s (%s)", name, language.Native)
 	}
 	return name
-}
-
-func settingsFeatureTitle(translator *i18n.Translator, featureID string) string {
-	switch featureID {
-	case settings.HideTranslate:
-		return translator.T("Translate")
-	case settings.HideRewrite:
-		return translator.T("Rewrite")
-	case settings.HideAppEnhancement:
-		return translator.T("App enhancement")
-	case settings.HideNotes:
-		return translator.T("Notes")
-	case "tasks":
-		return translator.T("Tasks")
-	case settings.HideMeetings:
-		return translator.T("Meetings")
-	}
-	return featureID
 }
 
 // withoutLanguage is list without code (in any spelling: "zh", "zh-Hans").

@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "Found 0 suggestions",
-      "warning": "Your ChatGPT sign-in has expired. Sign in again in Settings → Language models.",
+      "warning": "Your ChatGPT sign-in has expired. Sign in again in Settings › AI and speech.",
       "error_code": "llm.sign_in",
       "can_start": false,
       "stop_disabled": false

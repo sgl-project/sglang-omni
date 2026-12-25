@@ -3,7 +3,6 @@ package main
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -18,54 +17,24 @@ type featureCardViewState struct {
 	Size int  `json:"size"`
 }
 
-type featureVariableViewState struct {
-	Name  string `json:"name"`
-	Token string `json:"token"`
-	Text  string `json:"text"`
-}
-
-type featureRulesViewState struct {
-	Open          bool                       `json:"open"`
-	PreviewOpen   bool                       `json:"preview_open"`
-	FindQuery     string                     `json:"find_query"`
-	SettingsOpen  bool                       `json:"settings_open"`
-	Prompt        string                     `json:"prompt"`
-	Summary       string                     `json:"summary"`
-	ResetDisabled bool                       `json:"reset_disabled"`
-	Matches       [][2]int                   `json:"matches"`
-	Variables     []featureVariableViewState `json:"variables"`
-	EnhanceOff    bool                       `json:"enhance_off"`
-	PreviewError  string                     `json:"preview_error"`
-	// PreviewPrompt is the whole prompt, its messages joined in order;
-	// PreviewValues are the variables' values it marks (issue #4032).
-	PreviewPrompt string   `json:"preview_prompt"`
-	PreviewValues []string `json:"preview_values"`
-}
-
 type featurePromptViewState struct {
 	Target        *featureSelectViewState `json:"target,omitempty"`
 	TargetWarning bool                    `json:"target_warning"`
-	Cleanup       bool                    `json:"cleanup"`
-	Polish        bool                    `json:"polish_instruction,omitempty"`
-	Card          featureCardViewState    `json:"card"`
-	Rules         featureRulesViewState   `json:"rules"`
+	// Languages lists the user's languages while the target is Automatic,
+	// which goes between them.
+	Languages string               `json:"languages,omitempty"`
+	Cleanup   bool                 `json:"cleanup"`
+	Polish    bool                 `json:"polish_instruction,omitempty"`
+	Card      featureCardViewState `json:"card"`
 }
 
 type featurePromptStateInput struct {
-	Feature      string
-	Settings     settings.Settings
-	SettingsOpen bool
-	Local        *featureUI
-	// Glossary is the whole dictionary (loadGlossaryTerms), for the preview.
-	Glossary []store.Term
+	Feature  string
+	Settings settings.Settings
 }
 
 func buildFeaturePromptViewState(translator *i18n.Translator, input featurePromptStateInput) featurePromptViewState {
 	feature := input.Feature
-	local := input.Local
-	if local == nil {
-		local = &featureUI{}
-	}
 	state := featurePromptViewState{Card: featureCardViewState{Size: input.Settings.Features.CardSize(feature)}}
 	switch feature {
 	case hotkey.Translate:
@@ -73,6 +42,9 @@ func buildFeaturePromptViewState(translator *i18n.Translator, input featurePromp
 		state.Cleanup = input.Settings.Features.Translate.Cleanup
 		target := featureTranslateTargetSelect(translator, input.Settings)
 		state.Target = &target
+		if input.Settings.Features.Translate.Target == "" {
+			state.Languages = featureLanguages(translator, input.Settings)
+		}
 		own := promptOf(input.Settings, feature)
 		state.TargetWarning = own != "" && !strings.Contains(own, targetVar)
 	case hotkey.Rewrite:
@@ -82,8 +54,16 @@ func buildFeaturePromptViewState(translator *i18n.Translator, input featurePromp
 	default:
 		state.Card.Show = input.Settings.Features.Transcribe.ShowCard
 	}
-	state.Rules = buildFeatureRulesViewState(translator, input)
 	return state
+}
+
+func featureLanguages(translator *i18n.Translator, prefs settings.Settings) string {
+	main := session.MainLanguage(prefs, translator.Locale())
+	names := []string{compose.LanguageName(main, translator.Locale())}
+	for _, code := range withoutLanguage(prefs.General.OtherLanguages, main) {
+		names = append(names, compose.LanguageName(code, translator.Locale()))
+	}
+	return strings.Join(names, translator.T(", "))
 }
 
 func featureTranslateTargetSelect(translator *i18n.Translator, settingsValue settings.Settings) featureSelectViewState {
@@ -102,66 +82,10 @@ func featureTranslateTargetSelect(translator *i18n.Translator, settingsValue set
 	return state
 }
 
-func buildFeatureRulesViewState(translator *i18n.Translator, input featurePromptStateInput) featureRulesViewState {
-	feature := input.Feature
-	local := input.Local
-	if local == nil {
-		local = &featureUI{}
-	}
-	state := featureRulesViewState{Open: local.rules, PreviewOpen: local.preview, FindQuery: local.find, SettingsOpen: input.SettingsOpen, Prompt: local.prompt, Summary: translator.T("Not set")}
-	if count := utf8.RuneCountInString(strings.TrimSpace(local.prompt)); count > 0 {
-		state.Summary = translator.N(count, "%d character", "%d characters", count)
-	}
-	if local.rules {
-		state.Matches = findFolded(local.prompt, local.find)
-		builtin := promptBuiltinFor(input.Settings, feature, translator)
-		state.ResetDisabled = promptOf(input.Settings, feature) == "" && strings.TrimSpace(local.prompt) == strings.TrimSpace(builtin)
-		previewInput := previewInputFor(input.Settings, feature, local.prompt, translator)
-		values := compose.Variables(previewInput, compose.TemplateSet(previewInput.MainLanguage))
-		for _, name := range featureVariables(feature) {
-			value := values[name]
-			if strings.TrimSpace(value) == "" {
-				value = translator.T("(none)")
-			}
-			state.Variables = append(state.Variables, featureVariableViewState{
-				Name: name, Token: "{{" + name + "}}", Text: variableInfoFor(translator, name) + " " + translator.T("Now: %s", value),
-			})
-		}
-	}
-	state.EnhanceOff = feature == hotkey.Transcribe && !input.Settings.Features.Transcribe.Enhance
-	if local.rules && local.preview {
-		output, err := composedPreviewFor(input.Settings, feature, local.prompt, input.Glossary, translator)
-		if err != nil {
-			state.PreviewError = err.Error()
-		} else {
-			state.PreviewPrompt = wholePrompt(output)
-			previewInput := previewInputFor(input.Settings, feature, local.prompt, translator)
-			values := compose.Variables(previewInput, compose.TemplateSet(previewInput.MainLanguage))
-			for _, name := range featureVariables(feature) {
-				state.PreviewValues = append(state.PreviewValues, values[name])
-			}
-		}
-	}
-	return state
-}
-
-func variableInfoFor(translator *i18n.Translator, name string) string {
-	switch name {
-	case "USER_MAIN_LANGUAGE":
-		return translator.T("Your main language, from General settings. Every feature.")
-	case "USER_OTHER_LANGUAGES":
-		return translator.T("Your other languages, from General settings. Every feature.")
-	case "TARGET_LANGUAGE":
-		return translator.T("The Target language menu on the Translate page. Translate only.")
-	case "APP_NAME":
-		return translator.T("The app in front, when an App enhancement group matches it. The features that group applies to.")
-	}
-	return ""
-}
-
 func promptBuiltinFor(settingsValue settings.Settings, feature string, translator *i18n.Translator) string {
 	input := previewInputFor(settingsValue, feature, "", translator)
-	input.KeepTarget = true
+	// The clean-up rules are a layer of their own, sent after any rules.
+	input.KeepVariables, input.Cleanup = true, false
 	output, err := compose.Build(input)
 	if err != nil {
 		return ""
@@ -176,19 +100,27 @@ func promptBuiltinFor(settingsValue settings.Settings, feature string, translato
 func composedPreviewFor(settingsValue settings.Settings, feature, prompt string, glossary []store.Term, translator *i18n.Translator) (compose.Output, error) {
 	input := previewInputFor(settingsValue, feature, prompt, translator)
 	input.Dictionary = session.PromptDictionary(settingsValue)
-	if settingsValue.Dictionary.Enabled && settingsValue.Dictionary.Glossary {
-		for _, term := range glossary {
-			if term.Enabled {
-				input.Glossary = append(input.Glossary, compose.Term{Term: term.Term, Aliases: term.Aliases})
-			}
-		}
-	}
+	input.Glossary = enabledTerms(settingsValue, glossary)
 	// As savePrompt saves it: the built-in rules are no prompt of one's own,
 	// whose layers (the dictionary among them) would come in another order.
 	if strings.TrimSpace(input.TaskPrompt) == strings.TrimSpace(promptBuiltinFor(settingsValue, feature, translator)) {
 		input.TaskPrompt = ""
 	}
 	return compose.Build(input)
+}
+
+// enabledTerms are the dictionary's words a request carries.
+func enabledTerms(prefs settings.Settings, terms []store.Term) []compose.Term {
+	if !prefs.Dictionary.Enabled || !prefs.Dictionary.Glossary {
+		return nil
+	}
+	var out []compose.Term
+	for _, term := range terms {
+		if term.Enabled {
+			out = append(out, compose.Term{Term: term.Term, Aliases: term.Aliases})
+		}
+	}
+	return out
 }
 
 // wholePrompt is output's messages, in order, as one text.

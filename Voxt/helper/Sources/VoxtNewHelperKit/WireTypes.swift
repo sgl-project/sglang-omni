@@ -472,6 +472,12 @@ public struct PasteParams: Codable, Sendable {
     public var pressDelayMs: Int?
     /// Check that the text went in, for up to this long (PasteCheck).
     public var verifyMs: Int?
+
+    public init(text: String, targetPid: Int? = nil, verifyMs: Int? = nil) {
+        self.text = text
+        self.targetPid = targetPid
+        self.verifyMs = verifyMs
+    }
 }
 
 /// The outcomes of a paste's check (PasteParams.verifyMs).
@@ -546,6 +552,11 @@ public struct FieldState: Codable, Sendable, Equatable {
 public struct ReadParams: Codable, Sendable {
     public var pid: Int
     public var range: TextRange
+
+    public init(pid: Int, range: TextRange) {
+        self.pid = pid
+        self.range = range
+    }
 }
 
 public struct ReadResult: Codable, Sendable, Equatable {
@@ -848,6 +859,7 @@ public enum WireTypes {
         case Method.captureSystem: SystemParams.self
         case Method.hotkeyConfigure: HotkeyConfigureParams.self
         case Method.hotkeyRecord: HotkeyRecordParams.self
+        case Method.hotkeyPause: HotkeyPauseParams.self
         case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.textSelection: SelectionParams.self
         case Method.textPaste: PasteParams.self
@@ -898,7 +910,7 @@ public enum WireTypes {
         case Method.captureStop: CaptureStopResult.self
         case Method.hotkeyConfigure, Method.hotkeyStatus: HotkeyStatus.self
         case Method.hotkeyRecord: HotkeyRecordResult.self
-        case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
+        case Method.hotkeyPause, Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.appFrontmost: App.self
         case Method.textFocus: FocusResult.self
         case Method.textSelection: SelectionResult.self

@@ -48,7 +48,7 @@ func TestTrayMeetingStatus(t *testing.T) {
 		t.Fatal("idle icon at rest")
 	}
 	a.meetSnap.State = meeting.StateRecording
-	a.meetSnap.ID = "m1"
+	a.meetSnap.ID, a.meetSnap.Elapsed = "m1", 724e9
 	if !a.trayShowsRecording() {
 		t.Fatal("recording icon during meeting")
 	}
@@ -62,7 +62,7 @@ func TestTrayMeetingStatus(t *testing.T) {
 		}
 		return out
 	}
-	if !slices.Contains(labels(), "End meeting") {
+	if !slices.Contains(labels(), "Stop and save    12:04") {
 		t.Fatalf("menu %q", labels())
 	}
 	a.meetSnap.State = meeting.StatePaused

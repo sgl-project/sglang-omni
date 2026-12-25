@@ -360,7 +360,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 		Status: store.MeetingDone, Mode: StoreMode(m.mode),
 		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
-	mistake := m.cfg.ASR != nil && elapsed < MistakeWithin && heardWords(m.snap.Segments, m.snap.Live) < MistakeWords
+	mistake := m.mistakeLocked(elapsed)
 	if !keep || mistake {
 		m.state = StateAsking
 		m.snap.State, m.snap.Stage = StateAsking, "" // no longer saving: it asks

@@ -40,11 +40,21 @@ go tool mygo build -skip-dmg      # build/darwin-arm64/Voxt SGLive.app
 git checkout mygo.json
 ```
 
-Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and Cancel leaves Tasks off (`TestSGLiveFirstTurnOn`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, or to Voxt with `--client-screen`. Voxt learns which only when a task connects, so the settings show no state. Settings → Experimental opens both in System Settings.
+Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and sends nothing before Got it (`TestTaskToldOther`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, or to Voxt with `--client-screen`. Voxt learns which only when a task connects, so the settings show no state. Lab → Experiments opens both in System Settings.
 
 Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
 
 If the gateway runs from a folder that must not change, such as a signed app, pass `--session-log-dir` with a folder outside it.
+
+## The settings of the SGLive in Voxt
+
+If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The section shows only what you decide: the model, the consents, the shortcut, and a permission that is missing. The rest is automatic, and nobody has to set it:
+
+- **Speech model.** SGLive hears you with the speech model of Transcribe. The section names it only while it is not ready, or if it is an online service, which needs your consent.
+- **Check of the model.** Voxt sends one small test picture when you choose a model. The section shows a check that failed or was slow.
+- **Microphone.** SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Microphone and sound.
+- **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
+- **Language.** The bar is in Chinese for now. You can still speak English to it, and say "confirm" or "cancel" when it asks.
 
 ## Try it in a terminal
 

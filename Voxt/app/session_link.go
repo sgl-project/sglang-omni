@@ -60,13 +60,19 @@ type sessionState struct {
 	bgID   string
 	bgSess session.Snapshot
 	bgSlot int
+	// Detached answers finish into history without taking over the voice panel.
+	detachedAnswers map[string]bool
+	boxDictationID  string
 	// answer is the answer card: open while a result waits there.
 	answer answerCard
 	// box is Rewrite's card with the input box (rewrite_box.go): the
 	// Rewrite shortcut opens it with the microphone. boxShare is its
 	// content as the sending session reads it (Config.BoxInput).
-	box      rewriteBox
-	boxShare boxShare
+	box           rewriteBox
+	boxShare      boxShare
+	askDraft      askDraft
+	askDraftSeq   atomic.Int64
+	askDraftWrite sync.Mutex
 	// boxGen numbers the box's lives: a picture conversion posted for an
 	// older life is dropped. boxPending counts the conversions not yet
 	// landed in order, including held ones; boxSendQueued: Enter came
@@ -90,8 +96,10 @@ type sessionState struct {
 	clearingSessions bool
 	slots            []parkedSlot
 	emptyCard        bool
-	// slotPin: where a switch found the card window, kept for the next one.
-	slotPin *mygo.Rectangle
+	// hold is the voice panel being dragged; screens names the screens by
+	// work area (voice_place.go).
+	hold    voiceHold
+	screens map[mygo.Rectangle]string
 	// renaming: session renameID's title is being typed on the session
 	// row; the card's keys go to the text meanwhile.
 	renaming bool
@@ -118,15 +126,16 @@ type sessionState struct {
 	hotkeyStatusSequence    uint64
 	hotkeyCardIdentity      string
 	hotkeyCardGeneration    uint64
-	carbon                  []string
+	// hotkeyModeIdentity and hotkeyModeGeneration number the sessions Tab
+	// switches (session_switch.go).
+	hotkeyModeIdentity   string
+	hotkeyModeGeneration uint64
+	carbon               []string
 	// hotkeyGen numbers the hotkey.configure requests sent (1 on the
 	// first). The helper applies only a newer one and reports it on the
 	// events it decides under it; hotkeyFired drops the rest.
 	hotkeyGen int64
-	// keysListening: a shortcut field takes pressed keys (key_recorder.go),
-	// and the shortcuts are off meanwhile; keysHeard is this frame's.
-	keysListening, keysHeard bool
-	recorderActive           bool // helper hotkey.record is in flight (key_recorder_helper.go)
+	keyRec    keyRecorderState // the shortcut being recorded (key_recorder_controller.go)
 	// lastLoaded: the last result was read from the history at start.
 	lastLoaded bool
 	// followUp is the answer card's session a running Rewrite follows up
@@ -148,6 +157,9 @@ type answerCard struct {
 	title      string // Rewrite's answer title ("" for none)
 	target     proto.App
 	taskField  string
+	replace    bool // Insert goes over the selection made in target: its label says Replace (Snapshot.Replace)
+	overAt     *proto.TextRange
+	readOnly   bool   // the selection takes no text: the card's r copies (Snapshot.ReadOnly)
 	inserting  bool   // Insert pastes: the card is hidden meanwhile (Voxt's)
 	msg        string // a line under the text: why Insert, or another language, did not work
 	// why says why the result is in the card and not in place (Insert's
@@ -250,7 +262,7 @@ func (a *app) openSessions() {
 // fallbackCandidates are the models a session may fall back to, in order:
 // Translate's fallback model, then, with Models.LLMSwitch, every other
 // ready model: those in Models.LLMOrder in its order, then the rest in
-// the Language models page's order.
+// the Language models page's order, without those in Models.LLMSkip.
 func fallbackCandidates(kind session.Kind, s settings.Settings, ready []local.Model, chosen string) []string {
 	var ids []string
 	if fb := s.Features.Translate.Fallback; kind == store.KindTranslate && fb != "" && fb != chosen && slices.ContainsFunc(ready, func(x local.Model) bool { return x.ID == fb }) {
@@ -260,7 +272,7 @@ func fallbackCandidates(kind session.Kind, s settings.Settings, ready []local.Mo
 		return ids
 	}
 	for _, x := range orderedModels(ready, s.Models.LLMOrder) {
-		if x.ID != chosen && !slices.Contains(ids, x.ID) {
+		if x.ID != chosen && !slices.Contains(ids, x.ID) && !slices.Contains(s.Models.LLMSkip, x.ID) {
 			ids = append(ids, x.ID)
 		}
 	}
@@ -285,6 +297,13 @@ func orderedModels(models []local.Model, order []string) []local.Model {
 // updates the overlay, the shortcuts and the menu bar. The backgrounded
 // answer's snapshots go to its card (backgroundChanged).
 func (a *app) sessionChanged(s session.Snapshot) {
+	if a.detachedAnswers[s.ID] {
+		if s.State.Ended() {
+			delete(a.detachedAnswers, s.ID)
+			a.historyChanged()
+		}
+		return
+	}
 	if a.bgID != "" && s.ID == a.bgID {
 		a.backgroundChanged(s)
 		return
@@ -315,11 +334,15 @@ func (a *app) sessionChanged(s session.Snapshot) {
 	}
 	if s.ID != was.ID {
 		a.notice = nil
+		if a.ov.shown && a.overlayNative() {
+			a.ov.area = a.overlayArea()
+		}
 	}
 	if s.State.Ended() && !was.State.Ended() {
 		a.sessionEnded(s)
 	}
-	if s.State.Live() != was.State.Live() || (s.State == session.Recording) != (was.State == session.Recording) {
+	if s.State.Live() != was.State.Live() || (s.State == session.Recording) != (was.State == session.Recording) ||
+		(s.State == session.Recognizing) != (was.State == session.Recognizing) || s.Kind != was.Kind {
 		a.syncHotkeys()
 	}
 	for _, fn := range a.afterSession { // events.go: the menu bar, the overlay
@@ -337,10 +360,16 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		a.historyChanged() // a try keeps nothing, but the pages may show it
 		return
 	}
+	if s.ID != "" && s.ID == a.boxDictationID {
+		a.boxDictationID = ""
+		if s.State == session.Done && s.Result != "" && a.box.open {
+			a.insertBoxDictation(s.Result)
+		}
+	}
 	if !s.Task {
 		a.titleSession(s)
 	}
-	if a.prefs.General.CopyResult && s.Card && s.Result != "" && s.State != session.Failed {
+	if s.ID != a.bgID && a.prefs.General.CopyResult && s.Card && s.Result != "" && s.State != session.Failed {
 		a.copyRecent(s.Result, false) // tray.go: the clipboard keeps each result
 	}
 	switch {
@@ -391,15 +420,8 @@ func (a *app) sessionEnded(s session.Snapshot) {
 			a.syncHotkeys() // the cancel shortcut closes the card
 		}
 	}
-	a.boxEnded(s)
+	quiet := a.boxEnded(s)
 	back := a.resurface()
-	var copied *sessionNotice
-	if !s.Card && !s.Inserted && s.Delivery != "" && s.Result != "" && s.State == session.Done {
-		// Not inserted and the card is off: the clipboard has it (Voxt 1.x).
-		a.copyRecent(s.Result, false)
-		// One short line: a notice is one line, cut past NoticeW2.
-		copied = &sessionNotice{text: i18n.T("Not inserted. Copied: press ⌘V to paste."), warn: true, over: back}
-	}
 	if s.ID != "" && a.followUp != "" && !s.Card && !s.Task {
 		a.followUp = "" // a follow-up that ended without an answer: the card keeps the last one
 	}
@@ -421,7 +443,7 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		}
 		a.taskHeard(taskSpeech{s.Result, s.Selection, s.Target, s.TaskField, home}, a.tasks.heardFor) // tasks_controller.go: the user checks it first
 	}
-	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) {
+	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) && !quiet {
 		text, more, action := sessionProblemText(p)
 		switch {
 		case s.Note && s.Card:
@@ -430,25 +452,22 @@ func (a *app) sessionEnded(s session.Snapshot) {
 			text = degradedLLMText(p, true) // the recognised text went to Notes
 		}
 		if text != "" {
-			// Nothing heard is not a failure: a warning.
-			n := sessionNotice{text: text, more: more, action: action, warn: p.Degraded || p.Code == session.ProblemNoSpeech, over: back}
-			if p.Code == session.ProblemNoSpeech {
-				n.hold = noSpeechTime
+			n := sessionNotice{text: text, more: more, action: action, warn: p.Degraded, over: back}
+			switch {
+			case action == actionSound:
+				n.mic, n.hold = true, micTime
+			case p.HeardNothing(): // no failure
+				n.quiet, n.hold = true, noSpeechTime
 			}
 			if p.Code == session.ProblemASR && s.Recording {
 				n.action, n.entry = actionRetry, s.ID // the entry kept the recording: Retry
 			}
-			if copied != nil {
-				n.then = func() { a.showNotice(*copied) }
-			}
 			a.showNotice(n)
-		} else if copied != nil {
-			a.showNotice(*copied)
 		}
 	} else if s.Note && s.State == session.Done && s.Result != "" {
 		a.showNotice(sessionNotice{text: i18n.T("Saved to Notes"), ok: true})
-	} else if copied != nil {
-		a.showNotice(*copied)
+	} else if s.Inserted && s.Landing != nil {
+		a.noticeMoved(s.Landing.App, s.Target, back)
 	}
 	a.historyChanged()
 }
@@ -461,6 +480,9 @@ func (a *app) closeSessions() {
 		a.mgr.Cancel(a.bgID)
 	}
 	if a.mgr != nil {
+		for id := range a.detachedAnswers {
+			a.mgr.Cancel(id)
+		}
 		a.mgr.Close()
 	}
 	if a.hasMenu {

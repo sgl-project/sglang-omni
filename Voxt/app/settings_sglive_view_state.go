@@ -19,17 +19,16 @@ type settingsSGLiveViewState struct {
 	Models  []settingsLanguageViewState `json:"models,omitempty"`
 	Check   *sgliveCheckViewState       `json:"check,omitempty"`
 	// ModelProblem: the chosen model cannot be used any more.
-	ModelProblem string                    `json:"model_problem,omitempty"`
-	Recognizer   sgliveRecognizerViewState `json:"recognizer"`
+	ModelProblem string `json:"model_problem,omitempty"`
+	// SpeechProblem is what to do while the speech model is not ready.
+	SpeechProblem string `json:"speech_problem,omitempty"`
 	// Screen and Hearing are the two consents; nil while there is nothing to ask.
 	Screen  *sgliveConsentViewState `json:"screen,omitempty"`
 	Hearing *sgliveConsentViewState `json:"hearing,omitempty"`
 
-	Keys       string                    `json:"keys"` // as the list names it
-	KeysNote   string                    `json:"keys_note,omitempty"`
-	KeyOptions []notesKeyOptionViewState `json:"key_options"`
-	Recorder   keyRecorderViewState      `json:"recorder"`
-	Problems   []string                  `json:"problems"` // of the shortcut
+	Key      keyButtonViewState `json:"key"`
+	KeysNote string             `json:"keys_note,omitempty"`
+	Problems []string           `json:"problems"` // of the shortcut
 
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
@@ -41,14 +40,6 @@ type settingsSGLiveViewState struct {
 	Failed   bool   `json:"failed,omitempty"`
 	// Permission is the one that is missing.
 	Permission *sglivePermissionViewState `json:"permission,omitempty"`
-	// Notes are where SGLive does not follow Voxt.
-	Notes []string `json:"notes,omitempty"`
-}
-
-type sgliveRecognizerViewState struct {
-	Name  string `json:"name,omitempty"`
-	Note  string `json:"note"`
-	Ready bool   `json:"ready"`
 }
 
 type sgliveConsentViewState struct {
@@ -72,21 +63,23 @@ type settingsSGLiveStateInput struct {
 	Recognizer, RecognizerAddress string
 	Cloud, RecognizerReady        bool
 	ScreenAgreed, HearingAgreed   bool
-	OwnMicrophones, OwnProxy      bool // the user chose some for Voxt
+	Recording                     keyRecording
 }
 
 func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLiveStateInput) settingsSGLiveViewState {
 	s := in.Features.SGLive
 	state := settingsSGLiveViewState{
 		On: s.On, Models: in.Models, Model: translator.T("Choose a model"), Check: buildSGLiveCheckViewState(translator, in.Check),
-		Keys: notesChordLabelFor(translator, s.Shortcut.Keys), KeyOptions: notesKeyOptionsFor(translator, s.Shortcut.Keys),
 		Problems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLive)[0],
 	}
-	if s.Shortcut.Keys == "" {
-		state.Keys = translator.T("Off")
-	} else if hotkey.NeedsTap(s.Shortcut) {
-		state.KeysNote = translator.T("Works only with Accessibility access.")
+	keys := translator.T("Not set")
+	if s.Shortcut.Keys != "" {
+		keys = uitext.HotkeyTextFor(translator, s.Shortcut.Keys)
+		if hotkey.NeedsTap(s.Shortcut) {
+			state.KeysNote = translator.T("Works only with Accessibility access.")
+		}
 	}
+	state.Key = buildKeyButtonViewState(translator, in.Recording, hotkey.ID(hotkey.SGLive, 0), "SGLive", keys)
 	shown := s.Model
 	if in.Check != nil && in.Check.running {
 		shown = in.Check.model
@@ -101,7 +94,13 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 			state.Screen = buildSGLiveScreenConsent(translator, s.Model, in.ScreenAgreed)
 		}
 	}
-	state.Recognizer = buildSGLiveRecognizer(translator, in)
+	switch {
+	case in.RecognizerReady:
+	case in.Recognizer == "":
+		state.SpeechProblem = translator.T("SGLive needs a speech model to hear you. Download one, or set up an online service.")
+	default:
+		state.SpeechProblem = translator.T("This speech model is not ready. Finish its setup, or choose another one for Transcribe.")
+	}
 	if in.Cloud && in.RecognizerReady {
 		state.Hearing = &sgliveConsentViewState{
 			Name: in.Recognizer, Address: in.RecognizerAddress, Allowed: in.HearingAgreed,
@@ -110,7 +109,6 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	}
 	buildSGLiveStatus(translator, in, &state)
 	state.Permission = buildSGLivePermission(translator, in.View)
-	state.Notes = buildSGLiveNotes(translator, in)
 	return state
 }
 
@@ -123,18 +121,6 @@ func buildSGLiveScreenConsent(translator *i18n.Translator, model settings.TaskMo
 		Name: pictureModelLabel(model), Address: model.BaseURL, Allowed: allowed,
 		Text: text + "\n" + translator.T("SGLive can click and type in your apps. It asks before it sends, submits, deletes or pays, but it can miss one."),
 	}
-}
-
-func buildSGLiveRecognizer(translator *i18n.Translator, in settingsSGLiveStateInput) sgliveRecognizerViewState {
-	state := sgliveRecognizerViewState{Name: in.Recognizer, Ready: in.RecognizerReady, Note: translator.T("SGLive hears you with the speech model of Transcribe.")}
-	switch {
-	case in.RecognizerReady:
-	case in.Recognizer == "":
-		state.Note = translator.T("SGLive needs a speech model to hear you. Download one, or set up an online service.")
-	default:
-		state.Note = translator.T("This speech model is not ready. Finish its setup, or choose another one for Transcribe.")
-	}
-	return state
 }
 
 // buildSGLiveStatus is the state of the bar, and the one thing to do next.
@@ -188,18 +174,4 @@ func buildSGLivePermission(translator *i18n.Translator, view sgliveView) *sglive
 		return nil
 	}
 	return state
-}
-
-func buildSGLiveNotes(translator *i18n.Translator, in settingsSGLiveStateInput) []string {
-	var notes []string
-	if in.OwnMicrophones {
-		notes = append(notes, translator.T("SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Audio."))
-	}
-	if in.OwnProxy {
-		notes = append(notes, translator.T("SGLive uses the proxy of this Mac, not the one set in Voxt."))
-	}
-	if translator.Locale() != "zh-Hans" {
-		notes = append(notes, translator.T("The bar of SGLive is in Chinese for now. You can still speak English to it, and say “confirm” or “cancel” when it asks."))
-	}
-	return notes
 }

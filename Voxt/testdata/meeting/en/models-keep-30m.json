@@ -15,6 +15,8 @@
             "default": true,
             "installed": true,
             "size_text": "2.5 GB on disk",
+            "status_text": "Installed",
+            "used": "Used by Transcribe, Translate, Ask, Meetings",
             "family_text": "Shared with AudioSmith",
             "actions": [
               {
@@ -28,8 +30,7 @@
                 "model_id": "asr.accurate",
                 "model_kind": "asr",
                 "label": "Apply to",
-                "accessibility_label": "Apply Qwen3-ASR 1.7B (8bit) to features",
-                "tooltip": "Choose the features that use this model"
+                "accessibility_label": "Apply Qwen3-ASR 1.7B (8bit) to features"
               }
             ],
             "draft": {
@@ -40,8 +41,15 @@
               "needs_download": false,
               "size_text": "725.7 MB download",
               "on": false,
-              "switch_label": "Faster transcription for Qwen3-ASR 1.7B (8bit)",
-              "actions": null
+              "switch_label": "",
+              "actions": [
+                {
+                  "kind": "download",
+                  "model_id": "asr.accurate.draft",
+                  "label": "Download",
+                  "accessibility_label": "Download Qwen3-ASR 1.7B DFlash draft"
+                }
+              ]
             }
           },
           {
@@ -51,14 +59,8 @@
             "default": false,
             "installed": false,
             "size_text": "712.8 MB download",
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.fast",
-                "label": "Hide",
-                "accessibility_label": "Hide Qwen3-ASR 0.6B (4bit)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.fast",
@@ -74,14 +76,8 @@
             "default": false,
             "installed": false,
             "size_text": "2.0 GB download",
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.qwen3-6bit",
-                "label": "Hide",
-                "accessibility_label": "Hide Qwen3-ASR 1.7B (6bit)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.qwen3-6bit",
@@ -102,15 +98,9 @@
             "default": false,
             "installed": false,
             "size_text": "1.8 GB download",
+            "status_text": "Not downloaded",
             "languages": "Chinese and English",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.moss",
-                "label": "Hide",
-                "accessibility_label": "Hide MOSS-Transcribe-Diarize",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.moss",
@@ -133,14 +123,8 @@
             "default": false,
             "installed": false,
             "size_text": "1.6 GB download",
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-turbo",
-                "label": "Hide",
-                "accessibility_label": "Hide Whisper Large v3 Turbo",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-turbo",
@@ -156,14 +140,8 @@
             "default": false,
             "installed": false,
             "size_text": "3.1 GB download",
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-large",
-                "label": "Hide",
-                "accessibility_label": "Hide Whisper Large v3",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-large",
@@ -179,14 +157,8 @@
             "default": false,
             "installed": false,
             "size_text": "481.3 MB download",
+            "status_text": "Not downloaded",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.whisper-small",
-                "label": "Hide",
-                "accessibility_label": "Hide Whisper Small",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.whisper-small",
@@ -207,15 +179,9 @@
             "default": false,
             "installed": false,
             "size_text": "2.5 GB download",
+            "status_text": "Not downloaded",
             "languages": "25 European languages, including English, German, French, Spanish and Russian",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.parakeet",
-                "label": "Hide",
-                "accessibility_label": "Hide Parakeet TDT 0.6B v3",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.parakeet",
@@ -236,15 +202,9 @@
             "default": false,
             "installed": false,
             "size_text": "936.5 MB download",
+            "status_text": "Not downloaded",
             "languages": "Chinese, Cantonese, English, Japanese and Korean",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.sensevoice",
-                "label": "Hide",
-                "accessibility_label": "Hide SenseVoice Small",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.sensevoice",
@@ -265,15 +225,9 @@
             "default": false,
             "installed": false,
             "size_text": "4.1 GB download",
+            "status_text": "Not downloaded",
             "languages": "14 languages, including Chinese, English, Japanese and Korean",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.cohere",
-                "label": "Hide",
-                "accessibility_label": "Hide Cohere Transcribe 03-2026 (fp16)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.cohere",
@@ -294,15 +248,9 @@
             "default": false,
             "installed": false,
             "size_text": "755.8 MB download",
+            "status_text": "Not downloaded",
             "languages": "28 languages, including Chinese, English, Japanese and Korean",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.nemotron",
-                "label": "Hide",
-                "accessibility_label": "Hide Nemotron 3.5 ASR 0.6B (8bit)",
-                "tooltip": "Hide it from the features' menus"
-              },
               {
                 "kind": "download",
                 "model_id": "asr.nemotron",
@@ -323,23 +271,16 @@
           "name": "System dictation",
           "default": false,
           "installed": false,
-          "size_text": "Built-in",
+          "size_text": "Built into macOS",
+          "status_text": "Ready",
           "languages": "The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)",
           "actions": [
-            {
-              "kind": "hide",
-              "model_id": "asr.system",
-              "label": "Hide",
-              "accessibility_label": "Hide System dictation",
-              "tooltip": "Hide it from the features' menus"
-            },
             {
               "kind": "assign",
               "model_id": "asr.system",
               "model_kind": "asr",
               "label": "Apply to",
-              "accessibility_label": "Apply System dictation to features",
-              "tooltip": "Choose the features that use this model"
+              "accessibility_label": "Apply System dictation to features"
             }
           ]
         }
@@ -356,6 +297,7 @@
             "default": false,
             "installed": true,
             "size_text": "1.1 GB on disk",
+            "status_text": "Installed",
             "languages": "Translates between 33 languages, including Chinese, English, Japanese, Korean and Cantonese",
             "actions": [
               {
@@ -373,7 +315,7 @@
     "hidden": null,
     "hidden_open": false,
     "advanced": {
-      "open": true,
+      "open": false,
       "locale": "en",
       "value": "30m",
       "selection": "30 minutes",
@@ -406,25 +348,7 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "source": 0,
-      "source_labels": [
-        "Automatic",
-        "Hugging Face only",
-        "hf-mirror.com only"
-      ],
-      "source_caption": "",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
     "speech_context": "",
     "speech_context_unused": false

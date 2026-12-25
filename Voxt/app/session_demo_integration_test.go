@@ -30,8 +30,6 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 	}
 	host.sessionState.Card.Blocks[0].Text = storedText
 	host.sessionState.Card.Copied = true
-	host.sessionUI.bubbleCopied = "stale"
-	host.sessionUI.bubbleSeq = 9
 	host.sessionUI.cardScrollKey = "stale"
 	host.sessionUI.langScroll.Y = 42
 	host.sessionUI.lines.id = "stale"

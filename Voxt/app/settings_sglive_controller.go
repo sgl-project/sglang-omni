@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -35,17 +34,6 @@ func (a *app) setSGLiveOn(on bool) {
 		sgliveBarClose(a)
 	}
 	a.updateSGLive(func(s *settings.SGLive) { s.On = on })
-}
-
-// setSGLiveKeys saves the shortcut, recorded or typed; "" is off.
-func (a *app) setSGLiveKeys(keys string) {
-	a.settingsForm.sgliveShortcut = keyRow{}
-	a.updateSGLive(func(s *settings.SGLive) {
-		s.Shortcut = settings.Hotkey{}
-		if keys != "" {
-			s.Shortcut = settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
-		}
-	})
 }
 
 // cloudRecognizerAddress is where a speech service of the user's gets the
@@ -107,7 +95,7 @@ func (a *app) sgliveSettingsModel() settingsSGLiveViewState {
 	s := a.prefs.Features.SGLive
 	input := settingsSGLiveStateInput{
 		Features: a.prefs.Features, View: sgliveBarNow(a), Check: a.pictureCheck, Stands: a.pictureModelStands(s.Model),
-		OwnMicrophones: len(a.prefs.Audio.Devices) > 0, OwnProxy: a.fam.Effective(a.prefs, actnow.KeyProxy) != "",
+		Recording: a.keyRec.keyRecording,
 	}
 	for _, m := range a.pictureModels() {
 		input.Models = append(input.Models, settingsLanguageViewState{Code: pictureModelCode(m), Label: pictureModelLabel(m)})
@@ -118,12 +106,5 @@ func (a *app) sgliveSettingsModel() settingsSGLiveViewState {
 	if input.Cloud {
 		input.RecognizerAddress = a.cloudRecognizerAddress(id)
 	}
-	state := buildSettingsSGLiveViewState(translator, input)
-	keys := s.Shortcut.Keys
-	if row := a.settingsForm.sgliveShortcut; row.custom {
-		keys = row.text
-	}
-	state.Recorder = buildKeyRecorderViewState(translator, a.helperRecordsKeys(), keys)
-	state.Recorder.RawKeys = s.Shortcut.Keys
-	return state
+	return buildSettingsSGLiveViewState(translator, input)
 }

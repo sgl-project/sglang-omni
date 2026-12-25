@@ -203,8 +203,8 @@ func (r *run) composeScene() *compose.Scene {
 // (replace), where a Return would act on text the user did not write.
 func (r *run) press(replace bool) []proto.KeyPress {
 	switch {
-	case r.req.Kind == store.KindTranscribe:
-	case r.req.Kind == store.KindRewrite && !replace:
+	case r.kindNow() == store.KindTranscribe:
+	case r.kindNow() == store.KindRewrite && !replace:
 	default:
 		return nil
 	}

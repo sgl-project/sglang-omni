@@ -23,9 +23,9 @@ func TestHistoryDetailResizeBounds(t *testing.T) {
 		if !ok {
 			t.Fatal("missing details")
 		}
-		return r.W
+		return r.W + 2*hairline // the card's border
 	}
-	if got := detailWidth(); got != historyPanelW {
+	if got := detailWidth(); got != historyDetailW {
 		t.Fatalf("initial width %g", got)
 	}
 	drag := func(delta float32) {
@@ -68,8 +68,8 @@ func TestHistoryDetailResizeBounds(t *testing.T) {
 	if got := detailWidth(); got != historyPanelW {
 		t.Fatalf("minimum width %g", got)
 	}
-	if saved := a.settings.Get().Appearance.HistoryDetailWidth; saved != 0 {
-		t.Fatalf("default width saved as %g", saved)
+	if saved := a.settings.Get().Appearance.HistoryDetailWidth; saved != historyPanelW {
+		t.Fatalf("minimum width saved as %g", saved)
 	}
 	tt.Key(0, ui.KeyLeft)
 	frames(tt)
@@ -81,7 +81,7 @@ func TestHistoryDetailResizeBounds(t *testing.T) {
 	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 	frames(tt)
-	if got := detailWidth(); got != historyPanelW {
+	if got := detailWidth(); got != historyDetailW {
 		t.Fatalf("double-click reset: %g", got)
 	}
 	a.setRail(false)
@@ -117,14 +117,14 @@ func TestResetRestoresHistoryDetailWidth(t *testing.T) {
 				if !ok {
 					t.Fatal("missing details")
 				}
-				return r.W
+				return r.W + 2*hairline // the card's border
 			}
 			if got := detailWidth(); got != settings.MaxHistoryDetailWidth {
 				t.Fatalf("width before reset %g", got)
 			}
 			reset.fn(a)
 			frames(tt)
-			if got := detailWidth(); got != historyPanelW {
+			if got := detailWidth(); got != historyDetailW {
 				t.Fatalf("width after reset %g", got)
 			}
 			if saved := a.settings.Get().Appearance.HistoryDetailWidth; saved != 0 {
@@ -210,8 +210,8 @@ func TestResetKeepsHistoryWidthAfterLateNotification(t *testing.T) {
 			if !ok {
 				t.Fatal("missing details")
 			}
-			if r.W != historyPanelW {
-				t.Errorf("visible width after delayed width notification = %g, want %d", r.W, historyPanelW)
+			if r.W+2*hairline != historyDetailW {
+				t.Errorf("visible width after delayed width notification = %g, want %d", r.W+2*hairline, historyDetailW)
 			}
 			if got := a.prefs.Appearance.HistoryDetailWidth; got != 0 {
 				t.Errorf("live preference after delayed width notification = %g, want 0", got)
@@ -230,7 +230,7 @@ func TestHistoryDetailResizeScale(t *testing.T) {
 	a.histUI.sel = histInserted
 	frames(tt)
 	r, ok := tt.Find("Entry details")
-	if !ok || r.W != historyPanelW*1.25 {
+	if !ok || r.W+2*hairline != historyDetailW*1.25 {
 		t.Fatalf("scaled initial width: %+v", r)
 	}
 	edge, ok := tt.Find("Resize entry details")
@@ -243,7 +243,7 @@ func TestHistoryDetailResizeScale(t *testing.T) {
 	tt.Release(x-500, y)
 	frames(tt)
 	r, _ = tt.Find("Entry details")
-	if r.W != settings.MaxHistoryDetailWidth*1.25 || a.settings.Get().Appearance.HistoryDetailWidth != settings.MaxHistoryDetailWidth {
+	if r.W+2*hairline != settings.MaxHistoryDetailWidth*1.25 || a.settings.Get().Appearance.HistoryDetailWidth != settings.MaxHistoryDetailWidth {
 		t.Fatalf("scaled width %g, saved %g", r.W, a.settings.Get().Appearance.HistoryDetailWidth)
 	}
 }

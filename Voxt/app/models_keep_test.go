@@ -38,23 +38,17 @@ func TestKeepIdle(t *testing.T) {
 	}
 }
 
-// TestKeepLoadedRow: the Speech models page's Advanced section is folded;
-// open, its select shows the choice and saves another; a choice made
-// elsewhere shows too.
+// TestKeepLoadedRow: AI and speech's select shows the choice and saves
+// another; a choice made elsewhere shows too.
 func TestKeepLoadedRow(t *testing.T) {
 	a, _, tt := newTestApp(t)
+	readyModels(a)                // the features' menus then name the model
 	tt.SetSize(windowWidth, 4800) // the section under every card
 	a.navigate(modelsPath)
-	scrollSettingsToText(tt, "Speech context")
-	if !hasExact(tt, "Advanced") || has(tt, "Keep models loaded") {
-		t.Fatalf("the section is not folded: %q", tt.Texts())
+	if !hasExact(tt, "Keep speech models loaded") || !hasExact(tt, "Automatic") {
+		t.Fatalf("no row: %q", tt.Texts())
 	}
-	clickControl(t, tt, "Advanced")
-	if !hasExact(tt, "Keep models loaded") || !hasExact(tt, "Automatic") {
-		t.Fatalf("open: %q", tt.Texts())
-	}
-	click(t, tt, "Automatic")
-	click(t, tt, "Until Voxt quits")
+	chooseOption(t, tt, "Keep speech models loaded", "Until Voxt quits")
 	if got := a.settings.Get().Models.KeepLoaded; got != settings.KeepUntilQuit {
 		t.Errorf("saved %q", got)
 	}
@@ -64,10 +58,6 @@ func TestKeepLoadedRow(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = settings.Keep1Hour })
 	if !hasExact(tt, "1 hour") {
 		t.Errorf("a choice made elsewhere: %q", tt.Texts())
-	}
-	click(t, tt, "Advanced")
-	if has(tt, "Keep models loaded") {
-		t.Error("the section did not fold")
 	}
 }
 

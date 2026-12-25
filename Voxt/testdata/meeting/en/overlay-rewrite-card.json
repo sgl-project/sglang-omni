@@ -41,10 +41,12 @@
       "title": "技术分享开场自我介绍",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",
-      "insert_tooltip": "Insert into Slack (R)",
-      "copy_tooltip": "Copy (C)",
+      "follow_tooltip": "Ask about this ⌃ Right ⌥",
+      "copy_tooltip": "Copy C",
+      "main_key": "↵",
+      "close_key": "Esc",
       "size_step": 0,
+      "long": true,
       "levels": [
         0,
         0,
@@ -110,10 +112,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }
