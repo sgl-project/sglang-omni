@@ -2231,12 +2231,38 @@ def test_windows_pointer_tracks_the_last_successful_capture(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows window enumeration")
-def test_windows_app_lookup_excludes_cloaked_windows(
+def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    titles = {
+        10: "Program Manager",
+        20: "Cloaked Chrome - Google Chrome",
+        30: "SGLive - Google Chrome",
+        40: "Installed web app",
+        50: "Chrome",
+        60: "Normal tab - Google Chrome",
+        70: "Calculator",
+    }
+    binaries = {
+        10: "explorer.exe",
+        20: "chrome.exe",
+        30: "chrome.exe",
+        40: "chrome.exe",
+        50: "explorer.exe",
+        60: "chrome.exe",
+        70: "ApplicationFrameHost.exe",
+    }
+
     def enumerate_windows(collect, context: int) -> bool:
-        for window in (10, 20, 30):
+        for window in titles:
             assert collect(window, context)
+        return True
+
+    def get_process_id(window: int, process_id) -> None:
+        process_id._obj.value = window
+
+    def get_executable(process_id: int, flags: int, path, size) -> bool:
+        path.value = binaries[process_id]
         return True
 
     def get_cloak_state(window: int, attribute: int, value, byte_count: int) -> int:
@@ -2256,24 +2282,36 @@ def test_windows_app_lookup_excludes_cloaked_windows(
             GetWindowLongW=Mock(return_value=0),
             IsWindowVisible=Mock(return_value=True),
             GetWindow=Mock(return_value=0),
+            GetWindowThreadProcessId=get_process_id,
         ),
     )
     monkeypatch.setattr(
         windows_desktop.dwmapi, "DwmGetWindowAttribute", get_cloak_state
     )
+    monkeypatch.setattr(windows_desktop, "window_title", titles.__getitem__)
+    monkeypatch.setattr(windows_desktop.kernel32, "OpenProcess", lambda _, __, pid: pid)
     monkeypatch.setattr(
-        windows_desktop, "window_title", Mock(return_value="Calculator")
+        windows_desktop.kernel32, "QueryFullProcessImageNameW", get_executable
     )
+    monkeypatch.setattr(windows_desktop.kernel32, "CloseHandle", Mock())
     monkeypatch.setattr(
-        windows_desktop.kernel32, "OpenProcess", Mock(return_value=None)
+        windows_desktop,
+        "window_app_id",
+        {40: "Chrome._crx_pwa", 60: "Chrome"}.__getitem__,
     )
 
-    assert windows_desktop.matching_windows("calc") == [30]
+    assert windows_desktop.matching_windows("Chrome") == [60]
+    assert windows_desktop.matching_windows("calc") == [70]
+    assert windows_desktop.matching_windows("File Explorer") == [50]
+    titles.pop(60)
+    assert windows_desktop.matching_windows("Chrome") == []
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+@pytest.mark.parametrize("minimized", [False, True], ids=["behind", "minimized"])
 def test_windows_open_app_restores_an_existing_window(
     monkeypatch: pytest.MonkeyPatch,
+    minimized: bool,
 ) -> None:
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.keyboard = AsyncMock()
@@ -2281,34 +2319,72 @@ def test_windows_open_app_restores_an_existing_window(
     monkeypatch.setattr(
         windows_desktop, "matching_windows", Mock(return_value=[42, 43])
     )
-    monkeypatch.setattr(windows_desktop.user32, "IsIconic", Mock(return_value=True))
+    monkeypatch.setattr(
+        windows_desktop.user32, "IsIconic", Mock(side_effect=[minimized, False])
+    )
     restore, activate = Mock(), Mock()
     monkeypatch.setattr(windows_desktop.user32, "ShowWindowAsync", restore)
     monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
 
     asyncio.run(page.open_app("Chrome"))
 
-    restore.assert_called_once_with(42, windows_desktop.SW_RESTORE)
+    if minimized:
+        restore.assert_called_once_with(42, windows_desktop.SW_RESTORE)
+    else:
+        restore.assert_not_called()
     activate.assert_called_once_with(42)
     page.keyboard.press.assert_not_awaited()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
-@pytest.mark.parametrize("windows", [[], [42]], ids=["no-window", "activation-denied"])
-def test_windows_open_app_falls_back_to_start_search(
-    monkeypatch: pytest.MonkeyPatch, windows: list[int]
+@pytest.mark.parametrize(
+    "activated", [True, False], ids=["retry-succeeds", "retry-denied"]
+)
+def test_windows_open_app_retries_without_start_search(
+    monkeypatch: pytest.MonkeyPatch,
+    activated: bool,
 ) -> None:
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.keyboard = AsyncMock()
-    page.foreground = Mock(side_effect=[10] * (10 if windows else 2) + [20, 43])
-    monkeypatch.setattr(windows_desktop, "matching_windows", Mock(return_value=windows))
+    page.keyboard.controller = MagicMock()
+    page.foreground = Mock(side_effect=[10] * 11 + [42 if activated else 10] * 8)
+    monkeypatch.setattr(windows_desktop, "matching_windows", Mock(return_value=[42]))
     monkeypatch.setattr(windows_desktop.user32, "IsIconic", Mock(return_value=False))
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetAsyncKeyState", Mock(return_value=0)
+    )
     activate = Mock(return_value=False)
+    monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
+
+    if activated:
+        asyncio.run(page.open_app("Chrome"))
+    else:
+        with pytest.raises(PlaywrightError, match="existing Chrome window"):
+            asyncio.run(page.open_app("Chrome"))
+
+    assert [call.args for call in activate.call_args_list] == [(42,), (42,)]
+    page.keyboard.controller.pressed.assert_called_once_with(
+        windows_desktop.keyboard.Key.alt
+    )
+    page.keyboard.press.assert_not_awaited()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+def test_windows_open_app_falls_back_to_start_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.keyboard = AsyncMock()
+    page.foreground = Mock(side_effect=[10, 10, 20, 41, 43, 43])
+    monkeypatch.setattr(
+        windows_desktop, "matching_windows", Mock(side_effect=[[], [], [43]])
+    )
+    activate = Mock()
     monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
 
     asyncio.run(page.open_app("Chrome"))
 
-    assert activate.call_count == len(windows)
+    activate.assert_not_called()
     assert [call.args[0] for call in page.keyboard.press.await_args_list] == [
         "win",
         "enter",

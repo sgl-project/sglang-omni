@@ -9,8 +9,9 @@ import time
 from ctypes import wintypes
 from pathlib import PureWindowsPath
 
+import comtypes
 from gateway.executor.actions import split_shortcut
-from gateway.executor.options import VIEWPORT
+from gateway.executor.options import VIEWPORT, dump
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
 from pynput import keyboard, mouse
@@ -67,6 +68,7 @@ KEYS = {
 
 kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
 dwmapi = ctypes.windll.dwmapi
+shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
 kernel32.GlobalAlloc.restype, kernel32.GlobalAlloc.argtypes = wintypes.HGLOBAL, [
     wintypes.UINT,
     ctypes.c_size_t,
@@ -111,6 +113,8 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsIconic.argtypes = [wintypes.HWND]
 user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = wintypes.SHORT
 user32.GetShellWindow.argtypes = []
 user32.GetShellWindow.restype = wintypes.HWND
 dwmapi.DwmGetWindowAttribute.argtypes = [
@@ -135,8 +139,11 @@ GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x80
 WS_EX_APPWINDOW = 0x40000
 SW_RESTORE = 9
+VK_MENU = 0x12
 DWMWA_CLOAKED = 14
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+CHROMIUM_BROWSERS = {"chrome", "edge"}
+PACKAGED_APP_HOSTS = {"applicationframehost", "wwahost"}
 APP_ALIASES = {
     "google chrome": "chrome",
     "谷歌浏览器": "chrome",
@@ -163,6 +170,77 @@ UNRECORDED_CLIPBOARD_FORMATS = (
 )
 
 
+class PropertyKey(ctypes.Structure):
+    _fields_ = [("format_id", comtypes.GUID), ("property_id", wintypes.DWORD)]
+
+
+class PropertyValue(ctypes.Structure):
+    _fields_ = [
+        ("variant_type", wintypes.USHORT),
+        ("reserved", wintypes.USHORT * 3),
+        ("value", ctypes.c_void_p * 2),
+    ]
+
+
+class WindowPropertyStore(comtypes.IUnknown):
+    _iid_ = comtypes.GUID("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")
+    _methods_ = [
+        comtypes.COMMETHOD(
+            [],
+            comtypes.HRESULT,
+            "GetCount",
+            ([], ctypes.POINTER(wintypes.DWORD), "count"),
+        ),
+        comtypes.COMMETHOD(
+            [],
+            comtypes.HRESULT,
+            "GetAt",
+            ([], wintypes.DWORD, "index"),
+            ([], ctypes.POINTER(PropertyKey), "key"),
+        ),
+        comtypes.COMMETHOD(
+            [],
+            comtypes.HRESULT,
+            "GetValue",
+            ([], ctypes.POINTER(PropertyKey), "key"),
+            ([], ctypes.POINTER(PropertyValue), "value"),
+        ),
+    ]
+
+
+APP_USER_MODEL_ID = PropertyKey(
+    comtypes.GUID("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"), 5
+)
+VT_LPWSTR = 31
+shell32.SHGetPropertyStoreForWindow.argtypes = [
+    wintypes.HWND,
+    ctypes.POINTER(comtypes.GUID),
+    ctypes.POINTER(ctypes.POINTER(WindowPropertyStore)),
+]
+ole32.PropVariantClear.argtypes = [ctypes.POINTER(PropertyValue)]
+
+
+def window_app_id(window: int) -> str:
+    store = ctypes.POINTER(WindowPropertyStore)()
+    status = shell32.SHGetPropertyStoreForWindow(
+        window, WindowPropertyStore._iid_, ctypes.byref(store)
+    )
+    if status < 0:
+        return ""
+    else:
+        value = PropertyValue()
+        try:
+            store.GetValue(ctypes.byref(APP_USER_MODEL_ID), ctypes.byref(value))
+            if value.variant_type == VT_LPWSTR and value.value[0]:
+                return ctypes.wstring_at(value.value[0])
+            else:
+                return ""
+        except comtypes.COMError:
+            return ""
+        finally:
+            ole32.PropVariantClear(ctypes.byref(value))
+
+
 def app_name_key(name: str) -> str:
     name = " ".join(name.replace("\u200b", "").casefold().split())
     if name.endswith(".exe") or "\\" in name:
@@ -179,8 +257,6 @@ def window_title(window: int) -> str:
 def matching_windows(name: str) -> list[int]:
     """Find user-visible top-level windows for an application."""
     wanted = app_name_key(name)
-    titles: list[int] = []
-    title_apps: list[int] = []
     applications: list[int] = []
     process_names: dict[int, str] = {}
     shell_window = user32.GetShellWindow()
@@ -205,8 +281,6 @@ def matching_windows(name: str) -> list[int]:
         )
         if status == 0 and cloaked.value:
             return True
-        if app_name_key(title) == wanted:
-            titles.append(window)
         process_id = wintypes.DWORD()
         user32.GetWindowThreadProcessId(window, ctypes.byref(process_id))
         if process_id.value not in process_names:
@@ -225,16 +299,33 @@ def matching_windows(name: str) -> list[int]:
                 finally:
                     kernel32.CloseHandle(process)
             process_names[process_id.value] = executable
-        _, delimiter, title_app = title.rpartition(" - ")
-        if process_names[process_id.value] == wanted:
+        executable = process_names[process_id.value]
+        # Note (CruxZhou): Chromium's installed web apps share the browser process but have their own _crx_ app IDs.
+        if (
+            executable == wanted
+            and executable in CHROMIUM_BROWSERS
+            and (
+                title.partition(" - ")[0].casefold() == "sglive"
+                or "_crx_" in window_app_id(window).casefold()
+            )
+        ):
+            pass
+        elif executable == wanted:
             applications.append(window)
-        elif delimiter and app_name_key(title_app) == wanted:
-            title_apps.append(window)
+        elif executable in PACKAGED_APP_HOSTS and app_name_key(title) == wanted:
+            applications.append(window)
+        else:
+            pass
         return True
 
-    if not user32.EnumWindows(collect, 0):
-        return []
-    return applications or titles or title_apps
+    comtypes.CoInitialize()
+    try:
+        if not user32.EnumWindows(collect, 0):
+            raise PlaywrightError("Could not enumerate open windows")
+        else:
+            return applications
+    finally:
+        comtypes.CoUninitialize()
 
 
 def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
@@ -511,36 +602,66 @@ class DesktopPage:
         if self.foreground() != before:
             raise PlaywrightError("Foreground window changed during application lookup")
         if before in windows:
+            dump(f"  open app: already in foreground (window {before})")
             return
         if windows:
             window = windows[0]
             if user32.IsIconic(window):
                 user32.ShowWindowAsync(window, SW_RESTORE)
-            user32.SetForegroundWindow(window)
-            for _ in range(8):
-                await asyncio.sleep(0.05)
-                active = self.foreground()
-                if active in windows:
-                    return
-                if active not in (0, before):
-                    raise PlaywrightError(
-                        "Foreground window changed while switching applications"
-                    )
-            if active != before:
-                raise PlaywrightError("No foreground window before application search")
+            else:
+                pass
+            for attempt in range(2):
+                if attempt == 0:
+                    user32.SetForegroundWindow(window)
+                elif (
+                    self.foreground() == before
+                    and not user32.GetAsyncKeyState(VK_MENU) & 0x8000
+                ):
+                    # Note (CruxZhou): Windows can reject the first call from a background process until it sends input.
+                    dump("  open app: retrying window activation with Alt")
+                    with self.keyboard.controller.pressed(keyboard.Key.alt):
+                        user32.SetForegroundWindow(window)
+                else:
+                    pass
+                for _ in range(8):
+                    active = self.foreground()
+                    if active in windows and not user32.IsIconic(active):
+                        dump(f"  open app: activated existing window {active}")
+                        return
+                    elif active not in (0, before) and active not in windows:
+                        raise PlaywrightError(
+                            "Foreground window changed while switching applications"
+                        )
+                    else:
+                        await asyncio.sleep(0.05)
+            raise PlaywrightError(
+                f"Could not bring the existing {name} window to the front"
+            )
         # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
         # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
+        dump(f"  open app: searching Start for {name}")
         await self.keyboard.press("win")
         start = self.foreground()
+        if start in (0, before):
+            raise PlaywrightError("Start search did not come to the front")
+        else:
+            pass
         await self.keyboard.type_keys(name)
         # Search needs a moment to list the app; an Enter that arrives first opens nothing.
         await asyncio.sleep(0.3)
         await self.keyboard.press("enter")
         for tick in range(40):
             await asyncio.sleep(0.1)
-            if self.foreground() not in (before, start, 0):
-                await asyncio.sleep(SETTLE_S)
-                return
+            active = self.foreground()
+            if active not in (before, start, 0):
+                if app_name_key(name) in CHROMIUM_BROWSERS and (
+                    active not in await asyncio.to_thread(matching_windows, name)
+                    or self.foreground() != active
+                ):
+                    continue
+                else:
+                    await asyncio.sleep(SETTLE_S)
+                    return
             # Note (Jiaxin Deng): with a Chinese input method on, the first Enter only commits the letters into
             # the search box. Search still being in front means nothing launched, so Enter is safe to repeat.
             if tick in (12, 24) and self.foreground() == start:
