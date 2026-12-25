@@ -4778,6 +4778,42 @@ def test_text_that_does_not_appear_may_still_be_typed(
         asyncio.run(typing)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize(
+    "dom_id,way",
+    [
+        ("name", "paste"),
+        ("", "paste"),  # a field of a page without an id
+        (None, "insert"),  # the address bar of Safari, or a native app
+    ],
+)
+def test_a_field_of_a_page_in_safari_takes_a_paste(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, dom_id: str | None, way: str
+) -> None:
+    """Safari answers that it inserted the text into the page and drops it."""
+    page, target, log = quartz_page
+    ways = []
+    missing = ax.AX.kAXErrorAttributeUnsupported
+
+    def read(element, name, out) -> tuple[int, str | None]:
+        value = {"AXRole": "AXTextField", "AXDOMIdentifier": dom_id}.get(name)
+        return (missing if value is None else 0), value
+
+    async def wait_for_paste(element, before) -> None:
+        ways.append("paste")
+
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    monkeypatch.setattr(ax, "text_state", lambda element: (None, None))
+    monkeypatch.setattr(ax, "selection", lambda element: (0, 0))
+    monkeypatch.setattr(ax, "Paste", MagicMock())
+    monkeypatch.setattr(ax, "wait_for_paste", wait_for_paste)
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read)
+    monkeypatch.setattr(ax, "insert", lambda element, text: not ways.append("insert"))
+    asyncio.run(page.act(target, {"action": "type", "text": "小明"}))
+    assert ways == [way]
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
     "action_kind,role,initial_focus",
