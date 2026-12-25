@@ -9,6 +9,13 @@ from dataclasses import dataclass, field
 import torch
 
 from sglang_omni.models.dots_tts.codec import DotsAudioCodec
+from sglang_omni.models.dots_tts.flow_head import (
+    DECODE_STREAM_DEVICE_TYPES,
+    XPU_GRAPH_MAX_BATCH,
+)
+from sglang_omni.models.dots_tts.incremental_codec_cuda_graph import (
+    GRAPH_CAPTURE_DEVICE_TYPES,
+)
 from sglang_omni.models.dots_tts.payload_types import DotsTTSState, load_dots_tts_state
 from sglang_omni.models.dots_tts.vocoder_cuda_graph import DotsVocoderGraphRunner
 from sglang_omni.models.dots_tts.vocoder_slot_pool import DotsVocoderSlotPool
@@ -27,8 +34,10 @@ logger = logging.getLogger(__name__)
 
 def record_latent_stream(latents: torch.Tensor) -> None:
     # note (0xtoward): EOS orders the producer writes, but the allocator must also wait for the decoder's reads.
-    if latents.device.type == "cuda":
-        latents.record_stream(torch.cuda.current_stream(latents.device))
+    if latents.device.type in DECODE_STREAM_DEVICE_TYPES:
+        latents.record_stream(
+            torch.get_device_module(latents.device).current_stream(latents.device)
+        )
     else:
         pass
 
@@ -215,13 +224,14 @@ class DotsTTSStreamingVocoder(
         else:
             self.enable_incremental_audio_vae = bool(enable_incremental_audio_vae)
         self.codec = codec
-        self.decode_stream = (
-            torch.cuda.Stream(
-                device=codec.device, priority=vocoder_decode_stream_priority(torch.cuda)
+        if codec.device.type in DECODE_STREAM_DEVICE_TYPES:
+            device_module = torch.get_device_module(codec.device)
+            self.decode_stream = device_module.Stream(
+                device=codec.device,
+                priority=vocoder_decode_stream_priority(device_module),
             )
-            if codec.device.type == "cuda"
-            else None
-        )
+        else:
+            self.decode_stream = None
         self.optimize = bool(optimize)
         self.merge_steps = int(merge_steps) if optimize else 1
         self.stream_slots = int(stream_slots)
@@ -247,8 +257,9 @@ class DotsTTSStreamingVocoder(
             super().start()
         else:
             stream = self.decode_stream
-            stream.wait_stream(torch.cuda.default_stream(stream.device))
-            with torch.cuda.stream(stream):
+            device_module = torch.get_device_module(stream.device)
+            stream.wait_stream(device_module.current_stream(stream.device))
+            with device_module.stream(stream):
                 logger.info(
                     f"dots.tts AudioVAE decode stream priority={stream.priority}"
                 )
@@ -396,7 +407,9 @@ class DotsTTSStreamingVocoder(
             if self.decode_stream is None:
                 pool.release(state.slot)
             else:
-                with torch.cuda.stream(self.decode_stream):
+                with torch.get_device_module(self.decode_stream.device).stream(
+                    self.decode_stream
+                ):
                     pool.release(state.slot)
         state.slot = None
 
@@ -480,18 +493,27 @@ class DotsTTSStreamingVocoder(
                 latent_dim=self.codec.latent_dim,
             )
             if (
-                pool.device.type != "cuda"
+                pool.device.type not in GRAPH_CAPTURE_DEVICE_TYPES
                 or not self.enable_streaming_audio_vae_cuda_graph
             ):
                 pass
             elif self.enable_incremental_audio_vae:
-                pool.enable_incremental(self.step_batch_max, self.codec.patch_size)
-                if pool.incremental is None:
+                pool.enable_incremental(
+                    (
+                        XPU_GRAPH_MAX_BATCH
+                        if pool.device.type == "xpu"
+                        else self.step_batch_max
+                    ),
+                    self.codec.patch_size,
+                )
+                if pool.incremental is None and pool.device.type == "cuda":
                     pool.graph_runner = self.capture_step_graphs(pool)
                 else:
                     pass
-            else:
+            elif pool.device.type == "cuda":
                 pool.graph_runner = self.capture_step_graphs(pool)
+            else:
+                pass
             self.slot_pool = pool
             logger.info(
                 f"dots.tts streaming vocoder slot pool ready: "

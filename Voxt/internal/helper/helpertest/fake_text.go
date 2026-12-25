@@ -109,6 +109,9 @@ func (f *fake) playScript(bindings []proto.HotkeyBinding) {
 		fmt.Fprintln(os.Stderr, "events:", err)
 		return
 	}
+	if f.has("events-once") {
+		_ = os.Remove(path) // if it stays, the test that needs it gone fails
+	}
 	for _, line := range strings.Split(string(data), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
@@ -160,6 +163,7 @@ func (f *fake) textio(m proto.Message) {
 		case f.opts["focus"] == "secure":
 			res.Role, res.Subrole, res.ValueLength = "AXTextField", "AXSecureTextField", 0
 		}
+		res.SystemPrompt = f.opts["focus"] == "system-prompt"
 		if sel := f.opts["selection"]; sel != "" {
 			res.Selection = &proto.TextRange{Location: 0, Length: len([]rune(sel))}
 		}
@@ -169,6 +173,9 @@ func (f *fake) textio(m proto.Message) {
 		m.DecodeParams(&p)
 		appendLine(f.opts["selection-log"], p)
 		res := proto.SelectionResult{Via: proto.ViaNone, MS: 1, Steps: []string{"focus=AXTextArea"}}
+		if p.BindTaskField {
+			res.TaskField = "test-field"
+		}
 		// The AX reading: selection-file= when set, selection= otherwise.
 		// An empty selection file is no reading at all; a reading of only
 		// whitespace or U+FFFC is not text (the helper's
@@ -194,8 +201,15 @@ func (f *fake) textio(m proto.Message) {
 	case proto.MethodTextPaste:
 		var p proto.PasteParams
 		m.DecodeParams(&p)
-		if p.TargetPID != 0 && p.TargetPID != front.PID {
+		if (p.TargetOnly && p.TargetPID <= 0) || (p.TargetPID != 0 && p.TargetPID != front.PID) {
 			f.result(m.ID, proto.PasteResult{MS: 0.1, Front: &front})
+			return
+		}
+		f.mu.Lock()
+		asks := p.YieldToPrompt && f.asks(f.looks)
+		f.mu.Unlock()
+		if asks {
+			f.result(m.ID, proto.PasteResult{MS: 0.1, Front: &front, SystemPrompt: true})
 			return
 		}
 		appendLine(f.opts["paste-log"], p)

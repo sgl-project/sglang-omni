@@ -89,9 +89,9 @@
         "selected": true
       },
       {
-        "id": "subtitles",
+        "id": "captions",
         "title": "字幕",
-        "hint": "仅系统音频",
+        "hint": "在字幕条中显示最新一句",
         "selected": false
       },
       {
@@ -103,8 +103,8 @@
     ],
     "more_items": [
       {
-        "id": "translate",
-        "label": "实时翻译",
+        "id": "dictionary",
+        "label": "词典…",
         "selected": false,
         "danger": false
       },

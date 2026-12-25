@@ -106,6 +106,9 @@ func (a *app) setMeetingASR(speechModelID string) {
 
 func (a *app) setMeetingLanguage(languageCode string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.Lang = languageCode })
+	if a.meetMgr != nil && a.meetingActive() {
+		a.meetMgr.SetSpeechLang(a.meetingLang()) // the meeting under way hears the new language too
+	}
 }
 
 // setMeetingSpeakers turns speaker labels on or off. A meeting that
@@ -122,14 +125,21 @@ func (a *app) setMeetingLLM(languageModelID string) {
 	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.LLM = languageModelID })
 }
 
+func (a *app) setMeetingPresentation(seconds int) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.PresentationSeconds = seconds })
+}
+
 // setMeetingTranslateTarget sets the language live translation writes in
 // ("" = Automatic); a meeting translating now switches to it.
 func (a *app) setMeetingTranslateTarget(languageCode string) {
-	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = languageCode })
+	a.saveMeetingTarget(languageCode)
 	if a.meetMgr != nil && a.meetSnap.Translate != "" {
-		target, main := a.meetingTranslateTarget()
-		_ = a.meetMgr.SetTranslate(a.meetSnap.ID, target, main)
+		a.applyMeetingTarget(a.meetingTranslateTarget())
 	}
+}
+
+func (a *app) saveMeetingTarget(code string) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = code })
 }
 
 func (a *app) autosaveMeetingCorrectionStyle(changed, focused bool) {

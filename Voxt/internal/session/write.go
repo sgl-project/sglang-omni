@@ -27,21 +27,22 @@ var answerSchema = func() *llm.Schema {
 // writeInput is Translate's or Rewrite's request to compose: raw and
 // selection as write's.
 func (r *run) writeInput(raw, selection string) compose.Input {
-	in := compose.Input{
-		MainLanguage: MainLanguage(r.settings, r.m.cfg.Locale()), OtherLanguages: r.settings.General.OtherLanguages,
-		Glossary: r.glossary(), Dictionary: PromptDictionary(r.settings), Scene: r.composeScene(), // the group decides whether it applies to the feature (appctx)
+	task := compose.Rewrite
+	if r.req.Kind == store.KindTranslate {
+		task = compose.Translate
 	}
+	in := SpeechInput(r.settings, r.m.cfg.Locale(), task, r.glossary())
+	in.Scene = r.composeScene()
 	switch r.req.Kind {
 	case store.KindTranslate:
-		f := r.settings.Features.Translate
-		in.Task, in.TaskPrompt, in.TargetLanguage = compose.Translate, f.Prompt, r.target
+		in.TargetLanguage = r.target
 		if strings.TrimSpace(r.req.TargetLanguage) == "" { // a language picked for this text stays
 			in.BackLanguage = in.MainLanguage
 		}
 		if selection != "" {
-			in.Text, in.Selected = selection, true
+			in.Text, in.Selected, in.Cleanup = selection, true, false
 		} else {
-			in.Text, in.Cleanup = raw, f.Cleanup
+			in.Text = raw
 		}
 	case store.KindRewrite:
 		f := r.settings.Features.Rewrite

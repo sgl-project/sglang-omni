@@ -16,7 +16,7 @@ import (
 func newMeetingDemoTester(t *testing.T, host *meetingDemoHost) *ui.Tester {
 	t.Helper()
 	fixture := host.current()
-	width, height := 1000, 700
+	width, height := 1000, 700+60*strings.Count(fixture.name, "/detail-") // a meeting's page: its transcript's second line, under Linux fonts
 	if fixture.state.Kind == "remote-dialog" {
 		height = 1600
 	}
@@ -24,8 +24,8 @@ func newMeetingDemoTester(t *testing.T, host *meetingDemoHost) *ui.Tester {
 		height = 2400
 	}
 	if fixture.state.Kind == "overlay" && fixture.state.Overlay.Visible {
-		model := meetingOverlayLayoutModel(*fixture.state.Overlay, host.overlayMenu())
-		width, height = model.Layout.Width, model.Layout.Height+48+meetingOvEndAskH // room for End's bubble
+		model, menu := meetingOverlayLayoutModel(*fixture.state.Overlay, host.overlayMenu()), meetingOverlayLayoutModel(*fixture.state.Overlay, meetingMenuMode)
+		width, height = model.Layout.Width, max(model.Layout.Height, menu.Layout.Height)+48+meetingOvEndAskH // room for the mode menu, which grows the app's window, and End's bubble
 	}
 	if fixture.state.Kind == "session-overlay" && host.sessionState.Mode != ovHidden {
 		placement := host.sessionDemoPlacement()
@@ -101,20 +101,19 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 	case "start":
 		return state.Start.Text
 	case "overlay":
-		overlay := state.Overlay
-		if !overlay.Visible {
+		switch overlay := state.Overlay; {
+		case !overlay.Visible:
 			return fixture.name
-		}
-		if overlay.ShowAsking {
+		case overlay.ShowAsking:
 			return overlay.AskingText
-		}
-		if overlay.ShowFinishing {
+		case overlay.ShowFinishing:
 			return overlay.FinishingText
-		}
-		if overlay.ProblemText != "" {
+		case overlay.ProblemText != "":
 			return overlay.ProblemText[:min(20, len(overlay.ProblemText))]
+		case overlay.Presenting && !overlay.CaptionHover: // the band shows the time on hover only
+			return i18n.T("Listening…")
 		}
-		return overlay.ElapsedText
+		return state.Overlay.ElapsedText
 	case "page":
 		page := state.Page
 		if page.Detail != nil {
@@ -227,7 +226,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 	case "history-access":
 		access := state.HistoryAccess
 		if access.Ask {
-			return i18n.T("Let programs on this Mac read the history?")
+			return i18n.Platform("Let programs on this Mac read the history?", "Let programs on this PC read the history?")
 		}
 		if access.ListOpen {
 			return i18n.T("Read log")
@@ -472,7 +471,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 				return row.Name
 			}
 		}
-		return i18n.T("On this Mac") // a Settings section now, without a page title
+		return i18n.Platform("On this Mac", "On this PC") // a Settings section now, without a page title
 
 	case "settings":
 		return settingsDemoExpectedText(state.Settings)
@@ -698,6 +697,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "reprocess", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More actions"}, {label: "Reprocess transcript", menu: true}}, want: []string{"meetingReprocess detail-1"}},
 		{name: "correct", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More actions"}, {label: "Correct with the language model", menu: true}}, want: []string{"meetingCorrect detail-1"}},
 		{name: "finder", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More actions"}, {label: "Show in Finder", menu: true}}, want: []string{"showMeetingInFinder detail-1"}},
+		{name: "dictionary", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More actions"}, {label: "Dictionary…", menu: true}}, want: []string{"openMeetingDictionary"}},
 		{name: "regenerate", fixture: "en/detail-normal", steps: steps("Regenerate summary"), want: []string{"regenerateMeetingSummary detail-1"}},
 		{name: "follow up", fixture: "en/detail-normal", prepare: func(host *meetingDemoHost) { host.pageUI.detail = &meetingDetailLocalUI{question: "What happened?"} }, steps: steps("Send question"), want: []string{`askMeetingFollowUp detail-1 "What happened?"`}},
 		{name: "language models", fixture: "en/detail-empty-no-llm", steps: steps("Open Language models"), want: []string{"openMeetingLanguageModels"}},
@@ -726,10 +726,10 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "save", fixture: "en/state-asking", steps: steps("Save"), want: []string{"meetingSave"}},
 		{name: "discard", fixture: "en/state-asking", steps: steps("Discard"), want: []string{"meetingDiscard"}},
 		{name: "mode meeting", fixture: "en/state-recording-subtitles", steps: steps("Meeting mode", "Meeting"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID meeting"}},
-		{name: "mode subtitles", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Subtitles"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID subtitles"}},
+		{name: "mode subtitles", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Subtitles"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID captions"}},
 		{name: "mode recording", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Recording"), want: []string{"toggleMeetingMenu 1", "meetingSetModeID recording"}},
 		{name: "mode close", fixture: "en/state-recording-meeting", steps: steps("Meeting mode", "Meeting mode"), want: []string{"toggleMeetingMenu 1", "toggleMeetingMenu 0"}},
-		{name: "translate", fixture: "en/state-recording-meeting", steps: steps("More", "Live translation"), want: []string{"toggleMeetingMenu 2", "toggleMeetingTranslation fixture-live"}},
+		{name: "translate", fixture: "en/state-recording-meeting", steps: steps("Translate into", "English"), want: []string{"toggleMeetingMenu 3", "meetingSetTargetID en"}},
 		{name: "copy live", fixture: "en/state-paused", steps: steps("More", "Copy transcript"), want: []string{"toggleMeetingMenu 2", "copyLiveMeetingTranscript"}},
 		{name: "cancel live", fixture: "en/state-recording-meeting", steps: steps("More", "Cancel meeting", "Cancel meeting"), want: []string{"toggleMeetingMenu 2", "requestMeetingDiscard", "meetingDiscard"}},
 		{name: "keep recording", fixture: "en/state-recording-meeting", steps: steps("More", "Cancel meeting", "Keep recording"), want: []string{"toggleMeetingMenu 2", "requestMeetingDiscard"}},
@@ -747,6 +747,7 @@ func TestMeetingDemoActionControls(t *testing.T) {
 			}
 			tester := newMeetingDemoTester(t, host)
 			for _, step := range test.steps {
+				step.label = platformText(step.label)
 				if step.menu {
 					if err := tester.ChooseMenuItem(step.label); err != nil {
 						t.Fatalf("%s: %v (texts %q)", step.label, err, tester.Texts())

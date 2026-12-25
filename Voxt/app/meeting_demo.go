@@ -139,6 +139,9 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	if fixture.state.Page != nil {
 		host.pageUI.query = fixture.state.Page.Query
 		host.pageUI.page = fixture.state.Page.Page
+		if detail := fixture.state.Page.Detail; detail != nil && detail.Context != "" {
+			host.pageUI.detail = &meetingDetailLocalUI{contextOpen: true} // the fixture shows the field
+		}
 	}
 	host.overlayUI = meetingOverlayLocalUI{}
 	host.askUI = meetingAskDemoUI{}
@@ -353,6 +356,10 @@ func (host *meetingDemoHost) regenerateMeetingSummary(id string) {
 }
 func (host *meetingDemoHost) openMeetingLanguageModels() { host.record("openMeetingLanguageModels") }
 func (host *meetingDemoHost) openMeetingSpeechModels()   { host.record("openMeetingSpeechModels") }
+func (host *meetingDemoHost) openMeetingDictionary() {
+	host.overlayUI.menu = meetingMenuNone
+	host.record("openMeetingDictionary")
+}
 func (host *meetingDemoHost) copyMeetingTranscript(id string) {
 	host.record("copyMeetingTranscript %s", id)
 }
@@ -381,9 +388,9 @@ func (host *meetingDemoHost) meetingSetModeID(id string) {
 	host.overlayUI.menu = meetingMenuNone
 	host.record("meetingSetModeID %s", id)
 }
-func (host *meetingDemoHost) toggleMeetingTranslation(id string) {
+func (host *meetingDemoHost) meetingSetTargetID(code string) {
 	host.overlayUI.menu = meetingMenuNone
-	host.record("toggleMeetingTranslation %s", id)
+	host.record("meetingSetTargetID %s", code)
 }
 func (host *meetingDemoHost) copyLiveMeetingTranscript() {
 	host.overlayUI.menu = meetingMenuNone
@@ -396,6 +403,7 @@ func (host *meetingDemoHost) resizeMeetingCard(edges uint8, dx, dy float32) {
 func (host *meetingDemoHost) endMeetingCardResize() {
 	host.record("endMeetingCardResize")
 }
+func (host *meetingDemoHost) hoverMeetingCaptions() {}
 func (host *meetingDemoHost) toggleMeetingMenu(menu meetingMenu) {
 	if host.overlayUI.menu == menu {
 		menu = meetingMenuNone

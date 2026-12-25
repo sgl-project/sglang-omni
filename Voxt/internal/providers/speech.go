@@ -19,6 +19,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/doubao"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/gemini"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/muse"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -45,6 +46,7 @@ type Speech struct {
 	// KeyOptional: a server of its API on this Mac (a local Whisper
 	// server) takes no key (SpeechKeyOptional).
 	KeyOptional bool
+	NoPrompt    bool   // the service accepts no free-text recognition prompt
 	KeyURL      string // where to get a key
 }
 
@@ -54,7 +56,7 @@ const (
 	ZhipuASR   = "zhipu"
 )
 
-// speechPresets are Voxt 1.x's remote speech services, in its order.
+// speechPresets lists remote speech services in display order.
 var speechPresets = []Speech{
 	{ID: openai.ID, Name: "OpenAI Transcribe", Endpoint: openai.DefaultEndpoint, Model: openai.DefaultModel, Models: openai.Models, KeyOptional: true,
 		KeyURL: "https://platform.openai.com/api-keys"},
@@ -72,6 +74,8 @@ var speechPresets = []Speech{
 		KeyURL: "https://platform.xiaomimimo.com/"},
 	{ID: gemini.ID, Name: "Google Gemini", Stream: true, Endpoint: gemini.DefaultEndpoint, Model: gemini.DefaultModel, Models: gemini.Models,
 		KeyURL: "https://aistudio.google.com/apikey"},
+	{ID: muse.ID, Name: "Meta Muse Voice", Stream: true, NoPrompt: true, Endpoint: muse.DefaultEndpoint, Model: muse.DefaultModel, Models: []string{muse.DefaultModel},
+		KeyURL: "https://dev.meta.ai/"},
 }
 
 // SpeechPresets returns the remote speech services, in display order (a
@@ -188,6 +192,8 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		return mimo.New(cfg)
 	case gemini.ID:
 		return gemini.New(cfg)
+	case muse.ID:
+		return muse.New(cfg)
 	}
 	return nil, asr.Errorf(p.ID, asr.KindConfig, "unknown speech service %q", p.ID)
 }
@@ -204,7 +210,14 @@ func TestSpeech(ctx context.Context, p settings.Provider, key string, client *ht
 	res := TestResult{At: time.Now()}
 	c, err := NewASR(p, key, client)
 	if err == nil {
-		_, err = asr.Recognize(ctx, c, asr.Silence(time.Second), "", nil, "", asr.Feed{})
+		silence := asr.Silence(time.Second)
+		// Test the realtime address shown in the dialog even when the
+		// service also supports uploading finished recordings.
+		if st, ok := c.(asr.Streamer); ok && c.Caps().Stream && c.Caps().File {
+			_, err = asr.StreamAll(ctx, st, asr.StreamRequest{SampleRate: asr.SampleRate}, silence, asr.Feed{Pace: 1})
+		} else {
+			_, err = asr.Recognize(ctx, c, silence, "", nil, "", asr.Feed{})
+		}
 	}
 	res.Latency, res.Err = time.Since(res.At), err
 	return res

@@ -81,12 +81,26 @@ Dictionary and hot words	L	TestTranscribeDictionaryHighlights	none
 Dictionary and hot words	E	TestEvalDictASR	none
 Dictionary profiles	L	TestDictionaryProfileControls	none
 Dictionary profiles	L	TestDictionaryProfileExternalSwitch	none
+Opt-in dictionary aliases from corrections	L	TestLearnAutomaticAlias	none
 Dictionary suggestions, history scan, learning from edits	L	TestLearnFromCorrection	Reading a real text field is checked by hand only
 Dictionary suggestions, history scan, learning from edits	L	TestScanButtonNeedsTheTranscribeLanguageModel	none
 Notes	L	TestSessionNote	none
+Tasks: a spoken task waits for the user	L	TestSessionTask	none
+Tasks: what is said later goes to the same conversation	L	TestTasksPageIsOneConversation	the real runtime is not driven
+Tasks: Stop, and Continue	L	TestTasksPageStops	the real runtime is not driven
+Tasks: stop one background service and keep talking	L	TestTasksLeftRunning	the real runtime is not driven
+Tasks: the task folder backup is opt-in	L	TestTasksPageBackup	the real runtime is not driven
+Tasks: with Ask first on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
+Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real runtime is not driven
+Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field; the check of that field before the paste asks Accessibility and needs a real app
+Tasks: conversations are kept between starts	L	TestTasksAreKept	none
+Tasks: the panel beside another app	L	TestTaskPanelSpeaksToTheTaskAtWork	the panel on a real screen, in another app
+Tasks: speak a follow-up on the card and review it before sending	L	TestTaskCardVoice	a physical microphone and the native window
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
 Meeting live captions	L	TestDedupeOverlapText	none
+Presentation captions	L	TestPresentationStartsWithCaptions	Check the microphone, model quality and projector in docs/manual-test.md
+Presentation captions	L	TestPresentationDoesNotExposeDrafts	none
 Meeting started by mistake	L	TestFewWordsAskAndKeep	none
 Meeting started by mistake	L	TestMeetingMistakeEndToEnd	none
 Meeting speakers and clean-up	L	TestDiarizeTrackChunksAndCarriesSpeakers	none
@@ -107,6 +121,7 @@ Meeting detection	M	TestMacHelperMicWatch	none
 Meeting detection	M	TestMacE2EMeetingDetect	none
 Meeting detection	manual	docs/manual-test.md	A real meeting app joining a call is checked by hand only
 Meeting permissions	manual	docs/manual-test.md	System permission state can only be checked on a Mac
+Meeting system audio	M	TestMacHelperIdleSystemLevels	Run by hand on macOS 15 and 26: Mac CI runs macOS 26, where the tap is another. Hearing another app is checked in docs/manual-test.md
 Meeting recordings line up	L	TestArchivePlacesFramesByCaptureTime	The devices' latencies and the speakers-to-microphone lag are measured by hand on a Mac
 Kept meeting recordings become M4A	L	TestFinalizeCompressesKeptRecording	The real afconvert and ExtAudioFile run only in TestAACRoundTrip on a Mac (internal/macx), and playback of an .m4a is checked by hand
 History	L	TestHistoryTabs	No real-app check that each session leaves one entry
@@ -116,9 +131,11 @@ Reopen a card from the menu bar, history for other programs	L	TestHistoryAccessR
 Local speech models	L	TestKeepIdle	none
 Local speech models	L	TestModelsPageMatchesCatalogue	none
 Local speech models	L	TestModelsMemory	none
+Local speech models	L	TestModelsViewStateNoRuntime	none
 Local speech models	M	TestMacE2EOmni	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechUpload	none
 Remote speech recognition and system dictation	L	TestRemoteSpeechStreaming	none
+Remote speech recognition and system dictation	L	TestMuseDictation	none
 Remote speech recognition and system dictation	L	TestSessionSystemDictation	none
 Remote language models	L	TestRemoteModelEndToEnd	none
 Remote language models	L	TestSavedOllamaSetupMenuIsTheServersModels	none
@@ -139,11 +156,14 @@ Command-line transcription	L	TestTranscribeCLIWritesSRTAndText	none
 Command-line transcription	L	TestTranscribeCLIFailures	none
 Command-line dictionary import	L	TestDictionaryCLIImports	none
 Command-line dictionary import	L	TestDictionaryCLIFailures	none
+Command-line personal dictionary: read and replace without a restart	L	TestCommandReplacesThePersonalDictionary	none
+Command-line personal dictionary: an unsaved edit in the app is kept	L	TestCommandLeavesAnUnsavedEditAlone	none
 In-app update	L	TestAppUpdated	The upgrade from 1.x has no automatic run
 In-app update	M	scripts/mac-update-e2e.sh	none
 First use: opening, setup guide, import from 1.x	L	TestOnboardingDemoActionControls	none
 First use: opening, setup guide, import from 1.x	L	TestOnboardingWalk	none
 First use: opening, setup guide, import from 1.x	L	TestLegacyImportAsksForOptionalKey	none
+Library exports include API keys only by request and imports preserve existing keys	L	TestStorageLibraryExportImport	none
 Opening at each start of the app	L	TestOpeningPlaysAtEachStart	A real quit and relaunch of Voxt.app is checked by hand only
 Opening at each start of the app	L	TestOpeningOff	none
 Opening at each start of the app	L	TestOpeningLength	none
@@ -175,6 +195,8 @@ Home Insights	L	TestInsightsNumbers	none
 The insights cards to share	L	TestInsightsFaces	How the cards look and move is checked by hand only
 Home Looking back folds to its title row and stays folded	L	TestLookingBackFolds	none
 Session list: switch sessions on the card, each keeping its card and conversation	L	TestSessionSlotSwitchKeepsConversations	A real-app pass over the session row and the parked cards is checked by hand only
+Keep the session row when returning to an existing translation	L	TestDeleteSessionReturnsToSavedTranslation	none
+Clear all sessions without deleting history	L	TestClearSessionsKeepsHistory	Presentation of the native confirmation dialog is checked by hand
 Sessions come back after a restart while history is kept	L	TestSessionsSurviveRestart	none
 Sidebar update control (bar and icon-rail button) and menu bar tray update action	L	TestSidebarUpdateControlAndTray	none
 Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom microphone test or meeting, or Chrome using its microphone on the chosen tab (docs/manual-test.md, 15.3a)
@@ -203,6 +225,8 @@ Meeting speaker colors	L	TestMeetingSpeakerIdentitySurvivesNaming	none
 Meeting speaker colors	L	TestMeetingSpeakerColorsDistinct	none
 Meeting replies without previews reserve no numbers	L	TestShortRepliesTakeNoSpeakerNumber	none
 Meeting previews keep their number on confirmation	L	TestTentativeNumbers	A short preview can leave a gap in the numbering
+Storage export privacy notice in both languages	L	TestStorageLibraryExportNotice	none
+Settings transfer controls, conflict review and stopping sync	L	TestSettingsTransferPanel	Native file pickers need a desktop
 Meeting previews stay out of storage	L	TestTentativeNumbersAreNotStored	none
 Meeting captions keep the preview when audio arrives first	L	TestCommitAfterPreviewKeepsTentativeIdentity	none
 Meeting speaker promotion during insertion	L	TestSpeakerPromotionDuringInsert	none
@@ -221,23 +245,34 @@ Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSR
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
-Power-saving meeting mode on the Neural Engine	L	TestMeetingANESetup	none
-Power-saving meeting mode on the Neural Engine	L	TestPowerSavingRow	none
-Power-saving meeting mode on the Neural Engine	L	TestMeetingDetailOffersSpeechModel	none
-Power-saving meeting mode on the Neural Engine	M	TestEvalANE	The download, Core ML's first compile and a real meeting's captions are checked by hand on a Mac
-Power-saving meeting mode on the Neural Engine	L	TestLiveCaptionsFollowSentencePieces	none
-Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingRunsOneSpeakerLabeller	none
-Power-saving meeting mode keeps the merged stream across modes	L	TestSetModeKeepsTheMergedStream	none
-Power-saving meeting mode keeps the merged stream when a track is lost	L	TestLostSystemAudioKeepsTheMergedStream	none
-Power-saving meeting mode keeps the merged stream when a track is lost	L	TestReconnectedSystemAudioRejoinsTheMergedStream	none
-Power-saving meeting mode keeps the merged stream when a track is lost	L	TestMixerGoesOnAtOnceWithoutALostTrack	none
-Power-saving meeting mode ends the merged stream once when a pause and the end overlap	L	TestPauseAndFinishEndTheMergedStreamOnce	none
-Power-saving meeting mode reopens the merged stream after voxtnew-ane exits	L	TestLiveReopensAKeptStreamThatEnded	The open sentence when it exits is lost; the final pass has it unless Keep the live transcript is on
-Power-saving meeting mode keeps the merged stream across modes	L	TestMixerOnlyWaitsForTheModesTracks	none
-Power-saving meeting mode keeps the merged stream across modes	L	TestMixerDropsATrackTheModeStops	none
-Power-saving meeting mode keeps the merged stream across modes	L	TestLiveTellsAReopenedStreamItsChannels	none
-Power-saving meeting mode skips a channel without audio	L	TestChannels	none
-Power-saving meeting mode runs one live speaker labeller	L	TestPowerSavingSwitchWaitsForModel	none
-Power-saving meeting live text ends with its stream	L	TestMergedStreamEndClearsLiveText	none
-Power-saving meeting Keep the live transcript retries a refused save	L	TestKeepLiveRetriesAfterAConcurrentEdit	none
 Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
+Tasks: switch from a recording draft to Rewrite and back	L	TestTaskSessionRoundTrip	native focus across apps
+Tasks: undo one file from the last turn after confirmation	L	TestTasksUndoConfirmation	the real runtime is not driven
+Encrypted Rewrite prompt export and read-only comparison	L	TestSettingsCLIRewrite	none
+Apply or undo a reviewed Rewrite prompt	L	TestSettingsCLIReviewedWrite	none
+Selective settings import, preview and local undo	L	TestSettingsTransferReview	Native file pickers require a desktop
+Encrypted settings exchange between clients	L	TestSettingsTransferClientExchange	none
+Separate confirmation for legacy unencrypted settings	L	TestSettingsTransferExplicitUnencryptedImport	none
+Folder sync, device selection and conflict review	L	TestSettingsTransferPeerCycle	A live cloud provider is checked separately
+Restart and removal of a saved sync password	L	TestSettingsTransferAuto	none
+Failed preference writes and password removal when disabling sync	L	TestSettingsTransferStopFailures	none
+Locked credential store leaves both sides unchanged	L	TestSettingsTransferLockedStore	none
+Storage operations and sync exclude each other	L	TestSettingsTransferStorageInterlock	none
+Shared folder and local library stay separate	L	TestSyncSeparationSurvivesStorageMoves	none
+Provider addresses cannot inherit existing credentials	L	TestGuardProviderUntilCommit	none
+Dictionary edits across named and legacy profiles	L	TestOlderDictionaryChoiceAndView	none
+Offline migration with an encrypted preview and rollback	L	TestCLIReviewEncryptedAndRollback	none
+Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSourceUntilLocalEdit	none
+Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
+Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
+Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
+Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
+Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveFirstTurnOn	none
+Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway, and the page does not know whether the gateway leaves the screen to Voxt
+Memory of SGLive: each task card has its own	L	TestSGLiveConversationOfACard	An older gateway has one memory for all cards
+Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked
+Dialogs in which macOS asks for a permission, a password or the keychain: SGLive neither looks nor acts, and the card says why	L	TestSGLiveLeavesSystemDialogsToTheUser	No real dialog of macOS was opened; its processes are known by bundle id
+Buttons of a checkout page for an SGLive gateway: each asks first, except one that leaves the page	L	TestSGLiveClicksHere	The page addresses of real browsers are not checked
+Context for one meeting, written before or after it	L	TestMeetingSendsOwnContext	none
+Context for one meeting, written before or after it	L	TestNextMeetingContextMovesIntoTheMeeting	none
+Context for one meeting, written before or after it	L	TestMeetingContextFields	none

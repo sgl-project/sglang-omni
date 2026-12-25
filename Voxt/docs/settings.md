@@ -14,6 +14,40 @@ Every setting on Voxt's pages is stored as data on this Mac. This page lists eve
 
 The database is `voxtnew.db` in the data folder, by default `~/Library/Application Support/VoxtNew/`. If the data folder was moved in Settings → Storage, `location.json` in that default folder names the folder in use in its `"dir"` field.
 
+## Compare a saved Rewrite prompt
+
+`export-rewrite` and `preview-rewrite` read the library named by `--db` without starting the app, migrating the library or applying changes. They use the last saved prompt. The export contains only that prompt and format metadata. Check for private text first.
+
+In a Bash shell, set `source_db` and `target_db` to the respective library paths. Run the first command on the source Mac and the second on the receiving Mac. Move only the encrypted file between machines and share the password separately.
+
+```bash
+read -r -s -p 'New transfer password: ' password
+printf '%s\n' "$password" | Voxt settings export-rewrite --db "$source_db" --password-stdin rewrite.voxtsettings
+unset password
+
+read -r -s -p 'Transfer password: ' password
+printf '%s\n' "$password" | Voxt settings preview-rewrite --db "$target_db" --password-stdin rewrite.voxtsettings
+unset password
+```
+
+Use a strong single-line password of 8 to 1,024 bytes. Export requires a new file. The preview accepts only an encrypted file with one Rewrite prompt. It prints both prompts as JSON to standard output, so keep terminal logs private. A full library backup contains unencrypted history.
+
+## Apply or undo a Rewrite prompt
+
+Quit Voxt and back up the target library. Writes require an existing library and settings saved by the current version. Start with a review. Check both prompts before copying the token from the output of that command.
+
+```bash
+read -r -s -p 'Transfer password: ' password
+printf '%s\n' "$password" | Voxt settings apply-rewrite --db "$target_db" --password-stdin rewrite.voxtsettings
+read -r -p 'Reviewed token: ' token
+printf '%s\n' "$password" | Voxt settings apply-rewrite --db "$target_db" --password-stdin --expect "$token" rewrite.voxtsettings
+unset password token
+```
+
+Stop after the review to cancel. A changed source file or destination invalidates the review. The library keeps one encrypted previous Rewrite prompt in a separate document and updates it in the same transaction. A new change replaces the previous undo record when `replacesUndo` is true. Repeating the same value leaves the record intact.
+
+To undo, use `undo-rewrite` in both commands and omit the filename. Use the password for the last applied file and a new token from the undo review. Undo keeps all other settings and refuses to overwrite a prompt edited since import. A successful undo consumes its record. Keep the password until you no longer need to undo.
+
 ## Changing a setting
 
 Voxt reads the document once when it starts, keeps it in memory, and writes the whole document back on every change it makes. A change made while Voxt runs is therefore not seen, and the next change from the app overwrites it. So:
@@ -147,7 +181,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.liveResult` | bool | `false` | `true` keeps the live text instead of recognising the recording again | Recognise the whole recording again (inverted) |
 | `audio.vad.off` | bool | `false` | | Skip silence (inverted) |
 | `audio.clean.off` | bool | `false` | | Optimise sound (inverted) |
-| `audio.uploadMB` | integer | `0` | MB per upload to a speech service that takes whole files (OpenAI, Doubao): a longer recording goes in pieces of at most this size; 0 = the service's limit (25 MB for OpenAI, 100 MB for Doubao) | Upload size limit |
+| `audio.uploadMB` | integer | `0` | MB per upload to a speech service. Voxt splits longer recordings into pieces of at most this size. At 0 it uses the service's limit (25 MB for OpenAI, 100 MB for Doubao, 10 minutes for Muse Voice). | Upload size limit |
 | `audio.maxSeconds` | integer | `0` | seconds; 0 = no limit | Recording length limit (shown in minutes) |
 
 **Silence detection and sound clean-up, for troubleshooting only.** These fields have no UI and are absent from a fresh install's document. Leave them absent: Voxt then uses the effective default in the table. It also uses the effective default for `0` or a value outside the range; a few values are capped instead, as noted.
@@ -200,8 +234,24 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.pasteLast` | shortcut | `{"keys": "Control+Option+V", "trigger": "tap"}` | Transcribe → Paste the last result |
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Transcribe → Cancel recording |
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Notes |
+| `features.taskCapsule` | bool | absent (`false`) | Settings → Tasks → Show floating task capsule. When off, an unseen reply or failure appears briefly in the top right. Click a result to open its task, drag to move the group, hover to pause dismissal, or click × at the upper right to dismiss. The task shortcut and approval prompts stay available. |
+| `features.task` | shortcut | absent (off) | Settings → Tasks → Shortcut. Choose Tap (default), Double tap, or Long press (hold to record, release to stop). Double tap and Long press require Accessibility access. Choose a preset, select Custom… to press or type a shortcut, or select Off. |
+| `features.taskModel.provider` | string | absent (official DeepSeek) | Choose a saved model in Tasks. “Add another model…” opens Settings → Language models. Save the model, close Settings and select it in Tasks. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
+| `features.taskModel.baseURL` | string | absent (official endpoint) | The selected API root. Use HTTPS or a loopback HTTP server. If the service is removed or its address changes, select a model again before sending. |
+| `features.taskModel.model` | string | absent (shown as `deepseek-flash`) | The model ID selected for tasks. The built-in and configured official Flash choices share one menu entry. Follow-ups require the same service, address and model as the original task. |
+| `features.taskDir` | string | absent (`~/Voxt Tasks`) | Settings → Tasks → Task folder |
+| `features.taskBackup` | bool | absent (`false`) | Settings → Tasks → Back up the task folder. Before each turn, save the existing files except .trash to a local ZIP in `harness/Backups`. Voxt stores symbolic links as links without following them. Special files such as named pipes cause the backup to fail. A failed backup prevents the request. Before each backup Voxt removes unlocked partial ZIPs older than 24 hours. Limits are 10,000 entries, 256 MiB per turn and 1 GiB of archives. Move old archives out manually. Files outside the task folder are excluded. |
+| `features.taskAsk` | bool | `true` | Settings → Tasks → Ask before changing other files: dsh requests approval to write or edit a file outside the task folder (except temporary folders). For an outside move, rename or deletion, review the exact command before approving it. A shell approval covers the entire command. This setting does not block reading or network access. Off, it asks for nothing: it can change or delete anything the account can |
+| `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and which model receives what it reads. Changing the task model resets this acknowledgement. No task is sent before acknowledgement. |
+| `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
 | `features.strictShortcuts` | bool | `false` | Settings → Shortcuts → Strict shortcuts: only the starting feature's shortcut stops a recording |
-| `features.returnFinishes` | bool | `true` | Settings → Shortcuts → Return finishes a recording: Return stops a Transcribe, Translate or Rewrite recording (not a note's); off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
+| `features.returnFinishes` | bool | `true` | Settings → Shortcuts → Return finishes a recording: Return stops a Transcribe, Translate, Rewrite or Tasks recording (not a note's). A task waits for you to check the transcript and press Return again to send; off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
+
+With task folder backups on, **Undo file changes…** lets you select one file from the latest turn on a task card. Review the path before confirming. The folder comparison can include changes from other apps. Voxt keeps the displaced file in `.trash` and refuses to overwrite later edits. After restarting Voxt, use the ZIP archives to recover files manually.
+
+Voxt saves previous versions for built-in edits and writes in the backed-up folder. It also saves an existing file before an individually approved edit or write outside that folder, even when folder backups are off. A failed copy blocks that edit. Shell commands do not create individual versions.
+
+Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Tasks → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
@@ -209,6 +259,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 
 | Path | Type | Default | On the page |
 |---|---|---|---|
+| `features.tasksOn` | boolean | `false` until enabled under Settings → General → Shown features → Tasks or Settings → Experimental → Tasks with DeepSeek Harness. Finish or cancel installation and stop any active tasks and background services first. Turning it off closes idle task processes and hides Tasks without deleting history or preferences. If the installed DeepSeek Harness is newer than the supported release, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experimental → Sessions (experimental) |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | Settings → Experimental → Sessions |
 | `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | Settings → Experimental → Speech pieces |
@@ -259,9 +310,10 @@ And their own fields:
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `features.meeting.mode` | string | `""` | `""` (meeting), `subtitles`, `recording` | Capture mode |
+| `features.meeting.mode` | string | `""` | `""` (meeting: microphone and system audio), `translate` (a meeting with each line translated), `captions` (Subtitles: captions with their translation, microphone and system audio), `recording` (microphone only, the audio kept). `subtitles` (system audio only) is a choice saved by an earlier version; it is kept until you pick another | Capture mode |
 | `features.meeting.lang` | string | `""` | a language code; `""` = the main language | Spoken language |
 | `features.meeting.correctionStyle` | string | `""` | correction rules for the language model; `""` = the built-in rules | Transcript correction |
+| `features.meeting.nextContext` | string | `""` | free text for the next meeting (topic, names, terms); the meeting that starts takes it as its own context and this is cleared | Meetings → Context for the next meeting |
 | `features.meeting.noDetect` | bool | `false` | | Detect meetings (the switch is on while this is `false`). The detected-meeting card’s “Don't remind me again” saves `true`; enable this switch again to restore detection |
 | `features.meeting.autoStart` | bool | `false` | | Start recording automatically (shown while Detect meetings is on; also set by the card's menu). Feishu/Lark, DingTalk, WeCom, Slack and Discord always require confirmation after two minutes of microphone use because they can also record voice messages |
 | `features.meeting.hideFromSharing` | bool | `false` | | Hide from screen sharing |
@@ -269,7 +321,8 @@ And their own fields:
 | `features.meeting.powerSavingModel` | string | `""` | `ane.cohere-2b`, `ane.cohere-nano`; `""` = 2B. Locked while Power-saving meeting mode is on | Settings → Experimental → Power-saving meeting mode → Model |
 | `features.meeting.powerSavingLiveOnly` | bool | `false` | `true` keeps a power-saving meeting's live transcript when it ends, with no final pass (Reprocess transcript still runs one) | Settings → Experimental → Power-saving meeting mode → Keep the live transcript |
 | `features.meeting.collapsed` | bool | `false` | | The overlay's compact layout |
-| `features.meeting.translateTarget` | string | `""` (= `en`) | a language code | (no settings row) |
+| `features.meeting.translateTarget` | string | `""` | a language code or `""` for Automatic | Live translation target |
+| `features.meeting.presentationSeconds` | integer | `0` (3) | `3`, `5`, or `8` (`0` is 3): the phrase length after which a caption ends at its last punctuation; without punctuation it ends at twice this length, at most 8 seconds. Only Subtitles reads it. The meeting language model edits and translates each phrase before it appears in the overlay. | Presentation captions |
 | `features.meeting.liveSpeakers` | bool | `false` | `true` uses a local model to number remote voices while recording a meeting. This works independently of the MOSS setting below. | Live speaker labels |
 | `features.meeting.speakers` | bool | `false` | `true` numbers remote speakers after the meeting with MOSS-Transcribe-Diarize, independently of live labels; a document from before version 8 gets `true` | Speaker labels |
 | `features.meeting.noFinalPass` | bool | `false` | `true` skips re-recognising the meeting afterwards | (no settings row) |
@@ -309,6 +362,7 @@ to Pat. The saved name stays in the meeting.
 | `dictionary.notes` | string | `""` | The personal dictionary: Markdown sent to the language model of the three features |
 | `dictionary.notesOff` | bool | `false` | Keep the personal dictionary out of the prompt |
 | `dictionary.learn` | bool | `true` (off when kept from before settings version 7) | Learn from my corrections (suggest terms) |
+| `dictionary.autoAdd` | bool | `false` | Auto-add close spelling corrections to mixed-case names such as WeChat when learning is on. Save the original spelling as an alias. Delete the learned term to undo and keep future matches for review in this profile. |
 
 ### App enhancement (App enhancement page)
 
@@ -330,7 +384,9 @@ to Pat. The saved name stays in the meeting.
 | `providers.llm` | array of providers | `[]` | one entry per language model service | Language models (one card per service set up) |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Speech models → online services |
 
-A provider is an object. Set the key on the page; an entry without one fails its connection test.
+For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
+
+A provider is an object. Set the key on the page. Services that require a key fail their connection test without one.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|

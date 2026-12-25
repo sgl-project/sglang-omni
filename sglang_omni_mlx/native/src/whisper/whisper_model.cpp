@@ -17,6 +17,7 @@ namespace whisper {
 
 namespace mx = mlx::core;
 using omni_common::Gelu;
+using omni_common::SplitHeads;
 
 namespace {
 
@@ -175,13 +176,6 @@ LoadWeights(const std::filesystem::path &model_directory,
                              model_directory.string());
   }
   return weights;
-}
-
-// [batch, length, width] to [batch, heads, length, width / heads].
-mx::array SplitHeads(const mx::array &x, int head_count) {
-  return mx::transpose(mx::reshape(x, {x.shape(0), x.shape(1), head_count,
-                                       x.shape(2) / head_count}),
-                       {0, 2, 1, 3});
 }
 
 // The target's weights, with the fixed encoder positions the checkpoint
@@ -406,18 +400,6 @@ mx::array WhisperModel::Decode(const mx::array &token_ids, int start_position,
   } else {
     return mx::matmul(rows, mx::transpose(checkpoint_.Weight(
                                 "decoder.token_embedding.weight")));
-  }
-}
-
-void KeepCacheRows(std::vector<DecoderLayerCache> &caches,
-                   const mx::array &rows) {
-  for (auto &cache : caches) {
-    cache.self_attention.KeepRows(rows);
-    if (cache.cross_keys.has_value()) {
-      cache.cross_keys = mx::take(*cache.cross_keys, rows, 0);
-      cache.cross_values = mx::take(*cache.cross_values, rows, 0);
-    } else {
-    }
   }
 }
 

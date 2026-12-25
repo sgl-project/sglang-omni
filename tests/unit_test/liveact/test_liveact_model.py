@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import functools
 import io
 from types import SimpleNamespace
@@ -113,14 +114,6 @@ def tiny_model(prime: bool = True) -> LiveActModel:
     return model
 
 
-def cpu_autocast(monkeypatch) -> None:
-    autocast = torch.autocast
-    # Note (Junnan Li): The model autocasts on CUDA; on the CPU the same autocast runs as the CPU's.
-    monkeypatch.setattr(
-        torch, "autocast", lambda device_type, **kwargs: autocast("cpu", **kwargs)
-    )
-
-
 def render_chunks(
     model: LiveActModel, speeches: list[np.ndarray]
 ) -> tuple[list[LiveActState], list[torch.Tensor]]:
@@ -134,9 +127,8 @@ def render_chunks(
 
 
 @pytest.mark.parametrize("prime", [True, False])
-def test_a_session_starts_over_from_the_first_state(monkeypatch, prime):
+def test_a_session_starts_over_from_the_first_state(prime):
     """A Session runs block 0 again, at its open primed or on its first chunk unprimed, so a new Session's chunks repeat the first Session's whatever the caches held."""
-    cpu_autocast(monkeypatch)
     model = tiny_model(prime)
     speeches = [np.full(1, value, dtype=np.float32) for value in (0.1, 0.2, 0.3)]
     states, videos = render_chunks(model, speeches)
@@ -152,7 +144,6 @@ def test_a_session_starts_over_from_the_first_state(monkeypatch, prime):
 @pytest.mark.parametrize("prime", [True, False])
 def test_an_unprimed_session_runs_block_0_on_its_first_chunk(monkeypatch, prime):
     """Primed, a Session's open runs block 0 and every chunk one block; unprimed, a Session's first chunk runs block 0 before its own, as the authors' pipeline does."""
-    cpu_autocast(monkeypatch)
     model = tiny_model(prime)
     model.forward = lambda latent, *args, **kwargs: torch.zeros_like(latent)
     blocks = []
@@ -171,8 +162,7 @@ def test_an_unprimed_session_runs_block_0_on_its_first_chunk(monkeypatch, prime)
 
 
 @pytest.mark.parametrize("prime", [True, False])
-def test_a_sessions_seed_draws_its_noise(monkeypatch, prime):
-    cpu_autocast(monkeypatch)
+def test_a_sessions_seed_draws_its_noise(prime):
     model = tiny_model(prime)
     speech = np.full(1, 0.1, dtype=np.float32)
     _, seeded = model.render(model.first_state(7, None), speech)
@@ -215,11 +205,8 @@ class PortraitEncoder:
         )
 
 
-def test_a_sessions_prompt_renders_its_frames_and_the_next_session_without_one_renders_the_stages(
-    monkeypatch,
-):
+def test_a_sessions_prompt_renders_its_frames_and_the_next_session_without_one_renders_the_stages():
     """A prompt is encoded once for every Session that sets it; a Session that sets none renders from the context the stage loaded."""
-    cpu_autocast(monkeypatch)
     model = tiny_model()
     encoder = PromptEncoder()
     model.encode_prompt = functools.lru_cache(maxsize=PROMPT_CACHE_SIZE)(encoder.encode)
@@ -240,10 +227,7 @@ def test_a_sessions_prompt_renders_its_frames_and_the_next_session_without_one_r
     assert torch.equal(restored, default)
 
 
-def test_a_sessions_portrait_is_its_condition_and_the_stages_prompt_stays(
-    monkeypatch,
-):
-    cpu_autocast(monkeypatch)
+def test_a_sessions_portrait_is_its_condition_and_the_stages_prompt_stays():
     model = tiny_model()
     model.portrait_encoder = PortraitEncoder()
     speech = np.full(1, 0.1, dtype=np.float32)
@@ -317,7 +301,16 @@ class VisionModel:
 
 
 @pytest.mark.parametrize("offload", [True, False])
-def test_clip_is_on_the_gpu_to_encode_and_offloaded_moves_back_to_the_cpu(offload):
+def test_clip_is_on_the_gpu_to_encode_and_offloaded_moves_back_to_the_cpu(
+    monkeypatch, offload
+):
+    autocast_devices = []
+    monkeypatch.setattr(
+        torch,
+        "autocast",
+        lambda device_type, **kwargs: autocast_devices.append(device_type)
+        or contextlib.nullcontext(),
+    )
     encoder = object.__new__(encoders.PortraitEncoder)
     encoder.device = GPU
     encoder.offload = offload
@@ -325,3 +318,4 @@ def test_clip_is_on_the_gpu_to_encode_and_offloaded_moves_back_to_the_cpu(offloa
     encoder.encode(torch.zeros(1, 3, 1, 16, 16))
     assert encoder.model.encoded_on == [GPU]
     assert encoder.model.device == (CPU if offload else GPU)
+    assert autocast_devices == [GPU.type]

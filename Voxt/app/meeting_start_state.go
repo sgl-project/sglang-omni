@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -17,10 +18,14 @@ type meetingStartViewState struct {
 func buildMeetingStartViewState(translator *i18n.Translator, err error) meetingStartViewState {
 	var startError *meeting.StartError
 	switch {
+	case errors.Is(err, meeting.ErrCaptionModel):
+		return meetingStartViewState{Code: "meeting.captions.model", Text: translator.T("Set up a language model for meetings or turn off presentation captions.")}
 	case errors.Is(err, local.ErrNotInstalled):
 		return meetingStartViewState{Code: "meeting.model.not_downloaded", Text: translator.T("The speech model for meetings is not downloaded. Download it in Settings → Meetings.")}
 	case errors.Is(err, meeting.ErrBusy):
 		return meetingStartViewState{Code: "meeting.busy", Text: translator.T("A meeting is already recording.")}
+	case errors.Is(err, asr.ErrNoGPU):
+		return meetingStartViewState{Code: meeting.GuidanceModel, Text: translator.T("This computer has no graphics card the local speech models can run on. On Windows they need an NVIDIA GeForce RTX 20 series or newer, with a current driver.")}
 	case errors.As(err, &startError) && startError.Guidance == meeting.GuidanceModel:
 		return meetingStartViewState{Code: meeting.GuidanceModel, Text: translator.T("Could not load the speech model for meetings: %v", startError.Err)}
 	case errors.As(err, &startError) && startError.Source == meeting.SourceSystem:

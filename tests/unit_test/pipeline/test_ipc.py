@@ -37,6 +37,12 @@ from sglang_omni.config.topology import (
 )
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, StageWorkerProcessSpec
 from sglang_omni.profiler.event_recorder import get_recorder
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminResponse,
+    AdminResult,
+)
 from sglang_omni.serve import launcher
 from sglang_omni.serve.openai_api import ServerStatus
 from sglang_omni.serve.protocol import (
@@ -1267,6 +1273,10 @@ def test_profiler_start_routes_pass_event_buffer_capacity(
             stage: str,
             *,
             event_buffer_capacity: int | None = None,
+            mode: str = "performance",
+            sampling_unit: str | None = None,
+            sample_rate: float | None = None,
+            max_event_file_bytes: int | None = None,
         ) -> str:
             self.capacities.append(event_buffer_capacity)
             return "/tmp/events.jsonl"
@@ -1284,6 +1294,10 @@ def test_profiler_start_routes_pass_event_buffer_capacity(
             event_dir: str | None = None,
             enable_torch: bool = True,
             event_buffer_capacity: int | None = None,
+            mode: str = "performance",
+            sampling_unit: str | None = None,
+            sample_rate: float | None = None,
+            max_event_file_bytes: int | None = None,
         ) -> None:
             self.capacities.append(event_buffer_capacity)
 
@@ -1309,6 +1323,10 @@ def test_profiler_start_routes_pass_event_buffer_capacity(
     assert response.status_code == 200
     assert recorder.capacities == [1500]
     assert control.capacities == [1500]
+    if endpoint == "/start_request_profile":
+        assert response.json() == {"run_id": "capacity-test", "event_dir": event_dir}
+    else:
+        pass
 
 
 @pytest.mark.parametrize("invalid_capacity", [0, -1, True, 1.5, "1500"])
@@ -1370,6 +1388,84 @@ def test_profiler_start_routes_reject_invalid_event_buffer_capacity(
     assert control.starts == 0
 
 
+def test_runtime_profile_route_forwards_runtime_configuration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.serve import launcher
+
+    class FakeRecorder:
+        def __init__(self) -> None:
+            self.configurations: list[dict[str, object]] = []
+
+        def start(self, **configuration: object) -> str:
+            self.configurations.append(configuration)
+            return "/tmp/events.jsonl"
+
+    class FakeProfilerControl:
+        def __init__(self) -> None:
+            self.configurations: list[dict[str, object]] = []
+
+        async def broadcast_start(self, **configuration: object) -> None:
+            self.configurations.append(configuration)
+
+    recorder = FakeRecorder()
+    control = FakeProfilerControl()
+    monkeypatch.setattr(launcher, "_get_event_recorder", lambda: recorder)
+    app = FastAPI()
+    launcher.mount_profiler_routes(app, control, profiler_dir=str(tmp_path))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/start_request_profile",
+            json={
+                "run_id": "runtime-test",
+                "event_dir": str(tmp_path / "events"),
+                "mode": "runtime",
+                "sampling_unit": "session",
+                "sample_rate": 0.01,
+                "event_buffer_capacity": 1024,
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["mode"] == "runtime"
+    assert response.json()["max_event_file_bytes"] == 268435456
+    assert recorder.configurations[0]["mode"] == "runtime"
+    assert recorder.configurations[0]["sampling_unit"] == "session"
+    assert recorder.configurations[0]["sample_rate"] == 0.01
+    assert recorder.configurations[0]["max_event_file_bytes"] == 268435456
+    assert control.configurations[0]["enable_torch"] is False
+    assert control.configurations[0]["mode"] == "runtime"
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [
+        {"mode": "runtime"},
+        {"mode": "runtime", "sampling_unit": "request"},
+        {"mode": "runtime", "sample_rate": 0.1},
+        {"mode": "runtime", "sampling_unit": "other", "sample_rate": 0.1},
+        {"mode": "runtime", "sampling_unit": "request", "sample_rate": 0},
+        {"mode": "runtime", "sampling_unit": "request", "sample_rate": 1.01},
+        {"mode": "runtime", "sampling_unit": "session", "sample_rate": True},
+        {"mode": "runtime", "sampling_unit": "session", "sample_rate": float("inf")},
+        {"mode": "performance", "sampling_unit": "request", "sample_rate": 0.1},
+        {
+            "mode": "runtime",
+            "sampling_unit": "session",
+            "sample_rate": 0.1,
+            "max_event_file_bytes": 0,
+        },
+    ],
+)
+def test_request_profile_model_rejects_invalid_runtime_configuration(
+    configuration: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        launcher.StartRequestProfileReq.model_validate(configuration)
+
+
 class RecordingProfilerControl:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -1379,6 +1475,116 @@ class RecordingProfilerControl:
 
     async def broadcast_stop(self, **kwargs: object) -> None:
         self.calls.append("stop")
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_flush_cache_route_reports_stage_outcomes(
+    busy: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SGLANG_OMNI_ADMIN_KEY", raising=False)
+    message = (
+        "prefix cache busy with active requests or retained sessions" if busy else "ok"
+    )
+    result = AdminResult(
+        op_id="flush-operation",
+        action=ADMIN_FLUSH_CACHE,
+        stage="thinker",
+        success=not busy,
+        message=message,
+        data={
+            "prefix_cache": "busy" if busy else "flushed",
+            "busy_stage_caches": [],
+            "process_cache_owner": "thinker",
+            "busy_process_caches": [],
+        },
+        error=message if busy else None,
+    )
+    admin_response: AdminResponse = {
+        "op_id": result.op_id,
+        "action": result.action,
+        "success": result.success,
+        "message": result.message,
+        "results": [result.to_dict()],
+    }
+    admin = AsyncMock(return_value=admin_response)
+    from sglang_omni.serve.openai_api import create_app
+
+    app = create_app(SimpleNamespace(admin=admin), model_name="test-model")
+    with TestClient(app) as client:
+        response = client.post("/flush_cache")
+        assert client.get("/flush_cache").status_code == 405
+        operation = client.get("/openapi.json").json()["paths"]["/flush_cache"]["post"]
+    assert response.status_code == (400 if busy else 200)
+    assert response.json() == ({"detail": admin_response} if busy else admin_response)
+    assert "requestBody" not in operation
+    for status, schema_name in {
+        "200": "AdminResponse",
+        "400": "AdminErrorResponse",
+        "504": "AdminErrorResponse",
+    }.items():
+        schema = operation["responses"][status]["content"]["application/json"]["schema"]
+        assert schema["$ref"] == f"#/components/schemas/{schema_name}"
+    admin.assert_awaited_once_with(ADMIN_FLUSH_CACHE, include_api_process_caches=True)
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_cache_stats_route_uses_the_admin_response_schema(
+    success: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "admin-key")
+    message = "ok" if success else "cache snapshot failed"
+    data = {
+        "prefix_cache": {"new_tokens": 4, "cached_tokens": 6, "cached_share": 0.6},
+        "stage_caches": {},
+        "process_cache_owner": "thinker",
+        "process_caches": {},
+    }
+    result = AdminResult(
+        op_id="snapshot-operation",
+        action=ADMIN_CACHE_STATS,
+        stage="thinker",
+        success=success,
+        message=message,
+        data=data if success else {},
+        error=None if success else message,
+    )
+    admin_response: AdminResponse = {
+        "op_id": result.op_id,
+        "action": result.action,
+        "success": success,
+        "message": message,
+        "results": [result.to_dict()],
+    }
+    admin = AsyncMock(return_value=admin_response)
+    from sglang_omni.serve.openai_api import create_app
+
+    app = create_app(SimpleNamespace(admin=admin), model_name="test-model")
+    with TestClient(app) as client:
+        assert client.get("/cache_stats").status_code == 401
+        assert (
+            client.get(
+                "/cache_stats", headers={"Authorization": "Bearer wrong-key"}
+            ).status_code
+            == 403
+        )
+        assert client.post("/cache_stats").status_code == 405
+        response = client.get(
+            "/cache_stats", headers={"Authorization": "Bearer admin-key"}
+        )
+        operation = client.get("/openapi.json").json()["paths"]["/cache_stats"]["get"]
+    assert response.status_code == (200 if success else 400)
+    expected_body = admin_response if success else {"detail": admin_response}
+    assert response.json() == expected_body
+    assert "requestBody" not in operation
+    schemas = {
+        "200": "AdminResponse",
+        "400": "AdminErrorResponse",
+        "504": "AdminErrorResponse",
+    }
+    for status, schema_name in schemas.items():
+        schema = operation["responses"][status]["content"]["application/json"]["schema"]
+        assert schema["$ref"] == f"#/components/schemas/{schema_name}"
+    admin.assert_awaited_once_with(ADMIN_CACHE_STATS, include_api_process_caches=True)
 
 
 @pytest.mark.parametrize(
@@ -1810,3 +2016,65 @@ async def test_launcher_logs_pipeline_and_server_ready_phase_timings(
         f"http_setup_and_warmup={expected_http_setup_and_warmup:.2f} s)"
     )
     assert expected_ready in messages
+
+
+def test_create_app_admin_routes_auth_precedence_and_504_timeout_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang_omni.proto.admin import AdminTimeoutError
+    from sglang_omni.serve.openai_api import create_app
+
+    monkeypatch.setenv("SGLANG_OMNI_ADMIN_KEY", "env-key")
+    partial_flush: AdminResponse = {
+        "op_id": "op-flush-timeout",
+        "action": ADMIN_FLUSH_CACHE,
+        "success": False,
+        "message": "stage talker timed out after 1.0s",
+        "results": [
+            AdminResult(
+                op_id="op-flush-timeout",
+                stage="thinker",
+                action=ADMIN_FLUSH_CACHE,
+                success=True,
+                message="ok",
+                data={"prefix_cache": "flushed"},
+            ).to_dict(),
+            AdminResult(
+                op_id="op-flush-timeout",
+                stage="talker",
+                action=ADMIN_FLUSH_CACHE,
+                success=False,
+                message="stage talker timed out after 1.0s",
+                data={"timed_out": True},
+                error="stage talker timed out after 1.0s",
+            ).to_dict(),
+        ],
+    }
+    admin = AsyncMock(side_effect=AdminTimeoutError(partial_flush))
+    app = create_app(
+        SimpleNamespace(admin=admin),
+        model_name="test-model",
+        admin_api_key="explicit-key",
+    )
+    with TestClient(app) as client:
+        assert client.post("/flush_cache").status_code == 401
+        assert (
+            client.post(
+                "/flush_cache", headers={"Authorization": "Bearer env-key"}
+            ).status_code
+            == 403
+        )
+        flush_resp = client.post(
+            "/flush_cache", headers={"Authorization": "Bearer explicit-key"}
+        )
+        assert flush_resp.status_code == 504
+        assert flush_resp.json() == {"detail": partial_flush}
+
+        stats_resp = client.get(
+            "/cache_stats", headers={"Authorization": "Bearer explicit-key"}
+        )
+        assert stats_resp.status_code == 504
+        assert stats_resp.json() == {"detail": partial_flush}
+
+        openapi = client.get("/openapi.json").json()["paths"]
+        assert "504" not in openapi["/model_info"]["get"]["responses"]
