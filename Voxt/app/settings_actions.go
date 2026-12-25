@@ -95,6 +95,7 @@ type settingsTasksActions interface {
 	setTaskTrigger(trigger int)
 	setTaskModel(id string)
 	chooseTasksFolder()
+	setTaskRememberMail(on bool)
 	setTaskComputer(on bool)
 	showTaskComputerHelper()
 	checkTaskComputer(bool)

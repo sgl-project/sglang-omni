@@ -1,4 +1,6 @@
 {
+  "Remember mailbox sign-in": "记住邮箱登录状态",
+  "Keep sign-in data for Gmail or Outlook in a separate Chrome profile on this Mac. Each task still asks for access. Turning this off stops reuse without deleting saved data.": "在这台 Mac 的独立 Chrome 配置中保留 Gmail 或 Outlook 登录状态。每次任务仍需授权。关闭后停止复用，已保存的数据不会删除。",
   "Change…": "更改…",
   "Set up DeepSeek Harness in Tasks. Choose a model in Settings → Tasks.": "在「任务」中安装 DeepSeek Harness，在「设置 → 任务」中选择模型。",
   "Set up a Chat Completions model in Language models. It must support streaming and tool calls. Follow-ups require the original model and address.": "在「语言模型」中配置支持流式输出和工具调用的 Chat Completions 服务。继续旧任务时需要使用原来的模型和地址。",

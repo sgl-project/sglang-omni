@@ -99,11 +99,11 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
-export function apply(ctx, { socket: path, computer }) {
+export function apply(ctx, { socket: path, computer, browserLabels }) {
   let endBrowser;
   if (computer) ctx.inject(['tools'], async scope => {
     try {
-      endBrowser = await (await import('./computer.mjs')).connect(scope, computer);
+      endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels);
     } catch {
       console.error('Optional computer tool unavailable');
     }
@@ -198,14 +198,14 @@ export function apply(ctx, { socket: path, computer }) {
       return { ok: true, was };
     }
     if (method === 'cancel') {
-      endBrowser?.();
+      await endBrowser?.();
       return cancel(agent);
     }
     const agents = family(agent);
     const jobs = running(agents).map((job) => job.id);
     // The SDK stays warm across turns. Do not leave the private browser playing
     // media or registered as a user-started service when the task is idle.
-    if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) endBrowser?.();
+    if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) await endBrowser?.();
     return { ok: true, was, subagents: agents.slice(1).map((one) => one.status), jobs };
   };
 

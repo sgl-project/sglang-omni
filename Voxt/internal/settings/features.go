@@ -35,7 +35,8 @@ type Features struct {
 	// TasksOn enables the experimental DeepSeek Harness integration.
 	TasksOn bool `json:"tasksOn,omitempty"`
 	// TaskComputer exposes the optional tool, without granting app access.
-	TaskComputer bool `json:"taskComputer,omitempty"`
+	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
+	TaskComputer     bool `json:"taskComputer,omitempty"`
 	// TaskCapsule keeps a floating status visible after folding a task.
 	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a

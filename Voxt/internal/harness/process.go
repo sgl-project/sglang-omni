@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,8 +30,8 @@ var plugin []byte
 //go:embed plugin/computer.mjs
 var computerPlugin []byte
 
-//go:embed plugin/browser.mjs
-var browserPlugin []byte
+//go:embed plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/marker.mjs
+var browserModules embed.FS
 
 const (
 	startWait = 2 * time.Minute // each step of the start, which a busy computer makes slow: over 30 seconds at a load of 50
@@ -219,9 +219,26 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
 		// A missing optional module must not prevent ordinary tasks from starting.
 		if err := os.WriteFile(filepath.Join(dir, "computer.mjs"), computerPlugin, 0600); err == nil {
-			_ = os.WriteFile(filepath.Join(dir, "browser.mjs"), browserPlugin, 0600) // Computer control remains usable without Chrome.
+			// An incomplete module set disables only the optional browser import.
+			modules, err := browserModules.ReadDir("plugin")
+			if err != nil {
+				return dir, patch, err
+			}
+			for _, module := range modules {
+				data, err := browserModules.ReadFile("plugin/" + module.Name())
+				if err != nil {
+					return dir, patch, err
+				}
+				if err := os.WriteFile(filepath.Join(dir, module.Name()), data, 0600); err != nil {
+					return dir, patch, err
+				}
+			}
+			labels, err := json.Marshal(cfg.BrowserLabels)
+			if err != nil {
+				return dir, patch, err
+			}
 			cli, _ := json.Marshal(command)
-			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + "}\n"
+			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + ", browserLabels: " + string(labels) + "}\n"
 		}
 	}
 	// Keep the user's global skill catalog out of task prompts. Project

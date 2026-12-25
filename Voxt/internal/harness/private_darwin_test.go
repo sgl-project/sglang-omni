@@ -21,7 +21,7 @@ func TestPrivateTaskPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"Library/Application Support/Google/Chrome", "Library/Caches/Google/Chrome", "Library/Keychains", ".ssh"} {
+		for _, name := range []string{"Library/Application Support/Google/Chrome", "Library/Caches/Google/Chrome", "Library/Application Support/Voxt/TaskBrowser", "Library/Keychains", ".ssh"} {
 			if !strings.Contains(string(data), "/"+name+`"`) {
 				t.Errorf("missing %s with approval %t", name, ask)
 			}

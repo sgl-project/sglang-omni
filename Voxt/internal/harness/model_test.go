@@ -81,12 +81,12 @@ func TestOptionalComputerPatch(t *testing.T) {
 		if strings.Contains(string(raw), "computer:") != enabled || strings.Contains(string(raw), "cua-mcp") {
 			t.Fatalf("unexpected startup dependency: %s", raw)
 		}
-		for _, module := range []string{"computer.mjs", "browser.mjs"} {
+		for _, module := range []string{"computer.mjs", "browser.mjs", "browser-profile.mjs", "marker.mjs", "browser-pipe.mjs", "browser-page.mjs"} {
 			data, err := os.ReadFile(dir + "/" + module)
 			if enabled && err != nil || !enabled && !os.IsNotExist(err) {
 				t.Fatalf("enabled=%t module=%s: %v", enabled, module, err)
 			}
-			if enabled && module == "browser.mjs" && (!strings.Contains(string(data), "'--headless=new'") || !strings.Contains(string(data), "'--mute-audio'")) {
+			if enabled && module == "browser-profile.mjs" && (!strings.Contains(string(data), "'--headless=new'") || !strings.Contains(string(data), "'--mute-audio'")) {
 				t.Fatal("the task browser must start muted without opening a foreground window")
 			}
 		}

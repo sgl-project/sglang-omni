@@ -47,8 +47,9 @@ type Config struct {
 	// Both settings keep the Mac guards for private files.
 	// Without Approve dsh can write outside Dir and asks for
 	// nothing.
-	Approve  bool
-	Computer bool // Offer the optional macOS accessibility tool.
+	Approve       bool
+	BrowserLabels map[string]string
+	Computer      bool // Offer the optional macOS accessibility tool.
 	// BaseURL and Model select a Chat Completions endpoint together.
 	// Leave both empty for the built-in DeepSeek route.
 	BaseURL, Model string

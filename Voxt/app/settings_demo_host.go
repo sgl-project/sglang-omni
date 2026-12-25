@@ -183,6 +183,7 @@ func (host *meetingDemoHost) showTaskBackups(versions bool) {
 }
 func (host *meetingDemoHost) checkTaskComputer(interactive bool) { host.record("checkTaskComputer") }
 func (host *meetingDemoHost) showTaskComputerHelper()            { host.record("showTaskComputerHelper") }
+func (host *meetingDemoHost) setTaskRememberMail(on bool)        { host.record("setTaskRememberMail %t", on) }
 func (host *meetingDemoHost) setTaskComputer(on bool)            { host.record("setTaskComputer %t", on) }
 func (host *meetingDemoHost) setTaskAsk(on bool)                 { host.record("setTaskAsk %t", on) }
 

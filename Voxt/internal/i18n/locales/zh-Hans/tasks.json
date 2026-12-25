@@ -1,4 +1,8 @@
 {
+  "Approved site": "已授权站点",
+  "Background control": "后台控制中",
+  "Paused · You’re in control": "已暂停 · 由你操作",
+  "Paused · Outside approved site": "已暂停 · 当前页面不在授权站点内",
   "The task changed this script. It can access files outside the task folder. Stops after 5 minutes.": "任务生成或修改了此脚本。它能访问任务文件夹之外的文件，运行 5 分钟后会自动停止。",
   "This HTTP connection is not encrypted.": "此 HTTP 连接未加密。",
   "Program stopped after 5 minutes.": "运行达到 5 分钟，程序已停止。",

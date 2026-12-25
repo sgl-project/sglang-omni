@@ -111,6 +111,12 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		}
 	})
 	if state.Computer {
+		remember := i18n.T("Remember mailbox sign-in")
+		settingRowNote(c, "tasks-remember-mail", remember, i18n.T("Keep sign-in data for Gmail or Outlook in a separate Chrome profile on this Mac. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
+			if ui.Switch(c.Key("remember-mail"), &state.RememberMail).Label(remember).Disabled(state.Busy).Changed() && !state.Busy {
+				actions.setTaskRememberMail(state.RememberMail)
+			}
+		})
 		taskPermissionRows(c, state.Setup, actions)
 	}
 }

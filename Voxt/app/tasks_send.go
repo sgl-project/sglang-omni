@@ -85,6 +85,22 @@ func (a *app) taskConfig(dir string, ask bool, model settings.TaskModel) (harnes
 	return cfg, nil
 }
 
+func configureTaskBrowser(cfg *harness.Config, enabled, remember bool) {
+	cfg.Computer = enabled
+	if !enabled {
+		return
+	}
+	cfg.BrowserLabels = map[string]string{
+		"site":    i18n.T("Approved site"),
+		"active":  i18n.T("Background control"),
+		"paused":  i18n.T("Paused · You’re in control"),
+		"outside": i18n.T("Paused · Outside approved site"),
+	}
+	if remember {
+		cfg.BrowserLabels["rememberMail"] = "true"
+	}
+}
+
 func taskNotStarted(err error) *taskFixViewState {
 	return &taskFixViewState{Text: i18n.T("Could not start the task: %s", err.Error()), Warn: true, Progress: -1}
 }
@@ -128,7 +144,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 	target, field, home, spoken := a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
 	run, id, ask := item.run, item.snap.ID, a.prefs.Features.TaskAsk
-	computer := a.prefs.Features.TaskComputer
+	computer, remember := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail
 	rests := !item.snap.State.Busy()
 	keyVersion := a.tasks.keyVersion
 	fresh := run == nil || item.snap.State == harness.Failed || rests && (item.asks != ask || item.keyVersion != keyVersion)
@@ -171,7 +187,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
 			err = errTaskBlocked
 		} else if fresh {
 			cfg, err = a.taskConfig(item.dir, ask, item.model)
-			cfg.Computer = computer
+			configureTaskBrowser(&cfg, computer, remember)
 		}
 		var before *taskFolderScan
 		if err == nil && rests && !item.sglive { // SGLive works on the screen, not in the folder
@@ -374,13 +390,13 @@ func (a *app) warmTask() {
 	if a.tasks.warm != nil || a.tasks.missing || a.tasks.noKey || a.quitting || a.taskModelProblem(nil) != nil {
 		return
 	}
-	computer := a.prefs.Features.TaskComputer
+	computer, remember := a.prefs.Features.TaskComputer, a.prefs.Features.TaskRememberMail
 	dir, ask, model := a.tasksDir(), a.prefs.Features.TaskAsk, a.prefs.Features.TaskModel
 	a.async(func() {
 		cfg, err := a.taskConfig(dir, ask, model)
-		cfg.Computer = computer
+		configureTaskBrowser(&cfg, computer, remember)
 		a.post(func() {
-			if err != nil || computer != a.prefs.Features.TaskComputer || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
+			if err != nil || computer != a.prefs.Features.TaskComputer || remember != a.prefs.Features.TaskRememberMail || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
 				return
 			}
 			a.tasks.warm, a.tasks.warmAs = a.taskRunFor(cfg), cfg
