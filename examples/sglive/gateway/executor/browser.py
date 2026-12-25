@@ -409,6 +409,8 @@ class BrowserActions:
             await self.enter_text(action["text"], action.pop("inserted", False))
         elif kind == "append":
             if DESKTOP:
+                if hasattr(self.page.keyboard, "check_focus"):
+                    await self.page.keyboard.check_focus()
                 await self.page.keyboard.press("Control+End")
             else:
                 await self.page.keyboard.press("ControlOrMeta+a")
