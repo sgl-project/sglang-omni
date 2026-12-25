@@ -224,6 +224,9 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 			yml = strings.TrimSuffix(yml, "}\n") + ", computer: " + string(cli) + "}\n"
 		}
 	}
+	// Keep the user's global skill catalog out of task prompts. Project
+	// skills still resolve from the task folder.
+	yml += "- id: skill-filesystem\n  config: {agentsHome: " + dir + "}\n"
 	if cfg.BaseURL != "" {
 		// The SDK profile already mounts llm-pi-ai. Add only this process's
 		// route. JSON quoting keeps the address and model inert in YAML.
