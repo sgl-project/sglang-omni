@@ -41,6 +41,18 @@ type ScreenWatchParams struct {
 	Ignore int  `json:"ignore,omitempty"` // Voxt's process: input on its windows does not count
 }
 
+// ScreenFollowParams follows the events that process PID posts, one process at
+// a time. It needs Accessibility. A killed process releases nothing itself.
+type ScreenFollowParams struct {
+	PID int  `json:"pid"`
+	On  bool `json:"on"` // off releases what the process still holds and the user does not
+}
+
+// ScreenFollowResult counts the keys and mouse buttons that were released.
+type ScreenFollowResult struct {
+	Released int `json:"released"`
+}
+
 // ScreenTargetParams asks what an action would press. Nothing is pressed.
 type ScreenTargetParams struct {
 	View    string `json:"view"`    // the newest screen.look's

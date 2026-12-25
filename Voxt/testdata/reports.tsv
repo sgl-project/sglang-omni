@@ -8,7 +8,6 @@ report	fix	symptom	level	check
 #3776	#3777	A settings dialog needs two presses of Escape to close	L	TestOneEscapeClosesDialogs
 #3778	#3779	A Logs filter with no match says there are no log lines yet	L	TestLogsFilterNoMatch
 #3781	#3783	The Try prompts dialog cannot be closed	L	TestLLMDebugCloses
-#3785	#3787	The overlay preview's pill leaves the chosen side at some edge distances	L	TestOverlayPreviewKeepsItsSide
 #3788	#3792	Show in the Dock loses the choice made in 1.x	L	TestLegacyDockAtStart
 #3788	#3792	Find in settings misses Show in the Dock for Dock searches in English and Simplified Chinese	L	TestSettingsSearchFindsRows
 #3790	#3792	Settings search misses rows that are on the page	L	TestSettingsSearchFindsRows
@@ -28,8 +27,8 @@ report	fix	symptom	level	check
 #3982	#3994	A meeting's microphone track repeats speech from the system track in the saved transcript	L	TestFinalizeDropsMicEcho
 #3982	#3994	A meeting's microphone track repeats speech from the system track in the live transcript	L	TestCommitSegmentDropsLiveEcho
 #3983	#3995	A meeting stream's rotation sends the first ten minutes again	L	TestLiveRotateFinalDoesNotRepeat
-#3984	#3996	The meeting overlay does not stay where it was dragged	L	TestMeetingOverlayFrame
-#3985	#3997	The meeting overlay does not follow the newest speech	L	TestMeetingOverlayFollowsNewestLine
+#3984	#3996	The meeting overlay does not stay where it was dragged	L	TestMeetingCardFrame
+#3985	#3997	The meeting overlay does not follow the newest speech	L	TestMeetingCardSaysTheLastLines
 #3987	#3999	A meeting segment cut by length ends with a full stop	L	TestCommitterForcedCut
 #3988	#4002	A meeting's transcript ignores dictionary terms	L	TestMeetingTrackASRUsesDictionary
 #3990	#4003	The Meetings page says No meetings yet while a meeting is in progress	L	TestMeetingsPageListsMeetingInProgress
@@ -77,7 +76,7 @@ report	fix	symptom	level	check
 #4375	#4515	Text typed during a Rewrite follow-up is erased when it finishes or is cancelled	L	TestRewriteTypingDuringFollowUpSurvivesItsEnd
 #4375	#4515	An early missing-model failure erases a typed Rewrite follow-up	L	TestRewriteTypedFollowUpSurvivesNoLLM
 #4605	#4607	The recording overlay follows the pointer to another display instead of the foreground app's focused-window display	L	TestOverlayDisplayPrefersFocusedWindow
-#4605	#4607	A kept answer card on another display pulls the recording pill away from the foreground app	L	TestPillAnchorKeepsFocusedDisplayBesideKeptCard
+#4605	#4607	A kept answer card on another display pulls the recording pill away from the foreground app	L	TestSinglePanelSwitchKeepsAnchor
 #4605	#4607	Without Accessibility, the recording overlay still follows the pointer instead of the window server's front window	L	TestFocusedWindowFrameFallsBackToWindowServer
 #4493	#4514	The preview-drain regression waits on real Final and drain delays instead of a controlled deadline	L	TestLiveFinalFailsWhenTheDrainTimesOut
 #4724	#4573	The thinking-level regression waits on a model request without a UI queue wake-up	L	TestPillThinkingLevelEndToEnd
@@ -88,10 +87,10 @@ report	fix	symptom	level	check
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
 #4573	#4573	Muting a chat call before the detection hold elapses restarts the wait on every unmute	L	TestChatHoldSurvivesMute
-#4573	#4573	Transcribe shows a Meetings hint while the meeting confirmation card already asks the same decision	L	TestMeetingsHintWithPendingCard
+#4573	#4573	Transcribe shows a Meetings hint while the meeting confirmation card already asks the same decision	L	TestTranscribeSaysNothingOfMeetings
 #4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
 #4926	#4926	Rewrite card says "Recognising…" while the spoken instruction is polished, and nothing when the polish fails	L	TestRewriteCardSaysThePolish
-#4930	#4930	A long translation on the answer card shows no scroll bar, so it looks cut off	L	TestAnswerCardShowsScrollThumb
+#4930	#4930	A long translation on the answer card shows no scroll bar, so it looks cut off	L	TestAnswerCardFadesWhatGoesOn
 #4939	#5449	On macOS 15 a meeting cannot record system audio: the tap has no format ("Stream out of range for tap")	M	TestMacHelperIdleSystemLevels
 #4953	#4955	Settings → Permissions never says System audio recording is allowed: "Asked: check System Settings" after Allow, "Unknown" again after a restart	L	TestPermissionsMeetingSystemAudio
 #4911	#4912	Qwen3-ASR echoes of dictionary terms separated by full stops escape the echo filter	L	TestFinalEcho
@@ -137,7 +136,7 @@ report	fix	symptom	level	check
 #5532	#5532	Task tabs omit the numbers shown on the session strip	L	TestTaskTabNumbers
 #5532	#5532	Double-clicking a task tab cannot rename it without changing the request	L	TestTaskPanelRename
 #5532	#5532	Open and copy a single web address in a multi-link task reply	L	TestTaskReplyLinks
-#5532	#5532	Saving a custom task shortcut leaves the recorder listening for the next chord	L	TestTaskTypedShortcut
+#5532	#5532	Saving a custom task shortcut leaves the recorder listening for the next chord	L	TestKeyRecorder
 #5532	#5532	Dismiss a folded task panel without losing history or follow-ups	L	TestTaskPanelDismissCapsule
 #5532	#5532	Hide the folded capsule without disabling voice follow-ups	L	TestTaskCapsuleSetting
 #5532	#5532	Keep approval prompts available when the task capsule is off	L	TestTaskCapsuleOffAllowsApproval

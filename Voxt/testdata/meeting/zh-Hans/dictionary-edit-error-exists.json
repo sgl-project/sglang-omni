@@ -66,7 +66,7 @@
       "aliases": "",
       "note": "",
       "enabled": true,
-      "error": "词典里已经有这个词条了。",
+      "error": "词典里已经有这个词条了",
       "error_code": "exists",
       "saving": false,
       "original": "Voxt",

@@ -5,17 +5,16 @@ Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningRows	none
+Lab lists the settings changed in the settings file, and puts one back	L	TestFileOnlySettings	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPieces	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionTuning	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningPictures	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCarrySentence	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionBatchesAlone	none
 Tuning the meeting summary, also while it records	L	TestSummaryWhileRecording	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionKeepsWhatWasSaid	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCorrectionLargeGlossaryInUserMessage	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestEveryTuningRowTested	none
+Lab lists the settings changed in the settings file, and puts one back	L	TestLabPutsBackAFileSetting	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestEarlyPieceTuningTakesEffect	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestPartsTogetherTuned	none
@@ -46,8 +45,6 @@ Tuning the speech pieces, the clean-up and the meeting correction	L	TestPiecesPl
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesStopAtAGap	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestLivePiecesOff	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestFeedCorrection	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestTuningTextInTips	none
-Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanWhenShortNames	none
 Language model output limit and warm-up	L	TestOutputPerInput	none
 Language model output limit and warm-up	L	TestWarmUpPrefill	Whether a real service's prompt cache hits after the warm-up is not checked
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestFeatureCleanWhenChoices	none
@@ -55,7 +52,6 @@ Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestHeadStartNot
 Spoken translation	L	TestTranslateSpeechCard	none
 Selection translation, both directions	L	TestTranslateSelectionEndToEnd	No check that the result is in the target language
 Translation follow-up and fallback model	L	TestTranslateContinue	none
-Translation follow-up and fallback model	L	TestTranslateFallbackModel	none
 Rewrite a selection by a spoken instruction	L	TestRewriteSelectionInCard	none
 Rewrite a selection by a spoken instruction	L	TestRewriteBlankSelectionReadsTheCopy	none
 Rewrite continue with a new selection	L	TestRewriteFollowUpNewSelection	none
@@ -71,6 +67,16 @@ Overlay colours: light by default, dark on Settings → Overlay style → Colour
 Shortcuts	L	TestStrictShortcuts	Real key events run only in the Mac script
 Shortcuts	L	TestTranscribeMouseButton	none
 Shortcuts	M	scripts/mac-hotkey-coexist.sh	none
+Switching the feature while recording: another feature's shortcut, or Tab	L	TestSessionOtherHotkeySwitchesMode	Real Tab and shortcut events while a long press is held are seen on a Mac only
+Switching the feature while recording: the session's own work	L	TestSwitchWhileRecording	none
+Switching to Ask opens the Rewrite card's input box with the selection	L	TestSwitchToAskOpensTheBox	Reading a real app's selection and the box over it are seen on a Mac only
+Dictation over text selected in a field waits in the card, whose Replace pastes over it	E	TestDictateOverASelection	none
+Dictation over a selection: the card says Replace and pastes into the start app	L	TestDictateOverASelectionReplaces	Whether a real app's selection is still there when Replace is pressed is seen on a Mac only
+A translated selection waits in the card for Replace	L	TestTranslateSelectionEndToEnd	Pasting over a real app's selection is checked by hand only
+Switched to Translate with a selection: nothing said translates the selection, words said go over it	E	TestSwitchToTranslateWithASelection	Reading a real app's selection is seen on a Mac only
+A read-only selection: the card's main action is Copy	E	TestDictateOverAReadOnlySelection	Which real pages Accessibility calls read-only is seen on a Mac only
+Replace after the selection changed copies instead and says so	L	TestReplaceAfterTheSelectionChanged	A real field's selection range is seen on a Mac only
+A long press still stops after a recording adds bindings (Tab, Return)	M	testLongPressReleaseAfterBindingsChange	none
 End word and long press	L	TestTranscribeEndWord	none
 End word and long press	L	TestSessionLongPress	none
 App enhancement	L	TestSessionAppEnhancement	Each real target app is exercised by hand only
@@ -112,10 +118,10 @@ Meeting detection	L	TestMeetingDetectedInBrowser	Reading a real browser's tab is
 Meeting detection	L	TestMeetingAskMenu	none
 Meeting detection	L	TestMeetingChatClipsRequireConfirmation	Real chat apps and long voice messages require the manual checks in docs/manual-test.md
 Meeting detection	L	TestMeetingDetectReadsTheTabAgain	Real Chrome accessibility restoration and window-manager interactions require the manual checks in docs/manual-test.md
-Meeting detection	L	TestMeetingAskCompact	The card's window (its place, staying behind the app in front, the pointer over it) is checked by hand only
+Meeting detection	L	TestMeetingAskFrame	The card's window (its place, staying behind the app in front, the pointer over it) is checked by hand only
 Meeting detection	L	TestMeetingDetectEndToEnd	none
 Meeting detection	L	TestMeetingDetectDuringDictationEndToEnd	none
-Meeting detection	L	TestMeetingEndedAsks	Whether an app lets go of the microphone when muted is checked by hand only
+Meeting detection	L	TestMeetingQuietAsks	Whether an app lets go of the microphone when muted is checked by hand only
 Meeting detection	L	TestMeetingDetectedInArc	A real Arc or Dia tab is checked by hand only
 Meeting detection	M	TestMacHelperMicWatch	none
 Meeting detection	M	TestMacE2EMeetingDetect	none
@@ -164,14 +170,15 @@ First use: opening, setup guide, import from 1.x	L	TestOnboardingDemoActionContr
 First use: opening, setup guide, import from 1.x	L	TestOnboardingWalk	none
 First use: opening, setup guide, import from 1.x	L	TestLegacyImportAsksForOptionalKey	none
 Library exports include API keys only by request and imports preserve existing keys	L	TestStorageLibraryExportImport	none
-Opening at each start of the app	L	TestOpeningPlaysAtEachStart	A real quit and relaunch of Voxt.app is checked by hand only
-Opening at each start of the app	L	TestOpeningOff	none
-Opening at each start of the app	L	TestOpeningLength	none
-Settings and appearance	L	TestWindowTransparencySettings	none
+Opening once per major version	L	TestOpeningPlaysOncePerVersion	A real quit and relaunch of Voxt.app is checked by hand only
+Opening once per major version	L	TestOpeningOff	none
+Opening once per major version	L	TestOpeningLength	none
+Settings and appearance	L	TestSystemAppearanceIsPreserved	none
 Settings and appearance	L	TestAppearanceFont	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
-Feature settings navigation	L	TestFeaturePagesInSidebar	none
+Feature settings navigation	L	TestMovedPages	none
+Feature settings navigation	L	TestSettingsAndLabLinks	none
 Announcements and release notes	L	TestAnnouncements	none
 Privacy and where data goes	L	TestRemoteErrorKeepsNoKey	none
 Privacy and where data goes	L	TestDefaultSessionContactsNoRemoteHost	Only HTTP requests through the default transport are recorded
@@ -190,10 +197,11 @@ Snippets page	L	TestSnippetsPage	none
 Snippets in a dictation	L	TestSnippets	none
 Home mascot and its holiday outfits	L	TestMascotPieces	The moves and how the outfits look are checked by hand only
 Share card of Voxt and a sentence said to it, copied as a picture	L	TestShareCardTakesItsTry	How the card looks and pasting it into a chat app are checked by hand only
+Share offers the six insights cards, then shows the chosen one	L	TestShareClickThrough	none
+The opening wears the day's hat	L	TestOpeningWearsTheDaysHat	none
 Hat studio: draw, erase, undo, the wardrobe, put on	L	TestShareStudioDrawsUndoesAndWears	Drawing with a real pointer is checked by hand only
 Home Insights	L	TestInsightsNumbers	none
 The insights cards to share	L	TestInsightsFaces	How the cards look and move is checked by hand only
-Home Looking back folds to its title row and stays folded	L	TestLookingBackFolds	none
 Session list: switch sessions on the card, each keeping its card and conversation	L	TestSessionSlotSwitchKeepsConversations	A real-app pass over the session row and the parked cards is checked by hand only
 Keep the session row when returning to an existing translation	L	TestDeleteSessionReturnsToSavedTranslation	none
 Clear all sessions without deleting history	L	TestClearSessionsKeepsHistory	Presentation of the native confirmation dialog is checked by hand
@@ -201,7 +209,7 @@ Sessions come back after a restart while history is kept	L	TestSessionsSurviveRe
 Sidebar update control (bar and icon-rail button) and menu bar tray update action	L	TestSidebarUpdateControlAndTray	none
 Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom microphone test or meeting, or Chrome using its microphone on the chosen tab (docs/manual-test.md, 15.3a)
 Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
-Meeting detection	L	TestMeetingsHintWithPendingCard	none
+Meeting detection	L	TestTranscribeSaysNothingOfMeetings	none
 Meeting detection	L	TestMeetingDetectOff	none
 Meeting summary shows as it is written	L	TestMeetingSummaryDraftShows	The fade-in is checked on screenshots only
 Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
@@ -266,13 +274,55 @@ Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSour
 Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
-Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
-Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveFirstTurnOn	none
-Tasks on the screen through an SGLive gateway (experiment, off by default)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway, and the page does not know whether the gateway leaves the screen to Voxt
+Lab: try the saved instructions on your own text, in place	L	TestLabTriesInstructionsInPlace	real model answers
+App rules: duplicate a rule	L	TestDuplicateAppRule	none
+Problem report preview without the home folder	L	TestReportPreviewHidesHome	GitHub itself
+Meeting list: number of speakers	L	TestMeetingSpeakerCounts	none
+Main window: only a page opened from another has a way back in its top bar, to where that page was scrolled	L	TestTopBarWayBack	none
+Tasks on the screen through an SGLive gateway (experiment)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
+Tasks on the screen through an SGLive gateway (experiment)	L	TestTaskToldOther	none
+Tasks on the screen through an SGLive gateway (experiment)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway, and the page does not know whether the gateway leaves the screen to Voxt
+SGLive inside Voxt: its section in Settings, only if this Voxt contains it, and a switch that opens nothing	L	TestSGLiveSwitch	SGLive itself is not started
+Models for SGLive: every preset model of a service that it can use, apart from the clean-up model	L	TestSGLiveModelList	none
+Check with a test picture whether a model for SGLive can see	L	TestSight	No real service was asked
+Check with a test picture whether a model for SGLive can see	L	TestSGLiveModelCheck	No real service was asked
+Two consents before SGLive opens, for the model and for an online speech service; another model, service or address asks again	L	TestSGLiveConsents	none
+Open button and state of SGLive in Settings, and what to do first	L	TestSGLiveOpenButton	SGLive itself is not started, and no real permission was read
+Shortcut of SGLive in Settings, with the conflict check	L	TestSGLiveShortcutSetting	The key press itself is not checked here
 Memory of SGLive: each task card has its own	L	TestSGLiveConversationOfACard	An older gateway has one memory for all cards
+SGLive's page in the sidebar, the rail and the palette, only while SGLive is on; turning it off leaves the page	L	TestSGLivePageShows	none
+One click on SGLive's page opens its bar with the microphone on, also after a failure or a wait for a permission, and the same button closes it; the second click of a double click does nothing	L	TestSGLivePageOpens	The real gateway and its bar are not checked
+SGLive's page says what is missing, and its button leads to where it is solved	L	TestSGLivePageSetup	none
+SGLive's page after a failure: open again, or go to what was wrong	L	TestSGLivePageAfterAFailure	No real service was asked
 Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked
 Dialogs in which macOS asks for a permission, a password or the keychain: SGLive neither looks nor acts, and the card says why	L	TestSGLiveLeavesSystemDialogsToTheUser	No real dialog of macOS was opened; its processes are known by bundle id
 Buttons of a checkout page for an SGLive gateway: each asks first, except one that leaves the page	L	TestSGLiveClicksHere	The page addresses of real browsers are not checked
+The SGLive in Voxt: the shortcut opens its bar with the microphone on, then turns the microphone off and on	L	TestSGLiveBarShortcut	The real gateway, its bar and a real key are not checked
+The SGLive in Voxt: nothing but the shortcut and the bar opens the microphone, also not a start after a failure	L	TestSGLiveMicStaysOff	Sleep of the Mac is not checked
+The SGLive in Voxt: starts nothing without a model, a recognizer, a consent or a permission, and says what is missing	L	TestSGLiveNeeds	The permission dialogs of macOS are not checked
+The SGLive in Voxt: asks for one missing permission after the other, names it, and goes on by itself	L	TestSGLiveAsksForOnePermission	The permission dialogs of macOS are not checked
+The SGLive in Voxt: Esc stops its task also when Voxt swallows it	L	TestSGLiveEscape	The order of the real event taps is not checked
+The SGLive in Voxt: what the user types in its bar is for the bar, also C and Return beside a card that waits to replace a selection	L	TestSGLiveTypingBesideACard	The real bar and real keys are not checked
+The SGLive in Voxt: after a microphone that did not open, the next press asks again	L	TestSGLiveMicDoesNotOpen	A real microphone is not checked
+The SGLive in Voxt: quitting does not wait for a question of the Keychain	L	TestSGLiveQuitsWhileTheKeychainAsks	The real Keychain is not checked
+The SGLive in Voxt: utterances go to the recognizer of Transcribe and leave nothing in the history	L	TestSGLiveHears	Measured by hand with Qwen3-ASR 1.7B
+The SGLive in Voxt: a model that cannot work closes the bar with one sentence, and a failure that may pass does not	L	TestSGLiveModelCannotWork	No real service was asked
+The SGLive in Voxt: a check that ends after the bar closed changes nothing	L	TestSGLiveCheckComesLate	none
+The SGLive in Voxt: an online recognizer that cannot work closes the bar with one sentence	L	TestSGLiveSpeechServiceCannotWork	No real service was asked
+The SGLive in Voxt: a speech model that does not load closes the bar with one sentence	L	TestSGLiveSpeechModelDoesNotLoad	No real model was broken
+The SGLive in Voxt: an utterance that is not recognized gets a notice, once for each open bar	L	TestSGLiveSpeechFailsLater	The Chinese sentence of the bar is checked in examples/sglive
+The SGLive in Voxt: hears nothing while Voxt records the microphone	L	TestSGLiveHeldByADictation	A note, a task and a try use the same microphone and are not checked one by one
+The SGLive in Voxt: hears nothing while a meeting, subtitles or a voice memo record the microphone	L	TestSGLiveHeldByAMeeting	none
+The SGLive in Voxt: hears nothing of a recording that Tab makes another feature's, and its shortcut switches nothing	L	TestSGLiveHeldWhileFeaturesSwitch	The keys that SGLive types are checked in the helper's HotkeyInjectedTests
+The SGLive in Voxt: its shortcut does nothing while a shortcut is recorded	L	TestSGLiveWhileAShortcutIsRecorded	none
+The SGLive in Voxt: its notices show in the voice panel, but never in place of a recording	L	TestSGLiveInTheVoicePanel	none
 Context for one meeting, written before or after it	L	TestMeetingSendsOwnContext	none
 Context for one meeting, written before or after it	L	TestNextMeetingContextMovesIntoTheMeeting	none
 Context for one meeting, written before or after it	L	TestMeetingContextFields	none
+Meeting card	L	TestMeetingCardMenus	none
+Meeting card	L	TestMeetingCardNoSound	A real call without the system audio permission is checked by hand only
+Meeting card	L	TestMeetingStopSavesAtOnce	none
+Meeting card	L	TestMeetingCardAfterTheEnd	none
+Meeting card	L	TestMeetingCardFrame	Dragging the real window is checked by hand only
+Meeting card	L	TestPresentationStartsWithCaptions	none
+Meeting card	L	TestMeetingIsNoVoiceMemoUnasked	none

@@ -13,7 +13,7 @@ from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import executor_headers, with_reasoning
-from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS
+from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -548,7 +548,7 @@ async def route_request(
         prompt = STOP_DICTATION_PROMPT
     elif is_same_window and is_dictating(log):
         prompt = dictation_prompt(DESKTOP)
-        prompt += MESSAGE_THANKS_RULE if THANKS.search(text) else ""
+        prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
         if allow_progress:
@@ -556,7 +556,7 @@ async def route_request(
             tools = [*tools, PROGRESS_TOOL]
         else:
             pass
-    if not is_dictation_mode and DICTATION_MENTION.search(text):
+    if not is_dictation_mode and DICTATION_MENTION.search(in_simplified(text)):
         prompt += START_DICTATION_RULE
         tools = [*tools, START_DICTATION_TOOL]
     else:

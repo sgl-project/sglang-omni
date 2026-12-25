@@ -1,60 +1,14 @@
 package main
 
-// The key recorder's demo actions (key_recorder.go): record-only
-// implementations for the fixture demo.
+// The key button's demo actions (key_recorder.go), for the fixture demo.
 
-import (
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
-)
-
-func (host *meetingDemoHost) beginHotkeyRecord(row *keyRow, _ func(string)) string {
-	host.feature.keysHeard = false
-	if state := host.current().state.KeyRecorder; state != nil && state.HelperRecordsKeys {
-		host.cancelHotkeyRecord()
-		host.recorderActive = true
-	}
-	host.record("beginHotkeyRecord")
-	return uitext.HotkeyTextFor(i18n.CurrentTranslator(), row.text)
+func (host *meetingDemoHost) recordKeys(id string) { host.record("recordKeys %s", id) }
+func (host *meetingDemoHost) stopKeys()            { host.record("stopKeys") }
+func (host *meetingDemoHost) keysShown()           {}
+func (host *meetingDemoHost) pressKeys(keys string, known bool) {
+	host.record("pressKeys %q %t", keys, known)
 }
-
-func (host *meetingDemoHost) cancelHotkeyRecord() {
-	host.feature.keysHeard = false
-	if host.current().state.KeyRecorder == nil {
-		host.record("cancelHotkeyRecord")
-		return
-	}
-	if !host.recorderActive {
-		return
-	}
-	host.recorderActive = false
-	host.record("cancelHotkeyRecord")
+func (host *meetingDemoHost) setShortcutTrigger(id string, trigger int) {
+	host.record("setShortcutTrigger %s %d", id, trigger)
 }
-
-func (host *meetingDemoHost) saveShortcutRecorderKeys(keys string, row *keyRow, save func(keys string)) string {
-	row.text, row.edited = keys, false
-	host.record("saveShortcutRecorderKeys %s", keys)
-	save(keys)
-	return uitext.HotkeyTextFor(i18n.CurrentTranslator(), keys)
-}
-
-func (host *meetingDemoHost) typeShortcutKeys(row *keyRow) customKeysViewState {
-	row.edited = true
-	host.record("typeShortcutKeys")
-	return buildCustomKeysViewState(i18n.CurrentTranslator(), row.text, row.allowBare)
-}
-
-func (host *meetingDemoHost) saveTypedShortcutKeys(row *keyRow, save func(keys string)) customKeysViewState {
-	state := buildCustomKeysViewState(i18n.CurrentTranslator(), row.text, row.allowBare)
-	host.record("saveTypedShortcutKeys")
-	if state.Valid {
-		row.edited = false
-		row.text = state.CanonicalKeys
-		save(row.text)
-	}
-	return state
-}
-
-func (host *meetingDemoHost) markShortcutRecorderFocused() {}
-
-func (host *meetingDemoHost) saveKeys(keys string) { host.record("saveKeys %s", keys) }
+func (host *meetingDemoHost) removeShortcut(id string) { host.record("removeShortcut %s", id) }

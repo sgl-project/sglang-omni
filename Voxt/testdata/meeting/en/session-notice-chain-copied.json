@@ -6,7 +6,7 @@
     "session_id": "session-notice-chain",
     "state": "done",
     "problem_code": "llm",
-    "mode": "notice",
+    "mode": "answer",
     "pill": {
       "kind": "",
       "title": "",
@@ -33,20 +33,88 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
-    "notice": {
-      "text": "Not inserted. Copied: press ⌘V to paste.",
-      "tone": "warning"
+    "card": {
+      "id": "session-notice-chain",
+      "kind": "",
+      "title": "Transcription",
+      "target_name": "Slack",
+      "thinking": {},
+      "follow_tooltip": "Ask about this R",
+      "read_only": true,
+      "copy_tooltip": "Copy C",
+      "main_key": "C",
+      "close_key": "Esc",
+      "size_step": 0,
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "blocks": [
+        {
+          "key": "answer",
+          "kind": "body",
+          "turn": 0,
+          "text": "Recognised text",
+          "selectable": true
+        }
+      ],
+      "live": [
+        {
+          "key": "",
+          "kind": "",
+          "turn": 0,
+          "text": "",
+          "selectable": false
+        },
+        {
+          "key": "",
+          "kind": "",
+          "turn": 0,
+          "text": "",
+          "selectable": false
+        }
+      ],
+      "live_count": 0,
+      "busy": false,
+      "recording": false,
+      "writing": false,
+      "conversation": false,
+      "failed": false,
+      "copied": true,
+      "heard": false,
+      "can_insert": true,
+      "can_copy": true,
+      "can_follow_up": false,
+      "can_stop": false,
+      "can_stop_answer": false,
+      "can_retry": false,
+      "can_language": false,
+      "show_thinking": false,
+      "can_think": false
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

@@ -6,6 +6,7 @@ import asyncio
 import collections
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -101,6 +102,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.desktop_ending = False
         self.mic_active = False
         self.mic_pending = False
+        self.microphone_held = False
+        self.closed_by_user = False
+        # Sees every event, for the program that started the gateway.
+        self.observer: Callable[[dict[str, object]], None] | None = None
         self.native_controls_active = False
         self.composing = False
         self.composing_clients: set[WebSocket] = set()
@@ -116,6 +121,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.track_progress = False
         self.pending: asyncio.Task | None = None
         self.checking_stop = False
+        # The language of the native bar, for what the user reads there when a request fails.
+        self.chinese = False
         self.pending_asr: asyncio.Task[None] | None = None
         self.pending_text_received = 0.0
         self.pending_text: str | None = None
@@ -278,6 +285,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                         "native_controls": False,
                     }
                 )
+        if self.observer is not None:
+            self.observer(event)
+        else:
+            pass
         text = json.dumps(event, ensure_ascii=False, default=str)
         if event["type"] not in ("frame", "tts_audio") and (DUMP_DIR or not DESKTOP):
             # Every session leaves a record, so a bad run can be diagnosed afterwards.

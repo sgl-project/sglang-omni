@@ -676,6 +676,8 @@ def test_native_server_shuts_down_and_cleans_resources_when_session_ends(
         server, "InputMonitor", Mock(return_value=monitor), raising=False
     )
     monkeypatch.setattr(server, "DesktopPage", Mock(return_value=page), raising=False)
+    system = Mock(NSLocale=Mock(preferredLanguages=Mock(return_value=["en-US"])))
+    monkeypatch.setattr(server, "Foundation", system, raising=False)
     patch_all(monkeypatch, "session", "DESKTOP", True)
     patch_all(monkeypatch, "session", "MACOS", True)
     if trigger == "connect_error":

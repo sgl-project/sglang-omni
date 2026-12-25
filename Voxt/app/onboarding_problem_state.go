@@ -76,8 +76,8 @@ func onboardingSessionProblemNotice(translator *i18n.Translator, problem *sessio
 		_, notice.more = onboardingModelErrorText(translator, problem.Err)
 		notice.text = onboardingDegradedLLMText(translator, problem)
 		notice.action = llmAction(problem.Err, actionNone)
-	case session.ProblemNoSpeech:
-		notice.text = translator.T("Nothing was heard.")
+	case session.ProblemNoSpeech, session.ProblemMicMuted, session.ProblemNoWords:
+		notice.text, _, notice.action = sessionProblemTextFor(translator, problem)
 	case session.ProblemUnsupported:
 		notice.text = translator.T("This feature is not available.")
 	case session.ProblemTooShort:
@@ -109,7 +109,7 @@ func onboardingModelErrorText(translator *i18n.Translator, err error) (string, s
 		return translator.T("This version of Voxt cannot run the model yet."), more
 	}
 	if errors.Is(err, dictation.ErrNotAllowed) {
-		return translator.T("Voxt does not have Speech Recognition access. Allow it in Settings → Permissions."), more
+		return translator.T("Voxt does not have Speech Recognition access. Allow it in Settings › Permissions."), more
 	}
 	if errors.Is(err, dictation.ErrNoLanguage) {
 		return translator.T("macOS cannot recognise your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model."), more
@@ -135,7 +135,7 @@ func onboardingModelErrorText(translator *i18n.Translator, err error) (string, s
 		case asr.KindCancelled:
 			return translator.T("Cancelled."), more
 		case asr.KindConfig:
-			return translator.T("The speech model is not set up correctly. Check it in Settings → Speech models."), more
+			return translator.T("The speech model is not set up correctly. Check it in Settings › AI and speech."), more
 		}
 		return translator.T("The speech model answered something Voxt does not understand."), more
 	}
@@ -143,19 +143,19 @@ func onboardingModelErrorText(translator *i18n.Translator, err error) (string, s
 	if errors.As(err, &languageError) {
 		switch languageError.Code {
 		case llm.CodeSignIn:
-			return translator.T("Your ChatGPT sign-in has expired. Sign in again in Settings → Language models."), more
+			return translator.T("Your ChatGPT sign-in has expired. Sign in again in Settings › AI and speech."), more
 		case llm.CodeUsageLimit:
 			return translator.T("You have reached your ChatGPT plan's usage limit for now."), more
 		case llm.CodeNotEligible:
 			return translator.T("ChatGPT refused this account. Its plan, workspace or region cannot use Codex."), more
 		case llm.CodeNoKey:
-			return translator.T("No API key is saved for the remote model. Add one in Settings → Language models."), more
+			return translator.T("No API key is saved for the remote model. Add one in Settings › AI and speech."), more
 		case llm.CodeAuth:
 			return translator.T("The remote service refused the API key."), more
 		case llm.CodeModelNotFound:
 			return translator.T("The remote service does not have this model."), more
 		case llm.CodeAddress:
-			return translator.T("Nothing answers at the remote model's address. Check the address in Settings → Language models."), more
+			return translator.T("Nothing answers at the remote model's address. Check the address in Settings › AI and speech."), more
 		case llm.CodeConfig:
 			return translator.T("The remote model's address is not allowed. Use http:// or https:// without a user name or password."), more
 		case llm.CodeTimeout:

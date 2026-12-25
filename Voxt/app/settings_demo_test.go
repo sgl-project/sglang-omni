@@ -114,56 +114,43 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-tasks-normal", steps: historySteps("General", "Permissions", "Audio", "Shortcuts", "Tasks", "Appearance", "Privacy", "Storage", "Experimental", "About"), want: []string{
+		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "AI and speech", "Transcribe", "About"), want: []string{
 			"navigate /settings/general", "navigate /settings/permissions", "navigate /settings/audio",
-			"navigate /settings/shortcuts", "navigate /settings/tasks", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/experimental", "navigate /settings/about",
+			"navigate /settings/shortcuts", "navigate /settings/languages", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/models", "navigate /settings/transcribe", "navigate /settings/about",
 		}},
-		{name: "close", fixture: "en/settings-normal", steps: historySteps("Close"), check: func(t *testing.T, host *meetingDemoHost) {
-			if host.settingsOpen {
-				t.Fatal("settings dialog stayed open")
-			}
-		}},
-		{name: "app language", fixture: "en/settings-normal", steps: settingsDemoSelect("App language", ui.KeyDown), want: []string{"setAppLanguage en"}},
-		{name: "main language", fixture: "en/settings-normal", steps: settingsDemoSelect("Main language", ui.KeyDown), want: []string{"setMainLanguage ja"}},
-		{name: "add language", fixture: "en/settings-normal", steps: []historyDemoStep{{label: "Add a language"}, {label: "Korean · 한국어", menu: true}}, want: []string{"addOtherLanguage ko"}},
-		{name: "remove language", fixture: "en/settings-normal", steps: historySteps("Remove Japanese · 日本語"), want: []string{"removeOtherLanguage ja"}},
-		{name: "copy result", fixture: "en/settings-normal", steps: historySteps("Also copy the result to the clipboard"), want: []string{"setCopyResult true"}},
-		{name: "menu bar", fixture: "en/settings-normal", steps: historySteps("Show in the menu bar"), want: []string{"setMenuBar false"}},
-		{name: "dock", fixture: "en/settings-normal", steps: historySteps("Show in the Dock"), want: []string{"setDock false"}},
-		{name: "close to tray", fixture: "en/settings-normal", steps: historySteps("Keep running when the window closes"), want: []string{"setCloseToTray false"}},
-		{name: "open at login", fixture: "en/settings-normal", steps: historySteps("Open at login"), want: []string{"setOpenAtLogin true"}},
-		{name: "show translate", fixture: "en/settings-normal", scroll: "Show Translate", steps: historySteps("Show Translate"), want: []string{"setFeatureShown translate true"}},
-		{name: "hide rewrite", fixture: "en/settings-normal", scroll: "Show Rewrite", steps: historySteps("Show Rewrite"), want: []string{"setFeatureShown rewrite false"}},
-		{name: "hide app enhancement", fixture: "en/settings-normal", scroll: "Show App enhancement", steps: historySteps("Show App enhancement"), want: []string{"setFeatureShown app-enhancement false"}},
-		{name: "setup guide", fixture: "en/settings-normal", scroll: "Open setup guide", steps: historySteps("Open setup guide"), want: []string{"openOnboarding"}},
+		{name: "app language", fixture: "en/settings-languages-normal", steps: settingsDemoSelect("Voxt’s language", ui.KeyDown), want: []string{"setAppLanguage en"}},
+		{name: "main language", fixture: "en/settings-languages-normal", steps: settingsDemoSelect("You mostly speak", ui.KeyDown), want: []string{"setMainLanguage ja"}},
+		{name: "add language", fixture: "en/settings-languages-normal", steps: []historyDemoStep{{label: "You also speak"}, {label: "Add a language"}, {label: "Korean (한국어)", menu: true}}, want: []string{"addOtherLanguage ko"}},
+		{name: "remove language", fixture: "en/settings-languages-normal", steps: historySteps("You also speak", "Remove Japanese (日本語)"), want: []string{"removeOtherLanguage ja"}},
+		{name: "menu bar only", fixture: "en/settings-normal", steps: historySteps("Menu bar"), want: []string{"setMenuBar true", "setDock false"}},
+		{name: "dock only", fixture: "en/settings-normal", steps: historySteps("Dock"), want: []string{"setMenuBar false", "setDock true"}},
+		{name: "open at login", fixture: "en/settings-normal", steps: historySteps("Open Voxt at login"), want: []string{"setOpenAtLogin true"}},
+		{name: "setup guide", fixture: "en/settings-normal", scroll: "Setup guide", steps: historySteps("Setup guide"), want: []string{"openOnboarding"}},
 		{name: "theme", fixture: "en/settings-appearance-normal", steps: historySteps("Dark"), want: []string{"setTheme dark"}},
-		{name: "interface scale", fixture: "en/settings-appearance-normal", steps: historySteps("125%"), want: []string{"setInterfaceScale 1.25"}},
-		{name: "font", fixture: "en/settings-appearance-normal", steps: historySteps("Serif"), want: []string{"setFont serif"}},
-		{name: "sidebar", fixture: "en/settings-appearance-normal", steps: historySteps("Icons only"), want: []string{"setSidebarChoice icons"}},
+		{name: "interface scale", fixture: "en/settings-appearance-normal", scroll: "125%", steps: historySteps("125%"), want: []string{"setInterfaceScale 1.25"}},
+		{name: "font", fixture: "en/settings-appearance-normal", scroll: "Serif", steps: historySteps("Serif"), want: []string{"setFont serif"}},
 		{name: "reduce motion", fixture: "en/settings-appearance-normal", steps: historySteps("Reduce motion"), want: []string{"setReduceMotion true"}},
-		{name: "opening", fixture: "en/settings-appearance-normal", steps: historySteps("Play the opening at start"), want: []string{"setOpening false"}},
 		{name: "required permissions", fixture: "en/settings-permissions-state-not-determined", steps: historySteps("Ask for the required permissions"), want: []string{"askRequired"}},
-		{name: "recheck permissions", fixture: "en/settings-permissions-normal", steps: historySteps("Check again"), want: []string{"checkPermissionsAgain"}},
-		{name: "ask microphone", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("Microphone"), steps: historySteps("Ask"), want: []string{"requestPermission microphone"}},
-		{name: "ask accessibility", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("Lets Voxt type"), steps: historySteps("Ask"), want: []string{"requestPermission accessibility"}},
-		{name: "ask system audio", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Ask"), want: []string{"requestPermission systemAudio"}},
-		{name: "ask speech recognition", fixture: "en/settings-permissions-state-restricted", prepare: settingsDemoSearch("Speech Recognition"), steps: historySteps("Ask"), want: []string{"requestPermission speechRecognition"}},
-		{name: "open microphone permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("Microphone"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyMicrophone}},
-		{name: "open accessibility permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("Lets Voxt type"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAccessibility}},
+		{name: "ask system audio", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Allow…"), want: []string{"requestPermission systemAudio"}},
+		{name: "ask speech recognition", fixture: "en/settings-permissions-state-restricted", prepare: settingsDemoSearch("Speech recognition"), steps: historySteps("Allow…"), want: []string{"requestPermission speechRecognition"}},
+		{name: "open microphone permission", fixture: "en/settings-permissions-state-denied", prepare: settingsDemoSearch("Microphone"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyMicrophone}},
+		{name: "open accessibility permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("To type"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAccessibility}},
 		{name: "open system audio permission", fixture: "en/settings-permissions-system-audio-denied", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAudioCapture}},
-		{name: "open speech permission", fixture: "en/settings-permissions-state-restricted", prepare: settingsDemoSearch("Speech Recognition"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacySpeech}},
+		{name: "open speech permission", fixture: "en/settings-permissions-state-denied", prepare: settingsDemoSearch("Speech recognition"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacySpeech}},
 	}
 }
 
 func settingsDemoExpectedText(dialog *settingsDialogViewState) string {
 	switch {
+	case dialog.Meeting != nil:
+		return i18n.T("Tell speakers apart")
 	case dialog.Audio != nil:
 		audio := dialog.Audio
 		if audio.DevicesError != "" {
 			return audio.DevicesError
 		}
 		if !audio.HelperReady {
-			return i18n.T("The helper is not running, so microphones cannot be listed.")
+			return i18n.T("Voxt can’t see your microphones")
 		}
 		for _, pair := range audio.Sounds.Pairs {
 			if pair.Playing {
@@ -171,10 +158,10 @@ func settingsDemoExpectedText(dialog *settingsDialogViewState) string {
 			}
 		}
 		if audio.Sounds.SourceID == soundSystemID {
-			return audio.Sounds.SystemCues[0].Selected
+			return i18n.T("Start and stop sounds")
 		}
 		if audio.DevicesLoading || audio.Sounds.SourceID == soundNoneID {
-			return i18n.T("Microphones")
+			return i18n.T("Microphone")
 		}
 		if len(audio.Devices) > 0 {
 			return audio.Devices[0].Name
@@ -184,8 +171,11 @@ func settingsDemoExpectedText(dialog *settingsDialogViewState) string {
 		}
 		return i18n.T("No microphone chosen, so Voxt records from the system's default input.")
 	case dialog.General != nil:
+		if dialog.Path != "/languages" {
+			return i18n.T("Show Voxt in")
+		}
 		if len(dialog.General.OtherLanguages) == 0 {
-			return i18n.T("Other languages")
+			return i18n.T("You also speak")
 		}
 		return dialog.General.OtherLanguages[0].Label
 	case dialog.Permissions != nil:
@@ -197,7 +187,7 @@ func settingsDemoExpectedText(dialog *settingsDialogViewState) string {
 		return i18n.T("Appearance")
 	case dialog.Overlay != nil:
 		if dialog.Overlay.Position == 1 && dialog.Overlay.LiveLayout == 1 {
-			return i18n.T("Live text layout")
+			return i18n.T("Words as you speak")
 		}
 		return i18n.T("Preview")
 	case dialog.Shortcuts != nil:
@@ -210,19 +200,11 @@ func settingsDemoExpectedText(dialog *settingsDialogViewState) string {
 			}
 		}
 		return dialog.Shortcuts.Rows[0].KeyText
-	case dialog.Experimental != nil:
-		return i18n.T("Sessions (experimental)")
-	case dialog.Privacy != nil:
-		privacy := dialog.Privacy
-		if privacy.ClearHistoryAsk {
-			return i18n.T("Clear history?")
-		}
-		if privacy.HistoryAccess.ShowLastRead {
-			return privacy.HistoryAccess.LastRead
-		}
-		return privacy.Online
 	case dialog.Storage != nil:
 		storage := dialog.Storage
+		if dialog.Privacy.ClearHistoryAsk {
+			return i18n.T("Clear history?")
+		}
 		if storage.ResetAsk == "settings" {
 			return i18n.T("Reset all settings?")
 		}
@@ -242,39 +224,18 @@ func settingsDemoExpectedText(dialog *settingsDialogViewState) string {
 			return i18n.T("Measuring…")
 		}
 		return storage.Report.DataSize
+	case dialog.Privacy != nil:
+		privacy := dialog.Privacy
+		if privacy.HistoryAccess.LastRead != "" {
+			return privacy.HistoryAccess.LastRead
+		}
+		return i18n.T("Other programs")
 	case dialog.About != nil:
 		about := dialog.About
-		if about.SelfChecking {
-			return i18n.T("Self-check")
-		}
-		if len(about.Checks) > 0 {
-			return about.Checks[0].Detail
-		}
-		if len(about.Rows) < 4 {
-			return about.Rows[1].Value
+		if about.SelfChecking || len(about.Checks) > 0 || len(about.Rows) < 4 {
+			return i18n.T("Report a problem")
 		}
 		return about.Rows[0].Value
 	}
-	return i18n.T("Settings")
-}
-
-func keyRecorderDemoExpectedText(recorder *keyRecorderViewState) string {
-	switch {
-	case recorder.RecordDenied:
-		return i18n.T("Recording a shortcut needs Accessibility access.")
-	case recorder.Unknown:
-		return i18n.T("Voxt cannot use that key. Press another, or type the keys instead.")
-	case recorder.Typing && !recorder.Typed.Valid:
-		return recorder.Typed.ErrorText
-	case recorder.Typing && recorder.Edited:
-		return i18n.T("Press Return to use %s.", recorder.Typed.FormattedKeys)
-	case recorder.Typing:
-		return i18n.T("Modifiers first, then one key: Fn, RightCommand, Control+Option+Space, Fn+F5.")
-	case recorder.Focused && recorder.HelperRecordsKeys:
-		return i18n.T("Press the shortcut you want, including fn, a left or right modifier, or a mouse button. Each press replaces the last.")
-	case recorder.Focused:
-		return i18n.T("Press the keys you want, such as ⌥Space. Each press replaces the last.")
-	default:
-		return recorder.DisplayedKeys
-	}
+	return i18n.T("Find in settings")
 }

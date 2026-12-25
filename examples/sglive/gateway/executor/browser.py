@@ -262,7 +262,7 @@ class BrowserActions:
         return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
 
     async def screenshot(self) -> bytes:
-        if MACOS:
+        if DESKTOP or MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
         for _ in range(10):
@@ -419,7 +419,6 @@ class BrowserActions:
                 if field is None:
                     positioned = False
                 else:
-                    self.handles.append(field)
                     positioned = await self.answered(
                         field.evaluate(
                             "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"

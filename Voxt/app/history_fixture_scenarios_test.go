@@ -160,13 +160,12 @@ func historyFixtureScenarios() []meetingFixtureScenario {
 		scenarios = append(scenarios, meetingFixtureScenario{name: name, kind: "history-access", historyAccess: input})
 	}
 	addAccess("history-access-off", func(input *historyAccessStateInput) {
-		input.On, input.Selection, input.Reads = false, false, nil
+		input.On, input.Reads = false, nil
 	})
 	addAccess("history-access-on", func(input *historyAccessStateInput) {})
 	addAccess("history-access-ask", func(input *historyAccessStateInput) {
 		input.On, input.Ask = false, true
 	})
-	addAccess("history-access-log", func(input *historyAccessStateInput) { input.ListOpen = true })
 	return scenarios
 }
 
@@ -246,7 +245,7 @@ func historyFixtureProblemCodes() []string {
 		session.ProblemNoASR, session.ProblemSpeechWait, session.ProblemMicrophone, session.ProblemDevice,
 		session.ProblemHelper, session.ProblemASR, session.ProblemLLM, session.ProblemNoSpeech,
 		session.ProblemTooShort, session.ProblemNoLLM, session.ProblemEmpty, session.ProblemTruncated,
-		session.ProblemUnsupported, session.ProblemInternal,
+		session.ProblemUnsupported, session.ProblemInternal, session.ProblemNoWords, session.ProblemMicMuted,
 	}
 }
 
@@ -256,13 +255,13 @@ func historyFixtureProblemInput(code string) historyViewStateInput {
 	entry.Status, entry.Result, entry.Audio = store.StatusFailed, "", ""
 	problem := &session.Problem{Code: code, Err: errors.New("fixture problem"), Degraded: code == session.ProblemASR || code == session.ProblemLLM}
 	entry.Error, _, _ = sessionProblemText(problem)
-	if code == session.ProblemNoSpeech || code == session.ProblemTruncated || problem.Degraded {
+	if problem.HeardNothing() || code == session.ProblemTruncated || problem.Degraded {
 		entry.Status, entry.Delivery = store.StatusDone, "card"
 	}
 	if code == session.ProblemTooShort {
 		entry.Status = store.StatusCancelled
 	}
-	if code == session.ProblemNoSpeech || code == session.ProblemTooShort {
+	if problem.HeardNothing() || code == session.ProblemTooShort {
 		entry.RawText, entry.SourceText, entry.PromptText = "", "", ""
 	}
 	input := historyFixturePageInput()
@@ -274,13 +273,13 @@ func historyFixtureProblemInput(code string) historyViewStateInput {
 func historyFixtureSettingsInput() historySettingsStateInput {
 	return historySettingsStateInput{
 		Open: true, AudioDir: "/fixture/home/Custom Recordings", DefaultAudioDir: "/fixture/home/Default Recordings",
-		HomeDir: "/fixture/home", UsageN: 2, UsageBytes: 2048, UsageFor: "done", Kind: store.KindTranscribe, CleanOn: true,
+		HomeDir: "/fixture/home", UsageN: 2, UsageBytes: 2048, UsageFor: "done", Kind: store.KindTranscribe,
 	}
 }
 
 func historyAccessFixtureInput() historyAccessStateInput {
 	return historyAccessStateInput{
-		On: true, Selection: true, Exe: "/fixture/Voxt", Now: meetingFixtureNow,
+		On: true, Now: meetingFixtureNow,
 		Reads: []historyapi.Read{
 			{At: meetingFixtureNow.Add(-time.Minute), Op: historyapi.OpExport, Count: 1, As: "daily-editor", Program: "fixture-shell"},
 			{At: meetingFixtureNow.Add(-2 * time.Minute), Op: historyapi.OpStatus},

@@ -15,11 +15,11 @@
   "%d speech models (%s): no download needed": "%d 个语音识别模型（%s）：不用再下载",
   "%d speech service": "%d 个语音识别服务",
   "%d speech services": "%d 个语音识别服务",
-  "Bring its dictionary, history and settings over.": "把它的词典、历史记录和设置带过来。",
-  "Check %s: its address or model may not work as it did in the previous Voxt.": "检查 %s：地址或模型可能没法照旧使用。",
-  "Click Import to bring over its dictionary, history and settings. The previous Voxt keeps all its data.": "点“导入”把它的词典、历史记录和设置带过来，旧版 Voxt 的数据保持不变。",
+  "Bring its dictionary, history and settings over.": "把它的词典、历史记录和设置带过来",
+  "Check %s: its address or model may not work as it did in the previous Voxt.": "检查 %s：地址或模型可能没法照旧使用",
+  "Click Import to bring over its dictionary, history and settings. The previous Voxt keeps all its data.": "点“导入”把它的词典、历史记录和设置带过来，旧版 Voxt 的数据保持不变",
   "Codex (used by %s): sign in to ChatGPT (Codex) or choose another language model": "Codex（%s 用过）：登录 ChatGPT (Codex)，或另选语言模型",
-  "Codex setup: sign in to ChatGPT (Codex) in Settings → Language models": "Codex 设置：在“设置 → 语言模型”里登录 ChatGPT (Codex)",
+  "Codex setup: sign in to ChatGPT (Codex) in Settings › AI and speech": "Codex 设置：在“设置 › AI 与语音”里登录 ChatGPT (Codex)",
   "Dictionary: %d new, %d updated": "词典：新增 %d 个，更新 %d 个",
   "History: %d entries": "历史记录：%d 条",
   "History: %d entry": "历史记录：%d 条",
@@ -28,7 +28,7 @@
   "Meetings: %d sessions": "会议：%d 场",
   "No previous Voxt dictionary in this folder. Choose the folder the import window opens on.": "这个文件夹里没有旧版 Voxt 的词典。请选择导入窗口一开始打开的那个文件夹。",
   "Settings (language models, speech services, prompts): the previous Voxt's preferences could not be read": "设置（语言模型、语音识别服务、提示词）：无法读取旧版 Voxt 的偏好设置",
-  "The previous Voxt keeps all its data.": "旧版 Voxt 的数据都还在。",
-  "The previous Voxt's dictionary could not be read and may be damaged. Nothing was imported.": "无法读取旧版 Voxt 的词典，文件可能已损坏，没有导入任何内容。",
-  "This is not the previous Voxt's data folder. Nothing was imported.": "这不是旧版 Voxt 的数据文件夹，没有导入任何内容。"
+  "The previous Voxt keeps all its data.": "旧版 Voxt 的数据都还在",
+  "The previous Voxt's dictionary could not be read and may be damaged. Nothing was imported.": "无法读取旧版 Voxt 的词典，文件可能已损坏，没有导入任何内容",
+  "This is not the previous Voxt's data folder. Nothing was imported.": "这不是旧版 Voxt 的数据文件夹，没有导入任何内容"
 }

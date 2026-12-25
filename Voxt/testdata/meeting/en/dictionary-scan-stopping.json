@@ -53,7 +53,7 @@
     "scan": {
       "stage": "running",
       "model_name": "Fixture model",
-      "body": "Scanned 0/24 · 0 suggestions",
+      "body": "Scanned 0 of 24, 0 suggestions so far",
       "warning": "",
       "error_code": "",
       "can_start": false,

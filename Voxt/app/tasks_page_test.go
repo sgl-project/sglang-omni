@@ -98,13 +98,24 @@ func (f *fakeTask) Snapshot() harness.Snapshot {
 	return f.snap
 }
 
+// setTasksOn is the settings file's tasksOn, as after a restart.
+func setTasksOn(a *app, on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = on })
+	if on {
+		a.openTasks()
+	} else {
+		a.closeIdleTaskRuns()
+	}
+	a.overlaySync()
+}
+
 // fakeTasks makes a's tasks run on fakes, with a runtime and a key.
 func fakeTasks(t *testing.T, a *app) *[]*fakeTask {
 	t.Helper()
 	a.homeDir = t.TempDir()
 	a.findHarness = func() (string, error) { return "/dsh", nil }
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
-	a.setTasksOn(true)
+	setTasksOn(a, true)
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = true })
 	var runs []*fakeTask
 	a.newTaskRun = func(cfg harness.Config) taskRun {
@@ -188,7 +199,7 @@ func TestTasksPageSendsWhatTheUserChecked(t *testing.T) {
 	if st, err := os.Stat(own); err != nil || !st.IsDir() {
 		t.Errorf("the tasks' folder: %v", err)
 	}
-	if a.tasksUI.draft != "" || !has(tt, "Working · 0:0") {
+	if a.tasksUI.draft != "" || !has(tt, "Working, 0:0") {
 		t.Errorf("after: draft %q, %q", a.tasksUI.draft, tt.Texts())
 	}
 }
@@ -314,10 +325,10 @@ func TestTasksPageBackup(t *testing.T) {
 		t.Fatal("backups enabled without asking")
 	}
 	click(t, tt, "Change…")
-	if err := tt.ClickControl("Back up the task folder"); err != nil {
+	if err := tt.ClickControl("Back up the folder before each turn"); err != nil {
 		t.Fatal(err)
 	}
-	a.settingsOpen = false
+	a.navigate(tasksPath)
 	frames(tt)
 	send(t, a, tt, "edit a file")
 	if got := (*runs)[0].cfg.BackupDir; got != filepath.Join(a.harnessDir(), "Backups") {
@@ -325,26 +336,16 @@ func TestTasksPageBackup(t *testing.T) {
 	}
 }
 
-// TestTasksPageAsksFirst: the page's line leads to Settings → Tasks, the
-// one place of its switch. When enabled, the next task asks and its
+// TestTasksPageAsksFirst: the page's line leads to Lab → Tasks, whose
+// switch is on: the next task asks before it changes other files, and its
 // request is shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Change…")
-	if a.shownPath() != tasksSettingsPath || !a.prefs.Features.TaskAsk || !has(tt, "~/Voxt Tasks") {
+	if a.shownPath() != labTasksPath || !a.prefs.Features.TaskAsk || !has(tt, "Ask before changing other files") {
 		t.Fatalf("Change… shows %s, %q", a.shownPath(), tt.Texts())
 	}
-	if err := tt.ClickControl("Ask before changing other files"); err != nil {
-		t.Fatal(err)
-	}
-	frames(tt)
-	if a.prefs.Features.TaskAsk {
-		t.Fatal("could not turn off approval")
-	}
-	if err := tt.ClickControl("Ask before changing other files"); err != nil {
-		t.Fatal(err)
-	}
-	a.settingsOpen = false
+	a.navigate(tasksPath)
 	frames(tt)
 	if !a.prefs.Features.TaskAsk || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
 		t.Fatalf("the switch: %+v, %q", a.prefs.Features, tt.Texts())
@@ -536,12 +537,12 @@ func TestTasksAtWorkAreKept(t *testing.T) {
 // words of a conversation that is there, which goes on.
 func TestTasksAskMeFirstReachesATaskAtRest(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
-	a.setTaskAsk(false)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = false })
 	item := send(t, a, tt, "first")
 	if (*runs)[0].cfg.Approve || (*runs)[0].cfg.Bare {
 		t.Fatal("explicit opt-out lost")
 	}
-	a.setTaskAsk(true)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = true })
 	a.talkToTask(item.id)
 	send(t, a, tt, "also this")
 	if len(*runs) != 1 {
@@ -608,7 +609,7 @@ func TestTasksNeedTheKeyOfModels(t *testing.T) {
 		t.Fatalf("without a key: %d sent, draft %q, %q", len(*runs), a.tasksUI.draft, tt.Texts())
 	}
 	click(t, tt, "Choose task model")
-	click(t, tt, "DeepSeek · Add API key…")
+	click(t, tt, "DeepSeek, add API key…")
 	if a.shownPath() != tasksPath || !a.provDlg.open || a.provDlg.id != "deepseek" {
 		t.Errorf("Add the key: on %s, dialog %+v", a.shownPath(), a.provDlg.providerDialogLocalUI)
 	}
@@ -697,11 +698,11 @@ func TestAnswerToTaskNeedsHarness(t *testing.T) {
 		t.Error("offered without DeepSeek Harness")
 	}
 	a.findHarness = func() (string, error) { return "/dsh", nil }
-	a.setTasksOn(true)
+	setTasksOn(a, true)
 	if !offered() {
 		t.Error("not offered with it")
 	}
-	a.setTasksOn(false)
+	setTasksOn(a, false)
 	if offered() {
 		t.Error("offered after Tasks was turned off")
 	}

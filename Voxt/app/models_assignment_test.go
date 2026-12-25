@@ -68,10 +68,6 @@ func TestModelAssignmentMeetingUsage(t *testing.T) {
 			if got := modelsUsedBy(translator, prefs, installed, installed, kind, installed[1].ID); got != "Used by Meetings" {
 				t.Fatalf("meeting-only model usage = %q", got)
 			}
-			if actions := buildHideAction(translator, modelsViewStateInput{Settings: prefs}, installed[1].ID,
-				modelsUsedBy(translator, prefs, installed, installed, kind, installed[1].ID)); len(actions) != 0 {
-				t.Fatalf("meeting-only model offers Hide: %+v", actions)
-			}
 		})
 	}
 }

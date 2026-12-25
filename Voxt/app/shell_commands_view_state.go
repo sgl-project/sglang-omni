@@ -67,13 +67,12 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 		{translator.T("Anywhere on the Mac"), []sheetRowViewState{
 			{first(features.Transcribe.Hotkeys), translator.T("Transcribe")},
 			{first(features.Translate.Hotkeys), translator.T("Translate")},
-			{first(features.Rewrite.Hotkeys), translator.T("Rewrite")},
+			{first(features.Rewrite.Hotkeys), translator.X("voice feature", "Ask")},
 			{uitext.HotkeyGlyphs(features.PasteLast.Keys), translator.T("Paste the last result")},
 		}},
 		{translator.T("Navigation"), []sheetRowViewState{
 			{"⌘K", translator.T("Command palette")},
-			{"⌘1  ⌘2", translator.T("Home, History")},
-			{"⌘3 … ⌘6", translator.T("Transcribe, Translate, Rewrite, App enhancement")},
+			{"⌘1 … ⌘6", translator.T("Home, History, Notes, Meetings, Dictionary, Lab")},
 			{"⌘,", translator.T("Settings")},
 			{"⌘[  ⌘]", translator.T("Back, forward")},
 			{"⇧⌘L", translator.T("Show or hide the logs panel")},

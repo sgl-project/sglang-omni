@@ -6,31 +6,10 @@
     "slogan": {
       "before": "按 ",
       "keys": "右 ⌥",
-      "after": " 开始",
-      "model": "fixture-speech"
+      "after": " 开始"
     },
     "missing": null,
     "ready": [
-      {
-        "key": "home-asr",
-        "title": "语音识别",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture speech model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
-      {
-        "key": "home-llm",
-        "title": "语言模型",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture language model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
       {
         "key": "home-mic",
         "title": "麦克风",
@@ -62,6 +41,55 @@
         "fix": ""
       }
     ],
-    "outfit": "new-year"
+    "models": [
+      {
+        "id": "home-asr",
+        "role": "听懂你说的话",
+        "name": "Fixture speech model",
+        "state": "就绪",
+        "status": "success"
+      },
+      {
+        "id": "home-llm",
+        "role": "整理、翻译和写作",
+        "name": "Fixture language model",
+        "state": "就绪",
+        "status": "success"
+      }
+    ],
+    "steps": [
+      {
+        "id": "ai",
+        "title": "设置 AI 整理",
+        "text": "去掉语气词和重复，翻译和提问也需要它",
+        "action": "设置…",
+        "done": true
+      },
+      {
+        "id": "translate",
+        "title": "试一试翻译",
+        "text": "说话或选中文字，得到另一种语言",
+        "action": "试试"
+      },
+      {
+        "id": "dictionary",
+        "title": "添加你常用的名字",
+        "text": "人名、产品名和术语就能写对",
+        "action": "打开词典页"
+      },
+      {
+        "id": "meetings",
+        "title": "录下你的下一次通话",
+        "text": "双方说的话实时转成文字，结束后写总结",
+        "action": "打开会议"
+      },
+      {
+        "id": "login",
+        "title": "登录时打开 Voxt",
+        "text": "这样快捷键始终可用",
+        "action": "打开"
+      }
+    ],
+    "steps_done": "已完成 1/5"
   }
 }

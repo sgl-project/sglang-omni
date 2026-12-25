@@ -63,7 +63,11 @@ func sessionProblemTextFor(translator *i18n.Translator, p *session.Problem) (tex
 		_, more := uitext.ModelErrorTextFor(translator, p.Err)
 		return degradedLLMTextFor(translator, p, false), more, llmAction(p.Err, actionNone)
 	case session.ProblemNoSpeech:
-		return translator.T("Nothing was heard."), "", actionNone
+		return translator.T("Didn’t hear anything"), "", actionNone
+	case session.ProblemMicMuted:
+		return translator.T("Your microphone is muted"), "", actionSound
+	case session.ProblemNoWords:
+		return translator.T("Nothing came through"), "", actionNone
 	case session.ProblemUnsupported:
 		return translator.T("This feature is not available."), "", actionNone
 	case session.ProblemTooShort:
@@ -123,17 +127,25 @@ func noticeActionLabelFor(translator *i18n.Translator, action string) string {
 	case actionUsage:
 		return translator.T("Manage usage")
 	case actionModels:
-		return translator.T("Open Speech models")
+		return translator.T("Open AI and speech")
 	case actionLanguage:
-		return translator.T("Open Language models")
+		return translator.T("Open AI and speech")
 	case actionPermissions:
 		return translator.T("Open Permissions")
 	case actionHelper:
 		return translator.T("Restart helper")
 	case actionRetry:
 		return translator.T("Retry")
+	case actionUndo:
+		return translator.T("Undo")
+	case actionSound:
+		return translator.T("Sound settings…")
 	case actionMeeting:
 		return translator.T("View meeting")
+	case actionSGLive:
+		return translator.T("SGLive settings")
+	case actionSGLiveAgain:
+		return translator.T("Start SGLive again")
 	}
 	return ""
 }

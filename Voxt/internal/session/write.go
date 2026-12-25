@@ -28,15 +28,15 @@ var answerSchema = func() *llm.Schema {
 // selection as write's.
 func (r *run) writeInput(raw, selection string) compose.Input {
 	task := compose.Rewrite
-	if r.req.Kind == store.KindTranslate {
+	if r.kindNow() == store.KindTranslate {
 		task = compose.Translate
 	}
 	in := SpeechInput(r.settings, r.m.cfg.Locale(), task, r.glossary())
 	in.Scene = r.composeScene()
-	switch r.req.Kind {
+	switch r.kindNow() {
 	case store.KindTranslate:
 		in.TargetLanguage = r.target
-		if strings.TrimSpace(r.req.TargetLanguage) == "" { // a language picked for this text stays
+		if r.chosenTarget() == "" { // a language picked for this text stays
 			in.BackLanguage = in.MainLanguage
 		}
 		if selection != "" {
@@ -70,7 +70,8 @@ func (r *run) writeInput(raw, selection string) compose.Input {
 // try again.
 func (r *run) write(raw, selection string) {
 	cfg := r.m.cfg
-	kind := r.req.Kind
+	kind := r.kindNow()
+	boxed := r.boxed()
 	if kind == store.KindRewrite {
 		// The box's own text and pictures, as they are now (the user
 		// typed and pasted while it recorded). They win over the
@@ -78,7 +79,7 @@ func (r *run) write(raw, selection string) {
 		// leaves to today's rule — the window's is shot only now, so
 		// that one that will not be sent is never taken.
 		readBox := func(reviewed bool) bool {
-			if !r.req.Box || cfg.BoxInput == nil {
+			if !boxed || cfg.BoxInput == nil {
 				return true
 			}
 			typed, images, err := cfg.BoxInput(r.ctx)
@@ -108,7 +109,7 @@ func (r *run) write(raw, selection string) {
 			return
 		}
 		automaticImageSuppressed := false
-		if r.req.Box && cfg.BoxAutoSuppressed != nil {
+		if boxed && cfg.BoxAutoSuppressed != nil {
 			selectionSuppressed, imageSuppressed := cfg.BoxAutoSuppressed()
 			if selectionSuppressed {
 				selection = ""
@@ -118,7 +119,7 @@ func (r *run) write(raw, selection string) {
 				r.clip, r.shot = nil, nil
 			}
 		}
-		if r.req.Box && r.req.Text != nil && len(r.req.Images) == 0 && r.clip == nil && !automaticImageSuppressed {
+		if boxed && r.req.Text != nil && len(r.req.Images) == 0 && r.clip == nil && !automaticImageSuppressed {
 			// A send again (Text) with no pictures of its own keeps
 			// today's rule: the clipboard's picture, else the window's.
 			r.readClipboardImage()
@@ -126,7 +127,7 @@ func (r *run) write(raw, selection string) {
 		}
 		if !automaticImageSuppressed {
 			r.shootWindow()
-			if r.req.Box && r.shot != nil && r.svc.LLM != nil && cfg.BoxReview != nil {
+			if boxed && r.shot != nil && r.svc.LLM != nil && cfg.BoxReview != nil {
 				if jpeg := r.shot(); jpeg != nil {
 					r.previewImage("window", jpeg)
 					if err := cfg.BoxReview(r.ctx); err != nil {
@@ -170,15 +171,20 @@ func (r *run) write(raw, selection string) {
 		r.endWriteFailed(&Problem{Code: ProblemNoLLM, Err: errors.New("no language model is ready")}, false)
 		return
 	}
-	if kind == store.KindTranslate && strings.TrimSpace(r.req.TargetLanguage) == "" {
-		r.target = compose.TranslateInto(r.target, MainLanguage(r.settings, cfg.Locale()), cmp.Or(selection, raw))
+	if kind == store.KindTranslate && r.chosenTarget() == "" {
+		r.target = compose.TranslateInto(r.target, MainLanguage(r.settings, cfg.Locale()), cmp.Or(selection, raw), TranslateOthers(r.settings)...)
 	}
 	in := r.writeInput(raw, selection)
 	// The feature's card switch: on, the answer waits in the answer card,
 	// which inserts it (or replaces the selection) when asked and, for
 	// Rewrite, takes follow-ups; off, it goes in at once. A follow-up stays
 	// in the card, where its conversation is.
-	o := finishOpts{replace: selection != ""}
+	r.m.mu.Lock()
+	o := finishOpts{replace: selection != "" || r.overSelection, over: cmp.Or(selection, r.over)}
+	r.m.mu.Unlock()
+	if o.replace {
+		o.overAt = r.startRange()
+	}
 	if r.settings.Features.ShowsCard(string(kind)) {
 		o.card = deliver.ReasonCard
 	}
@@ -201,16 +207,34 @@ func (r *run) write(raw, selection string) {
 	})
 
 	// Can it replace the selection? If not, the answer streams into the
-	// card at once. Other answers go where the user is typing when they
-	// are ready (finish): the user may still switch apps meanwhile.
-	if o.card == "" && o.replace && !r.req.Try {
+	// card at once, as one to insert. A translation that can replace it
+	// waits in the card for Replace (confirmReplace). Other answers go
+	// where the user is typing when they are ready (finish): the user may
+	// still switch apps meanwhile. The card's Replace checks again when
+	// it is pressed.
+	// A voice session checks with the card on too: a selection that takes
+	// no text makes Copy the card's main action. A run again from the card
+	// keeps what its first run found (VoxtNew is in front then).
+	if o.replace && !r.req.Try && (o.card == "" || r.req.Text == nil) {
 		ctx, cancel := context.WithTimeout(r.ctx, cfg.DeliverTime)
 		res := deliver.Check(ctx, cfg.Text, deliver.Request{Text: "-", Target: r.req.Target, Self: cfg.Self, Replace: true})
 		cancel()
-		if res.Reason != deliver.ReasonNone && r.ctx.Err() == nil {
+		switch {
+		case res.Reason == deliver.ReasonNone || r.ctx.Err() != nil:
+		case res.Reason == deliver.ReasonNotEditable:
+			o.replace, o.readOnly = false, true
+			if o.card == "" {
+				o.card = res.Reason
+				r.m.update(r, func(s *Snapshot) { s.Card, s.Delivery = true, res.Reason })
+			}
+		case o.card == "":
 			r.logf("info", "the answer goes to the card: %s", res.Reason)
-			o.card = res.Reason
+			o.card, o.replace = res.Reason, false
 			r.m.update(r, func(s *Snapshot) { s.Card, s.Delivery = true, res.Reason })
+		}
+		r.confirmReplace(&o)
+		if o.card == deliver.ReasonReplace {
+			r.m.update(r, func(s *Snapshot) { s.Card, s.Delivery = true, deliver.ReasonReplace })
 		}
 	}
 
@@ -274,7 +298,7 @@ func (r *run) write(raw, selection string) {
 	r.logf("info", "wrote %s in %v", r.logText(res.Content), llmTime.Round(time.Millisecond))
 	if res.Content == "" {
 		if kind == store.KindTranslate && selection == "" {
-			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+			r.finish(Done, &Problem{Code: ProblemNoWords}, "", finishOpts{})
 			return
 		}
 		r.endWriteFailed(&Problem{Code: ProblemEmpty, Err: errors.New("the language model returned an empty answer")}, true)
@@ -331,7 +355,7 @@ func (r *run) swapFallback(err error) bool {
 		}
 		failed, fallback = r.svc.LLMInfo, r.svc.FallbackInfo
 		r.svc.LLM, r.svc.LLMInfo, r.svc.Fallback = r.svc.Fallback, fallback, nil
-		if r.req.Kind == store.KindTranscribe {
+		if r.kindNow() == store.KindTranscribe {
 			r.cleanupAttempt++
 		}
 		s.LLM, s.Draft, s.Title = fallback, "", ""

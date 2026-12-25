@@ -6,9 +6,11 @@ import asyncio
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 
 from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
+from gateway.child_process import child_options, interpreter_options
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
@@ -21,15 +23,17 @@ class BarControl:
 
     current_progress: CurrentProgress
     bar_progress: TaskProgress | None
+    observer: Callable[[dict[str, object]], None] | None
 
     def start_bar(self) -> None:
-        args = [sys.executable, "-m", BAR_MODULE]
+        args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
         if DESKTOP and MACOS:
             process = subprocess.Popen(
                 [*args, "--controls", "--cursor"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 cwd=ROOT,
+                **child_options(),
             )
             self.bar = BarProcess(
                 process,
@@ -41,7 +45,9 @@ class BarControl:
             )
         else:
             self.bar = BarProcess(
-                subprocess.Popen(args, stdin=subprocess.PIPE, cwd=ROOT)
+                subprocess.Popen(
+                    args, stdin=subprocess.PIPE, cwd=ROOT, **child_options()
+                )
             )
 
     def bar_is_available(self) -> bool:
@@ -63,6 +69,10 @@ class BarControl:
         )
 
     def set_composing(self, composing: bool) -> None:
+        if self.observer is not None and composing != self.composing:
+            self.observer({"type": "composing", "on": composing})
+        else:
+            pass
         self.composing = composing
         if MACOS and self.tabs and hasattr(self.tabs.page, "monitor"):
             self.tabs.page.monitor.composing = composing
@@ -131,7 +141,7 @@ class BarControl:
             return
         client = next(iter(self.clients))
         if command == "toggle_mic":
-            if self.mic_pending:
+            if self.mic_pending or (self.microphone_held and not self.mic_active):
                 return
             requested = not self.mic_active
             self.mic_pending = True
@@ -143,6 +153,7 @@ class BarControl:
         elif command == "stop":
             await self.stop("bar")
         elif command == "end":
+            self.closed_by_user = True
             self.desktop_ending = True
             await self.stop("bar")
             try:
@@ -163,32 +174,11 @@ class BarControl:
             return
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
-            had_speech = bool(self.speech)
             if self.dictating:
                 self.mark_speech_consumed(
                     "Dictation ended when the microphone was muted."
                 )
-            self.drop_speech()
-            self.preroll.clear()
-            self.carried = self.pending_audio = b""
-            self.carried_bytes = 0
-            self.silence_s = 0.0
-            if had_speech and self.listen_ahead:
-                self.listen_ahead.reset()
-            if (
-                had_speech
-                and self.pending
-                and self.utterance_final
-                and not self.utterance_final.is_set()
-            ):
-                # Muting discards a partial utterance, but leaves a submitted task running.
-                task, self.pending = self.pending, None
-                self.utterance_final = None
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            self.release()
-            if had_speech:
-                await self.broadcast({"type": "speech_stopped"})
+            await self.discard_speech(is_recognizing_discarded=False)
             # A sentence that is still being routed does not start the dictation again.
             self.request_target = self.typed_target = None
             if self.dictating:

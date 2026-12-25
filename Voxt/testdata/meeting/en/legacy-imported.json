@@ -10,7 +10,7 @@
       "Models",
       "Transcribe",
       "Translate",
-      "Rewrite",
+      "Ask",
       "More"
     ],
     "passed": [
@@ -23,7 +23,7 @@
       false
     ],
     "title": "Welcome to Voxt",
-    "subtitle": "Speak in any app and get text where your cursor is: transcribe, translate and rewrite. There are a few short steps, and you can skip any of them.",
+    "subtitle": "Speak in any app and get text where your cursor is: transcribe, translate and ask. There are a few short steps, and you can skip any of them.",
     "recording": false,
     "welcome": {
       "legacy_available": true,

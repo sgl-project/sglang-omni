@@ -72,4 +72,8 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 * `--browser-profile` (browser mode): a folder that keeps the browser's cookies and sign-ins between runs. Start once with `--headed` and sign in to the sites you want to use by voice. Use a folder of its own, never the profile of your everyday browser, and protect it like a password: a copy or a synced backup gives the sign-ins away. It needs a loopback `--host`. The agent then acts with your accounts: actions recognized as send, submit, delete or pay still ask first, everything else does not.
 
+* `--supervised`: for a program that starts the gateway as its child, with `--desktop` or `--client-screen`. With `--desktop --native-client` it runs the floating bar and the microphone too, and the other program can turn the microphone on or off or hold it. It chooses the port, so `--host` and `--port` are refused. [The gateway inside Voxt](../../../Voxt/docs/sglive.md#the-gateway-inside-voxt-for-mac) describes the start and the end. Without it nothing changes.
+
+* `--permissions` (macOS): prints whether this process has the permissions of `--desktop`, as `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`, and exits. It opens no dialog, takes no screenshot and needs no key. macOS counts the permissions for the app that started the process.
+
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.

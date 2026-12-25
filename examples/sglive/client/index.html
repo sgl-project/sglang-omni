@@ -425,6 +425,7 @@ $("languages").onclick = (e) => {
   if (!e.target.lang) return;
   localStorage.language = e.target.lang;
   useLanguage(e.target.lang);
+  send({ type: "hello", language: e.target.lang });
 };
 
 $("preview").onclick = () => {
@@ -828,6 +829,7 @@ ws.onopen = () => {
   showText($("status"), () => texts.connected);
   $("status").dataset.state = "online";
   refreshControls();
+  send({ type: "hello", language: document.documentElement.lang });
 };
 ws.onmessage = (message) => {
   if (ended) return;
