@@ -2346,7 +2346,7 @@ def test_enter_settles_before_the_next_screenshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Submitting a search could show the old input to the model again."""
-    settle = AsyncMock()
+    settle = AsyncMock(return_value=None)
     screenshot = Executor.screenshot
     frames: list[tuple[int, int]] = []
 
@@ -2370,7 +2370,7 @@ def test_key_enter_ends_the_step_and_settles_like_enter(
     monkeypatch: pytest.MonkeyPatch, press: str
 ) -> None:
     """The lines after Enter were planned on a screenshot the key press may have replaced."""
-    settle = AsyncMock()
+    settle = AsyncMock(return_value=None)
     screenshot = Executor.screenshot
     frames: list[tuple[int, int]] = []
 
