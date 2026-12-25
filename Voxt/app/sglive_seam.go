@@ -19,6 +19,9 @@ type sgliveView struct {
 	// Problem is what the user can do about a failure, or about what is
 	// missing before a start; empty: nothing is wrong.
 	Problem string
+	// Missing is the permission of macOS that a start waits for or ended
+	// without, as the helper calls it (proto.Permission*).
+	Missing string
 }
 
 // sgliveShipped reports whether this Voxt contains SGLive. Tests replace it.

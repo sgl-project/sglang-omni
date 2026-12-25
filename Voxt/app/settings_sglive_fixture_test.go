@@ -5,9 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -23,6 +24,7 @@ const fixtureSpeechName = "OpenAI Transcribe · gpt-4o-transcribe"
 type sgliveFixture struct {
 	off, noService, noSpeech bool
 	cloud, chosen, agreed    bool
+	notes                    bool
 	check                    *pictureCheck
 	view                     sgliveView
 }
@@ -71,7 +73,10 @@ func (f sgliveFixture) apply(t *testing.T, a *app) {
 			a.keyMasks[providers.Account(local.LLM, id)] = "masked"
 		}
 	}
-	a.perms.mic, a.perms.access, a.perms.checked, a.perms.screenRead = permission.Granted, true, true, true
+	if f.notes {
+		a.prefs.Audio.Devices, a.prefs.Network.Proxy = []string{"fixture-microphone"}, "http://127.0.0.1:7890"
+		actnow.SetOwn(&a.prefs, actnow.KeyProxy, a.prefs.Network.Proxy)
+	}
 	s := &a.prefs.Features.SGLive
 	s.On = !f.off
 	if f.chosen {
@@ -125,7 +130,9 @@ func sgliveFixtureScenarios() []meetingFixtureScenario {
 		{"starting", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Phase: sgliveStarting}}},
 		{"open", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Phase: sgliveOpen}}},
 		{"listening", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Phase: sgliveOpen, Mic: true}}},
-		{"permission", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Problem: "Fixture: Screen Recording is missing."}}},
+		{"permission", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Problem: "Fixture: Screen Recording is missing.", Missing: proto.PermissionScreenRecording}}},
+		{"waiting", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Phase: sgliveStarting, Problem: "Fixture: allow Accessibility.", Missing: proto.PermissionAccessibility}}},
+		{"notes", sgliveFixture{chosen: true, agreed: true, notes: true}},
 		{"failed", sgliveFixture{chosen: true, agreed: true, view: sgliveView{Phase: sgliveFailed, Problem: "Fixture: SGLive ended."}}},
 	} {
 		scenario := newSettingsFixtureScenario("settings-sglive-"+s.name, "sglive")

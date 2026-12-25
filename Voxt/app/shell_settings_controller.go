@@ -233,8 +233,6 @@ func (a *app) settingsShown(sub string) {
 		a.colorEditorOpen = false
 	case "/permissions":
 		a.recheckPermissions() // permissions.go
-	case "/sglive":
-		a.recheckPermissions() // SGLive's problem may be one of them
 	case "/audio":
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go

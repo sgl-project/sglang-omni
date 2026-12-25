@@ -275,6 +275,7 @@ Check with a test picture whether a model for SGLive can see	L	TestSight	No real
 Check with a test picture whether a model for SGLive can see	L	TestSGLiveModelCheck	No real service was asked
 Two consents before SGLive opens, for the model and for an online speech service; another model, service or address asks again	L	TestSGLiveConsents	none
 Open button and state of SGLive in Settings, and what to do first	L	TestSGLiveOpenButton	SGLive itself is not started, and no real permission was read
+Settings of Voxt that SGLive does not follow, the microphone and the proxy, and the language of its bar: its section says so	L	TestSGLiveNotes	none
 Shortcut of SGLive in Settings, with the conflict check	L	TestSGLiveShortcutSetting	The key press itself is not checked here
 Memory of SGLive: each task card has its own	L	TestSGLiveConversationOfACard	An older gateway has one memory for all cards
 Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked

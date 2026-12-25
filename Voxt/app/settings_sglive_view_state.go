@@ -4,9 +4,9 @@ import (
 	"net/url"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -33,13 +33,16 @@ type settingsSGLiveViewState struct {
 
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
-	Problem     string                      `json:"problem,omitempty"`
-	Next        string                      `json:"next,omitempty"`
-	Starting    bool                        `json:"starting,omitempty"`
-	CanOpen     bool                        `json:"can_open,omitempty"`
-	CanClose    bool                        `json:"can_close,omitempty"`
-	Failed      bool                        `json:"failed,omitempty"`
-	Permissions []sglivePermissionViewState `json:"permissions,omitempty"`
+	Problem  string `json:"problem,omitempty"`
+	Next     string `json:"next,omitempty"`
+	Starting bool   `json:"starting,omitempty"`
+	CanOpen  bool   `json:"can_open,omitempty"`
+	CanClose bool   `json:"can_close,omitempty"`
+	Failed   bool   `json:"failed,omitempty"`
+	// Permission is the one that is missing.
+	Permission *sglivePermissionViewState `json:"permission,omitempty"`
+	// Notes are where SGLive does not follow Voxt.
+	Notes []string `json:"notes,omitempty"`
 }
 
 type sgliveRecognizerViewState struct {
@@ -61,18 +64,15 @@ type sglivePermissionViewState struct {
 }
 
 type settingsSGLiveStateInput struct {
-	Features                         settings.Features
-	View                             sgliveView
-	Models                           []settingsLanguageViewState
-	Check                            *pictureCheck
-	Stands                           bool // the chosen model's service is as it was
-	Recognizer, RecognizerAddress    string
-	Cloud, RecognizerReady           bool
-	ScreenAgreed, HearingAgreed      bool
-	Microphone                       permission.State
-	Accessibility, AccessibilityRead bool
-	ScreenRecording                  bool
-	ScreenRecordingRead              bool
+	Features                      settings.Features
+	View                          sgliveView
+	Models                        []settingsLanguageViewState
+	Check                         *pictureCheck
+	Stands                        bool // the chosen model's service is as it was
+	Recognizer, RecognizerAddress string
+	Cloud, RecognizerReady        bool
+	ScreenAgreed, HearingAgreed   bool
+	OwnMicrophones, OwnProxy      bool // the user chose some for Voxt
 }
 
 func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLiveStateInput) settingsSGLiveViewState {
@@ -109,6 +109,8 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 		}
 	}
 	buildSGLiveStatus(translator, in, &state)
+	state.Permission = buildSGLivePermission(translator, in.View)
+	state.Notes = buildSGLiveNotes(translator, in)
 	return state
 }
 
@@ -164,28 +166,40 @@ func buildSGLiveStatus(translator *i18n.Translator, in settingsSGLiveStateInput,
 	default:
 		state.CanOpen = true
 	}
-	if state.Problem != "" && !state.Failed && state.CanOpen {
-		state.Permissions = buildSGLivePermissions(translator, in)
-	}
 }
 
-func buildSGLivePermissions(translator *i18n.Translator, in settingsSGLiveStateInput) []sglivePermissionViewState {
-	row := func(title, page string, read, allowed bool) sglivePermissionViewState {
-		state := permissionRowViewState{SettingsURL: page, Open: true, Known: read, Allowed: read && allowed}
-		switch {
-		case !read:
-			state.Status = translator.T("Check in System Settings")
-		case allowed:
-			state.Status = translator.T("Allowed")
-		default:
-			state.Status = translator.T("Not allowed")
-		}
-		return sglivePermissionViewState{Title: title, Row: state}
+// buildSGLivePermission is the missing permission. A start reads it again and
+// again; after that nobody does.
+func buildSGLivePermission(translator *i18n.Translator, view sgliveView) *sglivePermissionViewState {
+	state := &sglivePermissionViewState{Row: permissionRowViewState{Open: true, Status: translator.T("Check in System Settings")}}
+	if view.Phase == sgliveStarting {
+		state.Row.Known, state.Row.Status = true, translator.T("Not allowed")
 	}
-	return []sglivePermissionViewState{
-		row(translator.T("Microphone"), privacyMicrophone, in.Microphone != permission.Unknown, in.Microphone == permission.Granted),
-		row(translator.T("Accessibility"), privacyAccessibility, in.AccessibilityRead, in.Accessibility),
-		row(translator.T("Screen Recording"), privacyScreenCapture, in.ScreenRecordingRead, in.ScreenRecording),
-		row(translator.T("Input Monitoring"), privacyListenEvent, false, false),
+	switch view.Missing {
+	case proto.PermissionMicrophone:
+		state.Title, state.Row.SettingsURL = translator.T("Microphone"), privacyMicrophone
+	case proto.PermissionAccessibility:
+		state.Title, state.Row.SettingsURL = translator.T("Accessibility"), privacyAccessibility
+	case proto.PermissionScreenRecording:
+		state.Title, state.Row.SettingsURL = translator.T("Screen Recording"), privacyScreenCapture
+	case proto.PermissionInputMonitoring:
+		state.Title, state.Row.SettingsURL = translator.T("Input Monitoring"), privacyListenEvent
+	default:
+		return nil
 	}
+	return state
+}
+
+func buildSGLiveNotes(translator *i18n.Translator, in settingsSGLiveStateInput) []string {
+	var notes []string
+	if in.OwnMicrophones {
+		notes = append(notes, translator.T("SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Audio."))
+	}
+	if in.OwnProxy {
+		notes = append(notes, translator.T("SGLive uses the proxy of this Mac, not the one set in Voxt."))
+	}
+	if translator.Locale() != "zh-Hans" {
+		notes = append(notes, translator.T("The bar of SGLive is in Chinese for now. You can still speak English to it, and say “confirm” or “cancel” when it asks."))
+	}
+	return notes
 }

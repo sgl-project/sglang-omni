@@ -194,7 +194,10 @@
       },
       "problems": null,
       "status": "Open. The microphone is off.",
-      "can_close": true
+      "can_close": true,
+      "notes": [
+        "The bar of SGLive is in Chinese for now. You can still speak English to it, and say “confirm” or “cancel” when it asks."
+      ]
     }
   }
 }

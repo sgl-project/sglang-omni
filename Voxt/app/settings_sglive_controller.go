@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -106,13 +107,11 @@ func (a *app) sgliveSettingsModel() settingsSGLiveViewState {
 	s := a.prefs.Features.SGLive
 	input := settingsSGLiveStateInput{
 		Features: a.prefs.Features, View: sgliveBarNow(a), Check: a.pictureCheck, Stands: a.pictureModelStands(s.Model),
-		Accessibility: a.perms.access, AccessibilityRead: a.perms.checked,
-		ScreenRecording: a.perms.screen, ScreenRecordingRead: a.perms.screenRead,
+		OwnMicrophones: len(a.prefs.Audio.Devices) > 0, OwnProxy: a.fam.Effective(a.prefs, actnow.KeyProxy) != "",
 	}
 	for _, m := range a.pictureModels() {
 		input.Models = append(input.Models, settingsLanguageViewState{Code: pictureModelCode(m), Label: pictureModelLabel(m)})
 	}
-	input.Microphone = a.perms.mic
 	input.ScreenAgreed, input.HearingAgreed = a.sgliveAgreed()
 	var id string
 	id, input.Recognizer, input.Cloud, input.RecognizerReady = sgliveHears(a)

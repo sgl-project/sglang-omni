@@ -172,10 +172,13 @@ func sgliveStatus(c *ui.Context, state settingsSGLiveViewState, actions settings
 	if state.Problem != "" {
 		notice(c, "sglive-problem", noticeWarn, state.Problem, "", nil, nil)
 	}
-	for _, p := range state.Permissions {
+	if p := state.Permission; p != nil {
 		settingRow(c, "sglive-permission-"+p.Title, p.Title, "", func() {
 			permissionBadge(c, p.Row)
 			permissionOpen(c, "open-"+p.Title, p.Row, actions)
 		})
+	}
+	for _, note := range state.Notes {
+		caption(c, note).MinWidth(0)
 	}
 }

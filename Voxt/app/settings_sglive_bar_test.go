@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/actnow"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -332,18 +335,43 @@ func TestSGLiveOpenButton(t *testing.T) {
 		{sgliveView{Phase: sgliveOpen}, []string{"The microphone is off."}},
 		{sgliveView{Phase: sgliveOpen, Mic: true}, []string{"The microphone is on."}},
 		{sgliveView{Phase: sgliveFailed, Problem: "It ended."}, []string{"SGLive stopped.", "It ended.", "Try again"}},
-		{sgliveView{Problem: "Allow Screen Recording."}, []string{"Allow Screen Recording.", "Input Monitoring", "Open System Settings"}},
+		{sgliveView{Phase: sgliveStarting, Problem: "It waits.", Missing: proto.PermissionInputMonitoring}, []string{"Starting…", "It waits.", "Input Monitoring", "Not allowed", "Open System Settings"}},
+		{sgliveView{Problem: "It is missing.", Missing: proto.PermissionScreenRecording}, []string{"It is missing.", "Screen Recording", "Check in System Settings", "Open System Settings"}},
+		{sgliveView{Problem: "Voxt was updated."}, []string{"Voxt was updated."}},
 	} {
 		fake.view = tc.view
 		frames(tt)
+		if tc.view.Missing == "" && has(tt, "Open System Settings") {
+			t.Errorf("%+v: a permission in %q", tc.view, tt.Texts())
+		}
 		for _, want := range tc.wants {
 			if !has(tt, want) {
 				t.Errorf("%+v: no %q in %q", tc.view, want, tt.Texts())
 			}
 		}
 	}
-	if has(tt, "Voxt cannot read this permission.") {
-		t.Error("says that Voxt cannot read Input Monitoring")
+}
+
+// TestSGLiveNotes: the section says where SGLive does not follow Voxt.
+func TestSGLiveNotes(t *testing.T) {
+	a, tt, _, _ := newSGLiveApp(t)
+	const microphone, proxy, language = "not with the one chosen in Audio", "not the one set in Voxt", "is in Chinese for now"
+	if has(tt, microphone) || has(tt, proxy) || !has(tt, language) {
+		t.Fatalf("with nothing chosen: %q", tt.Texts())
+	}
+	a.updateSettings(func(s *settings.Settings) {
+		s.Audio.Devices = []string{"another"}
+		s.Family.Follow = map[string]bool{actnow.KeyProxy: false}
+		actnow.SetOwn(s, actnow.KeyProxy, "http://127.0.0.1:7890")
+	})
+	frames(tt)
+	if !has(tt, microphone) || !has(tt, proxy) {
+		t.Fatalf("with both chosen: %q", tt.Texts())
+	}
+	i18n.SetLocale("zh-Hans")
+	defer i18n.SetLocale("en")
+	if notes := a.sgliveSettingsModel().Notes; len(notes) != 2 {
+		t.Fatalf("in Chinese: %q", notes)
 	}
 }
 

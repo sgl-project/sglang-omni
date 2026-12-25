@@ -193,7 +193,10 @@
       },
       "problems": null,
       "status": "SGLive is closed.",
-      "next": "First read and allow what SGLive sends."
+      "next": "First read and allow what SGLive sends.",
+      "notes": [
+        "The bar of SGLive is in Chinese for now. You can still speak English to it, and say “confirm” or “cancel” when it asks."
+      ]
     }
   }
 }

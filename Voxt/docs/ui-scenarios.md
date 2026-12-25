@@ -103,8 +103,8 @@
 - **起点**：这个 Voxt 自带 SGLive，还没有打开过。
 - **操作**：设置 → SGLive，打开“使用 SGLive” → 没有服务时点“添加服务…”，保存 key 后回来 → 选模型，等检查结束 → 看两段说明，分别点“允许” → 选快捷键 → 点“打开”。
 - **应看到**：每一步没做完时，“打开”是灰的，旁边写着先做什么。模型菜单列出每个已保存 key 的服务的所有预设模型；选择后先显示“正在检查…”，通过后才换成这个模型。用在线语音识别服务时才有第二段说明，写明麦克风打开时听到的所有声音都会发给它。点“打开”后悬浮条出现，麦克风是关闭的。
-- **边界**：打开开关不会打开悬浮条或麦克风；连不上、key 被拒、不能看图片、请求被拒、超时各有不同的提示，原来的模型不变；检查时换一个模型会取消前一次检查；换模型、换语音识别服务或它们的地址后要重新允许；整理文字和任务用的模型不变；快捷键和别的功能冲突时有提示；缺系统权限时列出各项权限和“打开系统设置”；不带 SGLive 的 Voxt 没有这一栏。
-- **覆盖**：`TestSGLiveSwitch`、`TestSGLiveModelList`、`TestSGLiveModelCheck`、`TestSGLiveConsents`、`TestSGLiveOpenButton`、`TestSGLiveShortcutSetting`；`internal/llm` 的 `TestSight`；截图 `settings-sglive-*`。
+- **边界**：打开开关不会打开悬浮条或麦克风；连不上、key 被拒、不能看图片、请求被拒、超时各有不同的提示，原来的模型不变；检查时换一个模型会取消前一次检查；换模型、换语音识别服务或它们的地址后要重新允许；整理文字和任务用的模型不变；快捷键和别的功能冲突时有提示；缺系统权限时只列出缺的那一项和“打开系统设置”；麦克风、代理和悬浮条语言不跟随 Voxt 时有说明；不带 SGLive 的 Voxt 没有这一栏。
+- **覆盖**：`TestSGLiveSwitch`、`TestSGLiveModelList`、`TestSGLiveModelCheck`、`TestSGLiveConsents`、`TestSGLiveOpenButton`、`TestSGLiveNotes`、`TestSGLiveShortcutSetting`；`internal/llm` 的 `TestSight`；截图 `settings-sglive-*`。
 
 ## S12. 回答写到一半停下来
 

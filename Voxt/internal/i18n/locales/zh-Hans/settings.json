@@ -477,6 +477,7 @@
   "To take pictures of the screen.": "用来截取屏幕画面。",
   "To read what is on the screen, click and type.": "用来读取屏幕上的内容、点击和输入。",
   "Check in System Settings": "请在系统设置中查看",
+  "Input Monitoring": "输入监控",
   "Voxt cannot read the permissions of another app.": "Voxt 无法读取其他 App 的权限。",
   "Colours": "颜色",
   "As Appearance": "跟随外观",
@@ -719,5 +720,8 @@
   "Open shows the bar with the microphone off. Click the microphone on the bar to speak, or type there.": "点“打开”会显示悬浮条，麦克风是关闭的。点悬浮条上的麦克风说话，或直接在上面打字。",
   "First choose a model.": "请先选择模型。",
   "First set up a speech model.": "请先设置语音识别模型。",
-  "First read and allow what SGLive sends.": "请先阅读并允许 SGLive 发送的内容。"
+  "First read and allow what SGLive sends.": "请先阅读并允许 SGLive 发送的内容。",
+  "SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Audio.": "SGLive 用“系统设置 → 声音”里选定的麦克风，不用“音频”里选择的麦克风。",
+  "SGLive uses the proxy of this Mac, not the one set in Voxt.": "SGLive 使用这台 Mac 的代理，不使用 Voxt 里设置的代理。",
+  "The bar of SGLive is in Chinese for now. You can still speak English to it, and say “confirm” or “cancel” when it asks.": "SGLive 的悬浮条目前只有中文。你仍然可以对它说英文；它问你时，可以说“confirm”或“cancel”。"
 }

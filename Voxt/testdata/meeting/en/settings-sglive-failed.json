@@ -196,7 +196,10 @@
       "status": "SGLive stopped.",
       "problem": "Fixture: SGLive ended.",
       "can_open": true,
-      "failed": true
+      "failed": true,
+      "notes": [
+        "The bar of SGLive is in Chinese for now. You can still speak English to it, and say “confirm” or “cancel” when it asks."
+      ]
     }
   }
 }

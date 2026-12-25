@@ -196,56 +196,18 @@
       "status": "SGLive 未打开。",
       "problem": "Fixture: Screen Recording is missing.",
       "can_open": true,
-      "permissions": [
-        {
-          "title": "麦克风",
-          "row": {
-            "permission_id": "",
-            "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-            "status": "已允许",
-            "allowed": true,
-            "known": true,
-            "ask": false,
-            "open": true
-          }
-        },
-        {
-          "title": "辅助功能",
-          "row": {
-            "permission_id": "",
-            "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-            "status": "已允许",
-            "allowed": true,
-            "known": true,
-            "ask": false,
-            "open": true
-          }
-        },
-        {
-          "title": "屏幕录制",
-          "row": {
-            "permission_id": "",
-            "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-            "status": "未允许",
-            "allowed": false,
-            "known": true,
-            "ask": false,
-            "open": true
-          }
-        },
-        {
-          "title": "输入监控",
-          "row": {
-            "permission_id": "",
-            "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
-            "status": "请在系统设置中查看",
-            "allowed": false,
-            "known": false,
-            "ask": false,
-            "open": true
-          }
+      "permission": {
+        "title": "屏幕录制",
+        "row": {
+          "permission_id": "",
+          "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+          "status": "请在系统设置中查看",
+          "allowed": false,
+          "known": false,
+          "ask": false,
+          "open": true
         }
-      ]
+      }
     }
   }
 }

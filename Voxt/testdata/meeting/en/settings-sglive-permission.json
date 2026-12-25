@@ -196,55 +196,20 @@
       "status": "SGLive is closed.",
       "problem": "Fixture: Screen Recording is missing.",
       "can_open": true,
-      "permissions": [
-        {
-          "title": "Microphone",
-          "row": {
-            "permission_id": "",
-            "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-            "status": "Allowed",
-            "allowed": true,
-            "known": true,
-            "ask": false,
-            "open": true
-          }
-        },
-        {
-          "title": "Accessibility",
-          "row": {
-            "permission_id": "",
-            "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-            "status": "Allowed",
-            "allowed": true,
-            "known": true,
-            "ask": false,
-            "open": true
-          }
-        },
-        {
-          "title": "Screen Recording",
-          "row": {
-            "permission_id": "",
-            "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-            "status": "Not allowed",
-            "allowed": false,
-            "known": true,
-            "ask": false,
-            "open": true
-          }
-        },
-        {
-          "title": "Input Monitoring",
-          "row": {
-            "permission_id": "",
-            "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
-            "status": "Check in System Settings",
-            "allowed": false,
-            "known": false,
-            "ask": false,
-            "open": true
-          }
+      "permission": {
+        "title": "Screen Recording",
+        "row": {
+          "permission_id": "",
+          "settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+          "status": "Check in System Settings",
+          "allowed": false,
+          "known": false,
+          "ask": false,
+          "open": true
         }
+      },
+      "notes": [
+        "The bar of SGLive is in Chinese for now. You can still speak English to it, and say “confirm” or “cancel” when it asks."
       ]
     }
   }
