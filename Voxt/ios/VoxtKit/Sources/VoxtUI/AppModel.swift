@@ -307,6 +307,51 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var featureOnboarding: FeatureOnboardingState
     /// Highlights currently presented in the skippable feature onboarding sheet, if visible.
     @Published public var activeFeatureOnboarding: [FeatureSpotlightID]? = nil
+    /// Incremented whenever live `/models` discovery updates the local cache so open model catalogs refresh.
+    @Published public internal(set) var modelDiscoveryRevision: Int = 0
+
+    /// Per-account memoized derived model catalogs (`useMemo`-style) invalidated strictly by key changes.
+    struct AccountCatalogCacheKey: Hashable {
+        let accountID: String
+        let providerID: String
+        let supportsSpeech: Bool
+        let supportsLanguage: Bool
+        let llmBaseURL: String
+        let speechEndpoint: String
+        let customModelIDs: [String]
+        let enabledModels: [String]
+        let savedSpeechModel: String
+        let savedLanguageModel: String
+        let discoveryCacheRevision: Int
+        let defaultsID: ObjectIdentifier
+        let presetSpeechDefault: String
+        let presetSpeechModelsCount: Int
+        let presetLanguageDefault: String
+        let presetLanguageModelsCount: Int
+    }
+
+    struct AccountCatalogSnapshot {
+        let speechModels: [String]
+        let languageModels: [String]
+        let enabledSpeechModels: [String]
+        let enabledLanguageModels: [String]
+        let enabledIDSet: Set<String>
+        let enabledCount: Int
+    }
+
+    var accountCatalogCache: [String: (key: AccountCatalogCacheKey, value: AccountCatalogSnapshot)] = [:]
+
+    /// Single source of truth for whether the Main App session actively holds or requests the microphone.
+    /// Excludes `.recognizing` and `.composing` so finishing cloud/LLM work never blocks the keyboard.
+    nonisolated static func isMainAppActivelyRecording(_ state: SessionState) -> Bool {
+        switch state {
+        case .starting, .recording, .paused:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Number of history entries fetched per SQLite page in `HistoryView`.
     public static let historyPageSize = 40
 
@@ -536,7 +581,9 @@ public final class AppModel: ObservableObject {
                 microphone: recorder,
                 microphoneAllowed: microphoneAllowed,
                 describe: { $0.message },
-                isExternalRecordingActive: { [weak mainSession] in mainSession?.isBusy ?? false }
+                isExternalRecordingActive: { [weak mainSession] in
+                    mainSession.map { Self.isMainAppActivelyRecording($0.state) } ?? false
+                }
             )
         }
         refreshHistoryState(resetPagination: true)
@@ -600,13 +647,7 @@ public final class AppModel: ObservableObject {
         self.session.$state
             .sink { [weak self] state in
                 guard let self else { return }
-                let recordingActive: Bool
-                switch state {
-                case .starting, .recording, .paused:
-                    recordingActive = true
-                default:
-                    recordingActive = false
-                }
+                let recordingActive = Self.isMainAppActivelyRecording(state)
                 if let dictation = self.dictation {
                     dictation.setMainAppRecording(recordingActive)
                 } else {

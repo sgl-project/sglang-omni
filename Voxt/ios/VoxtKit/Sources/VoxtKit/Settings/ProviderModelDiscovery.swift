@@ -14,15 +14,84 @@ public enum ProviderModelDiscovery {
         let fetchedAt: Date
     }
 
+    private final class WeakCacheBox {
+        weak var defaults: UserDefaults?
+        var entries: [String: CachedEntry]
+
+        init(defaults: UserDefaults, entries: [String: CachedEntry]) {
+            self.defaults = defaults
+            self.entries = entries
+        }
+    }
+
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var inMemoryCache: [ObjectIdentifier: WeakCacheBox] = [:]
+    nonisolated(unsafe) private static var normalizedKeyCache: [String: String?] = [:]
+    nonisolated(unsafe) private static var _cacheRevision: Int = 0
+
+    /// Monotonic revision bumped whenever discovered model cache entries change or are cleared.
+    public static var cacheRevision: Int {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return _cacheRevision
+    }
+
+    /// Clears the process-wide decoded cache (used by tests that mutate or reset `UserDefaults` directly).
+    public static func clearInMemoryCache(for defaults: UserDefaults? = nil) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let defaults {
+            inMemoryCache.removeValue(forKey: ObjectIdentifier(defaults))
+        } else {
+            inMemoryCache.removeAll()
+            normalizedKeyCache.removeAll()
+        }
+        _cacheRevision &+= 1
+    }
+
     private static func normalizedCacheKey(for baseURL: String) -> String? {
-        modelsEndpointURL(from: baseURL)?.absoluteString.lowercased()
+        cacheLock.lock()
+        if let hit = normalizedKeyCache[baseURL] {
+            cacheLock.unlock()
+            return hit
+        }
+        cacheLock.unlock()
+
+        let computed = modelsEndpointURL(from: baseURL)?.absoluteString.lowercased()
+
+        cacheLock.lock()
+        if normalizedKeyCache.count >= 128 {
+            normalizedKeyCache.removeAll(keepingCapacity: true)
+        }
+        normalizedKeyCache[baseURL] = computed
+        cacheLock.unlock()
+        return computed
     }
 
     private static func loadCache(defaults: UserDefaults) -> [String: CachedEntry] {
-        guard let data = defaults.data(forKey: cacheDefaultsKey),
-              let decoded = try? JSONDecoder().decode([String: CachedEntry].self, from: data) else {
-            return [:]
+        let id = ObjectIdentifier(defaults)
+        cacheLock.lock()
+        if let box = inMemoryCache[id], box.defaults === defaults {
+            let entries = box.entries
+            cacheLock.unlock()
+            return entries
         }
+        cacheLock.unlock()
+
+        let decoded: [String: CachedEntry]
+        if let data = defaults.data(forKey: cacheDefaultsKey),
+           let parsed = try? JSONDecoder().decode([String: CachedEntry].self, from: data) {
+            decoded = parsed
+        } else {
+            decoded = [:]
+        }
+
+        cacheLock.lock()
+        if inMemoryCache.count > 16 {
+            inMemoryCache = inMemoryCache.filter { $0.value.defaults != nil }
+        }
+        inMemoryCache[id] = WeakCacheBox(defaults: defaults, entries: decoded)
+        cacheLock.unlock()
         return decoded
     }
 
@@ -68,6 +137,14 @@ public enum ProviderModelDiscovery {
             let keep = Set(trimmedKeys)
             cache = cache.filter { keep.contains($0.key) }
         }
+        let id = ObjectIdentifier(defaults)
+        cacheLock.lock()
+        if inMemoryCache.count > 16 {
+            inMemoryCache = inMemoryCache.filter { $0.value.defaults != nil }
+        }
+        inMemoryCache[id] = WeakCacheBox(defaults: defaults, entries: cache)
+        _cacheRevision &+= 1
+        cacheLock.unlock()
         if let data = try? JSONEncoder().encode(cache) {
             defaults.set(data, forKey: cacheDefaultsKey)
         }
@@ -242,8 +319,12 @@ public enum ProviderModelDiscovery {
     }
 
     public static func isLikelyLanguageModel(_ id: String) -> Bool {
-        let lower = id.lowercased()
-        return !nonLanguageModelTokens.contains(where: { lower.contains($0) })
+        for token in nonLanguageModelTokens {
+            if SpeechModelCompatibility.asciiContains(id, token) {
+                return false
+            }
+        }
+        return true
     }
 
     public static func pickDefaultLanguageModel(from models: [String]) -> String? {

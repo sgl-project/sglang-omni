@@ -1504,6 +1504,46 @@ struct ProviderAccountDetailView: View {
         }
     }
 
+    /// Persists draft edits automatically ONLY after a successful connection test so Home
+    /// always uses the exact validated credential/endpoint without risking overwriting a
+    /// working Keychain key when a test fails.
+    @MainActor
+    @discardableResult
+    static func persistValidatedDraftIfNeeded(
+        testSucceeded: Bool,
+        providersLocked: Bool,
+        model: AppModel,
+        account: ProviderAccount,
+        label: String,
+        apiKey: String,
+        llmBaseURL: String,
+        speechEndpoint: String,
+        appID: String,
+        supportsSpeech: Bool,
+        supportsLanguage: Bool,
+        isCustom: Bool,
+        keyOptional: Bool
+    ) -> OSStatus? {
+        guard testSucceeded, !providersLocked else { return nil }
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isCustom, !keyOptional, trimmedKey.isEmpty {
+            return nil
+        }
+        var updated = account
+        updated.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.llmBaseURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.speechEndpoint = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isCustom {
+            updated.supportsSpeech = supportsSpeech
+            updated.supportsLanguage = supportsLanguage || !supportsSpeech
+        }
+        let existingKey = keyOptional ? "" : model.accountKey(for: account).trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyChanged = !keyOptional && trimmedKey != existingKey
+        guard updated != account || keyChanged else { return nil }
+        return model.saveProviderAccount(updated, apiKey: keyOptional ? nil : trimmedKey)
+    }
+
     private func testConnection() async {
         guard let account = liveAccount else { return }
         testing = true
@@ -1568,6 +1608,32 @@ struct ProviderAccountDetailView: View {
         }
 
         let evaluated = AppModel.evaluateDualConnectionTest(languageResult: languageOutcome, speechResult: speechOutcome)
+        if !evaluated.isError {
+            if let saveErr = Self.persistValidatedDraftIfNeeded(
+                testSucceeded: true,
+                providersLocked: providersLocked,
+                model: model,
+                account: account,
+                label: label,
+                apiKey: apiKey,
+                llmBaseURL: llmBaseURL,
+                speechEndpoint: speechEndpoint,
+                appID: appID,
+                supportsSpeech: supportsSpeech,
+                supportsLanguage: supportsLanguage,
+                isCustom: isCustom,
+                keyOptional: entry?.keyOptional == true
+            ) {
+                statusIsError = true
+                statusMessage = L("Couldn't save key (%d).", Int(saveErr))
+                return
+            }
+            let cleanModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !providersLocked, isCustom, supportsLanguage, !cleanModel.isEmpty {
+                model.setCustomPrimaryModelID(cleanModel, for: account.id, replacing: initialSavedModelID)
+                initialSavedModelID = cleanModel
+            }
+        }
         statusIsError = evaluated.isError
         statusMessage = evaluated.message
     }
