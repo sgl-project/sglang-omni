@@ -283,13 +283,16 @@ def has_page(pid: int) -> bool:
     return False
 
 
-def controls(pid: int, display: Rectangle) -> list[Control]:
+def controls(
+    pid: int, display: Rectangle, window: AXUIElementRef | None = None
+) -> list[Control]:
     with objc.autorelease_pool():
         app = AX.AXUIElementCreateApplication(pid)
         # Note (Jiaxin Deng): Electron builds the tree of a web page only for a client that asks for it; without this the
         # list held the toolbar, extensions and tabs, and a click on a page option had to guess its position.
         AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
-        window = attribute(app, "AXFocusedWindow")
+        if window is None:
+            window = attribute(app, "AXFocusedWindow")
         if window is None:
             return []
         left, top, right, bottom = display

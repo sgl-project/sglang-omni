@@ -16,6 +16,7 @@ class Tabs:
 
     pages: list[Page]
     index: int = 0
+    background: bool = False
     generation: int = field(default=0, init=False)
     # Windows that pages opened since the last look.
     opened: list[Page] = field(default_factory=list, init=False)

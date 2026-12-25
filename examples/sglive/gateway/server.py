@@ -26,10 +26,17 @@ from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCAB
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
+PARALLEL = settings.max_active_tasks > 1
+if PARALLEL:
+    from gateway.parallel.session import ParallelGateway
+
 if MACOS:
     import Foundation
     from gateway.desktop.macos import DesktopPage
     from gateway.desktop.macos_input import InputMonitor
+
+    if PARALLEL:
+        from gateway.parallel.macos import ParallelDesktop, WindowMonitor
 elif CLIENT:
     pass
 elif DESKTOP and sys.platform == "win32":
@@ -39,7 +46,7 @@ elif DESKTOP:
 # Comma-separated: one browser tab per URL.
 START_URL = settings.start_url or (ROOT / "testpage" / "form.html").as_uri()
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
-STATUS_BAR = settings.status_bar
+STATUS_BAR = settings.status_bar and not PARALLEL
 HEADED = settings.headed
 BROWSER_PROFILE = settings.browser_profile
 NATIVE_CLIENT = MACOS and settings.native_client
@@ -47,7 +54,7 @@ NATIVE_CLIENT = MACOS and settings.native_client
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 
 
-gateway = Gateway()
+gateway = ParallelGateway() if PARALLEL else Gateway()
 
 
 class Listener(Protocol):
@@ -119,7 +126,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     frames: asyncio.Task[None] | None = None
     native_client: asyncio.Task[None] | None = None
     playwright = None
-    context = None
+    context = browser = None
     started = False
     try:
         warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
@@ -137,12 +144,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 except OSError as exc:
                     print(f"Optional status bar unavailable: {exc}", file=sys.stderr)
             if MACOS:
-                monitor = InputMonitor(notify)
+                monitor = WindowMonitor(notify) if PARALLEL else InputMonitor(notify)
                 listeners = (monitor,)
                 monitor.ignored_process_id = (
                     gateway.bar.process.pid if gateway.bar else None
                 )
-                page = DesktopPage(
+                page_type = ParallelDesktop if PARALLEL else DesktopPage
+                page = page_type(
                     monitor, gateway.bar.process.pid if gateway.bar else None
                 )
                 page.pointer_bar = gateway.bar
@@ -154,7 +162,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 page.monitor = listeners
             frames = (
                 asyncio.create_task(gateway.frame_loop())
-                if not NATIVE_CLIENT or FRONT_WS
+                if not PARALLEL and (not NATIVE_CLIENT or FRONT_WS)
                 else None
             )
             if NATIVE_CLIENT:
@@ -198,8 +206,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 browser = await playwright.chromium.launch(
                     headless=not HEADED, args=debug
                 )
-                context = await browser.new_context(viewport=VIEWPORT)
+                if not PARALLEL:
+                    context = await browser.new_context(viewport=VIEWPORT)
             # A browser with a profile opens with a blank tab.
+        if context is not None:
             blank = list(context.pages)
             pages = []
             for url in START_URL.split(","):
@@ -223,6 +233,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 except OSError as exc:
                     print(f"Optional status bar unavailable: {exc}", file=sys.stderr)
             frames = asyncio.create_task(gateway.frame_loop())
+        if PARALLEL:
+            gateway.prepare(browser, START_URL)
         started = True
         yield
     finally:
@@ -257,6 +269,13 @@ async def index() -> Response:
     if NATIVE_CLIENT:
         return Response(status_code=404)
     return FileResponse(ROOT / "client" / "index.html")
+
+
+@app.get("/parallel.js")
+async def parallel_script() -> Response:
+    if not PARALLEL:
+        return Response(status_code=404)
+    return FileResponse(ROOT / "client" / "parallel.js", media_type="text/javascript")
 
 
 @app.get("/metrics")
@@ -298,28 +317,34 @@ DUPLICATE_PAGE = 4001
 
 @app.websocket("/ws")
 async def client_socket(socket: WebSocket) -> None:
-    if not own_page(socket) or (DESKTOP and not local_client(socket)):
+    if not own_page(socket) or ((DESKTOP or PARALLEL) and not local_client(socket)):
         await socket.close(code=1008)
         return
-    if DESKTOP and gateway.desktop_connected:
+    if (DESKTOP and gateway.desktop_connected) or (
+        PARALLEL and gateway.tasks is not None
+    ):
         # The page tells this code apart from a failure, and says another page is in use.
         await socket.accept()
         await socket.close(code=DUPLICATE_PAGE)
         return
+    if PARALLEL:
+        gateway.connect_tasks(settings.max_active_tasks)
     gateway.desktop_connected = DESKTOP
     sender = None
     try:
         await socket.accept()
         screen = "client" if CLIENT else "desktop" if DESKTOP else "browser"
         ready = {"type": "ready", "screen": screen}
+        if PARALLEL:
+            ready["max_active_tasks"] = settings.max_active_tasks
         await socket.send_text(json.dumps(ready))
         sent_models: tuple[tuple[str, ...], ...] = ((), ())
         while (models := (gateway.ready_models, gateway.loading_models)) != sent_models:
             sent_models = models
             await socket.send_text(json.dumps(gateway.models_event()))
         gateway.clients.add(socket)
-        if not DESKTOP:
-            sender = BrowserSender(socket)
+        if not DESKTOP or PARALLEL:
+            sender = gateway.sender(socket) if PARALLEL else BrowserSender(socket)
             gateway.browser_senders[socket] = sender
         if DESKTOP:
             gateway.desktop_ending = False
@@ -350,10 +375,13 @@ async def client_socket(socket: WebSocket) -> None:
             ):
                 break
             elif message.get("bytes") is not None:
-                await gateway.on_mic(message["bytes"])
+                if not PARALLEL or gateway.tasks.enabled:
+                    await gateway.on_mic(message["bytes"])
             else:
                 event = json.loads(message["text"])
                 received = time.perf_counter()
+                if PARALLEL and await gateway.handle_task_event(event):
+                    continue
                 if event["type"] == "mic_state":
                     await gateway.receive_mic_state(event)
                 elif event["type"] == "stop":
@@ -436,8 +464,11 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.task_progress = None
         else:
             pass
-        if DESKTOP:
+        if PARALLEL:
+            await gateway.disconnect_tasks()
+        elif DESKTOP:
             await gateway.stop("disconnect")
+        if DESKTOP:
             gateway.forget_conversations()
             await gateway.close_front()
             gateway.mic_active = gateway.mic_pending = False

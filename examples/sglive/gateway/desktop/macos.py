@@ -234,6 +234,10 @@ class Target:
         )
 
 
+class WindowTarget(Target):
+    """Capture a single window without the surrounding desktop."""
+
+
 def on_grid(action: dict) -> bool:
     axes = ("x", "y", "to_x", "to_y") if action["action"] == "drag" else ("x", "y")
     return all(0 <= action[name] <= 1000 for name in axes if name in action)
@@ -345,11 +349,31 @@ def screenshot(
             if window.owningApplication() is not None
             and window.owningApplication().processID() == hidden_process_id
         ]
-        capture = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
-            display, hidden
-        )
+        if isinstance(target, WindowTarget):
+            window = next(
+                (
+                    w
+                    for w in content.windows()
+                    if w.windowID() == target.window
+                    and w.owningApplication()
+                    and w.owningApplication().processID() == target.pid
+                ),
+                None,
+            )
+            if window is None:
+                raise PlaywrightError("The selected window is no longer available")
+            capture = SC.SCContentFilter.alloc().initWithDesktopIndependentWindow_(
+                window
+            )
+        else:
+            capture = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
+                display, hidden
+            )
         config = SC.SCStreamConfiguration.new()
         width, height = target.image_size
+        if isinstance(target, WindowTarget):
+            config.setScalesToFit_(True)
+            config.setIgnoreShadowsSingleWindow_(True)
         config.setWidth_(width)
         config.setHeight_(height)
         config.setShowsCursor_(False)

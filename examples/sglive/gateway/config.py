@@ -148,6 +148,9 @@ class Settings(BaseModel):
         False, "executor", "keep notes across pages or windows, in line style"
     )
 
+    max_active_tasks: int = option(
+        1, "server", "concurrent isolated tasks on one local connection", ge=1
+    )
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
     client_screen: bool = option(
         False,
@@ -218,7 +221,9 @@ class Settings(BaseModel):
             )
         return values
 
-    @field_validator("port", "cdp_port", "max_steps", "vad_rms", mode="before")
+    @field_validator(
+        "port", "cdp_port", "max_steps", "max_active_tasks", "vad_rms", mode="before"
+    )
     @classmethod
     def reject_bool_number(cls, value: object) -> object:
         # YAML reads bare on/yes as booleans, which Python treats as 1.
@@ -261,6 +266,30 @@ class Settings(BaseModel):
             )
         else:
             return self
+
+    @model_validator(mode="after")
+    def validate_parallel(self) -> Settings:
+        if self.max_active_tasks > 1:
+            if self.host.lower() not in LOOPBACK_HOSTS:
+                raise ValueError("Parallel tasks require a loopback host")
+            if self.client_screen or self.native_client:
+                raise ValueError(
+                    "--max-active-tasks above 1 requires a multi-task WebSocket client; "
+                    "disable --client-screen and --native-client"
+                )
+            if (
+                self.headed
+                or self.browser_profile
+                or (self.desktop and sys.platform != "darwin")
+            ):
+                raise ValueError(
+                    "Parallel tasks require an isolated headless browser or the macOS desktop"
+                )
+            if self.front_ws or self.tts_base_url or self.cdp_port:
+                raise ValueError(
+                    "Disable front-ws, tts-base-url and cdp-port for parallel tasks"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_native_client(self) -> Settings:

@@ -404,7 +404,9 @@ function showText(element, text) {
   element.shownText = text;
   element.textContent = text();
 }
+let parallel;
 function showPlaceholder() {
+  parallel?.placeholders();
   $("text").placeholder = pendingQuestionId === null ? texts.typeCommand : texts.typeAnswer;
 }
 function useLanguage(language) {
@@ -430,6 +432,7 @@ $("languages").onclick = (e) => {
 
 $("preview").onclick = () => {
   previewEnabled = !previewEnabled;
+  if (!previewEnabled) parallel?.clearFeeds();
   send({ type: "hello", frames: previewEnabled });
   showText($("preview"), () => previewEnabled ? texts.pausePreview : texts.resumePreview);
   $("tabs").textContent = "";
@@ -461,7 +464,11 @@ function showDesktopMicState(e) {
   showText($("desktopSummary"), () => message() || (e.pending ? texts.desktopSwitchingMicrophone : e.active ? texts.desktopListening : texts.desktopMicrophoneOff));
 }
 $("desktopMicPrompt").onclick = () => setMicActive(true);
-function send(event) { if (connected()) ws.send(JSON.stringify(event)); }
+function send(event) {
+  if (!connected()) return;
+  parallel?.prepare(event);
+  ws.send(JSON.stringify(event));
+}
 function log(text, cls) {
   const line = document.createElement("div");
   line.className = cls || "";
@@ -798,6 +805,7 @@ function releaseMic(message) {
   reportMicState(message);
 }
 function disconnect() {
+  parallel?.disconnected();
   clearSubtitle();
   subtitlesBlocked = true;
   clearAgentPoint();
@@ -831,9 +839,24 @@ ws.onopen = () => {
   refreshControls();
   send({ type: "hello", language: document.documentElement.lang });
 };
-ws.onmessage = (message) => {
+let loadingParallel;
+ws.onmessage = async (message) => {
   if (ended) return;
   const e = JSON.parse(message.data);
+  if (e.type === "ready" && e.max_active_tasks > 1) {
+    loadingParallel = import("./parallel.js").then(module => module.mount());
+  }
+  if (loadingParallel && !parallel) {
+    try {
+      parallel = await loadingParallel;
+    } catch (error) {
+      ws.close();
+      throw error;
+    }
+  }
+  if (!ended && !parallel?.taskEvent(e)) return displayEvent(e);
+};
+function displayEvent(e) {
   if (e.type === "session_state") {
     if (e.connected) updateAgentPoint(e.px);
     else clearAgentPoint();
