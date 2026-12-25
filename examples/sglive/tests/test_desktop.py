@@ -29,7 +29,7 @@ REAL_SLEEP = asyncio.sleep
 import gateway
 import pytest
 from fastapi import WebSocket
-from gateway import server
+from gateway import router, server
 from gateway.executor import actions as executor_actions
 from gateway.executor import browser
 from gateway.executor import checks as executor_checks
@@ -232,6 +232,41 @@ def test_spoken_confirmation_is_one_complete_answer(
         await gateway.pending
         assert future.result() is approved
         route.assert_not_awaited()
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("revised", [False, True])
+def test_an_app_name_in_partial_speech_does_not_launch_it(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, revised: bool
+) -> None:
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "MACOS", True)
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+        gateway.hold()
+        final = asyncio.Event()
+        matched = asyncio.Event()
+        original = routing.route_request
+
+        async def observe(*args, **kwargs) -> dict:
+            action = await original(*args, **kwargs)
+            matched.set()
+            return action
+
+        monkeypatch.setattr(routing, "route_request", observe)
+        pending = asyncio.create_task(gateway.route_utterance("打开微信", None, final))
+        gateway.pending = pending
+        await asyncio.wait_for(matched.wait(), 3)
+        assert not desktop.actions
+        if revised:
+            gateway.pending = None
+        final.set()
+        await pending
+        assert desktop.actions == ([] if revised else ["open_app"])
         await gateway.http.aclose()
 
     asyncio.run(run())

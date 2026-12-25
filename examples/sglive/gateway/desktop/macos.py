@@ -60,6 +60,7 @@ APP_IDS = {
     "notes": "com.apple.Notes",
     "preview": "com.apple.Preview",
     "chrome": "com.google.Chrome",
+    "zoom": "us.zoom.xos",
 }
 IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3

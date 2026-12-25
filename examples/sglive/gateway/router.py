@@ -8,7 +8,7 @@ import string
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
-from gateway.executor.browser import shortcut_key_names
+from gateway.executor.browser import CLICK_MARK, shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
@@ -345,7 +345,7 @@ INSTRUCTION_WORDS = re.compile(
     r"|\b(?:type|write|dictate|input|enter|jot|note|please)(?=\b|[\u4e00-\u9fff])",
     re.IGNORECASE,
 )
-OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
+OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,24})$")
 ENGLISH_OPEN = re.compile(
     r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
 )
@@ -388,6 +388,61 @@ ENGLISH_WINDOWS_APPS: dict[str, str] = {
     "explorer": "explorer",
     "file explorer": "explorer",
 }
+
+
+COMMON_APPS = {
+    "微信": "WeChat",
+    "wechat": "WeChat",
+    "飞书": "飞书",
+    "feishu": "Feishu",
+    "lark": "Lark",
+    "zoom": "Zoom",
+    "slack": "Slack",
+    "chatgpt": "ChatGPT",
+    "vs code": "Visual Studio Code",
+    "vscode": "Visual Studio Code",
+    "visual studio code": "Visual Studio Code",
+    "firefox": "Firefox",
+    "edge": "Microsoft Edge",
+    "microsoft edge": "Microsoft Edge",
+    "终端": "Terminal",
+    "terminal": "Terminal",
+}
+MAC_LAUNCH = {
+    **COMMON_APPS,
+    "谷歌浏览器": "Chrome",
+    "chrome": "Chrome",
+    "google chrome": "Chrome",
+    "系统设置": "System Settings",
+    "system settings": "System Settings",
+    "日历": "Calendar",
+    "calendar": "Calendar",
+    "邮件": "Mail",
+    "mail": "Mail",
+    "无边记": "Freeform",
+    "freeform": "Freeform",
+}
+WINDOWS_LAUNCH = {
+    **COMMON_APPS,
+    "谷歌浏览器": "chrome",
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "系统设置": "Settings",
+    "settings": "Settings",
+}
+SITES = {
+    "github": "https://github.com/",
+    "youtube": "https://www.youtube.com/",
+    "油管": "https://www.youtube.com/",
+    "b站": "https://www.bilibili.com/",
+    "哔哩哔哩": "https://www.bilibili.com/",
+    "bilibili": "https://www.bilibili.com/",
+    "arxiv": "https://arxiv.org/",
+    "google": "https://www.google.com/",
+    "百度": "https://www.baidu.com/",
+    "baidu": "https://www.baidu.com/",
+}
+PAGE_KEYS = {"向上翻页": "PageUp", "向下翻页": "PageDown"}
 
 
 def shortcut_key(letter: str) -> str:
@@ -460,7 +515,7 @@ TAB_NUMBERS: dict[str, int] = {
 }
 
 
-def instant(text: str) -> dict[str, str | int] | None:
+def instant(text: str, *, dictating: bool = False) -> dict[str, str | int] | None:
     phrase = text.strip().rstrip("。.!！ ")
     chinese_apps = MACOS_APPS if MACOS or CLIENT else WINDOWS_APPS
     english_apps = ENGLISH_MACOS_APPS if MACOS or CLIENT else ENGLISH_WINDOWS_APPS
@@ -492,6 +547,30 @@ def instant(text: str) -> dict[str, str | int] | None:
             "action": "open_app",
             "name": english_apps[app_name],
         }
+    elif not dictating and phrase in PAGE_KEYS:
+        return {"action": "press_key", "key": PAGE_KEYS[phrase]}
+    elif (
+        not dictating
+        and not DESKTOP
+        and CLICK_MARK
+        and phrase.lower()
+        in (
+            "清除点击标记",
+            "clear click marker",
+        )
+    ):
+        return {"action": "clear_click_marker"}
+    elif not dictating and (
+        match := OPEN.fullmatch(phrase) or ENGLISH_OPEN.fullmatch(phrase)
+    ):
+        name = " ".join(match.group(1).split()).lower()
+        if DESKTOP:
+            apps = MAC_LAUNCH if MACOS or CLIENT else WINDOWS_LAUNCH
+            if name in apps:
+                return {"action": "open_app", "name": apps[name]}
+        elif name in SITES:
+            return {"action": "goto", "url": SITES[name]}
+        return None
     elif not DESKTOP and (match := SWITCH.match(phrase)):
         return {"action": "switch_tab", "index": TAB_NUMBERS[match.group(1)]}
     elif not DESKTOP and (match := ENGLISH_SWITCH.match(phrase)):
@@ -545,7 +624,11 @@ async def route_request(
     allow_progress: bool = False,
     allow_stop: bool = False,
 ) -> dict:
-    if not is_dictation_mode and (route := instant(text)) is not None:
+    dictating = is_same_window and is_dictating(log)
+    if (
+        not is_dictation_mode
+        and (route := instant(text, dictating=dictating)) is not None
+    ):
         return route
     tools = (
         STOP_DICTATION_TOOLS
@@ -558,7 +641,7 @@ async def route_request(
     session = "\n".join(log) or "(nothing yet)"
     if is_dictation_mode:
         prompt = STOP_DICTATION_PROMPT
-    elif is_same_window and is_dictating(log):
+    elif dictating:
         prompt = dictation_prompt(DESKTOP)
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:

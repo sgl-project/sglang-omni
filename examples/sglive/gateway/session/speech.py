@@ -9,6 +9,7 @@ import os
 import time
 import wave
 from array import array
+from collections import deque
 from pathlib import Path
 
 import httpx
@@ -153,6 +154,8 @@ class Speech:
                 camera.emit,
                 camera.key_variable,
                 camera=camera,
+                # Each frame uses two keys, so four keys forget the first frame as soon as a third appears.
+                warmed=deque(maxlen=LISTEN_PREFILL_SENDS),
             )
 
     def pause_screen(self) -> None:
@@ -170,14 +173,22 @@ class Speech:
         """Keeps the current screen prefilled until the utterance ends, one request at a time."""
         while self.speech and self.clients and screen.sent < LISTEN_PREFILL_SENDS:
             if not screen.inflight:
+                head = self.look_head()
+                help_task = asyncio.create_task(screen.camera.offers(head))
                 try:
-                    # Note (Jiaxin Deng): one try. Executor.screenshot() ends by stopping a page that does not load.
+                    # A single read-only capture. Step zero checks the live page again.
                     shot = await screen.camera.capture()
+                    help_lines = await help_task
                 except PlaywrightError:
                     shot = None
-                if shot and self.speech:
+                finally:
+                    help_task.cancel()
+                    await asyncio.gather(help_task, return_exceptions=True)
+                if shot and self.speech and self.clients and self.screen is screen:
                     screen.head = self.look_head()
-                    for body in await screen.bodies(shot):
+                    for body in await screen.bodies(
+                        shot, help_lines=help_lines if head == screen.head else None
+                    ):
                         if self.speech and not screen.inflight:
                             screen.warm(body)
             await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)

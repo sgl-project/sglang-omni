@@ -259,6 +259,46 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.steps), 2)
         self.assertEqual(self.prefilled(), [True])
 
+    async def test_returning_to_a_warmed_screen_keeps_the_remaining_budget(
+        self,
+    ) -> None:
+        await self.gateway.on_mic(LOUD)
+        for number, shade in enumerate((100, 150, 200)):
+            self.page.screenshot.return_value = jpeg(shade)
+            await self.until(lambda: f"end {2 * number + 1}" in self.log)
+        self.page.screenshot.return_value = jpeg(100)
+        captures = self.page.screenshot.await_count
+        await self.until(lambda: self.page.screenshot.await_count >= captures + 3)
+        self.assertEqual(len(self.warm), 6)
+        await self.finish()
+        self.assertEqual(self.prefilled(), [True])
+        self.assertEqual(image_of(self.steps[0]), data_url(jpeg(100)))
+
+    async def test_page_help_overlaps_capture_and_stops_with_speech(self) -> None:
+        reading = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def read_help(*args: str) -> str:
+            reading.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        self.route_gate.clear()
+        self.page.evaluate.side_effect = read_help
+
+        async def capture(**kwargs: object) -> bytes:
+            await self.route_gate.wait()
+            return jpeg(100)
+
+        self.page.screenshot.side_effect = capture
+        await self.gateway.on_mic(LOUD)
+        await self.until(lambda: self.page.screenshot.await_count and reading.is_set())
+        await self.silence(2)
+        await self.until(stopped.is_set)
+        self.assertEqual(self.warm, [])
+
     async def test_a_new_screen_during_speech_is_warmed(self) -> None:
         await self.gateway.on_mic(LOUD)
         await self.until(lambda: "end 1" in self.log)
