@@ -982,9 +982,7 @@ class FunCosyVoice3Flow:
         self.packed_estimator = packed_estimator
         self.is_buffered_packed = False
         self.prefix_pool: PrefixKVPool | None = None
-        self.prefix_cuda_graph_runner: PrefixCudaGraphRunner[ConditioningRow] | None = (
-            None
-        )
+        self.prefix_cuda_graph_runner: PrefixCudaGraphRunner | None = None
         self.whole_history_cuda_graph_runner: WholeHistoryCudaGraphRunner | None = None
 
     def __getattr__(self, name: str) -> object:
@@ -2920,13 +2918,20 @@ def create_vocoder_executor(
 
     def make_prefix_runner(
         pool: PrefixKVPool, graphs: SolveGraphCapture
-    ) -> PrefixCudaGraphRunner[ConditioningRow]:
+    ) -> PrefixCudaGraphRunner:
         assert flow.packed_estimator is not None
         return PrefixCudaGraphRunner(
             flow.packed_estimator,
             pool,
             graphs=graphs,
-            conditioning=TokenConditioning(flow),
+            conditioning=TokenConditioning(
+                input_embedding=flow.input_embedding,
+                lookahead_conv=flow.pre_lookahead_layer.conv1,
+                history_conv=flow.pre_lookahead_layer.conv2,
+                speaker_projection=flow.spk_embed_affine_layer,
+                noise_table=flow.decoder.rand_noise,
+                token_mel_ratio=token_mel_ratio,
+            ),
             time_span=conditioning.time_span,
             cfg_rate=flow.decoder.inference_cfg_rate,
             max_rows=max_batch_size,

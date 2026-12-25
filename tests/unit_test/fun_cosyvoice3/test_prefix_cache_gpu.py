@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import gc
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -35,6 +36,7 @@ from sglang_omni.models.fun_cosyvoice3.prefix_cache import (
     solve_flow_euler_prefix,
     upload_row_attention,
 )
+from sglang_omni.models.fun_cosyvoice3.prefix_conditioning import ConditioningRow
 from sglang_omni.models.fun_cosyvoice3.prefix_cuda_graph import PrefixCudaGraphRunner
 from sglang_omni.models.fun_cosyvoice3.solve_graph_capture import SolveGraphCapture
 from sglang_omni.models.fun_cosyvoice3.stages import build_prefix_pool
@@ -127,7 +129,8 @@ def assert_within_baseline(
 
 
 class TensorConditioning:
-    """Takes a step's conditioning as the device tensors an eager solve takes."""
+    """A step's conditioning as the device tensors an eager solve takes, held for the
+    runner's next step in place of host rows."""
 
     def __init__(self, max_frames: int, max_rows: int, dtype: torch.dtype) -> None:
         self.frames = {
@@ -136,6 +139,12 @@ class TensorConditioning:
         }
         self.speakers = torch.zeros(max_rows, CHANNELS, device="cuda", dtype=dtype)
 
+    def hold(self, inputs: dict[str, torch.Tensor]) -> None:
+        for key, buffer in self.frames.items():
+            buffer[:, : inputs[key].shape[1]] = inputs[key]
+        speakers = inputs["speaker_embeddings"]
+        self.speakers[: len(speakers)] = speakers
+
     def size(self, layout: PrefixStepLayout) -> int:
         return 0
 
@@ -143,13 +152,8 @@ class TensorConditioning:
         self,
         staged: np.ndarray,
         layout: PrefixStepLayout,
-        rows: list[dict[str, torch.Tensor]],
+        rows: Sequence[ConditioningRow],
     ) -> int:
-        for inputs in rows:
-            for key, buffer in self.frames.items():
-                buffer[:, : inputs[key].shape[1]] = inputs[key]
-            speakers = inputs["speaker_embeddings"]
-            self.speakers[: len(speakers)] = speakers
         return 0
 
     def __call__(
@@ -170,7 +174,7 @@ def make_prefix_runner(
     max_rows: int = 4,
     hop_frames: int = 2 * CHUNK,
     extra_tier_frames: tuple[int, ...] = (),
-) -> PrefixCudaGraphRunner[dict[str, torch.Tensor]]:
+) -> PrefixCudaGraphRunner:
     device = torch.device("cuda", torch.cuda.current_device())
     if graphs is None:
         backend = current_platform.get_device_graph_backend(device)
@@ -192,6 +196,26 @@ def make_prefix_runner(
         min_hop_frames=CHUNK,
         max_frames=1024,
         extra_tier_frames=extra_tier_frames,
+    )
+
+
+@torch.inference_mode()
+def run_on_tensors(
+    runner: PrefixCudaGraphRunner,
+    inputs: dict[str, torch.Tensor],
+    *,
+    new_frames: list[int],
+    caches: list[tuple[PrefixCacheRow, PrefixCacheRow]],
+    is_final: Sequence[bool] = (),
+    context_rows: Sequence[int | None] = (),
+) -> torch.Tensor | None:
+    runner.conditioning.hold(inputs)
+    return runner.run(
+        (),
+        new_frames=new_frames,
+        caches=caches,
+        is_final=is_final,
+        context_rows=context_rows,
     )
 
 
@@ -791,12 +815,14 @@ def test_prefix_graph_replays_equal_the_eager_solve(compile_prefix: bool) -> Non
                     mel_conditioning=take("mel_conditioning"),
                 )
                 if pool is graph_pool and sum(new_frames) <= runner.tier_frames[-1]:
-                    generated = runner.run(
-                        [inputs], new_frames=new_frames, caches=pairs
+                    generated = run_on_tensors(
+                        runner, inputs, new_frames=new_frames, caches=pairs
                     )
                 elif pool is graph_pool:
                     assert (
-                        runner.run([inputs], new_frames=new_frames, caches=pairs)
+                        run_on_tensors(
+                            runner, inputs, new_frames=new_frames, caches=pairs
+                        )
                         is None
                     )
                     generated = solve_flow_euler_prefix(
@@ -989,7 +1015,7 @@ def test_streams_past_a_shared_prompt_equal_streams_with_their_own(
             context_rows=[context_row for *_, context_row in rows],
         )
         if is_replayed:
-            output = runner.run([inputs], **step)
+            output = run_on_tensors(runner, inputs, **step)
             assert output is not None
             return output
         else:
@@ -1312,8 +1338,9 @@ def test_final_attention_with_and_without_a_cached_prefix(
         )
         runner = make_prefix_runner(estimator, pool, inputs["time_span"])
         runner.capture()
-        replayed = runner.run(
-            [inputs],
+        replayed = run_on_tensors(
+            runner,
+            inputs,
             new_frames=new_frames,
             caches=fresh_caches(),
             is_final=[True] * len(totals),
@@ -1330,13 +1357,16 @@ def test_final_attention_with_and_without_a_cached_prefix(
     @torch.inference_mode()
     def follow_up(is_final: list[bool]) -> torch.Tensor:
         caches = fresh_caches()
-        assert runner.run([inputs], new_frames=new_frames, caches=caches) is not None
+        assert (
+            run_on_tensors(runner, inputs, new_frames=new_frames, caches=caches)
+            is not None
+        )
         for pair, total in zip(caches, totals, strict=True):
             assert pair[0].committed_frames > 0
             end = pair[0].committed_frames + total
             assert grow_rows(pool, list(pair), [end, end])
-        result = runner.run(
-            [inputs], new_frames=new_frames, caches=caches, is_final=is_final
+        result = run_on_tensors(
+            runner, inputs, new_frames=new_frames, caches=caches, is_final=is_final
         )
         assert result is not None
         for pair in caches:

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import Protocol
 
 import numpy as np
 import torch
@@ -14,32 +14,7 @@ import torch.nn.functional as F
 
 from sglang_omni.models.fun_cosyvoice3.prefix_cache import PrefixStepLayout
 
-if TYPE_CHECKING:
-    from sglang_omni.models.fun_cosyvoice3.stages import FunCosyVoice3Flow
-else:
-    pass
-
-RowsT = TypeVar("RowsT", contravariant=True)
 NO_TOKEN = -1
-
-
-class PrefixConditioning(Protocol[RowsT]):
-    """The part of a step's staged int64 vector that follows its attention layout."""
-
-    def size(self, layout: PrefixStepLayout) -> int: ...
-
-    def load(
-        self, staged: np.ndarray, layout: PrefixStepLayout, rows: Sequence[RowsT]
-    ) -> int:
-        """Fill staged for the rows, in packed order, and return the length to upload."""
-        ...
-
-    def __call__(
-        self, staged: torch.Tensor, layout: PrefixStepLayout, positions: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """noise, mu, mel_conditioning: (1, half frames, channels); speaker_embeddings:
-        (row slots, channels). positions: the half's frames in their utterances."""
-        ...
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -53,6 +28,28 @@ class ConditioningRow:
     end_frame: int
 
 
+class PrefixConditioning(Protocol):
+    """The part of a step's staged int64 vector that follows its attention layout."""
+
+    def size(self, layout: PrefixStepLayout) -> int: ...
+
+    def load(
+        self,
+        staged: np.ndarray,
+        layout: PrefixStepLayout,
+        rows: Sequence[ConditioningRow],
+    ) -> int:
+        """Fill staged for the rows, in packed order, and return the length to upload."""
+        ...
+
+    def __call__(
+        self, staged: torch.Tensor, layout: PrefixStepLayout, positions: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """noise, mu, mel_conditioning: (1, half frames, channels); speaker_embeddings:
+        (row slots, channels). positions: the half's frames in their utterances."""
+        ...
+
+
 class TokenConditioning:
     """The Flow's token encoder, noise table and speaker projection over new frames only.
 
@@ -60,17 +57,27 @@ class TokenConditioning:
     after it and the two hidden states before it, so each row brings that many tokens of
     context and the encoder runs once over the packed rows."""
 
-    def __init__(self, flow: FunCosyVoice3Flow) -> None:
-        self.flow = flow
-        encoder = flow.pre_lookahead_layer
-        self.lookahead = int(flow.pre_lookahead_len)
-        assert encoder.conv1.kernel_size[0] == self.lookahead + 1
-        self.history = encoder.conv2.kernel_size[0] - 1
-        self.token_mel_ratio = int(flow.token_mel_ratio)
-        self.mel_channels = int(flow.output_size)
-        self.speaker_channels = int(flow.spk_embed_affine_layer.in_features)
-        device = next(flow.parameters()).device
-        self.noise = flow.decoder.rand_noise[0].T.contiguous().to(device)
+    def __init__(
+        self,
+        *,
+        input_embedding: torch.nn.Embedding,
+        lookahead_conv: torch.nn.Conv1d,
+        history_conv: torch.nn.Conv1d,
+        speaker_projection: torch.nn.Linear,
+        noise_table: torch.Tensor,
+        token_mel_ratio: int,
+    ) -> None:
+        """noise_table: (1, mel channels, frames)."""
+        self.input_embedding = input_embedding
+        self.lookahead_conv = lookahead_conv
+        self.history_conv = history_conv
+        self.speaker_projection = speaker_projection
+        self.lookahead = lookahead_conv.kernel_size[0] - 1
+        self.history = history_conv.kernel_size[0] - 1
+        self.token_mel_ratio = token_mel_ratio
+        self.mel_channels = noise_table.shape[1]
+        self.speaker_channels = speaker_projection.in_features
+        self.noise = noise_table[0].T.contiguous().to(input_embedding.weight.device)
 
     def sizes(self, layout: PrefixStepLayout) -> tuple[int, ...]:
         """token ids, the second conv's input rows, each frame's hidden state, token and
@@ -153,13 +160,11 @@ class TokenConditioning:
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         *index_parts, speakers, prompt_mel = staged.split(list(self.sizes(layout)))
         token_ids, hidden_rows, frame_hidden, frame_token, is_prompt = index_parts
-        flow = self.flow
-        encoder = flow.pre_lookahead_layer
-        embedded = flow.input_embedding(token_ids.clamp(min=0))
+        embedded = self.input_embedding(token_ids.clamp(min=0))
         embedded = embedded * (token_ids != NO_TOKEN).unsqueeze(1).to(embedded.dtype)
-        hidden = F.leaky_relu(encoder.conv1(embedded.T.unsqueeze(0)))
+        hidden = F.leaky_relu(self.lookahead_conv(embedded.T.unsqueeze(0)))
         hidden = F.pad(hidden, (0, 1))[:, :, hidden_rows]
-        hidden = encoder.conv2(hidden)[0].T
+        hidden = self.history_conv(hidden)[0].T
         mu = hidden[frame_hidden] + embedded[frame_token]
         prompt_mel = prompt_mel.view(torch.float32)[
             : layout.half_frames * self.mel_channels
@@ -170,7 +175,7 @@ class TokenConditioning:
         speakers = speakers.view(torch.float32)[
             : layout.row_slots * self.speaker_channels
         ].view(-1, self.speaker_channels)
-        speaker_embeddings = flow.spk_embed_affine_layer(F.normalize(speakers, dim=1))
+        speaker_embeddings = self.speaker_projection(F.normalize(speakers, dim=1))
         noise = self.noise[positions].to(mu.dtype)
         return (
             noise.unsqueeze(0),

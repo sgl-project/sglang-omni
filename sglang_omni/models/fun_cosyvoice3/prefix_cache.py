@@ -141,7 +141,7 @@ class PrefixKVPool:
             return True
 
     def drop_prompt(self, prompt: PromptPrefix) -> None:
-        del self.prompts[prompt.key]
+        self.prompts.pop(prompt.key)
         for row in prompt.pair:
             self.release(row.blocks)
             row.blocks = []

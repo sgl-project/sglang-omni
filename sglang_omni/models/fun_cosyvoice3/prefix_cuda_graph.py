@@ -6,7 +6,6 @@ from __future__ import annotations
 import bisect
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Generic, TypeVar
 
 import numpy as np
 import torch
@@ -23,11 +22,12 @@ from sglang_omni.models.fun_cosyvoice3.prefix_cache import (
     load_step_indices,
     run_prefix_solve,
 )
-from sglang_omni.models.fun_cosyvoice3.prefix_conditioning import PrefixConditioning
+from sglang_omni.models.fun_cosyvoice3.prefix_conditioning import (
+    ConditioningRow,
+    PrefixConditioning,
+)
 from sglang_omni.models.fun_cosyvoice3.solve_graph_capture import SolveGraphCapture
 from sglang_omni.platforms.device_graph import ReplayableGraph
-
-RowsT = TypeVar("RowsT")
 
 
 @dataclass(kw_only=True)
@@ -67,14 +67,14 @@ class StagedUploads:
         self.copy_done[self.turn].record()
 
 
-class PrefixCudaGraphRunner(Generic[RowsT]):
+class PrefixCudaGraphRunner:
     def __init__(
         self,
         estimator: PackedDiT,
         pool: PrefixKVPool,
         *,
         graphs: SolveGraphCapture,
-        conditioning: PrefixConditioning[RowsT],
+        conditioning: PrefixConditioning,
         time_span: torch.Tensor,
         cfg_rate: float,
         max_rows: int,
@@ -178,7 +178,7 @@ class PrefixCudaGraphRunner(Generic[RowsT]):
 
     def load(
         self,
-        inputs: Sequence[RowsT],
+        inputs: Sequence[ConditioningRow],
         layout: PrefixStepLayout,
         staged: np.ndarray,
         *,
@@ -210,7 +210,7 @@ class PrefixCudaGraphRunner(Generic[RowsT]):
     @torch.inference_mode()
     def run(
         self,
-        inputs: Sequence[RowsT],
+        inputs: Sequence[ConditioningRow],
         *,
         new_frames: list[int],
         caches: list[tuple[PrefixCacheRow, PrefixCacheRow]],

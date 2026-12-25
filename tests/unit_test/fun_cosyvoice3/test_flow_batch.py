@@ -488,7 +488,14 @@ def test_token_conditioning_of_new_frames_equals_the_whole_history_encoder() -> 
     layout = PrefixStepLayout(
         half_frames=300, row_slots=6, segment_count=0, page_table_width=0
     )
-    conditioning = TokenConditioning(flow)
+    conditioning = TokenConditioning(
+        input_embedding=flow.input_embedding,
+        lookahead_conv=flow.pre_lookahead_layer.conv1,
+        history_conv=flow.pre_lookahead_layer.conv2,
+        speaker_projection=flow.spk_embed_affine_layer,
+        noise_table=flow.decoder.rand_noise,
+        token_mel_ratio=flow.token_mel_ratio,
+    )
     staged = np.full(conditioning.size(layout), 7, dtype=np.int64)
     used = conditioning.load(
         staged,
