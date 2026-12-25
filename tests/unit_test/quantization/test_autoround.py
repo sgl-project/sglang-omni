@@ -387,6 +387,11 @@ class TestNormalizeCompressedTensorsNames:
                 r"re:(?!model\.layers\.\d+\.mlp\.experts).*",
             ),
             (r"re:(?!thinker\.model\.layers).*", r"re:(?!model\.layers).*"),
+            (r"re:thinker\.model\.[^]|]+", r"re:model\.[^]|]+"),
+            (
+                r"re:(?!thinker\.model\.[^])]).*",
+                r"re:(?!model\.[^])]).*",
+            ),
             ("Linear", "Linear"),
         ],
     )
@@ -519,6 +524,7 @@ class TestCompressedTensorsUnsupportedPatternsUnchanged:
             "re:talker.*",
             "re:thinker.*",
             r"re:thinker\.a\.x|talker\.b\.y",
+            r"re:thinker\.model\.[^]|]|talker\.model",
             r"re:(?:thinker|talker)\.model\..*",
             r"re:.*mlp\.experts.*",
             r"re:model\.layers\.\d+\.mlp\.experts\..*",

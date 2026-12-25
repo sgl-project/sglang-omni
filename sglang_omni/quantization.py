@@ -205,7 +205,7 @@ def get_weight_preprocessor(
 def needs_quant_config_normalization(
     quant_dict: dict[str, object] | None,
 ) -> bool:
-    """True when the checkpoint's method uses stage-local per-block quant names."""
+    """True when the checkpoint's method uses stage-prefixed quant names."""
     method = quant_method_name(quant_dict)
     return method in ("auto-round", "compressed-tensors")
 
@@ -299,10 +299,13 @@ _CHECKPOINT_STAGE_PREFIXES: tuple[str, ...] = (
 _OTHER_STAGE = object()
 
 
-def has_top_level_alternation(pattern: str) -> bool:
-    """True when the regex has a "|" outside every group and character class."""
+def analyze_regex_structure(pattern: str) -> tuple[bool, int]:
+    """Return whether the regex has a top-level "|" and its first group end."""
     depth = 0
     in_class = False
+    class_open = -1
+    first_group_end = -1
+    has_alternation = False
     index = 0
     while index < len(pattern):
         char = pattern[index]
@@ -310,47 +313,32 @@ def has_top_level_alternation(pattern: str) -> bool:
             index += 2
             continue
         elif in_class:
-            in_class = char != "]"
-        elif char == "[":
-            in_class = True
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-        elif char == "|" and depth == 0:
-            return True
-        else:
-            pass
-        index += 1
-    return False
-
-
-def lookahead_end(pattern: str) -> int:
-    """Index just past the ")" closing the group that opens at pattern[0]."""
-    depth = 0
-    in_class = False
-    index = 0
-    while index < len(pattern):
-        char = pattern[index]
-        if char == "\\":
-            index += 2
-            continue
-        elif in_class:
-            in_class = char != "]"
-        elif char == "[":
-            in_class = True
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return index + 1
+            closes_class = (
+                char == "]"
+                and index != class_open + 1
+                and not (index == class_open + 2 and pattern[class_open + 1] == "^")
+            )
+            if closes_class:
+                in_class = False
             else:
                 pass
+        elif char == "[":
+            in_class = True
+            class_open = index
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0 and first_group_end == -1:
+                first_group_end = index + 1
+            else:
+                pass
+        elif char == "|" and depth == 0:
+            has_alternation = True
         else:
             pass
         index += 1
-    return -1
+    return has_alternation, first_group_end
 
 
 def is_valid_regex(pattern: str) -> bool:
@@ -373,16 +361,21 @@ def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
     alternations, and invalid patterns, is returned unchanged so existing
     compressed-tensors checkpoints keep their meaning.
     """
-    if not is_valid_regex(pattern) or has_top_level_alternation(pattern):
+    if not is_valid_regex(pattern):
         return pattern
     else:
         pass
     anchor = "^" if pattern.startswith("^") else ""
     body = pattern[len(anchor) :]
+    has_alternation, first_group_end = analyze_regex_structure(body)
+    if has_alternation:
+        return pattern
+    else:
+        pass
     if (
         body.startswith("(?!")
         and body.endswith(").*")
-        and lookahead_end(body) == len(body) - 2
+        and first_group_end == len(body) - 2
     ):
         inner_pattern = body[3:-3]
         inner = localize_stage_regex(inner_pattern, stage_prefix)
