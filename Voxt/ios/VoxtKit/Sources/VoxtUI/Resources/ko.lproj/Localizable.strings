@@ -21,6 +21,7 @@
 "%d m %d s" = "%d분 %d초";
 "%d min" = "%d분";
 "%d models" = "모델 %d개";
+"%d / %d enabled" = "%d / %d 활성화됨";
 "%d new API key(s) ready to save" = "저장할 수 있는 새 API 키 %d개";
 "%d of %d selected have saved audio" = "선택한 항목 중 %d/%d개에 저장된 오디오가 있습니다";
 "%d providers" = "제공자 %d개";
@@ -118,6 +119,9 @@
 "API key" = "API 키";
 "API key (optional)" = "API 키(선택)";
 "API key was rejected. Check your key in Settings → Providers." = "API 키가 거부되었습니다. 설정 → 제공업체에서 키를 확인하세요.";
+"API key was rejected: %@" = "API 키가 거부되었습니다: %@";
+"Show API key" = "API 키 표시";
+"Hide API key" = "API 키 숨기기";
 "API keys already saved on this iPhone" = "이 iPhone에 이미 저장된 API 키";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "민감 정보 수집을 켜더라도 API 키와 인증 토큰은 항상 제거됩니다.";
 "App directory" = "앱 디렉터리";
@@ -234,6 +238,7 @@
 "Connected successfully." = "연결되었습니다.";
 "Connected with %@ (%d ms)." = "%@로 연결됨(%d ms).";
 "Connecting…" = "연결 중…";
+"Connection succeeded. Save these updated settings?" = "연결 테스트에 성공했습니다. 변경한 설정을 저장할까요?";
 "Content" = "콘텐츠";
 "Continue" = "계속";
 "Continues in background if you switch tabs" = "탭을 전환해도 백그라운드에서 계속 진행됩니다";
@@ -624,6 +629,7 @@
 "Not installed" = "설치되지 않음";
 "Not loaded" = "로드되지 않음";
 "Not managed by an organization. Settings stay on this device and iCloud." = "Not managed by an organization. Settings stay on this device and iCloud.";
+"Not now" = "나중에";
 "Not ready: %@" = "준비되지 않음: %@";
 "Not sent" = "전송되지 않음";
 "Not signed in" = "로그인되지 않음";
@@ -808,6 +814,7 @@
 "Same as this iPhone" = "이 iPhone과 동일";
 "Save" = "저장";
 "Save as" = "저장 방식";
+"Save changes?" = "변경 사항을 저장할까요?";
 "Save label" = "라벨 저장";
 "Save settings" = "저장 설정";
 "Save summaries and action items as issues or docs" = "요약과 할 일을 이슈 또는 문서로 저장";
@@ -1066,6 +1073,7 @@
 "Unsupported language model API: %@" = "지원하지 않는 언어 모델 API: %@";
 "Up to date" = "최신 버전";
 "Update available" = "업데이트 가능";
+"Update required" = "업데이트가 필요합니다";
 "Update cloud doc" = "클라우드 문서 업데이트";
 "Update in TestFlight" = "TestFlight에서 업데이트";
 "Update now" = "지금 업데이트";

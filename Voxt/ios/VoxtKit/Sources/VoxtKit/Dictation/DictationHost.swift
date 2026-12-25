@@ -37,7 +37,7 @@ public final class DictationHost: ObservableObject {
     private let describe: (SessionProblem) -> String
     /// Optional check for whether another Main App recording session is actively using the mic.
     private let isExternalRecordingActive: @MainActor () -> Bool
-    private var explicitMainAppRecording = false
+    private var explicitMainAppRecording: Bool? = nil
     /// The app's words for the local model a take waits for, "" when it waits for none.
     public var waitingMessage: () -> String = { "" }
     /// Name of the active downloaded local model that still needs foreground compilation, or nil.
@@ -236,11 +236,12 @@ public final class DictationHost: ObservableObject {
     /// Publishes whether the Main App's own VoiceSession is actively recording/busy so the
     /// keyboard extension refuses competing WebKit `getUserMedia` capture.
     public func setMainAppRecording(_ recording: Bool) {
+        // Combine `@Published` emits in `willSet`, so `isExternalRecordingActive()` may still read
+        // the previous session state here; trust the explicit state pushed by `AppModel`.
         explicitMainAppRecording = recording
-        let effective = isExternalRecordingActive() || recording
-        channel.setMainAppRecording(effective)
-        if state.mainAppRecording != effective {
-            state.mainAppRecording = effective
+        channel.setMainAppRecording(recording)
+        if state.mainAppRecording != recording {
+            state.mainAppRecording = recording
             if active {
                 publish()
             }
@@ -501,7 +502,7 @@ public final class DictationHost: ObservableObject {
                 // notification can never leave the keyboard stuck in Transcribing.
                 self.handleCommand()
                 guard self.active else { return }
-                let externalActive = self.isExternalRecordingActive() || self.explicitMainAppRecording
+                let externalActive = self.explicitMainAppRecording ?? self.isExternalRecordingActive()
                 if self.state.mainAppRecording != externalActive {
                     self.state.mainAppRecording = externalActive
                     self.channel.setMainAppRecording(externalActive)
@@ -534,7 +535,7 @@ public final class DictationHost: ObservableObject {
     }
 
     private func publish() {
-        state.mainAppRecording = isExternalRecordingActive() || explicitMainAppRecording
+        state.mainAppRecording = explicitMainAppRecording ?? isExternalRecordingActive()
         state.compileNeededModel = compileNeededModelProvider()
         state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast
         try? channel.publish(state) // the keyboard reads it again on its next beat

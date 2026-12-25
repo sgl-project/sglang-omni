@@ -29,18 +29,77 @@ public enum SpeechModelCompatibility {
         "-chat",
     ]
 
+    /// Fast ASCII case-insensitive substring check over UTF-8 bytes (zero ICU overhead).
+    public static func asciiContains(_ haystack: String, _ needle: String) -> Bool {
+        let hUTF8 = haystack.utf8
+        let nUTF8 = needle.utf8
+        let nCount = nUTF8.count
+        guard nCount > 0 else { return true }
+        if hUTF8.count < nCount { return false }
+        return hUTF8.withContiguousStorageIfAvailable { hBuf in
+            nUTF8.withContiguousStorageIfAvailable { nBuf in
+                Self.asciiContainsBytes(hBuf, nBuf)
+            } ?? Array(nUTF8).withUnsafeBufferPointer { nBuf in
+                Self.asciiContainsBytes(hBuf, nBuf)
+            }
+        } ?? Array(hUTF8).withUnsafeBufferPointer { hBuf in
+            Array(nUTF8).withUnsafeBufferPointer { nBuf in
+                Self.asciiContainsBytes(hBuf, nBuf)
+            }
+        }
+    }
+
+    private static func asciiContainsBytes(_ h: UnsafeBufferPointer<UInt8>, _ n: UnsafeBufferPointer<UInt8>) -> Bool {
+        let hCount = h.count
+        let nCount = n.count
+        guard hCount >= nCount, nCount > 0 else { return false }
+        @inline(__always) func lower(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b }
+        let first = lower(n[0])
+        let limit = hCount - nCount
+        var i = 0
+        while i <= limit {
+            if lower(h[i]) == first {
+                var j = 1
+                while j < nCount && lower(h[i &+ j]) == lower(n[j]) {
+                    j &+= 1
+                }
+                if j == nCount { return true }
+            }
+            i &+= 1
+        }
+        return false
+    }
+
+    private static func asciiHasPrefix(_ haystack: String, _ prefix: String) -> Bool {
+        let hUTF8 = haystack.utf8
+        let pUTF8 = prefix.utf8
+        guard hUTF8.count >= pUTF8.count else { return false }
+        @inline(__always) func lower(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b }
+        var hi = hUTF8.startIndex
+        var pi = pUTF8.startIndex
+        while pi != pUTF8.endIndex {
+            if lower(hUTF8[hi]) != lower(pUTF8[pi]) { return false }
+            hi = hUTF8.index(after: hi)
+            pi = pUTF8.index(after: pi)
+        }
+        return true
+    }
+
     /// Reports whether `id` looks like a speech-to-text (ASR) model rather than
     /// a voice-chat, omni, TTS, or text-generation model.
     public static func isLikelySpeechModel(_ id: String) -> Bool {
-        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !lower.isEmpty else { return false }
-        if nonSpeechModelTokens.contains(where: { lower.contains($0) }) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        for token in nonSpeechModelTokens {
+            if asciiContains(trimmed, token) { return false }
+        }
+        if asciiHasPrefix(trimmed, "qwen-audio-") && !(asciiContains(trimmed, "asr") || asciiContains(trimmed, "transcribe")) {
             return false
         }
-        if lower.hasPrefix("qwen-audio-") && !(lower.contains("asr") || lower.contains("transcribe")) {
-            return false
+        for token in speechModelTokens {
+            if asciiContains(trimmed, token) { return true }
         }
-        return speechModelTokens.contains(where: { lower.contains($0) })
+        return false
     }
 
     /// Empirically retired Beijing DashScope ASR snapshots (live probe returned
@@ -60,22 +119,22 @@ public enum SpeechModelCompatibility {
     /// run over Voxt's 16 kHz WebSocket streaming path).
     public static func isSupportedSpeechModel(_ id: String, forProvider providerID: String) -> Bool {
         guard isLikelySpeechModel(id) else { return false }
-        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let canonical = canonicalProviderID(providerID)
         if canonical == "aliyun" || canonical == "dashscope" {
-            if lower.contains("-8k-") {
+            if asciiContains(trimmed, "-8k-") {
                 return false
             }
-            if lower.hasPrefix("fun-asr") && !lower.contains("realtime") && !lower.contains("streaming") {
+            if asciiHasPrefix(trimmed, "fun-asr") && !asciiContains(trimmed, "realtime") && !asciiContains(trimmed, "streaming") {
                 return false
             }
-            if lower.hasPrefix("paraformer") && !lower.contains("realtime") {
+            if asciiHasPrefix(trimmed, "paraformer") && !asciiContains(trimmed, "realtime") {
                 return false
             }
-            if lower.hasPrefix("sensevoice") {
+            if asciiHasPrefix(trimmed, "sensevoice") {
                 return false
             }
-            if lower.hasPrefix("qwen-audio-") && lower.contains("asr") && !lower.contains("streaming") && !lower.contains("realtime") {
+            if asciiHasPrefix(trimmed, "qwen-audio-") && asciiContains(trimmed, "asr") && !asciiContains(trimmed, "streaming") && !asciiContains(trimmed, "realtime") {
                 return false
             }
         }
@@ -86,9 +145,44 @@ public enum SpeechModelCompatibility {
     /// or `qwen3-asr-flash-realtime-20260210`) rather than a canonical alias like
     /// `fun-asr-realtime` or short tag like `glm-asr-2512`.
     public static func isDatedModelSnapshot(_ id: String) -> Bool {
-        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let pattern = #"-20\d{2}(?:-\d{2}-\d{2}|\d{4})(?:$|-)"#
-        return lower.range(of: pattern, options: .regularExpression) != nil
+        // Fast zero-allocation UTF-8 scan equivalent to regex: -20\d{2}(?:-\d{2}-\d{2}|\d{4})(?:$|-)
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            Self.containsDatedSnapshot(buf)
+        } ?? Array(trimmed.utf8).withUnsafeBufferPointer { buf -> Bool in
+            Self.containsDatedSnapshot(buf)
+        }
+    }
+
+    private static func containsDatedSnapshot(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+        let count = buf.count
+        guard count >= 9 else { return false }
+        @inline(__always) func isDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+        let dash: UInt8 = 0x2D // '-'
+        let two: UInt8 = 0x32  // '2'
+        let zero: UInt8 = 0x30 // '0'
+        var i = 0
+        let limit = count - 9
+        while i <= limit {
+            if buf[i] == dash && buf[i + 1] == two && buf[i + 2] == zero
+                && isDigit(buf[i + 3]) && isDigit(buf[i + 4]) {
+                if i + 11 <= count
+                    && buf[i + 5] == dash
+                    && isDigit(buf[i + 6]) && isDigit(buf[i + 7])
+                    && buf[i + 8] == dash
+                    && isDigit(buf[i + 9]) && isDigit(buf[i + 10])
+                    && (i + 11 == count || buf[i + 11] == dash) {
+                    return true
+                }
+                if isDigit(buf[i + 5]) && isDigit(buf[i + 6])
+                    && isDigit(buf[i + 7]) && isDigit(buf[i + 8])
+                    && (i + 9 == count || buf[i + 9] == dash) {
+                    return true
+                }
+            }
+            i += 1
+        }
+        return false
     }
 
     /// Deduplicates `models` while preserving relative order, placing `defaultModel`

@@ -21,6 +21,7 @@
 "%d m %d s" = "%d м %d с";
 "%d min" = "%d мин";
 "%d models" = "%d моделей";
+"%d / %d enabled" = "Включено %d / %d";
 "%d new API key(s) ready to save" = "Готово к сохранению новых ключей API: %d";
 "%d of %d selected have saved audio" = "У %d из %d выбранных есть сохранённое аудио";
 "%d providers" = "%d провайдеров";
@@ -118,6 +119,9 @@
 "API key" = "Ключ API";
 "API key (optional)" = "Ключ API (необязательно)";
 "API key was rejected. Check your key in Settings → Providers." = "API-ключ отклонён. Проверьте ключ в Настройки → Провайдеры.";
+"API key was rejected: %@" = "API-ключ отклонён: %@";
+"Show API key" = "Показать API-ключ";
+"Hide API key" = "Скрыть API-ключ";
 "API keys already saved on this iPhone" = "Ключи API уже сохранены на этом iPhone";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "Ключи API и токены авторизации всегда удаляются, даже если включена запись чувствительных данных.";
 "App directory" = "Каталог приложений";
@@ -234,6 +238,7 @@
 "Connected successfully." = "Успешно подключено.";
 "Connected with %@ (%d ms)." = "Подключено через %@ (%d ms).";
 "Connecting…" = "Подключение…";
+"Connection succeeded. Save these updated settings?" = "Подключение успешно. Сохранить изменённые настройки?";
 "Content" = "Содержимое";
 "Continue" = "Продолжить";
 "Continues in background if you switch tabs" = "Продолжится в фоне при переключении вкладок";
@@ -624,6 +629,7 @@
 "Not installed" = "Не установлено";
 "Not loaded" = "Не загружено";
 "Not managed by an organization. Settings stay on this device and iCloud." = "Not managed by an organization. Settings stay on this device and iCloud.";
+"Not now" = "Не сейчас";
 "Not ready: %@" = "Не готово: %@";
 "Not sent" = "Не отправлено";
 "Not signed in" = "Вход не выполнен";
@@ -808,6 +814,7 @@
 "Same as this iPhone" = "Как на этом iPhone";
 "Save" = "Сохранить";
 "Save as" = "Сохранить как";
+"Save changes?" = "Сохранить изменения?";
 "Save label" = "Сохранить метку";
 "Save settings" = "Настройки сохранения";
 "Save summaries and action items as issues or docs" = "Сохранять сводки и задачи как тикеты или документы";
@@ -1066,6 +1073,7 @@
 "Unsupported language model API: %@" = "Неподдерживаемый API языковой модели: %@";
 "Up to date" = "Установлена последняя версия";
 "Update available" = "Доступно обновление";
+"Update required" = "Требуется обновление";
 "Update cloud doc" = "Обновить облачный документ";
 "Update in TestFlight" = "Обновить в TestFlight";
 "Update now" = "Обновить сейчас";

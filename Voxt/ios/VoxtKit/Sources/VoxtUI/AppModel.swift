@@ -307,6 +307,52 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var featureOnboarding: FeatureOnboardingState
     /// Highlights currently presented in the skippable feature onboarding sheet, if visible.
     @Published public var activeFeatureOnboarding: [FeatureSpotlightID]? = nil
+    /// Incremented whenever live `/models` discovery updates the local cache so open model catalogs refresh.
+    @Published public internal(set) var modelDiscoveryRevision: Int = 0
+
+    /// Per-account memoized derived model catalogs (`useMemo`-style) invalidated strictly by key changes.
+    struct AccountCatalogCacheKey: Hashable {
+        let accountID: String
+        let providerID: String
+        let supportsSpeech: Bool
+        let supportsLanguage: Bool
+        let llmBaseURL: String
+        let speechEndpoint: String
+        let customModelIDs: [String]
+        let enabledModels: [String]
+        let savedSpeechModel: String
+        let savedLanguageModel: String
+        let discoveryCacheRevision: Int
+        let defaultsID: ObjectIdentifier
+        let presetSpeechDefault: String
+        let presetSpeechModelsCount: Int
+        let presetLanguageDefault: String
+        let presetLanguageModelsCount: Int
+    }
+
+    struct AccountCatalogSnapshot {
+        let speechModels: [String]
+        let languageModels: [String]
+        let enabledSpeechModels: [String]
+        let enabledLanguageModels: [String]
+        let enabledIDSet: Set<String>
+        let enabledCount: Int
+        let totalCatalogCount: Int
+    }
+
+    var accountCatalogCache: [String: (key: AccountCatalogCacheKey, value: AccountCatalogSnapshot)] = [:]
+
+    /// Single source of truth for whether the Main App session actively holds or requests the microphone.
+    /// Excludes `.recognizing` and `.composing` so finishing cloud/LLM work never blocks the keyboard.
+    nonisolated static func isMainAppActivelyRecording(_ state: SessionState) -> Bool {
+        switch state {
+        case .starting, .recording, .paused:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Number of history entries fetched per SQLite page in `HistoryView`.
     public static let historyPageSize = 40
 
@@ -423,7 +469,13 @@ public final class AppModel: ObservableObject {
         self.syncProvider = syncProvider
         self.defaults = defaults
         let persistedCheckedAt = defaults.object(forKey: AppUpdateChecker.lastCheckedDefaultsKey) as? Date
-        self.updateChecker = updateChecker ?? AppUpdateChecker(lastCheckedAt: persistedCheckedAt)
+        let persistedFailures = defaults.integer(forKey: AppUpdateChecker.failureCountDefaultsKey)
+        let persistedNextRetry = defaults.object(forKey: AppUpdateChecker.nextAutoRetryDefaultsKey) as? Date
+        self.updateChecker = updateChecker ?? AppUpdateChecker(
+            lastCheckedAt: persistedCheckedAt,
+            consecutiveFailures: persistedFailures,
+            nextAllowedAutoAttemptAt: persistedNextRetry
+        )
         self.updateHintStore = channel.map(AppUpdateHintStore.forChannel) ?? AppUpdateHintStore.shared()
         self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
         let mdmProfile = VoxtProvisioningProfile.fromManagedDefaults(defaults)
@@ -536,7 +588,9 @@ public final class AppModel: ObservableObject {
                 microphone: recorder,
                 microphoneAllowed: microphoneAllowed,
                 describe: { $0.message },
-                isExternalRecordingActive: { [weak mainSession] in mainSession?.isBusy ?? false }
+                isExternalRecordingActive: { [weak mainSession] in
+                    mainSession.map { Self.isMainAppActivelyRecording($0.state) } ?? false
+                }
             )
         }
         refreshHistoryState(resetPagination: true)
@@ -600,13 +654,7 @@ public final class AppModel: ObservableObject {
         self.session.$state
             .sink { [weak self] state in
                 guard let self else { return }
-                let recordingActive: Bool
-                switch state {
-                case .starting, .recording, .paused:
-                    recordingActive = true
-                default:
-                    recordingActive = false
-                }
+                let recordingActive = Self.isMainAppActivelyRecording(state)
                 if let dictation = self.dictation {
                     dictation.setMainAppRecording(recordingActive)
                 } else {
@@ -3814,24 +3862,49 @@ public final class AppModel: ObservableObject {
         appUpdateState.availability?.channel
     }
 
+    /// True when the remote update feed requires updating past `minSupportedBuild`.
+    public var isAppUpdateMandatory: Bool {
+        appUpdateState.availability?.isMandatory == true
+    }
+
     /// True when the non-intrusive Voice home update card should be shown.
     /// Never interrupts active recording or transcribing.
     public var shouldShowUpdateBanner: Bool {
         session.state == .idle && (appUpdateState.availability?.shouldShowBanner == true)
     }
 
+    private func persistUpdateBackoff() async {
+        let snapshot = await updateChecker.backoffSnapshot()
+        if snapshot.consecutiveFailures > 0 {
+            defaults.set(snapshot.consecutiveFailures, forKey: AppUpdateChecker.failureCountDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: AppUpdateChecker.failureCountDefaultsKey)
+        }
+        if let nextRetry = snapshot.nextAllowedAutoAttemptAt {
+            defaults.set(nextRetry, forKey: AppUpdateChecker.nextAutoRetryDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: AppUpdateChecker.nextAutoRetryDefaultsKey)
+        }
+    }
+
     /// Throttled silent update check triggered when the Main App enters foreground.
-    /// Offline or transient network failures are ignored silently.
+    /// Offline or transient network failures are ignored silently with exponential backoff.
     public func checkForAppUpdatesIfNeeded(now: Date = Date()) async {
-        guard AppReleasePolicy.allowsExternalUpdateFeed else { return }
+        guard AppReleasePolicy.allowsExternalUpdateFeed, session.state == .idle else { return }
         let dismissed = defaults.object(forKey: AppUpdateChecker.dismissedBuildDefaultsKey) as? Int
         let result = await updateChecker.check(manual: false, now: now, dismissedBuild: dismissed)
         switch result {
         case .checked(let availability, let checkedAt):
             defaults.set(checkedAt, forKey: AppUpdateChecker.lastCheckedDefaultsKey)
+            await persistUpdateBackoff()
             syncUpdateHintStore(availability: availability, checkedAt: checkedAt)
             appUpdateState = result
-        case .idle, .checking, .failed:
+            if availability.isMandatory {
+                showAppUpdateSheet = true
+            }
+        case .failed:
+            await persistUpdateBackoff()
+        case .idle, .checking:
             break
         }
     }
@@ -3845,6 +3918,7 @@ public final class AppModel: ObservableObject {
         appUpdateState = result
         if case .checked(let availability, let checkedAt) = result {
             defaults.set(checkedAt, forKey: AppUpdateChecker.lastCheckedDefaultsKey)
+            await persistUpdateBackoff()
             syncUpdateHintStore(availability: availability, checkedAt: checkedAt)
             if presentSheetIfAvailable && availability.availableRelease != nil {
                 showAppUpdateSheet = true
@@ -3854,6 +3928,10 @@ public final class AppModel: ObservableObject {
 
     /// Snoozes the Home update card for the currently offered build number until a newer build ships.
     public func dismissAppUpdateBanner() {
+        guard !isAppUpdateMandatory else {
+            showAppUpdateSheet = true
+            return
+        }
         guard let build = availableAppUpdate?.latestBuild else {
             showAppUpdateSheet = false
             return

@@ -81,7 +81,11 @@ extension SessionProblem {
         case .notOffline(let locale): return L("This iPhone cannot recognise %@ offline. Turn off \"Only on this iPhone\" or choose a remote speech model.", locale)
         case .speech(let detail): return L("Speech recognition failed: %@", detail)
         case .languageModel(let detail): return L("The language model failed: %@", detail)
-        case .config(let detail): return L("Check Settings → Language models: %@", detail)
+        case .config(let detail):
+            if detail.lowercased().contains("llm.") {
+                return VoxtErrorDisplay.message(for: detail)
+            }
+            return L("Check Settings → Language models: %@", detail)
         case .speechConfig(let detail): return L("Check Settings → Speech models: %@", detail)
         case .missing("key"): return L("Add the API key in Settings → Language models.")
         case .missing("model"): return L("Choose a model in Settings → Language models.")
@@ -182,6 +186,9 @@ public enum VoxtErrorDisplay {
                     return L("Choose a service in Settings → Language models.")
                 default:
                     let detail = coreError.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if detail.lowercased().contains("llm.") {
+                        return message(for: detail)
+                    }
                     return detail.isEmpty ? L("Check Settings → Language models.") : L("Check Settings → Language models: %@", detail)
                 }
             case CoreError.empty:
@@ -253,6 +260,9 @@ public enum VoxtErrorDisplay {
             return L("This model is not available for your account. Choose another model in Settings → Providers.")
         }
         if lower.contains("llm.auth") {
+            if let cleanDetail = cleanLLMErrorDetail(extractGoParam("detail", from: raw)), !cleanDetail.isEmpty {
+                return L("API key was rejected: %@", cleanDetail)
+            }
             return L("API key was rejected. Check your key in Settings → Providers.")
         }
         if lower.contains("llm.rate_limited") {

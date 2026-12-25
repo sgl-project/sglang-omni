@@ -794,6 +794,7 @@ struct ProviderAccountDetailView: View {
     @State private var currentAccountID: String?
     @State private var label = ""
     @State private var apiKey = ""
+    @State private var showAPIKey = false
     @State private var llmBaseURL = ""
     @State private var speechEndpoint = ""
     @State private var appID = ""
@@ -812,6 +813,7 @@ struct ProviderAccountDetailView: View {
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var testing = false
+    @State private var showSaveAfterTestAlert = false
     @State private var discoveringModels = false
     @State private var confirmRemove = false
     @Environment(\.openURL) private var openURL
@@ -1010,16 +1012,54 @@ struct ProviderAccountDetailView: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    SecureField(
-                        providersLocked
-                            ? L("Configured by your organization")
-                            : (isCustom ? L("API key (optional)") : L("API key")),
-                        text: $apiKey
-                    )
-                        .noAutoCap()
-                        .autocorrectionDisabled()
-                        .disabled(providersLocked)
-                        .accessibilityIdentifier("provider.detail.apiKey")
+                    let apiKeyPlaceholder = providersLocked
+                        ? L("Configured by your organization")
+                        : (isCustom ? L("API key (optional)") : L("API key"))
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        if showAPIKey && !providersLocked {
+                            TextField(apiKeyPlaceholder, text: $apiKey)
+                                .font(.system(.body, design: .monospaced))
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                                .disabled(providersLocked)
+                                .accessibilityIdentifier("provider.detail.apiKey")
+                        } else {
+                            SecureField(apiKeyPlaceholder, text: $apiKey)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                                .disabled(providersLocked)
+                                .accessibilityIdentifier("provider.detail.apiKey")
+                        }
+                        if !providersLocked && !apiKey.isEmpty {
+                            Button {
+                                showAPIKey.toggle()
+                            } label: {
+                                Image(systemName: showAPIKey ? "eye.slash" : "eye")
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(showAPIKey ? L("Hide API key") : L("Show API key"))
+                            .accessibilityIdentifier("provider.detail.apiKey.toggleVisibility")
+
+                            Button {
+                                apiKey = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                                    .frame(width: 28, height: 28)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L("Clear"))
+                            .accessibilityIdentifier("provider.detail.apiKey.clear")
+                        }
+                    }
                 } else {
                     Text(L("Runs locally — no API key required."))
                         .voxtText(.callout)
@@ -1116,9 +1156,11 @@ struct ProviderAccountDetailView: View {
                     NavigationLink {
                         ProviderModelCatalogView(model: model, accountID: account.id)
                     } label: {
+                        let enabled = model.enabledModelCount(for: account)
+                        let total = max(model.totalCatalogModelCount(for: account), enabled)
                         VoxtSettingRow(
                             title: L("Manage models"),
-                            value: L("%d models", model.enabledModelCount(for: account))
+                            value: L("%d / %d enabled", enabled, total)
                         )
                     }
                     .accessibilityIdentifier("providers.manageModels")
@@ -1232,6 +1274,9 @@ struct ProviderAccountDetailView: View {
                 isHydrating = false
             }
         }
+        .onDisappear {
+            showAPIKey = false
+        }
         .sheet(item: $addAnotherEntry) { entry in
             AddProviderAccountSheet(model: model, preselectedEntry: entry)
                 .voxtThemed()
@@ -1244,6 +1289,14 @@ struct ProviderAccountDetailView: View {
                 dismiss()
             }
             Button(L("Cancel"), role: .cancel) {}
+        }
+        .alert(L("Save changes?"), isPresented: $showSaveAfterTestAlert) {
+            Button(L("Save")) {
+                save()
+            }
+            Button(L("Not now"), role: .cancel) {}
+        } message: {
+            Text(L("Connection succeeded. Save these updated settings?"))
         }
     }
 
@@ -1504,6 +1557,49 @@ struct ProviderAccountDetailView: View {
         }
     }
 
+    /// Pure read-only check deciding whether to ask the user to save after a passing connection test.
+    /// Returns true only when the test succeeded, providers are unlocked, and at least one editable
+    /// field differs from persisted settings/Keychain.
+    @MainActor
+    static func shouldPromptToSaveAfterTest(
+        testSucceeded: Bool,
+        providersLocked: Bool,
+        model: AppModel,
+        account: ProviderAccount,
+        label: String,
+        apiKey: String,
+        llmBaseURL: String,
+        speechEndpoint: String,
+        appID: String,
+        supportsSpeech: Bool,
+        supportsLanguage: Bool,
+        isCustom: Bool,
+        keyOptional: Bool,
+        defaultModelID: String = "",
+        initialSavedModelID: String = ""
+    ) -> Bool {
+        guard testSucceeded, !providersLocked else { return false }
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isCustom, !keyOptional, trimmedKey.isEmpty {
+            return false
+        }
+        var updated = account
+        updated.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.llmBaseURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.speechEndpoint = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.appID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isCustom {
+            updated.supportsSpeech = supportsSpeech
+            updated.supportsLanguage = supportsLanguage || !supportsSpeech
+        }
+        let existingKey = keyOptional ? "" : model.accountKey(for: account).trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyChanged = !keyOptional && trimmedKey != existingKey
+        let cleanModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInitialModel = initialSavedModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customModelChanged = isCustom && supportsLanguage && !cleanModel.isEmpty && cleanModel != cleanInitialModel
+        return updated != account || keyChanged || customModelChanged
+    }
+
     private func testConnection() async {
         guard let account = liveAccount else { return }
         testing = true
@@ -1570,6 +1666,25 @@ struct ProviderAccountDetailView: View {
         let evaluated = AppModel.evaluateDualConnectionTest(languageResult: languageOutcome, speechResult: speechOutcome)
         statusIsError = evaluated.isError
         statusMessage = evaluated.message
+        if Self.shouldPromptToSaveAfterTest(
+            testSucceeded: !evaluated.isError,
+            providersLocked: providersLocked,
+            model: model,
+            account: account,
+            label: label,
+            apiKey: apiKey,
+            llmBaseURL: llmBaseURL,
+            speechEndpoint: speechEndpoint,
+            appID: appID,
+            supportsSpeech: supportsSpeech,
+            supportsLanguage: supportsLanguage,
+            isCustom: isCustom,
+            keyOptional: entry?.keyOptional == true,
+            defaultModelID: defaultModelID,
+            initialSavedModelID: initialSavedModelID
+        ) {
+            showSaveAfterTestAlert = true
+        }
     }
 }
 
@@ -1583,6 +1698,7 @@ struct AddProviderAccountSheet: View {
     @State private var selectedProviderID = "custom"
     @State private var label = ""
     @State private var apiKey = ""
+    @State private var showAPIKey = false
     @State private var baseURL = ""
     @State private var speechEndpoint = ""
     @State private var appID = ""
@@ -1762,9 +1878,50 @@ struct AddProviderAccountSheet: View {
                                 }
                                 .padding(.vertical, 4)
                             }
-                            SecureField(isCustom ? L("API key (optional)") : L("API key"), text: $apiKey)
-                                .noAutoCap()
-                                .autocorrectionDisabled()
+                            let addKeyPlaceholder = isCustom ? L("API key (optional)") : L("API key")
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                if showAPIKey {
+                                    TextField(addKeyPlaceholder, text: $apiKey)
+                                        .font(.system(.body, design: .monospaced))
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .noAutoCap()
+                                        .autocorrectionDisabled()
+                                        .accessibilityIdentifier("providers.add.apiKey")
+                                } else {
+                                    SecureField(addKeyPlaceholder, text: $apiKey)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .noAutoCap()
+                                        .autocorrectionDisabled()
+                                        .accessibilityIdentifier("providers.add.apiKey")
+                                }
+                                if !apiKey.isEmpty {
+                                    Button {
+                                        showAPIKey.toggle()
+                                    } label: {
+                                        Image(systemName: showAPIKey ? "eye.slash" : "eye")
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                            .frame(width: 28, height: 28)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(showAPIKey ? L("Hide API key") : L("Show API key"))
+                                    .accessibilityIdentifier("providers.add.apiKey.toggleVisibility")
+
+                                    Button {
+                                        apiKey = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(theme.colors.textMuted.color)
+                                            .frame(width: 28, height: 28)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(L("Clear"))
+                                    .accessibilityIdentifier("providers.add.apiKey.clear")
+                                }
+                            }
                         }
                     }
                 }
@@ -1798,6 +1955,9 @@ struct AddProviderAccountSheet: View {
                     selectedRegion = AIProviderRegion.defaultRegion()
                     applyRegionDefaults(providerID: selectedProviderID, region: selectedRegion)
                 }
+            }
+            .onDisappear {
+                showAPIKey = false
             }
             .onChange(of: selectedProviderID) { _, next in
                 if AIProviderRegion.supportsDualRegion(providerID: next) {

@@ -21,6 +21,7 @@
 "%d m %d s" = "%d m %d s";
 "%d min" = "%d min";
 "%d models" = "%d models";
+"%d / %d enabled" = "%d / %d enabled";
 "%d new API key(s) ready to save" = "%d new API key(s) ready to save";
 "%d of %d selected have saved audio" = "%d of %d selected have saved audio";
 "%d providers" = "%d providers";
@@ -118,6 +119,9 @@
 "API key" = "API key";
 "API key (optional)" = "API key (optional)";
 "API key was rejected. Check your key in Settings → Providers." = "API key was rejected. Check your key in Settings → Providers.";
+"API key was rejected: %@" = "API key was rejected: %@";
+"Show API key" = "Show API key";
+"Hide API key" = "Hide API key";
 "API keys already saved on this iPhone" = "API keys already saved on this iPhone";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "API keys and auth tokens are always stripped even when sensitive capture is enabled.";
 "App directory" = "App directory";
@@ -234,6 +238,7 @@
 "Connected successfully." = "Connected successfully.";
 "Connected with %@ (%d ms)." = "Connected with %@ (%d ms).";
 "Connecting…" = "Connecting…";
+"Connection succeeded. Save these updated settings?" = "Connection succeeded. Save these updated settings?";
 "Content" = "Content";
 "Continue" = "Continue";
 "Continues in background if you switch tabs" = "Continues in background if you switch tabs";
@@ -624,6 +629,7 @@
 "Not installed" = "Not installed";
 "Not loaded" = "Not loaded";
 "Not managed by an organization. Settings stay on this device and iCloud." = "Not managed by an organization. Settings stay on this device and iCloud.";
+"Not now" = "Not now";
 "Not ready: %@" = "Not ready: %@";
 "Not sent" = "Not sent";
 "Not signed in" = "Not signed in";
@@ -808,6 +814,7 @@
 "Same as this iPhone" = "Same as this iPhone";
 "Save" = "Save";
 "Save as" = "Save as";
+"Save changes?" = "Save changes?";
 "Save label" = "Save label";
 "Save settings" = "Save settings";
 "Save summaries and action items as issues or docs" = "Save summaries and action items as issues or docs";
@@ -1066,6 +1073,7 @@
 "Unsupported language model API: %@" = "Unsupported language model API: %@";
 "Up to date" = "Up to date";
 "Update available" = "Update available";
+"Update required" = "Update required";
 "Update cloud doc" = "Update cloud doc";
 "Update in TestFlight" = "Update in TestFlight";
 "Update now" = "Update now";

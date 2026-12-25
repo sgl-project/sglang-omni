@@ -224,6 +224,16 @@ import Testing
         #expect(formattedClean.contains("gemini-2.5-flash"))
 
         #expect(!VoxtErrorDisplay.message(for: #"llm.auth provider="gemini" status="401""#).contains("llm.auth"))
+        let authWithDetail = VoxtErrorDisplay.message(for: #"llm.auth provider="deepseek" status="401" detail="Authentication Fails, Your api key is invalid""#)
+        #expect(authWithDetail.contains("Authentication Fails, Your api key is invalid"))
+        #expect(!authWithDetail.contains("llm.auth"))
+        #expect(!authWithDetail.contains("detail="))
+        let sessionAuth = SessionProblem.config(#"llm.auth provider="deepseek" status="401" detail="Authentication Fails""#).message
+        #expect(sessionAuth.contains("Authentication Fails"))
+        #expect(!sessionAuth.contains("llm.auth"))
+        let coreConfigAuth = VoxtErrorDisplay.message(for: CoreError(code: CoreError.config, message: #"llm.auth provider="deepseek" status="401" detail="Invalid key""#))
+        #expect(coreConfigAuth.contains("Invalid key"))
+        #expect(!coreConfigAuth.contains("llm.auth"))
         #expect(!VoxtErrorDisplay.message(for: #"llm.rate_limited provider="openai" retry_after="5""#).contains("llm.rate_limited"))
         #expect(!VoxtErrorDisplay.message(for: #"llm.overloaded provider="anthropic""#).contains("llm.overloaded"))
         #expect(!VoxtErrorDisplay.message(for: #"llm.timeout provider="openai" seconds="20""#).contains("llm.timeout"))
@@ -561,5 +571,171 @@ import Testing
         #expect(fb.result.latencyMillis == 33)
         #expect(model.settings.speech.model == "voxtral-mini-transcribe-3-0")
         #expect(core.testedSpeechModels == ["voxtral-mini-latest", "voxtral-mini-transcribe-3-0"])
+    }
+
+    @MainActor
+    @Test func liveDiscoveryReplacesStaleBuiltInPresetsAndAlignsCounts() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-ssot-ds-\(UUID().uuidString)")
+        let suite = "voxt.ssot.ds.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+            MockModelsURLProtocol.handler = nil
+        }
+
+        let core = SpeechFallbackTestCore(
+            presetList: [
+                Preset(
+                    id: "deepseek",
+                    name: "DeepSeek",
+                    baseURL: "https://api.deepseek.com/v1",
+                    models: ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"],
+                    defaultModel: "deepseek-flash"
+                ),
+            ],
+            speechPresetList: [],
+            failSpeechFor: { _ in nil }
+        )
+        let model = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, defaults: defaults, microphoneAllowed: { true })
+        await model.loadCatalogues()
+
+        let dsEntry = try #require(AIProviderCatalog.allEntries().first(where: { $0.id == "deepseek" }))
+        var (dsAcct, _) = model.createProviderAccount(for: dsEntry, apiKey: "sk-ds")
+        dsAcct.enabledModels = ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"]
+        dsAcct.customModelIDs = ["deepseek-flash", "my-custom-deepseek"]
+        _ = model.saveProviderAccount(dsAcct)
+        model.settings.languageModel = .init(preset: "deepseek", model: "deepseek-flash")
+        model.settings.upsertSavedLanguageModel(SavedProviderProfile(id: "deepseek", preset: "deepseek", model: "deepseek-flash"), activate: true)
+
+        // Before live discovery, offline fallback exposes the 3 built-in preset models.
+        #expect(Set(model.suggestedLanguageModels(for: dsAcct)).isSuperset(of: ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat"]))
+
+        // Once /v1/models returns the real live list, stale presets vanish and counts align.
+        MockModelsURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = #"{"data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"}]}"#.data(using: .utf8)!
+            return (resp, body)
+        }
+        let found = try await model.discoverModelsForAccount(accountID: dsAcct.id, session: mockSession())
+        #expect(found == ["deepseek-chat", "deepseek-reasoner"])
+
+        let updated = try #require(model.configuredProviderAccounts.first(where: { $0.id == dsAcct.id }))
+        let langModels = model.suggestedLanguageModels(for: updated)
+        #expect(!langModels.contains("deepseek-flash"))
+        #expect(!langModels.contains("deepseek-v4-pro"))
+        #expect(langModels.contains("deepseek-chat"))
+        #expect(langModels.contains("deepseek-reasoner"))
+        #expect(langModels.contains("my-custom-deepseek"))
+        #expect(model.settings.languageModel.model == "deepseek-chat")
+        #expect(model.settings.savedLanguageModels.first(where: { $0.id == "deepseek" })?.model == "deepseek-chat")
+
+        // When no manual custom model exists, total matches the live API count (2);
+        // curated enabledModels keeps surviving live choice (1), while empty enabledModels enables both (2).
+        var clean = updated
+        clean.customModelIDs = clean.customModelIDs.filter { $0 != "my-custom-deepseek" }
+        _ = model.saveProviderAccount(clean)
+        #expect(model.totalCatalogModelCount(for: clean) == 2)
+        #expect(model.enabledModelCount(for: clean) == 1)
+        clean.enabledModels = []
+        _ = model.saveProviderAccount(clean)
+        #expect(model.totalCatalogModelCount(for: clean) == 2)
+        #expect(model.enabledModelCount(for: clean) == 2)
+    }
+
+    @MainActor
+    @Test func dashScopeNativeModelsEndpointParsesOutputModelsAndPreservesASR() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-ds-native-\(UUID().uuidString)")
+        let suite = "voxt.dsnative.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+            MockModelsURLProtocol.handler = nil
+        }
+
+        let nativeSample = #"{"output":{"total":3,"page_no":1,"page_size":100,"models":[{"model":"qwen-plus"},{"model":"fun-asr-realtime"},{"model":"qwen3-asr-flash-realtime"}]}}"#.data(using: .utf8)!
+        #expect(ProviderModelDiscovery.parseModelsResponse(nativeSample) == ["qwen-plus", "fun-asr-realtime", "qwen3-asr-flash-realtime"])
+
+        #expect(
+            ProviderModelDiscovery.dashScopeNativeModelsEndpointURL(from: "https://dashscope.aliyuncs.com/compatible-mode/v1", pageNo: 1, pageSize: 100)?.absoluteString
+                == "https://dashscope.aliyuncs.com/api/v1/models?page_no=1&page_size=100"
+        )
+        #expect(
+            ProviderModelDiscovery.dashScopeNativeModelsEndpointURL(from: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", pageNo: 2, pageSize: 100)?.absoluteString
+                == "https://dashscope-intl.aliyuncs.com/api/v1/models?page_no=2&page_size=100"
+        )
+        #expect(ProviderModelDiscovery.dashScopeNativeModelsEndpointURL(from: "https://api.deepseek.com/v1") == nil)
+
+        MockModelsURLProtocol.handler = { req in
+            let url = req.url!.absoluteString
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.contains("/compatible-mode/v1/models") {
+                let items = (0..<105).map { #"{"id":"qwen-llm-\#($0)"}"# }.joined(separator: ",")
+                return (resp, #"{"data":[\#(items)]}"#.data(using: .utf8)!)
+            }
+            if url.contains("/api/v1/models") {
+                let body = #"{"output":{"total":4,"page_no":1,"page_size":100,"models":[{"model":"fun-asr-realtime"},{"model":"qwen3-asr-flash-realtime"},{"model":"qwen-audio-3.1-realtime-flash"},{"model":"paraformer-v2"}]}}"#.data(using: .utf8)!
+                return (resp, body)
+            }
+            return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let fetched = try await ProviderModelDiscovery.fetchModels(
+            baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            bearerToken: "sk-dash",
+            presetID: "aliyun",
+            session: mockSession()
+        )
+        #expect(fetched.contains("fun-asr-realtime"))
+        #expect(fetched.contains("qwen3-asr-flash-realtime"))
+
+        let core = SpeechFallbackTestCore(
+            presetList: [
+                Preset(id: "dashscope", name: "DashScope", baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", models: ["qwen-plus"], defaultModel: "qwen-plus"),
+            ],
+            speechPresetList: [
+                SpeechPreset(
+                    id: "aliyun",
+                    name: "Aliyun Bailian ASR",
+                    transport: "ws_aliyun",
+                    endpoint: "wss://dashscope.aliyuncs.com/api-ws/v1/inference",
+                    models: ["fun-asr-realtime", "qwen3-asr-flash-realtime", "paraformer-realtime-v2"],
+                    defaultModel: "fun-asr-realtime"
+                ),
+                SpeechPreset(
+                    id: "doubao",
+                    name: "Doubao",
+                    transport: "ws_doubao",
+                    endpoint: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                    models: ["volc.seedasr.sauc.duration", "volc.bigasr.sauc.duration"],
+                    defaultModel: "volc.seedasr.sauc.duration"
+                ),
+            ],
+            failSpeechFor: { _ in nil }
+        )
+        let model = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, defaults: defaults, microphoneAllowed: { true })
+        await model.loadCatalogues()
+
+        let aliyunEntry = try #require(AIProviderCatalog.allEntries().first(where: { $0.id == "aliyun" }))
+        let (aliyunAcct, _) = model.createProviderAccount(for: aliyunEntry, apiKey: "sk-dash")
+        model.settings.speech.preset = "aliyun"
+        model.settings.speech.model = "paraformer-realtime-v2"
+        model.settings.upsertSavedSpeechService(SavedProviderProfile(id: "aliyun", preset: "aliyun", model: "paraformer-realtime-v2"), activate: true)
+
+        _ = try await model.discoverModelsForAccount(accountID: aliyunAcct.id, session: mockSession())
+        let updatedAliyun = try #require(model.configuredProviderAccounts.first(where: { $0.id == aliyunAcct.id }))
+        let speechModels = model.suggestedSpeechModels(for: updatedAliyun)
+        #expect(speechModels.contains("fun-asr-realtime"))
+        #expect(speechModels.contains("qwen3-asr-flash-realtime"))
+        #expect(!speechModels.contains("paraformer-realtime-v2"))
+        #expect(!speechModels.contains("qwen-audio-3.1-realtime-flash"))
+        #expect(!speechModels.contains("paraformer-v2"))
+        #expect(model.settings.speech.model == "fun-asr-realtime" || model.settings.speech.model == "qwen3-asr-flash-realtime")
+
+        // Doubao has no /models endpoint, so it must still fall back to its preset resource IDs.
+        let doubaoEntry = try #require(AIProviderCatalog.allEntries().first(where: { $0.id == "volcengine" }))
+        let (doubaoAcct, _) = model.createProviderAccount(for: doubaoEntry, apiKey: "sk-db")
+        #expect(model.suggestedSpeechModels(for: doubaoAcct).contains("volc.seedasr.sauc.duration"))
     }
 }
