@@ -72,41 +72,7 @@ func onboardingTimingsText(translator *i18n.Translator, snapshot session.Snapsho
 }
 
 func onboardingHotkeyText(translator *i18n.Translator, keys string) string {
-	chord, err := hotkey.Parse(keys)
-	if err != nil {
-		return strings.TrimSpace(keys)
-	}
-	glyphs := map[string]string{proto.ModControl: "⌃", proto.ModOption: "⌥", proto.ModShift: "⇧", proto.ModCommand: "⌘"}
-	var parts []string
-	if _, ok := chord.Mods[proto.ModFn]; ok {
-		parts = append(parts, "fn")
-	}
-	for _, family := range []string{proto.ModControl, proto.ModOption, proto.ModShift, proto.ModCommand} {
-		side, ok := chord.Mods[family]
-		if !ok {
-			continue
-		}
-		switch side {
-		case proto.SideLeft:
-			parts = append(parts, translator.T("Left %s", glyphs[family]))
-		case proto.SideRight:
-			parts = append(parts, translator.T("Right %s", glyphs[family]))
-		default:
-			parts = append(parts, glyphs[family])
-		}
-	}
-	if chord.Key != "" {
-		parts = append(parts, onboardingKeyGlyph(translator, chord.Key))
-	}
-	var text strings.Builder
-	for index, part := range parts {
-		key := index == len(parts)-1 && chord.Key != "" && !chord.Mouse()
-		if index > 0 && (len([]rune(part)) > 1 && !key || len([]rune(parts[index-1])) > 1) {
-			text.WriteString(" ")
-		}
-		text.WriteString(part)
-	}
-	return text.String()
+	return uitext.HotkeyTextFor(translator, keys)
 }
 
 func onboardingKeyGlyph(translator *i18n.Translator, key string) string {
@@ -218,10 +184,10 @@ func buildOnboardingTry(translator *i18n.Translator, input onboardingViewStateIn
 		if kind == store.KindTranslate {
 			detail = translator.T("No language model is set up. Set one up to translate.")
 		} else if kind == store.KindRewrite {
-			detail = translator.T("No language model is set up. Set one up to rewrite.")
+			detail = translator.T("No AI service is set up. Ask needs one.")
 		}
 		state.LanguageGuide = &onboardingNoticeViewState{
-			Text: detail, More: translator.T("Set one up in Settings → Language models, then come back and try again. You can also skip this step."),
+			Text: detail, More: translator.T("Set one up in Settings › AI and speech, then come back and try again. You can also skip this step."),
 			Action: actionLanguage, ActionLabel: translator.T("Set up a language model"),
 		}
 	} else if kind != store.KindTranslate && input.SpeechWait != nil {
@@ -276,7 +242,7 @@ func buildOnboardingTry(translator *i18n.Translator, input onboardingViewStateIn
 		case card.Failed && problem != nil && problem.Text != "":
 			card.Failure = problem
 		case card.Failed:
-			card.FailureText = translator.T("Nothing was heard.")
+			card.FailureText = translator.T("Didn’t hear anything")
 		default:
 			if problem != nil && problem.Text != "" {
 				card.Warning = problem

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -29,23 +30,63 @@ const (
 // pointers, so an explicit 0 reaches the helper (nil is its default).
 func intp(v int) *int { return &v }
 
+// taskSelection reads a task's selection while the user speaks, as
+// Rewrite's is read: the task takes it along as its context, and no
+// picture is taken. listened is to close when the recording ends.
+func (r *run) taskSelection() (done chan string, listened chan struct{}) {
+	done, listened = make(chan string, 1), make(chan struct{})
+	go func() { done <- r.readSelection(listened) }()
+	return done, listened
+}
+
+// awaitSelection is the selection a read that runs beside the recording
+// found ("" for none, and for a nil done: nothing was read); false when
+// the session was cancelled meanwhile, which then has ended.
+func (r *run) awaitSelection(done <-chan string) (string, bool) {
+	if done == nil {
+		return "", true
+	}
+	select {
+	case sel := <-done:
+		return sel, true
+	case <-r.ctx.Done():
+		r.endCancelled(nil)
+		return "", false
+	}
+}
+
 // readSelection reads the selected text of the app in front (Translate,
-// Rewrite) and puts it in the snapshot; "" for none, or when it could
-// not be read (the session goes on without one). listened, Rewrite's,
-// closes when the recording ends; nil reads once.
+// Rewrite, a task) and puts it in the snapshot; "" for none, or when it could
+// not be read (the session goes on without one). listened, Rewrite's and
+// a task's, closes when the recording ends; nil reads once.
 func (r *run) readSelection(listened <-chan struct{}) string {
-	defer r.m.update(r, func(s *Snapshot) { s.ReadingSelection = false })
+	return r.readSelectionIn(r.selectionSource(), selectionSettleMS, listened)
+}
+
+// readSelectionIn is readSelection in the app source, a caret-only reading
+// waiting settleMS for the selection.
+func (r *run) readSelectionIn(source proto.App, settleMS int, listened <-chan struct{}) string {
+	var field string
+	defer r.m.update(r, func(s *Snapshot) {
+		s.ReadingSelection = false
+		s.TaskField = field
+	})
+	if text := r.req.Selection; text != "" {
+		r.m.update(r, func(s *Snapshot) { s.Selection, s.SelectionVia = text, "card" })
+		return text
+	}
 	cfg := r.m.cfg
-	source := r.selectionSource()
 	timeout, params := cfg.ReadTimeout, proto.SelectionParams{
 		AllowCopy:      AllowCopy(source.BundleID),
 		CopyTimeoutMS:  selectionCopyMS,
-		CaretSettleMS:  intp(selectionSettleMS),
+		CaretSettleMS:  intp(settleMS),
 		CaretPollMS:    intp(selectionPollMS),
 		ModifierWaitMS: intp(selectionModifierWaitMS),
 		PID:            source.PID,
 	}
-	if r.req.Kind == store.KindRewrite {
+	if r.kindNow() == store.KindRewrite || r.req.Task {
+		// A Rewrite answer can also be handed to a task.
+		params.BindTaskField = r.req.Task || r.settings.Features.TasksOn
 		timeout, params.CopyTimeoutMS = cfg.RewriteReadTimeout, rewriteCopyMS
 	}
 	read := func() (proto.SelectionResult, error) {
@@ -72,6 +113,7 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 		}
 		return ""
 	}
+	field = res.TaskField
 	text := res.Text
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -79,9 +121,9 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 		r.logf("info", "no selection (%s, %.0f ms; %s)", res.Via, res.MS, strings.Join(res.Steps, ", "))
 		return ""
 	}
-	if r.req.Kind == store.KindRewrite && !r.settings.Privacy.SendClipboardImage {
+	if kind := r.kindNow(); kind == store.KindRewrite && !r.settings.Privacy.SendClipboardImage {
 		r.clip = nil
-	} else if r.req.Kind == store.KindRewrite {
+	} else if kind == store.KindRewrite {
 		switch {
 		case len(res.Image) > 0 && (trimmed == "[Image]" || r.settings.Privacy.SendClipboardImageWithSelection):
 			// The copy fallback returns the newly selected image before it
@@ -93,17 +135,74 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 			r.clip = nil
 		}
 	}
-	for _, t := range r.req.Previous {
-		// A follow-up's: the text selected before, still selected, is in
-		// the conversation already (#3816).
-		if strings.TrimSpace(t.Selection) == trimmed {
-			r.logf("info", "the selection is in the conversation already")
-			return ""
-		}
+	if r.inConversation(trimmed) {
+		r.logf("info", "the selection is in the conversation already")
+		return ""
 	}
 	r.logf("info", "selection: %s via %s in %.0f ms", r.logText(text), res.Via, res.MS)
 	r.m.update(r, func(s *Snapshot) { s.Selection, s.SelectionVia = text, res.Via })
 	return text
+}
+
+// Quote makes text, selected while session id records its Ask, the text the
+// question is about, in place of the one selected before. It reports
+// whether it took.
+func (m *Manager) Quote(id, text, via string) bool {
+	m.mu.Lock()
+	r, snap := m.find(id)
+	if r == nil || r.ended || r.kindFixed || r.kindNow() != store.KindRewrite || snap.State != Recording || snap.ReadingSelection || r.inConversation(text) {
+		m.mu.Unlock()
+		return false
+	}
+	r.quoted = text
+	m.mu.Unlock()
+	return m.update(r, func(s *Snapshot) { s.Selection, s.SelectionVia = text, via })
+}
+
+// StopIn stops session id's recording from the app front: with nothing
+// selected so far, the selection is read there once more, with a ⌘C where
+// Accessibility shows none (a terminal), since the user may have made it
+// after the Ask began.
+func (m *Manager) StopIn(id string, front proto.App) {
+	m.mu.Lock()
+	r, snap := m.find(id)
+	again := r != nil && snap.State == Recording && !r.kindFixed && r.kindNow() == store.KindRewrite && snap.Selection == "" &&
+		m.cfg.Select != nil && front.PID != 0 && front.PID != m.cfg.Self
+	if again {
+		r.selectAgain = front
+	}
+	m.mu.Unlock()
+	if again { // before the card takes the front, which the ⌘C needs
+		m.update(r, func(s *Snapshot) { s.ReadingSelection = true })
+	}
+	m.Stop(id)
+}
+
+// latestSelection is what an Ask is about once its recording ended: the
+// text quoted meanwhile (Quote), else sel, else what StopIn's app has.
+func (r *run) latestSelection(sel string) string {
+	r.m.mu.Lock()
+	quoted, again := r.quoted, r.selectAgain
+	r.m.mu.Unlock()
+	switch {
+	case quoted != "":
+		if !r.settings.Privacy.SendClipboardImageWithSelection {
+			r.clip = nil // text goes without the copied picture (readSelection)
+		}
+		return quoted
+	case again.PID == 0:
+		return sel
+	case sel != "":
+		r.m.update(r, func(s *Snapshot) { s.ReadingSelection = false })
+		return sel
+	}
+	return r.readSelectionIn(again, 0, nil)
+}
+
+// inConversation: a follow-up's text selected before is in the
+// conversation already (#3816).
+func (r *run) inConversation(text string) bool {
+	return slices.ContainsFunc(r.req.Previous, func(t compose.Turn) bool { return strings.TrimSpace(t.Selection) == strings.TrimSpace(text) })
 }
 
 // selectionRetry spaces Rewrite's reads while the shortcut's keys are

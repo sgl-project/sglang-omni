@@ -13,11 +13,19 @@ from pydantic import (
     Field,
     TypeAdapter,
     field_validator,
+    model_validator,
     with_config,
 )
 from typing_extensions import NotRequired, Required, TypedDict
 
 from sglang_omni.audio.segmentation import MinimumSpeechDurationMs
+from sglang_omni.proto.avatar import (
+    MAX_AVATAR_PROMPT_CHARACTERS,
+    MAX_AVATAR_SEED,
+    AvatarSetting,
+    check_avatar_image,
+    decode_avatar_image,
+)
 from sglang_omni.serve.realtime.reference_audio import (
     MAX_REFERENCE_AUDIO_BYTES,
     normalize_reference_wav,
@@ -55,6 +63,9 @@ class ImageFormat(TypedDict):
     max_bytes: int
     max_frames_per_unit: int
     max_slice_nums: int
+    default_max_slice_nums: int
+    max_stack_frames: int
+    max_stack_slice_nums: int
 
 
 class TurnDetectionConfig(TypedDict, total=False):
@@ -187,6 +198,32 @@ class AudioReference(BaseModel):
             return normalize_reference_wav(audio)
 
 
+class AvatarImage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    media_type: Literal["image/png", "image/jpeg"]
+    data: bytes = Field(repr=False)
+
+    @field_validator("data", mode="before", json_schema_input_type=str)
+    @classmethod
+    def decode_image(cls, value: JsonValue) -> bytes:
+        if not isinstance(value, str):
+            raise ValueError("avatar image must be base64 text")
+        else:
+            return decode_avatar_image(value)
+
+    @model_validator(mode="after")
+    def check_image(self) -> "AvatarImage":
+        check_avatar_image(self.data, self.media_type)
+        return self
+
+
+class AvatarConfig(TypedDict, total=False):
+    image: AvatarImage
+    prompt: Annotated[str, Field(max_length=MAX_AVATAR_PROMPT_CHARACTERS)]
+    seed: Annotated[int, Field(ge=0, le=MAX_AVATAR_SEED)]
+
+
 class SessionExtension(TypedDict, total=False):
     interaction: Interaction
     tail_policy: TailPolicy
@@ -199,6 +236,12 @@ class SessionExtension(TypedDict, total=False):
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    # Options of the Session's nodes by node name, for a graph whose nodes take options (a cascade).
+    nodes: dict[str, dict[str, object]]
+    stack_frames: Annotated[int, Field(ge=1)]
+    avatar: AvatarConfig
+    # Options of the deployment's own engine by name, for an engine that takes them per session (Sophon-Realtime v2)
+    engine: dict[str, object]
 
 
 class FunctionTool(TypedDict, total=False):
@@ -252,6 +295,7 @@ class GrantedCapabilities(TypedDict, total=False):
     strict_order: bool
     sampling_parameters: list[str]
     supports_reference_audio: bool
+    avatar_settings: list[AvatarSetting]
     supports_instruction_updates: bool
     supports_sampling_updates: bool
     skips_screen_blocks: bool
@@ -331,6 +375,17 @@ class ConversationItemCreateEvent(ClientEvent):
     item: FunctionCallOutputItem
 
 
+# The longest text a client asks the session to speak
+MAX_SPOKEN_TEXT_LENGTH = 4000
+
+
+class SayEvent(ClientEvent):
+    """Words the session speaks verbatim in its voice, after what it is saying now."""
+
+    type: Literal["sglang.say"]
+    text: str = Field(min_length=1, max_length=MAX_SPOKEN_TEXT_LENGTH)
+
+
 class SessionCommandEvent(ClientEvent):
     type: Literal[
         "input_audio_buffer.clear",
@@ -348,6 +403,7 @@ CLIENT_EVENT: TypeAdapter[
     | ImageAppendEvent
     | ConversationItemTruncateEvent
     | ConversationItemCreateEvent
+    | SayEvent
     | SessionCommandEvent
 ] = TypeAdapter(
     Annotated[
@@ -356,6 +412,7 @@ CLIENT_EVENT: TypeAdapter[
         | ImageAppendEvent
         | ConversationItemTruncateEvent
         | ConversationItemCreateEvent
+        | SayEvent
         | SessionCommandEvent,
         Field(discriminator="type"),
     ]

@@ -108,11 +108,11 @@ def compute_mel_spectrogram(
         mel = whisper.log_mel_spectrogram(audio_tensor, n_mels=n_mels)
         # mel shape: [n_mels, num_frames] -> transpose to [num_frames, n_mels]
         return mel.numpy().T
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "whisper package is required for Ming-Omni audio preprocessing. "
             "Install with: pip install openai-whisper"
-        )
+        ) from exc
 
 
 def compute_mel_features_for_waveform(
@@ -165,10 +165,10 @@ def inject_top_level_images(
     messages: Sequence[Mapping[str, object]],
     images: list[str],
 ) -> list[Mapping[str, object]]:
-    """Convert top-level ``images`` into inline content items.
+    """Convert top-level images into inline content items.
 
-    When the request uses ``{"images": ["url1"], "messages": [...]}`` instead of
-    inline ``image_url`` content items, we prepend the images to the first user
+    When the request uses {"images": ["url1"], "messages": [...]} instead of
+    inline image_url content items, we prepend the images to the first user
     message so that the rest of the preprocessor handles both formats uniformly.
 
     Returns a shallow copy of messages with the first user message modified;
@@ -199,7 +199,7 @@ def inject_top_level_audios(
     messages: Sequence[Mapping[str, object]],
     audios: list[str],
 ) -> list[Mapping[str, object]]:
-    """Convert top-level ``audios`` into inline content items.
+    """Convert top-level audios into inline content items.
 
     Ming-Omni was trained with text BEFORE audio in user turns
     (see /tmp/Ming-src/test_audio_tasks.py and processing_bailingmm2.py
@@ -234,9 +234,9 @@ def inject_top_level_videos(
     messages: Sequence[Mapping[str, object]],
     videos: list[str],
 ) -> list[Mapping[str, object]]:
-    """Convert top-level ``videos`` into inline content items.
+    """Convert top-level videos into inline content items.
 
-    Mirrors ``_inject_top_level_audios``: text comes before video so attention
+    Mirrors _inject_top_level_audios: text comes before video so attention
     can condition the video interpretation on the user's instruction.
     """
     messages = list(messages)
@@ -359,15 +359,15 @@ class MingPreprocessor:
     ) -> tuple[torch.Tensor, torch.Tensor, list[int]]:
         """Process video frames into pixel_values_videos, video_grid_thw, token counts.
 
-        ``videos`` is a list where each item is the per-video frame stack
-        produced by ``ensure_video_list_async`` (torch.Tensor shape ``(T, C, H, W)``
-        of float pixels in 0..255). ``Qwen2VLVideoProcessor.preprocess(videos=...)``
-        groups consecutive frames by ``temporal_patch_size`` and returns flattened
-        patches plus ``video_grid_thw`` with the merged temporal dim.
+        videos is a list where each item is the per-video frame stack
+        produced by ensure_video_list_async (torch.Tensor shape (T, C, H, W)
+        of float pixels in 0..255). Qwen2VLVideoProcessor.preprocess(videos=...)
+        groups consecutive frames by temporal_patch_size and returns flattened
+        patches plus video_grid_thw with the merged temporal dim.
         """
         processor = self.get_video_processor()
         # Convert per-video tensors to numpy arrays in (T, H, W, C) uint8 — the
-        # format Qwen2VLVideoProcessor expects when ``videos`` is a list of
+        # format Qwen2VLVideoProcessor expects when videos is a list of
         # per-video frame stacks.
         np_videos: list[np.ndarray[tuple[int, ...], np.dtype[np.uint8]]] = []
         for v in videos:

@@ -1,0 +1,549 @@
+"""Checks that an action still lands where the model aimed, and asks before a risky one."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from typing import Awaitable
+
+from gateway.executor.actions import (
+    LEAVES,
+    RISKY,
+    is_backspace,
+    is_checkout,
+    is_line_delete_key,
+    is_risky_key,
+    presses_enter,
+    presses_focused,
+)
+from gateway.executor.options import CLIENT, DESKTOP, MACOS
+from gateway.executor.page_scripts import (
+    ADDRESSES_JS,
+    BUTTONS,
+    DESCRIBE_JS,
+    IN_PLACE_JS,
+    INNERMOST_JS,
+    LAYOUT_JS,
+    PRESSED_JS,
+    PRESSES_BUTTON_JS,
+    SNAP_JS,
+    SUBMITS,
+    TEXT_INPUTS,
+)
+from gateway.executor.targets import (
+    changed_under,
+    control_key,
+    hits_named,
+    name_kind,
+    name_words,
+    same_target,
+)
+from playwright.async_api import ElementHandle
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import JSHandle
+
+SNAP_RADIUS_PX = 80
+
+
+class Unanswered(PlaywrightError):
+    """The app did not answer in time, so the action may have been done."""
+
+
+class PageChecks:
+    """The part of the executor that looks before it acts."""
+
+    def expected_round(
+        self, pattern: list[tuple[int, int, str | tuple]], fence
+    ) -> tuple[tuple[int, int, str], ...]:
+        """Give review the current center and name of each expected control."""
+        expected = []
+        for x, y, target in pattern:
+            if isinstance(target, str):
+                expected.append((x, y, target))
+            else:
+                matches = [
+                    entry for entry in self.table if control_key(entry) == target
+                ]
+                if len(matches) != 1:
+                    return ()
+                click = {}
+                self.resolve_control(click, matches[0], fence)
+                expected.append((click["x"], click["y"], click["element"]))
+        return tuple(expected)
+
+    def resolve_control(self, action: dict, entry: dict, fence) -> None:
+        left, top, right, bottom = entry["rect"]
+        width, height = fence.size if MACOS or CLIENT else self.page.mouse.size
+        action.update(
+            element=entry["name"],
+            x=round((left + right) / 2 / width * 1000),
+            y=round((top + bottom) / 2 / height * 1000),
+        )
+
+    async def snap(self, action: dict) -> None:
+        """Moves a click that misses its named control onto the nearest control with that name, within SNAP_RADIUS_PX."""
+        words = name_words(action.get("element", ""))
+        if not words:
+            return
+        kind = name_kind(action["element"])
+        x, y = self.pixel(action)
+        try:
+            target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
+            named = hits_named(words, target)
+            if named and (target is None or target["kind"]):
+                return
+            centre = await self.page.evaluate(
+                SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
+            )
+            # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
+            # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
+            if (
+                centre is None
+                and kind
+                and not named
+                and not (target and target["control"])
+            ):
+                centre = await self.page.evaluate(
+                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
+                )
+        except PlaywrightError:
+            return
+        if centre:
+            action.update(
+                x=round(centre[0] / self.image_size[0] * 1000),
+                y=round(centre[1] / self.image_size[1] * 1000),
+            )
+
+    async def is_risky(self, action: dict, focus: object | None = None) -> bool:
+        key = str(action.get("key") or "")
+        key_risky = is_risky_key(key)
+        if (
+            MACOS
+            and key_risky
+            and is_line_delete_key(key)
+            and self.page.is_text_field(focus)
+        ):
+            key_risky = False
+        elif is_backspace(key):
+            key_risky = await self.deletes_an_item(focus)
+        # The model's mark can only add a question; without it every check below still counts.
+        named = bool(
+            action.get("ask")
+            or RISKY.search(str(action.get("element", "")))
+            or key_risky
+        )
+        activates = presses_focused(action)
+        # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
+        # on Windows the focused control's name is all there is to judge by.
+        if DESKTOP and (MACOS or not activates):
+            return named
+        elif (
+            action["action"] not in ("click", "double_click", "drag", "long_press")
+            and not activates
+        ):
+            return named
+        try:
+            label, posts, disabled = await self.read_target(action, activates)
+            risky = named or posts or bool(RISKY.search(label))
+            checkout = not (
+                DESKTOP or risky or LEAVES.search(label)
+            ) and await self.presses_checkout(action, activates)
+        except PlaywrightError:
+            # A page in the middle of a navigation cannot be read; asking is the safe answer.
+            return True
+        if label.strip():
+            action["target"] = " ".join(label.split())[:60]
+        if disabled:
+            # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
+            # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
+            action["disabled"] = True
+        if checkout:
+            action["checkout"] = True
+        return risky or checkout
+
+    async def deletes_an_item(self, focus: object | None) -> bool:
+        """Whether Backspace deletes a message or a file here, and not a letter of a text."""
+        if MACOS:
+            return not self.page.is_text_field(focus)
+        elif DESKTOP:
+            # On Windows only Delete does that; Backspace goes back a folder.
+            return False
+        try:
+            element = await self.innermost()
+            return element is None or not await element.evaluate(
+                f"e=>e.isContentEditable||e.matches('textarea,{TEXT_INPUTS}')&&!e.matches('[type=submit],[type=image]')"
+            )
+        except PlaywrightError:
+            return True
+
+    async def presses_checkout(self, action: dict, activates: bool) -> bool:
+        """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
+        # The addresses are known here, so any other page costs no read.
+        if action["action"] == "drag" or not any(
+            is_checkout(frame.url) for frame in self.page.frames
+        ):
+            return False
+        element = await self.innermost(*(() if activates else self.pixel(action)))
+        if element is None:
+            return False
+        # A script can submit on Enter without a form, so any one-line field counts.
+        submits = presses_enter(action) and await element.evaluate(
+            f"e=>e.matches('{TEXT_INPUTS}')"
+        )
+        if not submits and not await element.evaluate(PRESSES_BUTTON_JS):
+            return False
+        frame = await element.owner_frame()
+        while frame is not None and not is_checkout(frame.url):
+            frame = frame.parent_frame
+        return frame is not None
+
+    async def innermost(self, *point: float) -> ElementHandle | None:
+        """The element at a point, or with the focus, inside shadow roots and frames, which may be another site's."""
+        try:
+            async with asyncio.timeout(None) as limit:
+                frame = self.page
+                while True:
+                    handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
+                    element = handle.as_element()
+                    inner = element and await element.content_frame()
+                    if not inner:
+                        return element
+                    if point:
+                        left, top = await element.evaluate(
+                            "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
+                        )
+                        point = (point[0] - left, point[1] - top)
+                    frame = inner
+                    # A frame whose site has not answered yet can be read only once it has.
+                    limit.reschedule(asyncio.get_running_loop().time() + 1)
+        except TimeoutError:
+            raise PlaywrightError("The frame did not answer") from None
+
+    async def read_pressed(self, script: str, *point: float) -> list:
+        """What script reads from the element at a point, or the one with the focus."""
+        found = await self.page.evaluate(
+            f"([x,y])=>{{const e=({INNERMOST_JS})([x,y]);return e?.matches('iframe,frame')?null:({script})(e)}}",
+            list(point),
+        )
+        if found is None:
+            element = await self.innermost(*point)
+            found = await element.evaluate(script) if element else ["", False, False]
+        return found
+
+    async def read_target(
+        self, action: dict, activates: bool
+    ) -> tuple[str, bool, bool]:
+        """The label of the control the action presses, whether it submits a POST form, and whether it is disabled."""
+        if DESKTOP:
+            return await self.page.focused_label(), False, False
+        elif not activates:
+            points = [list(self.pixel(action))]
+            if action["action"] == "drag":
+                points.append(
+                    [
+                        action["to_x"] / 1000 * self.image_size[0],
+                        action["to_y"] / 1000 * self.image_size[1],
+                    ]
+                )
+            else:
+                pass
+            targets = [
+                await self.read_pressed(
+                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS}')||made(e);return [t(b),false,!!b&&b.matches(':disabled')]}}",
+                    *point,
+                )
+                for point in points
+            ]
+            return next(
+                (entry for entry in targets if RISKY.search(entry[0])),
+                next((entry for entry in targets if entry[0].strip()), targets[0]),
+            )
+        else:
+            # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
+            enter = presses_enter(action)
+            return await self.read_pressed(
+                f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
+                f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
+                f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
+                "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
+            )
+
+    async def addresses(self, action: dict) -> list[str]:
+        """The email addresses typed next to the button that a browser action presses, if it presses one."""
+        # Note (Wilson Zheng): fields only. A mail site that turns a recipient into a chip shows no address here.
+        if DESKTOP or not ("x" in action or presses_focused(action)):
+            return []
+        else:
+            try:
+                point = self.pixel(action) if "x" in action else ()
+                # Without an element, read_pressed answers with an empty label.
+                return [a for a in await self.read_pressed(ADDRESSES_JS, *point) if a]
+            except PlaywrightError:
+                return []
+
+    async def allowed(
+        self,
+        action: dict,
+        target,
+        focus: object | None = None,
+        entry: dict | None = None,
+    ) -> bool:
+        """Gate both routed actions and streamed actions, including after a confirmation."""
+        await self.may_act.wait()
+        if self.stopped.is_set():
+            return False
+        if CLIENT:
+            # Note (Jiaxin Deng): the client judges the risk, asks the user and checks the target.
+            return True
+        hits = await self.page.action_hits(target, action) if MACOS else ()
+        risky_hit = next(
+            (entry for entry in hits if entry and RISKY.search(entry[1])), None
+        )
+        hit = risky_hit or next((entry for entry in hits if entry), None)
+        risky = await self.is_risky(action, focus) or risky_hit is not None
+        switch = None
+        if MACOS and not risky:
+            switch = self.page.security_switch(target, action, hits, self.table, entry)
+            if switch is not None:
+                risky, hit = True, (None, switch)
+        if MACOS and not risky and action["action"] != "drag":
+            # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
+            if entry is None:
+                listed = self.page.buttons_within(target, action, hits, self.table)
+            elif entry.get("element"):
+                listed = [(entry["element"], entry["name"])]
+            else:
+                listed = []
+            enter = presses_enter(action)
+            for item in (*hits, *listed):
+                if item and self.page.presses_checkout(item, enter):
+                    action["checkout"] = True
+                    # The question names the button, not the group around it.
+                    hit = item
+                    break
+        # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
+        checkout = action.get("checkout", False)
+        sensitive = risky or checkout
+        key = str(action.get("key") or "")
+        # A key that is safe only in a text field, so the field is checked again right before the press.
+        deletes_text = (
+            MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
+        )
+        if sensitive:
+            prompt = {**action, "target": hit[1]} if hit and hit[1] else action
+            if addresses := await self.addresses(action):
+                # Note (Wilson Zheng): Qwen made up an address and pressed Send, and the question only said "Send".
+                shown = ", ".join(addresses[:3])
+                more = f" +{len(addresses) - 3}" if len(addresses) > 3 else ""
+                name = action.get("target") or action.get("element") or ""
+                prompt = {**prompt, "target": f"{name} ({shown}{more})".strip()}
+            else:
+                pass
+            if any(same_target(done, action) for done in self.irreversible):
+                prompt = {**prompt, "again": True}
+            if not await self.confirm(prompt):
+                await self.emit({"type": "declined", "action": action})
+                return False
+        await self.may_act.wait()
+        if self.stopped.is_set():
+            return False
+        if (
+            MACOS
+            and sensitive
+            and not self.page.same_hits(
+                target, hits, await self.page.action_hits(target, action)
+            )
+        ):
+            raise PlaywrightError("The confirmation target changed")
+        if DESKTOP and self.page.foreground() != target:
+            if hasattr(self.page, "leave_system_prompts"):
+                # A routed action has no later look that would say why.
+                self.page.leave_system_prompts()
+            raise PlaywrightError("Foreground window changed; action cancelled")
+        if (
+            MACOS
+            and (
+                sensitive
+                or action["action"]
+                in ("type", "type_text", "key", "press_key", "enter", "hold")
+            )
+            and (
+                self.page.focus(target) != focus
+                or (deletes_text and not self.page.is_text_field(focus))
+            )
+        ):
+            raise PlaywrightError("Keyboard focus changed; action cancelled")
+        self.approved_desktop_hits = hits if MACOS else None
+        is_typing = MACOS and action["action"] in ("type", "type_text")
+        self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
+        # A switch can be turned back, and pressing it again does the opposite.
+        if sensitive and not checkout and not switch and not action.get("disabled"):
+            self.irreversible.append(action)
+        return True
+
+    async def answered(self, reading: Awaitable):
+        """A read of the page, given up after a second: a page that is opening a site that does not answer never returns."""
+        try:
+            return await asyncio.wait_for(reading, timeout=1)
+        except asyncio.TimeoutError:
+            raise PlaywrightError("The page did not answer") from None
+
+    async def in_text_field(self) -> bool:
+        """Whether the focus is in an input or textarea, which keeps a text the way it is typed."""
+        try:
+            found = await self.answered(
+                self.read_pressed("e=>[!!e?.matches('input,textarea')]")
+            )
+        except PlaywrightError:
+            return False
+        else:
+            return found[0]
+
+    async def holds(self, text: str) -> bool:
+        """Whether the editor with the focus still has every line of text. Puts the caret at the end of its line."""
+        if "\n" not in text or await self.in_text_field():
+            return True
+        else:
+            # note (Haoling Pu): Chromium can leave the caret one character early for each line break it inserted between paragraphs.
+            found = await self.answered(
+                self.read_pressed(
+                    "e=>{e?.ownerDocument.getSelection().modify('move','forward','paragraphboundary');"
+                    "return [e?.innerText??'']}"
+                )
+            )
+            return "".join(text.split()) in "".join(found[0].split())
+
+    async def held(self, script: str) -> JSHandle | None:
+        """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
+        try:
+            handle = await self.answered(self.page.evaluate_handle(script))
+        except PlaywrightError:
+            return None
+        self.handles.append(handle)
+        return handle
+
+    async def release(self) -> None:
+        if self.focus_read is not None:
+            self.focus_read.cancel()
+        handles, self.handles = self.handles, []
+        for handle in handles:
+            try:
+                await self.answered(handle.dispose())
+            except PlaywrightError:
+                pass
+
+    @asynccontextmanager
+    async def reading(self):
+        try:
+            yield
+        finally:
+            await self.release()
+
+    async def focused(self) -> JSHandle | None:
+        """The page's focused element, or None while the page cannot be read."""
+        return await self.held("document.activeElement")
+
+    def read_focus(self) -> asyncio.Task | None:
+        """Starts reading the focused element. Only typing waits for it: a page that a click is leaving answers late."""
+        if DESKTOP:
+            return None
+        if self.focus_read is not None:
+            self.focus_read.cancel()
+        self.focus_read = asyncio.create_task(self.focused())
+        return self.focus_read
+
+    async def left_field(self, focus_read: asyncio.Task | None) -> bool:
+        """Whether the text field that had the focus has lost it; focus moving into a first field is no harm."""
+        focused = await focus_read if focus_read is not None else None
+        if focused is None:
+            return False
+        try:
+            return not await self.answered(
+                self.page.evaluate(
+                    "e=>e===document.activeElement||!(e.isContentEditable||e.matches('input,textarea'))",
+                    focused,
+                )
+            )
+        except PlaywrightError:
+            # The element went away with its page.
+            return True
+
+    async def laid_out(self) -> JSHandle | None:
+        """The page's controls and their places, or None while the page cannot be read."""
+        return await self.held(LAYOUT_JS)
+
+    async def place(
+        self, layout: JSHandle | None, points: list, again: bool, acted: bool
+    ) -> bool | None:
+        """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
+        of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
+        """
+        if layout is None:
+            return None
+        try:
+            return await self.answered(
+                self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
+            )
+        except PlaywrightError:
+            # Navigation invalidates the saved layout. A different page can have
+            # an identical button at the same pixels, so take another look.
+            return False
+
+    def listed_place(self, action: dict, target) -> bool | None:
+        """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
+        if not all(0 <= action[k] <= 1000 for k in ("x", "y")):
+            return None
+        x, y = (action[k] / 1000 * size for k, size in zip("xy", target.size))
+        under = [
+            control
+            for control in self.table
+            for left, top, right, bottom in [control["rect"]]
+            if left <= x < right and top <= y < bottom
+        ]
+        if not under:
+            return None
+        control = min(
+            under,
+            key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
+        )
+        return bool(self.page.in_place(target, control, action))
+
+    async def moved_on(
+        self, shot: bytes, action: dict, target, focused, layout, aim, again, acted
+    ) -> bool:
+        """Whether the page has changed where the action lands since shot, or since focused had the focus.
+        again: the step before was skipped. acted: the reply has done actions before this one.
+        """
+        points = [self.pixel(action)] if "x" in action else []
+        if action["action"] == "drag":
+            points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
+        # 96 points of the display: its screenshot is 1280 px wide whatever its size, so text on a large one is tiny.
+        box_px = 96 * self.image_size[0] / target.size[0] if MACOS else 96
+        while True:
+            if not points:
+                moved = await self.left_field(focused)
+            else:
+                fresh = await (
+                    self.page.screenshot(target=target) if MACOS else self.screenshot()
+                )
+                changed = any(changed_under(shot, fresh, p, box_px) for p in points)
+                if MACOS:
+                    place = self.listed_place(action, target)
+                else:
+                    place = await self.place(
+                        layout, list(zip([aim, *points[1:]], points)), again, acted
+                    )
+                # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
+                # that change around a control that is itself in place are its animation.
+                moved = place is False or (changed and not (again and place))
+            if self.may_act.is_set():
+                return moved
+            # The user began to speak during the check: hold the action, then look at the page as it is by now.
+            await self.may_act.wait()
+
+    def pixel(self, action: dict) -> tuple[float, float]:
+        return (
+            action["x"] / 1000 * self.image_size[0],
+            action["y"] / 1000 * self.image_size[1],
+        )

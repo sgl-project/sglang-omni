@@ -107,7 +107,7 @@ type Config struct {
 	LLMTimeout   time.Duration // DefaultLLMTimeout
 	WriteTimeout time.Duration // DefaultWriteTimeout
 	ReadTimeout  time.Duration // reading the selection; DefaultReadTimeout
-	// RewriteReadTimeout is Rewrite's: it reads the selection while the
+	// RewriteReadTimeout is Rewrite's and a task's: it reads the selection while the
 	// user speaks, so a long one (a page of a web editor read through
 	// Accessibility's text markers) may take longer without delaying
 	// anything (DefaultRewriteReadTimeout). Translate reads it before it

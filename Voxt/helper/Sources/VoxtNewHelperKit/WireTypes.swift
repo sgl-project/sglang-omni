@@ -392,9 +392,11 @@ public struct FocusResult: Codable, Sendable {
     public var selection: TextRange?
     public var valueLength: Int
     public var error: String?
+    /// The app in front or that of the element is one of SystemPrompts.
+    public var systemPrompt: Bool?
 
     public init(pid: Int, app: App? = nil, role: String? = nil, subrole: String? = nil, editable: Bool = false, selection: TextRange? = nil,
-                valueLength: Int = 0, error: String? = nil) {
+                valueLength: Int = 0, error: String? = nil, systemPrompt: Bool? = nil) {
         self.pid = pid
         self.app = app
         self.role = role
@@ -403,10 +405,12 @@ public struct FocusResult: Codable, Sendable {
         self.selection = selection
         self.valueLength = valueLength
         self.error = error
+        self.systemPrompt = systemPrompt
     }
 }
 
 public struct SelectionParams: Codable, Sendable {
+    public var bindTaskField: Bool?
     public var allowCopy: Bool?
     public var copyTimeoutMs: Int?
     /// A caret-only reading waits out a settle for a selection made with
@@ -428,6 +432,7 @@ public enum SelectionVia {
 }
 
 public struct SelectionResult: Codable, Sendable {
+    public var taskField: String?
     public var text: String?
     /// The JPEG from the image the copy fallback captured before restoring the old clipboard.
     public var image: Data?
@@ -455,10 +460,20 @@ public struct PasteParams: Codable, Sendable {
     public var keepClipboard: Bool?
     public var restoreDelayMs: Int?
     public var targetPid: Int?
+    public var targetOnly: Bool?
+    public var taskField: String?
+    /// With targetOnly: paste nothing while macOS asks the user something (SystemPrompts).
+    public var yieldToPrompt: Bool?
     public var press: [KeyPress]?
     public var pressDelayMs: Int?
     /// Check that the text went in, for up to this long (PasteCheck).
     public var verifyMs: Int?
+
+    public init(text: String, targetPid: Int? = nil, verifyMs: Int? = nil) {
+        self.text = text
+        self.targetPid = targetPid
+        self.verifyMs = verifyMs
+    }
 }
 
 /// The outcomes of a paste's check (PasteParams.verifyMs).
@@ -472,6 +487,7 @@ public struct PasteResult: Codable, Sendable {
     public var posted: Bool
     public var restored: Bool
     public var clipboardTaken: Bool
+    public var restorePending: Bool?
     public var ms: Double
     public var front: App?
     public var check: String?
@@ -480,10 +496,12 @@ public struct PasteResult: Codable, Sendable {
     public var secureInput: App?
     public var pressSkipped: Bool?
     public var kept: Bool?
+    /// Not posted because of PasteParams.yieldToPrompt.
+    public var systemPrompt: Bool?
 
     public init(posted: Bool, restored: Bool, clipboardTaken: Bool, ms: Double, front: App? = nil,
                 check: String? = nil, checkMs: Double? = nil, field: PasteField? = nil, secureInput: App? = nil,
-                pressSkipped: Bool? = nil, kept: Bool? = nil) {
+                pressSkipped: Bool? = nil, kept: Bool? = nil, systemPrompt: Bool? = nil) {
         self.posted = posted
         self.restored = restored
         self.clipboardTaken = clipboardTaken
@@ -495,6 +513,7 @@ public struct PasteResult: Codable, Sendable {
         self.secureInput = secureInput
         self.pressSkipped = pressSkipped
         self.kept = kept
+        self.systemPrompt = systemPrompt
     }
 }
 
@@ -529,6 +548,11 @@ public struct FieldState: Codable, Sendable, Equatable {
 public struct ReadParams: Codable, Sendable {
     public var pid: Int
     public var range: TextRange
+
+    public init(pid: Int, range: TextRange) {
+        self.pid = pid
+        self.range = range
+    }
 }
 
 public struct ReadResult: Codable, Sendable, Equatable {
@@ -821,7 +845,8 @@ public enum WireTypes {
     public static func params(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloParams.self
-        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying:
+        case Method.shutdown, Method.captureDevices, Method.permissionsStatus, Method.hotkeyStatus, Method.appFrontmost, Method.textFocus, Method.outputPlaying,
+             Method.screenUserInput:
             Empty.self
         case Method.jobCancel: CancelParams.self
         case Method.permissionsRequest: PermissionsRequestParams.self
@@ -830,7 +855,8 @@ public enum WireTypes {
         case Method.captureSystem: SystemParams.self
         case Method.hotkeyConfigure: HotkeyConfigureParams.self
         case Method.hotkeyRecord: HotkeyRecordParams.self
-        case Method.hotkeyCancelRecord: Empty.self
+        case Method.hotkeyPause: HotkeyPauseParams.self
+        case Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.textSelection: SelectionParams.self
         case Method.textPaste: PasteParams.self
         case Method.textRead: ReadParams.self
@@ -839,6 +865,10 @@ public enum WireTypes {
         case Method.appConfigure: AppConfigureParams.self
         case Method.appIcons: AppIconsParams.self
         case Method.screenWindow: ScreenWindowParams.self
+        case Method.screenLook: ScreenLookParams.self
+        case Method.screenWatch: ScreenWatchParams.self
+        case Method.screenTarget: ScreenTargetParams.self
+        case Method.screenAct: ScreenActParams.self
         case Method.clipboardImage: ClipboardImageParams.self
         case Method.outputWatch: OutputWatchParams.self
         case Method.outputMute: OutputMuteParams.self
@@ -868,7 +898,7 @@ public enum WireTypes {
     public static func result(_ method: String) -> (Codable & Sendable).Type? {
         switch method {
         case Method.hello: HelloResult.self
-        case Method.shutdown, Method.appConfigure, Method.speechAudio: Empty.self
+        case Method.shutdown, Method.appConfigure, Method.speechAudio, Method.screenWatch: Empty.self
         case Method.jobCancel: CancelResult.self
         case Method.permissionsStatus, Method.permissionsRequest: PermissionsResult.self
         case Method.captureDevices: DevicesResult.self
@@ -876,7 +906,7 @@ public enum WireTypes {
         case Method.captureStop: CaptureStopResult.self
         case Method.hotkeyConfigure, Method.hotkeyStatus: HotkeyStatus.self
         case Method.hotkeyRecord: HotkeyRecordResult.self
-        case Method.hotkeyCancelRecord: Empty.self
+        case Method.hotkeyPause, Method.hotkeyCancelRecord, Method.textWaitForRestore: Empty.self
         case Method.appFrontmost: App.self
         case Method.textFocus: FocusResult.self
         case Method.textSelection: SelectionResult.self
@@ -886,6 +916,9 @@ public enum WireTypes {
         case Method.appList: AppListResult.self
         case Method.appIcons: AppIconsResult.self
         case Method.screenWindow: ScreenWindowResult.self
+        case Method.screenLook: ScreenLookResult.self
+        case Method.screenTarget: ScreenTargetResult.self
+        case Method.screenAct: ScreenActResult.self
         case Method.clipboardImage: ClipboardImageResult.self
         case Method.outputWatch: OutputState.self
         case Method.outputMute: OutputMuteResult.self

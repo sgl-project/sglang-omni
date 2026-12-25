@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -29,8 +30,6 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 	}
 	host.sessionState.Card.Blocks[0].Text = storedText
 	host.sessionState.Card.Copied = true
-	host.sessionUI.bubbleCopied = "stale"
-	host.sessionUI.bubbleSeq = 9
 	host.sessionUI.cardScrollKey = "stale"
 	host.sessionUI.langScroll.Y = 42
 	host.sessionUI.lines.id = "stale"
@@ -83,6 +82,8 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 }
 
 func TestSessionDemoHiddenFixtures(t *testing.T) {
+	previousLocale := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
 		t.Fatal(err)
@@ -137,8 +138,18 @@ func TestSessionOverlayDemoMatchesProduction(t *testing.T) {
 				t.Fatal(err)
 			}
 			selectMeetingDemoFixture(t, host, "en/"+name)
-			if !reflect.DeepEqual(*generated, host.sessionState) {
-				t.Fatal("JSON round trip changed the production DTO")
+			// The fixture was written with macOS-rendered texts; compare
+			// platform-neutralized JSON on every platform.
+			if data, err := json.Marshal(host.sessionState); err != nil {
+				t.Fatal(err)
+			} else {
+				normalized := *generated
+				if err := json.Unmarshal([]byte(platformText(string(data))), &host.sessionState); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(normalized, host.sessionState) {
+					t.Fatal("JSON round trip changed the production DTO")
+				}
 			}
 			a.measureHook = nil
 			a.ov.live.id, a.ov.live.w = "", 0

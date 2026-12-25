@@ -26,11 +26,14 @@ from sglang_omni.models.dots_tts.tail_attention import (
     store_live_state,
     supports_cached_attention,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
 
 logger = logging.getLogger(__name__)
 
 TAIL_SDPA_BACKENDS = [SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
 GRAPH_CONTEXT_PATCH_BUCKETS = (16, 32, 64, 128)
+GRAPH_CAPTURE_DEVICE_TYPES = frozenset({"cuda", "xpu"})
 TAIL_STEP_LOG_INTERVAL = 50
 # note (0xtoward): Caps batched history activations to 8192 tokens per chunk (~136 CFG prompt patches at 6 tokens/patch) without splitting CFG pairs.
 HISTORY_TOKEN_BUDGET = 8192
@@ -46,8 +49,6 @@ def contiguous_slot_start(slots: list[int]) -> int | None:
 
 def attention_context(device: torch.device) -> AbstractContextManager[None]:
     """Use the NPU default without changing other backend policies."""
-    from sglang_omni.platforms import current_platform
-
     if current_platform.is_npu() and device.type == current_platform.device_type:
         return nullcontext()
     else:
@@ -239,6 +240,8 @@ class DotsTtsTailSpec:
     latent_dim: int
     fm_hidden_size: int
     mode: Literal["meanflow", "flow_matching"] = "meanflow"
+    dit_patch_capacity: int | None = None
+    max_graph_batch: int | None = None
 
     def __post_init__(self) -> None:
         for name in ("nfe", "patch_capacity", "num_slots"):
@@ -247,6 +250,14 @@ class DotsTtsTailSpec:
             else:
                 pass
 
+        if (
+            self.dit_patch_capacity is not None
+            and not 0 < self.dit_patch_capacity <= self.patch_capacity
+        ):
+            raise ValueError("DiT patch capacity must be positive and fit the tail")
+        else:
+            pass
+
     @property
     def capture_batch_buckets(self) -> tuple[int, ...]:
         buckets = []
@@ -254,11 +265,23 @@ class DotsTtsTailSpec:
         while batch_size < self.num_slots:
             buckets.append(batch_size)
             batch_size *= 2
-        return (*buckets, self.num_slots)
+        return tuple(
+            batch
+            for batch in (*buckets, self.num_slots)
+            if self.max_graph_batch is None or batch <= self.max_graph_batch
+        )
 
     @property
     def branch_count(self) -> int:
         return 2 if self.mode == "flow_matching" else 1
+
+    @property
+    def history_tokens(self) -> int:
+        return (
+            self.patch_capacity * self.unit_len
+            if self.dit_cache_tokens < self.patch_capacity * self.unit_len
+            else 0
+        )
 
     @property
     def unit_len(self) -> int:
@@ -266,7 +289,7 @@ class DotsTtsTailSpec:
 
     @property
     def dit_cache_tokens(self) -> int:
-        return self.patch_capacity * self.unit_len
+        return (self.dit_patch_capacity or self.patch_capacity) * self.unit_len
 
 
 def dtype_nbytes(dtype: torch.dtype) -> int:
@@ -336,6 +359,7 @@ def pool_tensor_specs(
             dtype,
         ),
         "window": ((state_rows, spec.unit_len, spec.fm_hidden_size), dtype),
+        "full_history": ((rows, spec.history_tokens, spec.fm_hidden_size), dtype),
         "all_mods": ((spec.nfe, state_rows, mods_width), dtype),
     }
     if not use_cached_attention:
@@ -469,7 +493,7 @@ def validate_acoustic_pool_memory(
 
 @dataclass
 class CapturedTailGraph:
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     inputs: dict[str, torch.Tensor]
     output: torch.Tensor
     direct: bool
@@ -550,11 +574,15 @@ class DotsTtsAcousticTail:
             for patches in GRAPH_CONTEXT_PATCH_BUCKETS
             if patches < spec.patch_capacity
         )
-        capture_graphs = optimize and device.type == "cuda" and bool(context_buckets)
+        capture_graphs = (
+            optimize
+            and device.type in GRAPH_CAPTURE_DEVICE_TYPES
+            and bool(context_buckets)
+        )
         batch_buckets = spec.capture_batch_buckets
         self.padding_slot_id = (
             spec.num_slots
-            if capture_graphs and len(batch_buckets) < spec.num_slots
+            if capture_graphs and len(batch_buckets) < max(batch_buckets, default=0)
             else None
         )
         self.spec = spec
@@ -615,7 +643,7 @@ class DotsTtsAcousticTail:
         self.dit_graphs: TailGraphs = {}
         self.encoder_graphs: TailGraphs = {}
         self.graph_pool: tuple[int, int] | None = None
-        self.capture_stream: torch.cuda.Stream | None = None
+        self.capture_stream: torch.Stream | None = None
         self.graph_replays: Counter[str] = Counter()
         self.graph_misses: Counter[str] = Counter()
         self.misses_by_shape: Counter[tuple[str, int, int]] = Counter()
@@ -851,7 +879,7 @@ class DotsTtsAcousticTail:
         else:
             pass
         total = int(fm_rows.size(0))
-        if not total or total % spec.unit_len or total > spec.dit_cache_tokens:
+        if total % spec.unit_len or total > spec.patch_capacity * spec.unit_len:
             raise ValueError(
                 "dots.tts prompt flow history must fit the tail in whole patches"
             )
@@ -870,6 +898,14 @@ class DotsTtsAcousticTail:
             spec.nfe, spec.branch_count, -1
         )
         self.fm_sequence_lengths[slot] = total
+        if spec.history_tokens:
+            self.full_history[branch_rows, :total] = history
+        else:
+            pass
+        if total == 0 or total > spec.dit_cache_tokens:
+            return
+        else:
+            pass
         persistent = total - spec.unit_len
         self.window[branch_rows] = history[:, persistent:]
         if persistent == 0:
@@ -939,35 +975,188 @@ class DotsTtsAcousticTail:
         *,
         fm_hidden_rows: torch.Tensor,
         guidance_scales: torch.Tensor | None = None,
+        preroll_patches: dict[int, torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        """Sample normalized patches and advance each slot's flow history."""
+        """Advance each slot with its sampled patch or the supplied silence patch."""
         spec = self.spec
         self.validate_slots(slots)
-        persistent = [self.fm_sequence_lengths[slot] - spec.unit_len for slot in slots]
-        capacity = max(persistent)
-        if min(persistent) < 0:
-            raise RuntimeError("dots.tts tail ran before prompt history was seeded")
-        elif capacity + 2 * spec.unit_len > spec.dit_cache_tokens:
+        history_token_counts = [self.fm_sequence_lengths[slot] for slot in slots]
+        longest_history_tokens = max(history_token_counts)
+        if longest_history_tokens + spec.unit_len > spec.patch_capacity * spec.unit_len:
             raise RuntimeError("dots.tts flow history exceeded patch capacity")
         else:
             pass
-        rows = len(slots)
         noise = self.sample_noise(slots)
-        start_slot = contiguous_slot_start(slots)
-        graph = self.select_graph(
-            spec.mode, self.dit_graphs, rows, capacity, start_slot
-        )
-        input_slots, starts = self.pad_graph_rows(graph, slots, persistent)
-        persistent_index = torch.tensor(starts, device=self.device, dtype=torch.long)
+        branch_rows = self.branch_indices(slots)
         if spec.mode == "flow_matching":
             assert guidance_scales is not None
             guidance_scales = guidance_scales.to(noise)
+        else:
+            pass
+        if (
+            min(history_token_counts) > 0
+            and longest_history_tokens <= spec.dit_cache_tokens
+        ):
+            latent = self.sample_cached_patches(
+                slots,
+                branch_rows,
+                fm_hidden_rows,
+                noise,
+                guidance_scales,
+                preroll_patches,
+            )
+        else:
+            latent = self.sample_session_groups(
+                slots,
+                history_token_counts,
+                branch_rows,
+                fm_hidden_rows,
+                noise,
+                guidance_scales,
+                preroll_patches or {},
+            )
+        if spec.history_tokens:
+            starts = torch.tensor(
+                history_token_counts, device=self.device
+            ).repeat_interleave(spec.branch_count)
+            positions = starts[:, None] + torch.arange(
+                spec.unit_len, device=self.device
+            )
+            self.full_history[branch_rows[:, None], positions] = self.window[
+                branch_rows
+            ]
+        else:
+            pass
+        for slot in slots:
+            self.fm_sequence_lengths[slot] += spec.unit_len
+        return latent
+
+    def sample_session_groups(
+        self,
+        slots: list[int],
+        history_token_counts: list[int],
+        branch_rows: torch.Tensor,
+        fm_hidden_rows: torch.Tensor,
+        noise: torch.Tensor,
+        guidance_scales: torch.Tensor | None,
+        preroll_patches: dict[int, torch.Tensor],
+    ) -> torch.Tensor:
+        """Group empty and over-cache histories by length, keeping cached rows batched."""
+        spec = self.spec
+        row_indices_by_history_length: dict[int | None, list[int]] = {}
+        for index, history_token_count in enumerate(history_token_counts):
+            row_indices_by_history_length.setdefault(
+                (
+                    None
+                    if 0 < history_token_count <= spec.dit_cache_tokens
+                    else history_token_count
+                ),
+                [],
+            ).append(index)
+        sampled_patches = torch.empty_like(noise)
+        for (
+            history_token_count,
+            group_row_indices,
+        ) in row_indices_by_history_length.items():
+            group_branch_rows = branch_rows.view(-1, spec.branch_count)[
+                group_row_indices
+            ].flatten()
+            flow_hidden_states = fm_hidden_rows[group_row_indices]
+            group_guidance_scales = (
+                guidance_scales[group_row_indices]
+                if guidance_scales is not None
+                else None
+            )
+            group_preroll_patches = {
+                row: preroll_patches[index]
+                for row, index in enumerate(group_row_indices)
+                if index in preroll_patches
+            }
+            latent = noise[group_row_indices]
+            if history_token_count is None:
+                sampled_patches[group_row_indices] = self.sample_cached_patches(
+                    [slots[index] for index in group_row_indices],
+                    group_branch_rows,
+                    flow_hidden_states,
+                    latent,
+                    group_guidance_scales,
+                    group_preroll_patches,
+                )
+                continue
+            else:
+                pass
+            flow_hidden_states = self.branch_hidden(flow_hidden_states)
+            if group_guidance_scales is not None:
+                group_guidance_scales = group_guidance_scales.reshape(-1, 1, 1)
+            else:
+                pass
+            if len(group_preroll_patches) != len(group_row_indices):
+                prefix = torch.cat(
+                    (
+                        self.full_history[group_branch_rows, :history_token_count],
+                        flow_hidden_states,
+                    ),
+                    dim=1,
+                )
+                positions = torch.arange(
+                    history_token_count + spec.unit_len,
+                    dtype=torch.float32,
+                    device=self.device,
+                ).unsqueeze(0)
+                mask = (positions[:, :, None] >= positions[:, None, :]) | (
+                    positions[:, :, None] >= history_token_count
+                )
+                with attention_context(self.device):
+                    for ode_index in range(spec.nfe):
+                        projected = self.expand_solver_branches(
+                            self.coordinate_proj(latent)
+                        )
+                        velocity = self.dit.run_blocks(
+                            x=torch.cat((prefix, projected), dim=1),
+                            all_mods=self.all_mods[ode_index, group_branch_rows],
+                            attn_mask=mask,
+                            pos_ids=positions,
+                        )[:, -spec.latent_patch_size :]
+                        latent = self.advance_latent(
+                            latent, velocity, ode_index, group_guidance_scales
+                        )
+            else:
+                pass
+            sampled_patches[group_row_indices] = self.carry_window(
+                group_branch_rows, flow_hidden_states, latent, group_preroll_patches
+            )
+        return sampled_patches
+
+    def sample_cached_patches(
+        self,
+        slots: list[int],
+        slot_index: torch.Tensor,
+        fm_hidden_rows: torch.Tensor,
+        noise: torch.Tensor,
+        guidance_scales: torch.Tensor | None,
+        preroll_patches: dict[int, torch.Tensor] | None,
+    ) -> torch.Tensor:
+        spec = self.spec
+        persistent = [self.fm_sequence_lengths[slot] - spec.unit_len for slot in slots]
+        capacity = max(persistent)
+        rows = len(slots)
+        start_slot = contiguous_slot_start(slots)
+        graph = (
+            None
+            if preroll_patches
+            else self.select_graph(
+                spec.mode, self.dit_graphs, rows, capacity, start_slot
+            )
+        )
+        input_slots, starts = self.pad_graph_rows(graph, slots, persistent)
+        persistent_index = torch.tensor(starts, device=self.device, dtype=torch.long)
+        if spec.branch_count > 1:
             persistent_index = persistent_index.repeat_interleave(spec.branch_count)
         else:
             pass
         if graph is None:
             latent = self.sample_patches_core(
-                self.branch_indices(slots),
+                slot_index,
                 persistent_index,
                 capacity,
                 fm_hidden_rows,
@@ -975,10 +1164,15 @@ class DotsTtsAcousticTail:
                 guidance_scales=guidance_scales,
                 start_slot=start_slot,
                 aligned=min(persistent) == capacity,
+                preroll_patches=preroll_patches,
             )
         else:
             if not graph.direct:
-                graph.inputs["slots"].copy_(self.branch_indices(input_slots))
+                graph.inputs["slots"].copy_(
+                    slot_index
+                    if len(input_slots) == rows
+                    else self.branch_indices(input_slots)
+                )
             else:
                 pass
             graph.inputs["starts"].copy_(persistent_index)
@@ -996,8 +1190,51 @@ class DotsTtsAcousticTail:
                 logger.info(f"dots.tts batched {spec.mode} CUDA graph replay is active")
             else:
                 pass
-        for slot in slots:
-            self.fm_sequence_lengths[slot] += spec.unit_len
+        return latent
+
+    def advance_latent(
+        self,
+        latent: torch.Tensor,
+        velocity: torch.Tensor,
+        ode_index: int,
+        guidance_scales: torch.Tensor | None,
+    ) -> torch.Tensor:
+        if self.spec.mode == "flow_matching":
+            assert guidance_scales is not None
+            conditional, unconditional = velocity[0::2], velocity[1::2]
+            velocity = conditional + guidance_scales * (conditional - unconditional)
+        else:
+            pass
+        return latent + self.durations[ode_index] * velocity
+
+    def branch_hidden(self, fm_hidden_rows: torch.Tensor) -> torch.Tensor:
+        if self.spec.mode == "flow_matching":
+            fm_hidden_rows = torch.stack(
+                (fm_hidden_rows, self.null_hidden_row.expand_as(fm_hidden_rows)), dim=1
+            ).flatten(0, 1)
+        else:
+            pass
+        return fm_hidden_rows.unsqueeze(1).to(self.dtype)
+
+    def carry_window(
+        self,
+        active: torch.Tensor | slice,
+        hidden: torch.Tensor,
+        latent: torch.Tensor,
+        preroll_patches: dict[int, torch.Tensor] | None,
+        cache_rows: CacheRows | None = None,
+    ) -> torch.Tensor:
+        if preroll_patches:
+            for row, patch in preroll_patches.items():
+                latent[row] = patch.to(latent).reshape_as(latent[row])
+        else:
+            pass
+        projected = self.expand_solver_branches(self.latent_proj(latent).to(self.dtype))
+        window = torch.cat((hidden, projected), dim=1)
+        if cache_rows is not None and self.padding_slot_id is not None:
+            store_live_state(self.window, window, cache_rows)
+        else:
+            self.window[active] = window
         return latent
 
     def sample_patches_core(
@@ -1011,6 +1248,7 @@ class DotsTtsAcousticTail:
         guidance_scales: torch.Tensor | None = None,
         start_slot: int | None = None,
         aligned: bool = False,
+        preroll_patches: dict[int, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         spec = self.spec
         rows = int(slot_index.numel())
@@ -1018,13 +1256,10 @@ class DotsTtsAcousticTail:
         query_len = 2 * unit
         if spec.mode == "flow_matching":
             assert guidance_scales is not None
-            scale = guidance_scales.reshape(-1, 1, 1)
-            fm_hidden_rows = torch.stack(
-                (fm_hidden_rows, self.null_hidden_row.expand_as(fm_hidden_rows)), dim=1
-            ).flatten(0, 1)
+            guidance_scales = guidance_scales.reshape(-1, 1, 1)
         else:
             pass
-        hidden = fm_hidden_rows.unsqueeze(1).to(self.dtype)
+        hidden = self.branch_hidden(fm_hidden_rows)
         if start_slot is not None:
             first_row = start_slot * spec.branch_count
             active = slice(first_row, first_row + rows)
@@ -1108,12 +1343,9 @@ class DotsTtsAcousticTail:
                 velocity = self.dit.apply_final_layer(
                     value[:, latent_slice], final_mods
                 )
-                if spec.mode == "flow_matching":
-                    conditional, unconditional = velocity[0::2], velocity[1::2]
-                    velocity = conditional + scale * (conditional - unconditional)
-                else:
-                    pass
-                latent = latent + self.durations[ode_index] * velocity
+                latent = self.advance_latent(
+                    latent, velocity, ode_index, guidance_scales
+                )
                 if cache_rows is None and start_slot is None:
                     self.dit_k[ode_index][layer_index, batch_index, :, token_index] = (
                         keys[:, :, :, promote].permute(0, 1, 3, 2, 4)
@@ -1123,13 +1355,7 @@ class DotsTtsAcousticTail:
                     )
                 else:
                     pass
-        projected = self.expand_solver_branches(self.latent_proj(latent).to(self.dtype))
-        window = torch.cat((hidden, projected), dim=1)
-        if cache_rows is not None and self.padding_slot_id is not None:
-            store_live_state(self.window, window, cache_rows)
-        else:
-            self.window[active] = window
-        return latent
+        return self.carry_window(active, hidden, latent, preroll_patches, cache_rows)
 
     @staticmethod
     def fill_mask(
@@ -1373,32 +1599,59 @@ class DotsTtsAcousticTail:
             capture_shapes = [(batch, False) for batch in reversed(batch_buckets)]
             context_buckets = (0,)
         elif self.spec.num_slots > 1:
-            capture_shapes = [(self.spec.num_slots, True)]
+            capture_shapes = (
+                [(self.spec.num_slots, True)]
+                if self.spec.max_graph_batch is None
+                or self.spec.num_slots <= self.spec.max_graph_batch
+                else []
+            )
             capture_shapes.extend((batch, False) for batch in reversed(batch_buckets))
         else:
             capture_shapes = [(1, True)]
+        encoder_context_buckets = context_buckets
+        max_cached_patches = self.spec.dit_cache_tokens // self.spec.unit_len - 1
+        dit_context_buckets = {
+            patch_count
+            for patch_count in context_buckets
+            if patch_count <= max_cached_patches
+        }
+        if (
+            not self.use_cached_attention
+            and self.spec.dit_patch_capacity is not None
+            and 0 < max_cached_patches < max(GRAPH_CONTEXT_PATCH_BUCKETS)
+            and max_cached_patches < self.spec.patch_capacity
+        ):
+            dit_context_buckets.add(max_cached_patches)
+        else:
+            pass
         start = time.perf_counter()
-        before = torch.cuda.mem_get_info(self.device)[0]
+        device_module = torch.get_device_module(self.device)
+        graph_backend = current_platform.get_device_graph_backend(self.device)
+        assert graph_backend is not None, f"{self.device} has no graph backend"
+        before = device_module.mem_get_info(self.device)[0]
 
-        current_stream = torch.cuda.current_stream(self.device)
-        self.capture_stream = torch.cuda.Stream(device=self.device)
+        current_stream = device_module.current_stream(self.device)
+        self.capture_stream = device_module.Stream(device=self.device)
         self.capture_stream.wait_stream(current_stream)
-        self.graph_pool = torch.cuda.graph_pool_handle()
+        self.graph_pool = graph_backend.graph_pool_handle()
         with (
-            torch.cuda.device(self.device),
+            device_module.device(self.device),
             freeze_gc(enable_cudagraph_gc=False),
-            torch.cuda.stream(self.capture_stream),
+            device_module.stream(self.capture_stream),
         ):
             for batch_size, direct in capture_shapes:
-                for patches in reversed(context_buckets):
+                for patches in sorted(dit_context_buckets, reverse=True):
                     self.capture_graph(
+                        graph_backend,
                         self.dit_graphs,
                         batch_size,
                         patches * self.spec.unit_len,
                         kind="dit",
                         direct=direct,
                     )
+                for patches in reversed(encoder_context_buckets):
                     self.capture_graph(
+                        graph_backend,
                         self.encoder_graphs,
                         batch_size,
                         patches * self.encoder_block,
@@ -1406,16 +1659,18 @@ class DotsTtsAcousticTail:
                         direct=direct,
                     )
         current_stream.wait_stream(self.capture_stream)
-        torch.cuda.synchronize(self.device)
+        device_module.synchronize(self.device)
         logger.info(
             f"dots.tts acoustic-tail CUDA graphs: {self.spec.mode}={len(self.dit_graphs)} "
             f"semantic_encoder={len(self.encoder_graphs)} batch_buckets={batch_buckets} "
-            f"context_patch_buckets={context_buckets} cached_attention={self.use_cached_attention} "
-            f"elapsed={time.perf_counter() - start:.2f}s used={gib(before - torch.cuda.mem_get_info(self.device)[0]):.2f} GiB"
+            f"dit_context_patch_buckets={sorted(dit_context_buckets)} encoder_context_patch_buckets={encoder_context_buckets}"
+            f" cached_attention={self.use_cached_attention} "
+            f"elapsed={time.perf_counter() - start:.2f}s used={gib(before - device_module.mem_get_info(self.device)[0]):.2f} GiB"
         )
 
     def capture_graph(
         self,
+        graph_backend: DeviceGraphBackend,
         destination: TailGraphs,
         batch_size: int,
         capacity: int,
@@ -1474,21 +1729,24 @@ class DotsTtsAcousticTail:
                 start_slot=0 if direct else None,
             )
 
-        graph = torch.cuda.CUDAGraph()
         for _ in range(2):
             run()
         self.capture_stream.synchronize()
+        graph: ReplayableGraph | None = None
         try:
-            with torch.cuda.graph(
-                graph,
+            with graph_backend.capture(
                 pool=self.graph_pool,
                 stream=self.capture_stream,
-                capture_error_mode="thread_local",
-            ):
+                thread_local_errors=True,
+            ) as graph:
                 output = run()
             destination[key] = CapturedTailGraph(graph, inputs, output, direct)
         except Exception as exc:
-            graph.reset()
+            if graph is not None:
+                graph.reset()
+            else:
+                pass
+            self.graph_pool = graph_backend.graph_pool_handle()
             logger.warning(
                 f"dots.tts {kind} CUDA graph capture failed for batch={batch_size} "
                 f"capacity={capacity} direct={direct}: {exc}; using eager fallback"

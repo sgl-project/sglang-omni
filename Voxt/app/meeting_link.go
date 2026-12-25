@@ -6,6 +6,7 @@ package main
 // shortcuts while a meeting is active.
 
 import (
+	"cmp"
 	"context"
 	"net/url"
 	"path/filepath"
@@ -28,18 +29,22 @@ import (
 const meetingLogSource = "meeting"
 
 type meetingState struct {
-	voiceModel              atomic.Pointer[meeting.VoiceModel]
-	voiceSetup              int
-	enableSpeakersOnInstall bool
-	speakerSetupGeneration  int
-	meetMgr                 *meeting.Manager
-	meetSnap                meeting.Snapshot
-	meetSummarizing         func(id string) (time.Time, bool) // meetMgr.Summarizing; tests set their own
-	meetingUI               *meetingSettingsUI                // settings_meeting.go
-	meetingDetectState                                        // meeting_detect.go
-	// savedNotice is the meeting "Meeting saved" was last shown for: a
-	// meeting kept from its question says it once, after its final pass.
+	micTee     *session.MicTee // mic()
+	voiceModel atomic.Pointer[meeting.VoiceModel]
+	voiceSetup int
+	// speakersWanted is the speaker model the user asked for, until it is installed.
+	speakersWanted     string
+	meetMgr            *meeting.Manager
+	meetSnap           meeting.Snapshot
+	meetSummarizing    func(id string) (time.Time, bool)          // meetMgr.Summarizing; tests set their own
+	meetFinishing      func(id string) (time.Time, float64, bool) // meetMgr.Finishing; tests set their own
+	meetingUI          *meetingSettingsUI                         // settings_meeting.go
+	meetingDetectState                                            // meeting_detect.go
+	meetingANEState                                               // meeting_ane.go: power-saving meeting mode
+	// savedNotice is the meeting whose end the card last said (afterMeeting).
 	savedNotice string
+	// callApps has the meeting apps seen on the microphone, by the detector's key.
+	callApps map[string]string
 }
 
 func (a *app) openMeetings() {
@@ -47,16 +52,22 @@ func (a *app) openMeetings() {
 		return
 	}
 	dir := filepath.Join(a.dataDir(), "meetings")
+	a.findMeetingANE()
+	a.checkPowerSaving()
+	a.downloadMeetingANENeeds()
+	a.warmMeetingANE()
 	var modelHold local.Holder
 	if h, ok := a.local.(local.Holder); ok {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:      session.HelperAudio{H: a.host.sup},
+		Mic:      a.mic(),
 		System:   session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
 		Settings: func() settings.Meeting { return a.prefs.Features.Meeting },
+		Others:   func() []string { return session.TranslateOthers(a.prefs) },
+		LiveOnly: func() bool { return a.prefs.Features.Meeting.PowerSavingLiveOnly && a.meetingANE() != nil },
 		Tuning:   func() settings.MeetingTuning { return a.prefs.Tuning.Meeting },
 		Clean:    func() settings.CleanTuning { return a.prefs.Tuning.Clean },
 		Log: func(msg string) {
@@ -86,6 +97,7 @@ func (a *app) openMeetings() {
 			return uitext.LangLabel(a.prefs.General.MainLanguage)
 		},
 		Context:         a.meetingTranscriptContext,
+		SpeechSettings:  func() (settings.Settings, string) { return a.lib.settings.Get(), i18n.Locale() },
 		SystemCaptureOK: a.systemCaptureOK,
 		Warn: func(msg string) {
 			a.post(func() {
@@ -98,8 +110,15 @@ func (a *app) openMeetings() {
 		},
 	})
 	a.meetSummarizing = a.meetMgr.Summarizing
+	a.meetFinishing = a.meetMgr.Finishing
 	a.meetMgr.Subscribe(func(s meeting.Snapshot) {
-		a.post(func() { a.meetingChanged(s) })
+		a.post(func() {
+			// Audio and caption callbacks may post in a different order than they committed.
+			if s.State == meeting.StateRecording || s.State == meeting.StatePaused {
+				s = a.meetMgr.Current()
+			}
+			a.meetingChanged(s)
+		})
 	})
 	a.meetSnap = a.meetMgr.Current()
 	a.async(func() {
@@ -134,6 +153,15 @@ func (a *app) languageModelIsLocal(id string) bool {
 	return err == nil && core.IsLoopback(u.Hostname())
 }
 
+// mic is the microphone a meeting records, which sessions hear while it
+// does: the helper records one capture.start at a time.
+func (a *app) mic() *session.MicTee {
+	if a.micTee == nil {
+		a.micTee = &session.MicTee{Audio: session.HelperAudio{H: a.host.sup}}
+	}
+	return a.micTee
+}
+
 func (a *app) meetingActive() bool {
 	return a.meetMgr != nil && a.meetSnap.State.Active()
 }
@@ -143,24 +171,36 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 	a.meetSnap = s
 	if s.ID != prev.ID || s.State != prev.State {
 		a.meetOvUI.menu = meetingMenuNone // a menu for the state it opened in
-		a.meetOvUI.endAsk = false         // and End's question
+		a.meetOvUI.question = ""          // and a question
+	}
+	if s.ID != a.meetStop.id || s.State != meeting.StateRecording && s.State != meeting.StatePaused {
+		a.meetStop.id, a.meetStop.next = "", nil // it ended another way
+	}
+	if s.ID != prev.ID && s.ID != "" {
+		a.meetOvAfter.snap = meeting.Snapshot{} // the last meeting's end
+	}
+	if s.State == meeting.StateFinishing && prev.State != meeting.StateFinishing {
+		a.afterMeeting(s)
 	}
 	if a.mv.read && (s.ID != prev.ID || s.State != prev.State) {
 		a.loadMeetings() // the meeting's row was written or its status changed (#3990)
 	}
 	a.followMeeting(s, prev)
 	if prev.State == meeting.StateFinishing && prev.ID != "" && (s.State == meeting.StateDone || s.State == meeting.StateIdle) {
-		// The overlay goes once the meeting is filed: say where it went.
-		a.noticeMeetingSaved(prev.ID)
+		a.followAfterMeeting(prev.ID) // filed: the card says where it went, once its summary is written
+	} else if prev.State == meeting.StateFinishing && s.State != meeting.StateFinishing {
+		a.closeMeetingCard()
 	}
 	if s.State.Active() != prev.State.Active() {
 		a.closeMeetingAsk() // meeting_detect.go: it records now
-		a.ask.snoozed = ""  // and is not asked about again later
 		if !s.State.Active() {
 			a.recorded = meetingRecorded{quietAsk: a.recorded.quietAsk} // meeting_detect_end.go
 		}
 		a.syncMeetingDetect() // an app that records is settled while Voxt does
+		a.holdMeetingANE(s.State.Active())
+		a.syncCaptionOffer()
 	}
+	a.syncMicWatch()          // captions look for a presentation (meeting_detect.go)
 	a.followRecordedMeeting() // meeting_detect_end.go: quiet, a sound, or ended in Voxt
 	if s.State == meeting.StateAsking && s.Mistake && (prev.State != meeting.StateAsking || prev.ID != s.ID) {
 		a.keepUnanswered(s.ID)
@@ -189,10 +229,17 @@ func (a *app) keepUnanswered(id string) {
 	})
 }
 
-func meetingModeFrom(s settings.Meeting) meeting.Mode {
-	switch s.Mode {
-	case "subtitles":
+// meetingModeTranslate is Meeting with each line translated, as the settings saved it before TranslateLines.
+const meetingModeTranslate meeting.Mode = "translate"
+
+func meetingModeFrom(pick meeting.Mode) meeting.Mode {
+	switch pick {
+	case "subtitles": // saved before captions: system audio only, kept on upgrade
 		return meeting.ModeSubtitles
+	case "captions":
+		return meeting.ModeCaptions
+	case meetingModeTranslate:
+		return meeting.ModeMeeting
 	case "recording":
 		return meeting.ModeRecording
 	default:
@@ -200,18 +247,54 @@ func meetingModeFrom(s settings.Meeting) meeting.Mode {
 	}
 }
 
-func (a *app) startMeeting() { a.startMeetingThen(nil) }
+// startMeeting starts one by hand: in the mode the user last picked on the
+// card, a voice memo before the first pick, and a Meeting during a call.
+func (a *app) startMeeting() {
+	pick := cmp.Or(meeting.Mode(a.prefs.Features.Meeting.Mode), meeting.ModeRecording)
+	if a.callAppName() != "" {
+		pick = meeting.ModeMeeting
+	}
+	a.startMeetingThen(pick, nil)
+}
 
-// startMeetingThen starts a meeting; failed, when not nil, also hears why
+// meetingTranslates reports whether a Meeting's lines are translated.
+func (a *app) meetingTranslates() bool {
+	f := a.prefs.Features.Meeting
+	return f.TranslateLines || meeting.Mode(f.Mode) == meetingModeTranslate
+}
+
+// meetingShortcut starts a meeting, or ends the one being recorded.
+func (a *app) meetingShortcut() {
+	switch a.meetSnap.State {
+	case meeting.StateRecording, meeting.StatePaused:
+		a.requestMeetingFinish()
+	default:
+		a.startMeeting()
+	}
+}
+
+// startMeetingThen starts a meeting in pick, a mode of the settings; failed, when not nil, also hears why
 // one did not start (the toast is the main window's, which may be closed).
-func (a *app) startMeetingThen(failed func(msg string, err error)) {
+func (a *app) startMeetingThen(pick meeting.Mode, failed func(msg string, err error)) {
 	if a.meetMgr == nil {
 		return
+	}
+	req := meeting.StartRequest{Mode: meetingModeFrom(pick), Context: a.prefs.Features.Meeting.NextContext}
+	target, main := a.meetingTranslateTarget()
+	translate := req.Mode == meeting.ModeMeeting && a.meetingTranslates()
+	if pick == meeting.ModeCaptions {
+		req.CaptionTarget, req.CaptionMain = target, main
 	}
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_, err := a.meetMgr.Start(ctx, meeting.StartRequest{Mode: meetingModeFrom(a.prefs.Features.Meeting)})
+		id, err := a.meetMgr.Start(ctx, req)
+		if err == nil {
+			a.post(func() { a.clearNextMeetingContext(req.Context) })
+		}
+		if err == nil && translate {
+			err = a.meetMgr.SetTranslate(id, target, main)
+		}
 		if err != nil {
 			a.post(func() {
 				msg := meetingStartProblem(err)
@@ -275,7 +358,8 @@ func (a *app) meetingSave() {
 	if a.meetMgr == nil || a.meetSnap.State != meeting.StateAsking {
 		return
 	}
-	id := a.meetSnap.ID
+	s := a.meetSnap
+	id := s.ID
 	a.async(func() {
 		if err := a.meetMgr.Save(context.Background(), id); err != nil {
 			a.post(func() {
@@ -288,27 +372,32 @@ func (a *app) meetingSave() {
 			if a.meetSnap.ID == id && a.meetSnap.State == meeting.StateFinishing {
 				return // its final pass runs: the notice comes once it is filed
 			}
-			a.noticeMeetingSaved(id)
+			a.afterMeeting(s)
+			a.followAfterMeeting(id)
 		})
 	})
 }
 
-// noticeMeetingSaved says once where meeting id went: "Meeting saved",
-// with View meeting.
-func (a *app) noticeMeetingSaved(id string) {
-	if a.savedNotice == id {
-		return
-	}
-	a.savedNotice = id
-	a.showNotice(sessionNotice{text: i18n.T("Meeting saved"), action: actionMeeting, entry: id, ok: true})
+func (a *app) meetingReprocess(id string) { a.reprocessMeeting(id, context.Background()) }
+
+// continueMeeting finishes a meeting Voxt quit during: its transcript, then its summary.
+func (a *app) continueMeeting(id string) {
+	a.meetingReprocess(id)
+	a.toast(i18n.T("Finishing the meeting. The transcript fills in, then the summary"))
 }
 
-func (a *app) meetingReprocess(id string) {
+// meetingReprocessSpeech recognises meeting id again with the speech model
+// while meetings use the Neural Engine (meeting_ane.go).
+func (a *app) meetingReprocessSpeech(id string) {
+	a.reprocessMeeting(id, context.WithValue(context.Background(), speechModelPass{}, true))
+}
+
+func (a *app) reprocessMeeting(id string, parent context.Context) {
 	if a.meetMgr == nil || id == "" {
 		return
 	}
 	a.async(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+		ctx, cancel := context.WithTimeout(parent, 2*time.Hour)
 		defer cancel()
 		if err := a.meetMgr.Reprocess(ctx, id); err != nil {
 			a.post(func() {
@@ -323,8 +412,9 @@ func (a *app) meetingReprocess(id string) {
 // meetingTranscriptContext is the dictionary and speech context a
 // transcript's correction gets, as dictation's clean-up has them.
 func (a *app) meetingTranscriptContext(ctx context.Context) meeting.TranscriptContext {
-	d := a.prefs.Dictionary
-	tc := meeting.TranscriptContext{Notes: session.PromptDictionary(a.prefs), Speech: d.SpeechContext}
+	prefs := a.lib.settings.Get()
+	d := prefs.Dictionary
+	tc := meeting.TranscriptContext{Notes: session.PromptDictionary(prefs), Speech: d.SpeechContext}
 	if d.Enabled && d.Glossary {
 		terms, _ := a.lib.store.Dictionary().List(ctx, "")
 		for _, t := range terms {
@@ -350,34 +440,33 @@ func (a *app) meetingCorrect(id string) {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
-		err := a.meetMgr.CorrectTranscript(ctx, id)
-		if err == nil {
-			err = a.meetMgr.GenerateMeetingSummary(ctx, id)
-		}
+		err := a.meetMgr.CorrectAndSummarize(ctx, id)
 		a.post(func() {
 			if err != nil {
 				a.toast(i18n.T("Could not correct the transcript: %v", err))
 				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityWarning, Message: "correct: " + err.Error()})
 			}
 			if n.detail != nil && n.detail.id == id {
-				a.openMeetingDetail(id)
+				a.showMeetingDetail(id)
 			}
 			a.loadMeetings()
 		})
 	})
 }
 
-func (a *app) meetingSetMode(mode meeting.Mode) {
-	if a.meetMgr == nil || a.meetSnap.ID == "" {
-		return
-	}
-	id, mode := a.meetSnap.ID, mode
+// meetingSetMode changes what the meeting records; done hears how it went.
+func (a *app) meetingSetMode(mode meeting.Mode, done func(err error)) {
+	id := a.meetSnap.ID
 	a.async(func() {
-		if err := a.meetMgr.SetMode(context.Background(), id, mode); err != nil {
-			a.post(func() {
-				a.meetingFailed("mode", i18n.T("Could not change the meeting mode: %v", err), err)
-			})
-		}
+		err := a.meetMgr.SetMode(context.Background(), id, mode)
+		a.post(func() {
+			if err != nil {
+				a.showNotice(sessionNotice{text: meetingStartProblem(err), action: meetingStartAction(err)})
+				a.meetingLog(core.SeverityWarning, "mode: "+err.Error())
+			}
+			done(err)
+			a.syncMeetingOverlay()
+		})
 	})
 }
 
@@ -386,12 +475,19 @@ func (a *app) meetingDiscard() {
 		return
 	}
 	id := a.meetSnap.ID
+	repo := a.lib.store.Meetings()
 	a.async(func() {
+		mt, _, _ := repo.Meeting(context.Background(), id) // its context, before the row goes
 		if err := a.meetMgr.Discard(context.Background(), id); err != nil {
 			a.post(func() {
 				a.meetingFailed("discard", i18n.T("Could not discard the meeting: %v", err), err)
 			})
+			return
 		}
+		a.post(func() {
+			a.restoreNextMeetingContext(mt.Context)
+			a.cardSays(i18n.T("Meeting discarded"))
+		})
 	})
 }
 

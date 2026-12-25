@@ -32,6 +32,9 @@ final class HotkeyTap: @unchecked Sendable {
     private var runLoop: CFRunLoop?
     private var timer: CFRunLoopTimer?
     private var retry: DispatchSourceTimer?
+    /// hotkey.pause: while a shortcut is recorded, nothing fires. It is the
+    /// gate, not the tap's state: it holds over a tap made anew.
+    private var gate = HotkeyPause()
     private var events = 0
     private var disabledByTimeout = 0
     private var maxCallbackMicros: Double = 0
@@ -63,6 +66,48 @@ final class HotkeyTap: @unchecked Sendable {
             }
         }
         return status()
+    }
+
+    /// hotkey.pause: while paused every event passes and none fires,
+    /// whichever tap macOS asks first. Resuming waits until no key, modifier
+    /// or button is down: what ended the recording starts nothing.
+    func pause(_ p: HotkeyPauseParams) {
+        let (changed, waits): (Bool, Int?) = lock.withLock {
+            guard gate.apply(p) else { return (false, nil) }
+            recognizer.reset()
+            return (true, p.paused ? nil : gate.turn)
+        }
+        if changed { armTimer(nil) }
+        if let waits { resumeWhenReleased(waits, tries: 0) }
+    }
+
+    private func resumeWhenReleased(_ turn: Int, tries: Int) {
+        // A key macOS says is down for 10 s is one whose release it lost.
+        let clear = tries >= 500 || !keysHeld()
+        let again = lock.withLock { () -> Bool in
+            guard gate.turn == turn else { return false } // paused again, or resumed anew
+            guard clear else { return true }
+            gate.resume(turn)
+            recognizer.reset()
+            return false
+        }
+        if again {
+            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in
+                self?.resumeWhenReleased(turn, tries: tries + 1)
+            }
+        }
+    }
+
+    /// Whether a key, modifier or mouse button is physically down (the
+    /// recording's tap swallows key downs, which the session never sees);
+    /// tests replace it.
+    var keysHeld: () -> Bool = {
+        let state = CGEventSourceStateID.hidSystemState
+        let mods: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand, .maskSecondaryFn]
+        if !CGEventSource.flagsState(state).intersection(mods).isEmpty { return true }
+        // 57 is Caps Lock, whose lock is no key held.
+        if (0..<128).contains(where: { $0 != 57 && CGEventSource.keyState(state, key: CGKeyCode($0)) }) { return true }
+        return (2..<32).contains { n in CGMouseButton(rawValue: UInt32(n)).map { CGEventSource.buttonState(state, button: $0) } ?? false }
     }
 
     func status() -> HotkeyStatus {
@@ -214,7 +259,7 @@ final class HotkeyTap: @unchecked Sendable {
     var installTap: (() -> Void)?
 
     /// The tap callback: true swallows the event.
-    private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
+    func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         let start = monotonicMs()
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             lock.withLock {
@@ -240,7 +285,7 @@ final class HotkeyTap: @unchecked Sendable {
     func decide(_ input: KeyInput, injected: Bool = false) -> Bool {
         let (fired, swallow, deadline, generation): ([HotkeyEvent], Bool, Double?, Int) = lock.withLock {
             events += 1
-            if injected { return ([], false, nil, recognizer.config.generation) }
+            if injected || gate.paused { return ([], false, nil, recognizer.config.generation) }
             let r = recognizer.handle(input, hasMarkedText: { front.hasMarkedText() })
             return (r.events, r.swallow, recognizer.nextDeadline, recognizer.config.generation)
         }
@@ -254,7 +299,7 @@ final class HotkeyTap: @unchecked Sendable {
     /// here, with the generation read in the same lock hold as the tick.
     func tick() {
         let (fired, next, generation): ([HotkeyEvent], Double?, Int) = lock.withLock {
-            let f = recognizer.tick(now: monotonicMs())
+            let f = gate.paused ? [] : recognizer.tick(now: monotonicMs())
             return (f, recognizer.nextDeadline, recognizer.config.generation)
         }
         decided?()

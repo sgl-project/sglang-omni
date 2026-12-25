@@ -4,113 +4,147 @@ package main
 // room, opening the folders, moving the data folder and the reset tiers.
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 type settingsStorageLocalUI struct {
-	resetAsk  string // "settings" | "everything" | "import": the confirmation shown
-	resetText string // typed confirmation
+	transferPassword string
+	resetAsk         string // the confirmation shown
+	libraryKeys      bool
+	resetText        string // typed confirmation
+	open             string // the row whose part shows: "data", "models", "library"
 }
 
-// storageSettings is Settings → Storage.
-func storageSettings(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, local *settingsStorageLocalUI) {
+func storageSettings(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, local *settingsStorageLocalUI, clearHistory func()) {
 	t := c.Theme()
-	muted := func(s string) { ui.Text(c, s).FontSize(px(t, fsCaption)).TextColor(t.TextMuted) }
-	open := func(key, dir string) {
-		if dir != "" && state.CanOpen && ui.Button(c.Key(key), i18n.T("Open")).Clicked() {
+	open := func(key, title, dir string) {
+		if dir != "" && state.CanOpen && ghostButton(c.Key(key), i18n.T("Open")).Label(i18n.T("Open")+" "+title).Clicked() {
 			actions.openStorageFolder(dir)
 		}
 	}
-
-	sectionTitle(c, i18n.T("Data folder"))
-	settingRow(c, "st-data", state.DataPath, i18n.T("Your history and its recordings, your dictionary and the database."), func() {
-		open("st-open-data", state.DataDirectory)
-		if ui.Button(c.Key("st-move"), i18n.T("Move…")).Disabled(state.Moving).Clicked() {
-			actions.chooseStorageDataFolder()
+	transfers, canTransfer := actions.(settingsTransferActions)
+	if canTransfer && state.Transfer != nil && state.Transfer.Expanded {
+		transferSettings(c, state.Transfer, transfers, local)
+		return
+	}
+	for _, notice := range []struct{ key, title, note, action string }{
+		{"st-prev", i18n.T("The previous data folder is still there"), state.PreviousPath, i18n.T("Remove it")},
+		{"st-failed", i18n.T("The last move failed"), state.FailedMove, i18n.T("Dismiss")},
+		{"st-move-error", i18n.T("The data folder can’t move there"), state.MoveError, ""},
+	} {
+		if notice.note == "" {
+			continue
 		}
-	})
-	if state.RecordingsPath != "" {
-		// Recordings kept elsewhere (history_settings.go).
-		settingRowNote(c, "st-audio", i18n.T("Recordings folder"), state.RecordingsPath, func() {
-			if ui.Button(c.Key("st-audio-settings"), i18n.T("History settings…")).Clicked() {
-				actions.showHistorySettings()
+		pageNotice(c, notice.key, noticeWarn, notice.title, notice.note, func() {
+			if notice.action != "" && ui.Button(c.Key(notice.key+"-ok"), notice.action).Clicked() {
+				if notice.key == "st-prev" {
+					actions.removePrevious()
+				} else {
+					actions.dismissMoveFailure()
+				}
 			}
 		})
 	}
-	if state.PreviousPath != "" {
-		settingRowNote(c, "st-prev", i18n.T("The previous data folder is still there"), state.PreviousPath, func() {
-			if ui.Button(c.Key("st-prev-rm"), i18n.T("Remove it")).Clicked() {
-				actions.removePrevious()
-			}
-		})
-	}
-	if state.FailedMove != "" {
-		settingRowNote(c, "st-failed", i18n.T("The last move failed"), state.FailedMove, func() {
-			if ui.Button(c.Key("st-failed-ok"), i18n.T("Dismiss")).Clicked() {
-				actions.dismissMoveFailure()
-			}
-		})
-	}
-	if state.MoveError != "" {
-		ui.Text(c, state.MoveError).FontSize(px(t, fsCaption)).TextColor(t.Danger)
-	}
-
-	sectionTitle(c, i18n.T("Another Mac"))
-	settingRow(c, "st-export", i18n.T("Export library"), i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Recordings, models and API keys stay on this Mac."), func() {
-		if ui.Button(c.Key("st-export"), i18n.T("Export…")).Clicked() {
-			actions.exportLibrary()
+	settingGroup(c, i18n.Platform("On this Mac", "On this PC"), func() {
+		size, free := i18n.T("Measuring…"), ""
+		if state.Report != nil {
+			size, free = state.Report.DataSize, i18n.T("%s free on its disk", state.Report.FreeSize)
+		}
+		settingRowNote(c, "st-space", i18n.T("Space used"), free, func() { caption(c, size) })
+		title := i18n.T("Data folder")
+		navRow(c, "st-data", title, "", state.DataPath, func() { local.toggle("data") })
+		if local.shows("data", title) {
+			groupBlock(c, func() {
+				ui.Row(c).Gap(px(t, sp2)).Children(func() {
+					open("st-open-data", title, state.DataDirectory)
+					if ui.Button(c.Key("st-move"), i18n.T("Move…")).Disabled(state.Moving).Clicked() {
+						actions.chooseStorageDataFolder()
+					}
+				})
+			})
+		}
+		recordings := state.RecordingsPath
+		if recordings == "" {
+			recordings = i18n.T("In the data folder")
+		}
+		navRow(c, "st-audio", i18n.T("Recordings"), "", recordings, actions.showHistorySettings)
+		modelFolderRows(c, state, actions, local, open)
+		networkRows(c, state.Network, actions)
+	})
+	settingGroup(c, i18n.Platform("Another Mac", "Another PC"), func() {
+		title := i18n.T("Library")
+		navRow(c, "st-library", title, i18n.T("Your settings, history, meetings, dictionary and snippets in one file. Not encrypted"), "", func() { local.toggle("library") })
+		if local.shows("library", title) {
+			groupBlock(c, func() {
+				ui.Row(c).Gap(px(t, sp2)).Children(func() {
+					if ui.Button(c.Key("st-export"), i18n.T("Export…")).Label(i18n.T("Export library")).Clicked() {
+						local.resetAsk, local.libraryKeys = "export", false
+					}
+					if ui.Button(c.Key("st-import"), i18n.T("Import…")).Label(i18n.T("Import library")).Clicked() {
+						local.resetAsk, local.libraryKeys = "import", false
+					}
+				})
+			})
+		}
+		if canTransfer {
+			transferSettings(c, state.Transfer, transfers, local)
 		}
 	})
-	settingRow(c, "st-import", i18n.T("Import library"), i18n.T("Replaces this Mac's library with the file's, then restarts."), func() {
-		if ui.Button(c.Key("st-import"), i18n.T("Import…")).Clicked() {
-			local.resetAsk = "import"
-		}
-	})
-
-	modelFolderRows(c, state, actions, open)
-
-	sectionTitle(c, i18n.T("What takes up space"))
-	if state.Report == nil {
-		ui.Row(c).Gap(px(t, sp2)).Children(func() {
-			ui.Spinner(c)
-			muted(i18n.T("Measuring…"))
+	settingGroup(c, "", func() {
+		clearHistory()
+		settingRow(c, "st-reset", i18n.T("Reset Voxt"), i18n.T("The look, all settings, or everything"), func() {
+			ui.Button(c.Key("st-reset"), i18n.T("Reset Voxt…")).TextColor(t.Danger).Disabled(state.Erasing).Menu(func(m *ui.Menu) {
+				if m.Item(i18n.T("The look")).Chosen() {
+					actions.resetLook()
+				}
+				if m.Item(i18n.T("All settings…")).Chosen() {
+					local.resetAsk = "settings"
+				}
+				if m.Item(i18n.T("Everything…")).Chosen() {
+					actions.askErase()
+				}
+			})
 		})
-	} else {
-		muted(i18n.T("Data folder: %s · free on its disk: %s", state.Report.DataSize, state.Report.FreeSize))
-		ui.Grid(c.Key("st-cats")).ColumnTracks(ui.Fr(1), ui.Fixed(px(t, 90)), ui.Fixed(px(t, 80))).GapX(px(t, sp3)).GapY(px(t, 6)).AlignItems(ui.Center).Children(func() {
-			for _, category := range state.Report.Categories {
-				ui.Text(c, category.Title)
-				ui.Text(c, category.Size).TextColor(t.TextMuted).TextAlign(ui.End)
-				ui.Row(c.Key("cat-" + category.ID)).Children(func() { open("open", category.Directory) })
-			}
-		})
-	}
-
-	sectionTitle(c, i18n.T("Reset"))
-	settingRow(c, "st-reset-look", i18n.T("Reset the look"), i18n.T("Theme, size, sidebar and language."), func() {
-		if ui.Button(c.Key("st-reset-look"), i18n.T("Reset")).Clicked() {
-			actions.resetLook()
-		}
-	})
-	settingRow(c, "st-reset-settings", i18n.T("Reset all settings"), i18n.T("Every setting goes back to its default. Your history and dictionary stay."), func() {
-		if ui.Button(c.Key("st-reset-settings"), i18n.T("Reset…")).Clicked() {
-			local.resetAsk = "settings"
-		}
-	})
-	settingRow(c, "st-erase", i18n.T("Erase everything"), i18n.T("Deletes all your data and settings, then restarts Voxt from scratch."), func() {
-		if ui.Button(c.Key("st-erase"), i18n.T("Erase…")).Disabled(state.Erasing).Clicked() {
-			actions.askErase()
-		}
 	})
 	storageDialogs(c, state, actions, local)
+}
+
+// toggle opens or folds the row id's part, one at a time.
+func (local *settingsStorageLocalUI) toggle(id string) {
+	if local.open == id {
+		id = ""
+	}
+	local.open = id
+}
+
+// shows reports whether the part of the row id, named title, is open.
+func (local *settingsStorageLocalUI) shows(id, title string) bool {
+	return local.open == id && settingsTextMatches(settingsSearchQuery, title)
+}
+
+// networkRows are how models are downloaded.
+func networkRows(c *ui.Context, state settingsStorageNetworkViewState, actions settingsStorageActions) {
+	t := c.Theme()
+	pick := func(key, title, note string, options []string, selected int, choose func(int)) {
+		settingRowNote(c, key, title, note, func() {
+			value := options[selected]
+			if ui.Select(c.Key(key+"-select"), &value, options).Label(title).Width(px(t, 200)).Shrink(1).MinWidth(px(t, 140)).Changed() {
+				choose(slices.Index(options, value))
+			}
+		})
+	}
+	pick("st-proxy", i18n.T("Proxy"), state.ProxyNote, []string{i18n.T("Automatic"), i18n.T("No proxy"), i18n.T("Custom…")}, state.Proxy, actions.setProxyMode)
+	pick("st-source", i18n.T("Download models from"), state.SourceNote, state.SourceLabels, state.Source, actions.setDownloadSource)
 }
 
 // storageDialogs are the confirmations and the move's progress.
 func storageDialogs(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, local *settingsStorageLocalUI) {
 	t := c.Theme()
 	open := local.resetAsk == "settings"
-	ui.Modal(c.Key("st-ask-settings"), &open, func() {
+	modal(c.Key("st-ask-settings"), &open, func() {
 		ui.Text(c, i18n.T("Reset all settings?")).Bold()
 		ui.Text(c, i18n.T("Every setting goes back to its default. Your history and dictionary stay.")).Width(px(t, 380))
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
@@ -126,34 +160,59 @@ func storageDialogs(c *ui.Context, state settingsStorageViewState, actions setti
 	if !open && local.resetAsk == "settings" {
 		local.resetAsk = ""
 	}
+	exportOpen := local.resetAsk == "export"
+	modal(c.Key("st-ask-export"), &exportOpen, func() {
+		ui.Text(c, i18n.T("Export library")).Bold()
+		ui.Text(c, i18n.T("The file includes your history and meetings. It is not encrypted.")).Width(px(t, 380))
+		checkbox(c.Key("st-export-keys"), &local.libraryKeys, i18n.T("Include API keys"))
+		if local.libraryKeys {
+			ui.Text(c, i18n.T("Anyone with this file can read and use your API keys at your expense. Send it only to your own devices and delete it after import.")).Width(px(t, 380)).TextColor(t.Danger)
+		}
+		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
+			if ui.Button(c.Key("st-export-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
+				exportOpen = false
+			}
+			if ui.Button(c.Key("st-export-ok"), i18n.T("Choose location…")).Clicked() {
+				exportOpen = false
+				actions.exportLibrary(local.libraryKeys)
+			}
+		})
+	})
+	if !exportOpen && local.resetAsk == "export" {
+		local.resetAsk, local.libraryKeys = "", false
+	}
 	importOpen := local.resetAsk == "import"
-	ui.Modal(c.Key("st-ask-import"), &importOpen, func() {
+	modal(c.Key("st-ask-import"), &importOpen, func() {
 		ui.Text(c, i18n.T("Import a library?")).Bold()
-		ui.Text(c, i18n.T("Voxt restarts with the file's settings, history, meetings, dictionary and snippets in place of this Mac's. This Mac's library is kept in the data folder as %s.", state.ImportKeptName)).Width(px(t, 380))
+		ui.Text(c, i18n.T("Voxt will restart and replace your history, meetings, dictionary, snippets and shared settings. Your current library will stay in the data folder as %s.", state.ImportKeptName)).Width(px(t, 380))
+		checkbox(c.Key("st-import-keys"), &local.libraryKeys, i18n.T("Add missing API keys to this Mac’s Keychain"))
+		if local.libraryKeys {
+			ui.Text(c, i18n.T("Only services set up on this device with the same address can receive keys.")).Width(px(t, 380))
+		}
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("st-import-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {
-				local.resetAsk = ""
+				importOpen = false
 			}
 			if ui.Button(c.Key("st-import-ok"), i18n.T("Choose file…")).Clicked() {
-				local.resetAsk = ""
-				actions.importLibrary()
+				importOpen = false
+				actions.importLibrary(local.libraryKeys)
 			}
 		})
 	})
 	if !importOpen && local.resetAsk == "import" {
-		local.resetAsk = ""
+		local.resetAsk, local.libraryKeys = "", false
 	}
 	eraseDialog(c, state, actions, local)
 	modelMoveDialog(c, state, actions)
 	moving := state.Moving
 	ui.DialogBase(c.Key("st-moving"), &moving, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.3))
-		panel.Width(px(t, 440)).Radius(px(t, radiusCard)).Background(t.Background).Border(1, t.Border).Padding(px(t, sp5)).Label(i18n.T("Moving the data folder"))
+		panel.Width(px(t, 440)).Radius(px(t, radiusCard)).Background(tok(t).PopWindow).Border(hairline, tok(t).PopLine).Padding(px(t, sp5)).Label(i18n.T("Moving the data folder"))
 		ui.Column(c).Gap(px(t, 10)).Children(func() {
 			ui.Text(c, i18n.T("Moving the data folder")).Bold()
 			ui.Text(c, i18n.T("Copying to %s. Once the copy is checked, Voxt restarts to finish the move.", state.MovePath)).FontSize(px(t, fsCaption))
 			ui.Progress(c, state.MoveProgress)
-			ui.Text(c, state.MoveProgressText).FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
+			ui.Text(c, state.MoveProgressText).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2)
 			ui.Row(c).Justify(ui.End).Children(func() {
 				if ui.Button(c.Key("st-move-cancel"), i18n.T("Cancel")).Disabled(!state.CanCancelMove).Clicked() {
 					actions.cancelStorageDataMove()

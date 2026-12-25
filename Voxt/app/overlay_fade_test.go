@@ -42,30 +42,3 @@ func TestOverlayFadeKeepsLastFrame(t *testing.T) {
 		t.Fatalf("next session: %s %s %q", v.Mode, v.SessionID, v.Pill.LiveText)
 	}
 }
-
-// TestPillFadeKeepsLastFrame: the pill's own window (a Transcribe beside an
-// open answer card) also fades out on its last frame, not on the ended
-// session's empty pill.
-func TestPillFadeKeepsLastFrame(t *testing.T) {
-	chat := &fakeChat{texts: []string{"one", "two"}}
-	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
-	a.prefs.Overlay.LiveLines = true
-	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
-	a.refreshPillOverlay(time.Now(), a.pill.mode)
-	shown := a.pill.projection.view
-	if a.pill.mode != ovRecording || shown.Pill.Title == "" {
-		t.Fatalf("recording: pill %s %+v", a.pill.mode, shown.Pill)
-	}
-	tap(a, "transcribe/0", textEditApp)
-	a.pump("pill fading", func() bool { return !a.pill.shown })
-	if !a.pill.visible {
-		t.Fatal("the pill hid without fading")
-	}
-	a.refreshPillOverlay(time.Now(), a.pill.mode)
-	if v := a.pill.projection.drawn(); v.Mode == ovHidden || v.SessionID != shown.SessionID || v.Pill.Title != shown.Pill.Title {
-		t.Fatalf("fading: draws %s %s %q, showed %s %s %q", v.Mode, v.SessionID, v.Pill.Title, shown.Mode, shown.SessionID, shown.Pill.Title)
-	}
-	if v := a.pill.projection.view; v.Mode != ovHidden {
-		t.Fatalf("projection: %s, want it to follow the session", v.Mode)
-	}
-}

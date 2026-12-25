@@ -115,8 +115,11 @@ func TestParseVersion(t *testing.T) {
 			t.Errorf("%q parsed", s)
 		}
 	}
-	if !checksReleases(false, "2.0.3") || !checksReleases(false, "2.0.4-beta.1") || !checksReleases(false, "2.0.4-beta.20261111.120") || checksReleases(true, "2.0.3") || checksReleases(false, "0.0.0-dev") {
+	if !checksReleases("darwin", false, "2.0.3") || !checksReleases("darwin", false, "2.0.4-beta.1") || !checksReleases("darwin", false, "2.0.4-beta.20261111.120") || checksReleases("darwin", true, "2.0.3") || checksReleases("darwin", false, "0.0.0-dev") {
 		t.Error("checksReleases")
+	}
+	if checksReleases("windows", false, "2.2.1-beta.20261210.8") || checksReleases("windows", false, "2.2.0") {
+		t.Error("Windows builds must skip the macOS GitHub release check")
 	}
 }
 
@@ -217,7 +220,7 @@ func TestReleaseCheckMergeBetas(t *testing.T) {
 		t.Errorf("release, betas on: %+v %v", rel, newer)
 	}
 	running := "2.0.4-beta.20261111.120"
-	if !checksReleases(false, running) || !(settings.Updates{}).BetaOn(running) {
+	if !checksReleases("darwin", false, running) || !(settings.Updates{}).BetaOn(running) {
 		t.Fatal("a beta does not check for betas")
 	}
 	if rel, newer := check(running, true); !newer || rel.Version != "2.0.4-beta.20261112.3" {
@@ -267,7 +270,7 @@ func TestReleaseDialog(t *testing.T) {
 
 	// Checking: the answer waits.
 	q := queuePosts(a)
-	click(t, tt, "Check for Updates…")
+	click(t, tt, "Check now")
 	if !has(tt, "Checking for updates…") || !has(tt, "Cancel") {
 		t.Fatalf("checking: %q", firstTexts(tt))
 	}
@@ -460,7 +463,7 @@ func (s *ghServer) url() string {
 
 func releaseAboutDiagnostic(t *testing.T, a *app, tt *ui.Tester, stage string) {
 	t.Helper()
-	switchRect, _ := tt.Find("Check for updates automatically")
+	switchRect, _ := tt.Find("Check for updates every day")
 	t.Logf("%s: texts=%q updKnown=%v updLoading=%v updPrefs=%+v settings=%+v settingsOpen=%v path=%q relOpen=%v autoCheck=%v switch=%+v", stage,
 		tt.Texts(), a.updKnown, a.updLoading, a.updPrefs, a.settings.Get().Updates, a.settingsOpen, a.shownPath(), a.updUI.relOpen, a.updUI.autoCheck, switchRect)
 }
@@ -473,15 +476,15 @@ func TestReleaseAbout(t *testing.T) {
 	srv := &ghServer{list: todayReleases}
 	a, tt := newReleaseApp(t, srv)
 	a.navigate("/settings/about")
-	for _, s := range []string{"Check for updates", "Not checked yet.", "Check automatically", "Once a day. An Update button shows when a new version is out.", "Beta updates"} {
+	for _, s := range []string{"Check now", "Not checked yet.", "Check for updates every day", "Get beta versions"} {
 		if !has(tt, s) {
 			t.Errorf("about lacks %q: %q", s, firstTexts(tt))
 		}
 	}
-	if !hasPrefix(tt, "Voxt does not install updates itself") || has(tt, "Install updates automatically") || has(tt, "This version does not update automatically.") {
+	if !hasPrefix(tt, "Voxt does not install updates itself") || has(tt, "Install updates without asking") || has(tt, "This version does not update automatically.") {
 		t.Errorf("about: %q", firstTexts(tt))
 	}
-	click(t, tt, "Check for Updates…")
+	click(t, tt, "Check now")
 	click(t, tt, "Done")
 	if !hasPrefix(tt, "Last checked") || has(tt, "Not checked yet.") {
 		t.Errorf("last check: %q", firstTexts(tt))
@@ -489,8 +492,8 @@ func TestReleaseAbout(t *testing.T) {
 	// A larger interface scale puts this switch below the fold. Scroll to
 	// it so the click changes the setting instead of dismissing the dialog.
 	a.prefs.Appearance.Scale = 1.25
-	see(t, tt, "Check for updates automatically")
-	click(t, tt, "Check for updates automatically")
+	see(t, tt, "Check for updates every day")
+	clickControl(t, tt, "Check for updates every day")
 	if !a.settings.Get().Updates.NoAutoCheck {
 		releaseAboutDiagnostic(t, a, tt, "automatic check")
 		t.Error("the switch did not turn the check off")
@@ -499,7 +502,7 @@ func TestReleaseAbout(t *testing.T) {
 		releaseAboutDiagnostic(t, a, tt, "beta row")
 	}
 	see(t, tt, "Get beta versions")
-	click(t, tt, "Get beta versions")
+	clickControl(t, tt, "Get beta versions")
 	if r := a.releases(); !r.pre {
 		t.Error("beta updates not applied")
 	}

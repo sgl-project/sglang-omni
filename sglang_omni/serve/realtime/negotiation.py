@@ -42,6 +42,12 @@ def admission_fields(
         admission_config.pop("instructions", None)
     else:
         pass
+    # Node options change the way instructions do: through the graph's configure.
+    admission_config.get("sglang", {}).pop("nodes", None)
+    if not admission_config.get("sglang", True):
+        admission_config.pop("sglang", None)
+    else:
+        pass
     if capabilities.supports_sampling_updates:
         extension = admission_config.get("sglang", {})
         extension.pop("sampling", None)
@@ -216,6 +222,17 @@ class SessionNegotiation:
             )
         else:
             pass
+        unsupported_engine = set(extension.get("engine", {})) - set(
+            self.capabilities.engine_options
+        )
+        if unsupported_engine:
+            raise ProtocolError(
+                "not_applicable",
+                f"unsupported engine options: {', '.join(sorted(unsupported_engine))}",
+                "session.sglang.engine",
+            )
+        else:
+            pass
         if "voice" in extension and extension["voice"] not in self.capabilities.voices:
             raise ProtocolError(
                 "not_applicable",
@@ -233,6 +250,17 @@ class SessionNegotiation:
                 )
             else:
                 pass
+        unsupported_avatar = set(extension.get("avatar", {})) - set(
+            self.capabilities.avatar_settings
+        )
+        if unsupported_avatar:
+            raise ProtocolError(
+                "not_applicable",
+                f"unsupported avatar settings: {', '.join(sorted(unsupported_avatar))}",
+                "session.sglang.avatar",
+            )
+        else:
+            pass
         if (
             "max_slice_nums" in extension
             and "image" not in self.capabilities.input_modalities
@@ -249,6 +277,33 @@ class SessionNegotiation:
                 "invalid_request",
                 "slice count exceeds deployment limit",
                 "session.sglang.max_slice_nums",
+            )
+        else:
+            pass
+        stack_frames = extension.get("stack_frames", 1)
+        slice_count = extension.get(
+            "max_slice_nums", self.capabilities.default_max_slice_nums
+        )
+        if (
+            "stack_frames" in extension
+            and "image" not in self.capabilities.input_modalities
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "image input is unavailable",
+                "session.sglang.stack_frames",
+            )
+        elif stack_frames > self.capabilities.max_stack_frames:
+            raise ProtocolError(
+                "invalid_request",
+                "stacked frame count exceeds deployment limit",
+                "session.sglang.stack_frames",
+            )
+        elif stack_frames > 1 and slice_count > self.capabilities.max_stack_slice_nums:
+            raise ProtocolError(
+                "invalid_request",
+                f"stacked frames need max_slice_nums {self.capabilities.max_stack_slice_nums} or lower",
+                "session.sglang.stack_frames",
             )
         else:
             pass
@@ -276,9 +331,13 @@ class SessionNegotiation:
             slice_count = candidate.get("sglang", {}).get(
                 "max_slice_nums", self.capabilities.default_max_slice_nums
             )
-            granted["input_image_format"]["max_frames_per_unit"] = (
-                self.capabilities.image_frames_per_unit[slice_count - 1]
-            )
+            stack_frames = candidate.get("sglang", {}).get("stack_frames", 1)
+            if stack_frames > 1:
+                granted["input_image_format"]["max_frames_per_unit"] = stack_frames
+            else:
+                granted["input_image_format"]["max_frames_per_unit"] = (
+                    self.capabilities.image_frames_per_unit[slice_count - 1]
+                )
         else:
             pass
         granted.update(

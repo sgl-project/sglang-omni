@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -52,6 +53,10 @@ func main() {
 	// app merges the terms it sends.
 	if len(os.Args) > 1 && os.Args[1] == "dictionary" {
 		os.Exit(runDictionaryCLI(os.Args[2:]))
+	}
+	// Settings commands use an explicit library. Confirmed edits take the app lock.
+	if len(os.Args) > 1 && os.Args[1] == "settings" {
+		os.Exit(settingsCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	// The languages VoxtNew is written in, of which MyGo shows one
 	// (showLanguage, settings_locale.go).
@@ -100,7 +105,7 @@ func main() {
 	}
 	// The data folder may have moved (Settings → Storage); a move or an
 	// erase asked for finishes here, before the library opens.
-	dataDir, err := datadir.Resolve(home) // internal/datadir
+	dataDir, libraryKeys, err := datadir.ResolveWithLibraryKeys(home) // internal/datadir
 	if err != nil {
 		showFatal(err)
 		return
@@ -123,12 +128,19 @@ func main() {
 	a.muteJournal = outputJournal(home, cacheDir) // mute_link.go
 	a.connectShell(logDir)                        // shell.go
 	a.connectHelper()                             // helperlink.go
+	if endpoint := os.Getenv(sgliveEnv); endpoint != "" {
+		a.useSGLive(endpoint) // tasks_sglive.go
+		if os.Getenv(sgliveSpeakEnv) == "1" {
+			a.sayAnswer = sayAloud // tasks_sglive_speak.go
+		}
+	}
+	a.recheckTaskTold() // settings_tasks_controller.go
 	mygo.BindAs("TranscriptPreview", transcriptPreviewBridge{a})
 	// A release without an update feed (2.0.x) checks GitHub's releases
 	// (updates_github.go); a development build has no updater: no Check
 	// for Updates…, and About says so.
 	v := mygo.App.Version()
-	switch updates.BuildBackend(mygo.Updater.HasFeed(), checksReleases(mygo.IsDev(), v)) {
+	switch updates.BuildBackend(mygo.Updater.HasFeed(), checksReleases(runtime.GOOS, mygo.IsDev(), v)) {
 	case updates.FeedUpdates:
 		a.upd = pluginUpdates{}
 	case updates.GitHubUpdates:
@@ -145,12 +157,18 @@ func main() {
 	a.applyDock() // tray.go
 
 	mygo.App.WhenReady(func() {
-		a.openWindow()           // shell.go
+		a.openWindow() // shell.go
+		if libraryKeys != nil && len(libraryKeys.Values) > 0 {
+			a.importLibraryKeys(libraryKeys)
+			libraryKeys = nil
+		}
+		a.probeOmniRuntime()     // models_omni.go: the models page warns without one
 		a.systemThemeChanged()   // settings_overlay_controller.go: overlays that follow the system
 		a.applyBeta()            // updates.go: betas or not, before the first check
 		a.loadUpdates()          // updates.go: restore persisted update state for sidebar and tray
 		a.startHelper()          // helperlink.go
 		a.openTray()             // tray.go: the menu bar icon, close to the menu bar
+		a.loadAskDraft()         // rewrite_box_draft.go: what was typed in Ask and not sent
 		a.loadSessions()         // session_keep.go: the sessions of the last run
 		a.applyDock()            // tray.go: in the Dock or not
 		a.connectWindowLife()    // tray.go
@@ -163,6 +181,10 @@ func main() {
 		a.openDictionarySocket() // dictionary_socket.go: `Voxt dictionary import`
 		a.announceURL = announce.URL
 		a.checkAnnouncements() // announcements.go
+		// Resume a saved sync only in builds where the user can stop it.
+		if _, ok := any(&a.settingsStorageLocalUI).(interface{ clearTransferPassword() }); ok {
+			a.loadTransferPreferences()
+		}
 		mygo.App.OnSecondInstance(func([]string, string) { a.post(a.showMainWindow) })
 	})
 	mygo.App.OnQuit(func() {

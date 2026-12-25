@@ -38,6 +38,7 @@ import (
 //	muteState         mute_link.go    the system's output, muted while recording
 //	updateState       updates.go      the updater, an update installed while running
 //	notesState        notes_controller.go   the Notes page
+//	tasksState        tasks_controller.go   the Tasks page: DeepSeek Harness in the background
 //	learnState        learn_link.go   the watch that learns from the user's corrections
 //	historyAccessState history_access_controller.go  other programs reading the history
 //	transcribeSocketState transcribe_socket.go  `Voxt transcribe`'s socket
@@ -50,7 +51,10 @@ import (
 type app struct {
 	win    *mygo.Window // nil in tests
 	toasts []string     // shown by the next build of the view
-	lib    *library
+	// fromSettings is the way back to Settings from a page it led to.
+	fromSettings settingsReturn
+	undos        []undoToast // the same, with a way back
+	lib          *library
 	// postQueue replaces the window's queue in tests that run real
 	// goroutines (the helper's supervisor): they pump it on the test's
 	// goroutine. nil: post runs fn at once (other tests).
@@ -62,9 +66,12 @@ type app struct {
 	// a system or transparent theme (systemThemeChanged).
 	systemDark bool
 	events     // events.go: the observers of sessions and the history
+	// tabHints counts what the pill's "Tab to switch mode" waits for (voice_pill.go).
+	tabHints tabHintCount
 
 	shellState
 	settingsState
+	transferUI transferController
 	helperLink
 	trayState
 	permissionsState
@@ -91,6 +98,9 @@ type app struct {
 	muteState
 	updateState
 	notesState
+	tasksState
+	answerVoice // tasks_sglive_speak.go
+	sgliveState // tasks_sglive.go
 	announcementsState
 	learnState
 	historyAccessState
@@ -114,6 +124,7 @@ func newApp(lib *library, h *helperHost) *app {
 	a.openAudio()           // settings_audio.go
 	a.openHistorySettings() // history_settings_ops.go: the recordings folder, the clean-up
 	a.openDictionary()      // dictionary_suggest.go: the suggestions, for the sidebar's count
+	a.openTasks()           // tasks_store.go: the tasks of earlier runs
 	return a
 }
 
@@ -145,9 +156,15 @@ func (a *app) toast(msg string) {
 	a.toasts = append(a.toasts, msg)
 }
 
+// toastUndo is toast with a way back.
+func (a *app) toastUndo(msg string, undo func()) {
+	a.undos = append(a.undos, undoToast{Text: msg, Undo: undo})
+}
+
 // quit releases what the app holds; it runs in App.OnQuit, before the
 // library closes.
 func (a *app) quit() {
+	a.stopTransferWatch()
 	a.closeHistoryAccess() // history_access.go: the socket goes first
 	a.setVoiceMatching(false)
 	a.closeTranscribeSocket()
@@ -155,9 +172,15 @@ func (a *app) quit() {
 	if a.stopLearning != nil {
 		a.stopLearning() // learn_link.go: no read goes to a helper that stopped
 	}
+	a.rememberAskDraft()
+	a.savingAskDraft()()
 	a.closeSessions() // session_link.go
+	a.closeTasks()    // tasks_controller.go
+	a.silenceAnswer() // tasks_sglive_speak.go
 	a.closeOverlay()  // overlay.go
 	a.closeBoxWindow()
+	a.closeTaskPanel()
+	a.destroyTaskResults()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.destroyMeetingOverlay()
 	a.destroyMeetingAsk()
@@ -167,7 +190,8 @@ func (a *app) quit() {
 	if a.models != nil {
 		a.models.Close() // a download stops; what came is kept
 	}
-	a.closeOmni()   // models_omni.go: the speech models' servers
-	a.closeFamily() // family.go: the runtime file goes
+	a.closeOmni()       // models_omni.go: the speech models' servers
+	a.closeMeetingANE() // meeting_ane.go: voxtnew-ane
+	a.closeFamily()     // family.go: the runtime file goes
 	a.closeShell()
 }

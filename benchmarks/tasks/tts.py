@@ -157,10 +157,10 @@ def save_wer_results(
 class SeedttsSimilarityConfig(Protocol):
     """Subset of config fields the shared speaker-similarity pipeline reads.
 
-    Both :class:`OmniSeedttsBenchmarkConfig` and
-    :class:`TtsSeedttsBenchmarkConfig` satisfy this protocol via their
-    dataclass fields; entry-point parsers default ``similarity_checkpoint``
-    to ``None`` when the user does not pass ``--similarity-checkpoint``.
+    Both OmniSeedttsBenchmarkConfig and
+    TtsSeedttsBenchmarkConfig satisfy this protocol via their
+    dataclass fields; entry-point parsers default similarity_checkpoint
+    to None when the user does not pass --similarity-checkpoint.
     """
 
     model: str
@@ -479,7 +479,7 @@ def run_seedtts_utmos(
 
 
 class ServerEndpointConfig(Protocol):
-    """Subset used by :func:`build_base_url` to resolve a server endpoint."""
+    """Subset used by build_base_url to resolve a server endpoint."""
 
     base_url: str | None
     host: str
@@ -489,8 +489,8 @@ class ServerEndpointConfig(Protocol):
 class SeedttsTranscribeConfig(Protocol):
     """Subset of config fields the shared transcribe pipeline reads.
 
-    Kept narrow on purpose: ``run_seedtts_transcribe`` does not touch any
-    server fields, so callers whose configs lack ``host``/``port`` can still
+    Kept narrow on purpose: run_seedtts_transcribe does not touch any
+    server fields, so callers whose configs lack host/port can still
     satisfy this Protocol.
     """
 
@@ -605,13 +605,13 @@ def run_seedtts_transcribe(
     """Transcribe saved audio, compute WER + ASR-speed metrics, and persist them.
 
     Shared pipeline used by both Qwen3-Omni and S2-Pro seed-tts-eval benchmarks.
-    The caller-specific ``wer_config`` dict is embedded in ``wer_results.json``
+    The caller-specific wer_config dict is embedded in wer_results.json
     to preserve backward-compatible fields.
 
     Returns a dict with keys:
-        - ``wer_summary``: corpus-level WER metrics (see :func:`calculate_wer_metrics`)
-        - ``asr_speed``:   ASR transcription latency/throughput metrics
-        - ``per_sample``:  list[SampleOutput] with per-sample details
+        - wer_summary: corpus-level WER metrics (see calculate_wer_metrics)
+        - asr_speed:   ASR transcription latency/throughput metrics
+        - per_sample:  list[SampleOutput] with per-sample details
     """
     generated_path = os.path.join(config.output_dir, "generated.json")
     with open(generated_path) as f:
@@ -1349,6 +1349,7 @@ def _collect_chat_streaming_audio(
     chunk_times_out: list[float] | None = None,
     text_first_time_holder: list[float] | None = None,
 ) -> tuple[int, int, int] | None:
+    received_at_s = time.perf_counter()
     event = parse_sse_event(line)
     if event is None:
         return pcm_format
@@ -1368,29 +1369,43 @@ def _collect_chat_streaming_audio(
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             continue
-        if text_first_time_holder is not None and not text_first_time_holder:
-            content = delta.get("content")
-            if isinstance(content, str) and content:
-                text_first_time_holder.append(time.perf_counter())
+        content = delta.get("content")
         audio = delta.get("audio")
-        if not isinstance(audio, dict) or not audio.get("data"):
+        has_audio_field = isinstance(audio, dict) and bool(audio.get("data"))
+        content_is_audio = event.get("modality") == "audio" or isinstance(
+            choice.get("audio_metadata"), dict
+        )
+        if (
+            text_first_time_holder is not None
+            and not text_first_time_holder
+            and isinstance(content, str)
+            and content
+            and not content_is_audio
+        ):
+            text_first_time_holder.append(received_at_s)
+        if has_audio_field:
+            encoded_audio = audio["data"]
+        elif content_is_audio and isinstance(content, str) and content:
+            encoded_audio = content
+        else:
             continue
         try:
-            chunk_bytes = base64.b64decode(audio["data"])
-            if len(chunk_bytes) <= WAV_HEADER_SIZE:
-                continue
+            chunk_bytes = base64.b64decode(encoded_audio, validate=not has_audio_field)
             with io.BytesIO(chunk_bytes) as buf:
                 with wave.open(buf, "rb") as wf:
-                    pcm_chunks.append(wf.readframes(wf.getnframes()))
+                    pcm_bytes = wf.readframes(wf.getnframes())
+                    if not pcm_bytes:
+                        continue
+                    pcm_chunks.append(pcm_bytes)
                     if chunk_times_out is not None:
-                        chunk_times_out.append(time.perf_counter())
+                        chunk_times_out.append(received_at_s)
                     if pcm_format is None:
                         pcm_format = (
                             wf.getframerate(),
                             wf.getnchannels(),
                             wf.getsampwidth(),
                         )
-        except (binascii.Error, wave.Error, EOFError) as exc:
+        except (binascii.Error, ValueError, wave.Error, EOFError) as exc:
             logger.debug(f"Skipping malformed chat streaming audio chunk: {exc}")
     return pcm_format
 

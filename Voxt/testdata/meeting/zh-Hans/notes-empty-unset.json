@@ -1,0 +1,37 @@
+{
+  "name": "notes-empty-unset",
+  "kind": "notes",
+  "notes": {
+    "read": true,
+    "loading": false,
+    "error": "",
+    "count_label": "",
+    "rows": [],
+    "edit": {
+      "id": "",
+      "draft": "",
+      "saving": false
+    },
+    "shortcut": {
+      "page_hint": "在任意应用里说出想法，Voxt 会记到这里",
+      "keys": "",
+      "problems": null,
+      "problem_codes": null,
+      "system_codes": null,
+      "empty_hint": "选一个键，开始记笔记"
+    },
+    "key_notice": {
+      "text": "“笔记”还没有快捷键。选一个，就能在任意应用里记笔记",
+      "key": {
+        "id": "note/0",
+        "label": "笔记",
+        "text": "选一个键"
+      }
+    },
+    "empty_key": {
+      "id": "note/0",
+      "label": "笔记",
+      "text": "选一个键"
+    }
+  }
+}

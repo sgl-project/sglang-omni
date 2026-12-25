@@ -15,6 +15,10 @@ func driveSessionFixture(t *testing.T, scenario sessionFixtureScenario, locale s
 	a, _, _ := newTestApp(t)
 	i18n.SetLocale(locale)
 	a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines = false, false
+	if scenario.name == "card-rewrite" {
+		a.prefs.Features.TasksOn = true
+		a.tasks.found = true
+	}
 	switch scenario.source {
 	case sessionFixtureBenchmark:
 		recipe := sessionOverlayBenchmarkStates(a, meetingFixtureNow)[scenario.benchmarkIndex]
@@ -93,7 +97,7 @@ func sessionFixtureMenu(a *app, kind, locale string) *sessionMenuViewState {
 	local := a.answer.ui
 	defer func() { a.answer.ui = local }()
 	a.answer.ui.langOpen = true
-	a.answer.ui.thinkMenu = kind == sessionMenuCardThinking
+	a.answer.ui.thinkMenu = kind == sessionMenuCardThinking || kind == sessionMenuPillThinking
 	a.answer.ui.pillMenu = kind == sessionMenuPillThinking
 	input, provider := a.sessionMenuProjectionInput()
 	if kind != sessionMenuLanguage {

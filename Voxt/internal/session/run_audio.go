@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -44,23 +46,21 @@ func SpeechHints(s settings.Settings, terms []store.Term) []string {
 // speech context on the Speech models page, then the active remote
 // service's recognition prompt template when the session uses one.
 func (r *run) speechContext() string {
-	global := strings.TrimSpace(r.settings.Dictionary.SpeechContext)
-	tpl := r.remoteRecognitionPrompt()
-	main := MainLanguage(r.settings, r.m.cfg.Locale())
-	return asr.BuildSpeechPrompt(global, tpl, main, r.settings.General.OtherLanguages, r.hints())
+	return SpeechContext(r.settings, r.m.cfg.Locale(), r.svc.ASRInfo.ID, r.hints())
 }
 
-func (r *run) remoteRecognitionPrompt() string {
-	id := strings.TrimSpace(r.svc.ASRInfo.ID)
-	if id == "" {
-		return ""
-	}
-	for _, p := range r.settings.Providers.ASR {
-		if p.ID == id {
-			return p.RecognitionPrompt
+// SpeechContext applies the same global context and provider template to
+// ordinary dictation, meeting tracks and subtitles.
+func SpeechContext(s settings.Settings, locale, id string, hints []string) string {
+	id = strings.TrimSpace(id)
+	var tpl string
+	for _, p := range s.Providers.ASR {
+		if id != "" && p.ID == id {
+			tpl = p.RecognitionPrompt
+			break
 		}
 	}
-	return ""
+	return asr.BuildSpeechPrompt(strings.TrimSpace(s.Dictionary.SpeechContext), tpl, MainLanguage(s, locale), s.General.OtherLanguages, hints)
 }
 
 func (r *run) speechLang() string {
@@ -177,7 +177,8 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 				}
 				if gate != nil {
 					r.noteGate(gate)
-					if !gate.Open() {
+					// A gate opened by MaxHoldMS alone is silent too: silence can echo the speech context.
+					if !gate.Open() || !gate.Heard() {
 						end <- streamEnd{silent: true}
 						return
 					}
@@ -225,7 +226,7 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 			if len(pendingPieces) == 0 && !piecesBroken {
 				return
 			}
-			if r.req.Kind == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
+			if r.kindNow() == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
 				if piecesBroken {
 					r.earlyCleanup().stop()
 				} else {
@@ -503,7 +504,42 @@ func (r *run) streamDSP() (*dsp.HighPass, *dsp.Leveler) {
 	return hp, lev
 }
 
+// The loudest sample of a recording from a muted input, and from one whose
+// volume is next to nothing. A quiet room is louder.
+const (
+	mutedPeak = 2  // -84 dBFS: digital silence, but for a rounding
+	quietPeak = 10 // -70 dBFS
+)
+
+// inputProblem is what is wrong with the input when the recording has next
+// to no sound, nil for none.
+func (r *run) inputProblem() *Problem {
+	pcm, err := r.pcm.bytes()
+	if err != nil || len(pcm) < 2 {
+		return nil
+	}
+	peak := 0
+	for i := 0; i+1 < len(pcm); i += 2 {
+		v := int(int16(binary.LittleEndian.Uint16(pcm[i:])))
+		peak = max(peak, v, -v)
+	}
+	switch {
+	case peak <= mutedPeak:
+		return &Problem{Code: ProblemMicMuted}
+	case peak <= quietPeak:
+		return &Problem{Code: ProblemMicQuiet, Device: r.m.snapshot(r).Device}
+	}
+	return nil
+}
+
 // pcmDuration is how long n bytes of the recording's PCM play.
 func pcmDuration(n int) time.Duration {
 	return time.Duration(n/2) * time.Second / asr.SampleRate
+}
+
+// isCancelled reports whether a capture error is the end of a job that
+// Stop discarded (cancelled after Config.StopGrace).
+func isCancelled(err error, stopped bool) bool {
+	var pe *proto.Error
+	return stopped && errors.As(err, &pe) && pe.Code == proto.CodeCancelled
 }

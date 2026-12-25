@@ -6,6 +6,15 @@ import (
 	"strings"
 )
 
+// TaskModel pins the destination the user chose. A changed or reused
+// provider ID must never redirect a conversation. The zero value is the
+// built-in DeepSeek service. Credentials stay in the Keychain.
+type TaskModel struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"baseURL"`
+	Model    string `json:"model"`
+}
+
 // Features: the three features and the shared paste-last and cancel
 // shortcuts.
 type Features struct {
@@ -23,6 +32,31 @@ type Features struct {
 	// session whose text goes to the Notes page instead of where the
 	// cursor is. Only a tap; empty keys: off.
 	Note Hotkey `json:"note"`
+	// TasksOn shows Tasks, the DeepSeek Harness integration (the settings
+	// file only). On by default since 12-2026: a document without it, from
+	// when it was off, turns on.
+	TasksOn bool `json:"tasksOn"`
+	// TaskCapsule keeps a floating status visible after folding a task.
+	TaskCapsule bool `json:"taskCapsule,omitempty"`
+	// Task speaks a task for DeepSeek Harness (the Tasks page): a
+	// Transcribe session whose text waits there for the user to send it.
+	// Tap, double tap or long press. Empty keys (the default) turn it off.
+	Task Hotkey `json:"task,omitzero"`
+	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
+	TaskDir string `json:"taskDir,omitempty"`
+	// TaskAsk: a task asks before it writes outside TaskDir. On by
+	// default. When off, it asks for nothing and can change or delete anything the
+	// user's account can.
+	TaskAsk    bool      `json:"taskAsk"`
+	TaskBackup bool      `json:"taskBackup,omitempty"`
+	TaskModel  TaskModel `json:"taskModel,omitzero"`
+	// TaskTold: the user was told what a task may do, and that what it
+	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
+	// existing consent field independent of the approval preference.
+	TaskTold bool `json:"taskToldAll,omitempty"`
+	// TaskToldSGLive: TaskTold was about an SGLive gateway, which sends
+	// pictures of the screen, and not about DeepSeek Harness.
+	TaskToldSGLive bool `json:"taskToldSGLive,omitempty"`
 	// Sessions switch the session (#4005): the first three go to session
 	// 1, 2 and 3 when it exists (empty keys, the default: off), the
 	// fourth to the next session in the list, around. Rewrite, Translate
@@ -47,11 +81,10 @@ type Features struct {
 	// voiceEndCommandText), and is left out of the text; "" is off. Only
 	// a speech model that streams hears it (internal/session).
 	EndWord string `json:"endWord,omitempty"`
-	// Hidden are the features left out of the sidebar, Home and the
-	// command palette (Settings → General, as Voxt 1.x's home could):
-	// HideTranslate, HideRewrite, HideAppEnhancement, HideNotes,
-	// HideMeetings. A hidden feature's shortcuts and scene rules are off;
-	// its settings and saved data stay.
+	// Hidden are the pages left out of the sidebar, Home and the command
+	// palette (the settings file only): HideNotes, HideMeetings. A hidden
+	// page's shortcut is off; its settings and saved data stay. The other
+	// ids, of features that had a page until 12-2026, are ignored.
 	Hidden []string `json:"hidden,omitempty"`
 	// CardSizes are the answer card's sizes by feature (store.Kind:
 	// transcribe, translate, rewrite), 0 small, 1
@@ -80,8 +113,15 @@ const (
 	HideMeetings       = "meetings"
 )
 
-// IsHidden reports whether feature id is hidden (Features.Hidden).
-func (f Features) IsHidden(id string) bool { return slices.Contains(f.Hidden, id) }
+// Tasks can be turned off in the settings file.
+func (f Features) IsHidden(id string) bool {
+	if id == "tasks" {
+		return !f.TasksOn
+	}
+	// Only the pages of what is saved can be hidden; an older document may
+	// name others, which have no page any more.
+	return (id == HideNotes || id == HideMeetings) && slices.Contains(f.Hidden, id)
+}
 
 // CardSizeSteps is how many sizes the answer card has.
 const CardSizeSteps = 4
@@ -275,7 +315,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {

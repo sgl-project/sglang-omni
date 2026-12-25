@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,9 @@ func TestHistoryExportText(t *testing.T) {
 			t.Fatal(err)
 		}
 		fi, _ := os.Stat(filepath.Join(dir, name))
-		if fi.Mode().Perm() != 0o600 {
+		if runtime.GOOS == "windows" {
+			t.Log("skipping the export mode assertion: Windows does not expose Unix permission bits")
+		} else if fi.Mode().Perm() != 0o600 {
 			t.Errorf("mode %o", fi.Mode().Perm())
 		}
 		return string(data)
@@ -63,7 +66,7 @@ func TestHistoryExportText(t *testing.T) {
 		t.Errorf("toast %q", a.toasts)
 	}
 	// Markdown, shown scope (the Transcribe tab).
-	a.histUI.tab = 0
+	a.histUI.tab = 1
 	a.exportHistoryText(filepath.Join(dir, "b.md"), historyapi.FormatMarkdown, true)
 	md := read("b.md")
 	if !strings.Contains(md, "Notes: 第一条") || strings.Contains(md, "second") {

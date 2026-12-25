@@ -21,6 +21,7 @@ import torch
 from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.stage_cache import StageOutputCache
 
 
 @dataclass
@@ -106,10 +107,10 @@ class FakeRelay:
 
 
 class DestructiveFakeRelay(FakeRelay):
-    """FakeRelay whose ``get_async`` unlinks the blob after a single read,
-    modeling the SHM backend (``ShmGetOperation`` unlinks on read). A second
+    """FakeRelay whose get_async unlinks the blob after a single read,
+    modeling the SHM backend (ShmGetOperation unlinks on read). A second
     read of the same key fails -- so this exposes multi-consumer ref-resolve
-    bugs that the non-destructive ``FakeRelay`` cannot.
+    bugs that the non-destructive FakeRelay cannot.
     """
 
     async def get_async(
@@ -312,6 +313,7 @@ class ReplicaProcessProbeScheduler:
         self.outbox: queue.Queue[OutgoingMessage] = queue.Queue()
         self.requires_tp_work_fanout = True
         self.marker = marker
+        self.output_cache = StageOutputCache(name=marker)
         self.emit_stream = emit_stream
         self.running = False
         self.stream_chunks: dict[str, list[Any]] = {}
@@ -348,6 +350,7 @@ class ReplicaProcessProbeScheduler:
 
     def handle_request(self, msg: IncomingMessage) -> None:
         payload = msg.data
+        self.output_cache.put(msg.request_id, self.marker.encode())
         process_name = multiprocessing.current_process().name
         process_id = os.getpid()
         if self.emit_stream:

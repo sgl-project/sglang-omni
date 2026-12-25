@@ -1,0 +1,811 @@
+"""The real Windows desktop behind the subset of Playwright's Page API that the executor uses. Opt-in with --desktop."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import io
+import os
+import time
+from collections.abc import Callable
+from ctypes import wintypes
+
+from gateway.desktop.system_prompts import (
+    WINDOWS_SYSTEM_PROMPT_MESSAGE,
+    windows_system_asks,
+)
+from gateway.executor.actions import split_shortcut
+from gateway.executor.options import VIEWPORT
+from PIL import ImageGrab
+from playwright.async_api import Error as PlaywrightError
+from pynput import keyboard, mouse
+
+# Windows animates menus and window switches; a screenshot taken sooner shows the old state and the model repeats itself.
+SETTLE_S = 0.4
+# How long a cancelled paste keeps its text on the clipboard for a Control+V still in flight.
+PASTE_GRACE_S = 0.5
+VK_OEM_PLUS = 0xBB
+MODIFIERS = {
+    "control": keyboard.Key.ctrl,
+    "ctrl": keyboard.Key.ctrl,
+    "shift": keyboard.Key.shift,
+    "alt": keyboard.Key.alt,
+    "win": keyboard.Key.cmd,
+    "windows": keyboard.Key.cmd,
+    "meta": keyboard.Key.cmd,
+    "super": keyboard.Key.cmd,
+    "cmd": keyboard.Key.cmd,
+}
+KEYS = {
+    **MODIFIERS,
+    "enter": keyboard.Key.enter,
+    "return": keyboard.Key.enter,
+    "escape": keyboard.Key.esc,
+    "esc": keyboard.Key.esc,
+    "tab": keyboard.Key.tab,
+    "backspace": keyboard.Key.backspace,
+    "delete": keyboard.Key.delete,
+    "space": keyboard.Key.space,
+    "arrowleft": keyboard.Key.left,
+    "arrowright": keyboard.Key.right,
+    "arrowup": keyboard.Key.up,
+    "arrowdown": keyboard.Key.down,
+    "left": keyboard.Key.left,
+    "right": keyboard.Key.right,
+    "up": keyboard.Key.up,
+    "down": keyboard.Key.down,
+    "home": keyboard.Key.home,
+    "end": keyboard.Key.end,
+    "pageup": keyboard.Key.page_up,
+    "pagedown": keyboard.Key.page_down,
+    "insert": keyboard.Key.insert,
+    "printscreen": keyboard.Key.print_screen,
+    "capslock": keyboard.Key.caps_lock,
+    "numlock": keyboard.Key.num_lock,
+    "scrolllock": keyboard.Key.scroll_lock,
+    "pause": keyboard.Key.pause,
+    "contextmenu": keyboard.Key.menu,
+    "menu": keyboard.Key.menu,
+    **{f"f{n}": getattr(keyboard.Key, f"f{n}") for n in range(1, 25)},
+}
+
+
+kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
+dwmapi = getattr(ctypes.windll, "dwmapi", None)
+kernel32.GlobalAlloc.restype, kernel32.GlobalAlloc.argtypes = wintypes.HGLOBAL, [
+    wintypes.UINT,
+    ctypes.c_size_t,
+]
+kernel32.GlobalFree.restype, kernel32.GlobalFree.argtypes = wintypes.HGLOBAL, [
+    wintypes.HGLOBAL
+]
+kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = ctypes.c_void_p, [
+    wintypes.HGLOBAL
+]
+kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.CloseHandle.restype = wintypes.BOOL
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+kernel32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPWSTR,
+    ctypes.POINTER(wintypes.DWORD),
+]
+kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.GetClipboardData.restype, user32.GetClipboardData.argtypes = wintypes.HANDLE, [
+    wintypes.UINT
+]
+user32.SetClipboardData.restype, user32.SetClipboardData.argtypes = wintypes.HANDLE, [
+    wintypes.UINT,
+    wintypes.HANDLE,
+]
+user32.RegisterClipboardFormatW.restype = wintypes.UINT
+user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.GetClipboardSequenceNumber.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetForegroundWindow.argtypes = []
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.GetWindowThreadProcessId.argtypes = [
+    wintypes.HWND,
+    ctypes.POINTER(wintypes.DWORD),
+]
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.GetWindowRect.restype = wintypes.BOOL
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetClassNameW.restype = ctypes.c_int
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.FindWindowExW.restype = wintypes.HWND
+user32.FindWindowExW.argtypes = [
+    wintypes.HWND,
+    wintypes.HWND,
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+]
+user32.GetProcessWindowStation.restype = wintypes.HANDLE
+user32.GetProcessWindowStation.argtypes = []
+user32.OpenInputDesktop.restype = wintypes.HANDLE
+user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+user32.CloseDesktop.restype = wintypes.BOOL
+user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+user32.GetUserObjectInformationW.restype = wintypes.BOOL
+user32.GetUserObjectInformationW.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+]
+if dwmapi is not None:
+    dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+    dwmapi.DwmGetWindowAttribute.argtypes = [
+        wintypes.HWND,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+GA_ROOT = 2
+DWMWA_CLOAKED = 14
+UOI_NAME = 2
+DESKTOP_READOBJECTS = 0x0001
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+UNICODE_TEXT = 13
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(wintypes.ULONG)),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+kernel32.Process32FirstW.restype = wintypes.BOOL
+kernel32.Process32FirstW.argtypes = [
+    wintypes.HANDLE,
+    ctypes.POINTER(PROCESSENTRY32W),
+]
+kernel32.Process32NextW.restype = wintypes.BOOL
+kernel32.Process32NextW.argtypes = [
+    wintypes.HANDLE,
+    ctypes.POINTER(PROCESSENTRY32W),
+]
+
+
+def user_object_name(handle: int | None) -> str | None:
+    if not handle:
+        return None
+    buffer = ctypes.create_unicode_buffer(256)
+    needed = wintypes.DWORD(0)
+    if not user32.GetUserObjectInformationW(
+        handle, UOI_NAME, buffer, ctypes.sizeof(buffer), ctypes.byref(needed)
+    ):
+        return None
+    return buffer.value
+
+
+def is_secure_desktop() -> bool:
+    """Whether an interactive Windows session switched away from the default desktop (such as dimmed UAC)."""
+    station = user_object_name(user32.GetProcessWindowStation())
+    if not station or station.lower() != "winsta0":
+        return False
+    desktop = user32.OpenInputDesktop(0, False, DESKTOP_READOBJECTS)
+    if not desktop:
+        return True
+    try:
+        name = user_object_name(desktop)
+    finally:
+        user32.CloseDesktop(desktop)
+    return not name or name.lower() != "default"
+
+
+def snapshot_process_names() -> dict[int, str]:
+    """Read executable basenames for all processes, including elevated or SYSTEM dialogs."""
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snapshot or snapshot == INVALID_HANDLE_VALUE:
+        return {}
+    names: dict[int, str] = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+            while True:
+                names[entry.th32ProcessID] = entry.szExeFile
+                if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return names
+
+
+def process_name(
+    pid: int, snapshot_cache: list[dict[int, str] | None] | None = None
+) -> str | None:
+    if not pid:
+        return None
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if handle:
+        try:
+            buffer = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buffer))
+            if kernel32.QueryFullProcessImageNameW(
+                handle, 0, buffer, ctypes.byref(size)
+            ):
+                return os.path.basename(buffer.value) or None
+        finally:
+            kernel32.CloseHandle(handle)
+    # Elevated and SYSTEM dialogs refuse OpenProcess from a normal user process; fall back to a process snapshot.
+    if snapshot_cache is None:
+        return snapshot_process_names().get(pid)
+    if snapshot_cache[0] is None:
+        snapshot_cache[0] = snapshot_process_names()
+    return snapshot_cache[0].get(pid)
+
+
+def is_cloaked(window: int) -> bool:
+    if dwmapi is None:
+        return False
+    cloaked = wintypes.DWORD(0)
+    result = dwmapi.DwmGetWindowAttribute(
+        window, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+    )
+    return result == 0 and bool(cloaked.value)
+
+
+def window_class_name(window: int | None) -> str | None:
+    if not window:
+        return None
+    buffer = ctypes.create_unicode_buffer(256)
+    length = user32.GetClassNameW(window, buffer, len(buffer))
+    return buffer.value if length else None
+
+
+def hosted_uwp_process_id(window: int, class_name: str) -> int | None:
+    """Return the child CoreWindow process id for an active ApplicationFrameWindow host."""
+    if class_name != "ApplicationFrameWindow":
+        return None
+    core = user32.FindWindowExW(window, 0, "Windows.UI.Core.CoreWindow", None)
+    if not core:
+        return None
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(core, ctypes.byref(pid))
+    return pid.value or None
+
+
+def on_screen_windows() -> list[dict]:
+    """Visible top-level windows with their owning process ids, class names and geometry."""
+    windows: list[dict] = []
+
+    def collect(window: int, _: int) -> bool:
+        if not user32.IsWindowVisible(window):
+            return True
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(window, ctypes.byref(rect)):
+            return True
+        width = rect.right - rect.left
+        height = rect.bottom - rect.top
+        if width <= 1 or height <= 1:
+            return True
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+        class_name = window_class_name(window) or ""
+        minimized = bool(user32.IsIconic(window))
+        cloaked = is_cloaked(window)
+        hosted_pid = (
+            hosted_uwp_process_id(window, class_name)
+            if not minimized and not cloaked
+            else None
+        )
+        windows.append(
+            {
+                "hwnd": window,
+                "pid": pid.value,
+                "hosted_pid": hosted_pid,
+                "class_name": class_name,
+                "visible": True,
+                "minimized": minimized,
+                "cloaked": cloaked,
+                "width": width,
+                "height": height,
+            }
+        )
+        return True
+
+    user32.EnumWindows(ENUM_WINDOWS_PROC(collect), 0)
+    return windows
+
+
+DWORD_ZERO = b"\x00\x00\x00\x00"
+# Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
+UNRECORDED_CLIPBOARD_FORMATS = (
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "CanIncludeInClipboardHistory",
+    "CanUploadToCloudClipboard",
+)
+
+
+def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
+    handle = kernel32.GlobalAlloc(0x0002, len(payload))
+    if not handle:
+        raise PlaywrightError("could not allocate clipboard memory")
+    locked = kernel32.GlobalLock(handle)
+    if not locked:
+        kernel32.GlobalFree(handle)
+        raise PlaywrightError("could not lock clipboard memory")
+    try:
+        ctypes.memmove(locked, payload, len(payload))
+    finally:
+        kernel32.GlobalUnlock(handle)
+    if not user32.SetClipboardData(format_id, handle):
+        kernel32.GlobalFree(handle)
+        raise PlaywrightError("could not write to the clipboard")
+
+
+def swap_clipboard(
+    text: str | None,
+    *,
+    exclude_from_history: bool = False,
+    expected_sequence: int | None = None,
+) -> str | None:
+    """Puts text on the clipboard (None empties it) and returns the text that was there."""
+    for _ in range(20):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.01)
+    else:
+        raise PlaywrightError("the clipboard is busy")
+    try:
+        if (
+            expected_sequence is not None
+            and user32.GetClipboardSequenceNumber() != expected_sequence
+        ):
+            return None
+        previous = None
+        if handle := user32.GetClipboardData(UNICODE_TEXT):
+            locked = kernel32.GlobalLock(handle)
+            if locked:
+                try:
+                    previous = ctypes.wstring_at(locked)
+                finally:
+                    kernel32.GlobalUnlock(handle)
+        if not user32.EmptyClipboard():
+            raise PlaywrightError("could not clear the clipboard")
+        if text is not None:
+            write_clipboard_bytes(UNICODE_TEXT, text.encode("utf-16-le") + b"\x00\x00")
+            if exclude_from_history:
+                for format_name in UNRECORDED_CLIPBOARD_FORMATS:
+                    if format_id := user32.RegisterClipboardFormatW(format_name):
+                        write_clipboard_bytes(format_id, DWORD_ZERO)
+        return previous
+    finally:
+        user32.CloseClipboard()
+
+
+HOVER_S = 0.15
+HOLD_S = 0.08
+# A click chained to the next one (a card, then its target) needs no settling; the executor settles before it looks.
+CLICK_SETTLE_S = 0.05
+DRAG_STEP_COUNT = 16
+DRAG_STEP_S = 0.01
+SCROLL_PIXELS_PER_STEP = 100
+
+
+class DesktopMouse:
+    def __init__(self, guard: Callable[[], None] | None = None) -> None:
+        self.controller = mouse.Controller()
+        self.size = ImageGrab.grab().size
+        self.guard = guard
+
+    def check_guard(self) -> None:
+        if self.guard is not None:
+            self.guard()
+
+    def move(self, x: float, y: float) -> None:
+        self.check_guard()
+        self.controller.position = (
+            int(x / VIEWPORT["width"] * self.size[0]),
+            int(y / VIEWPORT["height"] * self.size[1]),
+        )
+
+    async def click(self, x: float, y: float) -> None:
+        self.move(x, y)
+        # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
+        # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
+        await asyncio.sleep(HOVER_S)
+        self.check_guard()
+        self.controller.press(mouse.Button.left)
+        try:
+            await asyncio.sleep(HOLD_S)
+        finally:
+            self.controller.release(mouse.Button.left)
+        await asyncio.sleep(CLICK_SETTLE_S)
+
+    async def dblclick(self, x: float, y: float) -> None:
+        self.move(x, y)
+        self.controller.click(mouse.Button.left, 2)
+        await asyncio.sleep(SETTLE_S)
+
+    async def drag(
+        self, start_x: float, start_y: float, end_x: float, end_y: float
+    ) -> None:
+        self.move(start_x, start_y)
+        await asyncio.sleep(HOVER_S)
+        self.check_guard()
+        self.controller.press(mouse.Button.left)
+        try:
+            await asyncio.sleep(HOLD_S)
+            for step_index in range(1, DRAG_STEP_COUNT + 1):
+                progress = step_index / DRAG_STEP_COUNT
+                self.move(
+                    start_x + (end_x - start_x) * progress,
+                    start_y + (end_y - start_y) * progress,
+                )
+                await asyncio.sleep(DRAG_STEP_S)
+        finally:
+            self.controller.release(mouse.Button.left)
+        await asyncio.sleep(CLICK_SETTLE_S)
+
+    async def wheel(self, dx: float, dy: float) -> None:
+        self.check_guard()
+        steps_x, steps_y = scroll_steps(dx), -scroll_steps(dy)
+        if steps_x or steps_y:
+            self.controller.scroll(steps_x, steps_y)
+        await asyncio.sleep(SETTLE_S)
+
+
+def scroll_steps(delta_pixels: float) -> int:
+    """Keep the existing pixel scale and send at least one step per nonzero axis."""
+    if not delta_pixels:
+        return 0
+    steps = max(1, int(abs(delta_pixels) / SCROLL_PIXELS_PER_STEP))
+    return steps if delta_pixels > 0 else -steps
+
+
+class DesktopKeyboard:
+    def __init__(self, guard: Callable[[], None] | None = None) -> None:
+        self.controller = keyboard.Controller()
+        self.guard = guard
+
+    def check_guard(self) -> None:
+        if self.guard is not None:
+            self.guard()
+
+    async def press(self, combo: str) -> None:
+        self.check_guard()
+        modifiers, key_name = split_shortcut(combo)
+        names = [*modifiers, key_name]
+        unknown = [name for name in names if name not in KEYS and len(name) != 1]
+        if unknown:
+            raise PlaywrightError(f"unknown key {unknown[0]!r}")
+        non_modifiers = [name for name in modifiers if name not in MODIFIERS]
+        if non_modifiers:
+            raise PlaywrightError(f"unknown modifier {non_modifiers[0]!r}")
+        if modifiers and key_name == "+":
+            keys = [MODIFIERS[name] for name in modifiers]
+            if keyboard.Key.shift not in keys:
+                keys.append(keyboard.Key.shift)
+            keys.append(keyboard.KeyCode.from_vk(VK_OEM_PLUS))
+        else:
+            keys = [KEYS.get(name, name) for name in names]
+        pressed = []
+        try:
+            for key in keys:
+                self.controller.press(key)
+                pressed.append(key)
+        finally:
+            for key in reversed(pressed):
+                self.controller.release(key)
+        # A lone arrow or letter key opens nothing, so a game is not held to the pace of window animations.
+        await asyncio.sleep(
+            0.12
+            if len(keys) == 1
+            and names[0]
+            not in (
+                "win",
+                "enter",
+                "return",
+                "tab",
+                "escape",
+                "esc",
+                "contextmenu",
+                "menu",
+                "printscreen",
+            )
+            else SETTLE_S
+        )
+
+    async def check_focus(self) -> tuple[int, tuple[int, ...]]:
+        """Verify that an editable, non-password control has focus and return its identity."""
+        from gateway.desktop import uia
+
+        window = user32.GetForegroundWindow() or 0
+        try:
+            target = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.focused_target
+            )
+        except Exception:
+            return window, ()
+        if target is None:
+            raise PlaywrightError("No focused text target")
+        if target.get("password"):
+            raise PlaywrightError("Secure input is active; take over manually")
+        if not uia.accepts_text(target):
+            raise PlaywrightError(
+                "No editable field has focus. Check the app and click the intended field before typing."
+            )
+        return window, tuple(target.get("runtime_id") or ())
+
+    async def type(self, text: str) -> None:
+        # Note (Jiaxin Deng): pasted, not keyed. Key presses pass through an active Chinese input method ("SGLang Omni"
+        # came out as "SGL昂O模拟") and injected Unicode packets lost characters in Notepad ("SGLang 示示").
+        self.check_guard()
+        before_window, before_runtime_id = await self.check_focus()
+        previous = swap_clipboard(text, exclude_from_history=True)
+        # CloseClipboard synthesizes legacy text formats and bumps the sequence number, so read it after swap_clipboard.
+        owned_sequence = user32.GetClipboardSequenceNumber()
+        try:
+            self.check_guard()
+            after_window, after_runtime_id = await self.check_focus()
+            if (before_window and after_window != before_window) or (
+                before_runtime_id
+                and after_runtime_id
+                and after_runtime_id != before_runtime_id
+            ):
+                raise PlaywrightError("Text focus changed before paste")
+            await self.press("control+v")
+        except asyncio.CancelledError:
+            # The posted Control+V can still be queued in a busy app; restoring at once can paste the user's own clipboard.
+            await asyncio.sleep(PASTE_GRACE_S)
+            raise
+        finally:
+            swap_clipboard(previous, expected_sequence=owned_sequence or None)
+
+    async def type_keys(self, text: str) -> None:
+        self.check_guard()
+        self.controller.type(text)
+        await asyncio.sleep(SETTLE_S)
+
+
+class DesktopPage:
+    url = "desktop://windows"
+
+    def __init__(self) -> None:
+        # Per-monitor DPI awareness, so screenshot pixels and pointer coordinates are the same pixels.
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        self.mouse = DesktopMouse(guard=self.leave_system_prompts)
+        width, height = self.mouse.size
+        # The model sees the screen at its own aspect ratio, 1280 wide.
+        VIEWPORT["height"] = round(VIEWPORT["width"] * height / width)
+        self.keyboard = DesktopKeyboard(guard=self.leave_system_prompts)
+        # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
+        self.no_controls: set[int] = set()
+        self.monitor: InputListeners | None = None
+
+    def leave_system_prompts(self) -> None:
+        """UAC, SmartScreen and credential dialogs are for the user alone: no picture and no act while Windows asks."""
+        if is_secure_desktop():
+            raise PlaywrightError(WINDOWS_SYSTEM_PROMPT_MESSAGE)
+        front_window = self.foreground()
+        front_pid = window_process_id(front_window) or 0
+        front_class = window_class_name(front_window)
+        snapshot_cache: list[dict[int, str] | None] = [None]
+        if windows_system_asks(
+            front_pid,
+            on_screen_windows(),
+            lambda pid: process_name(pid, snapshot_cache),
+            front_class=front_class,
+        ):
+            raise PlaywrightError(WINDOWS_SYSTEM_PROMPT_MESSAGE)
+
+    async def screenshot(
+        self, type: str = "jpeg", quality: int = 70, timeout: float = 0
+    ) -> bytes:
+        self.leave_system_prompts()
+
+        def grab() -> tuple[bytes, tuple[int, int]]:
+            try:
+                screen = ImageGrab.grab()
+            except OSError as error:
+                self.leave_system_prompts()
+                raise PlaywrightError(f"Screen capture failed: {error}") from error
+            image = screen.convert("RGB").resize(
+                (VIEWPORT["width"], VIEWPORT["height"])
+            )
+            buffer = io.BytesIO()
+            image.save(buffer, "JPEG", quality=quality)
+            return buffer.getvalue(), screen.size
+
+        # Note (Damon1934): a cancelled capture can finish in the worker after a newer frame has arrived.
+        jpeg, self.mouse.size = await asyncio.to_thread(grab)
+        # One that came meanwhile can be in the picture.
+        self.leave_system_prompts()
+        return jpeg
+
+    async def wait_for_load_state(self, state: str, timeout: float = 0) -> None:
+        pass
+
+    def foreground(self) -> int:
+        return user32.GetForegroundWindow() or 0
+
+    async def title(self) -> str:
+        buffer = ctypes.create_unicode_buffer(256)
+        ctypes.windll.user32.GetWindowTextW(self.foreground(), buffer, 256)
+        return buffer.value or "Windows desktop"
+
+    async def elements(self) -> list[dict]:
+        """The controls of the window in front; empty for windows that expose none (custom-drawn apps, games)."""
+        from gateway.desktop import uia
+
+        window = self.foreground()
+        if not window or window in self.no_controls:
+            return []
+        try:
+            found = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.read, window
+            )
+        except Exception:
+            return []
+        if not found:
+            self.no_controls.add(window)
+        return found
+
+    async def focused_label(self) -> str:
+        """The name of the focused control, for judging whether Enter or Space would send something."""
+        from gateway.desktop import uia
+
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.focused
+            )
+        except Exception:
+            return ""
+
+    async def open_app(self, name: str) -> None:
+        # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
+        # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
+        self.leave_system_prompts()
+        before = self.foreground()
+        await self.keyboard.press("win")
+        start = self.foreground()
+        await self.keyboard.type_keys(name)
+        # Search needs a moment to list the app; an Enter that arrives first opens nothing.
+        await asyncio.sleep(0.3)
+        await self.keyboard.press("enter")
+        for tick in range(40):
+            await asyncio.sleep(0.1)
+            self.leave_system_prompts()
+            if self.foreground() not in (before, start, 0):
+                await asyncio.sleep(SETTLE_S)
+                return
+            # Note (Jiaxin Deng): with a Chinese input method on, the first Enter only commits the letters into
+            # the search box. Search still being in front means nothing launched, so Enter is safe to repeat.
+            if tick in (12, 24) and self.foreground() == start:
+                await self.keyboard.press("enter")
+        raise PlaywrightError(f"{name} did not come to the front")
+
+    async def bring_to_front(self) -> None:
+        pass
+
+    async def evaluate(self, expression: str, argument: object = None) -> str:
+        return ""
+
+    async def goto(self, url: str, **options: object) -> None:
+        raise PlaywrightError(
+            "there is no goto on the desktop; use the mouse and the keyboard"
+        )
+
+
+WM_KEYDOWN = 0x0100
+WM_SYSKEYDOWN = 0x0104
+LLKHF_INJECTED = 0x10
+LLMHF_INJECTED = 0x01
+# Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
+# (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
+# injected, like this program's own clicks through pynput, whose extra information is 0.
+MI_WP_SIGNATURE = 0xFF515700
+SIGNATURE_MASK = 0xFFFFFF00
+MOUSE_INTERRUPTS = (
+    mouse.Listener.WM_LBUTTONDOWN,
+    mouse.Listener.WM_RBUTTONDOWN,
+    mouse.Listener.WM_MBUTTONDOWN,
+    mouse.Listener.WM_XBUTTONDOWN,
+    mouse.Listener.WM_MOUSEWHEEL,
+    mouse.Listener.WM_MOUSEHWHEEL,
+)
+
+
+def is_user_pointer(event) -> bool:
+    """Whether a mouse hook event is the user's: from a device, or a touch or pen contact, not other injected input."""
+    return (
+        not event.flags & LLMHF_INJECTED
+        or ((event.dwExtraInfo or 0) & SIGNATURE_MASK) == MI_WP_SIGNATURE
+    )
+
+
+def window_process_id(window: int | None) -> int | None:
+    if not window:
+        return None
+    # WebView2 child windows belong to msedgewebview2.exe; the host client owns the top-level window.
+    root = user32.GetAncestor(window, GA_ROOT) or window
+    process_id = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(root, ctypes.byref(process_id))
+    return process_id.value or None
+
+
+def process_at(x: int, y: int) -> int | None:
+    """The process whose window takes a click at this point; transparent windows do not count."""
+    return window_process_id(user32.WindowFromPoint(wintypes.POINT(x, y)))
+
+
+class InputListeners(tuple):
+    """Started Windows input listeners that can exempt one client process during prompts."""
+
+    client_process_id: int | None
+
+    def __new__(cls, keyboard_listener, mouse_listener):
+        instance = super().__new__(cls, (keyboard_listener, mouse_listener))
+        instance.client_process_id = None
+        return instance
+
+
+def on_physical_input(callback) -> InputListeners:
+    """Call callback(is_escape[, is_client_input]) for physical key presses, mouse clicks, taps and scrolling."""
+
+    def key_filter(message: int, data) -> bool:
+        if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
+            is_escape = data.vkCode == 0x1B
+            if listeners.client_process_id is not None:
+                is_client = (
+                    not is_escape
+                    and window_process_id(user32.GetForegroundWindow())
+                    == listeners.client_process_id
+                )
+                callback(is_escape, is_client)
+            else:
+                callback(is_escape)
+        else:
+            pass
+        return True
+
+    def mouse_filter(message: int, data) -> bool:
+        if message in MOUSE_INTERRUPTS and is_user_pointer(data):
+            if listeners.client_process_id is not None:
+                is_client = (
+                    process_at(data.pt.x, data.pt.y) == listeners.client_process_id
+                )
+                callback(False, is_client)
+            else:
+                callback(False)
+        else:
+            pass
+        return True
+
+    listeners = InputListeners(
+        keyboard.Listener(win32_event_filter=key_filter),
+        mouse.Listener(win32_event_filter=mouse_filter),
+    )
+    for listener in listeners:
+        listener.start()
+    return listeners

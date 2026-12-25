@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SeedTTS speech generation for TTS models over /v1/audio/speech: one pass, a mixed streaming and non-streaming load, a soak above admission capacity, and the transcription of saved audio.
 
-`python -m benchmarks run tts/seedtts-en` drives these; see benchmarks/tasks/tts_benchmark.py.
+python -m benchmarks run tts/seedtts-en drives these; see benchmarks/tasks/tts_benchmark.py.
 """
 
 from __future__ import annotations
