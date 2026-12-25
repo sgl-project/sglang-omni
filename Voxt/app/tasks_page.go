@@ -124,7 +124,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 		ui.Box(c.Key("task-settings-wrap")).Shrink(0).Children(func() {
 			button := iconButton(c.Key("tasks-settings-open"), icons.Tuning2, i18n.T("Task settings")).Shrink(0)
 			if state.PermissionHint {
-				button.Tooltip(i18n.T("Task settings · Set up Mac app control"))
+				button.Tooltip(i18n.T("Set up Mac app control"))
 				size := px(t, 7)
 				ui.Box(c.Key("permission-dot")).Absolute().Top(px(t, 1)).Right(px(t, 1)).Size(size, size).Radius(size / 2).Background(ui.Hex("#31BE65")).PassThrough()
 			}
