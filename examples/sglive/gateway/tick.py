@@ -394,10 +394,11 @@ class TickPolicy:
 
 class TickEpisode:
     """One task played on the tick loop: one request in flight at most, its action run as soon as its decision is
-    decoded. It ends when the policy completes the task, limit_s passes on the clock, or stopped is set.
+    decoded. It ends when the policy completes the task, the gate holds back an action, limit_s passes on the clock, or
+    stopped is set.
 
-    clock gives the task time (default: seconds since the start); gate, when given, may hold back an action (False
-    skips it); on_action hears each action that ran, with its request's record.
+    clock gives the task time (default: seconds since the start); gate, when given, is asked before each action, and
+    False ends the episode without it; on_action hears each action that ran, with its request's record.
     """
 
     def __init__(
@@ -430,7 +431,7 @@ class TickEpisode:
         self.answers: list[str] = []
         self.lags: list[float] = []
         self.ticks = self.skipped = 0
-        self.completed = False
+        self.completed = self.held = False
         self.t0 = time.monotonic()
 
     async def elapsed(self) -> float:
@@ -465,6 +466,7 @@ class TickEpisode:
                     inflight = None
                 if (
                     self.completed
+                    or self.held
                     or now > self.limit_s
                     or (self.stopped is not None and self.stopped.is_set())
                 ):
@@ -555,7 +557,7 @@ class TickEpisode:
 
     async def execute(self, action: dict, rec: dict) -> None:
         if self.gate is not None and not await self.gate(action):
-            rec["held"] = True
+            rec["held"] = self.held = True
             return
         rec["t_sent_action"] = await self.clock()
         self.log.append(f"t={rec['t_sent_action']:.1f}s 动作：{rec['action']}")
@@ -574,6 +576,7 @@ class TickEpisode:
     def record(self) -> dict:
         return {
             "completed": self.completed,
+            "held": self.held,
             "answer": self.answers[-1] if self.answers else None,
             "ticks": self.ticks,
             "skipped": self.skipped,

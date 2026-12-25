@@ -275,5 +275,18 @@ def test_the_gateway_plays_a_request_and_reports_its_action() -> None:
     asyncio.run(run())
 
 
+def test_a_declined_action_ends_the_task() -> None:
+    """The policy used to decide on the same action again and again, each time with a new question."""
+
+    async def run() -> None:
+        async with session([CLICK] * 5, label="Send") as (gateway, client, page):
+            gateway.start_text("Say hello", 0.0)
+            await finished(gateway)
+        assert len(client.of("confirm_request")) == 1
+        page.touchscreen.tap.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()

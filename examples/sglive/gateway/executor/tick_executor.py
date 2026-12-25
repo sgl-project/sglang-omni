@@ -77,7 +77,7 @@ class TickExecutor(Executor):
         )
         async with screen_upload(self.emit):
             await episode.play()
-        if self.stopped.is_set():
+        if self.stopped.is_set() or episode.held:
             return None
         else:
             record = episode.record()
