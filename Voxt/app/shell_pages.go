@@ -177,6 +177,7 @@ var (
 	snippetsIcon       = icons.TextSquare
 	notesIcon          = icons.Notes
 	tasksIcon          = icons.Command
+	sgliveIcon         = icons.Monitor
 	meetingIcon        = icons.Dialog
 	permissionsIcon    = icons.ShieldKeyhole
 	logsIcon           = icons.ClipboardList

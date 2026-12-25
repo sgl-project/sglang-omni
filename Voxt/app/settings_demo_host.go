@@ -176,6 +176,14 @@ func (host *meetingDemoHost) setTaskModel(id string)     { host.record("setTaskM
 func (host *meetingDemoHost) setTaskTrigger(trigger int) { host.record("setTaskTrigger %d", trigger) }
 func (host *meetingDemoHost) setTaskKeys(keys string)    { host.record("setTaskKeys %s", keys) }
 func (host *meetingDemoHost) chooseTasksFolder()         { host.record("chooseTasksFolder") }
+func (host *meetingDemoHost) setSGLiveOn(on bool)        { host.record("setSGLiveOn %t", on) }
+func (host *meetingDemoHost) setSGLiveModel(code string) { host.record("setSGLiveModel %q", code) }
+func (host *meetingDemoHost) retryPictureCheck()         { host.record("retryPictureCheck") }
+func (host *meetingDemoHost) allowSGLiveScreen()         { host.record("allowSGLiveScreen") }
+func (host *meetingDemoHost) allowSGLiveHearing()        { host.record("allowSGLiveHearing") }
+func (host *meetingDemoHost) setSGLiveKeys(keys string)  { host.record("setSGLiveKeys %q", keys) }
+func (host *meetingDemoHost) openSGLiveBar()             { host.record("openSGLiveBar") }
+func (host *meetingDemoHost) closeSGLive()               { host.record("closeSGLive") }
 func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
 func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskBackup %t", on) }
 func (host *meetingDemoHost) showTaskBackups(versions bool) {

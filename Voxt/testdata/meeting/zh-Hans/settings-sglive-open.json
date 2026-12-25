@@ -1,0 +1,200 @@
+{
+  "name": "settings-sglive-open",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/sglive",
+    "shown_path": "/settings/sglive",
+    "sections": [
+      {
+        "id": "general",
+        "title": "通用",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "models",
+        "title": "语音识别模型",
+        "english": "Speech models download delete install recognition"
+      },
+      {
+        "id": "language-models",
+        "title": "语言模型",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "permissions",
+        "title": "权限",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "audio",
+        "title": "音频",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "shortcuts",
+        "title": "快捷键",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "sglive",
+        "title": "SGLive",
+        "english": "SGLive voice control screen mouse keyboard microphone model"
+      },
+      {
+        "id": "appearance",
+        "title": "外观",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "privacy",
+        "title": "隐私",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "存储",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "experimental",
+        "title": "实验功能",
+        "english": "Experimental sessions session shortcuts history"
+      },
+      {
+        "id": "about",
+        "title": "诊断与关于",
+        "english": "Diagnostics about version bug report"
+      }
+    ],
+    "sglive": {
+      "on": true,
+      "model": "OpenAI · gpt-4.1",
+      "address": "https://api.openai.com/v1",
+      "models": [
+        {
+          "code": "anthropic claude-haiku-5-5",
+          "label": "Anthropic · claude-haiku-5-5"
+        },
+        {
+          "code": "anthropic claude-sonnet-5-5",
+          "label": "Anthropic · claude-sonnet-5-5"
+        },
+        {
+          "code": "anthropic claude-opus-5-5",
+          "label": "Anthropic · claude-opus-5-5"
+        },
+        {
+          "code": "anthropic claude-fable-5-2",
+          "label": "Anthropic · claude-fable-5-2"
+        },
+        {
+          "code": "openai gpt-4.1-mini",
+          "label": "OpenAI · gpt-4.1-mini"
+        },
+        {
+          "code": "openai gpt-4.1",
+          "label": "OpenAI · gpt-4.1"
+        },
+        {
+          "code": "openai gpt-4o-mini",
+          "label": "OpenAI · gpt-4o-mini"
+        },
+        {
+          "code": "openai gpt-5-mini",
+          "label": "OpenAI · gpt-5-mini"
+        },
+        {
+          "code": "openai gpt-5.2",
+          "label": "OpenAI · gpt-5.2"
+        }
+      ],
+      "recognizer": {
+        "name": "Qwen3-ASR 1.7B",
+        "note": "SGLive 用“转录”的语音识别模型来听你说话。",
+        "ready": true
+      },
+      "screen": {
+        "name": "OpenAI · gpt-4.1",
+        "address": "https://api.openai.com/v1",
+        "text": "SGLive 工作时，会把你说的话、整个屏幕的截图，以及按钮、窗口和 App 的名称发给这个模型。请先关闭不想分享的内容。\nSGLive 可以在你的 App 里点击和输入。发送、提交、删除或付款之前它会先问你，但也可能漏问。",
+        "allowed": true
+      },
+      "keys": "⌃⌥S",
+      "key_options": [
+        {
+          "label": "已关闭",
+          "keys": ""
+        },
+        {
+          "label": "右 ⌥",
+          "keys": "RightOption"
+        },
+        {
+          "label": "右 ⌥ ⇧",
+          "keys": "RightOption+Shift"
+        },
+        {
+          "label": "⌃ 右 ⌥",
+          "keys": "Control+RightOption"
+        },
+        {
+          "label": "右 ⌘",
+          "keys": "RightCommand"
+        },
+        {
+          "label": "右 ⇧",
+          "keys": "RightShift"
+        },
+        {
+          "label": "fn",
+          "keys": "Fn"
+        },
+        {
+          "label": "fn ⇧",
+          "keys": "Fn+Shift"
+        },
+        {
+          "label": "fn ⌃",
+          "keys": "Fn+Control"
+        },
+        {
+          "label": "⌥空格",
+          "keys": "Option+Space"
+        },
+        {
+          "label": "⌃⌥空格",
+          "keys": "Control+Option+Space"
+        },
+        {
+          "label": "⌃⌥S",
+          "keys": "Control+Option+S"
+        },
+        {
+          "label": "自定义…",
+          "keys": ""
+        }
+      ],
+      "recorder": {
+        "helper_records_keys": false,
+        "displayed_keys": "⌃⌥S",
+        "typed": {
+          "valid": true,
+          "canonical_keys": "Control+Option+S",
+          "formatted_keys": "⌃⌥S",
+          "error_text": ""
+        },
+        "raw_keys": "Control+Option+S",
+        "custom": false,
+        "typing": false,
+        "edited": false,
+        "unknown": false,
+        "record_denied": false,
+        "focused": false
+      },
+      "problems": null,
+      "status": "已打开，麦克风已关闭。",
+      "can_close": true
+    }
+  }
+}

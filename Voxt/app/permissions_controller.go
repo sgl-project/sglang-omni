@@ -23,6 +23,9 @@ type permissionsState struct {
 		speech  permission.State
 		access  bool
 		checked bool
+		// screen is Screen Recording as the helper read it (screenRead); this
+		// process does not read it.
+		screen, screenRead bool
 		// systemAudioOpened: System Settings was opened from the System
 		// Audio Recording row, so the self-test runs when Voxt is back.
 		systemAudioOpened bool
@@ -66,6 +69,7 @@ func (a *app) helperPerms(r proto.PermissionsResult, err error) {
 		return // the section keeps what internal/permission read
 	}
 	a.perms.mic, a.perms.access, a.perms.checked = permState(r.Microphone), r.Accessibility, true
+	a.perms.screen, a.perms.screenRead = r.ScreenRecording, true
 	if r.SpeechRecognition != "" {
 		a.perms.speech = permState(r.SpeechRecognition)
 	} else {
@@ -135,7 +139,7 @@ func (a *app) recheckPermissionsThen(then func()) {
 	}
 	own := func() {
 		a.perms.mic, a.perms.access, a.perms.checked = a.permSys.Microphone(), a.permSys.AccessibilityTrusted(), true
-		a.perms.speech = a.permSys.SpeechRecognition()
+		a.perms.speech, a.perms.screenRead = a.permSys.SpeechRecognition(), false
 	}
 	if !a.hstatus.Has(proto.MethodPermissionsStatus) {
 		own()

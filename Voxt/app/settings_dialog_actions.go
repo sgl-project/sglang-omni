@@ -11,6 +11,7 @@ type settingsDialogActions interface {
 	settingsShortcutsActions
 	settingsExperimentalActions
 	settingsTasksActions
+	settingsSGLiveActions
 	settingsAppearanceActions
 	settingsPrivacyActions
 	settingsStorageActions

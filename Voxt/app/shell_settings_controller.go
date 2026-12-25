@@ -40,7 +40,7 @@ type settingsState struct {
 // view state (settings_dialog_view_state.go): open, the two paths and the
 // language. The sections' models have their own caches.
 type settingsDialogCacheKey struct {
-	tasksOn         bool
+	tasksOn, sglive bool
 	open            bool
 	path, shownPath string
 	locale          string
@@ -128,6 +128,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.buildTrayMenu()        // the shortcuts it shows
 		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
 	}
+	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
 	}
@@ -232,6 +233,8 @@ func (a *app) settingsShown(sub string) {
 		a.colorEditorOpen = false
 	case "/permissions":
 		a.recheckPermissions() // permissions.go
+	case "/sglive":
+		a.recheckPermissions() // SGLive's problem may be one of them
 	case "/audio":
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go
@@ -260,9 +263,9 @@ func (a *app) shownPath() string {
 }
 
 func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
-	key := settingsDialogCacheKey{tasksOn: a.prefs.Features.TasksOn, open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
+	key := settingsDialogCacheKey{tasksOn: a.prefs.Features.TasksOn, sglive: sgliveShipped(), open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
 	if !a.dialogCache.valid || a.dialogCache.key != key {
-		a.dialogCache.state = buildSettingsDialogViewState(settingsSections(key.tasksOn), key.open, key.path, key.shownPath)
+		a.dialogCache.state = buildSettingsDialogViewState(settingsSections(key.tasksOn, key.sglive), key.open, key.path, key.shownPath)
 		a.dialogCache.key, a.dialogCache.valid = key, true
 	}
 	state := a.dialogCache.state
@@ -306,6 +309,10 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "tasks"
 		section := a.tasksSettingsModel()
 		state.Tasks = &section
+	case "sglive":
+		a.lastSettings = "sglive"
+		section := a.sgliveSettingsModel()
+		state.SGLive = &section
 	case "appearance":
 		a.lastSettings = "appearance"
 		section := a.appearanceSettingsModel()
