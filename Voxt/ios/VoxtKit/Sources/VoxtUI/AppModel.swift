@@ -388,14 +388,9 @@ public final class AppModel: ObservableObject {
     /// The download's version is in Models already: listed, and each file there with its size (read at launch and on a retry).
     var modelsInstalled = false
     var models: URL?
-    /// The speech settings the local models load for.
+    /// The speech settings the local models load for (single source of truth on `AppSettings`).
     var preparedSpeech: AppSettings.Speech {
-        var s = settings.speech
-        // Single source of truth: disabling dictation cleanup suppresses local 4B/0.8B preload.
-        if !settings.transcribe.cleanup {
-            s.localCleanup = false
-        }
-        return s
+        settings.effectiveLocalSpeech
     }
     /// The settings for LocalSwitchCore, which answers off the main actor.
     private let snapshot: SettingsSnapshot
@@ -590,7 +585,10 @@ public final class AppModel: ObservableObject {
             .store(in: &liveActivityCancellables)
         self.aneModelManager.$isLoadedInMemory
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .sink { [weak self] _ in
+                self?.dictation?.localReadinessChanged()
+                self?.objectWillChange.send()
+            }
             .store(in: &liveActivityCancellables)
         self.retrying.$state
             .receive(on: DispatchQueue.main)
@@ -615,7 +613,7 @@ public final class AppModel: ObservableObject {
             .store(in: &liveActivityCancellables)
         LocalEngines.dictating = { [weak self] in self?.dictating ?? false }
         dictation?.waitingMessage = { [weak self] in
-            self.map { LocalModelStatus.waiting(LocalEngines.readiness, $0.settings.speech) } ?? ""
+            self.map { LocalModelStatus.waiting(LocalEngines.readiness, $0.preparedSpeech, is17BLoadedInMemory: $0.aneModelManager.isLoadedInMemory) } ?? ""
         }
         dictation?.onIdleEnd = { [weak self] in self?.releaseModelsBeforeSuspension() }
         dictation?.onKeyboardAppeared = { [weak self] in self?.keyboardAppeared() }

@@ -75,6 +75,16 @@ func TestNew(t *testing.T) {
 	if _, err := New(asr.Config{Key: "k", Model: "fun-asr-flash-8k-realtime"}); asr.KindOf(err) != asr.KindConfig {
 		t.Errorf("8 kHz model: %v", err)
 	}
+	for _, nonASR := range []string{"qwen-audio-3.1-realtime-flash", "qwen-audio-3.1-realtime-plus", "qwen-omni-turbo-realtime", "cosyvoice-v2", "sambert-zhichu-v1"} {
+		if _, err := New(asr.Config{Key: "k", Model: nonASR}); asr.KindOf(err) != asr.KindConfig {
+			t.Errorf("non-ASR model %q: got %v, want KindConfig", nonASR, err)
+		}
+	}
+	for _, validASR := range []string{"qwen-audio-3.0-asr-flash-streaming", "qwen3-asr-flash-realtime", "fun-asr-realtime"} {
+		if _, err := New(asr.Config{Key: "k", Model: validASR}); err != nil {
+			t.Errorf("valid ASR model %q unexpectedly rejected: %v", validASR, err)
+		}
+	}
 	c, err := New(asr.Config{Key: " k ", Endpoint: "http://localhost:1234"})
 	if err != nil {
 		t.Fatal(err)

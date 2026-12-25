@@ -79,11 +79,18 @@ enum LocalModelStatus {
     }
 
     /// What a take waits for, in words: recognition loading, or the cleanup coming back. "" when neither.
-    static func waiting(_ readiness: LocalReadiness, _ speech: AppSettings.Speech) -> String {
-        guard speech.engine == .local else { return "" }
-        if readiness.preparingAgain { return L("Preparing the model again") }
-        if readiness.asr == .loading { return L("Preparing recognition") }
-        return speech.localCleanup && readiness.restoringCleanup ? L("Restoring the cleanup") : ""
+    static func waiting(_ readiness: LocalReadiness, _ speech: AppSettings.Speech, is17BLoadedInMemory: Bool = true) -> String {
+        if speech.engine == .local {
+            if readiness.preparingAgain { return L("Preparing the model again") }
+            if readiness.asr == .loading || (speech.uses17B && readiness.asr != .ready && !is17BLoadedInMemory) {
+                return L("Preparing recognition")
+            }
+            return speech.localCleanup && readiness.restoringCleanup ? L("Restoring the cleanup") : ""
+        }
+        if speech.uses17B && !is17BLoadedInMemory {
+            return L("Preparing recognition")
+        }
+        return ""
     }
 
     /// Check the model files, prepare recognition, prepare the 4B cleanup, ready: the stage under way, or nil when

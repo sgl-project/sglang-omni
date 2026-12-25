@@ -443,6 +443,22 @@ public struct AppSettings: Codable, Equatable, Sendable {
             return useCloudCleanupWithLocalASR ? nil : "none"
         }
 
+        public enum LocalSpeechTarget: Equatable, Sendable {
+            case appleSpeech
+            case qwen3_06B
+            case qwen3_17B
+        }
+
+        /// Single source of truth for which on-device speech model is active, regardless of legacy `.localANE` / `.local` representation.
+        public var localSpeechTarget: LocalSpeechTarget? {
+            switch engine {
+            case .remote: return nil
+            case .localANE: return .qwen3_17B
+            case .onDevice: return effectiveLocalModel == .qwen3ASR17BANE ? .qwen3_17B : .appleSpeech
+            case .local: return localRecognition == .qwen3_17B ? .qwen3_17B : .qwen3_06B
+            }
+        }
+
         /// Effective local model even if an in-memory caller still sets legacy `engine = .localANE`.
         public var effectiveLocalModel: LocalSpeechModelID {
             engine == .localANE ? .qwen3ASR17BANE : localModel
@@ -468,8 +484,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
             let decodedLocal = try c.decodeIfPresent(LocalSpeechModelID.self, forKey: .localModel)
             if decodedEngine == .localANE {
                 // Lossless migration from Build 94/95 `engine = "localANE"` into the unified local model catalog.
+                // Never fall back to `decodedLocal` because older builds serialized `localModel = "appleSpeech"`.
                 self.engine = .onDevice
-                self.localModel = decodedLocal ?? .qwen3ASR17BANE
+                self.localModel = .qwen3ASR17BANE
             } else {
                 self.engine = decodedEngine
                 self.localModel = decodedLocal ?? .appleSpeech
@@ -596,6 +613,16 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var translate = Translate()
     public var rewrite = FeatureSettings(cleanup: true, structure: false)
     public var languageModel = LanguageModel()
+    /// Single source of truth for local-engine loading and routing: turning off dictation cleanup
+    /// always suppresses local cleanup LLM loading/execution regardless of stored `speech.localCleanup`.
+    public var effectiveLocalSpeech: AppSettings.Speech {
+        var s = speech
+        if !transcribe.cleanup {
+            s.localCleanup = false
+        }
+        return s
+    }
+
     public var speech = Speech()
     /// Saved remote language model profiles (including remembered per-preset settings & custom-N slots).
     public var savedLanguageModels: [SavedProviderProfile] = []

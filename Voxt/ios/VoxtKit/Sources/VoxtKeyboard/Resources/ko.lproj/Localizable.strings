@@ -31,6 +31,7 @@
 "Send" = "보내기";
 "Settings → General → Keyboard → Keyboards → Voxt" = "설정 → 일반 → 키보드 → 키보드 → Voxt";
 "Speak" = "말하기";
+"Tap text to insert as-is" = "텍스트를 눌러 원문 바로 삽입";
 "Tap to cancel" = "탭하여 취소";
 "Tap to finish" = "탭하여 완료";
 "Tap to speak" = "탭하여 말하기";
@@ -42,4 +43,5 @@
 "Translating…" = "번역 중…";
 "Undo" = "실행 취소";
 "Update" = "업데이트";
+"Use raw text" = "원문 바로 사용";
 "Your recording is saved." = "녹음이 저장되었습니다.";

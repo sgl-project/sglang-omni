@@ -419,6 +419,7 @@ extension AppModel {
         if settings.summaryLLMOverride?.accountID == id {
             settings.summaryLLMOverride = nil
         }
+        pruneStaleModelRefs()
         if account.providerID == "codex" {
             Task { await refreshCodexAuthStatus() }
         }
@@ -627,6 +628,11 @@ extension AppModel {
             }
         }
         _ = saveProviderAccount(updated)
+        if !enabled {
+            pruneStaleModelRefs()
+            saveNow()
+            objectWillChange.send()
+        }
     }
 
     /// Resolves the model ID used when testing a language provider account independently
@@ -740,6 +746,9 @@ extension AppModel {
             )
         }
         _ = saveProviderAccount(updated)
+        pruneStaleModelRefs()
+        saveNow()
+        objectWillChange.send()
     }
 
     // MARK: - Standardized OAuth 2.1 + PKCE & /v1/models Auto-Discovery (Custom Providers)
@@ -1328,6 +1337,98 @@ extension AppModel {
         objectWillChange.send()
     }
 
+    /// Canonical recent language-model refs: only keeps models whose provider account still exists
+    /// AND is still enabled on that account, filtering BEFORE truncating to `limit`.
+    public func validRecentLanguageModelRefs(limit: Int = 4) -> [String] {
+        var out: [String] = []
+        let accountsByID = Dictionary(uniqueKeysWithValues: configuredLanguageAccounts.map { ($0.id, $0) })
+        for ref in settings.recentLanguageModels {
+            guard !out.contains(ref),
+                  let parsed = Self.parseModelRefKey(ref),
+                  let account = accountsByID[parsed.accountID],
+                  enabledLanguageModels(for: account).contains(parsed.modelID) else {
+                continue
+            }
+            out.append(ref)
+            if out.count >= limit { break }
+        }
+        return out
+    }
+
+    /// Canonical recent speech-model refs: normalizes legacy keys (`local::localANE` / `local::local`),
+    /// keeps only installed local models and existing enabled remote models, filtering BEFORE truncating to `limit`.
+    public func validRecentSpeechModelRefs(limit: Int = 4) -> [String] {
+        var out: [String] = []
+        let accountsByID = Dictionary(uniqueKeysWithValues: configuredSpeechAccounts.map { ($0.id, $0) })
+        for raw in settings.recentSpeechModels {
+            let normalized: String
+            switch raw {
+            case "local::localANE":
+                normalized = "local::qwen3_17B"
+            case "local::local":
+                normalized = settings.speech.localRecognition == .qwen3_17B ? "local::qwen3_17B" : "local::qwen3_06B"
+            default:
+                normalized = raw
+            }
+            guard !out.contains(normalized) else { continue }
+            let valid: Bool
+            switch normalized {
+            case "local::onDevice":
+                valid = true
+            case "local::qwen3_17B":
+                valid = isLocal17BInstalled
+            case "local::qwen3_06B":
+                valid = isLocal06BInstalled
+            default:
+                if let parsed = Self.parseModelRefKey(normalized),
+                   let account = accountsByID[parsed.accountID] {
+                    valid = enabledSpeechModels(for: account).contains(parsed.modelID)
+                } else {
+                    valid = false
+                }
+            }
+            guard valid else { continue }
+            out.append(normalized)
+            if out.count >= limit { break }
+        }
+        return out
+    }
+
+    /// Removes refs pointing to deleted provider accounts, disabled models, or uninstalled local models
+    /// from both `recent*` and `pinned*` lists so picker shortcuts stay strictly consistent.
+    public func pruneStaleModelRefs() {
+        let langAccounts = Dictionary(uniqueKeysWithValues: configuredLanguageAccounts.map { ($0.id, $0) })
+        let speechAccounts = Dictionary(uniqueKeysWithValues: configuredSpeechAccounts.map { ($0.id, $0) })
+
+        func isValidLangRef(_ ref: String) -> Bool {
+            guard let parsed = Self.parseModelRefKey(ref),
+                  let account = langAccounts[parsed.accountID] else { return false }
+            return enabledLanguageModels(for: account).contains(parsed.modelID)
+        }
+
+        func isValidSpeechRef(_ raw: String) -> Bool {
+            switch raw {
+            case "local::onDevice":
+                return true
+            case "local::localANE", "local::qwen3_17B":
+                return isLocal17BInstalled
+            case "local::qwen3_06B":
+                return isLocal06BInstalled
+            case "local::local":
+                return settings.speech.localRecognition == .qwen3_17B ? isLocal17BInstalled : isLocal06BInstalled
+            default:
+                guard let parsed = Self.parseModelRefKey(raw),
+                      let account = speechAccounts[parsed.accountID] else { return false }
+                return enabledSpeechModels(for: account).contains(parsed.modelID)
+            }
+        }
+
+        settings.recentLanguageModels.removeAll { !isValidLangRef($0) }
+        settings.pinnedLanguageModels.removeAll { !isValidLangRef($0) }
+        settings.recentSpeechModels.removeAll { !isValidSpeechRef($0) }
+        settings.pinnedSpeechModels.removeAll { !isValidSpeechRef($0) }
+    }
+
     public func recordRecentSpeechModel(_ refKey: String) {
         settings.recentSpeechModels.removeAll { $0 == refKey }
         settings.recentSpeechModels.insert(refKey, at: 0)
@@ -1398,11 +1499,26 @@ extension AppModel {
 
     public func activateLocalSpeech(_ engine: SpeechEngineKind) {
         guard !isScopeLocked(.speechModel) else { return }
-        settings.speech.engine = engine
-        if engine == .onDevice {
+        let key: String
+        switch engine {
+        case .onDevice:
+            settings.speech.engine = .onDevice
             settings.speech.localModel = .appleSpeech
+            key = "local::onDevice"
+        case .localANE:
+            // Normalize legacy `.localANE` to canonical `.onDevice` + `.qwen3ASR17BANE` so cold reloads never revert.
+            settings.speech.engine = .onDevice
+            settings.speech.localModel = .qwen3ASR17BANE
+            settings.speech.localRecognition = .qwen3_17B
+            key = "local::qwen3_17B"
+        case .local:
+            settings.speech.engine = .local
+            settings.speech.localModel = .appleSpeech
+            key = settings.speech.localRecognition == .qwen3_17B ? "local::qwen3_17B" : "local::qwen3_06B"
+        case .remote:
+            settings.speech.engine = .remote
+            key = "local::remote"
         }
-        let key = "local::\(engine.rawValue)"
         recordRecentSpeechModel(key)
         saveNow()
         syncExperimentalKeyboardMicConfig()

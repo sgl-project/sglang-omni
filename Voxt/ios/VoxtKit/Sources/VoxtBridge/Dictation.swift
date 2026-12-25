@@ -26,6 +26,8 @@ public struct DictationCommand: Codable, Equatable, Sendable {
         case retry
         /// Deletes the kept take (take).
         case discard
+        /// Stop in-flight LLM cleanup and deliver the raw ASR transcript immediately.
+        case useRaw
     }
 
     /// Increases with every command, so that the app handles each once.
@@ -83,8 +85,10 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var aliveUntil: Date
     /// The take the app kept on disk for the last failure or cancel; nil when it was not written.
     public var take: UUID?
-    /// Live streaming partial transcript while recording (optional, backwards-compatible).
+    /// Live streaming partial transcript while recording/processing (optional, backwards-compatible).
     public var partial: String?
+    /// Completed raw ASR transcript awaiting LLM cleanup (optional, backwards-compatible).
+    public var rawSpeech: String?
     /// Active microphone display label while recording (e.g. "AirPods Pro", "iPhone Microphone").
     public var inputDevice: String?
     /// True while the Main App's own VoiceSession is actively recording/busy so the keyboard
@@ -95,7 +99,7 @@ public struct DictationState: Codable, Equatable, Sendable {
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
-                inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil) {
+                rawSpeech: String? = nil, inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -106,13 +110,14 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.aliveUntil = aliveUntil
         self.take = take
         self.partial = partial
+        self.rawSpeech = rawSpeech
         self.inputDevice = inputDevice
         self.mainAppRecording = mainAppRecording
         self.compileNeededModel = compileNeededModel
     }
 
     private enum CodingKeys: String, CodingKey {
-        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, inputDevice, mainAppRecording, compileNeededModel
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel
     }
 
     public init(from decoder: Decoder) throws {
@@ -127,6 +132,7 @@ public struct DictationState: Codable, Equatable, Sendable {
         aliveUntil = try c.decode(Date.self, forKey: .aliveUntil)
         take = try c.decodeIfPresent(UUID.self, forKey: .take)
         partial = try c.decodeIfPresent(String.self, forKey: .partial)
+        rawSpeech = try c.decodeIfPresent(String.self, forKey: .rawSpeech)
         inputDevice = try c.decodeIfPresent(String.self, forKey: .inputDevice)
         mainAppRecording = try c.decodeIfPresent(Bool.self, forKey: .mainAppRecording) ?? false
         compileNeededModel = try c.decodeIfPresent(String.self, forKey: .compileNeededModel)

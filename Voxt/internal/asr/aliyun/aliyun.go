@@ -207,6 +207,22 @@ func modelInfo(name string) model {
 
 func norm(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
+// isNonASRModel rejects DashScope voice-chat, omni, and TTS models (such as
+// qwen-audio-3.1-realtime-flash) that accept audio for dialogue/synthesis
+// rather than speech-to-text transcription.
+func isNonASRModel(name string) bool {
+	n := norm(name)
+	if strings.HasPrefix(n, "qwen-audio-") && !strings.Contains(n, "asr") && !strings.Contains(n, "transcribe") {
+		return true
+	}
+	for _, prefix := range []string{"qwen-omni", "cosyvoice", "sambert", "tts"} {
+		if strings.HasPrefix(n, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // Endpoint is the WebSocket URL for what the user typed and model:
 //
 //   - "" is the Beijing default of the model's protocol.
@@ -291,6 +307,9 @@ func New(cfg asr.Config) (*Client, error) {
 		name = DefaultModel
 	}
 	info := modelInfo(name)
+	if isNonASRModel(name) {
+		return nil, asr.Errorf(ID, asr.KindConfig, "model %s is not a speech-to-text (ASR) model; switch to fun-asr-realtime or qwen3-asr-flash-realtime", name)
+	}
 	if info.rate8k {
 		return nil, asr.Errorf(ID, asr.KindConfig, "model %s takes 8 kHz telephone audio only; Voxt records at 16 kHz", name)
 	}

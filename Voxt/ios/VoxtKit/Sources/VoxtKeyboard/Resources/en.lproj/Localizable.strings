@@ -31,6 +31,7 @@
 "Send" = "Send";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Settings → General → Keyboard → Keyboards → Voxt";
 "Speak" = "Speak";
+"Tap text to insert as-is" = "Tap text to insert as-is";
 "Tap to cancel" = "Tap to cancel";
 "Tap to finish" = "Tap to finish";
 "Tap to speak" = "Tap to speak";
@@ -42,4 +43,5 @@
 "Translating…" = "Translating…";
 "Undo" = "Undo";
 "Update" = "Update";
+"Use raw text" = "Use raw text";
 "Your recording is saved." = "Your recording is saved.";

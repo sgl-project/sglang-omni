@@ -31,6 +31,7 @@
 "Send" = "Отправить";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Настройки → Основные → Клавиатура → Клавиатуры → Voxt";
 "Speak" = "Говорить";
+"Tap text to insert as-is" = "Нажмите на текст для вставки как есть";
 "Tap to cancel" = "Нажмите для отмены";
 "Tap to finish" = "Нажмите, чтобы завершить";
 "Tap to speak" = "Нажмите, чтобы говорить";
@@ -42,4 +43,5 @@
 "Translating…" = "Перевод…";
 "Undo" = "Отменить";
 "Update" = "Обновление";
+"Use raw text" = "Вставить исходный текст";
 "Your recording is saved." = "Ваша запись сохранена.";

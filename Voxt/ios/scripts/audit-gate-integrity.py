@@ -51,6 +51,8 @@ REQUIRED_AGENTS_ANCHORS = [
     "## Product-Need Chain",
     "## Merge Governance",
     "## Non-Negotiable iOS Product & Architecture Invariants",
+    "Single source of truth",
+    "No lazy user-choice offloading",
 ]
 
 REQUIRED_EXECUTABLES = [

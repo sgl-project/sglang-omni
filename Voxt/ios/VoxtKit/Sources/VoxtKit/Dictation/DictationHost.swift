@@ -361,6 +361,8 @@ public final class DictationHost: ObservableObject {
             if let id = command.take, session.discard(id) {
                 forget(id)
             }
+        case .useRaw:
+            session.useRawSpeechNow()
         }
         publish()
     }
@@ -373,15 +375,28 @@ public final class DictationHost: ObservableObject {
             state.phase = .ready
             state.take = session.kept
             state.partial = nil
+            state.rawSpeech = nil
             state.inputDevice = nil
         case .starting, .recording, .paused:
             state.phase = .recording
             state.take = nil
+            state.rawSpeech = nil
             state.inputDevice = session.activeInputDevice
-        case .recognizing, .composing:
+        case .recognizing:
             state.phase = .processing
             state.take = nil
-            state.partial = nil
+            // Keep existing live transcript visible while recognizing finishes.
+            state.rawSpeech = nil
+            state.inputDevice = nil
+            state.result = ""
+            resultPublishedAt = nil
+            state.feature = session.feature == .translate ? .translate : .transcribe
+            state.level = 0
+        case .composing:
+            state.phase = .processing
+            state.take = nil
+            // Keep existing live transcript visible and publish raw ASR speech so the user can skip LLM cleanup.
+            state.rawSpeech = session.speech.isEmpty ? state.partial : session.speech
             state.inputDevice = nil
             state.result = ""
             resultPublishedAt = nil
@@ -390,6 +405,7 @@ public final class DictationHost: ObservableObject {
         case .done:
             state.take = nil
             state.partial = nil
+            state.rawSpeech = nil
             state.inputDevice = nil
             // The session sets its result before its state.
             state.result = session.result
@@ -400,6 +416,7 @@ public final class DictationHost: ObservableObject {
         case .failed(let problem):
             state.take = session.kept
             state.partial = nil
+            state.rawSpeech = nil
             state.inputDevice = nil
             state.message = describe(problem)
             state.phase = .failed

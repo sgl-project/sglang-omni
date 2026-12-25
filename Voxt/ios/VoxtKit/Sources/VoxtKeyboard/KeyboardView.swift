@@ -593,13 +593,7 @@ public struct KeyboardView: View {
             }
 
             if !model.liveTranscript.isEmpty {
-                Text(LiveTranscriptWindow.tailDisplay(model.liveTranscript, maxChars: 160))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 26)
+                keyboardMultilinePreview(model.liveTranscript, tappableForRaw: false)
             } else if model.noisyEnvironmentNudge {
                 Button {
                     VoxtHaptics.mediumImpact()
@@ -668,8 +662,56 @@ public struct KeyboardView: View {
         }
     }
 
+    private var keyboardPreviewText: String {
+        let raw = model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty { return raw }
+        return model.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @ViewBuilder
+    private func keyboardMultilinePreview(_ text: String, tappableForRaw: Bool) -> some View {
+        let display = LiveTranscriptWindow.tailDisplay(text, maxChars: 240)
+        let card = Text(display)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(theme.colors.textPrimary.color)
+            .lineLimit(3)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(theme.colors.elevatedCard.color)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        tappableForRaw ? theme.colors.ink.color.opacity(0.28) : theme.colors.divider.color,
+                        lineWidth: tappableForRaw ? 1 : VoxtBorder.hairline
+                    )
+            )
+        if tappableForRaw {
+            Button {
+                VoxtHaptics.lightImpact()
+                model.useRawNow()
+            } label: {
+                card
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(K("Use raw text"))
+            .accessibilityIdentifier("keyboard.preview.useRaw")
+        } else {
+            card
+                .accessibilityIdentifier("keyboard.preview.live")
+        }
+    }
+
     private func processingStage(translating: Bool) -> some View {
         VStack(spacing: 8) {
+            if !keyboardPreviewText.isEmpty {
+                keyboardMultilinePreview(keyboardPreviewText, tappableForRaw: model.canUseRawNow)
+            }
+
             VoxtGlassContainer(spacing: 16) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 14) {
@@ -686,7 +728,7 @@ public struct KeyboardView: View {
                 }
             }
 
-            Text(K("Tap to cancel"))
+            Text(model.canUseRawNow ? K("Tap text to insert as-is") : K("Tap to cancel"))
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(theme.colors.textSecondary.color)
                 .frame(minHeight: 26)

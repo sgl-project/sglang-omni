@@ -44,6 +44,13 @@ If any link is missing, **do not build it** and **do not leave legacy UI behind*
    - Never patch only the single screenshot symptom when fixing a class of bug. Before writing code, sweep every sibling provider and surface across the same contract: both Language (LLM) and Speech (ASR) providers, both Main App and Keyboard extension, and Onboarding alongside Settings.
    - Any live remote metadata fetch must account for mobile network failure modes from day one: persistent local SWR cache (never wiped by empty/failed responses), short request timeout (≤ 8s), non-blocking hydration/refresh, and offline fallback.
    - Every user-facing error formatter must handle all sibling backend error formats (`llm.*` and `asr.*`) without dumping raw JSON or internal parameter dumps to the UI.
+10. **Single source of truth & unidirectional state flow**:
+   - Derived UI state (installed models, valid recent/pinned models, active local speech target, local cleanup vs `transcribe.cleanup`, History filter tabs) must be computed from one canonical source of truth — never stored as competing enum fields or unpruned shadow caches.
+   - Upstream deletes, disables, or mode changes must atomically prune downstream references so stale entries can never reappear.
+11. **No lazy user-choice offloading**:
+   - Never add a user-facing button, toggle, mode switch, or extra prompt to dodge a product or engineering decision.
+   - Exposing a choice is justified ONLY when (a) it is inherently user-owned intent, or (b) all automatic engineering paths are exhausted for a critical capability.
+   - On high-frequency surfaces like the keyboard, prefer direct manipulation or automatic handling over adding extra buttons.
 
 ## Mandatory 4-Step Feature Workflow
 

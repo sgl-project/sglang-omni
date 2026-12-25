@@ -71,6 +71,22 @@ struct VoiceView: View {
                                 onAddNote: { session.addSessionNote($0) }
                             )
                         }
+                    } else if session.state == .recognizing || session.state == .composing {
+                        let preview = !session.speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? session.speech
+                            : session.liveTranscript
+                        if !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            LiveSpeakerPreviewCard(
+                                text: preview,
+                                segments: session.liveSegments,
+                                inputDevice: session.activeInputDevice,
+                                engineLabel: model.speechDisplayName,
+                                isProcessing: true,
+                                onUseRaw: (session.state == .composing && !session.speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    ? { session.useRawSpeechNow() }
+                                    : nil
+                            )
+                        }
                     }
 
                     ResultCard(

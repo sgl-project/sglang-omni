@@ -304,7 +304,7 @@ public struct SessionEnvironment: Sendable {
                 return makeANEEngine()
             case .local:
                 if settings.speech.uses17B || settings.speech.engine == .local { Self.attachANEChunkCleaner(core: core) }
-                return LocalEngines.speech(settings.speech)
+                return LocalEngines.speech(settings.effectiveLocalSpeech)
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
@@ -451,6 +451,7 @@ public final class VoiceSession: ObservableObject {
     private var headStartTask: Task<Void, Never>?
     private var latestPartial = ""
     private var loggedFirstPartial = false
+    private var finalizedByUseRaw = false
     private var started = Date()
     /// Set from a tap on record until the recording runs: the microphone's
     /// prompt and opening the audio take a while.
@@ -1180,6 +1181,7 @@ public final class VoiceSession: ObservableObject {
         speculative = nil
         latestPartial = ""
         loggedFirstPartial = false
+        finalizedByUseRaw = false
         liveTranscript = ""
         level = 0
         activeInputDevice = nil
@@ -1444,6 +1446,7 @@ public final class VoiceSession: ObservableObject {
     public func cancel() {
         clearInterruptionRecovery()
         audioIntentStartupDeadline = nil
+        finalizedByUseRaw = false
         let pendingOwner = recorderOwner
         starting = nil
         stopRequested = false
@@ -1468,6 +1471,7 @@ public final class VoiceSession: ObservableObject {
         speculative = nil
         latestPartial = ""
         loggedFirstPartial = false
+        finalizedByUseRaw = false
         liveTranscript = ""
         if let active = liveStream {
             liveStream = nil
@@ -1659,6 +1663,7 @@ public final class VoiceSession: ObservableObject {
         speculative = nil
         latestPartial = ""
         loggedFirstPartial = false
+        finalizedByUseRaw = false
         liveTranscript = ""
         liveSegments = []
         liveNotes = []
@@ -1821,6 +1826,7 @@ public final class VoiceSession: ObservableObject {
         speculative = nil
         latestPartial = ""
         loggedFirstPartial = false
+        finalizedByUseRaw = false
         liveTranscript = ""
         liveStream = nil
         liveStreamFailed = false
@@ -2200,7 +2206,7 @@ public final class VoiceSession: ObservableObject {
                 speculative?.cancelAll()
                 answer = try await LocalSwitchCore.$speech.withValue(settings.speech) { try await env.core.process(request) }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !finalizedByUseRaw else { return }
             if let rotated = answer.rotatedKey, !rotated.isEmpty {
                 try? env.keys.setKey(rotated, for: KeyAccount.languageModel(settings.languageModel.preset))
             }
@@ -2413,8 +2419,96 @@ public final class VoiceSession: ObservableObject {
                 )
             }
         } catch {
+            guard !finalizedByUseRaw else { return }
             finish(problem: Self.problem(core: error))
         }
+    }
+
+    /// Cancels in-flight LLM cleanup and delivers the raw ASR transcript immediately.
+    /// Safe against races with `compose(...)` via `finalizedByUseRaw`.
+    public func useRawSpeechNow() {
+        guard state == .composing
+                || (state == .recognizing && !liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) else {
+            return
+        }
+        let candidate = !speech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? speech : liveTranscript
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        finalizedByUseRaw = true
+        work?.cancel()
+        work = nil
+        speculative?.cancelAll()
+        speculative = nil
+        headStartTask?.cancel()
+        headStartTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        if let active = liveStream {
+            liveStream = nil
+            Task { await active.cancel() }
+        }
+
+        let snap = effectiveSettingsSnapshot()
+        let formatted = TranscribeTextFormatter.format(
+            trimmed,
+            omitTrailingPeriod: snap.transcribe.omitTrailingPeriod,
+            chineseSpacing: snap.transcribe.chineseSpacing
+        )
+        let finalOut = formatted.isEmpty ? trimmed : formatted
+        let durationSeconds = latestRecordingSeconds ?? max(0, Date().timeIntervalSince(started))
+        latestCompletedDurationSeconds = durationSeconds
+
+        let speechLabel: String = {
+            if snap.speech.engine == .onDevice {
+                return snap.speech.effectiveLocalModel == .qwen3ASR17BANE ? "Qwen3-ASR 1.7B (ANE)" : "Apple Speech"
+            }
+            if snap.speech.engine == .local { return snap.speech.localRecognition.name }
+            let label = snap.activeSpeechProfile.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            return label.isEmpty ? snap.speech.preset : label
+        }()
+        let entryMetrics = HistoryPerformanceMetrics(
+            totalMs: Int(durationSeconds * 1000.0),
+            dspMs: latestDspMs,
+            asrMs: nil,
+            llmMs: nil,
+            speechEngine: speechLabel,
+            llmProvider: "",
+            path: "use_raw",
+            headStart: "skipped"
+        )
+        env.diagnostics.record(.llm, "llm.skipped_use_raw", fields: [
+            "rawChars": "\(trimmed.count)",
+            "outChars": "\(finalOut.count)",
+        ])
+
+        speech = trimmed
+        result = finalOut
+        title = ""
+        warning = ""
+        warningField = ""
+        local = nil
+        kept = nil
+
+        var archivedAudioID: UUID?
+        if env.archiveDeliveredAudio, let take, takeWritten,
+           (try? env.takes?.mark(take, .archived, feature: feature, source: takeSource, turns: turns)) != nil {
+            archivedAudioID = take
+        }
+        let dummyReq = Self.request(feature: feature, speech: trimmed, source: source, turns: turns, settings: snap, keys: env.keys)
+        let savedToHistory = keep(speech: trimmed, request: dummyReq, audioID: archivedAudioID, metrics: entryMetrics, meeting: nil)
+        if let take {
+            if savedToHistory && archivedAudioID == take {
+                forget(take)
+            } else {
+                discard(take)
+            }
+            self.take = nil
+            self.spooler = nil
+            self.pendingTailRecording = nil
+        }
+        elapsedRecordedSeconds = 0
+        state = .done
     }
 
     /// Ends in problem, unless the session was cancelled meanwhile.

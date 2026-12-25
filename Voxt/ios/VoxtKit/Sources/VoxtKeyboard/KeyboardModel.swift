@@ -127,6 +127,14 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var startedAt: Date?
     /// Live streaming partial transcript mirrored from the host while recording.
     @Published public private(set) var liveTranscript = ""
+    @Published public private(set) var rawSpeech = ""
+
+    /// True while processing can be interrupted to insert the raw ASR transcript immediately.
+    public var canUseRawNow: Bool {
+        guard case .processing = status else { return false }
+        return !rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     /// Active microphone display label while recording (e.g. "AirPods Pro" or "iPhone Microphone").
     @Published public private(set) var activeInputDevice: String?
     /// True only if in-keyboard mic startup takes > 150 ms (cold start / Bluetooth handoff) so
@@ -278,6 +286,12 @@ public final class KeyboardModel: ObservableObject {
                 self.finishOrRescueInterruptedInKeyboardRecording(now: Date())
             }
             self.prewarmInKeyboardIfNeeded()
+        }
+        inKeyboardBackend?.setRawSpeechHandler { [weak self] text in
+            guard let self else { return }
+            if self.rawSpeech != text {
+                self.rawSpeech = text
+            }
         }
         refresh(checkLanguage: true)
     }
@@ -633,7 +647,6 @@ public final class KeyboardModel: ObservableObject {
         guard stage != nil else { return }
         stage = nil
         disarmHoldToTalk()
-        liveTranscript = ""
         activeInputDevice = nil
         connectingHintTask?.cancel()
         connectingHintTask = nil
@@ -709,7 +722,6 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         show(.processing(translating: choice == .translate))
-        liveTranscript = ""
         awaitingStop = send(.stop, feature: choice)
     }
 
@@ -719,6 +731,7 @@ public final class KeyboardModel: ObservableObject {
         stage = nil
         disarmHoldToTalk()
         liveTranscript = ""
+        rawSpeech = ""
         activeInputDevice = nil
         connectingHintTask?.cancel()
         connectingHintTask = nil
@@ -941,12 +954,15 @@ public final class KeyboardModel: ObservableObject {
             inKeyboardStoppedByDismiss = false
             stage = nil
             liveTranscript = ""
+            rawSpeech = ""
             refresh()
             return
         }
         if awaitingStop != nil {
             awaitingStop = nil
             send(.cancel)
+            liveTranscript = ""
+            rawSpeech = ""
             show(.ready)
             return
         }
@@ -959,6 +975,19 @@ public final class KeyboardModel: ObservableObject {
         } else {
             refresh()
         }
+    }
+
+    /// Cancels slow in-flight LLM cleanup and inserts the raw ASR transcript immediately.
+    public func useRawNow() {
+        if usingInKeyboardBackend || inKeyboardProcessing {
+            let handled = inKeyboardBackend?.useRawNow() ?? false
+            if handled {
+                rawSpeech = ""
+                liveTranscript = ""
+            }
+            return
+        }
+        send(.useRaw)
     }
 
     /// Opens the Voxt app when no session is alive; otherwise refreshes state
@@ -1638,6 +1667,7 @@ public final class KeyboardModel: ObservableObject {
             if saved != nil { saved = nil }
             stage = nil
             liveTranscript = ""
+            rawSpeech = ""
             activeInputDevice = nil
             awaitingStop = nil
             recordingDocumentID = nil
@@ -1684,8 +1714,20 @@ public final class KeyboardModel: ObservableObject {
                 return
             }
             stage = nil // the app ended it (an interruption, a failure): show what it says
-            if !liveTranscript.isEmpty { liveTranscript = "" }
+            if state.phase != .processing && !liveTranscript.isEmpty { liveTranscript = "" }
             if activeInputDevice != nil { activeInputDevice = nil }
+        }
+        if state.phase == .processing {
+            if let nextPartial = state.partial, !nextPartial.isEmpty, liveTranscript != nextPartial {
+                liveTranscript = nextPartial
+            }
+            let nextRaw = state.rawSpeech ?? ""
+            if rawSpeech != nextRaw {
+                rawSpeech = nextRaw
+            }
+        } else {
+            if !liveTranscript.isEmpty { liveTranscript = "" }
+            if !rawSpeech.isEmpty { rawSpeech = "" }
         }
         if let id = awaitingStop {
             if state.command < id {

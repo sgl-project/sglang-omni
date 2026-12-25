@@ -348,7 +348,7 @@ struct ActiveSpeechPickerSheet: View {
             if case .local(.onDevice) = selectedSelection { return true }
             return false
         }
-        return onSelect == nil && model.settings.speech.engine == .onDevice
+        return onSelect == nil && model.settings.speech.localSpeechTarget == .appleSpeech
     }
 
     private var isQwenActive: Bool {
@@ -357,7 +357,7 @@ struct ActiveSpeechPickerSheet: View {
             if case .local(.localANE) = selectedSelection { return true }
             return false
         }
-        return onSelect == nil && model.settings.speech.engine == .localANE
+        return onSelect == nil && model.settings.speech.localSpeechTarget == .qwen3_17B
     }
 
     /// Voxt's own recognition (LocalEngines); its model is prepared in Settings, On-device.
@@ -372,12 +372,27 @@ struct ActiveSpeechPickerSheet: View {
     }
 
     private func isOnDeviceSelected(_ entry: AppModel.InstalledOnDeviceSpeechModel) -> Bool {
-        switch entry.engine {
-        case .onDevice: return isAppleActive
-        case .localANE: return isQwenActive
-        case .local:
-            return isVoxtActive && (entry.recognitionChoice == nil || entry.recognitionChoice == model.settings.speech.localRecognition)
-        default: return false
+        if let selectedSelection {
+            switch entry.engine {
+            case .onDevice:
+                if entry.recognitionChoice == .qwen3_17B {
+                    return selectedSelection == .local(.localANE)
+                }
+                return selectedSelection == .local(.onDevice)
+            case .localANE: return selectedSelection == .local(.localANE)
+            case .local: return selectedSelection == .local(.local)
+            default: return false
+            }
+        }
+        if allowInheritDefault && isInheritedSelected { return false }
+        guard onSelect == nil else { return false }
+        switch entry.recognitionChoice {
+        case .qwen3_17B:
+            return model.settings.speech.localSpeechTarget == .qwen3_17B
+        case .qwen3_06B:
+            return model.settings.speech.localSpeechTarget == .qwen3_06B
+        case nil:
+            return model.settings.speech.localSpeechTarget == .appleSpeech
         }
     }
 
@@ -808,35 +823,22 @@ struct ActiveSpeechPickerSheet: View {
     }
 
     private var quickAccessRefs: [String] {
-        var refs: [String] = []
-        for r in model.settings.recentSpeechModels {
-            if !refs.contains(r) { refs.append(r) }
-            if refs.count >= 4 { break }
-        }
-        return refs.filter { ref in
-            if ref == "local::onDevice" { return true }
-            if ref == "local::localANE" {
-                return model.isLocal17BInstalled && !refs.contains("local::local")
-            }
-            if ref == "local::local" {
-                return (model.settings.speech.localRecognition == .qwen3_17B && model.isLocal17BInstalled)
-                    || (model.settings.speech.localRecognition == .qwen3_06B && model.isLocal06BInstalled)
-            }
-            guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
-            return model.configuredSpeechAccounts.contains(where: { $0.id == parsed.accountID })
-        }
+        model.validRecentSpeechModelRefs(limit: 4)
     }
 
     @ViewBuilder
     private func quickAccessRow(_ ref: String) -> some View {
         if ref == "local::onDevice" {
             localRow(title: L("Apple Speech"), subtitle: L("Apple Speech"), icon: "waveform", engine: .onDevice, selected: isAppleActive)
+        } else if ref == "local::qwen3_06B" {
+            let item = installedLocalANE.first(where: { $0.recognitionChoice == .qwen3_06B })
+            localRow(title: LocalRecognitionChoice.qwen3_06B.name, subtitle: item.map { model.localSpeechPickerSubtitle($0) } ?? L("On-Device ANE"), icon: "cpu", item: item, engine: .local, selected: model.settings.speech.localSpeechTarget == .qwen3_06B)
+        } else if ref == "local::qwen3_17B" || ref == "local::localANE" {
+            let item = installedLocalANE.first(where: { $0.recognitionChoice == .qwen3_17B })
+            localRow(title: L("Qwen3-ASR 1.7B"), subtitle: item.map { model.localSpeechPickerSubtitle($0) } ?? L("On-Device ANE"), icon: "cpu", item: item, engine: item?.engine ?? (LocalEngines.available ? .local : .localANE), selected: model.settings.speech.localSpeechTarget == .qwen3_17B)
         } else if ref == "local::local" {
             let item = installedLocalANE.first(where: { $0.recognitionChoice == model.settings.speech.localRecognition })
             localRow(title: model.settings.speech.localRecognition.name, subtitle: item.map { model.localSpeechPickerSubtitle($0) } ?? L("On-Device ANE"), icon: "cpu", item: item, engine: .local, selected: isVoxtActive)
-        } else if ref == "local::localANE" {
-            let item = installedLocalANE.first(where: { $0.recognitionChoice == .qwen3_17B })
-            localRow(title: L("Qwen3-ASR 1.7B"), subtitle: item.map { model.localSpeechPickerSubtitle($0) } ?? L("On-Device ANE"), icon: "cpu", item: item, engine: .localANE, selected: isQwenActive)
         } else if let parsed = AppModel.parseModelRefKey(ref),
                   let account = model.configuredSpeechAccounts.first(where: { $0.id == parsed.accountID }),
                   let slotID = model.speechSlotID(for: account) {
@@ -1420,15 +1422,7 @@ struct ActiveLanguagePickerSheet: View {
     }
 
     private var quickAccessRefs: [String] {
-        var refs: [String] = []
-        for r in model.settings.recentLanguageModels {
-            if !refs.contains(r) { refs.append(r) }
-            if refs.count >= 4 { break }
-        }
-        return refs.filter { ref in
-            guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
-            return model.configuredLanguageAccounts.contains(where: { $0.id == parsed.accountID })
-        }
+        model.validRecentLanguageModelRefs(limit: 4)
     }
 
     private func localCleanupRow(_ choice: LocalCleanupChoice) -> some View {

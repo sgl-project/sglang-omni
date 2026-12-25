@@ -507,6 +507,7 @@ extension AppModel {
             settings.speech.localCleanup = false
             changed = true
         }
+        pruneStaleModelRefs()
         if changed { saveNow() }
         LocalEngines.makeRoom()
         objectWillChange.send()
@@ -522,6 +523,8 @@ extension AppModel {
             saveNow()
             syncExperimentalKeyboardMicConfig()
         }
+        pruneStaleModelRefs()
+        saveNow()
         objectWillChange.send()
     }
 
@@ -540,9 +543,7 @@ extension AppModel {
             )
         }
         if isLocal17BInstalled {
-            let targetEngine: SpeechEngineKind = LocalEngines.available && settings.speech.engine == .local && settings.speech.localRecognition == .qwen3_17B
-                ? .local
-                : .localANE
+            let targetEngine: SpeechEngineKind = LocalEngines.available ? .local : .onDevice
             list.append(
                 InstalledOnDeviceSpeechModel(
                     id: "qwen3-asr-1.7b",
@@ -598,6 +599,7 @@ extension AppModel {
             settings.speech.localModel = .appleSpeech
         }
         settings.speech.localANEProviderAdded = false
+        pruneStaleModelRefs()
         LocalEngines.makeRoom()
         saveNow()
         syncExperimentalKeyboardMicConfig()
@@ -633,11 +635,24 @@ extension AppModel {
         objectWillChange.send()
     }
 
-    /// Activates a speech model owned by the peer `On-Device ANE` provider while keeping recognition choice aligned.
+    /// Activates a speech model owned by the peer `On-Device ANE` provider while keeping recognition choice aligned
+    /// and preserving any configured cloud LLM when no local cleanup model is installed.
     public func activateLocalANESpeech(_ item: InstalledOnDeviceSpeechModel) {
         guard !isScopeLocked(.speechModel) else { return }
+        if item.recognitionChoice == .qwen3_17B && !LocalEngines.available {
+            activateLocalSpeech(.localANE)
+            return
+        }
         if let choice = item.recognitionChoice {
             settings.speech.localRecognition = choice
+        }
+        if item.engine == .local, settings.speech.engine != .local {
+            let hasCloudLLM = !configuredLanguageAccounts.isEmpty || !settings.languageModel.preset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasLocalCleanup = isLocalCleanupModelInstalled(settings.speech.localCleanupModel)
+            if hasCloudLLM && !hasLocalCleanup {
+                settings.speech.localCleanup = false
+                settings.speech.useCloudCleanupWithLocalASR = true
+            }
         }
         activateLocalSpeech(item.engine)
     }

@@ -724,7 +724,10 @@ public struct LocalSwitchCore: CoreService {
     @TaskLocal public static var speech: AppSettings.Speech?
 
     public func process(_ request: ProcessRequest) async throws -> ProcessResult {
-        let s = Self.speech ?? settings().speech
+        var s = Self.speech ?? settings().effectiveLocalSpeech
+        if !request.feature.cleanup {
+            s.localCleanup = false
+        }
         // Keep dictation strictly on-device unless the user explicitly opted into a cloud language
         // model with local ASR (`useCloudCleanupWithLocalASR == true && localCleanup == false`).
         // Legacy `localCleanup == false` stays strictly offline `raw_only`.

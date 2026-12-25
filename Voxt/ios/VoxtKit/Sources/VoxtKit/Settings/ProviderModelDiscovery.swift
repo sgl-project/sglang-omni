@@ -107,7 +107,18 @@ public enum ProviderModelDiscovery {
         "scribe",
         "nova-",
         "stepaudio",
-        "audio-3",
+    ]
+
+    private static let nonSpeechModelTokens = [
+        "tts",
+        "cosyvoice",
+        "sambert",
+        "omni",
+        "voice-chat",
+        "speech-to-speech",
+        "s2s",
+        "realtime-preview",
+        "-chat",
     ]
 
     public static func modelsEndpointURL(from rawBaseURL: String) -> URL? {
@@ -230,6 +241,12 @@ public enum ProviderModelDiscovery {
 
     public static func isLikelySpeechModel(_ id: String) -> Bool {
         let lower = id.lowercased()
+        if nonSpeechModelTokens.contains(where: { lower.contains($0) }) {
+            return false
+        }
+        if lower.hasPrefix("qwen-audio-") && !(lower.contains("asr") || lower.contains("transcribe")) {
+            return false
+        }
         return speechModelTokens.contains(where: { lower.contains($0) })
     }
 
