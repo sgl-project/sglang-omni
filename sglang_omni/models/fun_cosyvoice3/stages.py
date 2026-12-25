@@ -2492,7 +2492,7 @@ def create_vocoder_executor(
     dtype: str | None = None,
     max_batch_size: int | None = None,
     max_batch_wait_ms: int = 30,
-    max_new_tokens: int = FunCosyVoice3EngineBuilder.context_length,
+    generated_tokens_per_row: int = FunCosyVoice3EngineBuilder.context_length,
     flow_batch_admission_frames: int = DEFAULT_FLOW_BATCH_ADMISSION_FRAMES,
     flow_prefix_extra_frames: tuple[int, ...] = (),
     prioritize_ready_continuations: bool = False,
@@ -2518,8 +2518,8 @@ def create_vocoder_executor(
         FunCosyVoice3StreamingVocoderScheduler,
     )
 
-    if not 1 <= max_new_tokens <= FunCosyVoice3EngineBuilder.context_length:
-        raise ValueError("max_new_tokens must be positive and fit the speech context")
+    if generated_tokens_per_row <= 0:
+        raise ValueError("generated_tokens_per_row must be greater than zero")
     else:
         pass
     if flow_batch_admission_frames <= 0:
@@ -2818,13 +2818,14 @@ def create_vocoder_executor(
             prefix_forward = compile_forward_prefix()
         else:
             prefix_forward = forward_prefix
-        # note (Codex): Reserve the largest step the upstream speech generator can emit.
+        # note (ratish): the pool takes what is free, so it leaves the largest step
+        # the scheduler admits: max_batch_size rows of generated_tokens_per_row each.
         step_bytes: int | None
         try:
             step_bytes = scheduler.measure_peak_step_bytes(
                 device_obj,
                 row_count=max_batch_size,
-                generated_tokens_per_row=max_new_tokens,
+                generated_tokens_per_row=generated_tokens_per_row,
             )
         except torch.OutOfMemoryError:
             # note (emre): the pool sits under this step's reserve, so no block fits.

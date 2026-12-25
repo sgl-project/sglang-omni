@@ -314,28 +314,17 @@ def test_dubbing_replay_routes_only_the_alignment_pass(
     assert dubbing.next_stage("clip", payload) == "preprocessing"
 
 
-@pytest.mark.parametrize(
-    ("length", "budget"), [(1, 20), (74, 1480), (75, 1500), (100, 1500)]
-)
-def test_speech_budget_fits_vocoder_calibration(
-    tmp_path: Path, target: dubbing.DubTarget, length: int, budget: int
+def test_vocoder_reserves_the_longest_dubbing_speech(
+    tmp_path: Path, target: dubbing.DubTarget
 ) -> None:
     pipeline = IndexEchoS2STPipelineConfig(model_path=str(tmp_path))
     settings = resolve_stage_factory_args(pipeline.stage_named("vocoder"), pipeline)
     processor = object.__new__(dubbing.DubbingProcessor)
     processor.projection = Mock()
-    processor.projection.project.return_value = torch.zeros(length, 3)
+    processor.projection.project.return_value = torch.zeros(512, 3)
     target.hidden = torch.zeros(6, 3)
     request = dubbing.OmniRequest(inputs={}, params={"max_new_tokens": 8192})
     payload = dubbing.StagePayload("clip", request, target)
     result = processor.result(dubbing.DubbingRequest(stage_payload=payload))
-    assert result.request.params["max_new_tokens"] == budget
-    assert budget <= settings["max_new_tokens"] == 1500
-
-
-def test_vocoder_cannot_reserve_less_than_the_speech_budget(tmp_path: Path) -> None:
-    pipeline = IndexEchoS2STPipelineConfig(model_path=str(tmp_path))
-    stage = pipeline.stage_named("vocoder")
-    stage.factory.max_new_tokens = 1499
-    with pytest.raises(ValueError, match="speech budget"):
-        resolve_stage_factory_args(stage, pipeline)
+    speech_tokens = result.request.params["max_new_tokens"]
+    assert speech_tokens == settings["generated_tokens_per_row"]

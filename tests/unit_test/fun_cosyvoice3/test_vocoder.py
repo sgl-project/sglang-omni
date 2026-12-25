@@ -1581,17 +1581,26 @@ def test_a_pool_of_the_prefix_warmup_blocks_runs_both_warmup_hops(
         "engine_headroom_bytes",
         "expected_share_ceiling_bytes",
         "expected_headroom_bytes",
+        "step_options",
     ),
     [
-        (None, None, 3 * 2**29, None, 3 * 2**29),
-        (2.0, None, 3 * 2**29, None, 3 * 2**29),
-        (None, 0.5, 3 * 2**29, 2**30 + 2**33, 3 * 2**29),
+        (None, None, 3 * 2**29, None, 3 * 2**29, {}),
+        (
+            2.0,
+            None,
+            3 * 2**29,
+            None,
+            3 * 2**29,
+            {"generated_tokens_per_row": 1500},
+        ),
+        (None, 0.5, 3 * 2**29, 2**30 + 2**33, 3 * 2**29, {}),
         (
             None,
             None,
             0,
             None,
             int(2**33 * (1 - FunCosyVoice3EngineBuilder.mem_fraction_static)),
+            {},
         ),
     ],
 )
@@ -1602,6 +1611,7 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
     engine_headroom_bytes: int,
     expected_share_ceiling_bytes: int | None,
     expected_headroom_bytes: int,
+    step_options: dict[str, int],
 ) -> None:
     """A declared share's baseline counted memory an earlier stage had freed but the
     allocator still cached, so the pool took that memory beyond the share."""
@@ -1683,10 +1693,14 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
         flow_batch_admission_frames=3,
         enable_dit_torch_compile=False,
         total_gpu_memory_fraction=vocoder_fraction,
+        **step_options,
     )
 
+    expected_tokens = step_options.get(
+        "generated_tokens_per_row", FunCosyVoice3EngineBuilder.context_length
+    )
     assert events == [
-        ("measure", (4, FunCosyVoice3EngineBuilder.context_length)),
+        ("measure", (4, expected_tokens)),
         (
             "pool",
             (
@@ -1700,18 +1714,10 @@ def test_prefix_pool_leaves_the_runtime_headroom_and_the_largest_step(
     ]
 
 
-@pytest.mark.parametrize(
-    ("is_step_too_large", "max_new_tokens", "expected_tokens"),
-    [
-        (False, None, stages.FunCosyVoice3EngineBuilder.context_length),
-        (True, 1500, 1500),
-    ],
-)
+@pytest.mark.parametrize("is_step_too_large", [False, True])
 def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
     monkeypatch: pytest.MonkeyPatch,
     is_step_too_large: bool,
-    max_new_tokens: int | None,
-    expected_tokens: int,
 ) -> None:
     """With the prefix graphs on, a declared share the vocoder's load filled failed
     startup on the throwaway pool instead of serving without the prefix cache."""
@@ -1767,7 +1773,6 @@ def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
         row_count: int,
         generated_tokens_per_row: int,
     ) -> int:
-        assert generated_tokens_per_row == expected_tokens
         if is_step_too_large:
             raise torch.OutOfMemoryError("step")
         else:
@@ -1791,7 +1796,6 @@ def test_a_share_that_holds_no_block_serves_without_the_prefix_cache(
         dtype="float16",
         max_batch_size=4,
         flow_prefix_cache_gb=None,
-        **({} if max_new_tokens is None else {"max_new_tokens": max_new_tokens}),
         enable_flow_cuda_graph=False,
         enable_flow_prefix_cuda_graph=True,
         enable_flow_whole_history_cuda_graph=False,
