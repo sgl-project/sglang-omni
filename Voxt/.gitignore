@@ -19,6 +19,10 @@ mygo_windows_*.syso
 /resources/darwin-arm64/omni/
 /.omni-native/
 
+# The SGLive gateway with its Python (scripts/build-sglive.sh), and the sources scripts/mac.sh syncs on the Mac
+/resources/darwin-arm64/sglive/
+/.sglive-gateway/
+
 # voxtnew-llm, gone from Voxt: what an older checkout built of it (delete it)
 /llm/.build/
 /llm/.swiftpm/

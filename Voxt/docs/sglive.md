@@ -46,6 +46,34 @@ Both apps use the same data folder, and only one of them runs at a time. Sign wi
 
 If the gateway runs from a folder that must not change, such as a signed app, pass `--session-log-dir` with a folder outside it.
 
+## The gateway inside Voxt for Mac
+
+`scripts/build-sglive.sh` puts the gateway and a Python of its own into `resources/darwin-arm64/sglive`, which `go tool mygo build` ships as `Voxt.app/Contents/Resources/sglive`. Voxt does not start it yet: this is the interface for the change that will. Voxt starts one of these from the app:
+
+```sh
+sglive/bin/python3.12 -I -B -m gateway --supervised --desktop --no-status-bar --executor-base-url https://host/v1 --executor-model MODEL
+sglive/bin/python3.12 -I -B -m gateway --supervised --client-screen --executor-base-url https://host/v1 --executor-model MODEL
+```
+
+`-I` and `-B` keep the user's own Python packages out and write nothing into the signed app.
+
+1. **Start.** Voxt writes one line of JSON to standard input, `{"token": "…", "key": "…"}`, and keeps the pipe open. The token is new for each start and has at least 32 characters. The key is the one of the model service, and is left out for a service without one. Both hold only visible ASCII characters. They are never arguments, and the gateway writes them neither to its output nor to its errors. API keys in the environment are ignored.
+2. **Ready.** The gateway takes a free port on 127.0.0.1 and writes one line to standard output, `{"event": "ready", "port": 49888}`. Its messages go to standard error.
+3. **Connect.** Voxt opens `ws://127.0.0.1:PORT/ws` with the header `Authorization: Bearer TOKEN`. Without the right token the answer is HTTP 403. The page, `/metrics` and every other address answer HTTP 404.
+4. **End.** Voxt closes standard input. A crash of Voxt closes it too. The gateway then ends the connection and the task, lets go of a key or a mouse button that the task holds, and exits, at the latest after 4.5 seconds. SIGTERM does the same but has no time limit. After SIGKILL the gateway can let go of nothing, so Voxt sends it only if the process still runs well after that, and then has to release the keys and the mouse button itself.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Standard input ended |
+| 2 | Wrong arguments, or a line on standard input that cannot be used |
+| 3 | The start failed, for example because a permission is missing. Standard error says why |
+| 4 | The gateway was stuck and did not end in time. A key may still be down |
+| SIGTERM | It ended because of that signal |
+
+`sglive/bin/python3.12 -I -B -m gateway --permissions` prints which of the three macOS permissions Voxt has, for example `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`. It only reads them and opens no dialog.
+
+`scripts/sglive/check.sh DIR` checks a runtime. `scripts/build-sglive.sh` and `scripts/release-verify.sh` run it. After a change of `scripts/sglive/requirements.in`, write `requirements.txt` again with the command in that file, and update [NOTICE](../NOTICE).
+
 ## Try it in a terminal
 
 ```sh

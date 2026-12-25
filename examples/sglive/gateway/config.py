@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
 
@@ -50,6 +51,16 @@ class Settings(BaseModel):
 
     host: str = option("127.0.0.1", "server", "address to listen on")
     port: int = option(8900, "server", "port to listen on", ge=0, le=65535)
+    supervised: bool = option(
+        False,
+        "server",
+        "for a program that starts the gateway: key and token on standard input, and exit when that ends",
+    )
+    permissions: bool = option(
+        False,
+        "server",
+        "print which macOS permissions --desktop has, as JSON, and exit without asking for them",
+    )
 
     executor_base_url: str = option(
         "http://127.0.0.1:28903/v1", "models", "router and fast path endpoint"
@@ -212,6 +223,29 @@ class Settings(BaseModel):
         if self.client_screen and self.executor_style == "tools":
             # Tool calls neither get the list of controls nor can name one of its numbers.
             raise ValueError("--client-screen requires --executor-style line")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_permissions(self) -> Settings:
+        if self.permissions and sys.platform != "darwin":
+            raise ValueError("--permissions requires macOS")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_supervised(self) -> Settings:
+        if not self.supervised:
+            return self
+        elif not (self.desktop or self.client_screen):
+            raise ValueError("--supervised requires --desktop or --client-screen")
+        elif self.model_fields_set & {"host", "port"}:
+            raise ValueError(
+                "--supervised chooses the address; leave out --host --port"
+            )
+        elif self.desktop and self.status_bar:
+            # The bar is a process of its own, which would get the key in its environment.
+            raise ValueError("--supervised --desktop requires --no-status-bar")
         else:
             return self
 
