@@ -1,0 +1,22 @@
+{
+  "name": "ask-captions-menu",
+  "kind": "meeting-ask",
+  "ask": {
+    "visible": true,
+    "title": "Show live captions?",
+    "detail": "A video is playing in Keynote",
+    "captions": true,
+    "start": "Show captions",
+    "menu_open": true,
+    "menu": [
+      {
+        "id": "no-captions",
+        "label": "Don’t offer captions again"
+      },
+      {
+        "id": "settings",
+        "label": "Meeting settings…"
+      }
+    ]
+  }
+}

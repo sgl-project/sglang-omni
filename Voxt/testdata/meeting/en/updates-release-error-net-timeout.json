@@ -7,7 +7,7 @@
     "newer": false,
     "title": "Couldn't check for updates",
     "subtitle": "",
-    "error_text": "GitHub did not answer in time. Check your connection, or the proxy in Speech models → Network.",
+    "error_text": "GitHub did not answer in time. Check your connection, or the proxy in Settings › History and storage.",
     "notes": "",
     "download": ""
   }

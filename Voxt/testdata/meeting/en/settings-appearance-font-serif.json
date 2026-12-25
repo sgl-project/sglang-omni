@@ -1,0 +1,158 @@
+{
+  "name": "settings-appearance-font-serif",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/appearance",
+    "shown_path": "/settings/appearance",
+    "sections": [
+      {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "shortcuts",
+        "title": "Shortcuts",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
+        "id": "appearance",
+        "title": "Appearance",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "privacy",
+        "title": "Privacy",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "History and storage",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "about",
+        "title": "About",
+        "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
+      }
+    ],
+    "overlay": {
+      "position": 1,
+      "position_options": [
+        "Bottom",
+        "Top"
+      ],
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 152,
+      "show_time": false,
+      "live_text": true,
+      "live_layout": 1,
+      "live_layout_options": [
+        "One line",
+        "Lines"
+      ],
+      "colors": 0,
+      "colors_options": [
+        "As Appearance",
+        "Light",
+        "Dark"
+      ],
+      "align": 0,
+      "align_options": [
+        "Centred",
+        "Left"
+      ],
+      "palette": "#0d9384",
+      "font": "Charter, Songti SC"
+    },
+    "appearance": {
+      "theme": 0,
+      "theme_options": [
+        "Automatic",
+        "Light",
+        "Dark",
+        "Translucent"
+      ],
+      "theme_values": [
+        "system",
+        "light",
+        "dark",
+        "transparent"
+      ],
+      "scale": 1,
+      "scale_options": [
+        "90%",
+        "100%",
+        "110%",
+        "125%"
+      ],
+      "scale_values": [
+        0.9,
+        1,
+        1.1,
+        1.25
+      ],
+      "font": 1,
+      "font_options": [
+        "Sans",
+        "Serif",
+        "Mono"
+      ],
+      "font_values": [
+        "",
+        "serif",
+        "mono"
+      ],
+      "reduce_motion": false,
+      "palette": "#0d9384",
+      "default_palette": "#0d9384"
+    }
+  }
+}

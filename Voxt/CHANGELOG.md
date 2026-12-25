@@ -5,25 +5,162 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
+- **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
+- **Tasks with DeepSeek Harness**: Open Tasks in the sidebar to start a task by voice or by typing, check progress in the floating panel and insert the result in the original text field. No task is sent before you read what it may do and press Got it.
+- **Clear all sessions** from the session row, menu bar or Dock. Voxt asks for confirmation before discarding drafts and keeps your saved history.
+- **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
+- **Live speaker labels**: In Meetings, download or reuse the local model to see numbered voices as people speak. The MOSS setting still controls labels after the meeting.
+- **Speaker names**: Name a speaker during or after a meeting. New summaries, follow-up questions and exports use the names you saved.
+- **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
+- **Optional voiceprint matching**: With your permission and a local CAM++ model, Voxt can match remote voices across parts of one meeting after transcription. This is off by default and turns off when you quit. Voxt does not save or upload voiceprints.
+- **Speaker names on retranscription**: When MOSS restarts numbering partway through a meeting, Voxt checks each part against earlier speaker turns before reusing a saved name.
+- **Power-saving meeting mode** (experimental, Lab → Experiments → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, 2.3 GB, recommended; or Nano, 0.5 GB) instead of the GPU speech model, and Nemotron 3 tells speakers apart in every mode with system audio, keeping their numbers across mode changes, without the dictionary; the switch cannot be changed during a meeting, and Reprocess with the speech model in a meeting's ••• menu recognises it again.
+- **SGLive** (Apple silicon, off by default): turn it on in Settings → SGLive, choose a model that sees pictures, open it from its page in the sidebar, and say what you want done. SGLive does it with the mouse and keyboard in your apps, in its own floating bar with a microphone, typing, Stop and confirmations. Voxt starts and stops it and recognizes what it hears, and macOS asks for the permissions in Voxt's name. The bar is in Chinese or English, like your Mac.
+- **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Lab → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
+
+### Changed
+- **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
+- **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
+- **Transcribe with a word selected** (#5577) starts recording. It no longer adds the word to the dictionary.
+- **One voice panel** (#5577): the recording's bar, the result card and Ask share one place and one shows at a time. Starting another feature closes the card, and an answer still being written finishes into History. What you typed in Ask and did not send is there when you open it again. With the cursor in Ask, Transcribe writes into its field. With history off, the last result stays in memory until you quit: Paste the last result brings it back.
+- **A new main window** (#5577): Home, Saved, History, Notes, Meetings, Tasks, Dictionary, Snippets, Lab and Settings in one sidebar. Settings holds what most people change. Lab holds the instructions, models and experiments, and tries your saved instructions on your own text. History shows one line per entry. The whole app uses one set of colours.
+- **Fewer settings** (#5577): Words as you speak is on or off. The sidebar's layout, After you speak, Return finishes recording, and when and how long a meeting's summary is written are no longer in Settings; the settings file still has them, and [docs/settings.md](docs/settings.md#settings-without-a-control) lists every one.
+- **A long result unfolds** (#5577) from the recording bar like a sheet of paper. Nothing is shown after a normal insert. A result that had no text field to go to is copied and stays in the card.
+- **A language picked on the bar or the card** (#5577) holds for that one translation. The next goes back to the one in Settings.
+- **Silence is explained** (#5577): near silence says “Didn’t hear anything” and leaves nothing in History; a muted microphone says so. When there was sound but no words were found, History keeps the recording, and Retry sends all of it to the speech model.
+- **One key, one feature** (#5577): a shortcut that another feature, macOS or an ActNow app has is refused while you record it, with its name. If two features had the same keys, the first of Transcribe, Translate, Ask, Notes and Meetings keeps them and the other has none; its page asks for one.
+- **Meeting card** (#5577): a meeting, subtitles and a voice memo each have a card of their own shape. Subtitles show a line as it is heard and add its translation when it is ready. Ending a meeting saves it at once, and for a moment you can keep recording. Fold and move are in the ⋯ menu. A video that plays no longer brings up an offer of captions; start them from the meeting card.
+- **Storage** warns about unencrypted history and meetings before a library export. On desktops with settings transfer, a separate panel shows what will change before you import, sync or undo settings.
+- **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
+
+### Fixed
+- **Dictionary terms with a remote MOSS-Transcribe-Diarize**: a hosted or self-hosted MOSS-Transcribe-Diarize service got none of the dictionary's terms. Voxt now sends the 20 most recently changed terms of at most 30 characters as hotwords, and a self-hosted server whose model is named `…/MOSS-Transcribe-Diarize` no longer has its instruction replaced by the recognition prompt.
+- A meeting no longer loses its whole speaker transcript when one short part of the recording still ran past the speech model's limit after being halved. That part keeps what the model wrote for it, and the rest of the meeting is transcribed as usual.
+- A long meeting is no longer left without its speaker transcript when one two-minute part runs past the speech model's token limit ("speaker diarization reached the token limit"): that part is transcribed in halves.
+- A meeting whose summary did not fit a small-context language model now gets its summary in smaller parts, and correcting a transcript from the meeting page still writes the summary when part of the correction fails.
+- **A meeting side that showed sound and wrote no lines**: when a side's live recognition stopped by itself in an ordinary meeting, that side wrote nothing more until the meeting ended. Voxt now starts the recognition again, as it already did for captions.
+- **Dictionary terms in meetings**: a meeting's lines now replace the dictionary's aliases with their terms, as dictation does, during the meeting and in the final transcript, with any speech model. Live captions and live translation also get the dictionary's glossary, so a term the recognizer misheard, such as a product name, is written the way the dictionary gives it.
+- **A stray half word in live lines**: when the speech model changed how it spelled a word just after a line ended there (`SGLang,` then `SG Lang.`), the second half came out as a line of its own (`Lang.`). The live lines now skip a word that is only spelled again.
+- The meeting card is wide enough for its mode and language buttons: in Live translation they were cut to "Li…" and "…" at the default size.
+- **Translation sessions** keep their switch and delete controls when you turn off the translation card and return to an earlier result.
+- **Library upgrades** (#5302) now include the latest saved changes in the pre-upgrade backup even if another connection has the library open. Full export uses the same backup API. Restore checks the staged file again on restart and keeps local device, privacy and provider preferences.
+- **Continue processing**: Clicking again while Voxt is finishing a meeting no longer starts a second transcription.
+- **Retranscribing meetings with speaker labels**: Voxt keeps both original tracks if transcription fails or you change a speaker name or edit the text while it runs.
+- **Live meeting details**: Newly confirmed speakers appear in the transcript and the rename list without reopening the meeting.
+- **Meeting speaker labels**: Voxt no longer suggests downloading MOSS when the transcript has only speaker numbers above four.
+- **Unlabeled diarized meeting transcripts no longer repeat a hallucinated phrase**: the final pass now collapses repetition loops when the speech model returns plain text without speaker segments, as it already does for plain and speaker-labeled results.
+- **Dictionary echo guard drops echoed terms separated by periods** (#4911): when a local speech model echoed dictionary terms on silence or background noise with periods between them (for example `Term A. Term B. Term C.`, or a phrase term followed by a list), Voxt previously stopped at the first period and left the earlier echoed terms in the transcript. It now checks consecutive term-only sentences together in one verification pass while keeping any earlier term sentence the user actually spoke.
+- **Meeting summaries and follow-ups** (#4952): With Main language set to “Same as the app”, Voxt asks the model to use the meeting’s spoken language. If you haven’t set one, Voxt checks the transcript for English, Chinese, Japanese or Korean.
+- **Long recordings without speech** (#4695): streaming dictation no longer inserts text when the silence timeout passes without detecting any speech.
+- **Streaming answers** (#4780): Voxt keeps a single answer even when the service numbers it after a thinking block. When you request several alternatives, Voxt shows only the first answer and its stop reason.
+- **Meetings on macOS 15** (#4939, #5275) record system audio. Before, every start showed “Could not record system audio. Try again, or record the microphone only.”, even with System Audio Recording allowed.
+- **Settings line up**: number fields and menus in Experimental and Audio start at the same place whatever the unit after them, and the buttons in Storage and About have one width. Reset, Erase, Save and Report no longer end in “…”, and the rows of What takes up space are evenly spaced.
+- **A pause in a long dictation no longer writes your Speech context into the text** (#5224): with a Speech context or a dictionary set, a long recording on a local Qwen3-ASR model could get that context written into the transcript wherever you paused, mid-way or before stopping; without one it could get words like "Okay." there. Voxt now leaves the stretches without speech out of recognition. Silero VAD decides what has no speech. With **Skip silence** off (Settings → Audio), dictation still recognises these stretches; meetings leave them out either way.
+- **Ending a meeting just after pausing it** (#5474): pressing End while the pause was still stopping the recording failed with “meeting: not found” and left the meeting paused. The meeting now ends.
+- **A meeting summary cut short is still read** (#5339): when the language model stopped at its output limit before the summary ended, the summary showed as raw JSON titled “Transcript Summary”. It now shows the title, the text and the to-dos as far as they came.
+- **Long press stops the recording on release again** (#5274): with "Return finishes a recording" on, letting go of a shortcut set to Long press left the recording running until you pressed it again.
+
+### 中文
+
+#### 新增
+- **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。
+- **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
+- **使用 DeepSeek Harness 执行任务**。在侧边栏打开「任务」，用语音或打字交代任务，在浮窗里查看进度，再把结果插回原来的输入框。看过任务能做什么并点「知道了」之前，不会发送任何任务。
+- **清空所有会话**。在会话栏、菜单栏或程序坞菜单中清空会话。确认后会丢弃未发送的草稿，保留已保存的历史记录。
+- **配置迁移与同步**。用 `voxt-sync` 导出加密配置，核对冲突后应用所选更改，或通过共享文件夹同步。撤销时保留后续编辑。Voxt 命令行也可单独迁移改写提示词。
+- **实时说话人编号**：在会议设置里下载或复用本机模型，开会时就能看到不同人的编号。会后是否用 MOSS 分人仍由原来的设置控制。
+- **说话人姓名**：会中和会后都能给说话人改名。新生成的摘要、追问回答和导出内容会使用你保存的姓名。
+- **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。
+- **可选的声纹匹配**：经你确认并选择本机的 CAM++ 模型后，Voxt 可以在转录完成后比对同一场会议中不同段落的远端声音。此功能默认关闭，退出后自动关闭。Voxt 不保存或上传声纹。
+- **重新转录时保留说话人姓名**：如果 MOSS 中途重新编号，Voxt 会逐段核对原来的发言时间，确认对应关系后再沿用已保存的姓名。
+- **省电会议模式**（实验功能，实验室 → 实验 → 省电会议模式）：会议改在神经网络引擎上用 Cohere Transcribe 2 识别（推荐 2B，2.3 GB；或 Nano，0.5 GB），不再在 GPU 上运行语音识别模型，有系统音频的模式都由 Nemotron 3 区分说话人，切换模式后编号不变，不使用词典；会议进行中不能切换，会议 ••• 菜单里的“用语音识别模型重新整理”可以重新识别。
+- **SGLive**（Apple 芯片，默认关闭）：在“设置 → SGLive”里打开，选一个能看图片的模型，再从侧边栏的 SGLive 页面打开它，说出要做的事。SGLive 会用鼠标和键盘在你的 App 里完成，它有自己的悬浮条，可以说话、打字、停止和确认。Voxt 负责启动、关闭它并识别它听到的话，系统权限都以 Voxt 的名义申请。悬浮条跟随系统语言，显示中文或英文。
+- **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「实验室 → 实验」打开对应的系统设置。
+
+#### 变更
+- **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
+- **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。
+- **选中一个词后按转录快捷键**（#5577）会直接开始录音，不再把这个词加进词典。
+- **只有一个语音面板**（#5577）：录音条、结果卡片和提问共用一个位置，同一时间只显示一个。启动别的功能会关闭卡片，还在生成的回答在后台写完并存入历史。提问里没发送的内容，下次打开时还在。光标在提问里时，转录会写进它的输入框。历史关闭时，最后一条结果只留在内存里，退出前可以用“粘贴上次结果”找回。
+- **新的主窗口**（#5577）：侧边栏里是首页、已保存、历史、笔记、会议、任务、词典、片段、实验室和设置。设置只放大多数人会改的项目；实验室放提示词、模型和实验功能，还可以用自己的文字试用保存的提示词。历史每条占一行。整个 App 使用同一套颜色。
+- **设置更少**（#5577）：「边说边出字」只有开和关。侧边栏布局、说完之后、按 Return 键结束录音，以及会议总结的时机和长度不再出现在设置里，设置文件里仍可更改，完整清单见 [docs/settings.md](docs/settings.md#settings-without-a-control)。
+- **长结果会展开**（#5577）：从录音条像纸一样展开。正常插入后不再提示。没有输入框可放的结果会复制，并留在卡片里。
+- **在录音条或卡片上选的语言**（#5577）只对这一次翻译有效，下一次回到设置里的语言。
+- **没听到声音时说明原因**（#5577）：几乎无声时提示“没听到声音”，历史里不留记录；麦克风静音时会直接说明。有声音但没识别出文字时，历史会保留录音，点“重试”会把整段录音重新识别。
+- **一个快捷键只属于一个功能**（#5577）：录制快捷键时，已被其他功能、macOS 或 ActNow 系列应用占用的会被拒绝，并说明被谁占用。如果升级前两个功能用了同一个键，按转录、翻译、提问、笔记、会议的顺序，由前面的保留，后面的变为未设置，在它的页面里可以重新选。
+- **会议卡片**（#5577）：会议、字幕和语音备忘各有自己的卡片形状。字幕先显示听到的原文，译好后加上译文。结束会议会立即保存，短时间内还可以继续录。收起和移动放进 ⋯ 菜单。播放视频不再弹出字幕提示，需要时从会议卡片开启。
+- **存储**页会在导出资料库前提示文件包含未加密的历史记录和会议内容。支持配置迁移的桌面端可在单独的面板中预览导入、同步或撤销将产生的改动。
+- **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
+
+#### 修复
+- **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。
+- **资料库升级**（#5302）时，即使还有其他连接打开资料库，升级前的备份也能保留最近保存的更改。整库导出使用相同的备份机制，恢复时会在重启后重新校验文件，并保留本机的设备、隐私和服务配置。
+- **继续处理**：会议还在转录时，再点“继续处理”不会重复转录同一场会议。
+- **重新转录已标注说话人的会议**：如果转录失败，或你在转录期间改了姓名或正文，Voxt 会保留两条音轨原有的转录稿和你的修改。
+- **会议详情**：录制时，转录稿和改名列表会实时显示新确认的说话人，不用再关掉详情页重新打开。
+- **会议说话人标签**：转录稿里只有 5 号及以上的说话人时，Voxt 不再提示下载 MOSS。
+- **没有说话人标记的会议转写不再重复幻觉短语**：语音识别模型只返回纯文本、没有说话人片段时，最终转写现在也会折叠重复循环，与普通转写和带说话人标记的结果一致。
+- **词典回显保护也会清掉以句号分隔的回显词条**（#4911）：本地语音模型在静音或杂音上把词典词条按句号隔开背出来时（例如“词条 A。词条 B。词条 C。”，或短语词条后面跟一串词条），Voxt 以前在第一个句号处就停下，把前面的回显词条留在了结果里。现在会在同一次核对里把末尾连续的纯词条句一并清掉，同时保留用户真正说出的词条。
+- **会议摘要和追问**（#4952）：主语言跟随 App 时，Voxt 会请模型用会议设置里指定的口语语言回答。没有指定时，Voxt 会根据转录稿判断会议用的是英语、中文、日语还是韩语。
+- **长时间录音未检测到语音**（#4695）：流式转录在静音超时后，如果始终没有检测到语音，就不会插入文字。
+- **流式回答**（#4780）：即使服务把思考过程排在回答前面，Voxt 也能显示唯一的回答。请求多个候选时，Voxt 只显示第一个回答和对应的结束原因。
+- **macOS 15 上的会议**（#4939、#5275）可以录制系统音频了。此前即使已经授权，每次开始会议都会提示「没能录制系统音频。请重试，或只录制麦克风。」
+- **设置页面对齐了**：“实验功能”和“音频”里的数字框、下拉框不管后面的单位多长，都从同一位置开始；“存储”和“诊断与关于”里的按钮一样宽。“重置”“清除”“保存”“反馈”按钮去掉了后面的“…”，“空间占用”各行的间距也一致了。
+- **长口述里的停顿不再把识别上下文写进文字**（#5224）：填了识别上下文或词典时，用本地的 Qwen3-ASR 识别长录音，会在你停顿的地方（中途或停止之前）把这段上下文写进转录稿；没填时可能多出“Okay.”之类的词。现在没有语音的那几段不再送去识别。有没有语音由 Silero VAD 判断。关掉“跳过静音”（设置 → 音频）后，口述照旧识别这几段，会议仍会跳过。
+- **暂停后马上结束会议**（#5474）：暂停还在停止录音时点“结束”，会提示“meeting: not found”，会议停在暂停状态。现在会议会正常结束。
+- **被截断的会议摘要也能读出**（#5339）：语言模型写到输出上限、摘要没写完就停下时，摘要会原样显示成 JSON，标题是“Transcript Summary”。现在显示已经写出的标题、正文和待办。
+- **长按快捷键松开后会停止录音**（#5274）：打开“按回车结束录音”时，松开设为“长按”的快捷键后录音不会停，要再按一次才结束。
+
+## [2.2.0] - 2026-12-09
+
+### Added
+- **Reading font style** (Settings → Appearance → Font): pick **Sans** (the default system font), **Serif** (`Charter, Songti SC`), or **Mono** (`monospace`) for reading surfaces — live text, answer cards, Rewrite, history details, notes and meeting captions — while keeping menus, buttons and the sidebar in the system font.
+- **Tune how Voxt splits and cleans up a recording** (Settings → Experimental → Speech pieces, Dictation clean-up and Meetings): every threshold of the speech pieces, the clean-up and the meeting correction now has a row with Voxt's value as its default and what raising or lowering it does. A row left at its default sends the same requests as before. Four switches go further: leave an unfinished sentence to the next piece, clean up each piece on its own instead of as one conversation, clean up as you speak with a model on this Mac, and correct a meeting during the last pass with a model on this Mac.
+- **Transcribe draws its clean-up strategies** (Transcribe → When to clean up): a timeline for each choice shows what is sent while you speak and what you wait for after you stop, with what the chosen one costs.
+- **Output limit and warm-up for a language model service** (Language models → a service → Advanced): Output limit caps an answer at a number of times its input, so a runaway answer stops; Warm up when recording starts sends the clean-up's instructions as you start, for the service's prompt cache. Both are off unless you set them; in the evaluation the warm-up did not shorten the wait.
 - **A fresh meeting summary types itself out**: right after a meeting, the summary card types the meeting's title and time with "Writing the summary…", then the summary, its title first and the to-dos last. It types once; an older summary shows at once. Until then the meeting is named by when it started ("Meeting at 06:51"), not "Untitled meeting".
 - **Transcribe points to Meetings during a call**: if another app is using the microphone and the speakers (a call) as you start Transcribe, the recording bar says for a few seconds that Transcribe hears only your microphone and that Meetings records calls. A browser or chat app that is open but silent does not count, and the hint never shows when Meetings is hidden.
 - **Polish the spoken Rewrite instruction like Transcribe** (Wall 148, Wall 162, Rewrite → Polish the instruction like Transcribe, on by default, also for settings from before): what you say to Rewrite first goes through Transcribe's clean-up and your dictionary, so names and terms come out as they do in Transcribe. It costs one more language model request; turn it off on the Rewrite page and it stays off. The polish request carries no picture and waits until you approve the window picture, and retries (from the card or History) follow the polished instruction. While it is polished, the card says "Polishing the instruction…" above the words as heard, instead of "Recognising…"; if the polish fails, the answer card says the instruction was sent as heard.
 - **Anthropic's Messages API** (#4747, Language models → Anthropic → Advanced → API format): Chat Completions stays the default. With Messages, Prompt caching can keep Voxt's instructions on Anthropic's side for a few minutes, so the requests after the first cost less; it is off unless you turn it on, and what you dictate is not cached.
+- **Choose when Transcribe cleans up** (Wall 178, Transcribe → When to clean up): Fastest: clean up at each pause (the default, as before) gives the fastest result and the most language model requests; Balanced: clean up finished sentences sends each finished sentence, with fewer requests and a little more wait after Stop; Fewest requests: clean up once you stop sends one request at Stop, the fewest requests and the slowest result. A language model on this Mac, or a clean-up that sends a picture, always waits for Stop.
 - **Several custom servers at once** (Wall 132, Language models → Add another custom service): after the first Custom (OpenAI-compatible) server, you can add more, each with its own address, model and API key. They show as Custom 2, Custom 3 and so on, can be chosen for features, and take part in Switch models when one fails.
 
 ### Changed
+- **A meeting is recognised and corrected while it records, and summarised in one request when it ends** (#5058; Settings → Experimental → Meetings → Work only after the meeting ends turns it off): each piece the speech model cuts becomes the meeting's lines and is corrected while you record, in batches of about 300 words sent each on its own, four at a time. When the meeting ends, one request summarises the whole meeting, both tracks in the order they were said; before, the summary joined windows and could leave out the microphone's track. On a 52-minute meeting with a remote model the summary was ready about 20 s after End (19–27 s over three runs). A language model on this Mac, MOSS-Transcribe-Diarize on the system track, and the part of a track after a gap still wait for the end. The summary's length grows with the meeting, from 1200 to 3600 characters, and the summary card has Copy summary and Export summary. Summary chunk size now counts words, a Chinese character as one; a size saved in characters by an earlier beta is read as a quarter as many words.
+- **Speaker labels in meetings are a setting, off for new installs** (#5058, Settings → Meetings → Speaker labels): MOSS-Transcribe-Diarize labels the system audio Speaker 1–4, but it can only recognise that track after the meeting ends, so the summary comes about a minute later and recognition makes more errors. The page draws both choices with what each one costs. Voxt installed before keeps the labels on; without MOSS-Transcribe-Diarize the row shows them off.
+- **Meeting captions put the speaker's name in a column beside the text** (#4968): who said what reads at a glance, and each turn takes a line less.
+- **Long dictations hold less memory** (#4742): after 4 MiB, Voxt moves the original PCM to a private temporary file on this Mac, including when Keep recordings is off. History and Retry still use the original audio.
+- **Translate's fallback model moved to Language models** (Language models → Translate asks first, beside Switch models when one fails): the models a failure switches to are set in one place; your choice is kept.
+- **The overlays follow the app's theme, and their light face is new** (Wall 181, Settings → Appearance → Overlay style → Colours): As Appearance, the default, gives the recording bar, the answer and Rewrite cards and the meeting window a white face while Voxt is light and the dark face while it is dark; Light and Dark keep one face. Voxt's blue marks the icons (on a soft blue disc), the waveforms, what you said and the main button (Continue, Use transcript, Send); answers sit on white cards under a bold title.
+- **Overlay style is part of Appearance** (Wall 181): its colours, alignment and the other overlay settings moved from their own page into Settings → Appearance.
+- **The recording bar's top row is centred, and the live text starts at the left** (Wall 181, Settings → Appearance → Overlay style → Alignment): before, the light face put the icon and the waveform at the left edge whenever text showed under them, and the dark face centred the text. The icon and the waveform now sit in the middle on both faces; Alignment → Left moves them to the left edge. The live text starts at the left either way.
 - **The language you pick on a translation card is kept** (Wall 101): the next Translate goes between that language and your main language, picking the direction from the text, so you do not pick it again each time. It also becomes the target on the Translate page. Picking your main language translates only that card and keeps the target. The card shows only with Translate → Show the result in a card on.
 - **Meetings' live translation writes in your language and shows under each line**: Settings → Meetings → Live translation picks the language. Automatic follows Translate: an English speaker gets Chinese, and a line already in the target language goes into your main language; before, it was always English. The meeting window now shows each translation on its own line under what was said, smaller and dimmer, and the meeting's details mark it with a bar and a Translation label. A line already in that language gets no copy of itself.
 - **Learn from my corrections is on for new installs** (Dictionary → •••): settings from before keep the switch as it was.
 - **Local Qwen3-ASR's result comes even sooner after you stop** (#4747): while you speak, the speech model recognises the recording so far in the background every 8 seconds, and the result after Stop starts from that and from the live preview, picking the preview up again after a word that differs; the GPU stays at speed while you record. On an M4 MacBook Air with the 1.7B model and Faster transcription, 40 dictations of 4 to 50 seconds came in 0.29 s on average instead of 0.53 s, with the same text but for a few punctuation marks.
 - **Long dictations answer sooner too** (#4747): the stretches recognised while you speak (from 20 seconds on) now reuse what the live preview has worked out, with a dictionary of any size (before, more than 30 terms turned them off), and a stretch still being recognised at Stop no longer holds the result up. On 18 dictations of 20 to 50 seconds, the result came in 0.33 s on average instead of 0.47 s, and with a dictionary of 463 terms in 0.42 s instead of 0.53 s without the stretches.
+- **Long dictations are cleaned up better** (#4950): from 45 seconds on, the stretches recognised while you speak go to the language model as one conversation, each after the ones before it, and the rest after Stop joins that conversation. The stretches from before 45 seconds join it then, one by one; a dictation stopped sooner is cleaned up as before. On 36 dictations of 44 seconds to 5 minutes with DeepSeek V4.1 Flash, the cleaned text scored 2.9 points higher on the AASR judge (3.2 with a 30-term dictionary), and the wait after Stop was 534 ms on average instead of 575 ms. With a dictionary of more than 30 terms, the stretches are now cleaned up while you speak too, each with the terms it mentions (before, the whole text waited for Stop): 5.7 points higher, and 620 ms after Stop instead of 942 ms.
 - **Transcribe, Translate and Rewrite are back in the sidebar**: their shortcuts, models, prompts and Try areas have their own pages again, opened with ⌘3–⌘5, instead of sections of Settings (#4478). Links to the Settings sections open the pages.
 - **With sessions on, the Rewrite shortcut starts a new session in another app or with no card on screen** (#4799, Wall 144): pressed in the card's app it follows the card up, as with sessions off (Wall 157). The Dock menu lists the sessions to switch to.
 - **The recording bar says "Session 2"** instead of "#2".
 - **Resize the answer card by dragging any edge or corner** (#4801): a corner changes both width and height. Each feature keeps the size you drag to, until you pick a size on its page again. The button that cycled through four sizes is gone from the card.
 - **The microphone starts sooner from the second recording on, and stays off in between**: after a recording stops, Voxt keeps its audio engine built and prepared, without opening the microphone, so the next recording on the same input gives its first sound in about 0.28 s instead of 0.4 s. The microphone and its indicator are off between recordings, as before.
+- **AirPods give sound from the start of a recording made soon after another one, and start sooner** (#4909): with AirPods as the microphone, a recording started a few seconds after the last one began with about half a second of silence, and what you said then was lost. For 20 seconds after a dictation, Voxt now keeps the headset link running with all of its audio streams disabled. A recording started in that time reads the sound from that link, and starts about 0.1 s sooner than before. The first recording after a longer pause still begins with the headset's own 1–2 seconds of silence (#4893). Measured on AirPods Pro; other Bluetooth headsets that record at 44.1 kHz or more are kept the same way, and older ones are left as they were.
+- **Saved meeting recordings take about a tenth of the space**: once a meeting is saved, its audio is kept as M4A (AAC) instead of WAV; earlier recordings stay WAV until transcribed again.
 
 ### Fixed
+- **Silence and background noise no longer turn into words** (#4834): during pauses, or with a fan or air conditioning running, Whisper and MOSS could write "Thank you", subtitle credits or random words. Silero VAD now checks the audio first, in dictation, live previews and meetings.
+- **With Translate's card off, a translation that has to show a card stays out of the sessions** (#5095): translating a selection on a web page, which Voxt cannot replace, no longer joins the open session: that session still shows its own answer, also after a restart.
+- **Translate no longer takes over a Rewrite card** (VX-177): with sessions on and Translate's card on, a translation replaced the open Rewrite session's card and kept that session's title. It now opens a session of its own, as a Rewrite does, and the Rewrite session keeps its card. With Translate's card off, the Rewrite card stays on screen while you translate, also while its answer is still being written, as it does while you dictate; before, it disappeared until the translation ended.
+- **Rewrite polishes the spoken instruction with the next model when the first one fails**: with Switch models when one fails on, an error from the first model (an empty balance, for example) made the instruction's polish give up at once, and the card said the instruction was sent as heard, while the rewrite itself went on to the next model. The polish now moves to the next model too, and the rewrite uses the model that answered.
+- **Local Qwen3-ASR recognises a dictation that changes language** (Wall 179): with no language set, the language detected in the first stretch was sent as the hint for the later ones, so speech in another language came out translated into the first. Each stretch now detects its own language; Whisper keeps the first one as before.
+- **The live preview stays on its side of a card as it grows** (Wall 180): next to a card high on the screen, a growing preview jumped to the card's other side, because macOS held it under the menu bar and Voxt took that for a drag.
+- **The answer card no longer cuts off its last line** (Wall 176): a translation in plain text with emoji came out a few points taller than Voxt measured, and the card, sized to the measure, cut its last line in half with no scroll bar. The card now grows to its text as drawn, and a finished answer that does not fit scrolls.
+- **Full screen no longer covers the top of the sidebar**: in full screen, moving the pointer to the top of the screen slid an empty band down with the menu bar, over the sidebar's search field and first item. Now only the menu bar and the thin title bar with the window buttons come down.
+- **c and r work on a card that opens under the pointer**: with the pointer still on a card that had just opened or grown under it, c and r did nothing until the pointer moved. They now work at once, stop when the pointer leaves the card, and stay off while another app's window covers the card under the pointer.
+- **The Rewrite card and the answer card's formatted page show their scroll thumb** (Wall 176): a long translation in the Rewrite card, or a long answer on the card's Format page, now shows the thumb while its text is longer than the card, as the answer card's text does since #4930.
+- **The Rewrite card and the meeting cards stay under the pointer while dragged**: dragged over the screen's edge, they fell behind the pointer; they now follow it as the answer card does.
 - **A long answer on the card shows its scroll bar** (#4930): a long translation scrolled inside the card, but its scroll bar showed only while you scrolled, so the text looked cut off. The card now shows a scroll thumb while its text is longer than the card.
 - **Notification cards follow the app's language however it changes**: a card such as "No language model" keeps the text of the language it was posted in, and only a language change in Settings wrote it again. Voxt now writes the cards again whenever the language it shows changes.
 - **A speech model brought from the previous Voxt gets its voice detection** (#4609): a model that came over from Voxt 1.x arrived without Silero VAD, so a long dictation found no pauses to cut at (on Whisper Large v3 Turbo, a 38 s dictation left 21–24 s to recognise after Stop) and nothing held its silence back. Voxt now downloads Silero (1.2 MB) the first time such a model is used; the recordings after that one use it.
@@ -42,29 +179,58 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The microphone starts at once again when the chosen input is the default one**: with a microphone chosen in Settings → Audio that is also the system's default input, Voxt bound the recording to it explicitly, and a USB microphone then gave no sound until Voxt rebuilt the recording twice and fell back to the default input: 3.1–3.6 s of "Starting the microphone…" at every start, and the first words lost. Voxt now records such an input as the default input, which gives sound in about 0.35 s, and binds it only once another input becomes the default.
 - **A meeting's microphone and system audio recordings line up**: played back, a meeting no longer echoes. Even after switching to another capture mode (Subtitles, Recording) and back to Meeting, the final transcript has both tracks' speech at the right times.
 - **Recording keeps working after an update installs while Voxt runs** (Wall 168, #4882): the update removed the old Voxt at once, and macOS then refused the microphone to the Voxt still running, so every recording said Voxt had no microphone access until a restart, though System Settings showed it allowed. The old version now stays until Voxt next starts.
+- **Settings → Permissions shows whether System audio recording is allowed** (Wall 169, #4953): after Ask and Allow the row read "Asked: check System Settings", and "Unknown" again after a restart, though meetings recorded fine. macOS has no call that reads this permission, so Ask and Check again now play a short tone you do not hear and read it back: the row says Allowed or Not allowed, and Voxt remembers it. The row shows a spinner while the check runs, and macOS shows its recording indicator for a few seconds.
+- **The permission prompts show one language**: macOS asked for the microphone, system audio recording and speech recognition with English and Chinese in one text. They now show one language, English or Chinese, as macOS picks for Voxt.
 
 ### 中文
 
 #### 新增
+- **阅读字体风格**（设置 → 外观 → 字体）：内容阅读区（实时文字、回答卡片、改写、历史详情、笔记和会议字幕）可选**无衬线**（系统默认）、**衬线**（`Charter, Songti SC`）或**等宽**（`monospace`），菜单、按钮和侧边栏保持系统字体。
+- **可以调 Voxt 怎么分段和整理录音**（设置 → 实验性功能 →“语音分段”“听写整理”“会议”）：语音分段、整理和会议校对的每个阈值都有一行，默认是 Voxt 原来的值，并写明调大调小的后果；不改就和以前发一样的请求。另有四个开关：没说完的句子留给下一段一起整理、每段单独整理（不作为同一段对话）、用这台 Mac 上的模型边说边整理、用这台 Mac 上的模型在最后一遍识别时同时校对会议。
+- **转录页画出整理策略**（转录 → 整理时机）：每种选择一条时间线，画出说话时发了什么、停止后要等什么，并列出所选策略的代价。
+- **语言模型服务的输出上限和预热**（语言模型 → 某个服务 → 高级）：“输出上限”把回答限制在输入的若干倍，失控的回答会停下；“开始录音时预热”在开始录音时先发送整理的指令，放进服务的提示词缓存。两项默认都关；评测里预热没有缩短等待。
 - **刚生成的会议总结会逐字出现**：会议一结束，总结卡片先打出会议标题和时间，并显示“正在写总结…”，总结好了再从标题打到待办。只出现一次；以前的总结直接显示。在那之前，会议按开始时间命名（“06:51 的会议”），不再显示“未命名会议”。
 - **通话时转录会提示改用会议**：开始转录时，如果有其他 App 同时在用麦克风和扬声器（正在通话），录音条会显示几秒“录不到其他 App 的声音，请打开会议模式。”开着但没出声的浏览器、聊天 App 不算；隐藏了会议时不提示。
 - **改写指令可以像转录一样润色**（许愿墙 148、162，改写 →「像转录一样润色指令」，默认开，以前的设置也会打开）：你对改写说的指令先经过转录的润色和词典，名字和术语会和转录里一样。会多一次语言模型请求；在改写页关掉后会一直保持关。润色请求不带图片，要等你确认窗口截图后才发；从卡片或历史记录重试时，也用润色后的指令。润色期间，卡片显示「正在润色指令…」，上方是识别原文，不再显示「识别中…」；润色失败时，答案卡片会说明指令已按识别原文发送。
 - **Anthropic 的 Messages API**（#4747，语言模型 → Anthropic → 高级 → API 格式）：默认仍是 Chat Completions。选 Messages 后可以打开“提示词缓存”，Anthropic 会把 Voxt 的指令保留几分钟，之后的请求费用更低；默认关，你说的内容不会被缓存。
+- **可以选转录什么时候整理**（许愿墙 178，转录 → 整理时机）：“最快：每次停顿都整理全文”（默认，和以前一样）停止后出结果最快，语言模型请求最多；“均衡：边说边整理说完的句子”边说边发送说完的句子，请求更少，停止后稍慢；“最省：停止后整理一次”停止时只发一次请求，请求最少，出结果最慢。本机的语言模型，或需要发送图片的整理，总是等停止后再整理。
 - **可以同时配置多个自定义服务**（许愿墙 132，语言模型 →「再添加一个自定义服务」）：配好第一个自定义（OpenAI 兼容）服务后，可以再加，每个有自己的地址、模型和 API Key。它们显示为「自定义 2」「自定义 3」等，可以给功能选用，也会参与「模型出错时依次换用其他模型」。
 
 #### 变更
+- **会议边录边识别和校对，结束后一次请求写总结**（#5058；设置 → 实验性功能 → 会议 →“会议结束后才处理”可以关掉）：语音模型切出的每一段直接成为会议的行，录音时就校对，每批约 300 词单独发出，同时发 4 批。会议结束后用一次请求总结整场会议，两条音轨按说话顺序排在一起；以前总结拼接各个分块，可能漏掉麦克风那条音轨。一场 52 分钟的会议用远程模型，点结束后约 20 秒出总结（三次在 19–27 秒之间）。本机语言模型、系统声音用 MOSS-Transcribe-Diarize，以及音轨中断之后的部分，仍然等结束后处理。总结长度随会议变长，从 1200 到 3600 字；总结卡片可以复制和导出总结。“摘要分块大小”改按词数计，一个汉字算一个词；之前测试版按字数存的值读作四分之一的词数。
+- **会议的说话人标签改为设置项，新安装默认关**（#5058，设置 → 会议 → 说话人标签）：MOSS-Transcribe-Diarize 给系统声音标出说话人 1–4，但它要等会议结束才能识别这条音轨，所以总结晚一分钟左右，识别错误也更多。设置页画出两个选项各自的代价。之前就装了 Voxt 的保持开；没装 MOSS-Transcribe-Diarize 时显示为关。
+- **会议字幕把说话人名字放在文字旁边的一列**（#4968）：谁说了什么一眼就能看出，每段话也少占一行。
+- **长时间听写减少内存占用**（#4742）：原始 PCM 达到 4 MiB 后写入本机的私有临时文件，关闭「保存录音」时也一样。历史记录和重试仍使用原始音频。
+- **翻译的备用模型移到语言模型页**（语言模型 →“翻译先问”，在“模型出错时换一个”旁边）：备用模型的设置都在一处了，原来的选择保留。
+- **浮窗跟随应用的主题，并新增浅色样式**（许愿墙 181，设置 → 外观 → 浮窗样式 → 颜色）：默认的“跟随外观”下，Voxt 是浅色时录音条、回答和改写卡片、会议浮窗都是白底，深色时是深色浮窗；选“浅色”或“深色”就固定一种。图标（衬一个浅蓝圆底）、波形、你说的话和主按钮（继续、使用转写、发送）用 Voxt 的蓝色，回答放在白色卡片里、标题加粗。
+- **浮窗样式并入外观**（许愿墙 181）：颜色、对齐和其他浮窗设置从单独的一页移到了设置 → 外观。
+- **录音条的第一行居中，实时文字从左边开始**（许愿墙 181，设置 → 外观 → 浮窗样式 → 对齐）：以前浅色浮窗下面有文字时，图标和波形靠左，深色浮窗的文字居中。现在两种颜色下图标和波形都在中间，对齐选「靠左」会放到左边。实时文字都从左边开始。
 - **翻译卡片上选的语言会记住**（许愿墙 101）：之后的翻译在这种语言和你的主要语言之间按原文自动定方向，不用每次再选；翻译页的目标语言也随之改成它。选的是主要语言时只翻这张卡片，目标语言不变。卡片要在“翻译 → 在卡片中显示结果”打开时才出现。
 - **会议实时翻译译成你的语言，并显示在每句下面**：设置 → 会议 → 实时翻译可以选译成哪种语言。自动时和“翻译”一样：主要语言是英语的译成中文，已经是目标语言的句子译成你的主要语言；以前一律译成英文。会议浮窗在每句原话下面另起一行显示译文，字小一号、颜色淡一些；会议详情里译文前有一条竖线和“翻译”标签。本来就是这种语言的句子不再重复显示一遍。
 - **新安装默认打开「从我的改正中学习」**（词典 → •••）：已有的设置保持原来的开关。
 - **本地 Qwen3-ASR 松键后出结果更快了**（#4747）：你说话时，语音识别模型每 8 秒在后台把已录的部分识别一遍，松键后的结果从这份结果和实时预览接着算，预览中途有字对不上也能接回去；录音期间 GPU 保持在高速状态。M4 MacBook Air 上用 1.7B 模型并开启“转录加速”，40 段 4 到 50 秒的口述平均 0.29 秒出结果，原来 0.53 秒，文字除了个别标点都相同。
 - **长口述也更快出结果**（#4747）：说话时就识别好的分段（20 秒起）现在会复用实时预览算好的部分，词典多大都行（原来超过 30 个词条就不分段），松键时还在识别的那一段也不再拖住结果。18 段 20 到 50 秒的口述平均 0.33 秒出结果，原来 0.47 秒；词典有 463 个词条时 0.42 秒，不分段要 0.53 秒。
+- **长口述整理得更好**（#4950）：从 45 秒起，说话时识别好的各段在同一个对话里交给语言模型整理，每段接着前面各段，停止后剩下的部分也接在这段对话后面；45 秒前识别好的各段这时逐段补上，45 秒内停止的口述照旧整理。36 段 44 秒到 5 分钟的口述用 DeepSeek V4.1 Flash 整理，AASR 评分高 2.9 分（30 个词条的词典高 3.2 分），停止后平均等 534 ms，原来 575 ms。词典超过 30 个词条时，各段现在也边说边整理，每段只带自己提到的词条（原来等停止后整理全文）：高 5.7 分，停止后等 620 ms，原来 942 ms。
 - **转录、翻译、改写回到侧栏**：它们的快捷键、模型、提示词和试用区重新有了自己的页面，⌘3–⌘5 打开，不再是设置里的分区（#4478）。指向设置分区的旧链接会打开这些页面。
 - **打开多会话后，在别的 App 里或屏幕上没有卡片时，改写快捷键开一个新会话**（#4799、许愿墙 144）：在卡片所在的 App 里按是追问，和不开多会话时一样（许愿墙 157）。Dock 菜单列出所有会话，可以切换。
 - **录音条显示“Session 2”**，不再是“#2”。
 - **拖答案卡片的任意一条边或一个角就能调整大小**（#4801）：拖角时宽和高一起变。每个功能记住你拖出来的大小，直到在功能页上重新选一次卡片大小。卡片上切换四档大小的按钮去掉了。
 - **从第二次录音起麦克风启动更快，两次录音之间仍然关着**：录音停止后，Voxt 把录音引擎建好、准备好，但不打开麦克风；同一个输入的下一次录音约 0.28 秒出声，以前约 0.4 秒。两次录音之间麦克风和它的指示灯照旧是关的。
+- **连着录音时，AirPods 从一开始就有声音，启动也更快**（#4909）：用 AirPods 当麦克风时，上一次录音结束几秒后再录，开头大约有半秒是静音，这时说的话会丢。现在听写结束后的 20 秒内，Voxt 保持耳机链路连接，关闭这条链路上的所有音频流。这期间再次听写时，Voxt 直接从这条链路读声音，启动比以前快约 0.1 秒。停得更久之后的第一次录音，开头仍有耳机自己的 1–2 秒静音（#4893）。在 AirPods Pro 上测过；其他以 44.1 kHz 及以上录音的蓝牙耳机同样处理，老式耳机和以前一样。
+- **保存的会议录音只占原来约十分之一的空间**：会议保存后，录音改存为 M4A（AAC）而非 WAV；之前的录音在重新转录后才转换。
 
 #### 修复
+- **静音和背景噪音不再变成文字**（#4834）：停顿时，或者开着风扇、空调时，Whisper 和 MOSS 可能写出“谢谢观看”、字幕组署名或者乱码。现在先由 Silero VAD 检查音频，听写、实时预览和会议都一样。
+- **翻译的卡片关着时，必须显示卡片的翻译不再进入会话**（#5095）：翻译网页上的选中文字（Voxt 无法替换网页文字）时，它不再并入当前会话，那个会话仍然显示自己的回答，重启之后也一样。
+- **翻译不再占用改写卡片**（VX-177）：打开会话、翻译的卡片也开着时，译文会替换当前改写会话的卡片，还沿用那个会话的标题。现在翻译像改写一样开一个自己的会话，改写会话的卡片留着。翻译的卡片关着时，翻译过程中改写卡片留在屏幕上（改写回答还在写时也一样），和转录时一样；以前它会消失，等翻译结束才回来。
+- **第一个模型出错时，Rewrite 的口述指令也换下一个模型来润色**：打开“一个模型失败时换下一个”后，第一个模型报错（比如余额用完）时，指令润色会立刻放弃，卡片显示“指令按听到的发送”，改写本身却换了模型。现在润色也换到下一个模型，改写直接用答上来的那个模型。
+- **本机 Qwen3-ASR 能识别中途换语言的口述**（许愿墙 179）：没设语言时，第一段检测到的语言会作为后面各段的提示，说另一种语言的部分会被译成第一段的语言。现在每段各自检测语言；Whisper 仍沿用第一段的语言。
+- **实时预览变长时留在卡片原来那一侧**（许愿墙 180）：卡片在屏幕上方时，预览一变长就跳到卡片另一侧，因为 macOS 把它挪到菜单栏下面，Voxt 当成了拖动。
+- **答案卡片不再切掉最后一行**（许愿墙 176）：带 emoji 的纯文本翻译，实际画出来比 Voxt 量的高几个点，卡片按量的高度显示，最后一行被切掉一半，也没有滚动条。现在卡片按文字实际画出来的高度长，写完的答案放不下时在卡片里滚动。
+- **全屏时侧栏顶部不再被挡住**：全屏时把鼠标移到屏幕顶端，菜单栏下面会跟着滑下一条空白，挡住侧栏的搜索框和第一项。现在只滑下菜单栏和一条放窗口按钮的细标题栏。
+- **卡片在鼠标下面弹出时 c 和 r 也能用**：卡片刚弹出或长大时正好在鼠标下面，鼠标不动的话，按 c、r 没反应，要动一下鼠标才行。现在马上就能用。鼠标离开卡片，或者卡片被别的 App 窗口盖住时，c 和 r 不起作用。
+- **改写卡片和答案卡片的格式页显示滚动条**（许愿墙 176）：改写卡片里的长翻译、答案卡片“格式”页上的长回答，文字比卡片长时现在会显示滚动条，和 #4930 之后答案卡片的文字一样。
+- **拖改写卡片和会议卡片时跟着指针走**：以前拖过屏幕边缘时会落在指针后面；现在和答案卡片一样跟手。
 - **卡片上的长回答显示滚动条**（#4930）：很长的翻译在卡片里可以滚动，但滚动条只在滚动时出现，看起来像文字被截断。现在文字比卡片长时，卡片一直显示滚动条。
 - **通知卡片总跟着界面语言变化**：像「没有语言模型」这样的卡片保存的是发出时那种语言的文字，以前只有在设置里改语言才会重新生成。现在只要 Voxt 显示的语言变了，卡片就重新生成。
 - **用 DeepSeek 时会议总结早约一分钟出来**：校对转录稿时请求了“低强度思考”，在预设本来关闭思考的服务（如 DeepSeek、Gemini）上反而把思考打开了。现在这个档位只作为上限：预设关闭思考或设了比低更低档位的，保持原样，和 2.1.4 之前一样。一场录好的 8 分钟会议（71 句）校对从 74–86 秒降到 9 秒，总结在会议结束后约 13 秒出来，原来是 86 秒。
@@ -82,6 +248,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **空会话卡片立即跟随「保存历史」设置更新**：关闭或打开该设置时，已打开的卡片会立即更新会话能否在重启后保留的说明，不再需要调整卡片大小。
 - **会议的麦克风和系统声音录音对齐了**：回放会议不再有回音。即使中间切换到其他采集模式（字幕、录音）再切回会议模式，会后的转录稿里两个音轨的说话时间也正确。
 - **Voxt 开着时装了更新，录音不再失去麦克风权限**（许愿墙 168，#4882）：更新会马上删掉旧版 Voxt，macOS 随后拒绝仍在运行的 Voxt 使用麦克风，重启前每次录音都提示没有麦克风权限，系统设置里却显示已允许。现在旧版会留到下次启动 Voxt 时再删。
+- **设置 → 权限会显示系统音频录制是否已允许**（许愿墙 169，#4953）：点「请求授权」并允许后，这一行仍显示「已请求，请在系统设置里确认」，重启后又变回「未知」，其实会议能正常录到声音。macOS 没有读取这项权限的接口，所以现在点「请求授权」或「重新检查」时，Voxt 会播放一段听不见的提示音再把它读回来，这一行就会显示「已允许」或「未允许」，并记住结果。检查时这一行会显示加载符号，macOS 也会显示几秒录音提示。
+- **权限弹窗只说一种语言**：macOS 请求麦克风、系统音频录制和语音识别权限时，说明里英文和中文挤在一起。现在弹窗只显示一种语言：中文或英文，跟随 macOS 为 Voxt 选的语言。
 
 ## [2.1.4] - 2026-11-26
 

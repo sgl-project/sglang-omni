@@ -54,112 +54,88 @@ python -m sglang_omni.cli serve \
     --model-path Qwen/Qwen3-Omni-30B-A3B-Instruct --text-only --port 8000
 
 # 2a. S2-Pro — full pipeline: generate + WER (server needed for phase 1 only)
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model fishaudio/s2-pro --port 8000 \
-    --output-dir results/s2pro_en --lang en --max-samples 50 --concurrency 8
+python -m benchmarks run tts/seedtts-en \
+    --model fishaudio/s2-pro \
+    --output-dir results/s2pro_en --max-samples 50 --concurrency 8
+python -m benchmarks score results/s2pro_en --metrics wer
 
 # 2b. S2-Pro — generate only (speed metrics, no transcription)
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --generate-only --stream \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model fishaudio/s2-pro --port 8000 --max-samples 50 --concurrency 8
+python -m benchmarks run tts/seedtts-en \
+    --stream \
+    --model fishaudio/s2-pro --max-samples 50 --concurrency 8
 
 # 2c. S2-Pro — transcribe only (reuses audio from a prior generate run; no server)
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --transcribe-only \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model fishaudio/s2-pro \
-    --output-dir results/s2pro_en --lang en --device cuda:0
+python -m benchmarks score results/s2pro_en --metrics wer
 
 # 2d. Voxtral — full pipeline without voice cloning
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model mistralai/Voxtral-4B-TTS-2603 --port 8000 \
-    --max-concurrency 16 \
-    --output-dir results/voxtral_en --lang en --max-samples 50 \
+python -m benchmarks run tts/seedtts-en \
+    --model mistralai/Voxtral-4B-TTS-2603 \
+    --concurrency 16 \
+    --output-dir results/voxtral_en --max-samples 50 \
     --no-ref-audio --voice cheerful_female
+python -m benchmarks score results/voxtral_en --metrics wer
 
 # 2e. Higgs TTS — full pipeline with SeedTTS voice-cloning references
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model boson-sglang/higgs-audio-v3-tts-4b-base --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+    --model boson-sglang/higgs-audio-v3-tts-4b-base \
     --ref-format references \
-    --max-concurrency 16 \
-    --output-dir results/higgs_tts_en --lang en --max-samples 50
+    --concurrency 16 \
+    --output-dir results/higgs_tts_en --max-samples 50
+python -m benchmarks score results/higgs_tts_en --metrics wer
 
 # 2f. MOSS-TTS — full pipeline with SeedTTS voice-cloning references
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --model OpenMOSS-Team/MOSS-TTS-v1.5 --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+    --model OpenMOSS-Team/MOSS-TTS-v1.5 \
     --ref-format references --token-count auto \
-    --max-concurrency 8 \
-    --output-dir results/moss_tts_en --lang en --max-samples 50
+    --concurrency 8 \
+    --output-dir results/moss_tts_en --max-samples 50
+python -m benchmarks score results/moss_tts_en --metrics wer
 
 # 3a. Qwen3-Omni — full pipeline (generate + transcribe)
-python -m benchmarks.eval.benchmark_omni_seedtts \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
+python -m benchmarks run omni/seedtts-en \
     --output-dir results/qwen3_omni_en \
-    --max-concurrency 16 \
-    --model qwen3-omni --port 8000 --max-samples 50
+    --concurrency 16 \
+    --model qwen3-omni --max-samples 50
+python -m benchmarks score results/qwen3_omni_en --metrics wer \
+    --asr-base-url http://127.0.0.1:8000
 
 # 3b. Qwen3-Omni — generate only (server required; use in CI to split phases)
-python -m benchmarks.eval.benchmark_omni_seedtts \
-    --generate-only \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
+python -m benchmarks run omni/seedtts-en \
     --output-dir results/qwen3_omni_en \
-    --max-concurrency 16 \
-    --model qwen3-omni --port 8000 --max-samples 50
+    --concurrency 16 \
+    --model qwen3-omni --max-samples 50
 
-# 3c. Qwen3-Omni — transcribe only (reuses audio; ASR server on --port)
-python -m benchmarks.eval.benchmark_omni_seedtts \
-    --transcribe-only \
-    --meta zhaochenyang20/seed-tts-eval-arrow \
-    --output-dir results/qwen3_omni_en \
-    --model qwen3-omni --lang en --port 8000
+# 3c. Qwen3-Omni — transcribe only (reuses audio; ASR server on --asr-base-url)
+python -m benchmarks score results/qwen3_omni_en --metrics wer \
+    --asr-base-url http://127.0.0.1:8000
 
 # 3d. Qwen3-Omni — warm the full speech path with separate references before timing
-python -m benchmarks.eval.benchmark_omni_seedtts \
-    --generate-only --voice-clone --stream \
-    --meta measured/meta.lst --warmup-meta warmup/meta.lst \
-    --warmup 16 --max-concurrency 16 \
-    --output-dir results/qwen3_omni_en --model qwen3-omni --port 8000
+python -m benchmarks run omni/seedtts-en \
+    --voice-clone --stream \
+    --dataset-source measured/meta.lst --warmup-source warmup/meta.lst \
+    --warmup 16 --concurrency 16 \
+    --output-dir results/qwen3_omni_en --model qwen3-omni
 
 # 4. Qwen3-Omni — MMSU (audio comprehension)
-python -m benchmarks.eval.benchmark_omni_mmsu \
-    --model qwen3-omni --port 8000 \
-    --modalities text+audio --max-samples 50
+python -m benchmarks run omni/mmsu --model qwen3-omni --max-samples 50
 
-# 5a. Qwen3-Omni — MMAU (audio comprehension)
-python -m benchmarks.eval.benchmark_omni_mmau \
-    --model qwen3-omni --port 8000 --max-samples 50
+# 5a. Qwen3-Omni — MMAU (audio comprehension, test_mini split)
+python -m benchmarks run omni/mmau --model qwen3-omni --max-samples 50
 
-# 5b. Qwen3-Omni — MMAR (audio reasoning)
-python -m benchmarks.eval.benchmark_omni_mmar \
-    --model qwen3-omni --port 8000 --max-samples 50
+# 5b. Qwen3-Omni — MMAR (audio reasoning), one category
+python -m benchmarks run omni/mmar --model qwen3-omni --max-samples 50 \
+    --subset "category=Signal Layer"
 
 # 6. Qwen3-Omni — MMMU (VLM accuracy, image input)
-python -m benchmarks.eval.benchmark_omni_mmmu \
-    --model qwen3-omni --port 8000 --max-samples 50 --max-concurrency 16
+python -m benchmarks run omni/mmmu --model qwen3-omni --max-samples 50 --concurrency 16
 
 # 7. Qwen3-Omni — Video-MME (video understanding)
-python -m benchmarks.eval.benchmark_omni_videomme \
-    --model qwen3-omni --port 8000 --max-samples 50
+python -m benchmarks run omni/videomme --model qwen3-omni --max-samples 50
 
-# 8a. Qwen3-Omni — Video-AMME (video + audio question understanding)
-python -m benchmarks.eval.benchmark_omni_videoamme \
-    --model qwen3-omni --port 8000 \
-    --repo-id zhaochenyang20/Video_AMME_ci \
-    --max-samples 50 --max-concurrency 16 \
+# 8. Qwen3-Omni — Video-AMME (video + audio question understanding)
+python -m benchmarks run omni/videoamme-ci-50 --model qwen3-omni \
+    --max-samples 50 --concurrency 16 \
     --video-fps 2 --video-max-frames 128 --video-max-pixels 401408
-
-# 8b. Qwen3-Omni — Video-AMME Talker (text + audio output)
-python -m benchmarks.eval.benchmark_omni_videoamme \
-    --model qwen3-omni --port 8000 \
-    --repo-id zhaochenyang20/Video_AMME_ci \
-    --max-samples 50 --max-concurrency 16 \
-    --video-fps 2 --video-max-frames 128 --video-max-pixels 401408 \
-    --enable-audio --asr-device cuda:0 --asr-concurrency 32
 
 # 9. SocialOmni — fixed-prefix speaker, turn-entry, and response evaluation
 python -m benchmarks.eval.benchmark_omni_socialomni \
@@ -170,42 +146,37 @@ python -m benchmarks.eval.benchmark_omni_socialomni \
 
 # 10a. Offline UTMOS (naturalness MOS prediction) scoring on existing output
 # For custom TTS models (e.g. S2-Pro, Voxtral, Higgs TTS):
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --utmos-only --output-dir results/s2pro_en --device cuda:0
+python -m benchmarks score results/s2pro_en --metrics utmos --device cuda:0
 
 # For Qwen3-Omni:
-python -m benchmarks.eval.benchmark_omni_seedtts \
-    --utmos-only --output-dir results/qwen3_omni_en --device cuda:0
+python -m benchmarks score results/qwen3_omni_en --metrics utmos --device cuda:0
 
 # 10b. Offline Speaker Similarity (voice resemblance) scoring on existing output
 # For custom TTS models (e.g. S2-Pro, Voxtral, Higgs TTS):
-python -m benchmarks.eval.benchmark_tts_seedtts \
-    --similarity-only --output-dir results/s2pro_en --device cuda:0
+python -m benchmarks score results/s2pro_en --metrics similarity --device cuda:0
 
 # For Qwen3-Omni:
-python -m benchmarks.eval.benchmark_omni_seedtts \
-    --similarity-only --output-dir results/qwen3_omni_en --device cuda:0
+python -m benchmarks score results/qwen3_omni_en --metrics similarity --device cuda:0
 ```
 
 ## Eval Scripts
 
 | Script | Task | Model | API |
 |--------|------|-------|-----|
-| `eval/benchmark_tts_seedtts.py` | TTS speed + WER (unified) | e.g. S2-Pro, Voxtral, Higgs TTS | `/v1/audio/speech` |
+| `python -m benchmarks run tts/seedtts-en`, `tts/seedtts-zh`, then `python -m benchmarks score` | TTS speed + WER | e.g. S2-Pro, Voxtral, Higgs TTS | `/v1/audio/speech` |
 | `eval/benchmark_tts_serving.py` | TTS serving contract | OpenAI-compatible TTS models | `/v1/audio/speech`, raw PCM streaming, WebSocket, voice and batch contracts |
-| `eval/benchmark_omni_seedtts.py` | TTS speed + WER (unified) | Qwen3-Omni, MiniCPM-o | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmsu.py` | MMSU (audio comprehension) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmau.py` | MMAU (audio comprehension) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmar.py` | MMAR (audio reasoning) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_mmmu.py` | MMMU (VLM accuracy + speed) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_videomme.py` | Video-MME (video understanding) | Qwen3-Omni | `/v1/chat/completions` |
-| `eval/benchmark_omni_videoamme.py` | Video-AMME (video + audio question understanding) | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/seedtts-en`, `omni/seedtts-zh`, then `python -m benchmarks score` | TTS speed + WER (unified) | Qwen3-Omni, MiniCPM-o | `/v1/chat/completions` |
+| `python -m benchmarks run omni/mmsu`, `omni/mmsu-ci-2000`, `omni/mmau`, `omni/mmar` | Audio comprehension and reasoning, multiple choice | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/mmmu`, `omni/mmmu-ci-50` | MMMU (VLM accuracy + speed) | Qwen3-Omni | `/v1/chat/completions` |
+| `python -m benchmarks run omni/videomme`, `omni/videomme-ci-50`, `omni/videoamme-ci-50` | Video-MME and Video-AMME (video, and video + audio question) | Qwen3-Omni | `/v1/chat/completions` |
 | `eval/benchmark_omni_socialomni.py` | SocialOmni fixed-prefix speaker, turn-entry, and response evaluation | Qwen3-Omni | `/v1/chat/completions` |
+| `eval/benchmark_omni_c3.py` | C3 bilingual spoken ambiguity, omission, coreference, and multi-turn evaluation | Qwen3-Omni, MiniCPM-o | `/v1/chat/completions` |
 | `python -m benchmarks run asr/seedtts-en`, `asr/seedtts-zh` | ASR concurrency scaling on SeedTTS EN/ZH | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `python -m benchmarks run asr/pipecat-stt` (also `asr/librispeech-clean`, `asr/librispeech-other`, `asr/fleurs`) | ASR concurrency scaling on the Pipecat STT benchmark set (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `python -m benchmarks run asr/longlibriheavy-30`, `asr/longlibriheavy-60`, `asr/meanwhile` | ASR concurrency scaling on LongLibriHeavy 30/60 s and Meanwhile (EN) | Qwen3-ASR, Fun-ASR | `/v1/audio/transcriptions` |
 | `python -m benchmarks run asr/movies800times`, `asr/aishell4-long`, `asr/googletime` | Multi-speaker transcription and diarization: CER, cpCER and speaker-timestamp DER | MOSS-Transcribe-Diarize | `/v1/audio/transcriptions` |
 | `eval/benchmark_asr_realtime.py` | Realtime ASR streaming latency, protocol invariants, and WER on SeedTTS EN | Qwen3-ASR | `/v1/realtime?intent=transcription` |
+| `eval/benchmark_cascade_speaker_transcription.py` | Streaming cascade speaker-attributed transcripts (cpCER, CER, timestamp DER) on multi-party Movies800Time clips, through the VAD and `speaker_transcription` nodes | MOSS-Transcribe-Diarize | `/v1/audio/transcriptions` |
 | `eval/benchmark_duplex.py` | Native full-duplex VoiceChat continuous protocol case | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v15.py` | Full-Duplex-Bench v1.5 paired overlap sessions, event timing and judged behavior | Nemotron VoiceChat | `/v1/realtime` (native) |
 | `eval/benchmark_duplex_v10.py` | Full-Duplex-Bench v1.0 pause, turn-taking, interruption and backchannel takeover/latency | Nemotron VoiceChat | `/v1/realtime` (native) |
@@ -219,28 +190,31 @@ See [duplex/lifecycle_stress/README.md](duplex/lifecycle_stress/README.md) for
 the realtime session lifecycle stress benchmark: session cleanup and capacity
 recovery under bulk open, close, drop, cancel, idle, reconnect and interrupt.
 
-The two `*_seedtts.py` scripts merge the previous `benchmark_*_tts_speed.py`
-and `voice_clone_*_wer.py` pairs into a single two-phase pipeline: phase 1
+The SeedTTS speech benchmarks are a two-phase pipeline: phase 1
 generates + persists WAVs while the TTS server runs, phase 2 transcribes through
-an ASR server to avoid GPU contention with the TTS server. Use `--generate-only` or
-`--transcribe-only` to run a single phase. For TTS, `--concurrency` and
-`--max-concurrency` are equivalent (see `benchmark_tts_seedtts.py`).
-`benchmark_tts_seedtts.py` also handles model-specific voice-cloning reference
+an ASR server to avoid GPU contention with the TTS server. The phases are two
+commands, for TTS and for Omni (`omni/seedtts-en`, `omni/seedtts-zh`) alike:
+`python -m benchmarks run tts/seedtts-en` (or `tts/seedtts-zh`) generates against
+the server at `--base-url`, and `python -m benchmarks score <output-dir> --metrics wer`
+transcribes, starting and stopping its own ASR server unless `--asr-base-url`
+names a running one. `run` exits 1 when a request failed or was rejected.
+`run` also handles model-specific voice-cloning reference
 payloads: the default `--ref-format flat` sends `ref_audio`/`ref_text`, while
 `--ref-format references` sends `references=[{audio_path, text}]` for Higgs TTS
 and MOSS-TTS. MOSS-TTS additionally supports duration control through
 `--token-count`. `--seed`, `--temperature`, `--top-p`, `--top-k`, and
 `--repetition-penalty` are recorded in the speed results. Reference audio on
 this endpoint is a filesystem path, so it is not client-encoded inside the
-request timer. `--concurrencies 1,16 --repeats 5 --generate-only` repeats each
+request timer. `--concurrency 1,16 --repeats 5` repeats each
 level. One repeat keeps the directory `c<level>`; further repeats write
-`c<level>_r<repeat>`. Every row in `concurrency_sweep.json` is an aggregate
-of the same speed metrics as the Omni sweep, with `per_repeat` holding each
-raw summary.
+`c<level>_r<repeat>`. Each directory holds that pass's `audio/`,
+`speed_results.json` and `generated.json`. Every load in `<output-dir>/results.json`
+is an aggregate of its repeats' speed metrics, with `repeats` holding each
+raw summary; `score` adds accuracy to the same file.
 `--fingerprint` records the client environment and the server `/v1/models`
 identity.
 
-`--mixture 48+16,48+0,0+16 --generate-only` runs non streaming and streaming closed loop clients at the same time, one load after another on one server, and measures each load over a fixed window (`--mixture-duration-s`, default 120, after `--mixture-settle-s`, default 10). Each load writes `ns<NS>_s<S>[_r<k>]/speed_results.json` with per class `summary_by_class` and a `mixture` block, and `mixture_sweep.json` aggregates the loads. One load without `--generate-only` writes to `--output-dir` and then scores WER on every request in `generated.json`. See [the TTS benchmark runbook](../docs/developer_reference/tts_bench.md#mixed-streaming-and-non-streaming-load) for the fields and caveats.
+`--mixture 48+16,48+0,0+16` runs non streaming and streaming closed loop clients at the same time, one load after another on one server, and measures each load over a fixed window (`--duration`, default 120, after `--mixture-settle`, default 10). Each load writes `ns<NS>_s<S>[_r<k>]/speed_results.json` with per class `summary_by_class` and a `mixture` block, and `mixture_sweep.json` aggregates the loads. `score` then rates WER on every request in each load's `generated.json`. See [the TTS benchmark runbook](../docs/developer_reference/tts_bench.md#mixed-streaming-and-non-streaming-load) for the fields and caveats.
 
 Chat-completion speed runs forward `--seed` on the request when it is set
 (MMSU, MMAU, and MMAR also use it to shuffle the dataset) and accept
@@ -250,20 +224,22 @@ warmup and every measured repeat, and records talker sampling knobs.
 `--seed` so rollouts differ but stay reproducible. The realtime ASR client
 base64-encodes packets before the first-send timestamp.
 
-`benchmark_omni_seedtts.py` documents local vs CI GPU usage in its module
-docstring (sequential phases on CI to reduce OOM risk).
+`benchmarks/benchmarker/speech.py` documents in its module docstring why
+generation and scoring are separate commands (scoring needs the GPU the server
+holds).
 
 Omni warmup runs in the benchmark client after the server is available. By
 default it repeats one sample concurrently; `--warmup 0` disables it. Use
-`--warmup-meta` with a separate SeedTTS metadata file or dataset to exercise
+`--warmup-source` with a separate SeedTTS metadata file or dataset to exercise
 different reference audio and prompts. Supply at least `--warmup` samples
-(the request count defaults to `--max-concurrency`), and choose references and
+(the request count defaults to `--concurrency`), and choose references and
 text outside the measured set to avoid warming its per-sample caches. Use
 `--voice-clone --stream` to exercise reference encoding and streaming audio.
 Warmup uses normal generation limits and EOS handling; it does not guarantee
 that every stage reaches the requested concurrency as one batch.
 
-Separate warmup saves audio and per-request outcomes under `<output-dir>/warmup/`.
+Separate warmup saves audio and per-request outcomes under each pass's
+directory, in `warmup/` (for example `<output-dir>/c16/warmup/`).
 All requests must succeed before the measured cohort starts. These outputs
 and their wall time are excluded from the main speed results and generated
 audio metadata. Apply the same warmup policy to both benchmark revisions;
@@ -282,16 +258,15 @@ comparison and never compare seeded against unseeded absolute numbers.
 `--talker-temperature`, `--talker-top-p`, `--talker-top-k` and
 `--talker-repetition-penalty` pin the talker's sampling and are recorded the
 same way; unset knobs keep the server defaults. `--fingerprint` records the
-client environment and the server's `/v1/models` identity in the results
-config, using the same helpers as the ASR sweeps.
+client environment and the server's `/v1/models` identity under
+`provenance.environment_fingerprint` in `results.json`.
 
-`--concurrencies 1,16 --repeats 5 --generate-only` sweeps concurrency levels,
+`--concurrency 1,16 --repeats 5` sweeps concurrency levels,
 writing each run to `<output-dir>/c<level>_r<repeat>/` and one
-`<output-dir>/sweep.json` that aggregates each level's repeats (mean, min,
-max, n per metric) with the raw per-repeat summaries, in the same shape as
-the ASR sweeps. Tail percentiles need at least 100
+`<output-dir>/results.json` that aggregates each level's repeats with the raw
+per-repeat summaries. Tail percentiles need at least 100
 measured samples; below that p99 interpolates the two slowest requests and the
-benchmark logs a warning. Without `--warmup-meta` the warmup replays the first
+benchmark logs a warning. Without `--warmup-source` the warmup replays the first
 measured sample, so its server caches are warm when it is timed.
 
 `python -m benchmarks run <benchmark-id>` runs the ASR fan-out sweeps (issue
@@ -669,7 +644,7 @@ and `unified-score` for the metrics in
 [full_duplex_guide.md](../docs/developer_reference/full_duplex_guide.md#full-duplex-bench-v10-unified-metrics).
 The [runbook](../docs/developer_reference/full_duplex_guide.md) runs all of them.
 
-Both `*_seedtts.py` scripts also support speech quality and similarity evaluation via UTMOS and WavLM speaker verification metrics. Running with `--utmos-only` or `--similarity-only` loads the respective pre-trained predictor and computes scores on the previously generated audio in the output directory without requiring the TTS/ASR servers to be running.
+`python -m benchmarks score` also supports speech quality and similarity evaluation via UTMOS and WavLM speaker verification metrics. Running `score` with `--metrics utmos` or `--metrics similarity`, on a TTS or an Omni output directory, loads the respective pre-trained predictor and computes scores on the previously generated audio in the output directory without requiring the TTS/ASR servers to be running.
 
 ## Duplex-MPE (Multi-Party Full-Duplex Evaluation)
 
@@ -719,6 +694,88 @@ Phases can also run independently via `--phase {generate,asr,judge,score}` again
   author  = {Ma, Chengqian and Feng, Wenhao and Jin, Weixuan and Dai, Gaole and Xie, Tianyu and Ma, Yuexiao and Kang, Zhaolu and Zhao, Xiangyu and Zheng, Xiawu and Chao, Fei},
   journal = {arXiv preprint arXiv:2609.31948},
   year    = {2026}
+}
+```
+
+## C3 (Bilingual Complex Spoken Dialogue Benchmark)
+
+[C3](https://arxiv.org/abs/2507.22968) ([Project Page](https://step-out.github.io/C3-web/) | [GitHub](https://github.com/step-out/C3) | [Hugging Face](https://huggingface.co/datasets/ChengqianMa/C3)) evaluates English and Chinese Spoken Dialogue Models on `/v1/chat/completions` across five linguistic and paralinguistic dimensions: **phonological ambiguity** (pauses, homophones/heterographs, heteronyms, lexical tones, stress, intonation), **semantic ambiguity** (lexical polysemy and syntactic attachment), **omission** (detection and completion), **coreference** (detection and resolution), and **multi-turn context maintenance** (sequential multi-round audio turns with generated assistant history). Every spoken `.mp3` prompt embeds the complete spoken instruction and dialogue audio (`24 kHz` mono), so the benchmark sends pure `input_audio` turns without supplying text transcripts or reference annotations to the evaluated model.
+
+The dataset downloader pins Hugging Face revision `451b53144ab4276a6a020609c16e324bf91e8410` (`1,079` total instances across `1,586` `.mp3` recordings) and verifies both `SHA256SUMS` and every selected audio clip's SHA-256 digest. Official `auto` and `full` evaluations reject local datasets whose digests do not match the pinned revision unless `--allow-unverified-dataset` is explicitly passed (which relabels the metric to `c3_unverified_dataset_macro_accuracy` and disables `paper_metric_scope_complete`; `--mini`, `--subtasks`, and `single_turn` subset runs similarly record `dataset_matches_expected_revision` and report `c3_unverified_dataset_macro_accuracy` whenever `SHA256SUMS` is unverified).
+
+By default (`--scope auto`), `benchmark_omni_c3.py` evaluates all `1,045` automated understanding and multi-turn instances (`744` English across `11` subtasks + `301` Chinese across `10` subtasks) and excludes the `34` speech-production phonological generation items (`12` English + `22` Chinese) that require human expert listening annotation (`c3_auto_macro_accuracy` reports `phonological` as `understanding_only` and is not conflated with the full `1,079`-item paper overall). A deterministic `2`-per-subtask smoke subset (`42` automated instances under `--scope auto --mini`) is materialized separately via `c3-mini`:
+
+```bash
+# 1a. Deterministic smoke subset (2 instances per subtask -> benchmarks/cache/c3_mini)
+python -m benchmarks.dataset.prepare --dataset c3-mini --local-dir benchmarks/cache/c3_mini
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3_mini \
+    --output-dir benchmarks/results/c3_mini_qwen3_omni \
+    --mini \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000 \
+    --judge-config benchmarks/configs/c3_judges.example.json
+
+# 1b. Full automated C3-Auto evaluation (1,045 instances -> materialize benchmarks/cache/c3 first)
+python -m benchmarks.dataset.prepare --dataset c3 --local-dir benchmarks/cache/c3
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_auto_qwen3_omni \
+    --scope auto \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000 \
+    --judge-config benchmarks/configs/c3_judges.example.json
+```
+
+Phases can execute independently via `--phase {generate,judge,score}` against the same `--output-dir` and the same selection flags (`--scope`, `--language`, `--subtasks`, `--mini`, `--max-samples-per-subtask`). `generate` writes `run.json` and `predictions.json` (plus `inference_failures.json` on transport/server failures; empty model text after retries is recorded and counted in `empty_model_instances`), `judge` writes `judge_manifest.json` and `judgments.json` (plus structured `judge_failures.json`, preserving all previously required judges unless a new `--output-dir` is chosen; judge responses that remain unparseable after retries are scored as wrong like upstream `process_results.py` and counted in `unparseable_judgments`), and `score` validates those authoritative manifests and emits `c3_results.json` and `RESULTS.md` with a shared `scoring_attempt_id`, exiting non-zero whenever any selected instance, LLM judgment, or required human annotation is missing or failed.
+
+To run the full `1,079`-instance paper scope (`c3_paper_full_macro_accuracy`, including the `34` human-scored phonological generation items), generate with `--scope full --modalities text,audio` (or add `--export-generation-audio` to upgrade `auto` to `full`), judge the `1,045` automated items, have human annotators listen to `<output-dir>/generation_audio/<lang>/<subtask>/<index>.wav`, and pass `--manual-generation-annotations annotations.json` during `--phase score` (where `annotations.json` maps each selected human-generation `instance_id`, such as `"en/phonological_generation/0"`, to `true`/`false`, `"The answer is: yes."`/`"最终答案为：是。"`, or `{"correct": true, "annotator_id": "optional_name"}`):
+
+```bash
+# 2a. Generate all 1,079 instances and export WAVs for the 34 generation items
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase generate --scope full --modalities text,audio \
+    --model Qwen/Qwen3-Omni-30B-A3B-Instruct \
+    --base-url http://127.0.0.1:8000
+
+# 2b. Judge the 1,045 automated items, then score offline once human generation labels are ready
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase judge --scope full \
+    --judge-config benchmarks/configs/c3_judges.example.json
+
+python -m benchmarks.eval.benchmark_omni_c3 \
+    --dataset-root benchmarks/cache/c3 \
+    --output-dir benchmarks/results/c3_full_qwen3_omni \
+    --phase score --scope full \
+    --manual-generation-annotations /path/to/manual_generation_annotations.json
+```
+
+Following the official C3 aggregation rules, `omission` and `coreference` average their two branches (`detection` and `completion`/`resolution`), each language's overall macro score averages its five phenomena equally, and multi-judge configurations average across judges. Reference `C3-Auto` (`1,045` automated instances: `744` English + `301` Chinese, `temperature=0.0`, `seed=1`, `--text-only` on NVIDIA H20, dual-judged by open-weight `Qwen/Qwen3.8-27B` at `dbdc473dea0d6a9763042881cc33d6058d1742d2` with `enable_thinking=false` and `zai-org/GLM-4-32B-0414` at `077b5c2f5c43bd3239fd605a0600229e8facbd4a`; note that the paper's public leaderboard reports `1,079`-instance `scope=full` including the `34` human-listened speech-generation items and pairs `gpt-4o` + `deepseek-r1` as judges, so open-weight `C3-Auto` numbers are self-hosted SGLang-Omni baselines rather than 1:1 comparable to the paper's `scope=full` table):
+
+| Model (Revision) | Language | Phonological | Semantic | Omission | Coreference | Multi-turn | `c3_auto_macro_accuracy` |
+|---|---|---|---|---|---|---|---|
+| `Qwen/Qwen3-Omni-30B-A3B-Instruct` (`26291f79`) | `en` (`744`) | 52.94% | 61.76% | 13.24% | 90.83% | 75.00% | **58.75%** |
+| `Qwen/Qwen3-Omni-30B-A3B-Instruct` (`26291f79`) | `zh` (`301`) | 23.33% | 10.59% | 60.00% | 65.83% | 90.79% | **50.11%** |
+| `openbmb/MiniCPM-o-4_5` (`1f761131`) | `en` (`744`) | 26.47% | 48.04% | 19.61% | 85.19% | 64.71% | **48.80%** |
+| `openbmb/MiniCPM-o-4_5` (`1f761131`) | `zh` (`301`) | 6.67% | 2.97% | 41.43% | 65.00% | 86.84% | **40.58%** |
+
+The C3 dataset is released under CC BY 4.0 and upstream C3 evaluation templates/code under MIT (`benchmarks/licenses/LICENSE.c3`); cite:
+
+```bibtex
+@inproceedings{ma2025c3,
+  title     = {C3: A Bilingual Benchmark for Spoken Dialogue Models Exploring Challenges in Complex Conversations},
+  author    = {Ma, Chengqian and Tao, Wei and Guo, Yiwen},
+  booktitle = {Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing},
+  year      = {2025},
+  publisher = {Association for Computational Linguistics},
+  doi       = {10.18653/v1/2025.emnlp-main.1160},
+  pages     = {22789--22807}
 }
 ```
 
@@ -994,6 +1051,8 @@ python -m benchmarks.dataset.prepare --dataset videoamme-ci-50  # Video-AMME CI 
 python -m benchmarks.dataset.prepare --dataset socialomni --local-dir /path/to/socialomni
 python -m benchmarks.dataset.prepare --dataset duplex-mpe       # full Duplex-MPE (2,000 pairs / 4,000 streams)
 python -m benchmarks.dataset.prepare --dataset duplex-mpe-mini  # 20-pair (40-stream) Duplex-MPE smoke subset
+python -m benchmarks.dataset.prepare --dataset c3               # full C3 (1,079 instances / 1,586 clips)
+python -m benchmarks.dataset.prepare --dataset c3-mini          # 2-per-subtask C3 smoke subset
 ```
 
 Most datasets are pre-warmed into the default Hugging Face cache via

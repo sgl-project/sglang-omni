@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -68,6 +69,37 @@ Json PresentFieldOr(const Json &body, const char *name, Json fallback);
 // The model field; throws std::invalid_argument unless it is a string or
 // null.
 std::optional<std::string> ParseModel(const Json &body);
+// The input field, at most max_characters long and not blank; throws
+// std::invalid_argument.
+std::string ParseInput(const Json &body, size_t max_characters);
+// Throws std::invalid_argument when the voice (or speaker) field names any but
+// the default voice.
+void RequireDefaultVoice(const Json &body);
+// body's field as a float within [low, high], or fallback when it is missing or
+// null; throws std::invalid_argument, which says the number must be range.
+float NumberField(const Json &body, const char *name, float fallback,
+                  double low, double high, const std::string &range);
+
+// Where a request's reference audio is, as ReferenceFileBytes takes it; text
+// points into the request body.
+struct ReferenceSource {
+  const std::string *text = nullptr;
+  bool is_base64 = false;
+};
+
+// A request's voice reference: its audio, and its transcript without
+// surrounding whitespace, each when given.
+struct RequestReference {
+  std::optional<ReferenceSource> audio;
+  std::optional<std::string> text;
+};
+
+// The one reference body gives: ref_audio with ref_text, or a references item.
+// Throws std::invalid_argument, naming model, for more than one or a
+// transcript longer than max_text_characters.
+RequestReference ParseReference(const Json &body, const std::string &model,
+                                size_t max_text_characters);
+
 // The response_format, stream and stream_format fields, as the CUDA
 // server's CreateSpeechRequest reads them; throws std::invalid_argument.
 SpeechJob ParseCommonFields(const Json &body);
@@ -138,5 +170,10 @@ void AddSpeechFlags(asr_service::ServedKind &kind,
                     std::function<std::unique_ptr<asr_service::ServedModel>(
                         const std::filesystem::path &, int, double)>
                         load);
+
+// Adds --allowed-local-media-path to kind, which sets allowed_directory to the
+// directory requests may name reference audio files in.
+void AddLocalMediaFlag(asr_service::ServedKind &kind,
+                       std::optional<std::filesystem::path> &allowed_directory);
 
 } // namespace speech_service

@@ -36,3 +36,51 @@ func TestStoredCardSizesKeepTheirMeaning(t *testing.T) {
 		}
 	}
 }
+
+// TestCleanWhen: each clean-up choice survives a save and a load, and
+// documents from before the choice keep their meaning: cleanAfterStop
+// true is After Stop, false or absent the default (with the head start).
+func TestCleanWhen(t *testing.T) {
+	for _, when := range []string{CleanAhead, CleanTurns, CleanAtStop} {
+		s := Defaults()
+		s.Features.Transcribe.SetCleanWhen(when)
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Migrate(data)
+		if err != nil || m.Features.Transcribe.CleanWhen() != when {
+			t.Errorf("%s: read back %q, %v", when, m.Features.Transcribe.CleanWhen(), err)
+		}
+	}
+	for doc, want := range map[string]string{
+		`{"version":3}`: CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true}}}`:                        CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true,"cleanAfterStop":false}}}`: CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true,"cleanAfterStop":true}}}`:  CleanAtStop,
+	} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.Transcribe.CleanWhen() != want {
+			t.Errorf("%s: %q, want %q (%v)", doc, s.Features.Transcribe.CleanWhen(), want, err)
+		}
+	}
+}
+
+func TestTaskApprovalDefaultAndOptOut(t *testing.T) {
+	s, err := Migrate([]byte(`{"features":{"tasksOn":false}}`))
+	if err != nil || !s.Features.TaskAsk || s.Features.TasksOn || s.Features.TaskTold {
+		t.Fatalf("missing approval preference: %v, %v", s.Features, err)
+	}
+	if s, err := Migrate([]byte(`{"features":{}}`)); err != nil || !s.Features.TasksOn {
+		t.Fatalf("a document from before Tasks were on: %v, %v", s.Features.TasksOn, err)
+	}
+	s.Features.TaskAsk = false
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Migrate(b)
+	if err != nil || got.Features.TaskAsk || got.Features.TasksOn {
+		t.Fatalf("explicit opt-out lost: %v", err)
+	}
+}

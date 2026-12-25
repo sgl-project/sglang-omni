@@ -57,7 +57,10 @@ def test_fused_rope_hook_feeds_the_kernel_int32_positions(
     hidden_states = torch.zeros((3, 8), dtype=torch.bfloat16)
 
     query, key, value = sglang_model.fused_asr_forward_prepare_native(
-        attention, positions, hidden_states
+        attention,
+        positions=positions,
+        hidden_states=hidden_states,
+        forward_batch=SimpleNamespace(),
     )
 
     assert seen["position_ids"].dtype == torch.int32

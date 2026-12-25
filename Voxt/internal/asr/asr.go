@@ -4,7 +4,7 @@
 // speaks, or both. The local speech models are internal/local's (the
 // Omni native MLX servers of sglang_omni_mlx/native, in internal/omni);
 // the remote speech services' clients are this package's subpackages
-// (openai, doubao, aliyun, gemini, mimo), set up by internal/providers.
+// (openai, doubao, aliyun, gemini, mimo, muse), set up by internal/providers.
 //
 // Audio is what the helper records: 16-bit little-endian PCM, mono, at
 // 16 kHz (SampleRate), sent in frames of about 100 ms. File transcribers
@@ -48,6 +48,9 @@ type Caps struct {
 	// anything is sent.
 	MaxBytes    int64
 	MaxDuration time.Duration
+	// Start bounds a local model's start, which Open waits for (0: none
+	// beyond the recognition limit).
+	Start time.Duration
 }
 
 // Provider is what every speech model has.
@@ -119,6 +122,10 @@ type StreamRequest struct {
 	// pass over the whole recording at Finish, where the model makes one
 	// (settings.Audio.LiveResult); the others ignore it.
 	LiveResult bool
+	// Speakers is a meeting's key: its streams go on numbering the same
+	// speakers, so one opened after a pause does not start again at s1
+	// (ane's stereo streams); the others ignore it.
+	Speakers string
 	// EarlyPieces asks for the first stretch (EventPiece) sooner than the
 	// model's policy gives it: the session works on the stretches while the
 	// recording goes on. A model that finalises none ignores it.
@@ -126,6 +133,32 @@ type StreamRequest struct {
 	// KeepSilence asks model-side silence gating (SpeechOnly) to pass audio
 	// whole when the user turned off Settings → Audio → Skip silence.
 	KeepSilence bool
+	// PieceTuning replaces the model's policy of the pieces it recognises
+	// while the recording goes on (settings.ASRTuning); zero keeps the
+	// model's. A model that finalises none ignores it.
+	PieceTuning PieceTuning
+}
+
+// PieceTuning: from what length a recording is recognised in pieces
+// (After), cut in the longest pause of at least PauseMin between Min and
+// Max into the audio not yet recognised, else at Max; Early* are the same
+// for a stream with EarlyPieces. A zero field keeps the model's value.
+type PieceTuning struct {
+	After, Min, Max, EarlyAfter, EarlyMin, EarlyMax, PauseMin time.Duration
+}
+
+// Pieces is how a model cuts a long recording for recognition, with the
+// user's PieceTuning applied: pieces of Min to Max, each ending in the
+// middle of the longest pause of at least PauseMin, else at the quietest
+// Window by Max (vad.PieceEnd).
+type Pieces struct {
+	Min, Max, PauseMin, Window time.Duration
+}
+
+// PieceCutter is a model that recognises a long recording in pieces;
+// false for one that never cuts.
+type PieceCutter interface {
+	Pieces(PieceTuning) (Pieces, bool)
 }
 
 // Streamer opens recognition streams.
@@ -168,6 +201,12 @@ type Stream interface {
 	Events() <-chan Event
 }
 
+// ChannelSetter is a stereo Stream told which channels carry audio (left:
+// microphone, right: system audio), so it does not analyse the other.
+type ChannelSetter interface {
+	SetChannels(mic, system bool) error
+}
+
 // Salvager is a Stream that can give the text it has when its final
 // result failed or took too long (its live preview's, or the parts of
 // the recording it recognised already): what the session inserts
@@ -190,7 +229,8 @@ const (
 	// EventPiece: a stretch of the recording is final while the recording
 	// continues. Text is the final text so far (the stretches joined, a
 	// prefix of the EventFinal's text), as EventPartial's is the whole
-	// hypothesis. Never the last event.
+	// hypothesis; Result.Duration is the audio that text covers, from
+	// the stream's start. Never the last event.
 	EventPiece
 	// note (chenye): EventCandidate is a whole provisional transcript for opted-in speculative work, never authoritative speech.
 	EventCandidate

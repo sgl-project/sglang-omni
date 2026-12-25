@@ -8,13 +8,19 @@ import re
 from sglang_omni.admission import QueueFullError
 
 _BAD_REQUEST_MARKERS = (
+    "Invalid Index-Translate request.",
     "Unsupported language:",
+    "repetition_penalty must be in (0, 2]",
     "beam_width",
+    "keyterms cannot extend a prompt",
+    "return_word_timestamps",
     "beam_search_diversity_rate",
+    "beam_search_diversity_mode",
+    "beam_search_length_penalty",
+    "beam_search_early_stopping",
     "longer than the model's context length",
     "Requested token count exceeds the model's maximum context length",
     "Request has no prompt tokens",
-    "Request requires more tokens than the thinker KV cache can hold",
     "CFG request group requires ",
     "speculative decoding reserve",
     "Speculative decoding does not support",
@@ -38,11 +44,19 @@ _BAD_REQUEST_MARKERS = (
     "MiniCPM-o video inputs must be",
     "MiniCPM-o video inputs must have shape",
     "MiniCPM-o video frames must have",
+    "MiniCPM-o speech output does not stream",
+    "speech input must be nonempty text",
+    "speech requests require the speech pipeline",
+    "speech input has no speakable tokens",
     "video_url requires a media URL",
     "chat content part",
     "max_new_tokens must be",
     "Fun-ASR Apple currently requires temperature=0",
     "supports only greedy decoding",
+    "Audar-TTS temperature must be non-negative",
+    "Audar-TTS top_p must be in (0, 1]",
+    "Audar-TTS repetition_penalty must be positive",
+    "Audar-TTS reference audio must be 5-15 seconds",
     "exceeds the maximum allowed length",
     "sequence exceeds max_length",
     "multimodal_train_inputs",
@@ -67,8 +81,12 @@ _BAD_REQUEST_MARKERS = (
     "PersonaPlex takes one caller recording",
     "Unsupported PersonaPlex audio input",
     "Drama 3 request:",
+    "Zonos3 request:",
     "Ming 3 ASR request:",
     "YuE2 request:",
+    "Magenta RT3 request:",
+    "GPT-SoVITS request:",
+    "Irodori-TTS request:",
     "; packaged voices:",
     "Native generation request ",
     "Native chat request rejected: ",
@@ -80,10 +98,12 @@ _BAD_REQUEST_PATTERNS = (
     ),
     re.compile(r"^Could not decode .+ audio input$"),
     re.compile(r"^Request\s+\S+\s+exceeds the maximum number of tokens:"),
+    re.compile(r"Request requires more tokens than the \S+ KV cache can hold"),
     re.compile(r"^Request\s+\S+\s+requires too many SWA KV tokens for"),
     re.compile(r"^Request .+ already exists$", re.DOTALL),
     re.compile(r"^stop_regex is \d+ bytes, over the \d+-byte limit"),
     re.compile(r"^Media URL returned HTTP 404: "),
+    re.compile(r"^S2-Pro top_k must be -1 or between 1 and \d+; got -?\d+$"),
     re.compile(
         r"^Qwen3-TTS (?:Base|CustomVoice|VoiceDesign) "
         r"(?:checkpoint does not support|does not accept) "
@@ -94,6 +114,17 @@ _BAD_REQUEST_PATTERNS = (
     ),
     re.compile(r"^Qwen3-TTS task_type must be one of "),
     re.compile(r"^Unsupported Qwen3-TTS CustomVoice speaker "),
+    re.compile(
+        r"^voxcpm2? (?:ref_text requires reference audio|accepts at most one reference audio)$"
+    ),
+    re.compile(r"^ref_continuation requires VoxCPM2, reference audio and ref_text$"),
+    re.compile(r"^VoxCPM min_len must be >= 0 and below max_new_tokens$"),
+    re.compile(r"^VoxCPM inference_timesteps plus one must fit in int64$"),
+    re.compile(
+        r"^VoxCPM (?:temperature|cfg_value) must be non-negative and finite in FP32$"
+    ),
+    re.compile(r"^VoxCPM prompt is too long: \d+ > \d+$"),
+    re.compile(r"^VoxCPM prompt plus max_new_tokens exceeds model context: "),
 )
 
 

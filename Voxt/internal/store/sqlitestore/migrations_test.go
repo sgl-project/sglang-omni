@@ -12,26 +12,27 @@ import (
 // enforces: the embedded files are consecutive from 1. Migrations 9 and 10
 // are the notes app name and the history reopen, shared with the notes and
 // history changes byte for byte; 11 is the dictionary profiles, 12 is
-// the Rewrite input box's typed text and 13 indexes that text for search.
+// the Rewrite input box's typed text, 13 indexes that text for search and
+// 14 is a meeting's own context.
 func TestMigrationNumbering(t *testing.T) {
 	for i, m := range migrations {
 		if m.version != i+1 {
 			t.Fatalf("migration %d is missing", i+1)
 		}
 	}
-	if Version() != 13 {
-		t.Fatalf("schema version %d, want 13", Version())
+	if Version() != 14 {
+		t.Fatalf("schema version %d, want 14", Version())
 	}
 }
 
 // TestCombinedUpgrade opens a database at each schema the merged tree can
 // meet — 8 (before the notes, history and profile changes), 9 (notes app
 // name), 10 (plus history reopen), 11 (dictionary profiles) — and migrates
-// it to 13: every change's columns land and the old dictionary's terms move
+// it to 14: every change's columns land and the old dictionary's terms move
 // into the active Default profile. A typed Rewrite saved at 12 joins the
-// search index.
+// search index, and a meeting recorded before 14 has no context of its own.
 func TestCombinedUpgrade(t *testing.T) {
-	for _, from := range []int{8, 9, 10, 11, 12} {
+	for _, from := range []int{8, 9, 10, 11, 12, 13} {
 		t.Run(strconv.Itoa(from), func(t *testing.T) {
 			saved := migrations
 			t.Cleanup(func() { migrations = saved })
@@ -49,6 +50,9 @@ func TestCombinedUpgrade(t *testing.T) {
 			if _, err := s.db.Execute(ctx, insertTerm); err != nil {
 				t.Fatal(err)
 			}
+			if _, err := s.db.Execute(ctx, `INSERT INTO meetings (id, created_at, status, mode) VALUES ('old-meeting', 1, 'done', 'meeting')`); err != nil {
+				t.Fatal(err)
+			}
 			if from == 12 {
 				if _, err := s.db.Execute(ctx, `INSERT INTO history (id, kind, created_at, typed_text) VALUES ('typed-upgrade', 'rewrite', 1, 'upgrade-only-typed')`); err != nil {
 					t.Fatal(err)
@@ -62,8 +66,9 @@ func TestCombinedUpgrade(t *testing.T) {
 				t.Fatalf("user_version %d, want %d", v, Version())
 			}
 			for table, cols := range map[string][]string{
-				"notes":   {"app_name"},
-				"history": {"title", "replaces", "typed_text"},
+				"notes":    {"app_name"},
+				"history":  {"title", "replaces", "typed_text"},
+				"meetings": {"context"},
 			} {
 				rows, err := s.db.Query(ctx, "PRAGMA table_info("+table+")")
 				if err != nil {
@@ -92,6 +97,9 @@ func TestCombinedUpgrade(t *testing.T) {
 			}
 			if len(profiles) != 1 || profiles[0].Name != "Default" || !profiles[0].Active {
 				t.Errorf("profiles after upgrade: %+v", profiles)
+			}
+			if old, _, err := s.Meetings().Meeting(ctx, "old-meeting"); err != nil || old.Context != "" {
+				t.Errorf("meeting after upgrade: context %q, error %v", old.Context, err)
 			}
 			if from == 12 {
 				entries, err := s.History().List(ctx, store.HistoryQuery{Search: "upgrade-only-typed"})

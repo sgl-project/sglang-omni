@@ -24,7 +24,7 @@ import (
 
 // Version is the schema version Defaults writes. Bump it when a field's
 // meaning changes, and migrate older documents in Migrate.
-const Version = 7
+const Version = 8
 
 // Settings is the whole document.
 type Settings struct {
@@ -34,6 +34,7 @@ type Settings struct {
 	Privacy        Privacy        `json:"privacy"`
 	Audio          Audio          `json:"audio"`
 	Overlay        Overlay        `json:"overlay"`
+	Panel          Panel          `json:"panel"` // panel.go
 	Features       Features       `json:"features"`
 	AppEnhancement AppEnhancement `json:"appEnhancement"`
 	Dictionary     Dictionary     `json:"dictionary"`
@@ -44,6 +45,7 @@ type Settings struct {
 	Models         Models         `json:"models,omitzero"`    // models.go
 	History        History        `json:"history,omitzero"`   // history.go
 	Providers      Providers      `json:"providers,omitzero"` // providers.go
+	Tuning         Tuning         `json:"tuning,omitzero"`    // tuning.go
 }
 
 // General: languages and how the app stays around.
@@ -68,6 +70,8 @@ type General struct {
 	// HideDock leaves VoxtNew out of the Dock (Voxt 1.x's "Show in Dock"
 	// off); the menu bar icon is then on, so that VoxtNew can be reached.
 	HideDock bool `json:"hideDock,omitempty"`
+	// KeepOnTop keeps the main window above other apps' windows.
+	KeepOnTop bool `json:"keepOnTop,omitempty"`
 	// CopyResult leaves each finished result on the clipboard: a paste
 	// does not restore what was there, and a result the answer card shows
 	// is copied too (Voxt 1.x's "Also copy result to clipboard").
@@ -76,10 +80,12 @@ type General struct {
 
 // Appearance: the main window's visual settings.
 type Appearance struct {
+	HideLab            bool    `json:"hideLab,omitempty"`
 	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
 	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
 	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
 	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
+	Font               string  `json:"font,omitempty"`     // "" (default) | "serif" | "mono"
 	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
 	// Opening plays Voxt's mark at each start of the app (on by default),
 	// in OpeningMillis: one of OpeningLengths.
@@ -88,15 +94,13 @@ type Appearance struct {
 	// Rail shows the sidebar as icons only. Without it the sidebar is
 	// automatic (icons only in a narrow window) unless RailChosen: the
 	// user chose names and icons. SidebarWidth is its width in DIPs at
-	// 100 % (0 = the default); ClosedSections the sidebar sections the
-	// user closed.
-	Rail               bool     `json:"rail,omitempty"`
-	RailChosen         bool     `json:"railChosen,omitempty"`
-	SidebarWidth       float64  `json:"sidebarWidth,omitempty"`
-	HistoryDetailWidth float64  `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
-	ClosedSections     []string `json:"closedSections,omitempty"`
-	// LookingBackClosed folds Home's Looking back to its title row.
-	LookingBackClosed bool `json:"lookingBackClosed,omitempty"`
+	// 100 % (0 = the default).
+	Rail               bool    `json:"rail,omitempty"`
+	RailChosen         bool    `json:"railChosen,omitempty"`
+	SidebarWidth       float64 `json:"sidebarWidth,omitempty"`
+	HistoryDetailWidth float64 `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
+	// HomeHidden are the features Home no longer suggests ("meetings").
+	HomeHidden []string `json:"homeHidden,omitempty"`
 }
 
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
@@ -254,15 +258,32 @@ type Overlay struct {
 	// since 11-09 (the user: the pill should grow in lines, not sideways);
 	// no omitempty, so One line is kept.
 	LiveLines bool `json:"liveLines"`
+	// Face is the overlays' colours: "" follows the Appearance theme (wall
+	// 181: the two settings disagreed), FaceLight or FaceDark. The light
+	// face is white, with Voxt's blue for the icon, the waveform and the
+	// accents; the dark face is Voxt 2.1's.
+	Face string `json:"face,omitempty"`
+	// Dark is the face the overlays draw: Face, else the Appearance theme
+	// (the system's for a system or transparent one). The app sets it
+	// (resolveOverlayFace); it is not stored.
+	Dark bool `json:"-"`
+	// OldDark is the stored "dark": true of an earlier Colours → Dark,
+	// read once into Face.
+	OldDark bool `json:"dark,omitempty"`
+	// Align is where the pill's top row sits: "" centred, AlignLeft at
+	// the left, where the live text starts (wall 181: the dark face
+	// centred the row, the light one did not). The text always starts
+	// at the left.
+	Align string `json:"align,omitempty"`
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent
-// over the blurred material behind it, its corners round (version 3,
-// near Voxt's 82 % and 24; version 2's were 0.72 and 16, version 1's 1
-// and 16).
+// over the blurred material behind it (version 3, near Voxt's 82 %;
+// version 2's was 0.72, version 1's 1), its corners the design's
+// radius.card (24 before).
 const (
 	DefaultOpacity = 0.8
-	DefaultRadius  = 24
+	DefaultRadius  = 16
 )
 
 // Hotkey is one binding of a feature: the keys ("RightOption",
@@ -305,23 +326,6 @@ type Dictionary struct {
 	// (internal/learn). On for a fresh install; a document older than
 	// version 7 left it out when off, so it stays off there (Migrate).
 	Learn bool `json:"learn"`
-}
-
-// Setup: the first-run guide.
-type Setup struct {
-	Done bool `json:"done,omitempty"`
-	// Tried is the legacy flag for Home's removed Try area. Keep loading
-	// old settings without changing their meaning.
-	Tried bool `json:"tried,omitempty"`
-	// RewriteBoxOpens counts successful input-box opens, capped at three;
-	// RewriteBoxTipDismissed independently hides the guidance for good.
-	RewriteBoxOpens        int  `json:"rewriteBoxOpens,omitempty"`
-	RewriteBoxTipDismissed bool `json:"rewriteBoxTipDismissed,omitempty"`
-	// SessionSwitchTotal counts every session switch and SessionReturns
-	// those that came back to a session holding a card: how often people
-	// go back and forth (#4005). They stay on this Mac.
-	SessionSwitchTotal int `json:"sessionSwitchTotal,omitempty"`
-	SessionReturns     int `json:"sessionReturns,omitempty"`
 }
 
 // Updates: what the updater offers (Settings → About → Updates). With an
@@ -383,8 +387,9 @@ func Defaults() Settings {
 		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Opening: true, OpeningMillis: DefaultOpeningMillis},
 		Privacy:    Privacy{KeepHistory: true},
 		Audio:      Audio{Sounds: true},
-		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},
+		Overlay:    Overlay{Position: "top", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 152, LiveLines: true},
 		Features: Features{
+			TasksOn: true, TaskAsk: true,
 			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
 			Translate:      Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
 			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
@@ -396,6 +401,7 @@ func Defaults() Settings {
 		},
 		AppEnhancement: AppEnhancement{Enabled: true},
 		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true, Learn: true},
+		Setup:          Setup{PicksHoldOnce: true},
 	}
 }
 
@@ -416,8 +422,10 @@ func Migrate(data []byte) (Settings, error) {
 		// 1's default); version 3: 0.8 (version 2's was 0.72).
 		s.Overlay.Opacity = DefaultOpacity
 	}
-	if s.Version < 3 && s.Overlay.Radius == 16 {
-		s.Overlay.Radius = DefaultRadius // version 3: rounder, as Voxt's
+	if s.Overlay.Radius == 24 {
+		// The default of versions 3 to 8, written into every document and on
+		// no settings page. Not a new version: an older Voxt refuses those.
+		s.Overlay.Radius = DefaultRadius
 	}
 	if s.Version < 4 {
 		migrateShortcuts(&s.Features)
@@ -425,7 +433,9 @@ func Migrate(data []byte) (Settings, error) {
 	migrateNoteKeys(data, &s.Features)
 	migrateSessionKeys(data, &s.Features)
 	migrateShowCard(data, &s.Features)
+	migratePanelPlace(data, &s)
 	migrateReturnFinishes(data, &s.Features)
+	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)
 	migrateOptionsJSON(data, &s.Providers)
 	if s.Version < 6 {
@@ -442,6 +452,13 @@ func Migrate(data []byte) (Settings, error) {
 		}
 		_ = json.Unmarshal(data, &doc)
 		s.Dictionary.Learn = doc.Dictionary.Learn
+	}
+	if s.Version < 8 {
+		// Version 8 turns a meeting's speaker labels off by default. Before,
+		// they came with MOSS-Transcribe-Diarize once it was installed:
+		// keep that for an existing install, the new default is for fresh
+		// ones. It changes nothing until MTD is installed.
+		s.Features.Meeting.Speakers = true
 	}
 	s.Version = Version
 	return normalize(s), nil

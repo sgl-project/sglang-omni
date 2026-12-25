@@ -27,6 +27,36 @@ def load_boxes(path: Path) -> list[tuple[int, int, int, int]]:
         return [tuple(int(v) for v in box) for box in BoxUnpickler(source).load()]
 
 
+def frame_names(directory: Path) -> list[str]:
+    return sorted(
+        (path.name for path in (directory / "full_imgs").glob("*.png")),
+        key=lambda name: int(Path(name).stem),
+    )
+
+
+def scaled_size(size: tuple[int, int], width: int) -> tuple[int, int]:
+    return (width, round(size[1] * (width / size[0])))
+
+
+def check_avatar_size(avatar_dir: str | Path, width: int, height: int) -> None:
+    """Refuse an avatar whose frames, scaled to the output width, are not the output height."""
+    directory = Path(avatar_dir)
+    names = frame_names(directory)
+    if not names:
+        raise ValueError(f"{avatar_dir} is not a complete prepared MuseTalk avatar")
+    else:
+        pass
+    # note (Wenyao Gao): Opening a frame reads its header alone, so a launch can ask this before it starts anything.
+    with Image.open(directory / "full_imgs" / names[0]) as frame:
+        size = scaled_size(frame.size, width)
+    if size != (width, height):
+        raise ValueError(
+            f"the avatar at {avatar_dir} is {size[0]}x{size[1]} at width {width}, not {width}x{height}"
+        )
+    else:
+        pass
+
+
 @dataclass(kw_only=True)
 class PreparedAvatar:
     frames: list[Image.Image]
@@ -38,10 +68,7 @@ class PreparedAvatar:
     @classmethod
     def load(cls, directory: str | Path, width: int) -> PreparedAvatar:
         directory = Path(directory)
-        names = sorted(
-            (path.name for path in (directory / "full_imgs").glob("*.png")),
-            key=lambda name: int(Path(name).stem),
-        )
+        names = frame_names(directory)
         frames = [
             Image.open(directory / "full_imgs" / name).convert("RGB") for name in names
         ]
@@ -63,7 +90,7 @@ class PreparedAvatar:
             pass
         scale = width / frames[0].width
         if scale != 1:
-            size = (width, round(frames[0].height * scale))
+            size = scaled_size(frames[0].size, width)
             frames = [frame.resize(size, Image.BOX) for frame in frames]
             face_boxes = [tuple(round(v * scale) for v in box) for box in face_boxes]
             crop_boxes = [tuple(round(v * scale) for v in box) for box in crop_boxes]
@@ -101,4 +128,4 @@ class PreparedAvatar:
         return body
 
 
-__all__ = ["PreparedAvatar"]
+__all__ = ["PreparedAvatar", "check_avatar_size"]

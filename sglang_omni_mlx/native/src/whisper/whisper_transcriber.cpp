@@ -416,9 +416,9 @@ WhisperTranscriber::WindowResult WhisperTranscriber::DecodeWithDraft(
         generated_ids.push_back(static_cast<int>(block_values[accepted]));
       }
     }
-    ++result.verify_round_count;
-    result.proposed_draft_token_count += proposal_count;
-    result.accepted_draft_token_count += accepted;
+    ++result.draft_statistics.verify_round_count;
+    result.draft_statistics.proposed_token_count += proposal_count;
+    result.draft_statistics.accepted_token_count += accepted;
     if (stopped) {
       break;
     } else if (accepted < proposal_count) {
@@ -523,9 +523,7 @@ WhisperTranscriber::Transcribe(const std::vector<float> &samples,
       } else {
       }
       result.generated_token_count += window.generated_token_count;
-      result.verify_round_count += window.verify_round_count;
-      result.proposed_draft_token_count += window.proposed_draft_token_count;
-      result.accepted_draft_token_count += window.accepted_draft_token_count;
+      result.draft_statistics += window.draft_statistics;
       if (window.reached_token_limit) {
         result.finish_reason = omni_common::FinishReason::kLength;
       } else {

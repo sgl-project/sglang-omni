@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,8 +114,6 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 	t.Fatalf("timed out: %s", what)
 }
-
-func gone(pid int) bool { return syscall.Kill(pid, 0) != nil }
 
 // unloads makes c send the id of each model whose process exited
 // (resident.Unloaded) on the channel it returns.
@@ -327,7 +325,7 @@ func TestOlderServer(t *testing.T) {
 }
 
 // TestFinalChunks: a recording longer than a chunk is several requests
-// sharing one budget, the first's language forced on the rest. Their
+// sharing one budget, each detecting its own language (Qwen3-ASR). Their
 // texts are joined as the live pieces are: a space between two words or
 // sentences of a spaced script, none in Chinese. The Final used to put
 // them end to end ("the Republic.Socrates begins").
@@ -358,13 +356,31 @@ func TestFinalChunks(t *testing.T) {
 		t.Fatal(err)
 	}
 	finals := f.records("final")
-	for i, want := range []struct{ lang, tokens string }{{"", "256"}, {"Chinese", "246"}, {"Chinese", "236"}} {
+	// wall 179: no hint, so every chunk detects its own language; the first
+	// chunk's is no hint for the next (Qwen3-ASR would translate into it).
+	for i, want := range []struct{ lang, tokens string }{{"", "256"}, {"", "246"}, {"", "236"}} {
 		if got := finals[i].Fields; got["language"] != want.lang || got["max_new_tokens"] != want.tokens {
 			t.Errorf("request %d: language %q budget %q, want %q %q", i, got["language"], got["max_new_tokens"], want.lang, want.tokens)
 		}
 	}
 	if res.Lang != "Chinese" {
 		t.Errorf("language %q", res.Lang)
+	}
+}
+
+// TestWhisperFinalKeepsTheFirstLanguage: wall 179 drops the pin for
+// Qwen3-ASR only. Whisper's later requests still get the first detected
+// language as their hint, which steadies its per-window detection.
+func TestWhisperFinalKeepsTheFirstLanguage(t *testing.T) {
+	f := newFake(t, omnitest.Opts{Text: "片段"}, withServers(t, "whisper_server"))
+	a := f.asr(t, ASRWhisperTurbo)
+	a.spec.ASR.ChunkSeconds, a.spec.ASR.CutSearch = 2, 100*time.Millisecond
+	if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(5*time.Second, 0.3), Format: "pcm"}); err != nil {
+		t.Fatal(err)
+	}
+	finals := f.records("final")
+	if len(finals) < 2 || finals[0].Fields["language"] != "" || finals[len(finals)-1].Fields["language"] != "Chinese" {
+		t.Fatalf("requests %+v: the first detects, the last carries its language", finals)
 	}
 }
 
@@ -382,7 +398,14 @@ func TestFinalErrors(t *testing.T) {
 	t.Run("start fails", func(t *testing.T) {
 		f := newFake(t, omnitest.Opts{Mode: omnitest.ModeFail}, nil)
 		_, err := f.asr(t, ASRFast).Transcribe(ctx, asr.FileRequest{Audio: pcm})
-		if asr.KindOf(err) != asr.KindServer || !strings.Contains(err.Error(), "model load failed: fake") {
+		if asr.KindOf(err) != asr.KindServer || !strings.Contains(err.Error(), "model load failed: fake") || errors.Is(err, asr.ErrNoGPU) {
+			t.Errorf("%v", err)
+		}
+	})
+	t.Run("no GPU", func(t *testing.T) {
+		f := newFake(t, omnitest.Opts{Mode: omnitest.ModeNoGPU}, nil)
+		_, err := f.asr(t, ASRFast).Transcribe(ctx, asr.FileRequest{Audio: pcm})
+		if !errors.Is(err, asr.ErrNoGPU) || !strings.Contains(err.Error(), "none found") {
 			t.Errorf("%v", err)
 		}
 	})
@@ -619,6 +642,60 @@ func TestConcurrentStart(t *testing.T) {
 	wg.Wait()
 	if n := len(f.records("launch")); n != 1 {
 		t.Errorf("%d launches", n)
+	}
+}
+
+// TestLoad: it returns once the model runs, says why it does not load, and takes
+// another model in its place for no failure.
+func TestLoad(t *testing.T) {
+	f := newFake(t, omnitest.Opts{Load: 100 * time.Millisecond}, nil)
+	fast := f.asr(t, ASRFast)
+	if err := fast.Load(t.Context()); err != nil || !slices.Contains(f.rt.Running(), ASRFast) {
+		t.Fatalf("%v, running %v", err, f.rt.Running())
+	}
+	s, err := f.rt.serverFor(fast.spec, fast.dir, fast.draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.retire("another speech model is in use")
+	if err := fast.Load(t.Context()); err != nil {
+		t.Errorf("another model took its place: %v", err)
+	}
+	var starting *fake
+	starting = newFake(t, omnitest.Opts{Load: 100 * time.Millisecond}, func(c *Config) {
+		c.BeforeLoad = func(context.Context, string) {
+			if _, err := starting.rt.serverFor(starting.asr(t, ASRAccurate).spec, starting.model(ASRAccurate), ""); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if err := starting.asr(t, ASRFast).Load(t.Context()); err != nil {
+		t.Errorf("another model took its place during the start: %v", err)
+	}
+	broken := newFake(t, omnitest.Opts{Mode: omnitest.ModeFail}, nil)
+	if err := broken.asr(t, ASRFast).Load(t.Context()); err == nil {
+		t.Error("a model that does not load is no error")
+	}
+}
+
+// TestReplacedStartIsNotRepeated: two models that are used at the same time do not
+// replace each other's start for ever. The use whose start was stopped gets an error.
+func TestReplacedStartIsNotRepeated(t *testing.T) {
+	var starts atomic.Int32
+	var f *fake
+	f = newFake(t, omnitest.Opts{Load: 100 * time.Millisecond}, func(c *Config) {
+		c.BeforeLoad = func(context.Context, string) {
+			starts.Add(1)
+			if _, err := f.rt.serverFor(f.asr(t, ASRAccurate).spec, f.model(ASRAccurate), ""); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	a := f.asr(t, ASRFast)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := f.rt.acquire(ctx, a.spec, a.dir, ""); err == nil || ctx.Err() != nil || starts.Load() != 1 {
+		t.Errorf("%v after %d starts", err, starts.Load())
 	}
 }
 

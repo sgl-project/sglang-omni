@@ -1,6 +1,7 @@
 # qwen3-asr-qwen3-tts-vivian with Qwen3-ASR streaming each utterance through its realtime transcription session, so the user's words arrive as partial transcripts while they speak.
 config_cls: StreamingCascadePipelineConfig
 model_path: examples/streaming_cascade/profiles/qwen3-asr-streaming-qwen3-tts-vivian
+service_startup_policy: gpu_aware
 
 services:
   - name: chat

@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>City map</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { overflow: hidden; }
+  .work { display: grid; grid-template-columns: 340px 940px; height: 744px; }
+  aside { padding: 18px 22px; overflow-y: auto; background: #fff; border-right: 1px solid #e2e5ea; }
+  aside h2 { margin: 0 0 8px; font-size: 18px; }
+  aside p { margin: 0 0 10px; color: #475067; }
+  aside section { margin-bottom: 22px; }
+  aside table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  aside td { padding: 4px 0; border-top: 1px solid #eef0f3; }
+  aside td + td { text-align: right; }
+  aside ol, aside ul { margin: 0 0 12px; padding: 0; list-style: none; }
+  aside li { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid #eef0f3; }
+  aside li span:last-child { margin-left: auto; color: #667085; font-size: 14px; }
+  aside li i { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #2f6fed; color: #fff; font: 600 13px system-ui; }
+  .row { display: flex; gap: 10px; }
+  .map { position: relative; }
+  #zoom { position: absolute; right: 18px; bottom: 22px; display: grid; gap: 6px; }
+  #zoom button { width: 44px; height: 44px; padding: 0; font-size: 22px; line-height: 1; box-shadow: 0 1px 4px rgb(0 0 0 / 20%); }
+</style>
+</head>
+<body>
+<header><b id="app"></b><span class="end"><button id="pinning"></button><button id="routing"></button></span></header>
+<div class="work">
+  <aside id="panel"></aside>
+  <div class="map"><canvas id="canvas" width="940" height="744"></canvas><div id="zoom"><button id="in">+</button><button id="out">−</button></div></div>
+</div>
+<script>
+const query = new URLSearchParams(location.search);
+const LANGUAGE = query.get("lang") || "en";
+const TEXT = {
+  en: {
+    app: "City map", pin: "Add a pin", route: "Directions", zoomIn: "Zoom in", zoomOut: "Zoom out", saved: "Saved places", routes: "Saved routes",
+    pinHint: "Click the map where the pin should go.", where: "Location", unnamed: "Unnamed spot", name: "Name", list: "List", lists: ["Favorites", "Want to go", "Weekend plans"],
+    save: "Save", cancel: "Cancel", routeHint: "Click places on the map in the order you want to visit them.", by: "Travel mode", ways: ["Drive", "Bus", "Cycle", "Walk"],
+    undo: "Undo last stop", saveRoute: "Save route", routeName: "Name this route", stops: count => `${count} stops`,
+  },
+  zh: {
+    app: "城市地图", pin: "添加图钉", route: "路线", zoomIn: "放大", zoomOut: "缩小", saved: "我的地点", routes: "我的路线",
+    pinHint: "点一下地图，选择图钉的位置。", where: "位置", unnamed: "未命名地点", name: "名称", list: "清单", lists: ["收藏", "想去的地方", "周末活动"],
+    save: "保存", cancel: "取消", routeHint: "按顺序点地图上的地点。", by: "出行方式", ways: ["开车", "公交", "骑车", "步行"],
+    undo: "撤销上一站", saveRoute: "保存路线", routeName: "给路线起个名字", stops: count => `${count} 站`,
+  },
+}[LANGUAGE];
+const LEVELS = [0.5, 1, 1.5, 2.25], WIDTH = 2400, HEIGHT = 1600;
+const INK = {transit: "#3b5bdb", food: "#e8590c", sight: "#9c36b5", shop: "#1971c2", park: "#2b8a3e", health: "#e03131"};
+const hours = (weekdays, friday, saturday, sunday) => [["Mon-Thu", weekdays], ["Friday", friday], ["Saturday", saturday], ["Sunday", sunday]];
+// Note (Jiaxin Deng): level is the first zoom level that shows the name; before it a place is only an icon.
+const place = (id, x, y, kind, level, en, zh, address, times) => ({id, x, y, kind, level, name: {en, zh}, address, times});
+const PLACES = [
+  place("station", 900, 860, "transit", 0, "Central Station", "中央车站", {en: "1 Station Road", zh: "车站路1号"}),
+  place("square", 1130, 800, "sight", 1, "Central Square", "中央广场", {en: "Market Street", zh: "集市街"}),
+  place("mill", 1170, 1010, "sight", 0, "Old Mill", "老磨坊", {en: "14 River Street", zh: "滨河路14号"}),
+  place("millcafe", 1130, 1130, "food", 1, "Old Mill Café", "老磨坊咖啡", {en: "9 River Street", zh: "滨河路9号"}),
+  place("library", 700, 760, "sight", 1, "City Library", "市图书馆", {en: "22 Park Avenue", zh: "公园大道22号"}),
+  place("pharmacy", 690, 1090, "health", 1, "Corner Pharmacy", "街角药店", {en: "5 Mill Lane", zh: "磨坊巷5号"}),
+  place("market", 930, 620, "shop", 1, "Flower Market", "花卉市场", {en: "40 Market Street", zh: "集市街40号"}),
+  place("museum", 1600, 780, "sight", 0, "Botany Museum", "植物博物馆", {en: "2 Garden Road", zh: "花园路2号"}),
+  place("school", 2080, 960, "sight", 1, "East School", "东区小学", {en: "8 East Road", zh: "东路8号"}),
+  place("theatre", 520, 1250, "sight", 0, "Small Theatre", "小剧场", {en: "31 South Road", zh: "南路31号"}),
+  place("willow", 205, 270, "food", 2, "Willow Café", "柳树咖啡", {en: "3 Lake Road", zh: "湖滨路3号"},
+    hours("8:00 AM - 7:00 PM", "8:00 AM - 8:30 PM", "9:00 AM - 8:30 PM", "9:00 AM - 5:00 PM")),
+  place("heron", 610, 640, "food", 2, "Heron Café", "白鹭咖啡", {en: "27 Lake Road", zh: "湖滨路27号"},
+    hours("8:00 AM - 9:00 PM", "8:00 AM - 11:30 PM", "9:00 AM - 10:00 PM", "9:00 AM - 6:00 PM")),
+  place("dockside", 710, 290, "food", 2, "Dockside Café", "码头咖啡", {en: "41 Lake Road", zh: "湖滨路41号"},
+    hours("7:00 AM - 6:00 PM", "7:00 AM - 10:30 PM", "8:00 AM - 11:00 PM", "8:00 AM - 4:00 PM")),
+  place("boats", 330, 640, "sight", 1, "Boat Rental", "游船码头", {en: "19 Lake Road", zh: "湖滨路19号"}),
+];
+const AREAS = [
+  {id: "lake", box: [240, 250, 760, 590], round: true, color: "#a5d3f2", ink: "#2a6f9e", name: {en: "Mirror Lake", zh: "镜湖"}},
+  {id: "plaza", box: [1100, 500, 1262, 672], color: "#e6dcc8", ink: "#7a6434", name: {en: "Riverside Plaza", zh: "滨河广场"}},
+  {id: "park", box: [1540, 1040, 1860, 1400], round: true, color: "#bfe3b4", ink: "#2b8a3e", name: {en: "Riverside Park", zh: "滨河公园"}},
+  {id: "garden", box: [1570, 290, 1840, 560], color: "#cdebc0", ink: "#2b8a3e", name: {en: "Botanical Garden", zh: "植物园"}},
+  {id: "field", box: [260, 1360, 460, 1500], color: "#d5edca", ink: "#2b8a3e", name: {en: "South Field", zh: "南边球场"}},
+];
+const ROADS = [
+  [[0, 190], [2400, 190]], [[0, 700], [1000, 700], [2400, 640]], [[0, 930], [2400, 930]], [[0, 1200], [1505, 1200]], [[1490, 1470], [2400, 1480]], [[160, 0], [160, 1600]],
+  [[860, 0], [860, 1600]], [[1080, 190], [1080, 1600]], [[1270, 0], [1300, 1600]], [[1500, 0], [1520, 1000], [1485, 1600]], [[2160, 0], [2160, 1600]],
+];
+const HOME = {station: [900, 850], lake: [500, 420]}[query.get("view") || "station"];
+const PINS = [
+  {name: {en: "Home", zh: "家"}[LANGUAGE], list: TEXT.lists[0], x: 640, y: 1010, spot: ""},
+  {name: {en: "Work", zh: "公司"}[LANGUAGE], list: TEXT.lists[0], x: 1010, y: 1010, spot: ""},
+];
+const canvas = document.getElementById("canvas"), pen = canvas.getContext("2d"), panel = document.getElementById("panel");
+const state = {level: 1, x: 0, y: 0, mode: "look", open: null, pins: PINS, pin: null, stops: [], way: 0, naming: null, routes: []};
+let grabbed = null, labels = [];
+
+function appState() {
+  return {...state, open: state.open && state.open.id, stops: state.stops.map(stop => stop.id), way: TEXT.ways[state.way]};
+}
+
+function look(x, y, level = state.level) {
+  const scale = LEVELS[level], halfWidth = canvas.width / 2 / scale, halfHeight = canvas.height / 2 / scale;
+  const keep = (value, half, size) => Math.round(Math.min(Math.max(value, half), size - half));
+  Object.assign(state, {level, x: keep(x, halfWidth, WIDTH), y: keep(y, halfHeight, HEIGHT)});
+}
+const toScreen = (x, y) => [(x - state.x) * LEVELS[state.level] + canvas.width / 2, (y - state.y) * LEVELS[state.level] + canvas.height / 2];
+const toWorld = (x, y) => [(x - canvas.width / 2) / LEVELS[state.level] + state.x, (y - canvas.height / 2) / LEVELS[state.level] + state.y];
+
+function zoom(step, x = canvas.width / 2, y = canvas.height / 2) {
+  const level = Math.min(Math.max(state.level + step, 0), LEVELS.length - 1);
+  const [worldX, worldY] = toWorld(x, y);
+  look(worldX - (x - canvas.width / 2) / LEVELS[level], worldY - (y - canvas.height / 2) / LEVELS[level], level);
+  draw();
+}
+
+function write(text, x, y, color, size = 15, align = "center") {
+  pen.font = `600 ${size}px system-ui, "Segoe UI", "Microsoft YaHei", sans-serif`;
+  pen.textAlign = align;
+  pen.textBaseline = "middle";
+  pen.lineWidth = 4;
+  pen.lineJoin = "round";
+  pen.strokeStyle = "#fff";
+  pen.strokeText(text, x, y);
+  pen.fillStyle = color;
+  pen.fillText(text, x, y);
+  return pen.measureText(text).width;
+}
+
+function line(points, width, color) {
+  pen.beginPath();
+  points.forEach(([x, y], i) => i ? pen.lineTo(...toScreen(x, y)) : pen.moveTo(...toScreen(x, y)));
+  Object.assign(pen, {lineWidth: width, strokeStyle: color, lineCap: "round", lineJoin: "round"});
+  pen.stroke();
+}
+
+function area(one) {
+  const [left, top] = toScreen(one.box[0], one.box[1]), [right, bottom] = toScreen(one.box[2], one.box[3]);
+  pen.beginPath();
+  if (one.round) pen.ellipse((left + right) / 2, (top + bottom) / 2, (right - left) / 2, (bottom - top) / 2, 0, 0, 7);
+  else pen.roundRect(left, top, right - left, bottom - top, 10);
+  return [(left + right) / 2, (top + bottom) / 2];
+}
+
+const BADGE = {transit: "M-5-6h10v9h-10zM-5 0h10M-3 6l1-3M3 6l-1-3", food: "M-6-4h9v5a4 4 0 0 1-9 0zM3-3h3v4h-3", sight: "M-6 6h12M-4 6v-7M0 6v-7M4 6v-7M-7-2 0-7l7 5z", shop: "M-5-2h10l-1 8h-8zM-2-2v-3h4v3", health: "M0-6v12M-6 0h12"};
+
+function badge(x, y, kind) {
+  pen.beginPath();
+  pen.arc(x, y, 14, 0, 7);
+  pen.fillStyle = INK[kind];
+  pen.fill();
+  Object.assign(pen, {lineWidth: 2, strokeStyle: "#fff"});
+  pen.stroke();
+  pen.save();
+  pen.translate(x, y);
+  pen.lineWidth = 1.6;
+  pen.stroke(new Path2D(BADGE[kind]));
+  pen.restore();
+}
+
+function marker(x, y, color, text) {
+  pen.beginPath();
+  pen.arc(x, y - 22, 12, 2.6, 0.55);
+  pen.lineTo(x, y);
+  pen.closePath();
+  pen.fillStyle = color;
+  pen.fill();
+  Object.assign(pen, {lineWidth: 2, strokeStyle: "#fff"});
+  pen.stroke();
+  if (text) write(text, x, y - 46, "#1f2430", 14);
+}
+
+function drawMap() {
+  const scale = LEVELS[state.level];
+  pen.fillStyle = "#f1efe9";
+  pen.fillRect(0, 0, canvas.width, canvas.height);
+  for (const one of AREAS) {
+    area(one);
+    pen.fillStyle = one.color;
+    pen.fill();
+  }
+  line([[1400, 0], [1420, 500], [1390, 900], [1385, 1200], [1430, 1600]], 74 * scale, "#a5d3f2");
+  for (const road of ROADS) line(road, 20 * scale + 3, "#d8d3c6");
+  for (const road of ROADS) line(road, 20 * scale, "#fff");
+  if (state.stops.length > 1) line(state.stops.map(stop => [stop.x, stop.y]), 6, "#2f6fed");
+  labels = [];
+  for (const one of AREAS) {
+    const [x, y] = area(one);
+    write(one.name[LANGUAGE], x, y, one.ink, state.level ? 17 : 14);
+  }
+  for (const one of PLACES) {
+    const [x, y] = toScreen(one.x, one.y);
+    if (!state.level && one.level) continue;
+    badge(x, y, one.kind);
+    const width = state.level >= one.level ? write(one.name[LANGUAGE], x + 20, y, INK[one.kind], 14, "left") : 0;
+    labels.push({one, left: x - 18, right: x + 20 + width, top: y - 18, bottom: y + 18});
+  }
+  for (const pin of state.pins) marker(...toScreen(pin.x, pin.y), "#c2255c", pin.name);
+  if (state.pin?.x !== undefined) marker(...toScreen(state.pin.x, state.pin.y), "#e03131");
+}
+
+function placeAt(x, y) {
+  const label = labels.findLast(one => x >= one.left && x <= one.right && y >= one.top && y <= one.bottom);
+  if (label) return label.one;
+  const found = AREAS.find(one => { area(one); return pen.isPointInPath(x, y); });
+  if (!found) return null;
+  const [left, top, right, bottom] = found.box;
+  return {...found, x: (left + right) / 2, y: (top + bottom) / 2};
+}
+
+function make(tag, text = "", className = "") {
+  return Object.assign(document.createElement(tag), {textContent: text, className});
+}
+function button(id, text, act, className = "") {
+  return Object.assign(make("button", text, className), {id, onclick: () => { act(); draw(); }});
+}
+function field(id, text, input) {
+  const wrap = make("label", "", "field");
+  wrap.append(make("span", text), Object.assign(input, {id, autocomplete: "off"}));
+  return wrap;
+}
+function choice(options, index, act) {
+  const select = make("select");
+  select.append(...options.map(option => new Option(option, option)));
+  select.selectedIndex = index;
+  select.onchange = () => act(select.selectedIndex);
+  return select;
+}
+function textInput(value, act) {
+  const input = Object.assign(make("input"), {value});
+  input.oninput = () => act(input.value);
+  return input;
+}
+
+function pinPanel() {
+  const section = make("section");
+  section.append(make("h2", TEXT.pin));
+  if (state.pin.x === undefined) {
+    section.append(make("p", TEXT.pinHint), button("cancel", TEXT.cancel, () => setMode("look")));
+    return section;
+  }
+  const actions = make("div", "", "row");
+  actions.append(button("save", TEXT.save, savePin, "main"), button("cancel", TEXT.cancel, () => setMode("look")));
+  section.append(
+    make("p", `${TEXT.where}: ${state.pin.spot}`),
+    field("pinName", TEXT.name, textInput(state.pin.name, value => { state.pin.name = value; })),
+    field("pinList", TEXT.list, choice(TEXT.lists, TEXT.lists.indexOf(state.pin.list), index => { state.pin.list = TEXT.lists[index]; })),
+    actions);
+  return section;
+}
+
+function savePin() {
+  if (!state.pin.name.trim()) return;
+  state.pins.push({...state.pin, name: state.pin.name.trim()});
+  setMode("look");
+}
+
+function routePanel() {
+  const section = make("section"), list = make("ol"), actions = make("div", "", "row");
+  list.append(...state.stops.map((stop, i) => {
+    const row = make("li");
+    row.append(make("i", i + 1), make("b", stop.name[LANGUAGE]));
+    return row;
+  }));
+  const save = button("saveRoute", TEXT.saveRoute, () => { state.naming = ""; }, "main");
+  const undo = button("undoStop", TEXT.undo, () => state.stops.pop());
+  save.disabled = state.stops.length < 2;
+  undo.disabled = !state.stops.length;
+  actions.append(save, undo);
+  section.append(make("h2", TEXT.route), make("p", TEXT.routeHint), field("way", TEXT.by, choice(TEXT.ways, state.way, index => { state.way = index; })), list, actions);
+  return section;
+}
+
+function placePanel() {
+  const section = make("section"), {name, address, times} = state.open;
+  section.append(make("h2", name[LANGUAGE]));
+  if (address) section.append(make("p", address[LANGUAGE]));
+  if (times) {
+    const table = make("table");
+    for (const cells of times) table.insertRow().append(...cells.map(cell => make("td", cell)));
+    section.append(table);
+  }
+  return section;
+}
+
+function listPanel(title, rows) {
+  const section = make("section"), list = make("ul");
+  list.append(...rows.map(([name, more]) => {
+    const row = make("li");
+    row.append(make("b", name), make("span", more));
+    return row;
+  }));
+  section.append(make("h2", title), list);
+  return section;
+}
+
+function namingDialog() {
+  document.querySelector(".veil")?.remove();
+  if (state.naming === null) return;
+  const veil = make("div", "", "veil"), dialog = make("div", "", "dialog"), actions = make("div", "", "actions");
+  const save = () => {
+    if (!state.naming.trim()) return;
+    state.routes.push({name: state.naming.trim(), way: TEXT.ways[state.way], stops: state.stops.map(stop => stop.id)});
+    state.naming = null;
+    setMode("look");
+  };
+  const input = textInput(state.naming, value => { state.naming = value; });
+  input.onkeydown = event => { if (event.key === "Enter") { save(); draw(); } };
+  actions.append(button("cancelRoute", TEXT.cancel, () => { state.naming = null; }), button("confirmRoute", TEXT.save, save, "main"));
+  dialog.append(make("h2", TEXT.saveRoute), field("routeName", TEXT.routeName, input), actions);
+  veil.append(dialog);
+  document.body.append(veil);
+}
+
+function setMode(mode) {
+  Object.assign(state, {mode, open: null, stops: [], pin: mode === "pin" ? {name: "", list: TEXT.lists[0]} : null});
+}
+
+function draw() {
+  drawMap();
+  document.getElementById("pinning").setAttribute("aria-pressed", state.mode === "pin");
+  document.getElementById("routing").setAttribute("aria-pressed", state.mode === "route");
+  const sections = [];
+  if (state.mode === "pin") sections.push(pinPanel());
+  if (state.mode === "route") sections.push(routePanel());
+  if (state.open) sections.push(placePanel());
+  if (state.mode === "look") {
+    sections.push(listPanel(TEXT.saved, state.pins.map(pin => [pin.name, pin.list])));
+    if (state.routes.length) sections.push(listPanel(TEXT.routes, state.routes.map(route => [route.name, `${route.way}, ${TEXT.stops(route.stops.length)}`])));
+  }
+  panel.replaceChildren(...sections);
+  namingDialog();
+}
+
+canvas.onpointerdown = event => {
+  canvas.setPointerCapture(event.pointerId);
+  grabbed = {x: event.offsetX, y: event.offsetY, from: [state.x, state.y], moved: false};
+};
+canvas.onpointermove = event => {
+  if (!grabbed) return;
+  const dx = event.offsetX - grabbed.x, dy = event.offsetY - grabbed.y;
+  if (!grabbed.moved && Math.hypot(dx, dy) < 5) return;
+  grabbed.moved = true;
+  look(grabbed.from[0] - dx / LEVELS[state.level], grabbed.from[1] - dy / LEVELS[state.level]);
+  drawMap();
+};
+canvas.onpointerup = event => {
+  if (!grabbed) return;
+  const {moved} = grabbed, x = event.offsetX, y = event.offsetY;
+  grabbed = null;
+  if (moved) return;
+  const found = placeAt(x, y);
+  if (state.mode === "pin") {
+    const [worldX, worldY] = toWorld(x, y);
+    Object.assign(state.pin, {x: Math.round(worldX), y: Math.round(worldY), spot: found ? found.name[LANGUAGE] : TEXT.unnamed});
+  } else if (state.mode === "route") {
+    if (found && state.stops.at(-1)?.id !== found.id) state.stops.push(found);
+  } else {
+    state.open = found;
+  }
+  draw();
+};
+canvas.onwheel = event => {
+  event.preventDefault();
+  if (event.deltaY) zoom(event.deltaY < 0 ? 1 : -1, event.offsetX, event.offsetY);
+};
+
+document.documentElement.lang = LANGUAGE === "zh" ? "zh-CN" : "en";
+document.title = TEXT.app;
+document.getElementById("app").textContent = TEXT.app;
+for (const [id, text, act] of [["pinning", TEXT.pin, () => setMode(state.mode === "pin" ? "look" : "pin")], ["routing", TEXT.route, () => setMode(state.mode === "route" ? "look" : "route")]]) {
+  Object.assign(document.getElementById(id), {textContent: text, onclick: () => { act(); draw(); }});
+}
+document.getElementById("in").setAttribute("aria-label", TEXT.zoomIn);
+document.getElementById("out").setAttribute("aria-label", TEXT.zoomOut);
+document.getElementById("in").onclick = () => zoom(1);
+document.getElementById("out").onclick = () => zoom(-1);
+look(...HOME);
+draw();
+</script>
+</body>
+</html>

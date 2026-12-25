@@ -35,4 +35,18 @@ private:
   int offset_ = 0;
 };
 
+// A layer of a decoder that attends to an encoder's output: self-attention
+// keys and values grow in the cache's steps, cross-attention keys and values
+// are projected once from that output.
+struct DecoderLayerCache {
+  KVCache self_attention;
+  std::optional<mlx::core::array> cross_keys;
+  std::optional<mlx::core::array> cross_values;
+};
+
+// Keeps the batch rows at indices, int32 [rows], of every layer's keys and
+// values.
+void KeepCacheRows(std::vector<DecoderLayerCache> &caches,
+                   const mlx::core::array &rows);
+
 } // namespace omni_common

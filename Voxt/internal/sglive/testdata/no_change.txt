@@ -1,0 +1,16 @@
+< {"type": "ready", "screen": "browser"}
+> {"pid":1,"type":"hello"}
+> {"id":"r1","text":"press the grey area","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "press the grey area", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "press the grey area", "route": "look"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"request": "r1", "type": "action_started", "action_id": 1, "step": 0, "action": {"action": "click", "x": 900, "y": 950, "element": "the empty corner"}, "px": [1152.0, 760.0], "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r1", "type": "action", "t": 1798029876.1735423, "px": [1152.0, 760.0], "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 213.51469999353867, "exec_ms": 3.010699998412747, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "click", "x": 900, "y": 950, "element": "the empty corner"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 13, "p50": 425.1, "p90": 1810.5}, "action_interval_ms": {"n": 4, "p50": 85.2, "p90": 200.6}, "interrupt_to_stop_ms": {"n": 5, "p50": 8.9, "p90": 64.7}, "asr_ms": null, "route_ms": {"n": 20, "p50": 59.2, "p90": 65.8}, "model_ms": {"n": 17, "p50": 211.9, "p90": 217.5}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 18, "p50": 0.0, "p90": 66}, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "phase", "phase": "verifying"}
+< {"request": "r1", "type": "action_started", "action_id": 2, "step": 1, "action": {"action": "click", "x": 900, "y": 950, "element": "the empty corner"}, "px": [1152.0, 760.0], "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r1", "type": "action", "t": 1798029876.8652732, "px": [1152.0, 760.0], "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 2, "status": "succeeded", "message": "", "failed": false, "step": 1, "model_ms": 206.122100003995, "exec_ms": 1.0422000050311908, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "click", "x": 900, "y": 950, "element": "the empty corner"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 13, "p50": 425.1, "p90": 1810.5}, "action_interval_ms": {"n": 5, "p50": 155.1, "p90": 691.7}, "interrupt_to_stop_ms": {"n": 5, "p50": 8.9, "p90": 64.7}, "asr_ms": null, "route_ms": {"n": 20, "p50": 59.2, "p90": 65.8}, "model_ms": {"n": 18, "p50": 210.5, "p90": 217.5}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 18, "p50": 0.0, "p90": 66}, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "phase", "phase": "verifying"}
+< {"request": "r1", "type": "action_feedback", "action_id": 2, "status": "no_effect", "message": "The screen did not visibly change."}
+< {"request": "r1", "type": "done", "status": "completed", "answer": "Nothing happened."}
+< {"type": "ended", "request": "r1"}

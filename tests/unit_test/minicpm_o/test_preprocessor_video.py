@@ -27,9 +27,16 @@ from sglang_omni.models.minicpm_o.components import preprocessor as preprocessor
 from sglang_omni.models.minicpm_o.components.audio_encoder import (
     feature_lens_after_pooling,
 )
-from sglang_omni.models.minicpm_o.components.image_processing import CUDAImageProcessor
+from sglang_omni.models.minicpm_o.components.image_processing import (
+    CUDAImageProcessor,
+    MetadataOnlyImageProcessor,
+)
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
-from sglang_omni.models.minicpm_o.prompt_frontend import video_to_images
+from sglang_omni.models.minicpm_o.prompt_frontend import (
+    FrameSize,
+    video_frame_sizes,
+    video_to_images,
+)
 from sglang_omni.models.minicpm_o.request_builders import apply_mm_pad_values
 from sglang_omni.models.minicpm_o.video_frontend import MiniCPMVideoIO, TimedVideo
 from sglang_omni.preprocessing import resource_connector
@@ -40,6 +47,8 @@ from sglang_omni.preprocessing.resource_connector import (
 from sglang_omni.preprocessing.video import load_video_path
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.stage_cache import StageOutputCache
+from sglang_omni.serve.openai_errors import is_bad_request_error
 from tests.unit_test.minicpm_o.test_preprocessor_prompt import (
     CHAT_TEMPLATE,
     ProcessorOutput,
@@ -668,6 +677,164 @@ def test_image_cache_distinguishes_video_processing_policy(
     )
 
 
+@pytest.mark.parametrize("layout", ["pil", "channels_first", "channels_last"])
+def test_video_frame_sizes_match_converted_images(layout: str) -> None:
+    """Frame sizes must survive the pixel-free path unchanged."""
+    if layout == "pil":
+        video = [Image.new("RGB", (7, 5)), Image.new("RGB", (11, 13))]
+    elif layout == "channels_first":
+        video = torch.zeros(2, 3, 5, 7)
+    else:
+        video = np.zeros((2, 5, 7, 3), dtype=np.uint8)
+
+    assert video_frame_sizes(video) == [frame.size for frame in video_to_images(video)]
+
+
+def test_malformed_video_error_is_classified_as_bad_request() -> None:
+    """The OpenAI error mapper only sees the text this path raises."""
+    with pytest.raises(ValueError) as raised:
+        video_frame_sizes(torch.zeros(3, 64, 64))
+
+    assert is_bad_request_error(raised.value)
+
+
+def test_warm_image_cache_skips_pixel_construction(
+    video_preprocessor: MiniCPMOPreprocessor,
+    video_processor: VideoRecordingProcessor,
+    decoded_video: TimedVideo,
+) -> None:
+    """A cache hit must not ship pixel values the image encoder never reads."""
+    video_preprocessor.image_cache = StageOutputCache(max_size=8, max_bytes=1 << 20)
+    video_processor.image_processor = object()
+    image = Image.new("RGB", (896, 896), "red")
+    decoded_video.frames = [image]
+
+    def preprocess() -> StagePayload:
+        return asyncio.run(
+            video_preprocessor(
+                StagePayload(
+                    request_id="warm-image-cache",
+                    request=OmniRequest(
+                        inputs=[
+                            {
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "video_url",
+                                        "video_url": {"url": "clip.mp4"},
+                                    }
+                                ],
+                            }
+                        ]
+                    ),
+                    data=None,
+                )
+            )
+        )
+
+    cold = preprocess()
+    cold_inputs = cold.data["encoder_inputs"]["image_encoder"]
+    assert cold_inputs["pixel_values"]
+    cached_result = {"image_embeds": torch.zeros(2, 3)}
+    video_preprocessor.image_cache.put(cold_inputs["cache_key"], cached_result)
+
+    warm = preprocess()
+    warm_inputs = warm.data["encoder_inputs"]["image_encoder"]
+    assert "pixel_values" not in warm_inputs
+    assert warm_inputs["_active"] is True
+    assert warm_inputs["cached_result"] is not None
+    torch.testing.assert_close(
+        warm_inputs["cached_result"]["image_embeds"],
+        cached_result["image_embeds"],
+        rtol=0,
+        atol=0,
+    )
+    torch.testing.assert_close(
+        warm.data["prompt"]["input_ids"],
+        cold.data["prompt"]["input_ids"],
+        rtol=0,
+        atol=0,
+    )
+    warm_bounds = warm.data["mm_inputs"]["image"]["bounds"]
+    cold_bounds = cold.data["mm_inputs"]["image"]["bounds"]
+    assert len(warm_bounds) == len(cold_bounds)
+    for warm_bound, cold_bound in zip(warm_bounds, cold_bounds, strict=True):
+        torch.testing.assert_close(warm_bound, cold_bound, rtol=0, atol=0)
+    assert not hasattr(video_processor, "process_image")
+
+
+def test_warm_image_cache_uses_frame_sizes_for_top_level_videos(
+    video_preprocessor: MiniCPMOPreprocessor,
+    video_processor: VideoRecordingProcessor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Top-level videos on a warm hit must pass FrameSize placeholders without decoding pixels."""
+    video_preprocessor.image_cache = StageOutputCache(max_size=8, max_bytes=1 << 20)
+    video_processor.image_processor = object()
+    frames = torch.zeros((2, 3, 64, 64), dtype=torch.uint8)
+    recorded_images: list[list[list[Image.Image | FrameSize]] | None] = []
+    original_call = VideoRecordingProcessor.__call__
+
+    def record_call(
+        self: VideoRecordingProcessor,
+        prompt_text: str,
+        *,
+        images: list[list[Image.Image]] | None,
+        audios: list[list[npt.NDArray[np.float32]]] | None,
+        return_tensors: Literal["pt"],
+        audio_parts: list[list[int]] | None = None,
+        max_slice_nums: int | None = None,
+        use_image_id: bool | None = None,
+    ) -> ProcessorOutput:
+        recorded_images.append(images)
+        return original_call(
+            self,
+            prompt_text,
+            images=images,
+            audios=audios,
+            return_tensors=return_tensors,
+            audio_parts=audio_parts,
+            max_slice_nums=max_slice_nums,
+            use_image_id=use_image_id,
+        )
+
+    monkeypatch.setattr(VideoRecordingProcessor, "__call__", record_call)
+
+    def preprocess() -> StagePayload:
+        return asyncio.run(
+            video_preprocessor(
+                StagePayload(
+                    request_id="warm-top-level-video",
+                    request=OmniRequest(
+                        inputs={
+                            "messages": [{"role": "user", "content": "Describe."}],
+                            "videos": [frames],
+                        }
+                    ),
+                    data=None,
+                )
+            )
+        )
+
+    cold = preprocess()
+    cold_inputs = cold.data["encoder_inputs"]["image_encoder"]
+    assert cold_inputs["cache_key"] is not None
+    cached_result = {"image_embeds": torch.zeros(2, 3)}
+    video_preprocessor.image_cache.put(cold_inputs["cache_key"], cached_result)
+
+    def fail_video_to_images(
+        video: torch.Tensor | npt.NDArray[np.uint8] | list[Image.Image],
+    ) -> list[Image.Image]:
+        raise AssertionError("warm video hit must not convert frames to PIL images")
+
+    monkeypatch.setattr(preprocessor_mod, "video_to_images", fail_video_to_images)
+    warm = preprocess()
+    warm_inputs = warm.data["encoder_inputs"]["image_encoder"]
+    assert "pixel_values" not in warm_inputs
+    assert warm_inputs["_active"] is True
+    assert recorded_images[-1] == [[FrameSize(width=64, height=64)] * 2]
+
+
 @pytest.mark.asyncio
 async def test_cancelled_local_timed_video_drains_decoder(
     monkeypatch: pytest.MonkeyPatch,
@@ -743,6 +910,7 @@ def test_top_level_video_real_processor_bounds_match_embedding_rows(
     )
     preprocessor.tokenizer = processor.tokenizer
     preprocessor.speech_enabled = False
+    preprocessor.video_decode_threads = 1
     explicit_image = Image.new("RGB", (56, 56), "green")
     question_audio = np.sin(np.arange(16000, dtype=np.float32) / 20)
     result = asyncio.run(
@@ -1116,6 +1284,176 @@ def test_real_processor_visual_packing(
         torch.testing.assert_close(
             actual_slice.cpu().bfloat16(), expected_slice.bfloat16(), rtol=0, atol=0
         )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("as_video", [False, True])
+def test_metadata_only_processor_matches_the_pixel_processor(
+    monkeypatch: pytest.MonkeyPatch,
+    checkpoint_processor: ProcessorMixin,
+    as_video: bool,
+) -> None:
+    """A cache hit must reproduce the pixel run's text inputs without pixel work."""
+    pixels = np.random.default_rng(17).integers(0, 256, (672, 1120, 3), dtype=np.uint8)
+    if as_video:
+        frames = video_to_images(
+            torch.from_numpy(
+                np.stack([pixels, np.flip(pixels, axis=1).copy()])
+            ).permute(0, 3, 1, 2)
+        )
+    else:
+        frames = [Image.fromarray(pixels)]
+    options = (
+        {"max_slice_nums": 1, "use_image_id": False}
+        if as_video
+        else {"max_slice_nums": 4}
+    )
+    prompt = "Describe " + " ".join(["<image>./</image>"] * len(frames))
+    preprocessor = object.__new__(MiniCPMOPreprocessor)
+    preprocessor._processor = None  # noqa: leading-underscore  # production contract
+    preprocessor._processor_lock = (  # noqa: leading-underscore  # production contract
+        threading.Lock()
+    )
+    preprocessor.model_dir = "checkpoint-fixture"
+    preprocessor.device = torch.device("cuda", torch.cuda.device_count() - 1)
+    monkeypatch.setattr(
+        preprocessor_mod.AutoProcessor,
+        "from_pretrained",
+        lambda *args, **kwargs: checkpoint_processor,
+    )
+    monkeypatch.setattr(
+        checkpoint_processor, "process_image", checkpoint_processor.process_image
+    )
+
+    warm_frames = (
+        [FrameSize(width=frame.width, height=frame.height) for frame in frames]
+        if as_video
+        else frames
+    )
+    cold = preprocessor.processor(
+        prompt,
+        images=[frames],
+        audios=None,
+        return_tensors="pt",
+        **options,
+    )
+    warm = preprocessor.processor_without_pixels()(
+        prompt,
+        images=[warm_frames],
+        audios=None,
+        return_tensors="pt",
+        **options,
+    )
+
+    assert warm["pixel_values"][0] == []
+    torch.testing.assert_close(warm["input_ids"], cold["input_ids"], rtol=0, atol=0)
+    torch.testing.assert_close(
+        warm["image_bound"][0], cold["image_bound"][0], rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        warm["tgt_sizes"][0], cold["tgt_sizes"][0], rtol=0, atol=0
+    )
+
+
+class FakeSliceGeometry:
+    def __init__(
+        self,
+        *,
+        overview_size: tuple[int, int],
+        grid: list[int] | None,
+        refined_size: tuple[int, int],
+        patch_size: int = 14,
+    ) -> None:
+        self.max_slice_nums = 4
+        self.scale_resolution = 448
+        self.patch_size = patch_size
+        self.slice_mode = True
+        self.mean = np.zeros(3, dtype=np.float64)
+        self.std = np.ones(3, dtype=np.float64)
+        self.overview_size = overview_size
+        self.grid = grid
+        self.refined_size = refined_size
+
+    def get_sliced_grid(
+        self, image_size: tuple[int, int], max_slice_nums: int
+    ) -> list[int] | None:
+        return self.grid
+
+    def find_best_resize(
+        self,
+        original_size: tuple[int, int],
+        scale_resolution: int,
+        patch_size: int,
+        allow_upscale: bool = False,
+    ) -> tuple[int, int]:
+        return self.overview_size
+
+    def get_refine_size(
+        self,
+        original_size: tuple[int, int],
+        grid: list[int],
+        scale_resolution: int,
+        patch_size: int,
+        allow_upscale: bool = False,
+    ) -> tuple[int, int]:
+        return self.refined_size
+
+
+@pytest.mark.parametrize(
+    ("grid", "expected_target_sizes"),
+    [
+        (None, [[16, 32]]),
+        ([2, 1], [[16, 32], [32, 32], [32, 32]]),
+    ],
+    ids=["overview-only", "overview-and-tiles"],
+)
+def test_metadata_only_processor_computes_target_sizes(
+    grid: list[int] | None, expected_target_sizes: list[list[int]]
+) -> None:
+    """MetadataOnlyImageProcessor must derive overview and tiled patch grids on CPU."""
+    geometry = FakeSliceGeometry(
+        overview_size=(448, 224),
+        grid=grid,
+        refined_size=(896, 448),
+    )
+    processor = MetadataOnlyImageProcessor(geometry)
+
+    features = processor([[FrameSize(width=1200, height=600)]], max_slice_nums=4)
+
+    assert features["pixel_values"] == [[]]
+    assert features["image_sizes"] == [[(1200, 600)]]
+    torch.testing.assert_close(
+        features["tgt_sizes"][0],
+        torch.tensor(expected_target_sizes, dtype=torch.int64),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("overview_size", "grid", "refined_size"),
+    [
+        ((448, 224), [2, 2], (896, 449)),
+        ((450, 224), None, (448, 224)),
+    ],
+    ids=["indivisible-by-grid", "indivisible-by-patch-size"],
+)
+def test_metadata_only_processor_rejects_indivisible_geometry(
+    overview_size: tuple[int, int],
+    grid: list[int] | None,
+    refined_size: tuple[int, int],
+) -> None:
+    """Indivisible slice geometry must fail fast rather than diverge from cached embeds."""
+    geometry = FakeSliceGeometry(
+        overview_size=overview_size,
+        grid=grid,
+        refined_size=refined_size,
+    )
+    processor = MetadataOnlyImageProcessor(geometry)
+
+    with pytest.raises(AssertionError):
+        processor([[FrameSize(width=1200, height=600)]], max_slice_nums=4)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

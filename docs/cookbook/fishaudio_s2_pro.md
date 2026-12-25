@@ -66,6 +66,20 @@ This is opt-in. A decode batch enters the lookahead path only after its request 
 
 One decode step may already be in flight when the host observes a request completion. The effective CUDA Graph batch size can therefore shrink one step later than in synchronous decoding. Different batch sizes can produce different floating-point results and generated codes, even with the same seed.
 
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and install the [DAC dependencies](#prerequisites). Run the server from the repository root. The `--allowed-local-media-path .` option lets the server read reference audio from the current directory and its subdirectories.
+
+```bash
+sgl-omni serve \
+  --model-path fishaudio/s2-pro \
+  --config examples/configs/s2pro_tts.yaml \
+  --port 8000 \
+  --allowed-local-media-path .
+```
+
+S2-Pro selects the `ascend` attention backend and enables NPU graph replay for decoding. Single-token Fast-AR decoding requires `torch.ops.npu.npu_fused_infer_attention_score`.
+
 ## Synthesize Speech
 
 Plain TTS:
@@ -144,6 +158,8 @@ Plain TTS works unchanged. The prompt, the semantic sampler (repetition penalty,
 - A request body over 16 MiB returns 413; that fits 60 s of 48 kHz stereo 16-bit WAV as base64.
 
 Measured on an Apple M5 (24 GB), MLX 0.32.3, 15 utterances: 1.0 s load, real-time factor 1.99 (it generates about 11 of the 21.5 frames in a second of audio, so streamed speech arrives slower than it plays), and 9.8 GB peak memory footprint: 10.1 GB for an 80 s utterance, 8.4 GB with a 60 s reference, which takes 4.4 s to encode. Its positions rotate through MLX's `fast::rope` rather than the reference's bfloat16 phase table, so seeded speech differs from mlx-audio's Fish Speech port on the same checkpoint. Transcribed back with Qwen3-ASR-1.7B, 10 English sentences give 0.0% WER and 5 Chinese sentences give 0.0% CER. `sglang_omni_mlx/native/ci/check_model_golden.py` checks five seeded requests' audio codes and PCM (English, Chinese, Japanese, a cloned voice, and a `max_new_tokens` cap) against `sglang_omni_mlx/native/ci/model_golden/fish-s2-pro-8bit.json`. Mac CI runs no model, so this check is run by hand.
+
+The codec's encoding weights (about 0.8 GB resident) are loaded only for a request with a reference recording that is not among the last 16 encoded, once for all of its references, and freed after them, so a server that clones no new voice does not hold them. On an Apple M5 Max (128 GB, macOS 27.2, MLX 0.32.5), this lowers the server's idle footprint from 6.15 GB to 5.32 GB and its peak over a mixed sequence of eight requests from 8.04 GB to 7.59 GB; codes and audio, streamed or not, are unchanged. A new reference adds about 30 ms to the first audio, and a repeated one skips its encoding, about 50 ms for a 2 to 5 s clip. On an Apple M4 MacBook Air (32 GB), a new reference adds about 40 ms, or 0.2 to 0.4 s when the codec's file is no longer in the page cache, a repeated one saves about 0.35 s, and two voices of four references each, sent in turn, reach their first audio in 2.0 s instead of 3.0 s.
 
 ## Known Limitations
 

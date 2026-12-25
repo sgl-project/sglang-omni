@@ -1,0 +1,860 @@
+"""Asks the model for the next actions."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import AsyncIterator
+from contextlib import aclosing
+
+import anthropic
+import httpx
+from gateway.executor.actions import (
+    EXECUTOR_PARAMETERS,
+    LINE_COMMANDS,
+    TOOL_CALL,
+    ActionText,
+    is_command,
+    parse_action,
+    parse_tool_call,
+)
+from gateway.executor.click_review import ClickReview
+from gateway.executor.options import CLIENT, DESKTOP, NOTES, STYLE, dump
+from gateway.executor.page_scripts import OFFERS_JS
+from gateway.executor.prompts import (
+    CALLS_PER_STEP,
+    DRAW_LINE_HELP,
+    DRAW_PROMPT,
+    GRID_COORDS,
+    HOLD_WORDS,
+    MAX_LINES,
+    MOUSE_HOLD_HELP,
+    NO_ACTION_NOTE,
+    SYSTEM_PROMPT,
+    app_note,
+    pixel_coords_sentence,
+    tools_definitions,
+    tools_prompt,
+    uses_pixel_coordinates,
+)
+from gateway.executor.requests import (
+    LINE_MAX_TOKENS,
+    REASONING_TOKENS,
+    LineImages,
+    data_url,
+    executor_headers,
+    line_body,
+    screen_upload,
+    sse_lines,
+    sse_payload,
+    with_reasoning,
+)
+from gateway.tool_calls import ToolCall, ToolCallDelta
+from playwright.async_api import Error as PlaywrightError
+
+# Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
+# step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
+KEPT_SCREENSHOTS = 1
+KEPT_TURNS = 8
+REQUEST = "Request: "
+# Waits before a step looks again after a lost reply; one more in a row ends the task.
+LOST_REPLY_WAITS_S = (1, 5, 20)
+LONGEST_WAIT_S = 60
+# A longer text is typed in parts of at least this many characters while the model is still writing it.
+TEXT_PART_CHARS = 40
+# A part ends after punctuation or before a space, never inside a word, an emoji or a half-written closing tag.
+# note (Haoling Pu): more text must follow a part, as some chat boxes take a line break that is typed alone for Enter and send the message.
+TEXT_PART = re.compile(
+    r".*(?:(?<=[,.;:!?，。；：！？、])|(?<=[^\s`])(?=\s))(?=\s*\S)", re.DOTALL
+)
+# The start of a JSON string, up to the last character or escape that is complete.
+JSON_TEXT_START = re.compile(
+    r'"(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
+)
+
+
+def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
+    """A finished command without the start of its text that is typed already."""
+    if not typed:
+        return action, call
+    elif action["action"] == "unreadable":
+        action["message"] = (
+            "The JSON string is incomplete or invalid and may have been cut off by the token limit. "
+            f"Its text is entered up to {typed[-60:]!r}. Do not type that again; continue after it with append_json."
+        )
+        return action, call
+    else:
+        return {
+            "action": action["action"],
+            "text": action["text"][len(typed) :],
+            "inserted": call.startswith(("type_json ", "append_json ")),
+            "typed": typed,
+            "final": True,
+        }, call
+
+
+def text_line(command: str, text: str) -> str:
+    """The line of a type or append command as the history shows it."""
+    if command.endswith("_json"):
+        payload = (
+            json.dumps(text, ensure_ascii=False)
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+        return f"{command} {payload}"
+    else:
+        # no_effect takes three spaces in the history for the start of a note.
+        return "\n".join(
+            " ".join(line.split()) for line in f"{command} {text}".split("\n")
+        ).strip()
+
+
+def pixel_to_grid(value: int, span: int) -> int:
+    """Convert one screenshot pixel coordinate into the internal 0-1000 grid."""
+    if value < 0:
+        return min(-1, round(value * 1000 / span))
+    elif value > span:
+        return max(1001, round(value * 1000 / span))
+    else:
+        return round(value * 1000 / span)
+
+
+SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
+
+
+def wait_after(error: Exception, lost_replies: int) -> float | None:
+    """How long to wait before asking again; None when asking again would not help."""
+    response = getattr(error, "response", None)
+    if lost_replies >= len(LOST_REPLY_WAITS_S) or isinstance(
+        error, (httpx.TimeoutException, anthropic.APITimeoutError)
+    ):
+        return None
+    elif response is None:
+        return LOST_REPLY_WAITS_S[lost_replies]
+    elif response.status_code == 504 or (
+        response.status_code != 429 and response.status_code < 500
+    ):
+        return None
+    else:
+        asked = response.headers.get("retry-after", "")
+        wait_s = max(
+            LOST_REPLY_WAITS_S[lost_replies], int(asked) if asked.isdecimal() else 0
+        )
+        return wait_s if wait_s <= LONGEST_WAIT_S else None
+
+
+class ModelCalls:
+    """The part of the executor that talks to the model."""
+
+    lost_reply: Exception | None = None
+
+    async def until_lost(
+        self, response: AsyncIterator[tuple[dict, str | dict]]
+    ) -> AsyncIterator[tuple[dict, str | dict]]:
+        """The actions of a reply; a break ends them early and is kept in lost_reply."""
+        self.lost_reply = None
+        try:
+            async with aclosing(response) as actions:
+                async for action in actions:
+                    yield action
+        except (httpx.HTTPError, anthropic.APIError) as error:
+            self.lost_reply = error
+
+    def clarified_task(self, task: str) -> str:
+        if not self.clarifications:
+            return task
+        else:
+            answers = "\n".join(
+                json.dumps({"question": question, "answer": answer}, ensure_ascii=False)
+                for question, answer in self.clarifications
+            )
+            return f"{task}\nUser clarifications for this task:\n{answers}"
+
+    def request(self, body: dict) -> dict:
+        if self.reasoning == "none":
+            # Note (Jiaxuan Huang): a step can type a long text, which the plain limit cut while the step still succeeded.
+            body["max_tokens"] += REASONING_TOKENS
+        return with_reasoning(body, self.reasoning)
+
+    @property
+    def pixel_coordinates(self) -> bool:
+        return uses_pixel_coordinates(self.model)
+
+    def line_system_prompt(self) -> str:
+        prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
+        prompt += self.hold_help
+        if not self.pixel_coordinates:
+            return prompt
+        elif self.model.startswith("claude-"):
+            # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
+            return prompt.replace(
+                GRID_COORDS,
+                f"X and Y are pixel coordinates in the {self.image_size[0]}x{self.image_size[1]} screenshot.",
+            )
+        else:
+            return prompt.replace(GRID_COORDS, pixel_coords_sentence(self.image_size))
+
+    def tool_line(self, action: dict, call: dict | str) -> str:
+        """Format a tool action for history in the same coordinate space the model emitted."""
+        if not self.pixel_coordinates:
+            return " ".join(str(value) for value in action.values())
+        shown = action.copy()
+        if isinstance(call, dict):
+            raw = json.loads(call["function"]["arguments"])
+            for axis in ("x", "y", "to_x", "to_y"):
+                if axis in shown and axis in raw:
+                    shown[axis] = int(float(raw[axis]))
+        else:
+            raw = parse_tool_call(call, EXECUTOR_PARAMETERS)
+            for axis in ("x", "y", "to_x", "to_y"):
+                if axis in shown and axis in raw:
+                    shown[axis] = raw[axis]
+        return " ".join(str(value) for value in shown.values())
+
+    def action_line(self, action: dict) -> str:
+        """Format an internal action for history in the model's coordinate space."""
+        if not self.pixel_coordinates:
+            return " ".join(str(value) for value in action.values())
+        shown = action.copy()
+        if "x" in shown:
+            shown["x"] = round(shown["x"] * self.image_size[0] / 1000)
+            shown["y"] = round(shown["y"] * self.image_size[1] / 1000)
+        if "to_x" in shown:
+            shown["to_x"] = round(shown["to_x"] * self.image_size[0] / 1000)
+            shown["to_y"] = round(shown["to_y"] * self.image_size[1] / 1000)
+        return " ".join(str(value) for value in shown.values())
+
+    async def ask_tools_model(
+        self, client: httpx.AsyncClient, task: str, outcome: str, image: str
+    ):
+        """Stream Qwen XML calls or assemble interleaved Chat Completions calls by index."""
+        task = self.clarified_task(task)
+        prompt = tools_prompt(self.image_size, self.pixel_coordinates)
+        tools = tools_definitions(self.image_size, self.pixel_coordinates)
+        if not self.messages:
+            self.messages = [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": task},
+            ]
+        else:
+            self.messages[0]["content"] = prompt
+            if self.messages[-1]["role"] == "assistant":
+                # The outcome of the previous calls, so a failed action is visible to the model.
+                self.messages.append({"role": "tool", "content": outcome or "done"})
+            elif self.messages[-1]["role"] == "user" and isinstance(
+                self.messages[-1]["content"], list
+            ):
+                # note (Yanyadua): Retrying a reply lost before its first call must not cost another turn of history.
+                self.messages.pop()
+            else:
+                pass
+        self.messages[1]["content"] = task
+        self.messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"<observation>\n{await self.tabs.describe_for_executor()}\n",
+                    },
+                    {"type": "image_url", "image_url": {"url": image}},
+                    {"type": "text", "text": "\n</observation>"},
+                ],
+            }
+        )
+        # Note (Jiaxin Deng): image requests get no partial prefix-cache hit on this model, so every step prefills the whole
+        # prompt; capping the history keeps the step time flat (it grew from 0.6 s to 0.8 s over 40 steps).
+        while sum(isinstance(m["content"], list) for m in self.messages) > KEPT_TURNS:
+            next_turn = next(
+                i
+                for i, message in enumerate(self.messages)
+                if i > 2 and message["role"] == "user"
+            )
+            del self.messages[2:next_turn]
+        seen = 0
+        for message in reversed(self.messages):
+            for chunk in (
+                message["content"] if isinstance(message["content"], list) else []
+            ):
+                if chunk["type"] == "image_url":
+                    seen += 1
+                    if seen > KEPT_SCREENSHOTS:
+                        chunk.clear()
+                        chunk.update({"type": "text", "text": "[screenshot evicted]"})
+        body = {
+            "model": self.model,
+            "temperature": 0,
+            "max_tokens": 400,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "tools": tools,
+            "tool_choice": "auto",
+            "messages": self.messages,
+            "stream": True,
+            "stream_options": {"include_usage": True, "continuous_usage_stats": True},
+        }
+        content, yielded, self.thinking = "", 0, ""
+        action_text = ActionText()
+        pending: dict[int, ToolCall] = {}
+        calls_finished = False
+        async with (
+            screen_upload(self.emit),
+            client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                json=self.request(body),
+                headers=executor_headers(self.key_variable),
+            ) as reply,
+        ):
+            reply.raise_for_status()
+            async for raw in sse_lines(reply):
+                payload = sse_payload(raw)
+                if not payload:
+                    continue
+                elif payload == "[DONE]":
+                    break
+                else:
+                    data = json.loads(payload)
+                if data.get("error"):
+                    raise ValueError("Model returned an error in the tool call stream")
+                else:
+                    self.usage = data.get("usage") or self.usage
+                    choices = data.get("choices", [])
+                if calls_finished or not choices or choices[0].get("index", 0) != 0:
+                    continue
+                else:
+                    choice = choices[0]
+                    delta = choice.get("delta") or {}
+                    self.thinking += delta.get("reasoning_content") or ""
+                if not yielded and (pending or delta.get("tool_calls")):
+                    for fragment in delta.get("tool_calls") or []:
+                        part = ToolCallDelta.model_validate(fragment)
+                        part.merge_into(pending)
+                    finish = choice.get("finish_reason")
+                    if finish and finish not in ("stop", "tool_calls"):
+                        raise ValueError("Incomplete tool call stream")
+                    else:
+                        calls_finished = bool(finish)
+                        continue
+                else:
+                    content += action_text.feed(delta.get("content") or "")
+                calls = TOOL_CALL.findall(content.split("</think>")[-1])
+                while yielded < min(len(calls), CALLS_PER_STEP):
+                    call = "<function={}>{}</function>".format(*calls[yielded])
+                    yielded += 1
+                    yield self.from_pixels(
+                        parse_tool_call(call, EXECUTOR_PARAMETERS)
+                    ), call
+                if yielded == CALLS_PER_STEP:
+                    break
+            else:
+                if pending and not calls_finished:
+                    raise ValueError("Tool call stream ended without a finish marker")
+        if pending:
+            indices = sorted(pending)[:CALLS_PER_STEP]
+            batch = [pending[i] for i in indices]
+            identifiers = {call.id for call in batch}
+            if indices != list(range(len(indices))):
+                raise ValueError("Missing tool call index")
+            elif "" in identifiers or len(identifiers) != len(batch):
+                raise ValueError("Missing or duplicate tool call ID")
+            else:
+                actions = [
+                    self.from_pixels(call.action(EXECUTOR_PARAMETERS)) for call in batch
+                ]
+            for action, call in zip(actions, batch):
+                yield action, call.model_dump()
+        elif not yielded:
+            raise ValueError(f"no tool call in the reply: {content[:200]!r}")
+
+    def dump_told(self, text: str) -> None:
+        # The warm-up and the drafts of LISTEN_AHEAD ask too, but are not steps.
+        if self.dump_index:
+            dump("  told: " + text.replace("\n", "\n    "))
+        else:
+            pass
+
+    async def ask_model(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+        note: str = "",
+        in_parts: bool = False,
+    ):
+        """in_parts: a long text comes as several actions, each with the text typed before it, while it is written."""
+        image = data_url(shot)
+        if STYLE == "tools":
+            self.dump_told(outcome or task)
+            async with aclosing(
+                self.ask_tools_model(client, task, outcome, image)
+            ) as stream:
+                async for action, call in stream:
+                    yield action, call
+            return
+        text = await self.step_text(task, history) + note
+        # Before the request, so a step that is interrupted or fails is in the log too.
+        self.dump_told(text)
+        pending, yielded, done, leaked = "", 0, None, False
+        action_text = ActionText()
+        # A type or append line and the lines of its text after it, until the next command.
+        held: list[str] = []
+        question: list[str] = []
+        # The text of the unfinished type or append command that has been yielded.
+        typed = ""
+        fenced = False
+        try:
+            if review is not None:
+                proposed = (
+                    [
+                        (
+                            round(x * self.image_size[0] / 1000),
+                            round(y * self.image_size[1] / 1000),
+                        )
+                        for x, y in review.proposal
+                    ]
+                    if self.pixel_coordinates
+                    else review.proposal
+                )
+                text += (
+                    f"\nProposed clicks {proposed} have NOT been executed. Reconsider them. "
+                    "Image 1 is the latest full screen. Images 2 and 3 show the last click location "
+                    "before and after the previous step. Use only image 1 for coordinates. "
+                    "Respect explicit repetitions. If the requested result is already visible, finish. "
+                    "Otherwise correct the action. A visual change alone does not prove success."
+                )
+                image = (
+                    image,
+                    data_url(review.crop(review.before)),
+                    data_url(review.crop(shot)),
+                )
+            else:
+                pass
+            async with aclosing(self.deltas(client, image, text)) as deltas:
+                async for delta in deltas:
+                    pending += action_text.feed(delta)
+                    while "</think>" in pending and not self.reasoning:
+                        # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
+                        # unfinished work. As a stop string it would also end a model that thinks before it acts.
+                        before, _, after = pending.partition("</think>")
+                        leaked = bool(yielded or done) or any(
+                            map(is_command, before.splitlines())
+                        )
+                        pending = before if leaked else after
+                    while (
+                        done is None
+                        and "\n" in pending
+                        and (held or question or yielded < MAX_LINES)
+                    ):
+                        line, _, pending = pending.partition("\n")
+                        fence = line.strip().startswith("```")
+                        if question:
+                            if is_command(line, in_text=True) or fence:
+                                message = "\n".join(question).rstrip()
+                                yield self.read_action(message), message.strip()
+                                return
+                            else:
+                                question.append(line.rstrip())
+                                continue
+                        if (
+                            held
+                            and not is_command(line, in_text=True)
+                            and not (fenced and fence)
+                        ):
+                            held.append(line.rstrip())
+                            continue
+                        elif held:
+                            yield last_part(typed, *self.read_text(held))
+                            held, typed = [], ""
+                            if yielded == MAX_LINES:
+                                return
+                        fenced = fenced or fence
+                        command = line.strip().strip("`").split(" ", 1)[0]
+                        if is_command(line) and command in ("done", "done.", "done。"):
+                            # Note (Jiaxin Deng): done ends the step, so every later line belongs to its answer (a read-out
+                            # paragraph); acting on the first line alone cut such answers short.
+                            done = line
+                        elif line.strip(" `").split(" ", 1)[0] == "question":
+                            yielded += 1
+                            question = [line]
+                        elif line.strip(" `").split(" ", 1)[0] in ("type", "append"):
+                            yielded += 1
+                            held = [line]
+                        elif is_command(line):
+                            yielded += 1
+                            action, call = self.read_line(line)
+                            yield last_part(typed, action, call)
+                            typed = ""
+                            if action["action"] == "unreadable" and call.split(" ", 1)[
+                                0
+                            ] in (
+                                "type_json",
+                                "append_json",
+                            ):
+                                return
+                            else:
+                                pass
+                    if yielded == MAX_LINES and not held and not question:
+                        return
+                    if leaked:
+                        break
+                    elif in_parts and done is None and not question:
+                        command, text = self.text_so_far(held, pending)
+                        part = TEXT_PART.match(text, len(typed))
+                        # The caret is put back at the end of the last line, so it must not be left above that line.
+                        if (
+                            part
+                            and len(part[0]) >= TEXT_PART_CHARS
+                            and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
+                        ):
+                            if (
+                                not typed
+                                and command.startswith("append")
+                                and not await self.in_text_field()
+                            ):
+                                # A rich editor may drop some lines, and only type can enter the whole text again.
+                                in_parts = False
+                                continue
+                            else:
+                                pass
+                            action = {
+                                "action": command.removesuffix("_json"),
+                                "text": part[0],
+                                "inserted": command.endswith("_json"),
+                            }
+                            if typed:
+                                action |= {"typed": typed, "final": False}
+                            else:
+                                pass
+                            typed += part[0]
+                            yield action, text_line(command, typed)
+                        else:
+                            pass
+                    else:
+                        pass
+        except (httpx.HTTPError, anthropic.APIError):
+            # A reply cut off after its done line still has that answer.
+            if done is None:
+                raise
+        if question:
+            if not is_command(pending, in_text=True) and not pending.strip().startswith(
+                "```"
+            ):
+                question.append(pending)
+            else:
+                pass
+            message = "\n".join(question).rstrip()
+            yield self.read_action(message), message.strip()
+            return
+        if held:
+            if not is_command(pending, in_text=True):
+                held.append(pending)
+                pending = ""
+            yield last_part(typed, *self.read_text(held))
+            typed = ""
+        if done is not None:
+            answer = (
+                (parse_action(done)["answer"] + "\n" + pending)
+                .strip()
+                .removesuffix("```")
+                .strip()
+            )
+            yield {"action": "done", "answer": answer}, (
+                done.strip() + "\n" + pending
+            ).strip()
+        elif is_command(pending) and yielded < MAX_LINES:
+            yield last_part(typed, *self.read_line(pending))
+
+    async def ask_for_action(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+    ):
+        """ask_model, asked once more when the reply has no action."""
+        # Note (Jiaxin Deng): at temperature 0 the same request likely gets the same empty reply, so the second one
+        # adds a note. It is not in the history, so later steps never see it.
+        for note in ("", NO_ACTION_NOTE):
+            answered = False
+            # The desktop checks the focus once per action; a draft is compared with the whole first action.
+            in_parts = not DESKTOP and self.drafted is None
+            reply = self.ask_model(
+                client, task, history, outcome, shot, review, note, in_parts
+            )
+            async with aclosing(reply) as stream:
+                async for action, call in stream:
+                    answered = True
+                    yield action, call
+            if answered or self.stopped.is_set():
+                return
+
+    async def offers(self, task: str) -> tuple[str, str]:
+        """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
+        if CLIENT:
+            return "", ""
+        elif DESKTOP:
+            return "", app_note(await self.tabs.describe())
+        else:
+            pass
+        try:
+            offered = str(
+                await asyncio.wait_for(
+                    self.page.evaluate(OFFERS_JS, HOLD_WORDS), timeout=0.5
+                )
+            )
+        except (PlaywrightError, asyncio.TimeoutError, IndexError):
+            # An IndexError is the warm-up, which has no page yet.
+            return "", ""
+        holds = "hold" in offered or re.search(HOLD_WORDS, task, re.IGNORECASE)
+        return (
+            DRAW_LINE_HELP if "draw" in offered else "",
+            MOUSE_HOLD_HELP if holds else "",
+        )
+
+    async def step_text(self, task: str, history: list[str]) -> str:
+        controls = "".join(
+            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
+            for number, entry in enumerate(self.table, 1)
+        )
+        notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
+        if self.unnoted:
+            # Not in the history: a title that changes after every click would fill it.
+            titles = ", ".join(
+                f"[{title}]" for title in list(self.unnoted.values())[-3:]
+            )
+            notes += (
+                f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
+                "in the same reply as the action that leaves it again\n"
+            )
+        self.draw_help, self.hold_help = await self.offers(task)
+        # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
+        shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
+        shown += history[-1:]
+        return (
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
+            + ("\n".join(shown[-12:]) or "none")
+        )
+
+    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+        """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
+        text = await self.step_text(task, history)
+        return self.request(
+            line_body(self.model, data_url(shot), text, self.line_system_prompt())
+        )
+
+    async def deltas(
+        self,
+        client: httpx.AsyncClient,
+        image: LineImages,
+        text: str,
+        system: str = "",
+        max_tokens: int = LINE_MAX_TOKENS,
+    ):
+        """Streams the reply text of either an OpenAI-compatible server or Claude."""
+        system = system or self.line_system_prompt()
+        self.cut_off = False
+        if self.model.startswith("claude-"):
+            assert isinstance(image, str)
+            params = dict(
+                model=self.model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/jpeg",
+                                    "data": image.split(",", 1)[1],
+                                },
+                            },
+                            {"type": "text", "text": text},
+                        ],
+                    }
+                ],
+            )
+            if self.model.startswith("claude-sonnet"):
+                params.update(
+                    thinking={"type": "between_tools"}, output_config={"effort": "low"}
+                )
+            elif self.model.startswith("claude-haiku"):
+                params["thinking"] = {"type": "disabled"}
+            else:
+                params.update(max_tokens=4000, output_config={"effort": "low"})
+            for attempt in range(3):
+                started = False
+                try:
+                    async with (
+                        screen_upload(self.emit),
+                        self.claude.messages.stream(**params) as stream,
+                    ):
+                        async for delta in stream.text_stream:
+                            started = True
+                            yield delta
+                        final = await stream.get_final_message()
+                        self.cut_off = final.stop_reason == "max_tokens"
+                    return
+                except (anthropic.APIConnectionError, anthropic.InternalServerError):
+                    # A dropped connection mid-reply cannot be resumed; one that dropped before any text is retried.
+                    if started or attempt == 2:
+                        raise
+                    await asyncio.sleep(0.5)
+        body = self.request(line_body(self.model, image, text, system, max_tokens))
+        if self.prefill:
+            draft = self.prefill.take(body)
+            self.used_draft = bool(draft)
+            for raw in draft:
+                for content in self.read_chunk(raw):
+                    yield content
+            if draft:
+                return
+        async with (
+            screen_upload(self.emit),
+            client.stream(
+                "POST",
+                f"{self.base_url}/chat/completions",
+                json=body,
+                headers=executor_headers(self.key_variable),
+            ) as reply,
+        ):
+            reply.raise_for_status()
+            async for raw in sse_lines(reply):
+                for content in self.read_chunk(raw):
+                    yield content
+
+    async def drawing_path(
+        self, client: httpx.AsyncClient, task: str, what: str
+    ) -> str:
+        """Asks for a drawing as an SVG path, on the screen as it is now; empty when the reply has no complete one."""
+        image = data_url(await self.screenshot())
+        text = f"Request: {self.clarified_task(task)}\nDraw: {what}"
+        reply = ""
+        async with aclosing(
+            self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
+        ) as deltas:
+            async for delta in deltas:
+                reply += delta
+        if self.cut_off:
+            return ""
+        # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
+        answer = reply.split("</think>")[-1]
+        return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
+
+    def read_chunk(self, raw: str) -> list[str]:
+        payload = sse_payload(raw)
+        if not payload.startswith("{"):
+            return []
+        else:
+            data = json.loads(payload)
+        if data.get("error"):
+            raise ValueError("Model returned an error in the action stream")
+        self.usage = data.get("usage") or self.usage
+        choices = data.get("choices", [])
+        if any(choice.get("finish_reason") == "length" for choice in choices):
+            self.cut_off = True
+        return [choice["delta"].get("content") or "" for choice in choices]
+
+    def text_so_far(self, held: list[str], pending: str) -> tuple[str, str]:
+        """The type or append command that is still being written, and the start of its text that no later word can change."""
+        command, _, payload = (held[0] if held else pending).strip(" `").partition(" ")
+        if command in ("type_json", "append_json"):
+            written = JSON_TEXT_START.match(payload)
+            return command, json.loads(written[0] + '"') if written else ""
+        elif command not in ("type", "append"):
+            return command, ""
+        else:
+            word = re.split(r"[\s`]", pending.lstrip(), maxsplit=1)[0].rstrip(".。")
+            if held and any(name.startswith(word) for name in (*LINE_COMMANDS, "ask")):
+                # This line can still become the next command.
+                lines = list(held)
+            else:
+                lines = [*held, pending]
+            text = self.read_text(lines)[0].get("text", "")
+            # A quote at the start may open a JSON string, which plain type and append refuse.
+            return command, "" if text.lstrip().startswith('"') else text
+
+    def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        while len(lines) > 1 and not lines[-1].strip(" `"):
+            lines.pop()
+        action = self.read_action(lines[0])
+        text = "\n".join([action["text"], *lines[1:]])
+        action["text"] = text.lstrip("\n") if action["action"] == "type" else text
+        try:
+            decoded = json.loads(action["text"])
+        except ValueError:
+            pass
+        else:
+            if isinstance(decoded, str) and any(
+                char in decoded for char in ("\n", "\r", "\t")
+            ):
+                return {
+                    "action": "unreadable",
+                    "message": (
+                        f"Plain {action['action']} takes literal text, not a JSON string. No text was entered. "
+                        f"Use {action['action']}_json followed by the complete JSON string. "
+                        "To enter literal quotes or backslashes, encode those characters in that JSON string."
+                    ),
+                }, " ".join(lines)
+            else:
+                pass
+        # no_effect takes three spaces in the history for the start of a note.
+        return action, "\n".join(" ".join(line.split()) for line in lines).strip()
+
+    def read_line(self, line: str) -> tuple[dict, str]:
+        action = self.read_action(line)
+        kind = line.strip().strip("`").strip().partition(" ")[0]
+        if kind in ("type_json", "append_json"):
+            if action["action"] != "unreadable":
+                return action, text_line(kind, action["text"])
+            else:
+                return action, " ".join(line.split())
+        else:
+            return action, line.strip()
+
+    def read_action(self, line: str) -> dict:
+        try:
+            return self.from_pixels(parse_action(line))
+        except json.JSONDecodeError:
+            return {
+                "action": "unreadable",
+                "message": (
+                    "The JSON string is incomplete or invalid and may have been cut off by the token limit. "
+                    "No text was entered. Split long text into short complete JSON strings: "
+                    "type_json for the first chunk, then append_json for later chunks in the browser; "
+                    "on the desktop use successive type_json chunks at the cursor."
+                ),
+            }
+        except (ValueError, IndexError, AttributeError):
+            # Note (Jiaxin Deng): a malformed line ("scroll DY", "click the Send button") used to raise and end the whole
+            # task; as a failed step the model sees it and rewrites the line.
+            return {"action": "unreadable"}
+
+    def from_pixels(self, action: dict) -> dict:
+        if self.pixel_coordinates:
+            if "x" in action:
+                action.update(
+                    x=pixel_to_grid(action["x"], self.image_size[0]),
+                    y=pixel_to_grid(action["y"], self.image_size[1]),
+                )
+            else:
+                pass
+            if "to_x" in action:
+                action.update(
+                    to_x=pixel_to_grid(action["to_x"], self.image_size[0]),
+                    to_y=pixel_to_grid(action["to_y"], self.image_size[1]),
+                )
+            else:
+                pass
+        else:
+            pass
+        return action

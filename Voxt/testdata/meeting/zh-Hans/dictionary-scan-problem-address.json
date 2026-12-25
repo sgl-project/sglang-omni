@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "远程模型的地址没有响应。请到“设置 → 语言模型”里检查地址。",
+      "warning": "远程模型的地址没有响应。请到“设置 › AI 与语音”里检查地址。",
       "error_code": "llm.address",
       "can_start": false,
       "stop_disabled": false

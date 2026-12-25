@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import sys
 from types import SimpleNamespace
 
 import huggingface_hub
@@ -20,6 +22,9 @@ from sglang_omni.models.auk.config import (
     AuKPipelineConfig,
 )
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 
 
 @pytest.mark.parametrize(
@@ -156,3 +161,26 @@ def test_capture_shapes_cli_text_becomes_a_list_of_shapes() -> None:
         [1, 192, 0, 192],
         [1, 320, 320, 384],
     ]
+
+
+@pytest.mark.parametrize(
+    ("platform", "graph_enabled"),
+    [(CUDAOmniPlatform, True), (XPUOmniPlatform, False)],
+)
+def test_the_step_graph_defaults_off_only_on_xpu(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: type[OmniPlatform],
+    graph_enabled: bool,
+) -> None:
+    monkeypatch.setattr("sglang_omni.platforms.current_platform", platform())
+    spec = importlib.util.find_spec("sglang_omni.models.auk.config")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+
+    engine = module.AuKPipelineConfig(model_path="tencent/AuK").stage_named(
+        module.ENGINE_STAGE
+    )
+
+    assert engine.factory.enable_dit_cuda_graph is graph_enabled
+    assert engine.factory.enable_dit_torch_compile is True
