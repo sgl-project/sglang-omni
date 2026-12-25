@@ -225,7 +225,7 @@ func sameThinking(first, second *llm.Thinking) bool {
 }
 
 func resultMenu(card *sessionCardViewState) sessionMenuViewState {
-	options := []sessionMenuOption{{Label: i18n.T("Save as note")}}
+	options := []sessionMenuOption{{Label: i18n.T("Save as note")}, {Label: i18n.T("Add a word to Dictionary…")}}
 	if card.CanThink {
 		options = append(options, sessionMenuOption{Label: i18n.T("Thinking level")})
 	}

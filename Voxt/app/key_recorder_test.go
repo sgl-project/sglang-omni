@@ -83,6 +83,20 @@ func TestKeyRecorderRefuses(t *testing.T) {
 	}
 }
 
+// Keys another app of the family has are refused under its name.
+func TestKeyRecorderNamesTheOtherApp(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	conflictPeers(t, a)
+	a.scPrompt = nil
+	frames(tt)
+	clickControl(t, tt, "Save a note Right ⌘")
+	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
+	frames(tt)
+	if noteKeys(a) != settings.DefaultNote || a.keyRec.ID != "note/0" || !hasExact(tt, "Used by Auralink") {
+		t.Fatalf("saved %q, %+v, %q", noteKeys(a), a.keyRec, tt.Texts())
+	}
+}
+
 // Every way out ends the recording and keeps the keys; Delete clears them.
 func TestKeyRecorderLeaves(t *testing.T) {
 	for name, leave := range map[string]func(a *app, tt *ui.Tester, later func(time.Duration)){

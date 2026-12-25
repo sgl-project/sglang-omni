@@ -85,10 +85,10 @@
 ## S11. 语言模型太慢时直接用识别原文
 
 - **起点**：录了一段长话，语言模型半天没整理完。
-- **操作**：转录或语音翻译停止录音后，浮窗显示“整理中”时点“用识别原文”，或按取消键（默认 Esc）。另试：设置文件里 `models.llmWait` 改成 `5m`（界面上没有这一项）。
+- **操作**：转录或语音翻译停止录音后，浮窗显示“整理中”时按取消键（默认 Esc）；整理写进卡片时，也可以点卡片上的“用识别原文”。另试：设置文件里 `models.llmWait` 改成 `5m`（界面上没有这一项）。
 - **应看到**：马上插入识别原文，没有警告；历史记一条成功的记录。选了等待时长后，模型慢也会等到这个时长；语音翻译超时后插入识别原文并提示“语言模型没有及时响应”。
-- **边界**：改写在处理时没有这个按钮，回答还没开始写进卡片时按取消键仍然取消整段（写进卡片后见 S12）；选区翻译也没有；没有按钮时浮窗照旧让鼠标穿过。
-- **覆盖**：`TestSkipLLMPill`、`TestSkipLLMEndToEnd`、`TestLLMWaitSavedCustom`；`internal/session` 的 `TestSkipLLM`、`TestLLMWaitSetting`、`TestLLMWaitNoLimit`、`TestTranslateTimeoutKeepsSpeech`。
+- **边界**：改写不适用，回答还没开始写进卡片时按取消键仍然取消整段（写进卡片后见 S12）；选区翻译也不适用；整理超过 10 秒，浮窗只多出 ×，点它是取消。
+- **覆盖**：`TestSkipLLMEndToEnd`、`TestLLMWaitSavedCustom`；`internal/session` 的 `TestSkipLLM`、`TestLLMWaitSetting`、`TestLLMWaitNoLimit`、`TestTranslateTimeoutKeepsSpeech`。
 
 ## S11b. 听写整理时换思考强度
 

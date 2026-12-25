@@ -389,7 +389,7 @@ func (r *run) main() {
 			r.write(text, "")
 		case sel == "":
 			// Switched to Translate, nothing said, nothing selected.
-			r.endSilent()
+			r.endWordless()
 		case strings.TrimSpace(text) == "":
 			r.write("", sel) // nothing said: the selection, as Translate's shortcut
 		default:
@@ -500,18 +500,6 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		s.Delivery = dres.Reason
 		s.Timings.Deliver, s.Timings.Total = dres.Elapsed, total
 	}, func(s Snapshot) { r.keep(s, store.StatusDone) })
-}
-
-// endSilent ends a recording nobody spoke in: nothing is inserted, and
-// the history keeps nothing.
-func (r *run) endSilent() {
-	problem := r.inputProblem()
-	if problem == nil {
-		problem = &Problem{Code: ProblemNoSpeech}
-	}
-	r.logf("info", "nothing heard: %s", problem.Code)
-	total := r.now().Sub(r.m.snapshot(r).StartedAt)
-	r.m.end(r, Done, func(s *Snapshot) { s.Problem, s.Timings.Total = problem, total }, nil)
 }
 
 // fail ends the session failed before it recorded anything worth keeping.

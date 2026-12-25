@@ -105,13 +105,12 @@ const (
 	// raw text went on (Degraded); Translate and Rewrite: the answer card
 	// shows the error, to try again.
 	ProblemLLM = "llm"
-	// ProblemNoSpeech: no speech in the recording. Nothing is kept of it.
+	// ProblemNoSpeech: the recording is near silence. Nothing is kept of it.
 	ProblemNoSpeech = "noSpeech"
-	// ProblemMicMuted: the recording is silence, as from a muted input.
-	// ProblemMicQuiet: next to it (Device is the input). Nothing is kept.
+	// ProblemMicMuted: the recording is digital silence, as from a muted
+	// input. Nothing is kept.
 	ProblemMicMuted = "micMuted"
-	ProblemMicQuiet = "micQuiet"
-	// ProblemNoWords: someone spoke, and the models gave no words. The
+	// ProblemNoWords: there was sound, and no words were found in it. The
 	// history keeps the recording, for Retry.
 	ProblemNoWords = "noWords"
 	// ProblemTooShort: the recording was too short to send (the session
@@ -142,14 +141,13 @@ type Problem struct {
 	Err  error
 	// Degraded: the session went on without the failed part.
 	Degraded bool
-	Device   string // ProblemMicQuiet's input
 }
 
 // HeardNothing reports whether the session ended for want of words, not
 // because something failed.
 func (p *Problem) HeardNothing() bool {
 	switch p.Code {
-	case ProblemNoSpeech, ProblemMicMuted, ProblemMicQuiet, ProblemNoWords:
+	case ProblemNoSpeech, ProblemMicMuted, ProblemNoWords:
 		return true
 	}
 	return false

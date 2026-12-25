@@ -124,7 +124,6 @@ func (a *app) page(c *uiContext, p navPage) {
 	case "/meetings":
 		a.prepareMeetingsPage()
 		model := a.meetingsPageModel(time.Now())
-		model.KeyNotice = a.keyNotice(hotkey.Meeting)
 		meetingsPage(c, &model, a, &a.mvUI)
 		meetingDeleteDialog(c, &a.mvUI, a)
 		meetingContextSheet(c, &model, a, &a.mvUI.context)

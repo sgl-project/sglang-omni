@@ -510,7 +510,7 @@ func (r *run) listen() (string, bool) {
 		}
 		if silent {
 			r.logf("info", "no speech in %v: stopped %s without a final result", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
-			r.endSilent()
+			r.endWordless()
 			return "", false
 		}
 	} else if ft, ok := r.svc.ASR.(asr.FileTranscriber); ok {
@@ -527,7 +527,7 @@ func (r *run) listen() (string, bool) {
 		if !speech {
 			r.logf("info", "no speech in %v: not sent to %s", audioLen.Round(time.Millisecond), r.svc.ASRInfo.ID)
 			r.m.update(r, func(s *Snapshot) { s.Timings.Sent = 0 })
-			r.endSilent()
+			r.endWordless()
 			return "", false
 		}
 		sent := asr.Duration(upload, asr.SampleRate)
@@ -569,12 +569,7 @@ func (r *run) listen() (string, bool) {
 		return "", true
 	}
 	if raw == "" {
-		if r.inputProblem() != nil { // with the voice activity detection off
-			r.endSilent()
-			return "", false
-		}
-		r.recognitionFailed = true
-		r.finish(Done, &Problem{Code: ProblemNoWords}, "", finishOpts{})
+		r.endWordless()
 		return "", false
 	}
 	return raw, true
