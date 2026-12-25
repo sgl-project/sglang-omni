@@ -754,19 +754,31 @@ def with_response_report(
         "type": event_type,
         "event_id": "evt_report",
         "response_id": response_id,
-        "item_id": "item_0",
     }
-    if event_type == "sglang.response.screen":
-        report["text"] = "Display only"
+    if event_type == "sglang.response.trace":
+        report.update(stage="align.start", server_ms=123.0)
+    elif event_type == "sglang.response.screen":
+        report.update(item_id="item_0", text="Display only")
     else:
-        report.update(output_index=0, content_index=0, text_end=5, audio_ms=200.0)
+        report.update(
+            item_id="item_0",
+            output_index=0,
+            content_index=0,
+            text_end=5,
+            audio_ms=200.0,
+        )
     record = {**trace[created], "event": report}
     return [*trace[: created + 1], record, *trace[created + 1 :]]
 
 
 @pytest.mark.parametrize(
     "event_type",
-    ["sglang.response.progress", "sglang.response.heard", "sglang.response.screen"],
+    [
+        "sglang.response.progress",
+        "sglang.response.heard",
+        "sglang.response.screen",
+        "sglang.response.trace",
+    ],
 )
 def test_reports_must_name_a_created_response(event_type: str) -> None:
     """A valid display-only screen event used to fail the protocol check."""

@@ -509,6 +509,7 @@ def evaluate_trace(
                 "sglang.response.progress",
                 "sglang.response.heard",
                 "sglang.response.screen",
+                "sglang.response.trace",
             ):
                 # note (luojiaxuan): a server with an alignment node reports how far
                 # a reply's delivered audio covers its text; it changes no state.
