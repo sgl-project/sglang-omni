@@ -159,6 +159,9 @@ func (s *Session) backupLocal(path string) error {
 }
 
 func (s *Session) saveVersion(src *os.File) error {
+	if err := checkBackupPath(src.Name(), false); err != nil {
+		return err
+	}
 	info, err := src.Stat()
 	if err != nil {
 		return err

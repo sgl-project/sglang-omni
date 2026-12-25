@@ -9,15 +9,63 @@
 // with, which the runtime would go on with.
 //
 // It uses the runtime's inside (ctx.agents, ctx.jobs, ctx.permissionPresets), validated per desktop release.
-import { relative } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
 export const name = 'voxt-host';
-export const inject = ['agents', 'permissionPresets', 'fs'];
+export const inject = ['agents', 'permissionPresets', 'fs', 'subprocess'];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Use the same deny rules for both permission presets. Keep the SDK's
+// workspace write policy in the same profile: macOS rejects nested sandboxes.
+export function protect(ctx, roots) {
+  if (!Array.isArray(roots) || !roots.length || roots.some(path => !isAbsolute(path) || path === '/')) {
+    throw Error('Missing private task paths');
+  }
+  const denied = roots.map(path => path.normalize().toLowerCase() + '/');
+  const check = path => {
+    const file = path.normalize().toLowerCase() + '/';
+    if (denied.some(root => file.startsWith(root))) throw Error('Private files are unavailable to tasks. Stop and ask the user to complete this step.');
+  };
+  const fs = ctx.fs;
+  for (const name of ['readText', 'readBytes', 'readByteRange', 'streamText', 'listDir', 'stat', 'lstat']) {
+    const read = fs[name].bind(fs);
+    fs[name] = (target, ...args) => {
+      const path = fs.processPath(target);
+      check(resolve(path));
+      try {
+        check(realpathSync.native(path));
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      }
+      return read(target, ...args);
+    };
+  }
+
+  // Pass paths as data, never as Seatbelt source.
+  const params = roots.flatMap((root, i) => ['-D', 'VOXT_PRIVATE_' + i + '=' + root]);
+  const paths = roots.map((_, i) => '(subpath (param "VOXT_PRIVATE_' + i + '"))').join(' ');
+  const rules = ' (deny file-read-data file-write* ' + paths + ')';
+  for (const method of ['spawn', 'spawnTerminal']) {
+    const spawn = ctx.subprocess[method].bind(ctx.subprocess);
+    ctx.subprocess[method] = (options, ...rest) => {
+      let { argv } = options;
+      let profile = '(version 1) (allow default)';
+      if (argv[0] === 'sandbox-exec' || argv[0] === '/usr/bin/sandbox-exec') {
+        if (argv[1] !== '-p' || !argv[2]?.startsWith(profile + ' (deny file-write*)')) {
+          throw Error('Unrecognized task sandbox policy');
+        }
+        profile = argv[2];
+        argv = argv.slice(3);
+      }
+      return spawn({ ...options, argv: ['/usr/bin/sandbox-exec', ...params, '-p', profile + rules, ...argv] }, ...rest);
+    };
+  }
+}
 
 // Preserve any stricter SDK intent. Otherwise bind the replacement to
 // the version we backed up, even if someone edits the file during the copy.
@@ -53,6 +101,9 @@ export function guard(ctx, backup, enabled) {
 
 export function apply(ctx, { socket: path }) {
   const cwd = process.cwd();
+  if (process.platform === 'darwin') {
+    protect(ctx, JSON.parse(readFileSync(new URL('./private.json', import.meta.url), 'utf8')));
+  }
   let failed = false;
   let versions = false;
   const pending = new Map();
@@ -119,6 +170,7 @@ export function apply(ctx, { socket: path }) {
   };
 
   const answer = async ({ method, sessionId, text }) => {
+    if (method === 'privacy') return { ok: process.platform === 'darwin' };
     if (method === 'versions') {
       failed = false;
       versions = text === 'true';
