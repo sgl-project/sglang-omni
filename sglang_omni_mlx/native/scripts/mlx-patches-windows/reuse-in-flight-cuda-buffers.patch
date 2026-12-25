@@ -257,7 +257,7 @@ index f0416c0..99c2663 100644
    size_t peak_memory_{0};
    std::vector<CudaStream> free_streams_;
 diff --git a/mlx/backend/cuda/device.cpp b/mlx/backend/cuda/device.cpp
-index 8f1ba25..cccdbfe 100644
+index 8f1ba25..c467d02 100644
 --- a/mlx/backend/cuda/device.cpp
 +++ b/mlx/backend/cuda/device.cpp
 @@ -5,6 +5,7 @@
@@ -307,31 +307,30 @@ index 8f1ba25..cccdbfe 100644
  void CommandEncoder::add_completed_handler(std::function<void()> task) {
    worker_->add_task(std::move(task));
  }
-@@ -537,9 +560,15 @@ void CommandEncoder::verify_graph(const char* primitive_name) {
+@@ -537,9 +560,6 @@ void CommandEncoder::verify_graph(const char* primitive_name) {
  #endif
  
  void CommandEncoder::commit_impl() {
 -  if (!temporaries_.empty()) {
 -    add_completed_handler([temporaries = std::move(temporaries_)]() {});
 -  }
-+  auto buffers = std::make_shared<std::vector<CudaBuffer*>>(
-+      std::exchange(retained_buffers_, {}));
-+  if (!buffers->empty() || !retained_data_.empty()) {
-+    add_completed_handler(
-+        [buffers, data = std::exchange(retained_data_, {})]() {
-+          allocator().release_buffers(*buffers);
-+        });
-+  }
-+  graph_id_ = next_graph_id();
    if (use_cuda_graphs() && node_count_ > 0) {
      // Give a graph with several roots a single no-op root.
      if (roots_.size() > 1) {
-@@ -613,6 +642,9 @@ void CommandEncoder::commit_impl() {
+@@ -613,6 +633,17 @@ void CommandEncoder::commit_impl() {
      graph_ = CudaGraph(device_);
    }
  
-+  // The graph is launched: the stream orders its work before what follows.
-+  allocator().commit_buffers(*buffers);
++  // The graph is launched: the stream orders its work before what follows. A
++  // graph that failed to launch leaves its buffers to the next one.
++  if (!retained_buffers_.empty() || !retained_data_.empty()) {
++    allocator().commit_buffers(retained_buffers_);
++    add_completed_handler([buffers = std::exchange(retained_buffers_, {}),
++                           data = std::exchange(retained_data_, {})]() {
++      allocator().release_buffers(buffers);
++    });
++  }
++  graph_id_ = next_graph_id();
 +
    // Put completion handlers in a batch.
    worker_->commit(stream_);
