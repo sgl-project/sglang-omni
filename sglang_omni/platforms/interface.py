@@ -48,6 +48,22 @@ class JointRopeInplaceKernel(Protocol):
     ) -> None: ...
 
 
+class JointRopeInplaceWithKVCacheKernel(Protocol):
+    def __call__(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        k_cache: torch.Tensor,
+        v_cache: torch.Tensor,
+        cos_sin_cache: torch.Tensor,
+        positions: torch.Tensor,
+        out_loc: torch.Tensor,
+        *,
+        is_neox: bool,
+    ) -> None: ...
+
+
 # Optional platform overlap-add for one windowed [B, win_length, T] tensor; the
 # window length is frames.shape[1]. The output covers (T - 1) * hop_length +
 # win_length samples. Callers pass the signal and its window envelope separately.
@@ -104,6 +120,31 @@ class RMSNormAddKernel(Protocol):
         weight: torch.Tensor,
         variance_epsilon: float,
     ) -> tuple[torch.Tensor, torch.Tensor]: ...
+
+
+def reference_joint_rope_inplace(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    positions: torch.Tensor,
+    *,
+    is_neox: bool,
+) -> None:
+    """Rotate packed query and key views in float32 with one cache row per token."""
+    coefficients = cos_sin_cache.index_select(0, positions).unsqueeze(1)
+    cosine, sine = coefficients.chunk(2, dim=-1)
+    pair_axis = -2 if is_neox else -1
+    pair_shape = (2, -1) if is_neox else (-1, 2)
+    for tensor in (q, k):
+        first, second = tensor.float().unflatten(-1, pair_shape).unbind(pair_axis)
+        rotated = torch.stack(
+            (
+                torch.addcmul(-second * sine, first, cosine),
+                torch.addcmul(first * sine, second, cosine),
+            ),
+            dim=pair_axis,
+        )
+        tensor.copy_(rotated.flatten(-2))
 
 
 def reference_rmsnorm(
@@ -225,6 +266,50 @@ class OmniPlatform(DeviceMixin):
         # Note(yzxiao): None means this platform has no implementation. The
         # model decides whether this capability is required or optional.
         return None
+
+    def get_joint_rope_inplace_with_kvcache_kernel(
+        self,
+    ) -> JointRopeInplaceWithKVCacheKernel | None:
+        return None
+
+    def resolve_joint_rope_kernels(
+        self, device: torch.device, rope: JointRopeInplaceKernel | None = None
+    ) -> tuple[JointRopeInplaceKernel, JointRopeInplaceWithKVCacheKernel]:
+        """Resolve both rotary calls once on the device that holds the model's rotary table."""
+        if device.type != self.device_type:
+            rope = reference_joint_rope_inplace
+            fused = None
+        else:
+            platform_rope = self.get_joint_rope_inplace_kernel()
+            if rope is None or rope is platform_rope:
+                rope = platform_rope or reference_joint_rope_inplace
+                fused = self.get_joint_rope_inplace_with_kvcache_kernel()
+            else:
+                fused = None
+
+        if fused is not None:
+            return rope, fused
+        else:
+            pass
+
+        def rotate_and_store(
+            q: torch.Tensor,
+            k: torch.Tensor,
+            v: torch.Tensor,
+            k_cache: torch.Tensor,
+            v_cache: torch.Tensor,
+            cos_sin_cache: torch.Tensor,
+            positions: torch.Tensor,
+            out_loc: torch.Tensor,
+            *,
+            is_neox: bool,
+        ) -> None:
+            rope(q, k, cos_sin_cache, positions, is_neox=is_neox)
+            write_rows = out_loc.long()
+            k_cache.index_copy_(0, write_rows, k.flatten(1))
+            v_cache.index_copy_(0, write_rows, v.flatten(1))
+
+        return rope, rotate_and_store
 
     def apply_model_worker_backend_policy(
         self,

@@ -5,9 +5,11 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.kernels.ops.attention import rope as cuda_rope
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.platforms.device_mixin import DeviceMixin, PlatformEnum
 from sglang.srt.platforms.interface import SRTPlatform
@@ -28,7 +30,7 @@ from sglang_omni.platforms.device_graph import (
     NpuDeviceGraphBackend,
     XpuDeviceGraphBackend,
 )
-from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform, reference_joint_rope_inplace
 from sglang_omni.platforms.musa import MUSAOmniPlatform
 from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
@@ -501,6 +503,109 @@ def test_a_platform_declines_a_device_that_is_not_its_own() -> None:
     assert platform.get_device_graph_backend(torch.device("xpu", 0)) is None
     assert platform.get_device_graph_backend(torch.device("meta")) is None
     assert platform.get_device_graph_backend(torch.device("cpu")) is None
+
+    for accelerator in (platform, NPUOmniPlatform(), XPUOmniPlatform()):
+        kernels = accelerator.resolve_joint_rope_kernels(torch.device("cpu"))
+        assert kernels[0] is reference_joint_rope_inplace
+
+
+def test_musa_declines_cuda_only_rotary_kernels() -> None:
+    platform = MUSAOmniPlatform()
+    assert platform.get_joint_rope_inplace_kernel() is None
+    assert platform.get_joint_rope_inplace_with_kvcache_kernel() is None
+
+
+def test_cache_writes_use_the_callers_custom_rotary_kernel() -> None:
+    custom_rope = Mock(wraps=reference_joint_rope_inplace)
+    rotate, store = CUDAOmniPlatform().resolve_joint_rope_kernels(
+        torch.device("cuda"), custom_rope
+    )
+    assert rotate is custom_rope
+    query = torch.tensor([[[1.0, 2.0]]])
+    key = torch.tensor([[[3.0, 4.0]]])
+    value = torch.tensor([[[5.0, 6.0]]])
+    key_cache = torch.zeros(1, 2)
+    value_cache = torch.zeros_like(key_cache)
+    coefficients = torch.tensor([[0.0, 1.0]])
+    rows = torch.tensor([0])
+    store(
+        query,
+        key,
+        value,
+        key_cache,
+        value_cache,
+        coefficients,
+        rows,
+        rows,
+        is_neox=True,
+    )
+    custom_rope.assert_called_once()
+    torch.testing.assert_close(key_cache, torch.tensor([[-4.0, 3.0]]))
+    torch.testing.assert_close(value_cache, value.flatten(1))
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("is_neox", [True, False])
+@pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@torch.inference_mode()
+def test_joint_rope_and_cache_writes_match_cuda(
+    dtype: torch.dtype, index_dtype: torch.dtype, is_neox: bool
+) -> None:
+    """Both layouts must rotate packed views and write only the requested cache rows."""
+    torch.manual_seed(90)
+    packed = torch.randn(5, 8, 64, dtype=dtype)
+    angles = torch.randn(9, 32)
+    coefficients = torch.cat((angles.cos(), angles.sin()), dim=-1)
+    positions = torch.tensor([6, 2, 0, 2, 8], dtype=index_dtype)
+    write_rows = torch.tensor([7, 4, 1, 6, 0], dtype=index_dtype)
+    rotate, store = CPUOmniPlatform().resolve_joint_rope_kernels(packed.device)
+    cuda_rotate, cuda_store = CUDAOmniPlatform().resolve_joint_rope_kernels(
+        torch.device("cuda")
+    )
+    assert cuda_rotate is cuda_rope.apply_rope_inplace
+    assert cuda_store is cuda_rope.apply_rope_inplace_with_kvcache
+
+    query, key, value = packed.clone().split((4, 2, 2), dim=1)
+    cuda_query, cuda_key, cuda_value = packed.cuda().split((4, 2, 2), dim=1)
+    rotate(query, key, coefficients, positions, is_neox=is_neox)
+    cuda_rotate(
+        cuda_query, cuda_key, coefficients.cuda(), positions.cuda(), is_neox=is_neox
+    )
+    torch.testing.assert_close(query, cuda_query.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(key, cuda_key.cpu(), rtol=0, atol=0)
+
+    key_cache = torch.randn(10, 128, dtype=dtype)
+    value_cache = torch.randn_like(key_cache)
+    cuda_keys, cuda_values = key_cache.cuda(), value_cache.cuda()
+    store(
+        query,
+        key,
+        value,
+        key_cache,
+        value_cache,
+        coefficients,
+        positions,
+        write_rows,
+        is_neox=is_neox,
+    )
+    cuda_store(
+        cuda_query,
+        cuda_key,
+        cuda_value,
+        cuda_keys,
+        cuda_values,
+        coefficients.cuda(),
+        positions.cuda(),
+        write_rows.cuda(),
+        is_neox=is_neox,
+    )
+    torch.testing.assert_close(query, cuda_query.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(key, cuda_key.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(key_cache, cuda_keys.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(value_cache, cuda_values.cpu(), rtol=0, atol=0)
+    torch.testing.assert_close(value, packed[:, 6:], rtol=0, atol=0)
 
 
 def test_joint_rope_inplace_feeds_both_layouts_as_full_width_coefficients(

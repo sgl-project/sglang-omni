@@ -7,12 +7,22 @@ the test to the accelerator CI job (see tests/README.md).
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
+from sglang.kernels.ops.attention import rope as cuda_rope
 
-from sglang_omni.platforms import current_platform
+from sglang_omni.platforms import current_platform, npu
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import (
+    OmniPlatform,
+    reference_joint_rope_inplace,
+    reference_rmsnorm,
+)
+from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.utils.device import supports_device_streams
 
 
@@ -53,3 +63,30 @@ def fake_gcn_arch_name(
         or SimpleNamespace(gcnArchName=gcn_arch_name),
     )
     return queried_gpu_ids
+
+
+CODEC_ROPE_PLATFORMS = (CPUOmniPlatform(), NPUOmniPlatform(), CUDAOmniPlatform())
+
+
+def patch_codec_rope(
+    monkeypatch: pytest.MonkeyPatch, codec_module: ModuleType, platform: OmniPlatform
+) -> Mock:
+    """Emulate Ascend rotation on CPU and reject either CUDA JIT entry point."""
+    monkeypatch.setattr(codec_module, "current_platform", platform)
+    npu_rope_kernel = Mock(wraps=reference_joint_rope_inplace)
+    if platform.is_npu():
+        monkeypatch.setattr(platform, "device_type", "cpu")
+        monkeypatch.setattr(platform, "get_rmsnorm", lambda: reference_rmsnorm)
+        monkeypatch.setattr(npu, "joint_rope_inplace", npu_rope_kernel)
+    else:
+        pass
+    forbidden_cuda_rope = Mock(
+        side_effect=AssertionError(
+            "CUDA JIT rope must not be called on non-CUDA platform"
+        )
+    )
+    monkeypatch.setattr(cuda_rope, "apply_rope_inplace", forbidden_cuda_rope)
+    monkeypatch.setattr(
+        cuda_rope, "apply_rope_inplace_with_kvcache", forbidden_cuda_rope
+    )
+    return npu_rope_kernel

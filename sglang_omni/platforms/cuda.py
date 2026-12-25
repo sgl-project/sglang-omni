@@ -14,6 +14,7 @@ from sglang.srt.platforms.cuda import CudaDeviceMixin
 
 from sglang_omni.platforms.interface import (
     JointRopeInplaceKernel,
+    JointRopeInplaceWithKVCacheKernel,
     OmniPlatform,
     RMSNormKernel,
 )
@@ -367,10 +368,25 @@ class CUDAOmniPlatform(CudaDeviceMixin, OmniPlatform):
 
         return rmsnorm
 
-    def get_joint_rope_inplace_kernel(self) -> JointRopeInplaceKernel:
-        from sglang.kernels.ops.attention.rope import apply_rope_inplace
+    def get_joint_rope_inplace_kernel(self) -> JointRopeInplaceKernel | None:
+        if self.is_cuda():
+            from sglang.kernels.ops.attention.rope import apply_rope_inplace
 
-        return apply_rope_inplace
+            return apply_rope_inplace
+        else:
+            return None
+
+    def get_joint_rope_inplace_with_kvcache_kernel(
+        self,
+    ) -> JointRopeInplaceWithKVCacheKernel | None:
+        if self.is_cuda():
+            from sglang.kernels.ops.attention.rope import (
+                apply_rope_inplace_with_kvcache,
+            )
+
+            return apply_rope_inplace_with_kvcache
+        else:
+            return None
 
     def apply_model_worker_backend_policy(
         self,

@@ -22,7 +22,7 @@ from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
 )
 
 from sglang_omni.config.schema import StageConfig
-from sglang_omni.models.qwen3_omni.components import code2wav_scheduler
+from sglang_omni.models.qwen3_omni.components import code2wav, code2wav_scheduler
 from sglang_omni.models.qwen3_omni.components.code2wav import (
     Qwen3OmniCode2Wav,
     Qwen3OmniIncrementalCodec,
@@ -39,11 +39,14 @@ from sglang_omni.models.qwen3_omni.components.code2wav_scheduler import (
 from sglang_omni.models.qwen3_omni.components.codec_state_pool import (
     CodecStatePool,
     CodecStateSpec,
+    ring_addresses,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.interface import OmniPlatform
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.utils import snake_beta
+from tests.unit_test.fixtures.accelerator import CODEC_ROPE_PLATFORMS, patch_codec_rope
 from tests.unit_test.fixtures.qwen_fakes import (
     FakeCode2WavModel,
     deliver_code2wav_chunk,
@@ -172,7 +175,6 @@ def test_the_code2wav_stage_takes_its_graph_flag_from_the_platform() -> None:
     """config.py must wire the hook through, since the factory no longer guards."""
     from sglang_omni.config import resolve_stage_factory_args
     from sglang_omni.models.qwen3_omni.config import Qwen3OmniSpeechPipelineConfig
-    from sglang_omni.platforms import current_platform
 
     config = Qwen3OmniSpeechPipelineConfig(model_path="unused")
     stage = next(s for s in config.stages if s.name == "code2wav")
@@ -1100,6 +1102,65 @@ def test_fused_code2wav_transformer_error_to_fp32_is_below_the_hf_error(
         fused_error += float((actual.float() - reference).norm() / reference.norm())
 
     assert fused_error <= 0.95 * hf_error
+
+
+@pytest.mark.parametrize("platform", CODEC_ROPE_PLATFORMS)
+@torch.inference_mode()
+def test_cpu_code2wav_rotates_windows_and_slots_without_cuda_jit(
+    monkeypatch: pytest.MonkeyPatch, platform: OmniPlatform
+) -> None:
+    """Slot decoding used to bypass the platform rotary kernel and invoke the CUDA compiler."""
+    npu_rope_kernel = patch_codec_rope(monkeypatch, code2wav, platform)
+    model = make_tiny_code2wav("cpu", torch.float32)
+    transformer = model.pre_transformer
+    inputs = torch.randn(2, 3, model.config.hidden_size)
+    expected = transformer(inputs_embeds=inputs, use_cache=True)
+    model.use_fused_transformer(
+        platform.get_joint_rope_inplace_kernel(), max_positions=8
+    )
+    fused = model.pre_transformer
+    torch.testing.assert_close(
+        fused(inputs).last_hidden_state, expected.last_hidden_state
+    )
+    spec = CodecStateSpec(
+        conv_histories=(),
+        transconv_overlaps=(),
+        num_layers=len(transformer.layers),
+        num_key_value_heads=model.config.num_key_value_heads,
+        head_dim=transformer.layers[0].self_attn.head_dim,
+        retained_context=transformer.window_size - 1,
+    )
+    pool = CodecStatePool(
+        spec,
+        num_slots=3,
+        capture_slots=0,
+        ring_frames=6,
+        device=inputs.device,
+        dtype=inputs.dtype,
+    )
+    addresses = ring_addresses(
+        torch.tensor([2, 0]),
+        torch.zeros(2, dtype=torch.long),
+        inputs.shape[1],
+        pool.ring_frames,
+        pool.retained_frames,
+    )
+    actual = fused.forward_slot_frames(
+        inputs, pool, addresses, first_decode=True, is_paged_attention=False
+    )
+    torch.testing.assert_close(actual, expected.last_hidden_state)
+    for layer_index, layer_cache in enumerate(expected.past_key_values.layers):
+        for cache, frames in (
+            (pool.keys[layer_index], layer_cache.keys),
+            (pool.values[layer_index], layer_cache.values),
+        ):
+            torch.testing.assert_close(
+                cache[addresses.write_rows],
+                frames.transpose(1, 2).flatten(2).flatten(0, 1),
+            )
+    assert npu_rope_kernel.call_count == (
+        2 * len(transformer.layers) if platform.is_npu() else 0
+    )
 
 
 SLOT_DECODES = pytest.mark.skipif(
