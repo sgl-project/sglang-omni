@@ -260,7 +260,7 @@ func TestSettingsPersistAndApply(t *testing.T) {
 	})
 	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 	// Each section shows.
-	for _, s := range settingsSections(true) {
+	for _, s := range settingsSections(true, sgliveShipped()) {
 		a.navigate("/settings/" + s.id)
 		frames(tt)
 		if a.shownPath() != "/settings/"+s.id || !has(tt, s.title) {

@@ -49,9 +49,10 @@ import (
 //
 // Add fields to your area's struct, not here.
 type app struct {
-	win    *mygo.Window // nil in tests
-	toasts []string     // shown by the next build of the view
-	lib    *library
+	win          *mygo.Window // nil in tests
+	toasts       []string     // shown by the next build of the view
+	lib          *library
+	pictureCheck *pictureCheck // of the model last chosen for SGLive
 	// postQueue replaces the window's queue in tests that run real
 	// goroutines (the helper's supervisor): they pump it on the test's
 	// goroutine. nil: post runs fn at once (other tests).

@@ -94,7 +94,7 @@ func BenchmarkW0Pages(b *testing.B) {
 			benchmarkRenderFrames(b, tt, sentinels[page.path])
 		})
 	}
-	for _, section := range settingsSections(true) {
+	for _, section := range settingsSections(true, sgliveShipped()) {
 		b.Run("settings-"+section.id, func(b *testing.B) {
 			a, _, tt := newRenderBenchmarkApp(b)
 			a.prefs.Features.TasksOn = true

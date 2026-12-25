@@ -222,6 +222,7 @@ type fake struct {
 	speechPerm string
 	trusted    bool
 	screen     bool // Screen Recording
+	listens    bool // Input Monitoring
 	// sysAudio is the System Audio Recording self-test's answer (system-audio=).
 	sysAudio   string
 	bindings   int

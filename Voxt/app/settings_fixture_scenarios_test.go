@@ -28,7 +28,8 @@ var (
 
 type settingsFixtureInput struct {
 	section        string
-	sglive, ask    bool // tasks go to an SGLive gateway, and turning them on asks
+	sglive, ask    bool           // tasks go to an SGLive gateway, and turning them on asks
+	sgliveBar      *sgliveFixture // the section of SGLive
 	preferences    settings.Settings
 	permissions    permissionsStateInput
 	audio          settingsAudioStateInput
@@ -51,6 +52,9 @@ type shortcutPromptFixtureInput struct {
 func settingsFixtureScenarios() []meetingFixtureScenario {
 	var scenarios []meetingFixtureScenario
 	for _, section := range buildSettingsSections(i18n.NewTranslator("en")) {
+		if section.id == "sglive" {
+			continue // sgliveFixtureScenarios has it
+		}
 		scenario := newSettingsFixtureScenario(settingsNormalFixtureName(section.id), section.id)
 		switch section.id {
 		case "general":
@@ -167,6 +171,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	sgliveAsk := newSettingsFixtureScenario("settings-experimental-sglive-question", "experimental")
 	sgliveAsk.settings.sglive, sgliveAsk.settings.ask = true, true
 	scenarios = append(scenarios, sglive, sgliveAsk)
+	scenarios = append(scenarios, sgliveFixtureScenarios()...)
 
 	offlinePrivacy := newSettingsFixtureScenario("settings-privacy-offline-disabled", "privacy")
 	offlinePrivacy.settings.privacy.Privacy = settings.Privacy{}

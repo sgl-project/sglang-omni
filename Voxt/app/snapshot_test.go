@@ -148,7 +148,7 @@ func snapshotsMain(t *testing.T, out string) {
 			s.Audio.Devices = []string{"AirPodsPro:input", "USB-Mic-1234"}
 			s.Audio.DeviceNames = map[string]string{"USB-Mic-1234": "Blue Yeti"}
 		})
-		for _, s := range settingsSections(true) {
+		for _, s := range settingsSections(true, sgliveShipped()) {
 			a.navigate("/settings/" + s.id)
 			if s.id == "storage" {
 				frames(tt)    // the section measures the folders when it first builds

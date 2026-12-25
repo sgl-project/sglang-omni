@@ -40,7 +40,7 @@ func TestOverlayStyleSettings(t *testing.T) {
 	if !has(tt, i18n.T("Theme")) {
 		t.Fatalf("Appearance's theme is not on the page with the overlay style: %q", firstTexts(tt))
 	}
-	for _, s := range settingsSections(true) {
+	for _, s := range settingsSections(true, sgliveShipped()) {
 		if s.id == "overlay" {
 			t.Fatal("Overlay style is still a section of its own")
 		}

@@ -9,12 +9,10 @@ import (
 // settingsSectionCatalogEntry is a section of the settings dialog.
 type settingsSectionCatalogEntry struct{ id, title, en string }
 
-func settingsSections(tasksOn bool) []settingsSectionCatalogEntry {
-	sections := buildSettingsSections(i18n.CurrentTranslator())
-	if !tasksOn {
-		sections = slices.DeleteFunc(sections, func(s settingsSectionCatalogEntry) bool { return s.id == "tasks" })
-	}
-	return sections
+func settingsSections(tasksOn, sglive bool) []settingsSectionCatalogEntry {
+	return slices.DeleteFunc(buildSettingsSections(i18n.CurrentTranslator()), func(s settingsSectionCatalogEntry) bool {
+		return s.id == "tasks" && !tasksOn || s.id == "sglive" && !sglive
+	})
 }
 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
@@ -26,6 +24,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"audio", translator.T("Audio"), "Audio microphone input device sounds silence"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
 		{"tasks", translator.T("Tasks"), "Tasks DeepSeek Harness shortcut task folder ask before changing other files permission"},
+		{"sglive", "SGLive", "SGLive voice control screen mouse keyboard microphone model"},
 		{"appearance", translator.T("Appearance"), "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"},
 		{"privacy", translator.T("Privacy"), "Privacy history audio logs"},
 		{"storage", translator.T("Storage"), "Storage disk data folder reset"},
@@ -55,6 +54,7 @@ type settingsDialogViewState struct {
 	Overlay      *settingsOverlayViewState        `json:"overlay,omitempty"`
 	Shortcuts    *settingsShortcutsViewState      `json:"shortcuts,omitempty"`
 	Tasks        *settingsTasksViewState          `json:"tasks,omitempty"`
+	SGLive       *settingsSGLiveViewState         `json:"sglive,omitempty"`
 	Appearance   *settingsAppearanceViewState     `json:"appearance,omitempty"`
 	Privacy      *settingsPrivacyViewState        `json:"privacy,omitempty"`
 	Storage      *settingsStorageViewState        `json:"storage,omitempty"`

@@ -57,8 +57,8 @@ Errors are `{"code": "…", "message": "…", "data"?: {…}}` with a string cod
 | `helper.hello` | `{protocol, app, logLevel?}` → `{protocol, version, pid, methods, device{name, os}}` |
 | `helper.shutdown` | → `{}`, then exit 0 (a paste's clipboard restore is done first, within 500 ms; a recording is cancelled) |
 | `job.cancel` | `{job}` → `{cancelled}` |
-| `permissions.status` | → `{microphone: "granted"\|"denied"\|"notDetermined"\|"restricted", accessibility, speechRecognition?, screenRecording?}` (`speechRecognition` as `microphone`; `screenRecording` absent while not allowed) |
-| `permissions.request` | `{permission: "microphone"\|"accessibility"\|"speechRecognition"\|"screenRecording"\|"systemAudio"}` → as `permissions.status`, with `systemAudio: "granted"\|"denied"` for `systemAudio` only (its self-test, under `capture.system`) |
+| `permissions.status` | → `{microphone: "granted"\|"denied"\|"notDetermined"\|"restricted", accessibility, speechRecognition?, screenRecording?, inputMonitoring?}` (`speechRecognition` as `microphone`; `screenRecording` and `inputMonitoring` absent while not allowed) |
+| `permissions.request` | `{permission: "microphone"\|"accessibility"\|"speechRecognition"\|"screenRecording"\|"inputMonitoring"\|"systemAudio"}` → as `permissions.status`, with `systemAudio: "granted"\|"denied"` for `systemAudio` only (its self-test, under `capture.system`) |
 | `capture.devices` | → `{devices: [{id, name, channels, sampleRate, default, transport?}]}` |
 | `capture.start` **job** | `{devices?, sampleRate?, frameMs?, levelHz?, maxSeconds?, holdSeconds?}` → `{device, reason, frames, samples, seconds, restarts, peak, firstFrameMs?, cpuSeconds}` |
 | `capture.stop` | `{job}` → `{stopped}` (either kind of recording) |
@@ -199,6 +199,7 @@ Errors are `{"code": "…", "message": "…", "data"?: {…}}` with a string cod
 | — | `screen.look` (12-23) | The picture and the controls that SGLive's Python driver reads on a Mac today, read by the helper instead, under Voxt's permissions |
 | — | `presses` of `screen.target` (12-23) | The buttons of a web page with its address, so that the app can ask first on a checkout page |
 | — | `screen.watch`, `screen.target`, `screen.act`, `screen.userInput` (12-23) | A press on a control of the look for SGLive, with a check of the user's own input, so that the gateway no longer needs Accessibility |
+| — | `permissions.*`'s `inputMonitoring` (12-24) | The settings of SGLive show it: the gateway that Voxt contains needs it for its own event tap |
 | — | `app.icons` (10-15) | The lists that name apps show their icons; the app has no AppKit of its own (no cgo), so the helper draws them |
 | — | `app.configure {manualAccessibility}`; `browser.url`'s `retried` | Chromium browsers build a page's tree only when asked (Arc read none); the browser list is the app's (the user adds some) |
 | — | `speech.recognize`, `speech.audio`; `speech.started`, `speech.partial`; `permissions.*`'s `speechRecognition` (11-06) | System dictation, Voxt 1.x's Direct Dictation: the helper runs the recognizer, the app decides the language and sends the audio it recorded |

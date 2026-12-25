@@ -245,6 +245,10 @@ func normalize(s Settings) Settings {
 	if f.Task.Keys != "" {
 		f.Task = normalizeHotkey(f.Task)
 	}
+	if f.SGLive.Shortcut.Keys != "" {
+		f.SGLive.Shortcut = normalizeHotkey(f.SGLive.Shortcut)
+		f.SGLive.Shortcut.Trigger = TriggerTap
+	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {
 			f.Sessions[i] = normalizeHotkey(f.Sessions[i])

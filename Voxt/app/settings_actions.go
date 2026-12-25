@@ -101,6 +101,20 @@ type settingsTasksActions interface {
 	showTaskBackups(versions bool)
 }
 
+type settingsSGLiveActions interface {
+	keyRecorderActions
+	privacyActions
+	openShortcutFeature(path string)
+	setSGLiveOn(on bool)
+	setSGLiveModel(code string)
+	retryPictureCheck()
+	allowSGLiveScreen()
+	allowSGLiveHearing()
+	setSGLiveKeys(keys string)
+	openSGLiveBar()
+	closeSGLive()
+}
+
 type settingsExperimentalActions interface {
 	keyRecorderActions
 	tuningActions

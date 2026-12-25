@@ -295,6 +295,9 @@ const (
 	Note = "note"
 	// Task is Features.Task's: its text waits on the Tasks page.
 	Task = "task"
+	// SGLive is Features.SGLive.Shortcut's: it opens SGLive's bar, then turns
+	// its microphone on and off.
+	SGLive = "sglive"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a

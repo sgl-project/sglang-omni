@@ -149,6 +149,9 @@ func buildSettingsFixture(t *testing.T, input settingsFixtureInput) settingsDial
 	settingsFixtureApplyInput(t, a, input)
 	a.prefs.Features.TasksOn = !input.ask && (input.section == "tasks" || input.section == "experimental")
 	a.tasks.sglive, a.tasks.askSGLive = input.sglive, input.ask
+	if input.sgliveBar != nil {
+		input.sgliveBar.apply(t, a)
+	}
 	previousWindow := a.win
 	if input.section == "storage" && input.storage.CanOpen {
 		a.win = new(mygo.Window)

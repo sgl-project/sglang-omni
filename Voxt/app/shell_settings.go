@@ -28,6 +28,7 @@ type settingsForm struct {
 	settingsShortcutsLocalUI
 	settingsTasksLocalUI
 	settingsExperimentalLocalUI
+	settingsSGLiveLocalUI
 	ovStyle overlayForm // settings_overlay.go
 
 	// loginIs is whether macOS opens VoxtNew at login, as last read or
@@ -56,6 +57,8 @@ func settingsSectionIcon(id string) icons.Icon {
 		return icons.Keyboard
 	case "tasks":
 		return tasksIcon
+	case "sglive":
+		return sgliveIcon
 	case "appearance":
 		return icons.Pallete2
 	case "privacy":
@@ -297,6 +300,8 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 			shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
 		case "tasks":
 			tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
+		case "sglive":
+			sgliveSection(c, *state.SGLive, actions, &local.Form.settingsSGLiveLocalUI)
 		case "appearance":
 			appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
 			// The overlays' style, its own section until wall 181: the two

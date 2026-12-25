@@ -61,6 +61,9 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 		if section.id == "tasks" && sectionID != "tasks" && (sectionID != "experimental" || state.SGLiveAsk != "") {
 			continue
 		}
+		if section.id == "sglive" && sectionID != "sglive" {
+			continue
+		}
 		knownSections[section.id] = true
 		expectedIDs = append(expectedIDs, section.id)
 	}
@@ -79,7 +82,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
 		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
-		"tasks": state.Tasks != nil, "experimental": state.Experimental != nil, "about": state.About != nil,
+		"tasks": state.Tasks != nil, "sglive": state.SGLive != nil, "experimental": state.Experimental != nil, "about": state.About != nil,
 	}
 	for id, present := range sectionStates {
 		if want := id == sectionID; present != want {
@@ -148,6 +151,7 @@ func checkSettingsFixtureValues(t *testing.T, locale string, fixtures map[string
 	checkSettingsAppearanceFixtures(t, locale, fixtures)
 	checkSettingsShortcutFixtures(t, locale, fixtures)
 	checkSettingsExperimentalFixtures(t, locale, fixtures)
+	checkSGLiveFixtures(t, locale, fixtures)
 	checkSettingsPrivacyFixtures(t, locale, fixtures)
 	checkSettingsStorageFixtures(t, locale, fixtures)
 	checkSettingsAboutFixtures(t, locale, fixtures)
