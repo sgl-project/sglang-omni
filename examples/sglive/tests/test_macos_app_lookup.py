@@ -76,6 +76,21 @@ def apps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Applications:
     return folder
 
 
+def test_feishu_fallback_requires_the_display_name_and_bundle(
+    apps: Applications,
+) -> None:
+    info = {"CFBundleIdentifier": "com.electron.lark"}
+    apps.add("Lark.app", "Lark", info)
+    apps.add("Unrelated.app", "Feishu")
+    assert lookup.find_app_by_display_name("飞书") is None
+    path = apps.add("Work/Lark.app", "Feishu", info)
+    assert lookup.find_app_by_display_name("飞书") == os.path.realpath(path)
+    apps.add("Other/Lark.app", "Feishu", info)
+    assert lookup.find_app_by_display_name("飞书") is None
+    exact = apps.add("飞书.app", "飞书")
+    assert lookup.find_app_by_display_name("飞书") == os.path.realpath(exact)
+
+
 def test_exact_display_name_and_subfolder(apps: Applications) -> None:
     path = apps.add("Utilities/zoom.us.app", "Zoom")
     assert lookup.find_app_by_display_name("zOoM") == os.path.realpath(path)
