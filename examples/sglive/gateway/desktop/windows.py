@@ -1260,6 +1260,15 @@ MOUSE_INTERRUPTS = (
 )
 
 
+# These draw the candidates of the input methods of Windows, outside the program that the user types into.
+INPUT_METHOD_PROGRAMS = {
+    "textinputhost.exe",
+    "chsime.exe",
+    "chtime.exe",
+    "jpnime.exe",
+}
+
+
 def is_user_pointer(event) -> bool:
     """Whether a mouse hook event is the user's: from a device, or a touch or pen contact, not other injected input."""
     return (
@@ -1321,7 +1330,13 @@ def on_physical_input(callback) -> InputListeners:
     def mouse_filter(message: int, data) -> bool:
         if message in MOUSE_INTERRUPTS and is_user_pointer(data):
             if exempt := listeners.exempt_process_ids():
-                is_client = process_at(data.pt.x, data.pt.y) in exempt
+                process_id = process_at(data.pt.x, data.pt.y)
+                # A click on a candidate belongs to the text that the user is typing.
+                is_client = process_id in exempt or (
+                    window_process_id(user32.GetForegroundWindow()) in exempt
+                    and os.path.basename(process_executable(process_id) or "").lower()
+                    in INPUT_METHOD_PROGRAMS
+                )
                 callback(False, is_client)
             else:
                 callback(False)

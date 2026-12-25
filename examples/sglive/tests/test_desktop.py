@@ -1392,6 +1392,36 @@ def test_input_on_the_windows_bar_is_not_a_takeover(
     assert events[-1] == (False,)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    "front, program, is_client",
+    [
+        (42, r"C:\Windows\SystemApps\TextInputHost.exe", True),
+        (42, r"C:\Windows\notepad.exe", False),
+        (42, None, False),
+        # The user types into another program, so this is a takeover.
+        (7, r"C:\Windows\SystemApps\TextInputHost.exe", False),
+    ],
+)
+def test_picking_a_candidate_while_typing_into_the_windows_bar_is_not_a_takeover(
+    monkeypatch: pytest.MonkeyPatch, front: int, program: str | None, is_client: bool
+) -> None:
+    monkeypatch.setattr(windows_desktop, "process_at", lambda x, y: 99)
+    monkeypatch.setattr(windows_desktop, "window_process_id", lambda window: front)
+    monkeypatch.setattr(windows_desktop, "process_executable", lambda pid: program)
+    monkeypatch.setattr(windows_desktop, "user32", Mock())
+    events: list[tuple[bool, ...]] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener"),
+        patch("gateway.desktop.windows.mouse.Listener") as mouse_listener,
+    ):
+        listeners = on_physical_input(lambda *event: events.append(event))
+    listeners.bar = Mock(window_process_id=42)
+    click = mouse_listener.call_args.kwargs["win32_event_filter"]
+    click(0x201, Mock(flags=0, dwExtraInfo=None, pt=Mock(x=0, y=0)))
+    assert events == [(False, is_client)]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
 @pytest.mark.parametrize("is_over_bar", [False, True])
 def test_windows_actions_wait_until_the_bar_lets_them_through(

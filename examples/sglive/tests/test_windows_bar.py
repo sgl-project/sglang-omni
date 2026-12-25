@@ -283,8 +283,12 @@ def test_dragging_the_windows_bar_clicks_nothing_and_stays_on_the_screen(
             bar.handlers[name](event)
 
         pointer("<ButtonPress-1>", x, y)
+        # A shaky click is not a drag, so it leaves the text field open.
+        pointer("<B1-Motion>", x - 1, y)
+        assert not bar.field.close.called
         pointer("<B1-Motion>", x - 30, y - 20)
         assert bar.places[-1] == (left - 30, top - 20)
+        bar.field.close.assert_called_once_with(submit=False)
         pointer("<B1-Motion>", x - 5000, y - 20)
         assert bar.places[-1] == (0, top - 20)
         pointer("<ButtonRelease-1>", x - 5000, y - 20)
@@ -319,8 +323,10 @@ def test_the_text_field_sends_once_and_gives_the_keyboard_back(
     monkeypatch.setattr(bar.module.tkinter, "Toplevel", MagicMock())
     monkeypatch.setattr(bar.module.tkinter, "Entry", Mock(return_value=entry))
     bar.user.GetForegroundWindow.return_value = 500
+    bar.user.GetAncestor.return_value = 600
     field = bar.module.TextField(bar.root, 1.0)
     field.open(question_id, "100x24+0+0")
+    bar.user.GetForegroundWindow.return_value = 600
     field.close(submit=is_submitted)
     # Hiding the field takes its focus, which asks to close it once more.
     field.close(submit=False)
@@ -328,6 +334,22 @@ def test_the_text_field_sends_once_and_gives_the_keyboard_back(
     bar.user.SetForegroundWindow.assert_called_with(500)
     # Text that was not sent is there the next time.
     assert entry.delete.called is (expected["type"] != "bar_command")
+
+
+def test_leaving_the_text_field_for_another_window_keeps_that_window_in_front(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    bar = FakeWindows(monkeypatch, has_field=True)
+    monkeypatch.setattr(bar.module.tkinter, "Toplevel", MagicMock())
+    monkeypatch.setattr(bar.module.tkinter, "Entry", MagicMock())
+    bar.user.GetForegroundWindow.return_value = 500
+    bar.user.GetAncestor.return_value = 600
+    field = bar.module.TextField(bar.root, 1.0)
+    field.open(None, "100x24+0+0")
+    bar.user.GetForegroundWindow.return_value = 700
+    field.close(submit=False)
+    bar.user.SetForegroundWindow.assert_called_once_with(600)
 
 
 @pytest.mark.parametrize("is_macos", [False, True])
