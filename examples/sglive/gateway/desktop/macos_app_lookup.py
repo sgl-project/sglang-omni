@@ -63,6 +63,7 @@ def find_app_by_display_name(name: str) -> str | None:
         manager = Foundation.NSFileManager.defaultManager()
         matches = set()
         agents = set()
+        localized = set()
         try:
             for root in roots:
                 try:
@@ -90,10 +91,11 @@ def find_app_by_display_name(name: str) -> str | None:
                         ):
                             continue
                         display_name = manager.displayNameAtPath_(path)
-                        if (
-                            not display_name
-                            or comparable_app_name(display_name) != requested_name
-                        ):
+                        if not display_name:
+                            continue
+                        shown = comparable_app_name(display_name)
+                        is_feishu = requested_name == "飞书" and shown == "feishu"
+                        if shown != requested_name and not is_feishu:
                             continue
                         bundle = Foundation.NSBundle.bundleWithPath_(path)
                         if not bundle:
@@ -112,6 +114,14 @@ def find_app_by_display_name(name: str) -> str | None:
                             or not os.access(executable, os.X_OK)
                         ):
                             continue
+                        if is_feishu:
+                            if (
+                                not has_no_dock_icon
+                                and info.get("CFBundleIdentifier")
+                                == "com.electron.lark"
+                            ):
+                                localized.add(resolved)
+                            continue
                         # Time Machine, Screenshot and System Information set LSUIElement.
                         (agents if has_no_dock_icon else matches).add(resolved)
         except (OSError, ValueError, UnicodeError):
@@ -120,5 +130,5 @@ def find_app_by_display_name(name: str) -> str | None:
         if time.monotonic() >= deadline:
             return None
         # An app without a Dock icon is opened only when no other app has the name.
-        found = matches or agents
+        found = matches or agents or localized
         return next(iter(found)) if len(found) == 1 else None

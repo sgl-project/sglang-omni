@@ -174,6 +174,20 @@ def test_dictation_start_with_nonbreaking_space_does_not_draft() -> None:
     asyncio.run(run())
 
 
+def test_an_exact_site_command_needs_no_visual_draft() -> None:
+    async def check() -> None:
+        gateway = Gateway()
+        try:
+            planner = listen_ahead.ListenAhead(gateway)
+            await planner.partial("Open GitHub")
+            assert planner.job is None
+            assert planner.can_draft("Open GitHub and search for SGLang")
+        finally:
+            await gateway.http.aclose()
+
+    asyncio.run(check())
+
+
 def test_flag_off_changes_nothing() -> None:
     async def check(session: Session) -> None:
         assert session.gateway.listen_ahead is None

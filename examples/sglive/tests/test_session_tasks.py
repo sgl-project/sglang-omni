@@ -1246,6 +1246,11 @@ def test_instant_matches_exact_chinese_and_english_editing_commands(
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        ("向上翻页。", "PageUp"),
+        ("向下翻页", "PageDown"),
+        ("下一页", None),
+        ("向下翻页然后点击确认", None),
+        ("不要向上翻页", None),
         ("下", "ArrowDown"),
         ("往下一步", "ArrowDown"),
         ("向上一步。", "ArrowUp"),
@@ -1298,6 +1303,7 @@ def test_dictation_mode_runs_english_and_chinese_editing_keys() -> None:
         await say("换行")
         await say("Please undo the last change.")
         await say("Start a new line of work.")
+        await say("向下翻页")
         await say("New line?")
         await say("Stop dictation.")
         assert not gateway.dictating
@@ -1310,6 +1316,7 @@ def test_dictation_mode_runs_english_and_chinese_editing_keys() -> None:
             {"action": "press_key", "key": "Enter"},
             {"action": "type_text", "text": "Please undo the last change."},
             {"action": "type_text", "text": "Start a new line of work."},
+            {"action": "type_text", "text": "向下翻页"},
             {"action": "type_text", "text": "New line?"},
         ]
 
@@ -1478,3 +1485,166 @@ def test_a_desktop_session_is_logged_only_with_dump_dir(
     log = tmp_path / "session.jsonl"
     assert log.exists() == dump
     assert not dump or "白天模式" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "macos,text,name",
+    [
+        (True, "帮我打开微信。", "WeChat"),
+        (True, "打开 Chrome", "Chrome"),
+        (True, "打开 Visual Studio Code。", "Visual Studio Code"),
+        (True, "please open VS Code", "Visual Studio Code"),
+        (True, "打开日历", "Calendar"),
+        (False, "打开谷歌浏览器", "chrome"),
+        (False, "Open Microsoft Edge", "Microsoft Edge"),
+        (False, "打开飞书", "飞书"),
+        (False, "打开日历", None),
+        (True, "打开微信然后发消息", None),
+        (True, "不要打开 Chrome", None),
+        (True, "Open Slack and send a message", None),
+        (True, "打开 GitHub", None),
+    ],
+)
+def test_only_complete_desktop_launches_skip_the_model(
+    monkeypatch: pytest.MonkeyPatch, macos: bool, text: str, name: str | None
+) -> None:
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "MACOS", macos)
+    monkeypatch.setattr(router, "CLIENT", False)
+    assert router.instant(text) == (
+        {"action": "open_app", "name": name} if name else None
+    )
+    assert router.instant(text, dictating=True) is None
+
+
+def test_browser_shortcuts_wait_for_final_and_leave_page_content_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(router, "CLICK_MARK", True)
+
+    async def run() -> None:
+        async with session("<canvas></canvas>") as (gateway, client, page):
+            await page.route(
+                "**/*",
+                lambda route: route.fulfill(
+                    body="<canvas></canvas>", content_type="text/html"
+                ),
+            )
+            final = asyncio.Event()
+            matched = asyncio.Event()
+            original = routing.route_request
+
+            async def observe(*args, **kwargs) -> dict:
+                action = await original(*args, **kwargs)
+                matched.set()
+                return action
+
+            monkeypatch.setattr(routing, "route_request", observe)
+            pending = asyncio.create_task(
+                gateway.route_utterance("打开 GitHub", None, final)
+            )
+            gateway.pending = pending
+            await asyncio.wait_for(matched.wait(), 3)
+            assert page.url == "about:blank"
+            final.set()
+            await pending
+            assert page.url == "https://github.com/"
+            await gateway.executor.mark((12, 15))
+            assert await page.locator("#__sglive_mark").count() == 1
+            await ask(gateway, "清除点击标记")
+            assert await page.locator("#__sglive_mark").count() == 0
+            assert await page.locator("canvas").count() == 1
+
+    asyncio.run(run())
+
+
+def test_browser_site_names_cannot_supply_a_path_or_more_instructions() -> None:
+    assert router.instant("Open YouTube!") == {
+        "action": "goto",
+        "url": "https://www.youtube.com/",
+    }
+    for text in (
+        "打开微信",
+        "打开百度",
+        "Open Baidu",
+        "不要打开 GitHub",
+        "打开 GitHub 并登录",
+        "open github.com.evil",
+        "打开GitHub/org",
+        "清空画布",
+    ):
+        assert router.instant(text) is None
+    for text in ("向上翻页", "打开 GitHub", "open YouTube"):
+        assert router.instant(text, dictating=True) is None
+
+
+def test_page_commands_do_not_move_an_editors_caret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def done(self, client, image, text):
+        yield "done checked\n"
+
+    monkeypatch.setattr(Executor, "deltas", done)
+
+    async def run() -> None:
+        async with session("<textarea>abc</textarea>") as (gateway, client, page):
+            await page.evaluate(
+                "() => { window.keys = []; document.onkeydown = e => keys.push(e.key) }"
+            )
+            await ask(gateway, "向下翻页")
+            await page.focus("textarea")
+            await ask(gateway, "向上翻页")
+            await page.evaluate(
+                "() => { document.body.contentEditable = 'true'; document.body.focus() }"
+            )
+            assert await page.evaluate("document.activeElement === document.body")
+            await ask(gateway, "向下翻页")
+            await page.evaluate(
+                "() => { document.body.removeAttribute('contenteditable'); document.designMode = 'on' }"
+            )
+            await ask(gateway, "向上翻页")
+            assert await page.evaluate("keys") == ["PageDown"]
+            assert [event["route"] for event in client.of("task")] == [
+                "press_key",
+                "look",
+                "look",
+                "look",
+            ]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["focus", "tab", "url", "back"])
+def test_page_key_rechecks_the_page_after_announcement(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    async def run() -> None:
+        async with session("<textarea>draft</textarea>") as (gateway, client, page):
+            other = await page.context.browser.new_page()
+            gateway.tabs.pages.append(other)
+            for tab in (page, other):
+                await tab.evaluate(
+                    "() => { window.keys = []; document.onkeydown = e => keys.push(e.key) }"
+                )
+            broadcast = gateway.broadcast
+
+            async def move(event: dict) -> None:
+                await broadcast(event)
+                if event["type"] == "task":
+                    if change == "focus":
+                        await page.focus("textarea")
+                    elif change == "url":
+                        await page.evaluate("location.hash = 'changed'")
+                    else:
+                        gateway.tabs.select(1)
+                        if change == "back":
+                            gateway.tabs.select(0)
+
+            monkeypatch.setattr(gateway, "broadcast", move)
+            await ask(gateway, "向下翻页")
+            assert client.of("action")[-1]["status"] == "failed"
+            assert not client.of("done")
+            for tab in (page, other):
+                assert await tab.evaluate("keys") == []
+
+    asyncio.run(run())

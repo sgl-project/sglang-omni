@@ -22,7 +22,9 @@ from gateway.router import (
     ENGLISH_SELECT_ALL,
     ENGLISH_UNDO,
     KEYS,
+    PAGE_KEYS,
     instant,
+    is_dictating,
     route_request,
     shortcut_key,
 )
@@ -54,9 +56,14 @@ from gateway.session.speech import VAD_EARLY_S
 from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
 
 logger = logging.getLogger(__name__)
 
+PAGE_CAN_SCROLL = (
+    "document.designMode !== 'on' && !document.activeElement?.isContentEditable && "
+    "(document.activeElement === document.body || document.activeElement === document.documentElement)"
+)
 CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
@@ -759,6 +766,18 @@ class Routing:
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
             is_busy = self.task is not None and not self.task.done()
+            recent = self.memory.recent_lines()
+            shortcut = instant(text, dictating=is_same_window and is_dictating(recent))
+            browser_target = (
+                (page, page.url, self.tabs.generation)
+                if shortcut
+                and not DESKTOP
+                and (
+                    shortcut.get("key") in PAGE_KEYS.values()
+                    or shortcut["action"] in ("goto", "clear_click_marker")
+                )
+                else None
+            )
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -766,8 +785,8 @@ class Routing:
                 SPECULATE
                 and not CLIENT
                 and progress is None
-                and instant(text) is None
                 and not is_busy
+                and shortcut is None
             ):
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
                 # adoption too, so a discarded run leaves no trace in the memory or the client.
@@ -791,8 +810,8 @@ class Routing:
                     EXECUTOR_URL,
                     EXECUTOR_MODEL,
                     text,
-                    self.memory.recent_lines(),
-                    await self.tabs.describe(),
+                    recent,
+                    "" if shortcut else await self.tabs.describe(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
                     is_same_window,
@@ -802,7 +821,10 @@ class Routing:
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if self.listen_ahead and progress is None:
+                    if self.listen_ahead and shortcut:
+                        self.listen_ahead.reset()
+                        route = await routing
+                    elif self.listen_ahead and progress is None:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
@@ -881,6 +903,17 @@ class Routing:
                         from_text=from_text,
                     )
                     return
+                if (
+                    route.get("key") in PAGE_KEYS.values()
+                    and text.strip().rstrip("。.!！ ") in PAGE_KEYS
+                ):
+                    # note (Ruilin Gao): PageDown in a focused editor can move the caret instead of scrolling the page.
+                    if MACOS and page.is_text_field(self.input_focus):
+                        route = {"action": "look"}
+                    elif not DESKTOP and not await page.evaluate(PAGE_CAN_SCROLL):
+                        route = {"action": "look"}
+                    if self.pending is not asyncio.current_task():
+                        return
                 look = route["action"] == "look"
                 # A step planned on a window that is no longer in front would be cancelled; plan again instead.
                 if run and DESKTOP and self.tabs.page.foreground() != planned_on:
@@ -953,7 +986,7 @@ class Routing:
                             {"type": "ignored", "text": text, "terminal": True}
                         )
                 else:
-                    await self.fast(route, route_ms)
+                    await self.fast(route, route_ms, browser_target=browser_target)
             finally:
                 if run:
                     if not run.done():
@@ -964,21 +997,25 @@ class Routing:
     def look_task(self, text: str) -> str:
         # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
         entries = self.memory.lines()
-        self.record("context_characters", len("\n".join(entries)))
+        session = "\n".join(entries)
+        self.record("context_characters", len(session))
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
         said = [entry for entry in entries if entry.startswith("User")]
-        heard = [name for name in names if name in "\n".join([*said, text])]
+        spoken = "\n".join([*said, text])
+        heard = [name for name in names if name in spoken]
         examples = VOCABULARY
         if heard:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        return f'{self.look_head()}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(entries)})'
+        return f'{self.look_head(session)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {self.revision_note(entries)})'
 
-    def look_head(self) -> str:
-        """The part of look_task that is known before the user has said anything."""
-        return f'Session so far:\n{self.session_text()}\nThe user now says: "'
+    def look_head(self, session: str | None = None) -> str:
+        """The session prefix shared by speech prefill and the first visual step."""
+        if session is None:
+            session = self.session_text()
+        return f'Session so far:\n{session or "(nothing yet)"}\nThe user now says: "'
 
     def session_text(self) -> str:
         return "\n".join(self.memory.lines()) or "(nothing yet)"
@@ -1128,7 +1165,13 @@ class Routing:
             # The window is unknown when a client types the words.
             return typed is not None and typed == current
 
-    async def fast(self, action: dict, route_ms: float) -> None:
+    async def fast(
+        self,
+        action: dict,
+        route_ms: float,
+        *,
+        browser_target: tuple[Page, str, int] | None = None,
+    ) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
@@ -1148,6 +1191,20 @@ class Routing:
         started = time.perf_counter()
         result = {"status": "succeeded"}
         try:
+            if browser_target is not None:
+                # A field or a different tab can take focus while the action is announced.
+                if kind == "press_key" and not await page.evaluate(PAGE_CAN_SCROLL):
+                    raise PlaywrightError("Focus changed before the page key was ready")
+                if page is not self.tabs.page or browser_target != (
+                    page,
+                    page.url,
+                    self.tabs.generation,
+                ):
+                    raise PlaywrightError(
+                        "The page changed before the command was ready"
+                    )
+                if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
+                    return
             if CLIENT:
                 outcome, message = await self.act_on_client(action)
                 if outcome == "declined":
@@ -1164,6 +1221,12 @@ class Routing:
             elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
                     return
+                if (
+                    kind == "press_key"
+                    and action["key"] in PAGE_KEYS.values()
+                    and page.is_text_field(page.focus(target))
+                ):
+                    raise PlaywrightError("Focus changed before the page key was ready")
                 try:
                     await page.act(
                         target,
@@ -1186,6 +1249,15 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
+            elif kind in ("goto", "clear_click_marker"):
+                if self.request_target != (page, page.url):
+                    raise PlaywrightError(
+                        "The page changed before the command was ready"
+                    )
+                if kind == "goto":
+                    await self.executor.execute(action)
+                else:
+                    await self.executor.mark(None)
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(

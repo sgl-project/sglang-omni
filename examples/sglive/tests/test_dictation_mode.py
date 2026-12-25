@@ -206,6 +206,7 @@ def test_dictated_words_that_mention_dictation_are_typed(
 @pytest.mark.parametrize(
     ("is_dictating", "texts", "modes"),
     [
+        (False, ["Start dictation.", "Open GitHub", "Stop dictation."], [True, False]),
         (False, ["Start dictation.", "Buy milk.", "Stop dictation."], [True, False]),
         (False, ["开始听写", "记录一下明天开会。", "结束听写"], [True, False]),
     ],
