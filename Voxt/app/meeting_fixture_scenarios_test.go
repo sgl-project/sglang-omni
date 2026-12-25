@@ -43,6 +43,7 @@ type meetingFixtureScenario struct {
 	dictionary                 dictionaryViewStateInput
 	notes                      notesViewStateInput
 	snippets                   snippetsFixtureInput
+	sglivePage                 sgliveFixture
 	remote                     remotePageStateInput
 	remoteCards                remoteCardsStateInput
 	remoteDialog               *remoteDialogStateInput
@@ -250,6 +251,7 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 
 	scenarios = append(scenarios, dictionaryFixtureScenarios()...)
 	scenarios = append(scenarios, snippetsFixtureScenarios()...)
+	scenarios = append(scenarios, sglivePageFixtureScenarios()...)
 	scenarios = append(scenarios, remoteFixtureScenarios()...)
 	scenarios = append(scenarios, modelsFixtureScenarios()...)
 	scenarios = append(scenarios, featureFixtureScenarios()...)

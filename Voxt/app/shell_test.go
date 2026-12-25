@@ -82,7 +82,8 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if got := a.router.Path(); got != "/home" {
 		t.Fatalf("starts at %s", got)
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
+	shipSGLive(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn, s.Features.SGLive.On = true, true })
 	// Every page of the sidebar shows (no card under the list: 520 tall,
 	// the list then scrolls).
 	frames(tt)
@@ -558,18 +559,22 @@ func TestModelsMovedToSettings(t *testing.T) {
 }
 
 // TestPrivacyNamesSpeechServices: a remote speech service gets the
-// recordings, so the microphone prompts (the app's and the
-// helper's) say so instead of "the audio never leaves the Mac".
+// recordings, so the microphone prompts (the app's in both languages and the
+// helper's) say so instead of "the audio never leaves the Mac". They name
+// SGLive too, whose microphone stays on.
 func TestPrivacyNamesSpeechServices(t *testing.T) {
-	for file, next := range map[string]int{"mygo.json": 0, "helper/Support/Info.plist": 1} {
+	for file, prompt := range map[string]struct {
+		next    int
+		service string
+	}{"mygo.json": {0, "speech service"}, "helper/Support/Info.plist": {1, "speech service"}, "resources/darwin/zh-Hans.lproj/InfoPlist.strings": {0, "语音服务"}} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.Split(string(b), "\n")
 		i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "NSMicrophoneUsageDescription") })
-		if i < 0 || i+next >= len(lines) || !strings.Contains(lines[i+next], "speech service") {
-			t.Errorf("%s: the microphone prompt does not name the speech service", file)
+		if i += prompt.next; i < prompt.next || i >= len(lines) || !strings.Contains(lines[i], prompt.service) || !strings.Contains(lines[i], "SGLive") {
+			t.Errorf("%s: the microphone prompt does not name the speech service and SGLive", file)
 		}
 	}
 }

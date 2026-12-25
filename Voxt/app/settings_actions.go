@@ -89,6 +89,19 @@ type settingsTasksActions interface {
 	showTaskBackups(versions bool)
 }
 
+type settingsSGLiveActions interface {
+	keyActions
+	privacyActions
+	navigate(path string)
+	setSGLiveOn(on bool)
+	setSGLiveModel(code string)
+	retryPictureCheck()
+	allowSGLiveScreen()
+	allowSGLiveHearing()
+	openSGLiveBar()
+	closeSGLive()
+}
+
 type settingsExperimentalActions interface {
 	navigate(path string)
 	setSessionsOn(on bool)

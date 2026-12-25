@@ -13,6 +13,7 @@ type settingsDialogActions interface {
 	featureActions
 	notesActions
 	settingsMeetingActions
+	settingsSGLiveActions
 	settingsAppearanceActions
 	settingsPrivacyActions
 	settingsStorageActions

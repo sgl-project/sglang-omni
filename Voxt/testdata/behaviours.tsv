@@ -282,10 +282,40 @@ Main window: only a page opened from another has a way back in its top bar, to w
 Tasks on the screen through an SGLive gateway (experiment)	L	TestSGLiveSpokenRequest	The real desktop and a real model are not checked
 Tasks on the screen through an SGLive gateway (experiment)	L	TestTaskToldOther	none
 Tasks on the screen through an SGLive gateway (experiment)	L	TestSGLiveSettingsSection	Voxt cannot read the permissions of the app that runs the gateway, and the page does not know whether the gateway leaves the screen to Voxt
+SGLive inside Voxt: its section in Settings, only if this Voxt contains it, and a switch that opens nothing	L	TestSGLiveSwitch	SGLive itself is not started
+Models for SGLive: every preset model of a service that it can use, apart from the clean-up model	L	TestSGLiveModelList	none
+Check with a test picture whether a model for SGLive can see	L	TestSight	No real service was asked
+Check with a test picture whether a model for SGLive can see	L	TestSGLiveModelCheck	No real service was asked
+Two consents before SGLive opens, for the model and for an online speech service; another model, service or address asks again	L	TestSGLiveConsents	none
+Open button and state of SGLive in Settings, and what to do first	L	TestSGLiveOpenButton	SGLive itself is not started, and no real permission was read
+Shortcut of SGLive in Settings, with the conflict check	L	TestSGLiveShortcutSetting	The key press itself is not checked here
 Memory of SGLive: each task card has its own	L	TestSGLiveConversationOfACard	An older gateway has one memory for all cards
+SGLive's page in the sidebar, the rail and the palette, only while SGLive is on; turning it off leaves the page	L	TestSGLivePageShows	none
+One click on SGLive's page opens its bar with the microphone on, also after a failure or a wait for a permission, and the same button closes it; the second click of a double click does nothing	L	TestSGLivePageOpens	The real gateway and its bar are not checked
+SGLive's page says what is missing, and its button leads to where it is solved	L	TestSGLivePageSetup	none
+SGLive's page after a failure: open again, or go to what was wrong	L	TestSGLivePageAfterAFailure	No real service was asked
 Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked
 Dialogs in which macOS asks for a permission, a password or the keychain: SGLive neither looks nor acts, and the card says why	L	TestSGLiveLeavesSystemDialogsToTheUser	No real dialog of macOS was opened; its processes are known by bundle id
 Buttons of a checkout page for an SGLive gateway: each asks first, except one that leaves the page	L	TestSGLiveClicksHere	The page addresses of real browsers are not checked
+The SGLive in Voxt: the shortcut opens its bar with the microphone on, then turns the microphone off and on	L	TestSGLiveBarShortcut	The real gateway, its bar and a real key are not checked
+The SGLive in Voxt: nothing but the shortcut and the bar opens the microphone, also not a start after a failure	L	TestSGLiveMicStaysOff	Sleep of the Mac is not checked
+The SGLive in Voxt: starts nothing without a model, a recognizer, a consent or a permission, and says what is missing	L	TestSGLiveNeeds	The permission dialogs of macOS are not checked
+The SGLive in Voxt: asks for one missing permission after the other, names it, and goes on by itself	L	TestSGLiveAsksForOnePermission	The permission dialogs of macOS are not checked
+The SGLive in Voxt: Esc stops its task also when Voxt swallows it	L	TestSGLiveEscape	The order of the real event taps is not checked
+The SGLive in Voxt: what the user types in its bar is for the bar, also C and Return beside a card that waits to replace a selection	L	TestSGLiveTypingBesideACard	The real bar and real keys are not checked
+The SGLive in Voxt: after a microphone that did not open, the next press asks again	L	TestSGLiveMicDoesNotOpen	A real microphone is not checked
+The SGLive in Voxt: quitting does not wait for a question of the Keychain	L	TestSGLiveQuitsWhileTheKeychainAsks	The real Keychain is not checked
+The SGLive in Voxt: utterances go to the recognizer of Transcribe and leave nothing in the history	L	TestSGLiveHears	Measured by hand with Qwen3-ASR 1.7B
+The SGLive in Voxt: a model that cannot work closes the bar with one sentence, and a failure that may pass does not	L	TestSGLiveModelCannotWork	No real service was asked
+The SGLive in Voxt: a check that ends after the bar closed changes nothing	L	TestSGLiveCheckComesLate	none
+The SGLive in Voxt: an online recognizer that cannot work closes the bar with one sentence	L	TestSGLiveSpeechServiceCannotWork	No real service was asked
+The SGLive in Voxt: a speech model that does not load closes the bar with one sentence	L	TestSGLiveSpeechModelDoesNotLoad	No real model was broken
+The SGLive in Voxt: an utterance that is not recognized gets a notice, once for each open bar	L	TestSGLiveSpeechFailsLater	The Chinese sentence of the bar is checked in examples/sglive
+The SGLive in Voxt: hears nothing while Voxt records the microphone	L	TestSGLiveHeldByADictation	A note, a task and a try use the same microphone and are not checked one by one
+The SGLive in Voxt: hears nothing while a meeting, subtitles or a voice memo record the microphone	L	TestSGLiveHeldByAMeeting	none
+The SGLive in Voxt: hears nothing of a recording that Tab makes another feature's, and its shortcut switches nothing	L	TestSGLiveHeldWhileFeaturesSwitch	The keys that SGLive types are checked in the helper's HotkeyInjectedTests
+The SGLive in Voxt: its shortcut does nothing while a shortcut is recorded	L	TestSGLiveWhileAShortcutIsRecorded	none
+The SGLive in Voxt: its notices show in the voice panel, but never in place of a recording	L	TestSGLiveInTheVoicePanel	none
 Context for one meeting, written before or after it	L	TestMeetingSendsOwnContext	none
 Context for one meeting, written before or after it	L	TestNextMeetingContextMovesIntoTheMeeting	none
 Context for one meeting, written before or after it	L	TestMeetingContextFields	none

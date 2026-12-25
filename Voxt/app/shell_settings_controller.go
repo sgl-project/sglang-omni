@@ -142,6 +142,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		a.buildTrayMenu()        // the shortcuts it shows
 		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
 	}
+	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
 	}
@@ -329,6 +330,10 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "shortcuts"
 		section := a.shortcutsSettingsModel()
 		state.Shortcuts = &section
+	case "sglive":
+		a.lastSettings = "sglive"
+		section := a.sgliveSettingsModel()
+		state.SGLive = &section
 	case "appearance":
 		a.lastSettings = "appearance"
 		section := a.appearanceSettingsModel()

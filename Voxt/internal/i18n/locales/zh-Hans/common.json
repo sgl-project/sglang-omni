@@ -588,5 +588,11 @@
   "Stop and save": "停止并保存",
   "Continue recording": "继续录音",
   "Reset position": "重置位置",
-  "Add a word to Dictionary…": "把词加进词典…"
+  "Add an AI service…": "添加 AI 服务…",
+  "Model": "模型",
+  "Open SGLive": "打开 SGLive",
+  "Close SGLive": "关闭 SGLive",
+  "Add a word to Dictionary…": "把词加进词典…",
+  "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并打开麦克风；SGLive 已打开时，用来开关麦克风",
+  "SGLive settings": "SGLive 设置"
 }

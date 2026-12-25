@@ -305,6 +305,7 @@ def test_the_bar_follows_the_system_language_without_a_page(
             await asyncio.sleep(0)
             send.assert_called_once_with({"type": "language", "language": language})
             assert client.call_args.kwargs == {"chinese": language == "zh"}
+            assert gw.chinese == (language == "zh")
 
     asyncio.run(run())
 

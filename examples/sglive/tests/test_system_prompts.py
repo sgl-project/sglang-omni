@@ -14,7 +14,7 @@ from gateway.desktop.system_prompts import (
     windows_system_asks,
 )
 from gateway.executor import browser, checks, executor
-from gateway.session import routing
+from gateway.session import failures
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -220,7 +220,7 @@ def test_the_task_ends_and_says_why(
     with pytest.raises(PlaywrightError) as error:
         asyncio.run(run.run("Save"))
     assert str(error.value) == SYSTEM_PROMPT_MESSAGE
-    assert routing.error_code(error.value) == "screen"
+    assert failures.error_code(error.value) == "screen"
     assert asked == []
 
 
@@ -476,7 +476,7 @@ def test_windows_task_ends_and_says_why(
     with pytest.raises(PlaywrightError) as error:
         asyncio.run(run.run("Save"))
     assert str(error.value) == WINDOWS_SYSTEM_PROMPT_MESSAGE
-    assert routing.error_code(error.value) == "screen"
+    assert failures.error_code(error.value) == "screen"
     assert asked == []
 
 

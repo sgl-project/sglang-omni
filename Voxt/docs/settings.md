@@ -247,6 +247,16 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.taskAsk` | bool | `true` | Lab → Tasks → Ask before changing other files. dsh requests approval to write or edit a file outside the task folder (except temporary folders). For an outside move, rename or deletion, review the exact command before approving it. A shell approval covers the entire command. This setting does not block reading or network access. Off, it asks for nothing: it can change or delete anything the account can |
 | `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and which model receives what it reads. Changing the task model resets this acknowledgement. No task is sent before acknowledgement. |
 | `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
+| `features.sglive.on` | bool | absent (`false`) | Settings → SGLive. The section shows only if this Voxt contains SGLive. Turning it on opens nothing and leaves the microphone off. |
+| `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on, then turns the microphone on and off. |
+| `features.sglive.model.provider` | string | absent (none chosen) | Settings → SGLive → Model. The menu has every preset model of each service that is ready, except ChatGPT sign-in, services that use the Responses or Messages format, and a plain http address of another computer. Voxt first sends the service one small test picture, and uses the model only if it names the two colours. It sends the picture again each time SGLive opens. The choice does not change the model for text clean-up. |
+| `features.sglive.model.baseURL` | string | absent | The address of that service. Use HTTPS or a server on this Mac. If the address of the service changes, choose the model again. |
+| `features.sglive.model.model` | string | absent | The model ID |
+| `features.sglive.toldModel.provider` | string | absent | Set by Allow under What SGLive sends to the model. SGLive does not open while this field and the next two differ from `features.sglive.model`. |
+| `features.sglive.toldModel.baseURL` | string | absent | The address that the user allowed |
+| `features.sglive.toldModel.model` | string | absent | The model that the user allowed |
+| `features.sglive.toldRecognizer` | string | absent | Set by Allow under What SGLive sends to the speech service, which shows only if the speech model of Transcribe is an online service. Another service or address asks again. |
+| `features.sglive.toldRecognizerAddress` | string | absent | The address of that speech service |
 | `features.strictShortcuts` | bool | `false` | In this file only: Lab lists it once changed, and puts it back. Only the starting feature's shortcut stops a recording |
 | `features.returnFinishes` | bool | `true` | In this file only: Lab lists it once changed, and puts it back. While Voxt records, Return ends the recording and is not typed into your app: it stops a Transcribe, Translate, Rewrite or Tasks recording (not a note's). A task waits for you to check the transcript and press Return again to send; off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
 
@@ -256,7 +266,7 @@ Voxt saves previous versions for built-in edits and writes in the backed-up fold
 
 Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Lab → Experiments → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
 
-A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Ask, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts.
+A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Ask, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 

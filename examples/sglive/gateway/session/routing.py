@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from copy import deepcopy
 
@@ -26,6 +25,7 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
+from gateway.session.failures import error_code, failure_log_line, failure_sentence
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
 from gateway.session.memory import EventKind
@@ -54,26 +54,16 @@ from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
+logger = logging.getLogger(__name__)
+
 CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
-# The words of Playwright and of the two desktop backends for a key they do not have.
-UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
-
-
-def error_code(error: Exception) -> str:
-    """What failed, for a client that shows its own words instead of the message."""
-    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
-        return "model"
-    elif isinstance(error, PlaywrightError) and not UNKNOWN_KEY.search(str(error)):
-        return "screen"
-    else:
-        return "internal"
 
 
 class Routing:
@@ -535,6 +525,7 @@ class Routing:
         request_id: str | None = None,
     ) -> None:
         REQUEST_ID.set(request_id)
+        is_recognizing = isinstance(utterance, bytes)
         try:
             from_text = isinstance(utterance, str)
             if not from_text and self.checking_stop:
@@ -586,6 +577,7 @@ class Routing:
                     pass
             else:
                 text = utterance
+            is_recognizing = False
             if text and self.pending is asyncio.current_task():
                 await self.route_utterance(
                     text,
@@ -616,10 +608,15 @@ class Routing:
                 if self.pending is not asyncio.current_task():
                     return
                 await final.wait()
+            if settings.supervised and settings.native_client:
+                logger.warning(failure_log_line(exc))
+                message = failure_sentence(exc, is_recognizing, self.chinese)
+            else:
+                message = f"{type(exc).__name__}: {exc}"
             await self.broadcast(
                 {
                     "type": "error",
-                    "message": f"{type(exc).__name__}: {exc}",
+                    "message": message,
                     "code": error_code(exc),
                     "terminal": (
                         self.task is asyncio.current_task()

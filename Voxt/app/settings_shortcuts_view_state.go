@@ -67,9 +67,9 @@ func buildSettingsShortcutsViewState(translator *i18n.Translator, input settings
 		ReturnFinishes:         input.Features.ReturnFinishes,
 		Preset:                 buildShortcutPresetPickerViewState(translator, input.Features, input.AccessibilityInstalled, false),
 	}
-	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.PasteLast, hotkey.CancelID) {
+	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.PasteLast, hotkey.CancelID) {
 		if feature == hotkey.Note && input.Features.IsHidden(settings.HideNotes) || feature == hotkey.Meeting && input.Features.IsHidden(settings.HideMeetings) ||
-			feature == hotkey.Task && !input.Features.TasksOn {
+			feature == hotkey.Task && !input.Features.TasksOn || feature == hotkey.SGLive && !input.Features.SGLive.On {
 			continue
 		}
 		bindings := hotkey.HotkeysOf(input.Features, feature)

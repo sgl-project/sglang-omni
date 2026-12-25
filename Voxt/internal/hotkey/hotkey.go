@@ -295,6 +295,9 @@ const (
 	Note = "note"
 	// Task is Features.Task's: its text waits on the Tasks page.
 	Task = "task"
+	// SGLive is Features.SGLive.Shortcut's: it opens SGLive's bar, then turns
+	// its microphone on and off.
+	SGLive = "sglive"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a
@@ -439,6 +442,9 @@ func Build(f settings.Features, enabled []string) Plan {
 		for i, h := range f.Meeting.Hotkeys {
 			add(ID(Meeting, i), h, Behavior(h.Trigger))
 		}
+	}
+	if f.SGLive.On && f.SGLive.Shortcut.Keys != "" { // last: every other feature keeps its keys
+		add(SGLive, f.SGLive.Shortcut, proto.BehaviorTap)
 	}
 	if slices.Contains(enabled, FinishID) {
 		c, _ := Parse("Return")

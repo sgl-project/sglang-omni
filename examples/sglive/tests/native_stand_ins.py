@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 FOLDER = Path(os.environ["STAND_INS"])
 MODES = os.environ.get("STAND_IN_MODES", "").split()
@@ -136,6 +137,8 @@ def replace_the_mac() -> None:
     macos_input.post = lambda event: log("events", str(Q.CGEventGetType(event)))
     native_client.NativeDesktopClient.microphone_executable = microphone_executable
     server.InputMonitor, server.DesktopPage = Monitor, Page
+    locale = SimpleNamespace(preferredLanguages=lambda: ["zh-Hans-US"])
+    server.Foundation = SimpleNamespace(NSLocale=locale)
     bar_control.BAR_MODULE = "tests.native_stand_ins"
     if "requests-are-routed" not in MODES:
         Gateway.start_text, Gateway.route_utterance = start_text, route_utterance

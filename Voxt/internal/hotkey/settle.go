@@ -7,8 +7,9 @@ import (
 )
 
 // bound are the ids with keys, the ones that keep them first: two of them
-// never have the same (Settle, TakenBy).
-var bound = append([]string{Transcribe, Translate, Rewrite, Note, Meeting, Task, PasteLast, CancelID}, Sessions...)
+// never have the same (Settle, TakenBy). SGLive is last: turning it on
+// takes no other feature's keys.
+var bound = slices.Concat([]string{Transcribe, Translate, Rewrite, Note, Meeting, Task, PasteLast, CancelID}, Sessions, []string{SGLive})
 
 // SetKeys gives feature's index-th shortcut keys, "" for none; a new one is
 // tapped. It replaces the slice it changes, so that a copy of f keeps the
@@ -35,6 +36,9 @@ func SetKeys(f *settings.Features, feature string, index int, keys string) {
 		return
 	case Task:
 		one(&f.Task)
+		return
+	case SGLive:
+		one(&f.SGLive.Shortcut)
 		return
 	case PasteLast:
 		one(&f.PasteLast)

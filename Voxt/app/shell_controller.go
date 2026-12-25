@@ -190,7 +190,7 @@ func (a *app) navigate(path string) {
 	if path == "/settings" || path == "/settings/" {
 		path = "/settings/" + a.lastSettings
 	}
-	if !a.prefs.Features.TasksOn && (path == tasksPath || path == labTasksPath) {
+	if !a.prefs.Features.TasksOn && (path == tasksPath || path == labTasksPath) || path == sglivePath && a.pageHidden(path) {
 		path = "/home"
 	}
 	if rest, ok := strings.CutPrefix(path, "/settings/"); ok && rest != "" {

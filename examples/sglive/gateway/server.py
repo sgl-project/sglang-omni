@@ -161,6 +161,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 # note (Haoling Pu): a page chooses the language itself; without one, the texts follow macOS.
                 system_language = Foundation.NSLocale.preferredLanguages()[0]
                 chinese = system_language.startswith("zh")
+                gateway.chinese = chinese
                 if gateway.bar:
                     gateway.bar.send(
                         {"type": "language", "language": "zh" if chinese else "en"}
