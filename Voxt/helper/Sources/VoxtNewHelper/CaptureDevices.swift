@@ -117,6 +117,31 @@ func findDevice(uid: String) -> AudioObjectID? {
     inputDeviceIDs().all.first { stringProperty($0, kAudioDevicePropertyDeviceUID) == uid }
 }
 
+func isBluetoothDevice(_ device: AudioObjectID) -> Bool {
+    var transport = UInt32(0)
+    return property(device, kAudioDevicePropertyTransportType, &transport) && transportName(transport) == "bluetooth"
+}
+
+func nominalSampleRate(_ device: AudioObjectID) -> Double {
+    var rate = 0.0
+    return property(device, kAudioDevicePropertyNominalSampleRate, &rate) ? rate : 0
+}
+
+// The default engine can open call audio on both Bluetooth devices and deliver silence.
+func trySplitBluetoothInput(_ device: AudioObjectID, chosenUID: String?, defaultInput: AudioObjectID,
+                            restarting: Bool, isBluetooth: (AudioObjectID) -> Bool = isBluetoothDevice,
+                            sampleRate: (AudioObjectID) -> Double = nominalSampleRate,
+                            output: () -> (id: AudioObjectID, uid: String)? = defaultOutput,
+                            start: () -> Bool) -> Bool {
+    guard !restarting, device == defaultInput, let chosenUID, chosenUID.hasSuffix(":input"), isBluetooth(device),
+          (8000..<InputHold.minimumRate).contains(sampleRate(device)),
+          let speaker = output(), speaker.id != device, isBluetooth(speaker.id),
+          speaker.uid.hasSuffix(":output") else { return false }
+    let source = chosenUID.dropLast(":input".count)
+    let sink = speaker.uid.dropLast(":output".count)
+    return !source.isEmpty && !sink.isEmpty && source != sink && start()
+}
+
 func deviceName(_ id: AudioObjectID) -> String {
     stringProperty(id, kAudioObjectPropertyName) ?? stringProperty(id, kAudioDevicePropertyDeviceUID) ?? "input \(id)"
 }

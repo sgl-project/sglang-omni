@@ -4,6 +4,41 @@ import VoxtNewHelperKit
 import XCTest
 
 final class CaptureStartTests: XCTestCase {
+    func testSplitBluetoothInputStartsDirectly() {
+        var attempts = 0
+        func direct(_ input: String? = "mic:input", output: String? = "speaker:output",
+                    defaultInput: UInt32 = 1, outputID: UInt32 = 2, rate: Double = 16000,
+                    bluetooth: Set<UInt32> = [1, 2], restarting: Bool = false, starts: Bool = true) -> Bool {
+            trySplitBluetoothInput(1, chosenUID: input, defaultInput: defaultInput, restarting: restarting,
+                                   isBluetooth: bluetooth.contains, sampleRate: { _ in rate },
+                                   output: { output.map { (outputID, $0) } }) {
+                attempts += 1
+                return starts
+            }
+        }
+        XCTAssertTrue(direct())
+        XCTAssertFalse(direct(starts: false), "An IOProc that cannot start must allow engine fallback")
+        XCTAssertFalse(direct(restarting: true), "A silent direct read must allow engine recovery")
+        XCTAssertEqual(attempts, 2)
+        XCTAssertFalse(direct(defaultInput: 3))
+        XCTAssertFalse(direct(outputID: 1))
+        XCTAssertFalse(direct(output: nil))
+        XCTAssertFalse(direct(":input"))
+        XCTAssertTrue(direct(rate: 8000))
+        XCTAssertFalse(direct("unknown"))
+        XCTAssertFalse(direct(output: ":output"))
+        XCTAssertFalse(direct(rate: 7999))
+        XCTAssertFalse(direct(rate: .nan))
+        XCTAssertFalse(direct(nil), "Keep following the system default")
+        XCTAssertFalse(direct(output: "mic:output"), "One headset can expose two device IDs")
+        XCTAssertFalse(direct(output: "unknown"))
+        XCTAssertFalse(direct(rate: 0))
+        XCTAssertFalse(direct(rate: 44100))
+        XCTAssertFalse(direct(bluetooth: [1]))
+        XCTAssertFalse(direct(bluetooth: [2]))
+        XCTAssertEqual(attempts, 3)
+    }
+
     func testActiveRecordingFallsBackInOrder() throws {
         let run = CaptureRun(out: Writer(handle: .nullDevice), job: "fallback",
                              params: CaptureParams(devices: ["", "AirPods", "USB"]), system: false,
