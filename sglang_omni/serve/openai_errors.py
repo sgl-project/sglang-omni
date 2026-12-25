@@ -29,6 +29,7 @@ _BAD_REQUEST_MARKERS = (
     "requires at least two valid mel frames",
     "must contain exactly one <|audio|> token",
     "could not decode the uploaded audio",
+    "Audio input contains non-finite samples",
     "use_audio_in_video requires every video in a multi-video request",
     "Embedded audio stream decoded no samples:",
     "Invalid media data while extracting embedded audio from",

@@ -29,6 +29,21 @@ class AudioTooLongError(ValueError):
     """Audio longer than the caller's maximum duration."""
 
 
+NONFINITE_AUDIO_ERROR_MESSAGE = "Audio input contains non-finite samples"
+
+
+class NonFiniteAudioError(ValueError):
+    """Audio waveform containing NaN or infinite samples."""
+
+
+def validate_finite_audio(samples: np.ndarray) -> None:
+    """Reject waveforms containing NaN or infinite samples."""
+    if not np.all(np.isfinite(samples)):
+        raise NonFiniteAudioError(NONFINITE_AUDIO_ERROR_MESSAGE)
+    else:
+        pass
+
+
 def decode_audio_bytes_av(
     data: bytes, max_seconds: float | None = None
 ) -> tuple[npt.NDArray[np.float32], int]:
@@ -79,7 +94,9 @@ def decode_audio_bytes_av(
     else:
         pass
 
-    return np.concatenate(frames), int(sample_rate)
+    waveform = np.concatenate(frames)
+    validate_finite_audio(waveform)
+    return waveform, int(sample_rate)
 
 
 def decode_audio_bytes(
@@ -105,7 +122,9 @@ def decode_audio_bytes(
             else:
                 pass
             audio = sound_file.read(dtype="float32", always_2d=True)
-            return audio.mean(axis=1), int(sound_file.samplerate)
+            waveform = audio.mean(axis=1)
+            validate_finite_audio(waveform)
+            return waveform, int(sound_file.samplerate)
         else:
             pass
     # note (ratish): libsndfile reads the frames a header states; a writer that could not
@@ -224,7 +243,9 @@ def parse_wav_bytes(
     else:
         pass
 
-    return audio.astype(np.float32, copy=False), int(sample_rate)
+    waveform = audio.astype(np.float32, copy=False)
+    validate_finite_audio(waveform)
+    return waveform, int(sample_rate)
 
 
 def resample_linear(
@@ -346,6 +367,15 @@ async def ensure_audio_list_async(
                     normalized.append(load_audio_path(path, target_sr=target_sr))
             else:
                 # note (Teery): Already processed (numpy array, etc.)
+                if isinstance(item, np.ndarray):
+                    validate_finite_audio(item)
+                elif isinstance(item, torch.Tensor):
+                    if not bool(torch.isfinite(item).all()):
+                        raise NonFiniteAudioError(NONFINITE_AUDIO_ERROR_MESSAGE)
+                    else:
+                        pass
+                else:
+                    pass
                 normalized.append(item)
 
         # note (Teery): Wait for all URL fetches to complete

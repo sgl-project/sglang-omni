@@ -15,6 +15,7 @@ import pybase64
 import pytest
 import soundfile as sf
 
+from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.utils import audio
 from sglang_omni.utils.audio import AudioDecodeError, load_audio
 from sglang_omni.utils.g711 import ALAW, MULAW, wrap_g711_as_wav
@@ -429,3 +430,76 @@ def test_models_decode_audio_files_through_the_shared_loader() -> None:
             else:
                 pass
     assert direct_loads == []
+
+
+def encode_float32_wav(samples: np.ndarray, sample_rate: int = 16000) -> bytes:
+    buffer = io.BytesIO()
+    sf.write(
+        buffer,
+        samples.astype(np.float32, copy=False),
+        sample_rate,
+        format="WAV",
+        subtype="FLOAT",
+    )
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("mono", [True, False])
+@pytest.mark.parametrize("nonfinite_sample", [np.nan, np.inf, -np.inf])
+def test_load_audio_rejects_nonfinite_float_wav(
+    mono: bool, nonfinite_sample: float
+) -> None:
+    """Float WAV uploads with NaN or Inf decoded silently through load_audio."""
+    samples = np.zeros(1600, dtype=np.float32)
+    samples[0] = nonfinite_sample
+    wav = encode_float32_wav(samples)
+
+    with pytest.raises(
+        AudioDecodeError, match=r"^Could not decode Test audio input$"
+    ) as raised:
+        load_audio(wav, source_name="Test", mono=mono)
+
+    assert generation_error_status_code(raised.value) == 400
+
+
+def test_load_audio_fast_path_does_not_fall_back_on_nonfinite_wav(monkeypatch) -> None:
+    """try_fast_wav_decode swallowed ValueError from parse_wav_bytes and fell back to torchaudio."""
+    samples = np.zeros(1600, dtype=np.float32)
+    samples[0] = np.nan
+    wav = encode_float32_wav(samples)
+
+    def fail_fallback(*args, **kwargs):
+        raise AssertionError("non-finite WAV must not fall back to torchaudio")
+
+    monkeypatch.setattr(audio, "load_with_torchaudio", fail_fallback)
+
+    with pytest.raises(AudioDecodeError, match=r"^Could not decode Test audio input$"):
+        load_audio(wav, source_name="Test")
+
+
+@pytest.mark.parametrize("mono", [True, False])
+def test_load_audio_accepts_all_zero_float_silence(mono: bool) -> None:
+    """Genuine all-zero float silence must remain accepted."""
+    wav = encode_float32_wav(np.zeros(1600, dtype=np.float32))
+
+    decoded = load_audio(wav, source_name="Test", mono=mono)
+
+    expected_shape = (1600,) if mono else (1, 1600)
+    assert decoded.shape == expected_shape
+    assert np.all(decoded == 0.0)
+
+
+def test_load_audio_rejects_scipy_resample_overflow(monkeypatch) -> None:
+    """Polyphase resampling of float32 max samples can overflow to Inf."""
+    samples = np.full(1024, np.finfo(np.float32).max, dtype=np.float32)
+    wav = encode_float32_wav(samples, sample_rate=48000)
+    monkeypatch.setattr(
+        audio.current_platform, "supports_torchaudio_resample", lambda: False
+    )
+
+    with pytest.raises(
+        AudioDecodeError, match=r"^Could not decode Test audio input$"
+    ) as raised:
+        load_audio(wav, source_name="Test", target_sample_rate=16000)
+
+    assert generation_error_status_code(raised.value) == 400

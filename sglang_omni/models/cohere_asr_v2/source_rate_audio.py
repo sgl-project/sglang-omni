@@ -18,7 +18,7 @@ import xxhash
 from numpy.typing import NDArray
 
 from sglang_omni.models.cohere_asr_v2.resample import resampled_length
-from sglang_omni.preprocessing.audio import parse_wav_bytes
+from sglang_omni.preprocessing.audio import NonFiniteAudioError, parse_wav_bytes
 from sglang_omni.preprocessing.transcription import (
     PreparedAudio,
     police_request_audio,
@@ -70,6 +70,8 @@ def load_audio_at_source_rate(
     if isinstance(source, bytes) and is_riff_wav(source):
         try:
             samples, sample_rate = parse_wav_bytes(source)
+        except NonFiniteAudioError:
+            raise
         except ValueError:
             pass
         else:
