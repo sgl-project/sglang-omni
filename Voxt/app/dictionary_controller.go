@@ -25,7 +25,6 @@ type dictionaryState struct {
 	suggestions     []learn.Suggestion
 	suggestionReads int
 	scanner         *learn.Scanner
-	selPress        *selectionPress
 	// glossaryTerms is the whole dictionary for the feature pages' prompt
 	// preview (feature_prompts.go), read again after each change;
 	// glossaryReads numbers the reads: only the last one lands.

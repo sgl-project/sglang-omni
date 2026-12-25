@@ -118,7 +118,11 @@ type sessionState struct {
 	hotkeyStatusSequence    uint64
 	hotkeyCardIdentity      string
 	hotkeyCardGeneration    uint64
-	carbon                  []string
+	// hotkeyModeIdentity and hotkeyModeGeneration number the sessions Tab
+	// switches (session_switch.go).
+	hotkeyModeIdentity   string
+	hotkeyModeGeneration uint64
+	carbon               []string
 	// hotkeyGen numbers the hotkey.configure requests sent (1 on the
 	// first). The helper applies only a newer one and reports it on the
 	// events it decides under it; hotkeyFired drops the rest.
@@ -148,6 +152,9 @@ type answerCard struct {
 	title      string // Rewrite's answer title ("" for none)
 	target     proto.App
 	taskField  string
+	replace    bool // Insert goes over the selection made in target: its label says Replace (Snapshot.Replace)
+	overAt     *proto.TextRange
+	readOnly   bool   // the selection takes no text: the card's r copies (Snapshot.ReadOnly)
 	inserting  bool   // Insert pastes: the card is hidden meanwhile (Voxt's)
 	msg        string // a line under the text: why Insert, or another language, did not work
 	// why says why the result is in the card and not in place (Insert's
@@ -319,7 +326,8 @@ func (a *app) sessionChanged(s session.Snapshot) {
 	if s.State.Ended() && !was.State.Ended() {
 		a.sessionEnded(s)
 	}
-	if s.State.Live() != was.State.Live() || (s.State == session.Recording) != (was.State == session.Recording) {
+	if s.State.Live() != was.State.Live() || (s.State == session.Recording) != (was.State == session.Recording) ||
+		(s.State == session.Recognizing) != (was.State == session.Recognizing) || s.Kind != was.Kind {
 		a.syncHotkeys()
 	}
 	for _, fn := range a.afterSession { // events.go: the menu bar, the overlay
@@ -391,7 +399,7 @@ func (a *app) sessionEnded(s session.Snapshot) {
 			a.syncHotkeys() // the cancel shortcut closes the card
 		}
 	}
-	a.boxEnded(s)
+	quiet := a.boxEnded(s)
 	back := a.resurface()
 	var copied *sessionNotice
 	if !s.Card && !s.Inserted && s.Delivery != "" && s.Result != "" && s.State == session.Done {
@@ -421,7 +429,7 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		}
 		a.taskHeard(taskSpeech{s.Result, s.Selection, s.Target, s.TaskField, home}, a.tasks.heardFor) // tasks_controller.go: the user checks it first
 	}
-	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) {
+	if p := s.Problem; p != nil && s.State != session.Cancelled && !(s.Card && s.State == session.Failed) && !quiet {
 		text, more, action := sessionProblemText(p)
 		switch {
 		case s.Note && s.Card:

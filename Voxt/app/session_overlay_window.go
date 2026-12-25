@@ -138,10 +138,11 @@ func (a *app) overlayModeNow() overlayMode {
 // pillModeNow is what the session pill's own window shows (wall 116):
 // a card-less session's pill or a notice while the card holds the
 // overlay window. The card's own session (its recording, its streaming
-// answer, whatever its kind) already shows in the card, never here.
+// answer, whatever its kind) already shows in the card, never here; so
+// does a run whose result streams into the card (it flashed beside it).
 func (a *app) pillModeNow(main overlayMode) overlayMode {
 	snapshot := a.sess
-	if live := snapshot.State.Live() && !snapshot.Try; live && main != ovRecording && main != ovWorking && a.leavesCard(snapshot.Kind, false) {
+	if live := snapshot.State.Live() && !snapshot.Try && !snapshot.Card; live && main != ovRecording && main != ovWorking && a.leavesCard(snapshot.Kind, false) {
 		switch {
 		case snapshot.State == session.Delivering || a.taskVoiceOnCard():
 			return ovHidden

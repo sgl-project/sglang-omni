@@ -83,6 +83,9 @@ func TestRewriteCardKeepsOneLayout(t *testing.T) {
 			at    *ui.Rect
 		}{{"Add", &p.add}, {mic, &p.mic}, {"Send", &p.send}, {"Insert", &p.insert}, {"Copy", &p.copy}, {"Close", &p.close}} {
 			r, ok := tt.Find(f.label)
+			if !ok && f.label == "Insert" {
+				r, ok = tt.Find("Replace") // an answer over a selection
+			}
 			if !ok {
 				t.Fatalf("%q is missing from %q", f.label, firstTexts(tt))
 			}

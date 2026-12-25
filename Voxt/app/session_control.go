@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
@@ -119,11 +120,26 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 		// it types into the app in front, the card's own field included.
 		a.closeBox()
 	}
-	// A run without a card leaves the answer card alone: it stays where
-	// it is (wall 116); any other new session sets it aside (#4013), and a try
-	// on a settings page clears it, as before.
-	if len(req.Previous) == 0 && !a.leavesCard(req.Kind, req.Try) {
-		a.setAside(req.Try)
+	// A new session closes the card it does not follow up, and the one
+	// waiting under it: one card at a time (#5577; it used to stay
+	// for a run without a card, wall 116, and come back after one, #4013).
+	// A run without a card keeps the Rewrite box while it waits for its
+	// instruction (nothing answered: walls 158, 177) or while it is
+	// dictated into (VoxtNew in front); a streaming answer in the
+	// background keeps its card; a try without a card leaves it, as before.
+	switch {
+	case len(req.Previous) != 0:
+	case req.Try:
+		if !a.leavesCard(req.Kind, req.Try) {
+			a.setAside(true)
+		}
+	case a.box.open && a.leavesCard(req.Kind, false) && (req.Target.PID == os.Getpid() || !a.boxAnswered()), a.bgVisible() && a.bgSess.State.Live():
+	default:
+		if a.box.open && !req.Box {
+			a.closeBox()
+		}
+		a.under = answerCard{}
+		a.setAside(true) // a try's: nothing waits under the new session
 	}
 	a.notice = nil
 	id, err := a.mgr.Start(req)

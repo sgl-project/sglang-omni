@@ -533,6 +533,54 @@ func CardBindings(generation uint64, cancel *proto.HotkeyBinding) []proto.Hotkey
 	return out
 }
 
+// ModeNext is the binding ID of the key that switches a recording to the
+// next feature (Transcribe, Translate, Rewrite, around): Tab, bound only
+// while a session that can switch records or recognises, so Tab reaches
+// the app in front at any other time. Its id carries the session's
+// generation, as the card's keys do.
+const ModeNext = "mode.next"
+
+// ModeBindings are the switching key as the helper's event tap takes it:
+// bare Tab, swallowed while bound. A bare cancel key on Tab keeps it.
+func ModeBindings(generation uint64, cancel *proto.HotkeyBinding) []proto.HotkeyBinding {
+	b := binding(ModeNext, Chord{Key: "Tab", Code: keyCodes["Tab"], Mods: map[string]string{}}, proto.BehaviorTap)
+	if cancel != nil && len(cancel.Modifiers) == 0 && cancel.Key != nil && *cancel.Key == *b.Key {
+		return nil
+	}
+	b.ID = fmt.Sprintf("%s/%d", ModeNext, generation)
+	return []proto.HotkeyBinding{b}
+}
+
+// ModeAction reads a generation-qualified switching binding id.
+func ModeAction(id string) (generation uint64, ok bool) {
+	rest, found := strings.CutPrefix(id, ModeNext+"/")
+	if !found {
+		return 0, false
+	}
+	generation, err := strconv.ParseUint(rest, 10, 64)
+	if err != nil || generation == 0 {
+		return 0, false
+	}
+	return generation, true
+}
+
+// NextFeature is the feature after current in the switching order
+// (Transcribe, Translate, Rewrite, around), skipping the hidden ones;
+// "" when no other is shown.
+func NextFeature(current string, shown func(feature string) bool) string {
+	at := slices.Index(Features, current)
+	if at < 0 {
+		return ""
+	}
+	for step := 1; step < len(Features); step++ {
+		next := Features[(at+step)%len(Features)]
+		if shown == nil || shown(next) {
+			return next
+		}
+	}
+	return ""
+}
+
 // CardAction reads a generation-qualified card binding id.
 func CardAction(id string) (action string, generation uint64, ok bool) {
 	for _, action := range []string{CardCopy, CardInsert} {

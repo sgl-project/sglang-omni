@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -34,12 +35,16 @@ func TestTranslateSelectionEndToEnd(t *testing.T) {
 		return a.sess.State.Ended()
 	})
 	end := a.sess
-	if end.State != session.Done || end.Result != "早上好，团队。" || !end.Inserted || end.Selection != "Good morning, team." || end.SelectionVia != proto.ViaAX {
+	// The translation waits in the card for Replace.
+	if end.State != session.Done || end.Result != "早上好，团队。" || end.Inserted || end.Delivery != deliver.ReasonReplace || !a.answer.replace ||
+		end.Selection != "Good morning, team." || end.SelectionVia != proto.ViaAX {
 		t.Fatalf("end %+v", end)
 	}
 	if got := fmt.Sprint(states); !strings.Contains(got, "reading composing") || strings.Contains(got, "recording") {
 		t.Errorf("states %s", got)
 	}
+	a.insertAnswer()
+	a.pump("the replace", func() bool { return !a.answer.open })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "早上好，团队。" || p[0].TargetPID != 812 {
 		t.Errorf("pasted %+v", p)
 	}
@@ -215,7 +220,7 @@ func TestTranslateSpeechCard(t *testing.T) {
 }
 
 // TestTranslateFailureRetry: the model fails: the card shows why, with
-// Try again, which translates the selection again and pastes it.
+// Try again, which translates the selection again; its Replace pastes it.
 func TestTranslateFailureRetry(t *testing.T) {
 	chat := &fakeChat{status: 500}
 	set, keys, _ := fileSetup(t, "unused", chat)
@@ -232,9 +237,11 @@ func TestTranslateFailureRetry(t *testing.T) {
 	first := a.sess.ID
 	a.retryAnswer("")
 	a.pump("the retry", func() bool { return a.sess.ID != first && a.sess.State.Ended() })
-	if a.sess.State != session.Done || a.sess.Result != "你好" || !a.sess.Inserted || a.answer.open {
+	if a.sess.State != session.Done || a.sess.Result != "你好" || a.sess.Inserted || !a.answer.open || !a.answer.replace {
 		t.Errorf("retry %+v card %+v", a.sess, a.answer)
 	}
+	a.insertAnswer()
+	a.pump("the replace", func() bool { return !a.answer.open })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "你好" {
 		t.Errorf("pasted %+v", p)
 	}

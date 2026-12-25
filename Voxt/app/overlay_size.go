@@ -40,6 +40,11 @@ func sceneText(name string) ovSized { return ovSized{name, layout.SceneSize, 0, 
 
 func kindTitleText(title string) ovSized { return ovSized{title, 12, 500, 0, ""} }
 
+func pillQuoteText(quote string) ovSized { return ovSized{quote, layout.QuoteSize, 0, 0, ""} }
+
+// quoteChipW is the quote chip's width for its text width w.
+func quoteChipW(w float32) float32 { return min(w+2*layout.QuotePadX, layout.QuoteMaxW) }
+
 func capsuleText(text string) ovSized { return ovSized{text, 11, 600, 0, ""} }
 
 func durationText(text string) ovSized { return ovSized{text: text, size: 12, font: "monospace"} }
@@ -60,6 +65,11 @@ func recordingPillRow(pill *sessionPillViewState, working, showTime bool, scene 
 		width, ok := measure(kindTitleText(pill.Title))
 		title, exact = width, ok
 		row += layout.Gap + int(math.Ceil(float64(width)))
+	}
+	if !working && named && pill.Quote != "" {
+		width, ok := measure(pillQuoteText(pill.Quote))
+		row += layout.Gap + int(math.Ceil(float64(quoteChipW(width))))
+		exact = exact && ok
 	}
 	if showTime {
 		width, ok := measure(durationText(pill.ElapsedText))
@@ -327,6 +337,9 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 		}
 		if state.Mode == ovRecording && !pill.Starting {
 			texts = append(texts, kindTitleText(pill.Title))
+			if pill.Quote != "" {
+				texts = append(texts, pillQuoteText(pill.Quote))
+			}
 		}
 		if state.Mode == ovRecording && layoutState.ShowTime {
 			texts = append(texts, durationText(pill.ElapsedText))

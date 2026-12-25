@@ -152,10 +152,17 @@ const Bars = 16
 // Snapshot is a session as the UI sees it: a copy, published at each
 // change (Config.OnChange) with an increasing Rev.
 type Snapshot struct {
-	Rev   uint64
-	ID    string
-	Kind  Kind
-	State State
+	Rev  uint64
+	ID   string
+	Kind Kind
+	// StartKind is the feature the shortcut started; Kind is the current
+	// one, which Manager.Switch changes while the session records.
+	StartKind Kind
+	// Switchable: Manager.Switch may change Kind while the session
+	// records or its speech is recognised (not a try, a note, a task, a
+	// retry nor a follow-up).
+	Switchable bool
+	State      State
 	// Try: started from a page's Try area, the result stays there.
 	Try bool
 	// Note: started by the note shortcut (StartRequest.Note); the result
@@ -238,6 +245,20 @@ type Snapshot struct {
 	Inserted bool
 	Card     bool
 	Delivery deliver.Reason
+	// Replace: the card's result goes over the text selected in an
+	// editable field when the session started (its Insert says Replace);
+	// Over is that text when it was read, for the card's quote.
+	// OverAt is where that selection was in the field (nil: unknown):
+	// Replace checks it is still there. ReadOnly: text was selected where
+	// none can be typed (a page): the card's main action is Copy.
+	// Selected: text was selected where the session started, as its
+	// start read found while it records (Over its text, when read): the
+	// pill quotes it.
+	Selected bool
+	Replace  bool
+	Over     string
+	OverAt   *proto.TextRange
+	ReadOnly bool
 	// ImageHint says which picture went to the language model
 	// ("window", "clipboard", "box"; "" for none), so the answer card
 	// can say so.

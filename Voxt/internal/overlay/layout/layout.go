@@ -74,6 +74,13 @@ const (
 	// (SceneSize, at most SceneMaxW wide).
 	SceneSize = 11
 	SceneMaxW = 88
+	// The quote of the selection a recording goes over: a chip after the
+	// feature's name, its text (QuoteSize) on one line, QuotePadX either
+	// side, QuoteH high, at most QuoteMaxW wide; the end fades out.
+	QuoteSize = 11
+	QuotePadX = 7
+	QuoteH    = 20
+	QuoteMaxW = 140
 	// A notice: the icon's slot, Gap, its line (NoticeSize), the
 	// arrow of an action, in the pill's padding; NoticeW to NoticeW2
 	// wide.

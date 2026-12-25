@@ -225,7 +225,7 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 			if len(pendingPieces) == 0 && !piecesBroken {
 				return
 			}
-			if r.req.Kind == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
+			if r.kindNow() == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
 				if piecesBroken {
 					r.earlyCleanup().stop()
 				} else {

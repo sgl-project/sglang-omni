@@ -102,13 +102,16 @@ type rewriteBox struct {
 	// focusText: the text box takes the focus on show; winShown: the
 	// window is on screen (native only).
 	focusText bool
-	showTip   bool
-	win       boxWindow
-	winShown  bool
-	panel     bool // win is a panel, over another app's full screen (boxPanel)
-	style     mygo.VibrancyStyle
-	ui        rewriteBoxLocalUI
-	resize    cardResize // a resize from the card's edges in progress
+	// quiet: its voice session ended with nothing said; it waits for a
+	// typed instruction.
+	quiet    bool
+	showTip  bool
+	win      boxWindow
+	winShown bool
+	panel    bool // win is a panel, over another app's full screen (boxPanel)
+	style    mygo.VibrancyStyle
+	ui       rewriteBoxLocalUI
+	resize   cardResize // a resize from the card's edges in progress
 }
 
 // rewriteBoxViewState is the input box's display state.
@@ -366,49 +369,6 @@ func (a *app) boxSend() {
 		a.box.sending, a.box.err = id, ""
 		a.boxSync()
 	}
-}
-
-// boxEnded takes the end of one of the box's sessions (sessionEnded).
-func (a *app) boxEnded(s session.Snapshot) {
-	switch s.ID {
-	case a.box.session:
-		a.box.session = ""
-	case a.box.sending:
-		a.box.sending = ""
-	default:
-		return
-	}
-	switch s.State {
-	case session.Done:
-		if a.boxAnswered() {
-			a.boxKeep() // the answer is in the card, which takes the next follow-up
-		} else {
-			a.dropBox() // inserted, or nothing to show
-		}
-	case session.Failed:
-		// Nothing of the box's is dropped: it comes back with the
-		// error, the text and the pictures kept, the instruction ready
-		// for Enter. A model failure replaces an informational skip notice.
-		if a.box.err == "" || s.Problem != nil && s.Problem.Code == session.ProblemLLM {
-			a.box.err, _, _ = sessionProblemText(s.Problem)
-		}
-		if s.Spoken != "" {
-			a.box.instruction = s.Spoken
-		} else if s.Raw != "" {
-			a.box.instruction = s.Raw
-		}
-		if s.Selection != "" {
-			a.box.selection = s.Selection
-		}
-		a.box.shown = true
-	default: // cancelled: as Esc always did; a follow-up's leaves the answer
-		if a.boxAnswered() {
-			a.boxKeep()
-		} else {
-			a.dropBox()
-		}
-	}
-	a.boxSync()
 }
 
 // boxReserve takes a dropped or pasted picture's number: the send

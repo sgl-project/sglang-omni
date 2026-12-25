@@ -31,41 +31,45 @@ type sessionCardViewState struct {
 	Title string `json:"title"`
 	// Sessions is the card's session row (overlay_session_row.go, #4005);
 	// none with sessions off. Empty: the session has no card yet.
-	Sessions       []sessionChipViewState `json:"sessions,omitempty"`
-	Empty          bool                   `json:"empty,omitempty"`
-	Message        string                 `json:"message,omitempty"`
-	Why            string                 `json:"why,omitempty"`
-	TargetName     string                 `json:"target_name,omitempty"`
-	Language       string                 `json:"language,omitempty"`
-	LanguageLabel  string                 `json:"language_label,omitempty"`
-	Thinking       sessionThinkingValue   `json:"thinking"`
-	ThinkingLabel  string                 `json:"thinking_label,omitempty"`
-	FollowTooltip  string                 `json:"follow_tooltip,omitempty"`
-	InsertTooltip  string                 `json:"insert_tooltip,omitempty"`
-	CopyTooltip    string                 `json:"copy_tooltip,omitempty"`
-	Attachment     string                 `json:"attachment,omitempty"`
-	ThumbnailCount int                    `json:"thumbnail_count,omitempty"`
-	InputCount     int                    `json:"input_count,omitempty"`
-	Inputs         []sessionCardInput     `json:"inputs,omitempty"`
-	ProblemCode    string                 `json:"problem_code,omitempty"`
-	SizeStep       int                    `json:"size_step"`
-	Frame          settings.CardFrame     `json:"frame,omitzero"` // the size the user dragged it to
-	Levels         [session.Bars]float64  `json:"levels"`
-	Blocks         []sessionCardBlock     `json:"blocks"`
-	Live           [2]sessionCardBlock    `json:"live"`
-	LiveCount      int                    `json:"live_count"`
-	Busy           bool                   `json:"busy"`
-	Recording      bool                   `json:"recording"`
-	Writing        bool                   `json:"writing"`
-	Conversation   bool                   `json:"conversation"`
-	Failed         bool                   `json:"failed"`
-	Copied         bool                   `json:"copied"`
-	Heard          bool                   `json:"heard"`
-	CanInsert      bool                   `json:"can_insert"`
-	CanCopy        bool                   `json:"can_copy"`
-	CanFollowUp    bool                   `json:"can_follow_up"`
-	CanStop        bool                   `json:"can_stop"`
-	CanStopAnswer  bool                   `json:"can_stop_answer"`
+	Sessions      []sessionChipViewState `json:"sessions,omitempty"`
+	Empty         bool                   `json:"empty,omitempty"`
+	Message       string                 `json:"message,omitempty"`
+	Why           string                 `json:"why,omitempty"`
+	TargetName    string                 `json:"target_name,omitempty"`
+	Language      string                 `json:"language,omitempty"`
+	LanguageLabel string                 `json:"language_label,omitempty"`
+	Thinking      sessionThinkingValue   `json:"thinking"`
+	ThinkingLabel string                 `json:"thinking_label,omitempty"`
+	FollowTooltip string                 `json:"follow_tooltip,omitempty"`
+	InsertTooltip string                 `json:"insert_tooltip,omitempty"`
+	Replace       bool                   `json:"replace,omitempty"` // Insert replaces the selection: its label says so
+	// ReadOnly: the selection takes no text (a page, a PDF); Copy is the
+	// card's only way out, and r copies.
+	ReadOnly       bool                  `json:"read_only,omitempty"`
+	CopyTooltip    string                `json:"copy_tooltip,omitempty"`
+	Attachment     string                `json:"attachment,omitempty"`
+	ThumbnailCount int                   `json:"thumbnail_count,omitempty"`
+	InputCount     int                   `json:"input_count,omitempty"`
+	Inputs         []sessionCardInput    `json:"inputs,omitempty"`
+	ProblemCode    string                `json:"problem_code,omitempty"`
+	SizeStep       int                   `json:"size_step"`
+	Frame          settings.CardFrame    `json:"frame,omitzero"` // the size the user dragged it to
+	Levels         [session.Bars]float64 `json:"levels"`
+	Blocks         []sessionCardBlock    `json:"blocks"`
+	Live           [2]sessionCardBlock   `json:"live"`
+	LiveCount      int                   `json:"live_count"`
+	Busy           bool                  `json:"busy"`
+	Recording      bool                  `json:"recording"`
+	Writing        bool                  `json:"writing"`
+	Conversation   bool                  `json:"conversation"`
+	Failed         bool                  `json:"failed"`
+	Copied         bool                  `json:"copied"`
+	Heard          bool                  `json:"heard"`
+	CanInsert      bool                  `json:"can_insert"`
+	CanCopy        bool                  `json:"can_copy"`
+	CanFollowUp    bool                  `json:"can_follow_up"`
+	CanStop        bool                  `json:"can_stop"`
+	CanStopAnswer  bool                  `json:"can_stop_answer"`
 	// CanUseTranscript: Transcribe's clean-up or Translate's speech can go in as recognised instead (#3821).
 	CanUseTranscript bool `json:"can_use_transcript,omitempty"`
 	CanRetry         bool `json:"can_retry"`
@@ -203,6 +207,8 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		Busy: input.Own, Conversation: card.conversation || follow || input.Chat, Failed: card.problem != nil,
 		Copied: card.copied, CanCopy: card.text != "",
 		CanInsert:   card.problem == nil && card.text != "" && !input.Own,
+		Replace:     card.replace,
+		ReadOnly:    card.readOnly,
 		CanLanguage: card.kind == store.KindTranslate && card.problem == nil && !snapshot.State.Live(),
 		CanFollowUp: input.CanFollowUp, CanStop: follow && snapshot.State == session.Recording,
 		CanStopAnswer: follow && snapshot.CanStop(), CanRetry: card.problem != nil && !snapshot.State.Live(),
@@ -244,8 +250,14 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		target := cmpOr(state.TargetName, translator.T("the app"))
 		state.InsertTooltip = translator.T("Insert into %s", target)
 		state.CopyTooltip = translator.T("Copy")
-		if input.InsertKey {
+		if input.InsertKey && !card.readOnly { // over a read-only selection r copies
 			state.InsertTooltip = translator.T("Insert into %s (R)", target)
+		}
+		if card.replace {
+			state.InsertTooltip = translator.T("Replace the selection in %s", target)
+			if input.InsertKey {
+				state.InsertTooltip = translator.T("Replace the selection in %s (R)", target)
+			}
 		}
 		if input.CopyKey {
 			state.CopyTooltip = translator.T("Copy (C)")

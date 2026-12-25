@@ -223,13 +223,16 @@ func (m *Manager) Start(req StartRequest) (string, error) {
 		svcResolved: make(chan struct{}), cleanupWake: make(chan struct{}, 1), cleanupGeneration: 1,
 	}
 	r.llmCtx, r.llmStop = context.WithCancel(ctx)
+	r.kind.Store(req.Kind)
+	r.box = req.Box
 	r.think = req.Thinking
 	m.cur = r
 	m.rev++
 	m.snap = Snapshot{
-		Rev: m.rev, ID: r.id, Kind: req.Kind, State: r.firstState(), Try: req.Try, Note: req.Note, Task: req.Task, HoldBinding: req.HoldBinding,
+		Rev: m.rev, ID: r.id, Kind: req.Kind, StartKind: req.Kind, State: r.firstState(), Try: req.Try, Note: req.Note, Task: req.Task, HoldBinding: req.HoldBinding,
 		Target: req.Target, StartedAt: at, MaxLen: time.Duration(r.settings.Audio.MaxSeconds) * time.Second,
 	}
+	m.snap.Switchable = r.switchable()
 	if req.Kind == store.KindTranslate {
 		r.target = TranslateTarget(r.settings, m.cfg.Locale(), req.TargetLanguage)
 		m.snap.TargetLanguage = r.target
@@ -256,7 +259,7 @@ func (m *Manager) Background(id string) bool {
 	defer m.mu.Unlock()
 	r := m.cur
 	if r == nil || r.id != id || m.snap.State != Composing || m.bg != nil ||
-		!slices.Contains([]store.Kind{store.KindRewrite, store.KindTranslate}, r.req.Kind) {
+		!slices.Contains([]store.Kind{store.KindRewrite, store.KindTranslate}, r.kindNow()) {
 		return false
 	}
 	r.own = m.snap.clone()
@@ -294,7 +297,7 @@ func (m *Manager) Cancel(id string) {
 	r, snap := m.find(id)
 	ok := r != nil && snap.State.Live()
 	alreadyCancelled := r != nil && r.cancelled.Load()
-	logCleanupCancellation := ok && !alreadyCancelled && r.req.Kind == store.KindTranscribe && snap.State == Composing && r.cleanupChoice == cleanupUndecided
+	logCleanupCancellation := ok && !alreadyCancelled && r.kindNow() == store.KindTranscribe && snap.State == Composing && r.cleanupChoice == cleanupUndecided
 	if ok {
 		r.cancelled.Store(true)
 		if logCleanupCancellation {

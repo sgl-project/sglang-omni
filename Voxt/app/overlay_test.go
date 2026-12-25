@@ -326,6 +326,12 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-card-unconfirmed", session.Snapshot{State: session.Done, Card: true, Delivery: deliver.ReasonUnconfirmed, Target: proto.App{PID: 77, Name: "Arc"},
 			Result: "详情中的左右滑动不够流畅，会卡住。"}, nil, nil},
 		{"overlay-recording", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-12 * time.Second), Levels: wave()}, nil, nil},
+		// A selection under the recording.
+		{"overlay-recording-quote", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-2 * time.Second), Levels: wave(),
+			Selected: true, Over: "The quarterly report is due on Friday, and the numbers still need a check."}, nil, nil},
+		{"overlay-recording-quote-short", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-2 * time.Second), Levels: wave(),
+			Selected: true, Over: "Hello"}, nil, nil},
+		{"overlay-recording-quote-unread", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-2 * time.Second), Levels: wave(), Selected: true}, nil, nil},
 		{"overlay-recording-time", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-12 * time.Second), Levels: wave()},
 			func() { a.prefs.Overlay.ShowTime = true }, nil},
 		// The limits of Settings → Audio near (#3840).

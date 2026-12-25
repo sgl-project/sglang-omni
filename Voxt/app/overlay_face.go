@@ -133,6 +133,9 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 			if named {
 				cardHead(c, pill.Title).SingleLine().Shrink(0).
 					Label(i18n.T("Recording mode: %s", pill.Title))
+				if state.Mode == ovRecording && pill.Quote != "" {
+					pillQuote(c, pill.Quote)
+				}
 			}
 			if state.Mode == ovRecording {
 				waveform(c, pill.Levels[:], pill.Heard, look)
@@ -457,4 +460,45 @@ func (state settingsOverlayPreviewState) overlayPreview(c *ui.Context) {
 			c.SetTheme(t)
 		})
 	})
+}
+
+// pillQuote is the recording's quote of the selection it goes over: a
+// chip on one line, in the face's secondary text, its end fading out
+// where it does not fit (no ellipsis).
+func pillQuote(c *ui.Context, quote string) {
+	measure := func(t string) float32 { w, _ := c.MeasureText(0, pillQuoteText(t).span()); return w }
+	full := measure(quote)
+	inner := quoteChipW(full) - 2*layout.QuotePadX
+	color := ovText2(c)
+	spans := []ui.Span{{Text: quote, Size: layout.QuoteSize, Color: color}}
+	if full+2*layout.QuotePadX > layout.QuoteMaxW {
+		spans = tailFadeSpans(quote, inner, color, measure)
+	}
+	ui.Row(c.Key("ov-quote")).Width(quoteChipW(full)).Height(layout.QuoteH).Shrink(1).MinWidth(0).
+		Padding(0, layout.QuotePadX).AlignItems(ui.Center).Clip().Radius(6).Background(ovInk(c, 0.06)).
+		Label(i18n.T("Selected: %s", quote)).Children(func() {
+		ui.RichText(c, spans...).NoWrap().Shrink(0)
+	})
+}
+
+// tailFadeSpans are the letters of text that fit in width (measure telling
+// how wide a part of it is), the ones in the last layout.FadeW fading out
+// towards the edge.
+func tailFadeSpans(text string, width float32, color ui.Color, measure func(string) float32) []ui.Span {
+	r := []rune(text)
+	var spans []ui.Span
+	start := float32(0)
+	for i := range r {
+		end := measure(string(r[:i+1]))
+		if start >= width {
+			break
+		}
+		a := float32(1)
+		if mid := (start + end) / 2; mid > width-layout.FadeW {
+			a = max(0.1, (width-mid)/layout.FadeW)
+		}
+		spans = append(spans, ui.Span{Text: string(r[i]), Size: layout.QuoteSize, Color: color.Alpha(a)})
+		start = end
+	}
+	return spans
 }

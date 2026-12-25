@@ -722,31 +722,36 @@ func TestSessionSystemDictation(t *testing.T) {
 	})
 }
 
-// TestSessionStopHotkeyKeepsStartMode: starting with one feature's shortcut
-// and stopping with another's runs the first feature only.
-func TestSessionStopHotkeyKeepsStartMode(t *testing.T) {
+// TestSessionOtherHotkeySwitchesMode: started with Transcribe's shortcut,
+// a tap of Translate's while it records switches the session to Translate
+// (#5577), and Transcribe's next tap ends it,
+// it does not switch back: the words go in translated, and the history
+// keeps a translation.
+func TestSessionOtherHotkeySwitchesMode(t *testing.T) {
 	chat := &fakeChat{text: "早上好，团队。"}
 	set, keys, _ := fileSetup(t, "hello aura link", chat)
 	ev := script(t,
-		hotkeyLine(0, "translate/0", proto.PhaseTrigger),
-		hotkeyLine(400, "transcribe/0", proto.PhaseTrigger),
+		hotkeyLine(0, "transcribe/0", proto.PhaseTrigger),
+		hotkeyLine(400, "translate/0", proto.PhaseTrigger),
+		hotkeyLine(800, "transcribe/0", proto.PhaseTrigger),
 	)
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Translate.Target = "zh-Hans"
+		s.Features.Transcribe.Enhance = false
 	}, keys)
-	var kind store.Kind
+	var kinds []store.Kind
 	a.pump("the end", func() bool {
-		if a.sess.State.Live() {
-			kind = a.sess.Kind
+		if a.sess.State.Live() && (len(kinds) == 0 || kinds[len(kinds)-1] != a.sess.Kind) {
+			kinds = append(kinds, a.sess.Kind)
 		}
 		return a.sess.State.Ended()
 	})
-	if kind != store.KindTranslate {
-		t.Fatalf("recording kind %q", kind)
+	if len(kinds) != 2 || kinds[0] != store.KindTranscribe || kinds[1] != store.KindTranslate {
+		t.Fatalf("recording kinds %q", kinds)
 	}
 	end := a.sess
-	if end.Kind != store.KindTranslate || end.State != session.Done || end.Result != "早上好，团队。" {
+	if end.Kind != store.KindTranslate || end.StartKind != store.KindTranscribe || end.State != session.Done || end.Result != "早上好，团队。" {
 		t.Fatalf("end %+v", end)
 	}
 	if es := a.history(); len(es) != 1 || es[0].Kind != store.KindTranslate {

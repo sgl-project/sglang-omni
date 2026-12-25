@@ -74,7 +74,7 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 		ModifierWaitMS: intp(selectionModifierWaitMS),
 		PID:            source.PID,
 	}
-	if r.req.Kind == store.KindRewrite || r.req.Task {
+	if r.kindNow() == store.KindRewrite || r.req.Task {
 		// A Rewrite answer can also be handed to a task.
 		params.BindTaskField = r.req.Task || r.settings.Features.TasksOn
 		timeout, params.CopyTimeoutMS = cfg.RewriteReadTimeout, rewriteCopyMS
@@ -111,9 +111,9 @@ func (r *run) readSelection(listened <-chan struct{}) string {
 		r.logf("info", "no selection (%s, %.0f ms; %s)", res.Via, res.MS, strings.Join(res.Steps, ", "))
 		return ""
 	}
-	if r.req.Kind == store.KindRewrite && !r.settings.Privacy.SendClipboardImage {
+	if kind := r.kindNow(); kind == store.KindRewrite && !r.settings.Privacy.SendClipboardImage {
 		r.clip = nil
-	} else if r.req.Kind == store.KindRewrite {
+	} else if kind == store.KindRewrite {
 		switch {
 		case len(res.Image) > 0 && (trimmed == "[Image]" || r.settings.Privacy.SendClipboardImageWithSelection):
 			// The copy fallback returns the newly selected image before it

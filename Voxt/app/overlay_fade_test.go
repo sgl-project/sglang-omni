@@ -43,12 +43,11 @@ func TestOverlayFadeKeepsLastFrame(t *testing.T) {
 	}
 }
 
-// TestPillFadeKeepsLastFrame: the pill's own window (a Transcribe beside an
-// open answer card) also fades out on its last frame, not on the ended
+// TestPillFadeKeepsLastFrame: the pill's own window (a dictation beside a
+// streaming answer card) also fades out on its last frame, not on the ended
 // session's empty pill.
 func TestPillFadeKeepsLastFrame(t *testing.T) {
-	chat := &fakeChat{texts: []string{"one", "two"}}
-	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
+	a, tr := streamingCard(t, false)
 	a.prefs.Overlay.LiveLines = true
 	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
 	a.refreshPillOverlay(time.Now(), a.pill.mode)

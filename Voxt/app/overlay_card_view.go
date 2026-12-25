@@ -200,22 +200,27 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 }
 
 // cardInsertCopy are the answer's Insert and Copy buttons (the answer
-// card's header, and the Rewrite card's).
+// card's header, and the Rewrite card's); over a read-only selection only
+// Copy, the main action there.
 func cardInsertCopy(context *ui.Context, card *sessionCardViewState, actions sessionOverlayActions) {
-	{
-		if cardIconButton(context.Key("ov-card-insert"), i18n.T("Insert"), card.InsertTooltip, icons.Pen, card.CanInsert) {
+	if !card.ReadOnly {
+		insert := i18n.T("Insert")
+		if card.Replace {
+			insert = i18n.T("Replace")
+		}
+		if cardIconButton(context.Key("ov-card-insert"), insert, card.InsertTooltip, icons.Pen, card.CanInsert) {
 			actions.insertAnswer()
 		}
-		copyIcon, copyLabel, copyTip := icons.Copy, i18n.T("Copy"), card.CopyTooltip
-		if card.Copied {
-			copyIcon, copyLabel, copyTip = icons.CopyCheck, i18n.T("Copied"), i18n.T("Copied")
-		}
-		if copyTip == "" {
-			copyTip = copyLabel
-		}
-		if cardIconButton(context.Key("ov-card-copy"), copyLabel, copyTip, copyIcon, card.CanCopy) {
-			actions.copyAnswer()
-		}
+	}
+	copyIcon, copyLabel, copyTip := icons.Copy, i18n.T("Copy"), card.CopyTooltip
+	if card.Copied {
+		copyIcon, copyLabel, copyTip = icons.CopyCheck, i18n.T("Copied"), i18n.T("Copied")
+	}
+	if copyTip == "" {
+		copyTip = copyLabel
+	}
+	if cardIconButton(context.Key("ov-card-copy"), copyLabel, copyTip, copyIcon, card.CanCopy) {
+		actions.copyAnswer()
 	}
 }
 

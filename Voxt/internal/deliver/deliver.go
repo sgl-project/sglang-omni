@@ -83,6 +83,15 @@ const (
 	// ReasonSystemPrompt: macOS asks the user something in a system dialog
 	// (Request.YieldToPrompt).
 	ReasonSystemPrompt Reason = "systemPrompt"
+	// ReasonReplace: the result replaces text selected in an editable
+	// field when the session started; the card shows it first, and its
+	// Replace puts it in (#5577: a selection is never overwritten
+	// unasked). The session sets it, not Insert.
+	ReasonReplace Reason = "replace"
+	// ReasonSelectionChanged: a replace found the selection gone from
+	// where it was (Request.Over): nothing is typed; the card copies the
+	// text instead.
+	ReasonSelectionChanged Reason = "selectionChanged"
 )
 
 // DefaultVerifyMS is how long a paste's check waits for the focused
@@ -123,8 +132,10 @@ type Request struct {
 	// Replace: the text replaces a selection made in Target. It goes
 	// only there, and only into an element Accessibility calls editable
 	// (text selected on a web page must not be "replaced" by a paste
-	// that goes nowhere).
+	// that goes nowhere). Over, when known, is where the selection was:
+	// the focused element must still have it there.
 	Replace bool
+	Over    *proto.TextRange
 	// VerifyMS checks the paste for up to that long (DefaultVerifyMS;
 	// 0: no check).
 	VerifyMS int
@@ -327,8 +338,11 @@ func check(ctx context.Context, io TextIO, r Request) Result {
 	case r.Replace, self:
 		// A selection to replace, or VoxtNew's own window (the session
 		// started there): only an element Accessibility calls editable.
-		if !focus.Editable {
+		switch {
+		case !focus.Editable:
 			why = ReasonNotEditable
+		case r.Replace && r.Over != nil && (focus.Selection == nil || *focus.Selection != *r.Over):
+			why = ReasonSelectionChanged
 		}
 	case inTarget:
 		if !r.AnyEditable && !Writable(focus) {

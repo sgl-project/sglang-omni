@@ -25,9 +25,9 @@ import (
 func (a *app) openAnswer(s session.Snapshot) {
 	card := answerCard{
 		temporary: !a.inSession(s.Kind),
-		open:      true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target, taskField: s.TaskField,
+		open:      true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target, taskField: s.TaskField, replace: s.Replace, overAt: s.OverAt, readOnly: s.ReadOnly,
 		highlights: s.Highlights, input: session.TextInput{Raw: s.Raw, Selection: s.Selection, Typed: s.Typed}, lang: s.TargetLanguage, llmID: s.LLM.ID,
-		why: uitext.WhyInCard(s.Delivery, s.Selection != "", s.Target.Name), attach: s.ImageHint,
+		why: uitext.WhyInCard(s.Delivery, s.Selection != "" || s.Over != "", s.Target.Name), attach: s.ImageHint,
 	}
 	if s.ImageHint == "box" && (s.ID == a.box.session || s.ID == a.box.sending) {
 		card.images, card.ui.thumbs = a.box.images, a.box.thumbs
@@ -328,6 +328,10 @@ const copyMark = 2 * time.Second
 // there will do; when VoxtNew is in front, that app comes back first), or
 // a text field in the app in front now. The card hides while it pastes
 // and comes back if that did not work (Voxt's).
+// selectionGone are the reasons a Replace finds the selection it was to
+// go over gone: elsewhere, not where it was, or where no text goes.
+var selectionGone = []deliver.Reason{deliver.ReasonSelectionChanged, deliver.ReasonNotFront, deliver.ReasonNoTarget, deliver.ReasonNotEditable}
+
 func (a *app) insertAnswer() {
 	a.closeLangMenu()
 	card := a.answer
@@ -341,7 +345,7 @@ func (a *app) insertAnswer() {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		res := deliver.Insert(ctx, text, deliver.Request{Text: card.text, Target: card.target, AnyEditable: true, Self: os.Getpid(),
+		res := deliver.Insert(ctx, text, deliver.Request{Text: card.text, Target: card.target, AnyEditable: true, Replace: card.replace, Over: card.overAt, Self: os.Getpid(),
 			Activate: func(pid int) bool { ok, _ := activateTarget(pid); return ok }, VerifyMS: deliver.DefaultVerifyMS})
 		a.post(func() {
 			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityInfo, Source: sessionSource, Message: "card insert: " + res.Diag()})
@@ -357,6 +361,13 @@ func (a *app) insertAnswer() {
 				a.reopen = slices.DeleteFunc(a.reopen, func(recent reopenConversation) bool { return recent.conversation == card.conv })
 				a.setDelivery(card.id, "insert", into)
 				a.closeAnswer()
+				return
+			}
+			if card.replace && slices.Contains(selectionGone, res.Reason) {
+				// The selection changed before Replace: copy instead.
+				a.copyAnswer()
+				a.answer.msg = i18n.T("The selection has changed. Copied.")
+				a.overlaySync()
 				return
 			}
 			a.answer.msg = uitext.DeliveryText(res, card.target)

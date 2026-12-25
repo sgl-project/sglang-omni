@@ -77,12 +77,15 @@ type sessionOverlayViewState struct {
 }
 
 type sessionPillViewState struct {
-	Kind          string                `json:"kind"`
-	Title         string                `json:"title"`
-	WorkingLabel  string                `json:"working_label"`
-	WaitingLabel  string                `json:"waiting_label,omitempty"`
-	SceneText     string                `json:"scene_text,omitempty"`
-	SceneLabel    string                `json:"scene_label,omitempty"`
+	Kind         string `json:"kind"`
+	Title        string `json:"title"`
+	WorkingLabel string `json:"working_label"`
+	WaitingLabel string `json:"waiting_label,omitempty"`
+	SceneText    string `json:"scene_text,omitempty"`
+	SceneLabel   string `json:"scene_label,omitempty"`
+	// Quote is the selection the recording goes over, on one line, or
+	// "Selected text" when its text was not read; empty without one.
+	Quote         string                `json:"quote,omitempty"`
 	Session       int                   `json:"session,omitempty"` // its number, in SceneText too
 	LiveText      string                `json:"live_text,omitempty"`
 	ElapsedText   string                `json:"elapsed_text"`
@@ -178,6 +181,7 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 		Heard:         !snapshot.HeardAt.IsZero(),
 		Starting:      snapshot.Waiting != session.WaitNone,
 		CanSkip:       canSkip(snapshot, input.Mode),
+		Quote:         pillQuoteFor(translator, snapshot),
 		CanThink:      input.CanThink,
 	}
 	state.LiveText, state.LiveHint = pillLineFor(translator, snapshot, now)
@@ -330,7 +334,8 @@ func copySessionLevels(destination *[session.Bars]float64, levels []float64) {
 type sessionPillProjectionKey struct {
 	spoken                      string // liveText shows it while the model works
 	sessionID, kind, state      string
-	partial, selection          string
+	partial, selection, over    string
+	selected                    bool // the start's selection, quoted with over (pillQuoteFor)
 	waiting                     string
 	sceneText, sceneLabel       string
 	pillNoteID, pillNoteText    string
@@ -414,6 +419,7 @@ func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now t
 	key := sessionPillProjectionKey{
 		sessionID: snapshot.ID, kind: string(snapshot.Kind), state: string(snapshot.State),
 		partial: snapshot.Partial, spoken: snapshot.Spoken, selection: snapshot.Selection, waiting: string(snapshot.Waiting),
+		over: snapshot.Over, selected: snapshot.Selected,
 		sceneText: sessionMarked(input.SessionNumber, uitext.SceneShort(snapshot)), sceneLabel: uitext.SceneLabel(snapshot),
 		pillNoteID: input.PillNoteID, pillNoteText: input.PillNoteText,
 		thinkingLabel: input.ThinkingLabel, locale: locale, mode: input.Mode,
@@ -510,3 +516,25 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 		next.Notice = &projection.notice
 	}
 }
+
+// pillQuoteFor is the pill's quote of the selection a recording goes
+// over: its text on one line (the first pillQuoteMax letters: the chip
+// shows fewer), or, selected but not read, "Selected text".
+func pillQuoteFor(translator *i18n.Translator, snapshot session.Snapshot) string {
+	if snapshot.State != session.Recording {
+		return ""
+	}
+	quote := strings.Join(strings.Fields(snapshot.Selection), " ")
+	if quote == "" {
+		quote = strings.Join(strings.Fields(snapshot.Over), " ")
+	}
+	if r := []rune(quote); len(r) > pillQuoteMax {
+		quote = string(r[:pillQuoteMax])
+	}
+	if quote == "" && snapshot.Selected {
+		quote = translator.T("Selected text")
+	}
+	return quote
+}
+
+const pillQuoteMax = 60
