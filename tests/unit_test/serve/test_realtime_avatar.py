@@ -11,7 +11,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from sglang_omni.models.speech_video_common.session import SessionSettings
 from sglang_omni.proto.avatar import MAX_AVATAR_IMAGE_BYTES
+from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.streams import PluginPort
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.runtime import SessionRuntime
@@ -223,3 +225,64 @@ def test_an_avatar_picture_is_never_echoed() -> None:
         updated = websocket.receive_json()
     assert updated["type"] == "session.updated"
     assert updated["session"]["sglang"]["avatar"] == {"prompt": "smile"}
+
+
+@pytest.mark.parametrize(
+    "avatar",
+    [
+        {"guidance": {"own_speech": -1.0}},
+        {"guidance": {"lips": 1.0}},
+        {"noise": {"truncation": 0.0}},
+        {"noise": {"alpha": float("inf")}},
+        {"guidance": {"own_speech": True}},
+        {"noise": {"alpha": "2"}},
+        {"portrait": 3},
+    ],
+)
+def test_an_avatar_number_or_name_out_of_its_range_is_refused_on_both_protocols(
+    avatar,
+) -> None:
+    settings = ("guidance", "noise", "portrait")
+    with pytest.raises(ProtocolError):
+        negotiation(Capabilities(avatar_settings=settings)).negotiate(
+            {}, "CREATED", {"sglang": {"avatar": avatar}}
+        )
+    with pytest.raises(ValueError, match="avatar"):
+        SessionSettings.from_request(
+            OmniRequest(None, params={"avatar": avatar}), settings
+        )
+
+
+def test_a_whole_number_is_an_avatar_number_on_both_protocols() -> None:
+    avatar = {"guidance": {"identity": 3}, "noise": {"alpha": 2}}
+    settings = ("guidance", "noise")
+    negotiation(Capabilities(avatar_settings=settings)).negotiate(
+        {}, "CREATED", {"sglang": {"avatar": avatar}}
+    )
+    opened = SessionSettings.from_request(
+        OmniRequest(None, params={"avatar": avatar}), settings
+    )
+    assert (opened.guidance, opened.noise) == ({"identity": 3.0}, {"alpha": 2.0})
+
+
+@pytest.mark.parametrize("setting", ["portrait", "background"])
+def test_a_portrait_or_background_no_port_offers_is_an_invalid_request(
+    setting,
+) -> None:
+    """A name the stage was not started with is the client's mistake, refused before the Session opens."""
+    port = PluginPort(
+        "video", "jpeg_frame", {"portraits": ["maria"], "backgrounds": ["office"]}
+    )
+    capabilities = Capabilities(
+        avatar_settings=("portrait", "background"), plugin_output_ports=(port,)
+    )
+    offered = {"portrait": "maria", "background": "office"}
+    negotiation(capabilities).negotiate({}, "CREATED", {"sglang": {"avatar": offered}})
+    with pytest.raises(ProtocolError) as refused:
+        negotiation(capabilities).negotiate(
+            {}, "CREATED", {"sglang": {"avatar": {**offered, setting: "beach"}}}
+        )
+    assert (refused.value.code, refused.value.param) == (
+        "invalid_request",
+        f"session.sglang.avatar.{setting}",
+    )

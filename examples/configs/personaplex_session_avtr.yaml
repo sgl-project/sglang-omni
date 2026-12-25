@@ -1,0 +1,7 @@
+# PersonaPlex full-duplex sessions with an AVTR-1 avatar on GPU 1, which speaks with the model's voice and listens to the user: --avtr.factory.avatar_dir <dir> --avtr.factory.background <picture or transparent>. docs/cookbook/avtr.md covers the portrait and the licenses.
+config_cls: AvtrPersonaPlexPipelineConfig
+model_path: nvidia/personaplex-7b-v1
+
+stages:
+  avtr:
+    gpu: 1

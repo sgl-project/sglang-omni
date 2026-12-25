@@ -3,10 +3,11 @@ import { base64ToBytes } from "./session.js";
 export const JPEG_FRAME = "jpeg_frame";
 
 export class VideoFrameView {
-  constructor(canvas, { now = () => performance.now(), onReplyShown = () => {}, decode = null, onError = (error) => console.error("jpeg_frame decode failed", error) } = {}) {
+  constructor(canvas, { now = () => performance.now(), onReplyShown = () => {}, onFirstPicture = () => {}, decode = null, onError = (error) => console.error("jpeg_frame decode failed", error) } = {}) {
     this.canvas = canvas;
     this.now = now;
     this.onReplyShown = onReplyShown;
+    this.onFirstPicture = onFirstPicture;
     this.onError = onError;
     this.decode = decode || ((bytes) => createImageBitmap(new Blob([bytes], { type: "image/jpeg" })));
     this.sequence = 0;
@@ -52,6 +53,10 @@ export class VideoFrameView {
     this.dueReplies.clear();
     const picture = this.duePicture;
     this.duePicture = null;
+    if (picture !== null && !this.hasPicture) {
+      this.hasPicture = true;
+      this.onFirstPicture();
+    }
     return picture === null ? null : picture.bytes;
   }
 
@@ -67,6 +72,7 @@ export class VideoFrameView {
     this.duePicture = null;
     this.dueReplies = new Set();
     this.originMs = null;
+    this.hasPicture = false;
     this.timed = new Set();
     this.voiceStartedAtMs = new Map();
     this.shown = new Set();

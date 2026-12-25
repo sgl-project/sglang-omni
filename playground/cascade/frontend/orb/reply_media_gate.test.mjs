@@ -149,3 +149,14 @@ test("a hidden page holds no reply: the held one plays when the page hides, and 
   assert.deepEqual(posted, [["push", "resp_1"], ["flush", "resp_1"], ["push", "resp_2"], ["flush", "resp_2"]]);
   assert.deepEqual(released, [["reply_media.release", "resp_1", "hidden"]]);
 });
+
+test("a full-duplex model's held voice starts with the session's first picture", (t) => {
+  const { posted, released, mediaGate } = gate(t);
+  mediaGate.open("resp_1");
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  assert.deepEqual(posted, []);
+  mediaGate.pictureStarted();
+  mediaGate.audio(new Float32Array(4), "resp_1");
+  assert.deepEqual(posted, [["push", "resp_1"], ["push", "resp_1"]]);
+  assert.deepEqual(released, [["reply_media.release", "resp_1", "frame"]]);
+});

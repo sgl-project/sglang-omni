@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 
 from pydantic import ValidationError
 
+from sglang_omni.proto.avatar import AVATAR_NAME_LISTS
 from sglang_omni.serve.realtime.schema import (
     DEFAULT_MAX_TAIL_UNITS,
     GrantedCapabilities,
@@ -261,6 +262,21 @@ class SessionNegotiation:
             )
         else:
             pass
+        avatar = extension.get("avatar", {})
+        for setting, names_key in AVATAR_NAME_LISTS.items():
+            names = {
+                name
+                for port in self.capabilities.plugin_output_ports
+                for name in port.params.get(names_key, [])
+            }
+            if setting in avatar and avatar[setting] not in names:
+                raise ProtocolError(
+                    "invalid_request",
+                    f"avatar {setting} {avatar[setting]!r} is none of {', '.join(sorted(names))}",
+                    f"session.sglang.avatar.{setting}",
+                )
+            else:
+                pass
         if (
             "max_slice_nums" in extension
             and "image" not in self.capabilities.input_modalities

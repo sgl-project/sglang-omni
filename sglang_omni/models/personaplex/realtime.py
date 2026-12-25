@@ -28,6 +28,7 @@ from sglang_omni.serve.realtime.output import (
     TextFinished,
 )
 from sglang_omni.serve.realtime.schema import SessionConfiguration
+from sglang_omni.serve.realtime.session_bridge import avatar_params, avatar_settings_of
 from sglang_omni.serve.realtime.types import MS_PER_SECOND, Capabilities
 
 
@@ -49,6 +50,10 @@ def build_session_request(
             params[name] = value
         else:
             pass
+    if "avatar" in extension:
+        params["avatar"] = avatar_params(extension["avatar"])
+    else:
+        pass
     return OmniRequest(inputs=None, params=params)
 
 
@@ -123,6 +128,7 @@ def create_realtime_deployment(
         sampling_parameters=tuple(PersonaPlexSessionSampling.model_fields),
         voices=packaged_voices(resolve_model_path(pipeline_config.model_path)),
         plugin_output_ports=pipeline_config.plugin_output_ports(),
+        avatar_settings=avatar_settings_of(pipeline_config.plugin_output_ports()),
     )
 
     def create_adapter() -> CoordinatorAdapter:

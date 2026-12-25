@@ -310,4 +310,5 @@ EntryClass = PersonaPlexPipelineConfig
 Variants = {
     "offline": PersonaPlexPipelineConfig,
     "session": PersonaPlexSessionPipelineConfig,
+    "session_avtr": "sglang_omni.models.personaplex.avtr_config:AvtrPersonaPlexPipelineConfig",
 }
