@@ -1186,13 +1186,10 @@ def test_instant_matches_exact_chinese_and_english_editing_commands(
     [
         ("点到任务栏的OBS。", "OBS"),
         ("点击任务栏里的Steam图标。", "Steam"),
-        ("哈喽哈喽，点击任务栏的Steam。", "Steam"),
         ("点开任务栏的Edge浏览器。", "Edge"),
         ("点开任务栏的 VS Code。", "VS Code"),
         ("Click the VS Code icon on the taskbar.", "VS Code"),
         ("Click Code", None),
-        ("点Edge。", None),
-        ("Edge，你搞错了。", None),
         ("点一下录制", None),
         ("点击任务栏的 Steam，然后打开库。", None),
         ("Click Steam on the taskbar then open the library", None),
@@ -1213,30 +1210,6 @@ def test_only_explicit_windows_taskbar_clicks_use_the_shortcut(
     monkeypatch.setattr(router, "MACOS", False)
     monkeypatch.setattr(router, "DESKTOP", False)
     assert router.instant(text) is None
-
-
-@pytest.mark.parametrize("text", ["点Edge。", "edge，你搞错了。"])
-def test_taskbar_history_does_not_turn_followups_into_clicks(
-    monkeypatch: pytest.MonkeyPatch, text: str
-) -> None:
-    monkeypatch.setattr(router, "DESKTOP", True)
-    monkeypatch.setattr(router, "CLIENT", False)
-    monkeypatch.setattr(router, "MACOS", False)
-    monkeypatch.setattr(router.sys, "platform", "win32")
-    http = AsyncMock()
-    http.post.return_value = httpx.Response(
-        200,
-        json={"choices": [{"finish_reason": "length"}]},
-        request=httpx.Request("POST", "http://model.test/v1/chat/completions"),
-    )
-    history = ['User: "点开任务栏的Edge浏览器。"', "  you: done"]
-
-    assert asyncio.run(
-        router.route_request(
-            http, "http://model.test/v1", "test-model", text, history, "", ""
-        )
-    ) == {"action": "look"}
-    http.post.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

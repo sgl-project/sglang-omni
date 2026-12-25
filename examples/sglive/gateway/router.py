@@ -340,7 +340,7 @@ ENGLISH_OPEN = re.compile(
     r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
 )
 TASKBAR_CLICK = re.compile(
-    r"(?:(?:(?:(?:哈喽|你好){1,2}|好)[，,]\s*)?(?:请|帮我)?\s*"
+    r"(?:(?:请|帮我)?\s*"
     r"(?:点击|点一下|点开|点到|点)\s*任务栏(?:里面的|里的|上的|中的|的)?\s*"
     r"([^\W_][\w .+&-]{0,39}?)(?:\s*(?:的)?图标)?"
     r"|(?:please\s+)?click\s+(?:the\s+)?"
