@@ -77,6 +77,9 @@ func TestHandActs(t *testing.T) {
 		"a letter deleted in a field":     {act: Act{Action: "key", View: "v1", Key: "Backspace"}, field: true, steps: done},
 		"Backspace anywhere else":         {act: Act{Action: "key", View: "v1", Key: "Backspace"}, steps: asked("key Backspace")},
 		"a held Backspace in a list":      {act: Act{Action: "key", View: "v1", Key: "backspace", MS: 900}, steps: asked("key backspace")},
+		"a marked Return in a chat box":   {act: Act{Action: "key", View: "v1", Key: "Enter", Ask: true}, labels: []string{"Message"}, field: true, steps: asked("key Enter")},
+		"a marked Return on Send":         {act: Act{Action: "key", View: "v1", Key: "Enter", Ask: true}, labels: []string{"To", "Send"}, field: true, steps: asked("key Enter (Send)")},
+		"a no to a marked key":            {act: Act{Action: "key", View: "v1", Key: "Enter", Ask: true}, field: true, no: true, steps: asked("key Enter")[:5]},
 		"an app":                          {act: Act{Action: "open_app", Name: "TextEdit"}, steps: []string{"watch", "target", "press t1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -155,6 +158,23 @@ func TestHandRepeatsNoUnsureKey(t *testing.T) {
 	}
 	if got := outcome(&h, key("Cmd+Return")).(Result); got.Result != Refused {
 		t.Errorf("the same shortcut in other words: %+v", got)
+	}
+}
+
+// The model need not write its mark again for a message that may be out.
+func TestHandRepeatsNoUnsureMarkedAct(t *testing.T) {
+	enter, click := Act{Action: proto.ScreenKey, View: "v1", Key: "Enter"}, clicking("v1", "").Arguments
+	for _, act := range []Act{enter, click} {
+		var h Hand
+		h.Begin("a", &clickScreen{labels: []string{"Message"}, field: true, press: Result{Result: Unsure}})
+		marked := act
+		marked.Ask = true
+		if got := outcome(&h, Event{Request: "a", Name: "act", Arguments: marked}); got != (Result{Result: Unsure, Confirmed: true}) {
+			t.Fatalf("%s: %+v", act.Action, got)
+		}
+		if got := outcome(&h, Event{Request: "a", Name: "act", Arguments: act}).(Result); got.Result != Refused {
+			t.Errorf("%s again without the mark: %+v", act.Action, got)
+		}
 	}
 }
 

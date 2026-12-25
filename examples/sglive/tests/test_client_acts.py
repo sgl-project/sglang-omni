@@ -46,6 +46,31 @@ def test_text_and_keys_go_to_the_window_of_the_look(
     assert voxt.acts == [{**act, "view": "v1"}]
 
 
+@pytest.mark.parametrize(
+    "command,act",
+    [
+        ("ask enter", {"action": "key", "key": "Enter"}),
+        ("ask key Command+d", {"action": "key", "key": "Command+d"}),
+        ("ask hold d 800", {"action": "key", "key": "d", "ms": 800}),
+        (
+            "ask click #6 Yes",
+            {"action": "click", "control": 6, "element": "Yes"},
+        ),
+    ],
+)
+def test_the_models_mark_reaches_the_client(
+    monkeypatch: pytest.MonkeyPatch, command: str, act: dict
+) -> None:
+    """A chat box sends on Return, and only the model knows: the client got the key without the mark and did not ask."""
+    done = {"result": "done", "change": "seen"}
+    voxt = Voxt(done, done)
+    asyncio.run(work(monkeypatch, voxt, f"type hello\n{command}", "done ok"))
+    assert voxt.acts == [
+        {"action": "type", "text": "hello", "view": "v1"},
+        {**act, "view": "v1", "ask": True},
+    ]
+
+
 def test_an_app_opens_from_any_window(monkeypatch: pytest.MonkeyPatch) -> None:
     voxt = Voxt({"result": "done"})
     # What comes after it was planned on another window.

@@ -91,6 +91,7 @@ func TestHandClicks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		labels  []string
 		element string
+		ask     bool   // the model's mark
 		view    string // "v1" if empty
 		no      bool
 		at      string // before this step comes cancel
@@ -103,6 +104,9 @@ func TestHandClicks(t *testing.T) {
 		"a risky control":      {labels: []string{"Send"}, steps: asked, want: Result{Result: Done, Confirmed: true}},
 		"a risky aim":          {labels: []string{"→"}, element: "the Send button", steps: []string{"watch", "front", "target", "confirm click →", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
 		"a risky label around": {labels: []string{"OK", "Delete 3 files?"}, steps: []string{"watch", "front", "target", "confirm click OK (Delete 3 files?)", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
+		"a marked control":     {labels: []string{"Subscribe"}, ask: true, steps: []string{"watch", "front", "target", "confirm click Subscribe", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
+		"a marked risky one":   {labels: []string{"OK", "Delete 3 files?"}, ask: true, steps: []string{"watch", "front", "target", "confirm click OK (Delete 3 files?)", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
+		"a marked icon":        {ask: true, steps: []string{"watch", "front", "target", "confirm click  without a name", "front", "press t1"}, want: Result{Result: Done, Confirmed: true}},
 		"a no":                 {labels: []string{"Send"}, no: true, steps: asked[:4], want: refusedFor(errDeclined)},
 		"an old look":          {view: "v0", steps: plain[:3], want: Result{Result: ViewChanged, Message: "Another window."}},
 		"no watch":             {broken: errors.New("Voxt has no Accessibility permission."), steps: plain[:1], want: Result{Result: Failed, Message: "Voxt has no Accessibility permission."}},
@@ -130,7 +134,9 @@ func TestHandClicks(t *testing.T) {
 			if view == "" {
 				view = "v1"
 			}
-			if got := outcome(&h, clicking(view, tc.element)); got != tc.want {
+			click := clicking(view, tc.element)
+			click.Arguments.Ask = tc.ask
+			if got := outcome(&h, click); got != tc.want {
 				t.Errorf("%+v, want %+v", got, tc.want)
 			}
 			if !slices.Equal(screen.steps, tc.steps) {

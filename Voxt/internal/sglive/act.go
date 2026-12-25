@@ -66,7 +66,8 @@ type judgement struct {
 	again    []string // names what it presses: that may not be pressed twice when the first try is unsure
 }
 
-// judge says what the user is asked about a at target, planned on looked.
+// judge says what the user is asked about a at target, planned on looked. The
+// model's mark comes last: it adds a question and changes none.
 func (a Act) judge(target proto.ScreenTargetResult, looked Look) (j judgement) {
 	for _, label := range target.Labels {
 		if risky.MatchString(label) {
@@ -90,6 +91,8 @@ func (a Act) judge(target proto.ScreenTargetResult, looked Look) (j judgement) {
 			j.Action, j.What = a.Action, shortLabel(label)
 		} else if looked.changesSecurity(a, target) {
 			j.Action, j.What = a.Action, looked.settingText(label)
+		} else if a.Ask {
+			j.Action, j.What, j.Unnamed, j.final = a.Action, shortLabel(label), label == "", true
 		}
 		j.again = append(j.again, sameLabel(label))
 		if len(target.Labels) > 0 && leaves.MatchString(label) {
@@ -117,6 +120,8 @@ func (a Act) judge(target proto.ScreenTargetResult, looked Look) (j judgement) {
 			if j.Action, j.What = a.Action, a.Key; about != "" {
 				j.What += " (" + about + ")"
 			}
+		} else if a.Ask {
+			j.Action, j.What, j.final = a.Action, a.Key, true
 		}
 	default: // text and apps press nothing
 		return judgement{}

@@ -19,6 +19,7 @@ type Act struct {
 	Key     string `json:"key"`     // key: "Command+l"
 	MS      int    `json:"ms"`      // key: how long it is held; 0 for a tap
 	Name    string `json:"name"`    // open_app
+	Ask     bool   `json:"ask"`     // click, key: the model says that the user should be asked first
 }
 
 // What an act came to. Only Done and Unsure can have changed the screen.

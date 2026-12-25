@@ -49,6 +49,11 @@ def client_result(output: dict, action: dict) -> tuple[str, str]:
         return "unsure", message or "This may have been done."
 
 
+def ask_mark(action: dict) -> dict[str, bool]:
+    """The model's mark that the user is asked first, which the client takes as one more reason to ask."""
+    return {"ask": True} if action.get("ask") else {}
+
+
 def planned_act(action: dict, view: str) -> dict | None:
     """The act for an action that goes to the focus or to no window; None if the client has none for it."""
     kind = action["action"]
@@ -56,15 +61,21 @@ def planned_act(action: dict, view: str) -> dict | None:
         # Note (Jiaxin Deng): both paste at the cursor, as on the desktop, where nothing replaces a field's text either.
         return {"action": "type", "text": action["text"], "view": view}
     elif kind == "enter":
-        return {"action": "key", "key": "Enter", "view": view}
+        return {"action": "key", "key": "Enter", "view": view, **ask_mark(action)}
     elif kind == "key":
-        return {"action": "key", "key": action["key"], "view": view}
+        return {
+            "action": "key",
+            "key": action["key"],
+            "view": view,
+            **ask_mark(action),
+        }
     elif kind == "hold":
         return {
             "action": "key",
             "key": action["key"],
             "ms": action["ms"],
             "view": view,
+            **ask_mark(action),
         }
     elif kind == "open_app":
         return {"action": "open_app", "name": action["name"]}
@@ -224,6 +235,7 @@ class ClientScreen:
                 "view": look.view,
                 "control": number,
                 "element": element[:100],
+                **ask_mark(action),
             },
         )
 

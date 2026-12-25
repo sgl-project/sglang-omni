@@ -26,6 +26,7 @@ func TestSGLiveTypesAndPressesKeysHere(t *testing.T) {
 		"a shortcut":         {act: `{"action": "key", "key": "Command+l", "view": "view-1"}`, output: `{"result":"done"}`},
 		"a held key":         {act: `{"action": "key", "key": "ArrowRight+d", "ms": 800, "view": "view-1"}`, output: `{"result":"done"}`},
 		"Return, allowed":    {act: `{"action": "key", "key": "Enter", "view": "view-1"}`, ask: "press Enter (Send) in Slack", yes: true, output: `{"result":"done","confirmed":true}`},
+		"a marked key":       {act: `{"action": "key", "key": "a", "view": "view-1", "ask": true}`, ask: "press a in Slack", yes: true, output: `{"result":"done","confirmed":true}`},
 		"a close, forbidden": {act: `{"action": "key", "key": "Command+w", "view": "view-1"}`, ask: "press Command+w in Slack", output: `{"result":"refused","reason":"declined","message":"The user did not allow it."}`},
 		"an app":             {act: `{"action": "open_app", "name": "TextEdit"}`, output: `{"result":"done"}`, keyed: true},
 		"no such app":        {act: `{"action": "open_app", "name": "Nothing"}`, output: `{"result":"failed","message":"There is no app of that name"}`, keyed: true},

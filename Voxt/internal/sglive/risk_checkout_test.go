@@ -78,6 +78,8 @@ func TestHandAsksOnACheckoutPage(t *testing.T) {
 		"Return on an icon":           {enter, nil, []proto.ScreenPressed{button("", shop)}, "key Enter on a checkout page"},
 		"Return on Cancel":            {enter, []string{"Cancel"}, []proto.ScreenPressed{button("Cancel", shop)}, ""},
 		"Return in a field":           {enter, []string{"Email"}, []proto.ScreenPressed{email}, "key Enter (Email) on a checkout page"},
+		"a marked click":              {Act{Action: "click", View: "v1", Control: 3, Element: "the arrow", Ask: true}, []string{"Order"}, []proto.ScreenPressed{button("", shop)}, "click the arrow without a name on a checkout page"},
+		"a marked key":                {Act{Action: "key", View: "v1", Key: "Enter", Ask: true}, []string{"Email"}, []proto.ScreenPressed{email}, "key Enter (Email) on a checkout page"},
 		"Return in a field with Send": {enter, []string{"Email", "Send"}, []proto.ScreenPressed{email}, "key Enter (Send)"},
 	} {
 		var h Hand
