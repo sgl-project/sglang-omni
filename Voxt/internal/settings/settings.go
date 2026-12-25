@@ -141,10 +141,8 @@ type Audio struct {
 	DeviceNames map[string]string `json:"deviceNames,omitempty"`
 	// MuteOutput mutes the default output device while recording (after
 	// the start cue, until the recording stops), unmuting only what
-	// VoxtNew muted (internal/outmute, Auralink's, 10-17). Nil until the
-	// user chooses: on (MuteOn), for older documents too, without a
-	// migration (no version wrote it: the P1 placeholder's false was
-	// omitted). Sounds plays a cue when recording starts and another when
+	// Voxt muted. Leave other apps audible unless the user opts in.
+	// Sounds plays a cue when recording starts and another when
 	// it stops. StartSound and StopSound are those cues, as choices of
 	// actnowkit's sounds package: "" the default (one of the ActNow
 	// family's sounds), "none", "system:<name>" for a macOS system sound,
@@ -180,8 +178,8 @@ type Audio struct {
 }
 
 // MuteOn reports whether recordings mute the system's output: the user's
-// choice, else on.
-func (a Audio) MuteOn() bool { return a.MuteOutput == nil || *a.MuteOutput }
+// choice, else off.
+func (a Audio) MuteOn() bool { return a.MuteOutput != nil && *a.MuteOutput }
 
 // Clean tunes the sound processing of what a speech model gets of a
 // recording (internal/dsp, pure DSP, no model): a high-pass filter (80

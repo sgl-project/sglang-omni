@@ -44,6 +44,8 @@ func onboardingSessionProblemNotice(translator *i18n.Translator, problem *sessio
 		notice.text, notice.action = problem.Err.Error(), actionModels
 	case session.ProblemMicrophone:
 		notice.text, notice.more, notice.action = translator.T("Voxt does not have microphone access."), errText(problem.Err), actionPermissions
+	case session.ProblemMicBusy:
+		notice.text, notice.more = translator.T("The microphone is busy. Try again in a moment."), errText(problem.Err)
 	case session.ProblemDevice:
 		notice.text, notice.more = translator.T("No sound came from any microphone."), errText(problem.Err)
 	case session.ProblemHelper:

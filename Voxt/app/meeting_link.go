@@ -2,14 +2,14 @@ package main
 
 // Meetings as the UI sees them: internal/meeting.Manager wired to the
 // helper's dual capture, the store, and the meetings folder under the
-// data directory; snapshots drive the meeting overlay and block dictation
-// shortcuts while a meeting is active.
+// data directory; snapshots drive the meeting overlay while dictation shares the microphone.
 
 import (
 	"cmp"
 	"context"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -62,7 +62,7 @@ func (a *app) openMeetings() {
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
 		Mic:      a.mic(),
-		System:   session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem},
+		System:   a.mic().SystemTrack(session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem}),
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
 		Settings: func() settings.Meeting { return a.prefs.Features.Meeting },
@@ -192,6 +192,10 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 		a.closeMeetingCard()
 	}
 	if s.State.Active() != prev.State.Active() {
+		if s.State.Active() {
+			// A session may already have muted the call or queued a mute after its cue.
+			a.muteSettingChanged(false)
+		}
 		a.closeMeetingAsk() // meeting_detect.go: it records now
 		if !s.State.Active() {
 			a.recorded = meetingRecorded{quietAsk: a.recorded.quietAsk} // meeting_detect_end.go
@@ -279,7 +283,10 @@ func (a *app) startMeetingThen(pick meeting.Mode, failed func(msg string, err er
 	if a.meetMgr == nil {
 		return
 	}
-	req := meeting.StartRequest{Mode: meetingModeFrom(pick), Context: a.prefs.Features.Meeting.NextContext}
+	req := meeting.StartRequest{
+		Mode: meetingModeFrom(pick), Context: a.prefs.Features.Meeting.NextContext,
+		MicDevices: slices.Clone(a.prefs.Audio.Devices),
+	}
 	target, main := a.meetingTranslateTarget()
 	translate := req.Mode == meeting.ModeMeeting && a.meetingTranslates()
 	if pick == meeting.ModeCaptions {

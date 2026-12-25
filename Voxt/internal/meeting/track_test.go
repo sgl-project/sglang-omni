@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -285,5 +286,34 @@ func TestTrackOpensAndClosesVADModel(t *testing.T) {
 				t.Fatalf("VAD lifecycle opens=%d feeds=%d closes=%d, want 1, >0, 1", opens, feeds, closes)
 			}
 		})
+	}
+}
+
+func TestMeetingUsesPreferredMicrophone(t *testing.T) {
+	mic := newFakeAudio(nil)
+	m, ctx, _, _ := testManagerMic(t, mic, nil, false)
+	devices := []string{"headset", "built-in"}
+	id, err := m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeMeeting, MicDevices: devices})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Finish(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	mic.mu.Lock()
+	defer mic.mu.Unlock()
+	if len(mic.params) != 2 {
+		t.Fatalf("captures %d", len(mic.params))
+	}
+	for _, p := range mic.params {
+		if !slices.Equal(p.Devices, devices) {
+			t.Fatalf("inputs %v", p.Devices)
+		}
 	}
 }

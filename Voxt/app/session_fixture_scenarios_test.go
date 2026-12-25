@@ -80,6 +80,7 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 			snap(a, session.Snapshot{ID: "session-problem", State: session.Failed, Problem: problem})
 		}},
 		sessionProblemFixture("session-problem-microphone", session.ProblemMicrophone, nil),
+		sessionProblemFixture("session-problem-mic-busy", session.ProblemMicBusy, nil),
 		sessionProblemFixture("session-problem-device", session.ProblemDevice, nil),
 		sessionProblemFixture("session-problem-helper", session.ProblemHelper, nil),
 		sessionProblemFixture("session-problem-asr", session.ProblemASR, func(snapshot *session.Snapshot) {

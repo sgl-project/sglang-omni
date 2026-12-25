@@ -17,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -66,6 +67,11 @@ func (a *app) strictFeature() string {
 // cardHotkeyGeneration numbers each visible answer-card incarnation. An
 // event acts only on the card that was visible when the helper read its id.
 func (a *app) cardHotkeyGeneration() uint64 {
+	// Hover alone must not intercept letters typed in the meeting chat.
+	if a.protectChat() {
+		a.hotkeyCardIdentity = ""
+		return 0
+	}
 	identity := ""
 	// A title being typed takes c and r, a session's empty card has
 	// nothing for them to act on, and the Rewrite card's input takes them.
@@ -179,7 +185,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		return
 	}
 	if action, generation, ok := hotkey.CardAction(e.Binding); ok {
-		if generation != a.cardHotkeyGeneration() {
+		if generation == 0 || generation != a.cardHotkeyGeneration() {
 			return
 		}
 		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn())) {
@@ -333,11 +339,11 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	}
 }
 
-// Return ends recording, including task dictation, with Settings → Shortcuts'
-// switch on. The plan binds Finish then, and routing reads it for a
-// paste-last tap on the same key.
+// The Finish binding and paste-last routing must agree about Return.
+// A voice task that leaves the keyboard in chat also leaves Return there.
 func (a *app) returnFinishes() bool {
-	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes
+	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes &&
+		(!a.sess.Task || !a.leaveTaskKeyboardOutside())
 }
 
 // hotkeyPlan is what the settings' shortcuts become.
@@ -469,3 +475,7 @@ func (a *app) syncCarbon(plan hotkey.Plan) {
 func (a *app) inCardApp(app proto.App) bool {
 	return app.BundleID == "" || isSelf(app) || strings.EqualFold(app.BundleID, a.answer.target.BundleID)
 }
+
+func meetingApp(bundle string) bool { return bundle == "zoom.us" || meetdetect.IsNative(bundle) }
+
+func (a *app) protectChat() bool { return a.meetingActive() || meetingApp(a.front.BundleID) }

@@ -137,7 +137,7 @@
   "Move…": "移动…",
   "Moving the data folder": "正在移动数据文件夹",
   "Moving the models": "正在移动模型",
-  "Keeps videos, music and calls out of the recording. A device you muted yourself stays muted.": "避免把视频、音乐或通话的声音录进去。原本就静音的设备会保持静音。",
+  "Mute playback during voice input, except while a Voxt meeting is active. A device you muted yourself stays muted.": "语音输入时将系统声音静音，Voxt 会议期间除外。你自己静音的设备会保持静音。",
   "No microphone chosen, so Voxt records from the system's default input.": "没有选择麦克风，Voxt 用系统默认输入录音",
   "No model set up, so Transcribe types the text as recognised.": "还没设置模型，转录会直接输入识别出的原文",
   "No other microphone is connected.": "没有连接其他麦克风",
