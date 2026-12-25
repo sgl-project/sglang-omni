@@ -61,10 +61,22 @@
       "removed": 8
     },
     {
+      "page": "cookbook/sophon_realtime.html",
+      "title": "Sophon-Realtime",
+      "added": 9,
+      "removed": 0
+    },
+    {
       "page": "cookbook/whisper_asr.html",
       "title": "Whisper ASR",
       "added": 8,
       "removed": 0
+    },
+    {
+      "page": "cookbook/zonos2.html",
+      "title": "Zonos2",
+      "added": 20,
+      "removed": 2
     },
     {
       "page": "cookbook/zonos3.html",
@@ -81,8 +93,8 @@
     {
       "page": "developer_reference/full_duplex_guide.html",
       "title": "Full-Duplex Guide",
-      "added": 7,
-      "removed": 1
+      "added": 9,
+      "removed": 3
     },
     {
       "page": "developer_reference/mlx/index.html",
