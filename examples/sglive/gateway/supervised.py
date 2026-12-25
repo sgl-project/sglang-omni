@@ -11,6 +11,7 @@ import threading
 import time
 from io import FileIO
 from types import ModuleType
+from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI
@@ -49,17 +50,18 @@ class StartLine(BaseModel):
 
 
 class Command(BaseModel):
-    """Every later line: one of the two."""
+    """Every later line: one of the three."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     mic: bool | None = None
     hold: bool | None = None
+    stop: Literal[True] | None = None
 
     @model_validator(mode="after")
     def validate_one(self) -> Command:
-        if (self.mic is None) == (self.hold is None):
-            raise ValueError("Give either mic or hold")
+        if [self.mic, self.hold, self.stop].count(None) != 2:
+            raise ValueError("Give one of mic, hold and stop")
         else:
             return self
 
@@ -181,6 +183,8 @@ class SupervisedServer(uvicorn.Server):
         self.has_own_bar = application.NATIVE_CLIENT
         self.is_ready = False
         self.is_mic_active = False
+        # The supervisor asked for the microphone and has not heard yet what came of it.
+        self.owes_mic_event = False
         self.wanted_mic: bool | None = None
         self.bar_shown = asyncio.Event()
         # None asks to look again at a microphone that was opening or closing when a command came.
@@ -200,10 +204,13 @@ class SupervisedServer(uvicorn.Server):
             return STARTUP_FAILURE
 
     def receive(self, command: Command) -> None:
-        if self.has_own_bar:
-            self.loop.call_soon_threadsafe(self.commands.put_nowait, command)
+        if not self.has_own_bar:
+            raise ValueError("Only --native-client takes commands")
+        elif command.stop:
+            # Past the queue: a stop does not wait for a microphone that opens or a hold that begins.
+            self.loop.call_soon_threadsafe(self.gateway.on_input, True)
         else:
-            raise ValueError("Only --native-client has a microphone")
+            self.loop.call_soon_threadsafe(self.commands.put_nowait, command)
 
     async def startup(self, sockets: None = None) -> None:
         self.loop = asyncio.get_running_loop()
@@ -248,14 +255,17 @@ class SupervisedServer(uvicorn.Server):
         if event["type"] == "session_state" and event.get("native_controls") is True:
             self.bar_shown.set()
         elif event["type"] == "mic_state" and not event["pending"]:
-            if event["active"] != self.is_mic_active:
-                self.is_mic_active = event["active"]
-                self.supervisor.send({"event": "mic", "active": self.is_mic_active})
+            if event["active"] != self.is_mic_active or self.owes_mic_event:
+                self.report_mic(event["active"])
             else:
                 pass
             self.commands.put_nowait(None)
         else:
             pass
+
+    def report_mic(self, active: bool) -> None:
+        self.is_mic_active, self.owes_mic_event = active, False
+        self.supervisor.send({"event": "mic", "active": active})
 
     async def run_session(self) -> None:
         try:
@@ -298,8 +308,14 @@ class SupervisedServer(uvicorn.Server):
         if self.wanted_mic is None or self.gateway.mic_pending:
             return
         wanted, self.wanted_mic = self.wanted_mic, None
+        self.owes_mic_event = True
         if wanted != self.gateway.mic_active:
             await self.gateway.handle_bar_command("toggle_mic")
+        else:
+            pass
+        # Nothing to do, or refused during a hold: no mic_state will say so.
+        if self.owes_mic_event and not self.gateway.mic_pending:
+            self.report_mic(self.gateway.mic_active)
         else:
             pass
 

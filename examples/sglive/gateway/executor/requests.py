@@ -21,6 +21,11 @@ from pydantic import JsonValue
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
 UPLOAD_IDS = itertools.count(1)
+# The mounts of every HTTP client. A proxy, which Python also reads from the settings of macOS, must get neither what is
+# meant for this Mac nor the secret address of a supervisor.
+DIRECT_LOOPBACK: dict[str, None] = {
+    f"all://{host}": None for host in ("127.0.0.1", "localhost", "[::1]")
+}
 
 
 @asynccontextmanager

@@ -16,6 +16,7 @@ from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import DESKTOP, DUMP_DIR, MACOS
+from gateway.executor.requests import DIRECT_LOOPBACK
 from gateway.session.bar_control import BarControl
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
@@ -65,6 +66,14 @@ MAX_CONVERSATIONS = 20
 
 class ModelClient(httpx.AsyncClient):
     """Sends a request again when the model server dropped it or failed before any part of a reply."""
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        super().__init__(
+            timeout=60,
+            limits=HTTP_LIMITS,
+            mounts=DIRECT_LOOPBACK,
+            transport=transport,
+        )
 
     async def send(self, request: httpx.Request, **options: bool) -> httpx.Response:
         for pause_s in RETRY_PAUSES_S:
@@ -142,7 +151,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.consumed_speech_reason: str | None = None
         self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
-        self.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
+        self.http = ModelClient()
         self.connecting: asyncio.Task[None] | None = None
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)

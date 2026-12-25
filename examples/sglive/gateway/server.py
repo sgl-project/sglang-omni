@@ -21,7 +21,7 @@ from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
-from gateway.session.gateway import HTTP_LIMITS, Gateway, ModelClient
+from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
@@ -108,7 +108,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "Native audio playback is unsupported; use --front-ws off with --native-client."
         )
     elif gateway.http.is_closed:
-        gateway.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
+        gateway.http = ModelClient()
         gateway.tts = gateway.build_tts()
     else:
         pass

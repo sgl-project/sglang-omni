@@ -372,7 +372,7 @@ While a session is live (or the answer card shows) the bindings go to the helper
 | Logs | `~/Library/Logs/VoxtNew/voxtnew.log` (app, rotated at 5 MB) `helper.log` (the helper's stderr) and `crash.log` (a Go crash's stack; the one before is `crash.log.1`) |
 | Helper | `Voxt.app/Contents/Resources/helper/voxtnew-helper` (or `$VOXTNEW_HELPER`) |
 | Omni runtime | `Voxt.app/Contents/Resources/omni/bin/`: `qwen3_asr_server`, `silero_vad_server` (its copy, for Silero VAD, so that Activity Monitor tells the two apart), `libmlx.dylib`, `libjaccl.dylib`, `mlx.metallib` (`scripts/build-omni.sh`; or `$VOXTNEW_OMNI_RUNTIME`) |
-| SGLive gateway | `Voxt.app/Contents/Resources/sglive/`: `bin/python3.12` and its packages, `gateway` with its microphone program `sglive-native-mic` among them (`scripts/build-sglive.sh`). Nothing starts it yet ([sglive.md](sglive.md#the-gateway-inside-voxt-for-mac)) |
+| SGLive gateway | `Voxt.app/Contents/Resources/sglive/`: `bin/python3.12` and its packages, `gateway` with its microphone program `sglive-native-mic` among them (`scripts/build-sglive.sh`). Voxt starts it ([sglive.md](sglive.md#the-gateway-inside-voxt-for-mac)) |
 
 ## 5. What came from Auralink, and from AudioSmith before it
 

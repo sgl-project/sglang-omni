@@ -41,6 +41,7 @@ from gateway.session.phrases import (
     DICTATION_OFF,
     QUESTION_FILLER,
     YES_WORDS,
+    in_simplified,
     is_stop,
     match_dictation_start,
 )
@@ -559,7 +560,7 @@ class Routing:
                     self.mark_speech_consumed(
                         "Confirmation was already handled by voice."
                     )
-                pending.set_result(bool(YES_WORDS.fullmatch(text)))
+                pending.set_result(bool(YES_WORDS.fullmatch(in_simplified(text))))
                 return
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
             # another client, so its words only decline and then run as a request.
@@ -574,7 +575,7 @@ class Routing:
             await self.commit_transcript(text, partial)
             if not self.owns_question(question_id, pending):
                 return
-            if QUESTION_FILLER.fullmatch(text):
+            if QUESTION_FILLER.fullmatch(in_simplified(text)):
                 await self.broadcast(
                     {"type": "ignored", "text": text, "reason": "filler"}
                 )
@@ -850,7 +851,7 @@ class Routing:
             else:
                 pass
             # The few editing words that stay commands inside the mode; everything else is text.
-            phrase = text.strip().rstrip("。.!！ ")
+            phrase = in_simplified(text.strip().rstrip("。.!！ "))
             editing_key: str | None
             if phrase in ("撤销", "撤销一下") or ENGLISH_UNDO.match(phrase):
                 editing_key = shortcut_key("z")
@@ -886,9 +887,10 @@ class Routing:
 
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""
-        if leaving := DICTATION_OFF.search(text.replace("\u00a0", " ")):
+        simplified = in_simplified(text)
+        if leaving := DICTATION_OFF.search(simplified.replace("\u00a0", " ")):
             return text[: leaving.start()]
-        elif not DICTATION_MENTION.search(text):
+        elif not DICTATION_MENTION.search(simplified):
             return None
         else:
             pass

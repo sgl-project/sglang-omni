@@ -217,13 +217,24 @@ def test_the_microphone_follows_the_supervisor_and_the_bar(launch) -> None:
     gateway.press("toggle_mic")
     wait_for(lambda: gateway.mics() == [True, False, True])
     gateway.send(mic=True)
+    wait_for(lambda: gateway.mics() == [True, False, True, True])
     gateway.process.stdin.write(b'{"mic": "sk-secret"}\nnot JSON\n{"mic": 1}\n')
+    gateway.send(stop=False)
     gateway.process.stdin.write(b"x" * 70000 + b'{"mic": false}\n')
     gateway.send(mic=False, hold=True)
-    wait_for(lambda: gateway.read("errors").count("ignored a line") == 5)
+    wait_for(lambda: gateway.read("errors").count("ignored a line") == 6)
     assert "sk-secret" not in gateway.read("errors")
-    assert gateway.mics() == [True, False, True]
+    assert gateway.mics() == [True, False, True, True]
     assert {event["event"] for event in gateway.events} == {"ready", "mic"}
+
+
+def test_a_microphone_that_does_not_open_is_reported(launch) -> None:
+    """The supervisor went on believing that it was on, so the user's next press asked for off and did nothing."""
+    gateway = launch("microphone-fails")
+    gateway.begin()
+    for count in (1, 2):
+        gateway.send(mic=True)
+        wait_for(lambda: gateway.mics() == [False] * count)
 
 
 def test_the_children_and_the_output_get_no_secret(launch, recognizer) -> None:
@@ -309,29 +320,34 @@ def test_a_hold_keeps_the_microphone_as_it_is(launch) -> None:
     gateway.send(hold=True)
     gateway.press("toggle_mic")
     gateway.send(mic=True)
-    time.sleep(1)
+    wait_for(lambda: gateway.mics() == [False])
     assert gateway.read("microphone.pid") == ""
     gateway.send(hold=False)
     time.sleep(0.5)
-    assert gateway.mics() == [], "a press during the hold opened it afterwards"
+    assert gateway.mics() == [False], "a press during the hold opened it afterwards"
     gateway.press("toggle_mic")
-    wait_for(gateway.mics)
+    wait_for(lambda: gateway.mics() == [False, True])
     gateway.send(hold=True)
     gateway.press("toggle_mic")
-    wait_for(lambda: gateway.mics() == [True, False])
+    wait_for(lambda: gateway.mics() == [False, True, False])
     gateway.send(hold=False)
     time.sleep(0.5)
-    assert gateway.mics() == [True, False]
+    assert gateway.mics() == [False, True, False]
 
 
-def test_escape_stops_a_task_during_a_hold(launch) -> None:
+@pytest.mark.parametrize("is_swallowed", [False, True])
+def test_escape_stops_a_task_during_a_hold(launch, is_swallowed: bool) -> None:
+    """While Voxt records it swallows Esc, and passes it on."""
     gateway = launch()
     gateway.begin()
     gateway.hold_a_key()
     gateway.send(hold=True)
     time.sleep(0.3)
     assert "task ended" not in gateway.read("gateway.log")
-    gateway.tell("keys.pipe", "escape")
+    if is_swallowed:
+        gateway.send(stop=True)
+    else:
+        gateway.tell("keys.pipe", "escape")
     wait_for(lambda: "task ended" in gateway.read("gateway.log"))
     assert gateway.read("events").split().count(KEY_UP) == 2
     assert gateway.process.poll() is None

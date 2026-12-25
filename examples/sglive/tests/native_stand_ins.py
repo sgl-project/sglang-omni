@@ -66,6 +66,9 @@ def run_bar() -> None:
 
 def run_microphone() -> None:
     begin("microphone")
+    if "microphone-fails" in MODES:
+        print("ERROR no input device", file=sys.stderr, flush=True)
+        return
     print("READY", file=sys.stderr, flush=True)
     while True:
         try:

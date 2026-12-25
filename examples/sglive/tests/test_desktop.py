@@ -177,6 +177,9 @@ def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
         ("确认。", True),
         ("Confirm!", True),
         ("确认发送。", True),
+        ("確認。", True),
+        ("確認發送。", True),
+        ("不確認", False),
         ("好的。", True),
         ("OK.", True),
         ("Yes, send it.", True),
@@ -2262,6 +2265,33 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
 
     assert monitor.callback.call_count == stops
     assert monitor.generation == 1, "the page moved, so a planned click looks again"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize("is_supervised", [False, True])
+def test_a_shortcut_that_voxt_swallows_does_not_reach_the_monitor(
+    monkeypatch: pytest.MonkeyPatch, is_supervised: bool
+) -> None:
+    """In front of Voxt's tap, the monitor took SGLive's own shortcut for the user taking over, and the task ended."""
+    q = macos_input.Q
+    places: list[int] = []
+
+    def refuse(tap: int, place: int, *_: object) -> None:
+        places.append(place)
+
+    monkeypatch.setattr(q, "CGGetEventTapList", lambda *_: (0, [], 0))
+    monkeypatch.setattr(q, "CGEventTapCreate", refuse)
+    monkeypatch.setattr(macos_input.AppKit, "NSApplicationLoad", lambda: True)
+    monkeypatch.setattr(
+        macos_input, "settings", types.SimpleNamespace(supervised=is_supervised)
+    )
+
+    with pytest.raises(RuntimeError, match="Input Monitoring"):
+        macos_input.InputMonitor(Mock())
+
+    assert places == [
+        q.kCGTailAppendEventTap if is_supervised else q.kCGHeadInsertEventTap
+    ]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")

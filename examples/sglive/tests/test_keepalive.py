@@ -7,9 +7,12 @@ import struct
 import time
 from array import array
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway, ModelClient
 from patching import patch_all
 
@@ -49,6 +52,49 @@ def test_pause_between_requests_keeps_the_connection(
 
     asyncio.run(run())
     assert connections == 1
+
+
+def test_a_proxy_never_gets_what_is_for_this_mac(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a proxy, the speech and the secret address of the recognizer in Voxt went to it."""
+
+    async def run() -> None:
+        def listen(paths: list[str]) -> asyncio.Future[asyncio.Server]:
+            async def answer(
+                reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+            ) -> None:
+                request = await reader.readuntil(b"\r\n\r\n")
+                paths.append(request.split()[1].decode())
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                )
+                writer.close()
+
+            return asyncio.ensure_future(asyncio.start_server(answer, "127.0.0.1", 0))
+
+        proxied: list[str] = []
+        direct: list[str] = []
+        async with await listen(proxied) as proxy, await listen(direct) as recognizer:
+            port = recognizer.sockets[0].getsockname()[1]
+            address = f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}"
+            monkeypatch.setattr(
+                "urllib.request.getproxies_environment", lambda: {"http": address}
+            )
+            claude = Executor(
+                "", "claude-sonnet-5-5", Tabs([]), AsyncMock(), AsyncMock()
+            ).claude
+            async with ModelClient() as models, claude:
+                for host in ("127.0.0.1", "localhost"):
+                    await models.get(f"http://{host}:{port}/speech")
+                    await claude.get(f"http://{host}:{port}/claude", cast_to=str)
+                await models.get("http://models.example/hosted")
+        assert sorted(direct) == ["/claude", "/claude", "/speech", "/speech"]
+        assert proxied == ["http://models.example/hosted"]
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("is_reset", [False, True])
