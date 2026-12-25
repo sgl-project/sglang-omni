@@ -2,6 +2,16 @@
 
 SGLive (`examples/sglive`) is a gateway that works on a screen from spoken or typed requests. This page is the protocol between Voxt and that gateway, as the prototype uses it. The client is `internal/sglive`. Two programs use it: the app (`app/tasks_sglive.go`), as an experiment that is off by default, and `cmd/voxt-sglive` in a terminal. The SGLive that Voxt for Mac itself contains does not use it: it has [its own bar](#the-sglive-in-voxt).
 
+## The settings of the SGLive in Voxt
+
+If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The section shows only what you decide: the model, the consents, the shortcut, and a permission that is missing. The rest is automatic, and nobody has to set it:
+
+- **Speech model.** SGLive hears you with the speech model of Transcribe. The section names it only while it is not ready, or if it is an online service, which needs your consent.
+- **Check of the model.** Voxt sends one small test picture when you choose a model and each time SGLive opens. The section shows a check that failed or was slow.
+- **Microphone.** SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Microphone and sound.
+- **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
+- **Language.** The bar is in Chinese if the first language of macOS is Chinese, and otherwise in English. You can speak either to it.
+
 ## Try it in the app
 
 Set `VOXTNEW_SGLIVE` to the address of a running gateway when you start Voxt. Quit a Voxt that is already open first.
@@ -45,16 +55,6 @@ Before Tasks first go to the gateway, Voxt says that it can send pictures of the
 Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
 
 If the gateway runs from a folder that must not change, such as a signed app, pass `--session-log-dir` with a folder outside it.
-
-## The settings of the SGLive in Voxt
-
-If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The section shows only what you decide: the model, the consents, the shortcut, and a permission that is missing. The rest is automatic, and nobody has to set it:
-
-- **Speech model.** SGLive hears you with the speech model of Transcribe. The section names it only while it is not ready, or if it is an online service, which needs your consent.
-- **Check of the model.** Voxt sends one small test picture when you choose a model and each time SGLive opens. The section shows a check that failed or was slow.
-- **Microphone.** SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Microphone and sound.
-- **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
-- **Language.** The bar is in Chinese if the first language of macOS is Chinese, and otherwise in English. You can speak either to it.
 
 ## The SGLive in Voxt
 
