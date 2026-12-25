@@ -36,7 +36,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		}
 	})
 	title := i18n.T("Task permissions")
-	settingRowNoteTip(c, "tasks-permission-row", title, i18n.T("Applies from the next turn to text documents in your home folder. Commands, sensitive files and screen confirmations still need approval."), state.PermissionNote, func() {
+	settingRowNoteTip(c, "tasks-permission-row", title, i18n.T("Applies next turn to text documents in your home folder. Reading outside the task folder needs separate approval."), state.PermissionNote, func() {
 		mode := state.Permission
 		if ui.Select(c.Key("tasks-permission"), &mode, settingsLanguageLabels(state.Permissions)).Label(title).Width(px(c.Theme(), 230)).Changed() {
 			for _, option := range state.Permissions {

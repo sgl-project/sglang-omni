@@ -72,7 +72,10 @@ Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch`
 with the pinned, signed DeepSeek Harness installed in Applications. It runs
 the real SDK with a temporary home and a loopback model fixture. It checks
 file contents and request counts after an allowed write, a refusal and
-three budget stops. It needs no model account, browser or API key.
+three budget stops. In both permission modes it checks whether a synthetic
+document outside the task folder reaches the model after approval or
+refusal. Mock Chrome cookies and cache entries must stay private without
+an approval prompt. It needs no model account, browser or API key.
 
 ```sh
 VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarnessDispatch$' ./internal/harness

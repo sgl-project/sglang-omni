@@ -45,9 +45,8 @@ type Config struct {
 	PriorTokens int // reported usage saved with this conversation
 
 	// Approve: dsh writes in Dir only and asks for the rest (Ask.Step).
-	// Both settings keep the Mac guards for private files.
-	// Without Approve dsh can write outside Dir and asks for
-	// nothing.
+	// Without Approve dsh can write outside Dir. Both settings keep the
+	// Mac private file guards and require approval for outside reads.
 	Approve       bool
 	BrowserLabels map[string]string
 	Computer      bool // Offer the optional macOS accessibility tool.

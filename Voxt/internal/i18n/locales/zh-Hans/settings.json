@@ -575,7 +575,7 @@
   "Ask before overwriting existing documents.": "新建文档不询问，修改已有文档前先问",
   "Create and overwrite ordinary documents without asking.": "新建和覆盖普通文档都不询问",
   "Ask before changes outside the task and temporary folders.": "修改任务文件夹和临时文件夹以外的文件前先问",
-  "Applies from the next turn to text documents in your home folder. Commands, sensitive files and screen confirmations still need approval.": "从下一轮起生效，仅适用于个人文件夹内的普通文本文档。命令、敏感文件和屏幕操作的确认请求仍需批准。",
+  "Applies next turn to text documents in your home folder. Reading outside the task folder needs separate approval.": "从下一轮起生效，仅适用于个人文件夹内的普通文本文档。读取任务文件夹外的文件需单独批准。",
   "Current turns": "正在进行的任务",
   "Stop automatic approvals for all current turns.": "暂停所有进行中任务的本轮自动授权",
   "Revoke access": "撤销授权",

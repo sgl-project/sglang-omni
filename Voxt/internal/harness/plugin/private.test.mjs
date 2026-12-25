@@ -1,23 +1,28 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { protect } from './index.mjs';
 
-function fixture(t) {
+function fixture(t, decide = () => 'allowed-once') {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'task-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const root = join(dir, 'private (test) "quoted"');
+  const work = join(dir, 'workspace');
+  mkdirSync(work);
+  const root = join(work, 'private (test) "quoted"');
   const file = join(root, 'sample');
-  const link = join(dir, 'link');
+  const link = join(work, 'link');
+  const other = join(dir, 'workspace-other');
+  writeFileSync(other, 'outside');
   const ordinary = root + '-project';
   mkdirSync(root);
   writeFileSync(file, 'private');
   writeFileSync(ordinary, 'public');
   symlinkSync(file, link);
   const fs = {
+    resolve: async path => ({ path: resolve(work, path) }),
     processPath: target => target.path,
     lstat: (path, opts) => resolve(opts?.cwd ?? '.', path),
   };
@@ -27,8 +32,23 @@ function fixture(t) {
     fs[name] = () => 'allowed';
   }
   const subprocess = { spawn: options => options.argv, spawnTerminal: options => options.argv };
-  protect({ fs, subprocess }, [root]);
-  return { fs, methods, subprocess, file, link, ordinary };
+  const hooks = {}, prompts = [];
+  protect({
+    fs, subprocess,
+    on(name, fn) { hooks[name] = fn; },
+    async waterfall(scope, name, request) {
+      assert.equal(scope, hooks);
+      assert.equal(name, 'approval/request');
+      prompts.push(request);
+      return decide();
+    },
+  }, [root], work);
+  const call = file_path => ({
+    name: 'read', token: Symbol(), agent: { session: { header: {} } },
+    arguments: { file_path }, signal: new AbortController().signal, callId: 'call',
+  });
+  const gate = (exec, kind = 'allow') => hooks['tools/pre-execute'](exec, async () => ({ kind }));
+  return { fs, methods, subprocess, file, link, ordinary, other, call, gate, run: hooks['tools/execute'], prompts };
 }
 
 test('private file checks cover aliases and respect directory boundaries', t => {
@@ -62,12 +82,12 @@ test('private file guards cover new files, both move targets and absent children
 });
 
 test('commands keep the workspace policy and receive the same private roots in both modes', t => {
-  const { subprocess, file, link, ordinary } = fixture(t);
+  const { subprocess, file, link, ordinary, other } = fixture(t);
   const policy = '(version 1) (allow default) (deny file-write*)';
   for (const spawn of [subprocess.spawn, subprocess.spawnTerminal]) {
     assert.throws(() => spawn({ argv: ['sandbox-exec', '-f', 'unknown'] }), /Unrecognized/);
     for (const prefix of [[], ['sandbox-exec', '-p', policy]]) {
-      const argv = spawn({ argv: [...prefix, '/bin/cat', file, link, ordinary] });
+      const argv = spawn({ argv: [...prefix, '/bin/cat', file, link, other, ordinary] });
       const profile = argv[argv.indexOf('-p') + 1];
       assert.equal(argv[0], '/usr/bin/sandbox-exec');
       assert.equal(profile.includes('(deny file-write*)'), prefix.length > 0);
@@ -81,4 +101,55 @@ test('commands keep the workspace policy and receive the same private roots in b
       }
     }
   }
+});
+
+test('only the approved call may read one outside path, including after an await', async t => {
+  const { fs, methods, file, link, ordinary, other, call, gate, run, prompts } = fixture(t);
+  const local = call(ordinary);
+  assert.equal((await gate(local)).kind, 'allow');
+  assert.equal((await gate(call(file))).kind, 'deny');
+  assert.equal((await gate(call(link))).kind, 'deny');
+  assert.equal((await gate(call(other), 'cancel')).kind, 'cancel');
+  assert.equal((await gate(call(other), 'unknown')).kind, 'deny');
+  const alias = ordinary + '-outside';
+  symlinkSync(other, alias);
+  assert.equal((await gate(call(alias))).kind, 'deny');
+  assert.equal(prompts.length, 0);
+  const outside = call(other);
+  assert.equal((await gate(outside)).kind, 'allow');
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].reason, 'voxt-outside-read');
+  await Promise.all([
+    run(outside, async () => {
+      await Promise.resolve();
+      assert.equal(fs.readText({ path: other }), 'outside');
+      assert.throws(() => fs.stat({ path: dirname(other) }), /outside/);
+    }),
+    run(local, async () => {
+      assert.equal(fs.readBytes({ path: ordinary }), 'public');
+      for (const name of methods) assert.throws(() => fs[name]({ path: other }), /outside/);
+      assert.throws(() => fs.lstat(other), /outside/);
+    }),
+  ]);
+  assert.throws(() => run(outside, () => fs.readText({ path: other })), /outside/);
+});
+
+test('a change of target during approval does not redirect the grant', async t => {
+  const { fs, other, call, gate, run } = fixture(t);
+  const target = other + '-new';
+  writeFileSync(target, 'different');
+  const exec = call(other);
+  assert.equal((await gate(exec)).kind, 'allow');
+  unlinkSync(other);
+  symlinkSync(target, other);
+  assert.throws(() => run(exec, () => fs.readText({ path: other })), /outside/);
+});
+
+test('a cancelled read releases the turn even if the approval channel never replies', async t => {
+  const controller = new AbortController();
+  const { call, gate, other } = fixture(t, () => {
+    controller.abort();
+    return new Promise(() => {});
+  });
+  assert.equal((await gate({ ...call(other), signal: controller.signal })).kind, 'cancel');
 });

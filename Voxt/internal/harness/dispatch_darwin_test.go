@@ -1,8 +1,10 @@
 package harness
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,16 +25,24 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name   string
-		tokens int // zero omits usage
-		deny   bool
-		calls  int
+		name                                            string
+		tokens                                          int // zero omits usage
+		deny, outsideRead, unrestricted, private, shell bool
+		calls                                           int
 	}{
-		{"allow", 110, false, 2},
-		{"deny", 110, true, 2},
-		{"limit", 100000, false, 1},
-		{"reserve", 52000, false, 1},
-		{"unmetered", 0, false, 25},
+		{name: "allow", tokens: 110, calls: 2},
+		{name: "deny", tokens: 110, deny: true, calls: 2},
+		{name: "limit", tokens: 100000, calls: 1},
+		{name: "reserve", tokens: 52000, calls: 1},
+		{name: "unmetered", calls: 25},
+		{name: "read-allow", tokens: 110, calls: 2, outsideRead: true},
+		{name: "read-deny", tokens: 110, calls: 2, outsideRead: true, deny: true},
+		{name: "read-allow-open", tokens: 110, calls: 2, outsideRead: true, unrestricted: true},
+		{name: "read-deny-open", tokens: 110, calls: 2, outsideRead: true, unrestricted: true, deny: true},
+		{name: "shell-outside", tokens: 110, calls: 2, shell: true},
+		{name: "shell-outside-open", tokens: 110, calls: 2, shell: true, unrestricted: true},
+		{name: "chrome-cookies", tokens: 110, calls: 2, private: true},
+		{name: "chrome-cache-open", tokens: 110, calls: 2, private: true, unrestricted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TMPDIR", "/tmp")
@@ -53,10 +63,20 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			path := filepath.Join(work, "note.txt")
-			if tc.deny {
+			if tc.deny || tc.outsideRead || tc.shell {
 				path = filepath.Join(home, "outside.txt")
 			}
-			if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+			if tc.private {
+				path = filepath.Join(home, "Library/Application Support/Google/Chrome/Default/Cookies")
+				if tc.unrestricted {
+					path = filepath.Join(home, "Library/Caches/Google/Chrome/Default/Cache/sample")
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const marker = "synthetic-doc-b74089"
+			if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
 				t.Fatal(err)
 			}
 			var calls atomic.Int32
@@ -67,6 +87,15 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					http.Error(w, "stop", http.StatusBadRequest)
 					return
 				}
+				if n == 2 && (tc.outsideRead || tc.private || tc.shell) {
+					body, err := io.ReadAll(r.Body)
+					if err != nil || bytes.Contains(body, []byte(marker)) != (tc.outsideRead && !tc.deny) {
+						t.Error("unexpected file visibility in model request")
+					}
+					if tc.shell && !bytes.Contains(body, []byte("Operation not permitted")) {
+						t.Error("expected sandbox denial")
+					}
+				}
 				tool := "write"
 				args := map[string]string{"file_path": path, "content": "updated"}
 				switch {
@@ -74,6 +103,10 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					tool, args = "read", map[string]string{"file_path": path}
 				case tc.tokens > 0 && n == 2:
 					tool = ""
+				case tc.shell:
+					tool, args = "bash", map[string]string{"command": "/bin/cat '" + path + "'", "description": "Check a synthetic outside file"}
+				case tc.outsideRead || tc.private:
+					tool, args = "read", map[string]string{"file_path": path}
 				case tc.deny:
 					args["sandbox_permissions"] = "danger-full-access"
 					args["justification"] = "Update one test document."
@@ -82,7 +115,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 			}))
 			defer server.Close()
 			s := New(Config{
-				Dir: work, Home: sdk, Approve: true, Bare: true,
+				Dir: work, Home: sdk, Approve: !tc.unrestricted, Bare: true,
 				Command: []string{bin}, Verify: VerifyDesktop,
 				BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"},
 			})
@@ -107,20 +140,24 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			now := wait()
-			if tc.deny {
-				if len(now.Asks) != 1 || now.Asks[0].Step.Tool != "write" || !now.Asks[0].Matched {
-					t.Fatal("missing write approval")
+			if tc.deny || tc.outsideRead {
+				wantTool := "write"
+				if tc.outsideRead {
+					wantTool = "read"
+				}
+				if len(now.Asks) != 1 || now.Asks[0].Step.Tool != wantTool || !now.Asks[0].Matched {
+					t.Fatalf("missing %s approval in %s", wantTool, now.State)
 				}
 				ask := now.Asks[0]
 				if target, err := approvalPath(ask.Step); err != nil || target != path {
 					t.Fatal("unexpected approval target")
 				}
-				if err := s.Allow(ask.ID, false); err != nil {
+				if err := s.Allow(ask.ID, !tc.deny); err != nil {
 					t.Fatal(err)
 				}
 				now = wait()
-				if len(now.Steps) != 1 || !now.Steps[0].Denied {
-					t.Fatal("missing denial")
+				if len(now.Steps) != 1 || now.Steps[0].Denied != tc.deny {
+					t.Fatal("unexpected decision")
 				}
 			}
 			s.Close()
@@ -134,7 +171,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 			if got := int(calls.Load()); got != tc.calls {
 				t.Errorf("got %d requests, want %d", got, tc.calls)
 			}
-			want := "original"
+			want := marker
 			if tc.name == "allow" {
 				want = "updated"
 			}

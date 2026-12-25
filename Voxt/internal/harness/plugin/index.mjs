@@ -9,6 +9,8 @@
 // with, which the runtime would go on with.
 //
 // It uses the runtime's inside (ctx.agents, ctx.jobs, ctx.permissionPresets), validated per desktop release.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { homedir } from 'node:os';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
@@ -22,7 +24,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Use the same deny rules for both permission presets. Keep the SDK's
 // workspace write policy in the same profile: macOS rejects nested sandboxes.
-export function protect(ctx, roots) {
+export function protect(ctx, roots, cwd = process.cwd()) {
   if (!Array.isArray(roots) || !roots.length || roots.some(path => !isAbsolute(path) || path === '/')) {
     throw Error('Missing private task paths');
   }
@@ -39,8 +41,9 @@ export function protect(ctx, roots) {
     let base = full;
     for (;;) {
       try {
-        check(resolve(realpathSync.native(base), relative(base, full)));
-        return;
+        const real = resolve(realpathSync.native(base), relative(base, full));
+        check(real);
+        return real;
       } catch (error) {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
         const parent = dirname(base);
@@ -50,20 +53,79 @@ export function protect(ctx, roots) {
     }
   };
   const fs = ctx.fs;
+  const workspace = realpathSync.native(cwd);
+  const inside = path => path === workspace || path.startsWith(workspace + '/');
+  const grants = new WeakMap();
+  const dispatch = new AsyncLocalStorage();
+  // SDK reads normally bypass both write presets. Ask for the precise
+  // file, never a broader grant to its parent or to sibling calls.
+  ctx.on('tools/pre-execute', async function (exec, next) {
+    if (exec.name !== 'read') return next();
+    let path;
+    try {
+      const target = await fs.resolve(exec.arguments.file_path, { signal: exec.signal });
+      path = checkPath(fs.processPath(target));
+    } catch {
+      return { kind: 'deny', reason: 'File unavailable to tasks.' };
+    }
+    const gate = await next();
+    if (inside(path) || gate.kind === 'deny' || gate.kind === 'cancel') return gate;
+    if (!exec.agent || exec.parent || exec.agent.session.header.parentSession ||
+        !exec.callId || path !== exec.arguments.file_path || /[\x00-\x1f\x7f]/.test(path)) {
+      return { kind: 'deny', reason: 'Read outside the task folder from the main task using an exact absolute path.' };
+    }
+    // The unrestricted preset rejects ordinary SDK asks before they
+    // reach Voxt. Route through this call's scoped approval channel.
+    if (gate.kind === 'allow') {
+      const { signal, agent, callId } = exec;
+      if (signal.aborted) return { kind: 'cancel' };
+      let cancel;
+      const interrupted = new Promise(resolve => {
+        cancel = () => resolve('cancelled');
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+      try {
+        const approval = ctx.waterfall(this, 'approval/request', {
+          agent, signal, callId, toolName: 'read', reason: 'voxt-outside-read',
+        }, () => Promise.resolve('unavailable'));
+        const result = await Promise.race([approval, interrupted]);
+        if (signal.aborted) return { kind: 'cancel' };
+        if (result !== 'allowed-once') return { kind: 'deny', reason: 'Read declined. Stop.' };
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    } else if (gate.kind !== 'ask') return { kind: 'deny', reason: 'Read unavailable.' };
+    grants.set(exec.token, path);
+    return gate;
+  }, { prepend: true });
+  ctx.on('tools/execute', (exec, next) => {
+    // This waterfall runs only after the SDK has approved the call.
+    const path = grants.get(exec.token);
+    grants.delete(exec.token);
+    return dispatch.run({ path }, next);
+  }, { prepend: true });
+  const checkRead = path => {
+    const real = checkPath(path);
+    const current = dispatch.getStore();
+    if (current && !inside(real) && current.path !== real) {
+      throw Error('Use read and request approval for this file outside the task folder.');
+    }
+  };
   // lstat takes an unresolved path and optional working directory.
   // The other SDK methods take resolved FsTargets.
   const lstat = fs.lstat.bind(fs);
   fs.lstat = (path, options, ...args) => {
-    checkPath(resolve(options?.cwd ?? '.', path));
+    checkRead(resolve(options?.cwd ?? '.', path));
     return lstat(path, options, ...args);
   };
+  const reads = new Set(['readText', 'readBytes', 'readByteRange', 'streamText', 'listDir', 'stat']);
   for (const name of [
-    'readText', 'readBytes', 'readByteRange', 'streamText', 'listDir', 'stat',
+    ...reads,
     'writeText', 'writeBytes', 'editText', 'patchText', 'deleteFile', 'moveFile',
   ]) {
     const run = fs[name].bind(fs);
     fs[name] = (target, ...args) => {
-      checkPath(fs.processPath(target));
+      (reads.has(name) ? checkRead : checkPath)(fs.processPath(target));
       if (name === 'moveFile') checkPath(fs.processPath(args[0]));
       return run(target, ...args);
     };
@@ -72,7 +134,11 @@ export function protect(ctx, roots) {
   // Pass paths as data, never as Seatbelt source.
   const params = roots.flatMap((root, i) => ['-D', 'VOXT_PRIVATE_' + i + '=' + root]);
   const paths = roots.map((_, i) => '(subpath (param "VOXT_PRIVATE_' + i + '"))').join(' ');
-  const rules = ' (deny file-read-data file-write* ' + paths + ')';
+  params.push('-D', 'VOXT_WORKSPACE=' + workspace, '-D', 'VOXT_HOME=' + realpathSync.native(homedir()));
+  const rules = ' (deny file-read-data file-write* ' + paths + ')' +
+    ' (deny file-read-data (require-all (require-not (subpath (param "VOXT_WORKSPACE")))' +
+    ' (require-any (subpath (param "VOXT_HOME")) (subpath "/Users") (subpath "/Volumes")' +
+    ' (subpath "/private/tmp") (subpath "/private/var"))))';
   for (const method of ['spawn', 'spawnTerminal']) {
     const spawn = ctx.subprocess[method].bind(ctx.subprocess);
     ctx.subprocess[method] = (options, ...rest) => {
