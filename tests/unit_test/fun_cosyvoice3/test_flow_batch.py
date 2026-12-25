@@ -394,6 +394,21 @@ def test_flow_batch_tensorrt_matches_pytorch_serial() -> None:
         torch.testing.assert_close(actual, expected)
 
 
+def test_a_shortened_eager_solve_leaves_graph_replays_whole() -> None:
+    replayed_time_points: list[int] = []
+
+    def refuse(**inputs: torch.Tensor) -> None:
+        replayed_time_points.append(len(inputs["time_span"]))
+
+    flow = make_packed(FakeFlow())
+    flow.whole_history_cuda_graph_runner = SimpleNamespace(run=refuse)
+
+    flow.inference_leftover([make_input([1, 2])], eager_euler_steps=2)
+
+    assert replayed_time_points == [FLOW_EULER_STEPS + 1]
+    assert len(flow.packed_estimator.calls) == 2
+
+
 def test_flow_causal_batch_uses_streaming_mask_and_strips_lookahead() -> None:
     flow = FakeFlow(max_frames=128)
     items = [
