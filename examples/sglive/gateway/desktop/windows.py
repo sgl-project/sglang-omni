@@ -5,13 +5,12 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import io
-import re
 import time
 from ctypes import wintypes
 from pathlib import PureWindowsPath
 
 from gateway.executor.actions import split_shortcut
-from gateway.executor.options import VIEWPORT, dump
+from gateway.executor.options import VIEWPORT
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
 from pynput import keyboard, mouse
@@ -67,6 +66,7 @@ KEYS = {
 
 
 kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
+dwmapi = ctypes.windll.dwmapi
 kernel32.GlobalAlloc.restype, kernel32.GlobalAlloc.argtypes = wintypes.HGLOBAL, [
     wintypes.UINT,
     ctypes.c_size_t,
@@ -111,8 +111,15 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsIconic.argtypes = [wintypes.HWND]
 user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-user32.FindWindowW.restype = wintypes.HWND
+user32.GetShellWindow.argtypes = []
+user32.GetShellWindow.restype = wintypes.HWND
+dwmapi.DwmGetWindowAttribute.argtypes = [
+    wintypes.HWND,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+]
+dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.QueryFullProcessImageNameW.argtypes = [
@@ -128,13 +135,13 @@ GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x80
 WS_EX_APPWINDOW = 0x40000
 SW_RESTORE = 9
+DWMWA_CLOAKED = 14
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 APP_ALIASES = {
     "google chrome": "chrome",
     "谷歌浏览器": "chrome",
     "microsoft edge": "edge",
     "msedge": "edge",
-    "microsoft.windows.explorer": "explorer",
     "file explorer": "explorer",
     "文件资源管理器": "explorer",
     "资源管理器": "explorer",
@@ -146,11 +153,6 @@ APP_ALIASES = {
     "画图": "mspaint",
     "visual studio code": "code",
 }
-TASKBAR_STATUS = re.compile(
-    r"\s*[-–]\s*\d+\s*(?:个\s*运行窗口|running windows?).*"
-    r"|\s*[，,(]?\s*(?:已固定|pinned)\)?$",
-    re.IGNORECASE,
-)
 UNICODE_TEXT = 13
 DWORD_ZERO = b"\x00\x00\x00\x00"
 # Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
@@ -175,24 +177,33 @@ def window_title(window: int) -> str:
 
 
 def matching_windows(name: str) -> list[int]:
-    """Find visible top-level windows for an executable, app name or exact title."""
+    """Find user-visible top-level windows for an application."""
     wanted = app_name_key(name)
     titles: list[int] = []
     title_apps: list[int] = []
     applications: list[int] = []
     process_names: dict[int, str] = {}
+    shell_window = user32.GetShellWindow()
 
     @WindowCallback
     def collect(window: int, unused: int) -> bool:
         style = user32.GetWindowLongW(window, GWL_EXSTYLE)
         if (
-            not user32.IsWindowVisible(window)
+            window == shell_window
+            or not user32.IsWindowVisible(window)
             or style & WS_EX_TOOLWINDOW
             or (user32.GetWindow(window, GW_OWNER) and not style & WS_EX_APPWINDOW)
         ):
             return True
         title = window_title(window)
         if not title:
+            return True
+        # A suspended app can retain WS_VISIBLE after the shell cloaks its window.
+        cloaked = wintypes.DWORD()
+        status = dwmapi.DwmGetWindowAttribute(
+            window, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        if status == 0 and cloaked.value:
             return True
         if app_name_key(title) == wanted:
             titles.append(window)
@@ -222,7 +233,7 @@ def matching_windows(name: str) -> list[int]:
         return True
 
     if not user32.EnumWindows(collect, 0):
-        raise PlaywrightError("Could not enumerate open windows")
+        return []
     return applications or titles or title_apps
 
 
@@ -465,100 +476,21 @@ class DesktopPage:
         return window_title(self.foreground()) or "Windows desktop"
 
     async def elements(self) -> list[dict]:
-        """Read foreground controls and visible taskbar application buttons."""
+        """The controls of the window in front; empty for windows that expose none (custom-drawn apps, games)."""
         from gateway.desktop import uia
 
         window = self.foreground()
-        found = []
-        if window and window not in self.no_controls:
-            try:
-                found = await asyncio.get_running_loop().run_in_executor(
-                    uia.THREAD, uia.read, window
-                )
-            except Exception:
-                pass
-            else:
-                if not found:
-                    self.no_controls.add(window)
-        return found + await self.taskbar_controls()
-
-    async def taskbar_controls(self) -> list[dict]:
-        from gateway.desktop import uia
-
-        taskbar = user32.FindWindowW("Shell_TrayWnd", None)
-        if not taskbar:
+        if not window or window in self.no_controls:
             return []
         try:
-            return await asyncio.get_running_loop().run_in_executor(
-                uia.THREAD, uia.read, taskbar, True
+            found = await asyncio.get_running_loop().run_in_executor(
+                uia.THREAD, uia.read, window
             )
         except Exception:
             return []
-
-    async def app_icon(self, name: str) -> dict | None:
-        wanted = app_name_key(name)
-        buttons = [
-            control
-            for control in await self.taskbar_controls()
-            if wanted
-            in (
-                app_name_key(control["taskbar_id"].removeprefix("Appid:")),
-                app_name_key(TASKBAR_STATUS.sub("", control["taskbar_name"])),
-            )
-        ]
-        return buttons[0] if len(buttons) == 1 else None
-
-    def taskbar_button_at(self, controls: list[dict], x: int, y: int) -> dict | None:
-        screen_width, screen_height = self.mouse.size
-        screen_x, screen_y = x * screen_width / 1000, y * screen_height / 1000
-        for control in controls:
-            if "taskbar_id" in control:
-                left, top, right, bottom = control["rect"]
-                if left <= screen_x < right and top <= screen_y < bottom:
-                    return control
-        return None
-
-    async def click_taskbar(
-        self,
-        control: dict,
-        foreground: int,
-        *,
-        existing_window: int | None = None,
-        cycle_group: bool = False,
-    ) -> tuple[int, int]:
-        from gateway.desktop import uia
-
-        taskbar = user32.FindWindowW("Shell_TrayWnd", None)
-        try:
-            point = (
-                await asyncio.get_running_loop().run_in_executor(
-                    uia.THREAD,
-                    uia.taskbar_point,
-                    taskbar,
-                    control["taskbar_id"],
-                    control["taskbar_name"],
-                )
-                if taskbar
-                else None
-            )
-        except Exception as error:
-            raise PlaywrightError("Could not verify the taskbar button") from error
-        if not point or self.foreground() != foreground:
-            raise PlaywrightError("The taskbar button or foreground window changed")
-        if existing_window and not user32.IsWindowVisible(existing_window):
-            raise PlaywrightError("The window closed before it could be activated")
-        self.mouse.controller.position = point
-        if self.mouse.controller.position != point:
-            raise PlaywrightError("The pointer did not reach the taskbar button")
-        # Ctrl-click activates a window in a grouped taskbar button (Microsoft Support).
-        modifiers = [keyboard.Key.ctrl] if cycle_group else []
-        with self.keyboard.controller.pressed(*modifiers):
-            self.mouse.controller.click(mouse.Button.left)
-        await asyncio.sleep(SETTLE_S)
-        dump(
-            f"  taskbar click: point={point} foreground={foreground}->{self.foreground()}"
-        )
-        return point
+        if not found:
+            self.no_controls.add(window)
+        return found
 
     async def focused_label(self) -> str:
         """The name of the focused control, for judging whether Enter or Space would send something."""
@@ -579,7 +511,6 @@ class DesktopPage:
         if self.foreground() != before:
             raise PlaywrightError("Foreground window changed during application lookup")
         if before in windows:
-            dump(f"  open app: already in foreground (window {before})")
             return
         if windows:
             window = windows[0]
@@ -587,30 +518,16 @@ class DesktopPage:
                 user32.ShowWindowAsync(window, SW_RESTORE)
             user32.SetForegroundWindow(window)
             for _ in range(8):
+                await asyncio.sleep(0.05)
                 active = self.foreground()
                 if active in windows:
-                    dump(f"  open app: activated existing window {active}")
                     return
-                await asyncio.sleep(0.05)
-            if self.foreground() != before:
-                raise PlaywrightError(
-                    "Foreground window changed while switching applications"
-                )
-            if button := await self.app_icon(name):
-                await self.click_taskbar(
-                    button, before, existing_window=window, cycle_group=len(windows) > 1
-                )
-                for _ in range(12):
-                    active = self.foreground()
-                    if active in windows:
-                        dump(
-                            f"  open app: activated existing window {active} via taskbar"
-                        )
-                        return
-                    await asyncio.sleep(0.05)
-            raise PlaywrightError(
-                f"Could not bring the existing {name} window to the front"
-            )
+                if active not in (0, before):
+                    raise PlaywrightError(
+                        "Foreground window changed while switching applications"
+                    )
+            if active != before:
+                raise PlaywrightError("No foreground window before application search")
         # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
         # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
         await self.keyboard.press("win")
