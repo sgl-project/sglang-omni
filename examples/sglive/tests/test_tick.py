@@ -436,6 +436,20 @@ def test_a_swipe_scrolls_the_page() -> None:
     on_a_phone("<body style='height:9000px'>", check)
 
 
+def test_back_stays_on_the_first_page() -> None:
+    """BACK on the first page of a task used to leave the phone on a blank page for good."""
+
+    async def check(phone: Phone, page: Page) -> None:
+        first = page.url
+        await phone.run({"action": "BACK"})
+        assert page.url == first
+        await page.goto(f"{first}next")
+        await phone.run({"action": "BACK"})
+        assert page.url == first
+
+    on_a_phone("", check)
+
+
 @pytest.mark.parametrize("action", ["SWIPE", "LONGPRESS", "DRAG"])
 def test_a_cancelled_action_lets_go_of_the_page(action: str) -> None:
     """The mouse button or the finger used to stay down after a stop."""

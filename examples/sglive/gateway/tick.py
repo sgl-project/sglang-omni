@@ -369,7 +369,17 @@ class Phone:
             await self.page.mouse.move(*end, steps=10)
 
     async def back(self) -> None:
-        await self.page.go_back(wait_until="commit")
+        cdp = await self.page.context.new_cdp_session(self.page)
+        try:
+            history = await cdp.send("Page.getNavigationHistory")
+        finally:
+            await briefly(cdp.detach())
+        # note (XXXXRT666): a browser tab starts on a blank page, which the policy could never leave again.
+        earlier = history["entries"][: history["currentIndex"]]
+        if earlier and earlier[-1]["url"] != "about:blank":
+            await self.page.go_back(wait_until="commit")
+        else:
+            pass
 
     async def enter(self) -> None:
         await self.page.keyboard.press("Enter")
