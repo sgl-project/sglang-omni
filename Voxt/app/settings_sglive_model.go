@@ -1,6 +1,6 @@
 package main
 
-// The model for SGLive: any model of a service with a saved key, once a test
+// The model for SGLive: any model of a service that it can use, once a test
 // picture has shown that the model sees.
 
 import (

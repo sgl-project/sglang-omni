@@ -223,7 +223,7 @@ func settingsSectionNote(id string) string {
 	case "meetings":
 		return i18n.T("Records both sides of a call, then writes the summary")
 	case "sglive":
-		return i18n.T("Say what you want done, and it works the Mac for you")
+		return i18n.T("Control this Mac with your voice")
 	case "languages":
 		return i18n.T("What you speak, and the language of Voxt’s menus")
 	case "appearance":

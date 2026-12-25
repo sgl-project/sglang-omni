@@ -14,6 +14,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -137,6 +138,25 @@ func TestSGLiveModelList(t *testing.T) {
 	})
 	if state := a.sgliveSettingsModel(); state.ModelProblem == "" || state.CanOpen || state.Screen != nil {
 		t.Fatalf("the key could go to a changed address: %+v", state)
+	}
+}
+
+// TestSGLiveNoUsableService: a service can be ready for Voxt and still be none for SGLive.
+func TestSGLiveNoUsableService(t *testing.T) {
+	a, tt, _, _ := newSGLiveApp(t)
+	for _, p := range []settings.Provider{{ID: "codex"}, {ID: "custom", Endpoint: "http://192.168.1.20:8000/v1", Model: "sees-well"}} {
+		a.keyMasks["llm.custom"] = "masked"
+		a.updateSettings(func(s *settings.Settings) {
+			s.Providers.LLM = nil
+			providers.Put(s, p)
+		})
+		frames(tt)
+		if ready := providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) }); len(ready) != 1 {
+			t.Fatalf("%s is not ready: %+v", p.ID, ready)
+		}
+		if len(a.sgliveSettingsModel().Models) != 0 || !has(tt, "No AI service is ready that SGLive can use.") || !has(tt, "https address") || !has(tt, "ChatGPT sign-in does not work here.") {
+			t.Errorf("%s: %q", p.ID, tt.Texts())
+		}
 	}
 }
 
