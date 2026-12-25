@@ -340,6 +340,13 @@ DICTATE = re.compile(
     + r"(?:打字|输入|键入|写上|写下|写一句话?|打一句话?|写[，,:：\s])[，,:：\s]*(.+)$",
     re.DOTALL,
 )
+# note (Ren Shixin): A trailing clause starting with 按 (such as "写上测试，按 F5") goes to the router model instead of being typed.
+CLAUSE_SPLIT = re.compile(r"[，,。；;!！?？\r\n]|\.(?![A-Za-z0-9_])|然后|接着")
+TRAILING_PRESS = re.compile(
+    r"^(?:(?:并且?|再|请|帮(?:我|忙))\s*)*按(?!照|时|理|说|需|期|例|部|摩|钮)"
+)
+
+
 # "写上明天见，然后保存" and "Type hello and press Enter" ask for a key after the text. The router model types the whole
 # sentence, with its thinking off, so these go straight to the agent that sees the screen.
 # The recognizer writes Command+S also as "command S" and "Command 加 S".
@@ -533,8 +540,16 @@ def instant(text: str) -> dict[str, str | int] | None:
         and (match := DICTATE.match(text.strip()))
         and not INPUT_FIELD_OR_METHOD.match(phrase)
     ):
-        # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
-        return {"action": "type_text", "text": match.group(1)}
+        clauses = [
+            stripped
+            for part in CLAUSE_SPLIT.split(match.group(1))
+            if (stripped := part.strip())
+        ]
+        if len(clauses) > 1 and TRAILING_PRESS.match(clauses[-1]):
+            return None
+        else:
+            # Only on the desktop, where typing goes to whatever has the cursor; a browser field has to be found first.
+            return {"action": "type_text", "text": match.group(1)}
     else:
         return None
 
