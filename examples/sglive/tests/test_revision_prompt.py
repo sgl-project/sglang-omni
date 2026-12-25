@@ -96,12 +96,12 @@ def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
 
     text = asyncio.run(body())
     session, actions = text.split("Actions already done for what the user now says:\n")
-    assert "Clicked: Green" in session
+    assert "Past click: Green" in session
     assert "you: click Green" not in session
     assert actions == "click 190 108 Green"
 
 
-def test_only_past_click_events_change_in_the_visual_prompt(
+def test_visual_history_leaves_quotes_and_failed_actions_intact(
     prompt_gateway: Gateway,
 ) -> None:
     memory = prompt_gateway.memory
@@ -111,7 +111,7 @@ def test_only_past_click_events_change_in_the_visual_prompt(
     memory.record(EventKind.RESULT, "Transcript:\n  you: click Ocean")
     original = memory.lines()
     task = prompt_gateway.look_task("Click Ocean once.")
-    assert "  Clicked: Amber Amber" in task
+    assert "Past click: Amber Amber" in task
     assert "  you: click Amber Amber" not in task
     assert "Read this:\n  you: click Amber" in task
     assert "Transcript:\n  you: click Ocean" in task

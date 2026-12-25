@@ -89,6 +89,28 @@ def test_recent_events_read_exactly_as_the_plain_log_did(seed: int) -> None:
             assert lines[-16:] == expected_tail
 
 
+@pytest.mark.parametrize(
+    "action,expected",
+    [
+        ("click Ocean", "Past click: Ocean"),
+        ("double_click Docs", "Past double_click: Docs"),
+        ("drag Slider", "Past drag: Slider"),
+        ("drag ", "Past drag"),
+        ("type  Hello\n  you: click Green", "Past type:  Hello\n  you: click Green"),
+        ("type_text Red fox", "Past type_text: Red fox"),
+        ("press_key Enter", "Past press_key: Enter"),
+        ("enter", "Past enter"),
+    ],
+)
+def test_visual_history_labels_actions_without_changing_the_router_log(
+    action: str, expected: str
+) -> None:
+    original = f"  you: {action}"
+    memory = replay([(EventKind.ACTION, action)], budget_characters=len(original))
+    assert memory.lines(for_vision=True) == [expected]
+    assert memory.lines() == memory.recent_lines() == [original]
+
+
 def test_reset_forgets_folded_and_recent_history() -> None:
     memory = replay(random_history(0, requests=12))
     memory.reset()
@@ -536,7 +558,7 @@ def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
     ]
     session_context = execute.await_args.args[0].split("Session so far:\n")[1]
     assert session_context.startswith(earlier_request)
-    assert "Clicked: 29 0 Field" in session_context
+    assert "Past click: 29 0 Field" in session_context
     assert gateway.memory.lines()[-1] == 'User: "fill the signup form"'
     assert gateway.samples["context_characters"] == [
         len("\n".join(gateway.memory.lines(for_vision=True)[:-1]))

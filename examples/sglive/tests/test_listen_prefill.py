@@ -194,7 +194,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         # An action that was already running when the user spoke lands during the speech.
         memory.record(EventKind.ACTION, "click 1 2 name")
         await self.until(lambda: "end 3" in self.log)
-        self.assertIn("Clicked: 1 2 name", text_of(self.warm[2]))
+        self.assertIn("Past click: 1 2 name", text_of(self.warm[2]))
         await self.finish()
         self.assertTrue(text_of(self.steps[0]).startswith(text_of(self.warm[2])))
         self.assertEqual(self.prefilled(), [True])

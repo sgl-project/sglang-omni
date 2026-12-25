@@ -64,7 +64,7 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
             async def fake_run(executor_self: object, prompt: str) -> str:
                 self.assertIn("Open SGLang docs", prompt)
-                self.assertIn("  Clicked: Docs", prompt)
+                self.assertIn("Past click: Docs", prompt)
                 await executor_self.emit(
                     {"type": "done", "answer": "Opened SGLang docs."}
                 )
