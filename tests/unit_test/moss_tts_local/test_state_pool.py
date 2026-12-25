@@ -2,7 +2,7 @@
 """Unit tests for the MOSS-TTS Local decode-state pool (PR-A c3).
 
 The pool derives its sizing/placement from a fake model exposing a
-``_decode_input_embedding.weight`` tensor. Only host-staging coverage needs CUDA.
+_decode_input_embedding.weight tensor. Only host-staging coverage needs CUDA.
 """
 
 from __future__ import annotations
@@ -873,8 +873,8 @@ def test_finalize_commits_generation_steps_to_pool():
 def test_resume_reprefill_overwrites_stranded_feedback():
     """Retraction resume wipes the stranded feedback row and forces a param
     re-write — the pool-row replacement for the old
-    ``pending_feedback_queue.clear()``. Drives the retraction branch of
-    ``build_prefill_input_embeds`` (the only path that resets a live row).
+    pending_feedback_queue.clear(). Drives the retraction branch of
+    build_prefill_input_embeds (the only path that resets a live row).
     """
     model = make_model(max_running_requests=4)
     model.hidden_size = HIDDEN

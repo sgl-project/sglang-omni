@@ -20,6 +20,9 @@ type keyRow struct {
 	unknown      bool
 	recFocused   bool
 	recordDenied bool
+	// refused: the last keys pressed were a key alone, not saved
+	// (hotkey.Refused); allowBare: Cancel's row, which takes one.
+	refused, allowBare bool
 }
 
 func featureShortcuts(c *ui.Context, feature string, state *featureShortcutsViewState, actions featureActions, local *featureUI) {
@@ -29,8 +32,7 @@ func featureShortcuts(c *ui.Context, feature string, state *featureShortcutsView
 		actions.addFeatureShortcut(feature)
 	}
 	if !state.HotkeysInstalled {
-		notice(c, prefix+"-no-tap", noticeWarn,
-			i18n.T("Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it."),
+		notice(c, prefix+"-no-tap", noticeWarn, state.NoTapNotice,
 			"", func() {
 				if ui.Button(c.Key(prefix+"-open-perms"), i18n.T("Open Permissions")).Clicked() {
 					actions.openFeaturePermissions()
@@ -56,6 +58,7 @@ func featureShortcuts(c *ui.Context, feature string, state *featureShortcutsView
 			state.HelperRecordsKeys, actions, &local.paste, actions.chooseFeaturePasteLast, actions.saveFeaturePasteLast)
 	}
 	if state.Cancel != nil {
+		local.cancel.allowBare = true // Cancel is taken only while a session records
 		featurePasteCancelRow(c, "tr-cancel", i18n.T("Cancel recording"), i18n.T("The recording stays in History, so you can retry."), i18n.T("Keys to cancel recording"), i18n.T("Custom keys to cancel recording"), state.Cancel,
 			state.HelperRecordsKeys, actions, &local.cancel, actions.chooseFeatureCancelKeys, actions.saveFeatureCancelKeys)
 	}
@@ -93,13 +96,7 @@ func featureKeyRowView(c *ui.Context, prefix, feature string, index int, state *
 						return
 					}
 				}
-				tips := []string{
-					i18n.T("Press to start, press again to stop."),
-					i18n.T("Press twice quickly to start; once more to stop."),
-					i18n.T("Record while you hold the keys; release to stop."),
-				}
-				segment := segmentedSome(c.Key("trig"), &local.trig, []string{i18n.T("Tap"), i18n.T("Double tap"), i18n.T("Long press")}, nil, tips).
-					Label(i18n.T("Trigger of shortcut %d", number))
+				segment := shortcutTrigger(c.Key("trig"), &local.trig).Label(i18n.T("Trigger of shortcut %d", number))
 				if segment.Changed() {
 					actions.setFeatureShortcutTrigger(feature, index, local.trig)
 				}
@@ -221,6 +218,7 @@ func featureKeyRecorder(c *ui.Context, local *keyRow, label string, state *featu
 		actions.markFeatureKeysHeard()
 		box.Border(1, colors.Accent)
 	} else {
+		local.refused = false
 		box.Border(1, colors.Line)
 	}
 	if box.Clicked() {
@@ -272,6 +270,8 @@ func featureKeyRecorder(c *ui.Context, local *keyRow, label string, state *featu
 				actions.openFeaturePermissions()
 			}
 		})
+	case local.refused:
+		warnLine(c, i18n.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn."))
 	case local.unknown:
 		warnLine(c, i18n.T("Voxt cannot use that key. Press another, or type the keys instead."))
 	case focused:
@@ -305,4 +305,13 @@ func warnLine(c *ui.Context, text string) {
 		ui.Icon(c, icons.DangerTriangle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Warning).Shrink(0).Margin(px(t, 1), 0, 0, 0)
 		ui.Text(c, text).FontSize(px(t, fsCaption)).TextColor(colors.Warning).Grow(1).MinWidth(0)
 	})
+}
+
+func shortcutTrigger(c *ui.Context, selected *int) ui.Element {
+	tips := []string{
+		i18n.T("Press to start, press again to stop."),
+		i18n.T("Press twice quickly to start; once more to stop."),
+		i18n.T("Record while you hold the keys; release to stop."),
+	}
+	return segmentedSome(c, selected, []string{i18n.T("Tap"), i18n.T("Double tap"), i18n.T("Long press")}, nil, tips)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models/modelstest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
@@ -213,11 +214,22 @@ func TestOmniDraft(t *testing.T) {
 func TestOmniSharedDraftOldProviderDoesNotUseDeletedDraft(t *testing.T) {
 	log := fakeOmni(t, omnitest.Opts{})
 	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRAccurate, models.ASRAccurateDraft, models.VADSilero}})
-	provider, err := a.openOmniASR(context.Background(), models.ASRAccurate, a.models.Dir(models.ASRAccurate))
+	dir := a.models.Dir(models.ASRAccurate)
+	provider, err := a.openOmniASR(context.Background(), models.ASRAccurate, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	draft := a.models.Dir(models.ASRAccurateDraft)
+	// Opening the provider warms it with the still-installed draft. Only its relaunch must omit it.
+	launches := func() []omnitest.Record {
+		return slices.DeleteFunc(omnitest.Of(omnitest.Records(log), "launch"), func(r omnitest.Record) bool {
+			return !slices.Contains(r.Args, dir)
+		})
+	}
+	a.pump("the speech server warm-up", func() bool { return len(launches()) == 1 })
+	if !slices.Contains(launches()[0].Args, draft) {
+		t.Fatal("the initial launch did not use the installed draft")
+	}
 	if _, err := a.localLib.Delete(context.Background(), models.ASRAccurateDraft, fammodels.ThisApp); err != nil {
 		t.Fatal(err)
 	}
@@ -225,17 +237,16 @@ func TestOmniSharedDraftOldProviderDoesNotUseDeletedDraft(t *testing.T) {
 	if !ok {
 		t.Fatal("provider does not transcribe files")
 	}
-	result, err := transcriber.Transcribe(context.Background(), asr.FileRequest{Audio: make([]byte, asr.SampleRate), Format: "pcm", SampleRate: asr.SampleRate})
+	// A tone: with Silero installed, audio without speech is not recognised.
+	result, err := transcriber.Transcribe(context.Background(), asr.FileRequest{Audio: tone(0.5), Format: "pcm", SampleRate: asr.SampleRate})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Text == "" {
 		t.Fatal("no transcript after the draft was deleted")
 	}
-	for _, record := range omnitest.Of(omnitest.Records(log), "launch") {
-		if slices.Contains(record.Args, draft) {
-			t.Errorf("a later launch used the deleted draft: %v", record.Args)
-		}
+	if got := launches(); len(got) != 2 || slices.Contains(got[1].Args, "--draft-model-path") {
+		t.Errorf("expected one relaunch without the deleted draft, got %v", got)
 	}
 }
 
@@ -419,5 +430,74 @@ func TestWarmSpeech(t *testing.T) {
 	a.pump("the helper again", a.helperReady)
 	if launched(models.ASRFast) != 1 || launched(models.ASRAccurate) != 1 {
 		t.Errorf("after the helper started again: %d and %d launches", launched(models.ASRFast), launched(models.ASRAccurate))
+	}
+}
+
+// TestOmniWarmOnInstall: where omni.WarmOnInstall (Windows), the
+// Transcribe speech model starts loading once its download ends, not at its
+// first session; elsewhere a download loads nothing.
+func TestOmniWarmOnInstall(t *testing.T) {
+	t.Cleanup(func() { omniWarmOnInstall = omni.WarmOnInstall })
+	fakeOmni(t, omnitest.Opts{})
+	events := omniEvents(t)
+	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRFast}})
+	waitLoaded := func(what string) {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case ev := <-events:
+				if ev.Kind == resident.Loaded && ev.ID == models.ASRFast {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("%s: the speech model did not load", what)
+			}
+		}
+	}
+	waitLoaded("the app's start") // helperlink.go warms it
+	a.unloadOmni(models.ASRFast)
+	waitUnloaded(t, events, models.ASRFast)
+	if a.meetMgr == nil {
+		t.Fatal("no meeting manager")
+	}
+	a.meetSnap.State = meeting.StateRecording  // its model is not retired
+	a.modelStatus = map[string]models.Status{} // before: nothing installed
+	a.modelsChanged()
+	select {
+	case ev := <-events:
+		t.Fatalf("during a meeting: %+v", ev)
+	case <-time.After(300 * time.Millisecond):
+	}
+	a.meetSnap.State = meeting.StateIdle
+	omniWarmOnInstall = false // macOS: the first use loads it
+	a.modelStatus = map[string]models.Status{}
+	a.modelsChanged()
+	select {
+	case ev := <-events:
+		t.Fatalf("without WarmOnInstall: %+v", ev)
+	case <-time.After(300 * time.Millisecond):
+	}
+	omniWarmOnInstall = true
+	a.modelStatus = map[string]models.Status{}
+	a.modelsChanged()
+	waitLoaded("the download's end")
+}
+
+// TestOmniMeetingHoldNoWait: a meeting does not wait for its models to
+// load (a cold load is minutes on Windows), nor does its end.
+func TestOmniMeetingHoldNoWait(t *testing.T) {
+	fakeOmni(t, omnitest.Opts{Mode: omnitest.ModeHang})
+	a := newSessionApp(t, "", func(s *settings.Settings) { s.Features.Meeting.ASR = models.ASRFast }, realLocal{installed: []string{models.ASRFast}})
+	done := make(chan struct{})
+	go func() {
+		release := a.omniMeetingHold()
+		release()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the meeting waited for its model to load")
 	}
 }

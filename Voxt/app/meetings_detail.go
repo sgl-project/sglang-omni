@@ -17,9 +17,15 @@ const meetingDetailMaxW = 960
 
 type meetingDetailLocalUI struct {
 	question string
-	segList  ui.ListState
+	// nil when closed. Track edits only: new names may arrive while the panel is open.
+	names   map[string]string
+	segList ui.ListState
 	// loadingSince is when the detail began loading (loadingShows).
 	loadingSince time.Time
+	// context is the Context for this meeting field, shown while
+	// contextOpen; folded, its row shows the text's start.
+	context     speechContextState
+	contextOpen bool
 }
 
 func meetingDetailSection(c *ui.Context, state meetingDetailViewState, actions meetingsActions, local *meetingsLocalUI) {
@@ -76,6 +82,16 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 	// Close in the header clears local.detail; the rest of this frame still draws.
 	detail := local.detail
 	meetingDetailHeader(c, state, actions, local)
+	title := i18n.T("Context for this meeting")
+	collapsible(c, title, &detail.contextOpen, func() {
+		if !detail.contextOpen {
+			ui.Text(c, state.Context).TextColor(colors.Text3).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+		}
+	}, func() {
+		changed, focused := meetingContextField(c, "mt-context", title, state.Context, &detail.context)
+		actions.autosaveMeetingContext(state.ID, changed, focused)
+		caption(c, i18n.T("Reprocess or correct the transcript to apply a change."))
+	})
 	section := func(key, heading string, actionsView, body func()) {
 		ui.Column(c.Key(key)).Gap(px(t, sp1)).Children(func() {
 			ui.Row(c).Gap(px(t, sp1)).AlignItems(ui.Center).MinHeight(px(t, 28)).Children(func() {
@@ -109,9 +125,9 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					readingFont(summaryTitle(c, title).Selectable(), state.ReadingFont)
 				}
 				if body := state.Summary.Body; body != "" {
-					readingFont(ui.Text(c, body).TextColor(colors.Text2).Selectable(), state.ReadingFont)
+					readingFont(meetingSummaryText(c, body, state.Summary.BodyParts).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
-				meetingTodos(c, state.Summary.Todos, state.ReadingFont)
+				meetingTodos(c, state.Summary.Todos, state.Summary.TodoParts, state.ReadingFont)
 				if state.Working != nil && state.Working.Doing == "summary" {
 					meetingWorkRow(c, i18n.T("Writing the summary…"), state.Working)
 				}
@@ -148,7 +164,9 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 					readingFont(ui.Text(c.Key(fmt.Sprintf("mt-chat-%d", index)), message.Text).TextColor(colors.Text2).Selectable(), state.ReadingFont)
 				}
 			}
-			if state.Answering {
+			if state.DraftAnswer != "" {
+				readingFont(ui.Text(c.Key("mt-draft-answer"), state.DraftAnswer).TextColor(colors.Text2).Selectable(), state.ReadingFont)
+			} else if state.Answering {
 				caption(c, i18n.T("Answering…"))
 			}
 			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
@@ -165,6 +183,13 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 		if !state.HasTranscript {
 			return
 		}
+		if len(state.Voices) > 0 && iconButton(c.Key("mt-name"), icons.Pen, i18n.T("Name speakers")).Clicked() {
+			if detail.names == nil {
+				detail.names = map[string]string{}
+			} else {
+				detail.names = nil
+			}
+		}
 		if iconButton(c.Key("mt-copy"), icons.Copy, i18n.T("Copy transcript")).Clicked() {
 			actions.copyMeetingTranscript(state.ID)
 		}
@@ -177,8 +202,11 @@ func meetingDetailTop(c *ui.Context, state meetingDetailViewState, actions meeti
 			}
 		})
 	}, func() {
+		if detail.names != nil && len(state.Voices) > 0 {
+			meetingNamingPanel(c, state, actions, detail)
+		}
 		if state.SpeakerHelp {
-			ui.Text(c, i18n.T("Download MOSS-Transcribe-Diarize on the Speech models page to label the other side as Speaker 1–4.")).TextColor(tok(t).Text3).Selectable()
+			ui.Text(c, i18n.T("Download MOSS-Transcribe-Diarize in Speech models to label remote speakers after meetings.")).TextColor(tok(t).Text3).Selectable()
 			ui.Row(c).Children(func() {
 				if ui.Button(c.Key("mt-open-speakers"), i18n.T("Open Speech models")).Clicked() {
 					actions.openMeetingSpeechModels()
@@ -198,11 +226,17 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 					if state.CanReprocess && menu.Item(i18n.T("Reprocess transcript")).Chosen() {
 						actions.meetingReprocess(state.ID)
 					}
+					if state.CanReprocessSpeech && menu.Item(i18n.T("Reprocess with the speech model")).Chosen() {
+						actions.meetingReprocessSpeech(state.ID)
+					}
 					if state.CanCorrect && menu.Item(i18n.T("Correct with the language model")).Chosen() {
 						actions.meetingCorrect(state.ID)
 					}
 					if state.CanRevealAudio && menu.Item(i18n.T("Show in Finder")).Chosen() {
 						actions.showMeetingInFinder(state.ID)
+					}
+					if menu.Item(i18n.T("Dictionary…")).Chosen() {
+						actions.openMeetingDictionary()
 					}
 				})
 			}
@@ -214,6 +248,9 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 			}
 		})
 		caption(c, state.Meta)
+		if state.CanReprocessSpeech {
+			caption(c, i18n.T("In power saving, recognition does not get the dictionary's terms. Reprocess with the speech model to use them."))
+		}
 		if state.Correcting {
 			caption(c, i18n.T("Correcting the transcript with the language model…"))
 		}
@@ -230,6 +267,18 @@ func meetingDetailHeader(c *ui.Context, state meetingDetailViewState, actions me
 	})
 }
 
+// meetingContextField edits a meeting's context: it shows saved until the
+// user types, and returns whether the text changed and whether the field
+// has the focus, for the autosave.
+func meetingContextField(c *ui.Context, key, title, saved string, field *speechContextState) (changed, focused bool) {
+	if !field.dirty && saved != field.seen {
+		field.text, field.seen = saved, saved
+	}
+	input := ui.TextArea(c.Key(key), &field.text).Label(title).
+		Placeholder(i18n.T("Topic, names and terms. Used with the dictionary.")).MinHeight(px(c.Theme(), 56))
+	return input.Changed(), input.Focused()
+}
+
 // meetingWorkRow: a spinner, what the app is doing, and the time since the
 // meeting ended, ticking each second.
 func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
@@ -243,6 +292,9 @@ func meetingWorkRow(c *ui.Context, label string, work *meetingWork) {
 			ui.Text(c, fmt.Sprintf("%d:%02d", int(took.Minutes()), int(took.Seconds())%60)).TextColor(colors.Text3).FontFeatures("tnum")
 			c.After(time.Second - took%time.Second)
 		}
+		if work != nil && work.Percent > 0 {
+			ui.Text(c, fmt.Sprintf("%d%%", work.Percent)).TextColor(colors.Text3).FontFeatures("tnum")
+		}
 	})
 }
 
@@ -253,7 +305,7 @@ func summaryTitle(c *ui.Context, title string) ui.Element {
 
 // meetingTodos lists a summary's to-dos under a line and their count;
 // nothing with none.
-func meetingTodos(c *ui.Context, todos []string, font string) {
+func meetingTodos(c *ui.Context, todos []string, parts [][]meetingTextPart, font string) {
 	n := slices.Index(todos, "")
 	if n < 0 {
 		n = len(todos)
@@ -272,7 +324,11 @@ func meetingTodos(c *ui.Context, todos []string, font string) {
 	for index, todo := range todos[:n] {
 		ui.Row(c.Key(fmt.Sprintf("mt-todo-%d", index))).Gap(px(t, sp2)).AlignItems(ui.Start).Children(func() {
 			ui.Icon(c, icons.CheckCircle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Accent).Shrink(0).Margin(px(t, 2), 0, 0, 0)
-			readingFont(ui.Text(c, todo).Grow(1).MinWidth(0).Selectable(), font)
+			var runs []meetingTextPart
+			if index < len(parts) {
+				runs = parts[index]
+			}
+			readingFont(meetingSummaryText(c, todo, runs).Grow(1).MinWidth(0).Selectable(), font)
 		})
 	}
 }
@@ -291,4 +347,65 @@ func fadeTail(text string, color ui.Color) []ui.Span {
 		spans = append(spans, ui.Span{Text: string(r[i]), Color: color.Alpha(1 - 0.85*fresh)})
 	}
 	return spans
+}
+
+// meetingNamingPanel names each voice once; the whole transcript, the
+// overlay and later summaries use the names. It works during the meeting too.
+func meetingNamingPanel(c *ui.Context, state meetingDetailViewState, actions meetingsActions, detail *meetingDetailLocalUI) {
+	t := c.Theme()
+	colors := tok(t)
+	fillCard(c.Key("mt-naming")).Padding(px(t, sp3)).Gap(px(t, sp2)).Children(func() {
+		caption(c, i18n.T("Name each voice; the whole transcript uses the names."))
+		for _, voice := range state.Voices {
+			name, edited := detail.names[voice.ID]
+			if !edited {
+				name = voice.Name
+			}
+			ui.Row(c.Key("mt-voice-" + voice.ID)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, voice.Label).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(speakerColor(voice.ID, t.Dark)).Width(px(t, 72)).Shrink(0).SingleLine()
+				ui.TextInput(c.Key("mt-voice-name-"+voice.ID), &name).Placeholder(i18n.T("Type a name")).Width(px(t, 180)).Shrink(0)
+				ui.Text(c, voice.Sample).FontSize(px(t, fsCaption)).TextColor(colors.Text3).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+			})
+			if name == voice.Name {
+				delete(detail.names, voice.ID)
+			} else {
+				detail.names[voice.ID] = name
+			}
+		}
+		ui.Row(c).Gap(px(t, sp2)).Children(func() {
+			if primaryButton(c.Key("mt-names-save"), i18n.T("Save names")).Clicked() {
+				changed := map[string]string{}
+				for _, voice := range state.Voices {
+					if typed, edited := detail.names[voice.ID]; edited && strings.TrimSpace(typed) != voice.Name {
+						changed[voice.ID] = strings.TrimSpace(typed)
+					}
+				}
+				detail.names = nil
+				if len(changed) > 0 {
+					actions.renameMeetingSpeakers(state.ID, changed)
+				}
+			}
+			if ui.Button(c.Key("mt-names-cancel"), i18n.T("Cancel")).Clicked() {
+				detail.names = nil
+			}
+		})
+	})
+}
+
+// meetingSummaryText shows summary text with each mentioned speaker's name in
+// that speaker's colour.
+func meetingSummaryText(c *ui.Context, text string, parts []meetingTextPart) ui.Element {
+	if len(parts) == 0 {
+		return ui.Text(c, text)
+	}
+	t := c.Theme()
+	spans := make([]ui.Span, 0, len(parts))
+	for _, part := range parts {
+		span := ui.Span{Text: part.Text}
+		if part.Speaker != "" {
+			span.Color, span.Weight = speakerColor(part.Speaker, t.Dark), 600
+		}
+		spans = append(spans, span)
+	}
+	return ui.RichText(c, spans...).Label(text)
 }

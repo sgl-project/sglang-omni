@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -146,6 +147,8 @@ func buildSettingsFixture(t *testing.T, input settingsFixtureInput) settingsDial
 	t.Helper()
 	a := newSettingsFixtureApp(t)
 	settingsFixtureApplyInput(t, a, input)
+	a.prefs.Features.TasksOn = !input.ask && (input.section == "tasks" || input.section == "experimental")
+	a.tasks.sglive, a.tasks.askSGLive = input.sglive, input.ask
 	previousWindow := a.win
 	if input.section == "storage" && input.storage.CanOpen {
 		a.win = new(mygo.Window)
@@ -177,6 +180,14 @@ func buildMeetingSettingsFixture(t *testing.T, input settingsMeetingStateInput) 
 	installedModels := append([]local.Model{}, input.ReadyASR...)
 	installedModels = append(installedModels, input.ReadyLLM...)
 	a.local = &settingsFixtureLocal{installedModels: installedModels}
+	if a.modelStatus == nil {
+		a.modelStatus = map[string]models.Status{}
+	}
+	speakerStatus := models.Status{Installed: input.SpeakerReady, Downloading: input.SpeakerDownloading, Done: int64(input.SpeakerProgress), Total: 100}
+	if input.SpeakerFailed {
+		speakerStatus.Err = errors.New("fixture speaker download failed")
+	}
+	a.modelStatus[models.SpeakerDiarization] = speakerStatus
 	return a.meetingSettingsModel()
 }
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Per-codebook TTS sampler with per-request sampling params.
 
-Order: repetition penalty, temperature, top-k, top-p, min-p, then ``torch.multinomial``.
+Order: repetition penalty, temperature, top-k, top-p, min-p, then torch.multinomial.
 Each request applies its own temperature/top_k/top_p/min_p/repetition_penalty
 (vectorized per row, no per-request Python loop). The draw uses torch.multinomial
 (the default RNG): a per-request seeded hash-Gumbel draw was tried but regressed
@@ -11,8 +11,6 @@ arrive soft-capped."""
 
 from __future__ import annotations
 
-from typing import Optional
-
 import torch
 
 _NEG_INF = float("-inf")
@@ -20,7 +18,7 @@ _NEG_INF = float("-inf")
 
 def apply_repetition_penalty(
     logits: torch.Tensor,
-    rep_token_ids: Optional[torch.Tensor],
+    rep_token_ids: torch.Tensor | None,
     penalties: torch.Tensor,
 ) -> torch.Tensor:
     """Penalize per-codebook repeats. logits (B,C,V), rep_token_ids (B,C,W),
@@ -44,8 +42,8 @@ def apply_top_k(
     scores: torch.Tensor, top_k_row: torch.Tensor, max_top_k: int
 ) -> torch.Tensor:
     """Per-row top-k mask; rows with k <= 0 or k >= vocab are left untouched.
-    ``max_top_k`` is the largest active k, supplied by the caller from the host
-    params so this stays sync-free (no ``.item()`` stall in the decode loop)."""
+    max_top_k is the largest active k, supplied by the caller from the host
+    params so this stays sync-free (no .item() stall in the decode loop)."""
     vocab = scores.shape[-1]
     active = (top_k_row > 0) & (top_k_row < vocab)
     k_clamped = top_k_row.clamp(min=1, max=vocab)
@@ -90,15 +88,15 @@ def sample_tts(
     min_p: torch.Tensor,
     repetition_penalty: torch.Tensor,
     top_k_max: int,
-    rep_token_ids: Optional[torch.Tensor] = None,
+    rep_token_ids: torch.Tensor | None = None,
     any_top_p: bool = True,
     any_min_p: bool = True,
 ) -> torch.Tensor:
     """logits (B, C, V) soft-capped -> sampled codes (B, C) int64.
 
     temperature/top_k/top_p/min_p/repetition_penalty are per-request (B,) tensors.
-    ``top_k_max`` is the largest active top-k across the batch (host int; 0 disables
-    top-k). ``any_top_p``/``any_min_p`` are host flags to skip those passes when no
+    top_k_max is the largest active top-k across the batch (host int; 0 disables
+    top-k). any_top_p/any_min_p are host flags to skip those passes when no
     in-flight request uses them."""
     B, C, V = logits.shape
     device = logits.device

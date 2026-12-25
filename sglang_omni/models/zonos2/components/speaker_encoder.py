@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """ZONOS2 speaker encoder producing the raw 2048-d voice embedding.
 
-Port of the reference ``Qwen3SpeakerEmbedding`` plus the server audio loader.
-LDA (2048->1024) and ``speaker_projection`` (1024->2048) live in modeling.py.
+Port of the reference Qwen3SpeakerEmbedding plus the server audio loader.
+LDA (2048->1024) and speaker_projection (1024->2048) live in modeling.py.
 """
 
 from __future__ import annotations
@@ -185,7 +185,7 @@ def transcode_audio_bytes_to_wav(audio_bytes: bytes) -> bytes:
 
 
 def decode_wav_bytes(wav_bytes: bytes) -> tuple[torch.Tensor, int]:
-    """Decode PCM WAV bytes to a ``[channels, T]`` float32 waveform in [-1, 1]."""
+    """Decode PCM WAV bytes to a [channels, T] float32 waveform in [-1, 1]."""
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wav_file:
             sample_rate = wav_file.getframerate()
@@ -256,8 +256,8 @@ class Zonos2RefInput:
 class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
     """Turns reference audio into the raw 2048-d ZONOS2 speaker embedding.
 
-    The Qwen3 model is loaded lazily on first :meth:`encode`. Caching and
-    single-flight dedup run on the shared :class:`ReferenceEncodeService` keyed by
+    The Qwen3 model is loaded lazily on first encode. Caching and
+    single-flight dedup run on the shared ReferenceEncodeService keyed by
     a content hash, so a repeated reference audio costs at most one forward.
     """
 
@@ -323,10 +323,10 @@ class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
         ref_audio: object,
         sample_rate: int | None = None,
     ) -> torch.Tensor:
-        """Encode reference audio into a raw ``[2048]`` CPU float32 embedding.
+        """Encode reference audio into a raw [2048] CPU float32 embedding.
 
-        ``ref_audio`` may be a file path, raw audio bytes, or a
-        ``(waveform, sample_rate)`` pair.
+        ref_audio may be a file path, raw audio bytes, or a
+        (waveform, sample_rate) pair.
         """
         embedding, _ = self.encode_with_fingerprint(ref_audio, sample_rate)
         return embedding
@@ -420,7 +420,7 @@ class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
     def select_embedding(
         output: torch.Tensor | tuple[torch.Tensor, ...],
     ) -> torch.Tensor:
-        """Reduce the model output to a ``[2048]`` CPU float32 vector.
+        """Reduce the model output to a [2048] CPU float32 vector.
 
         Squeeze the batch dim and pick the candidate with 2048 elements.
         """

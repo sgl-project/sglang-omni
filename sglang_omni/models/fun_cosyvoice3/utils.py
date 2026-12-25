@@ -179,11 +179,11 @@ def extract_prompt_speech_feat(
     audio: np.ndarray,
     sample_rate: int = 24000,
 ) -> torch.Tensor:
-    """Extract Flow conditioning mel features in ``[batch, frames, bins]`` layout.
+    """Extract Flow conditioning mel features in [batch, frames, bins] layout.
 
     CosyVoice3 computes prompt mel features directly from 24 kHz audio using
-    the parameters in ``cosyvoice3.yaml``.  The Flow implementation expects
-    the same features transposed from Matcha's ``[batch, bins, frames]``
+    the parameters in cosyvoice3.yaml.  The Flow implementation expects
+    the same features transposed from Matcha's [batch, bins, frames]
     output, so this helper owns both the configuration and layout conversion.
     """
     if sample_rate != 24000:

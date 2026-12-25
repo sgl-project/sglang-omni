@@ -15,10 +15,11 @@ import (
 const meetingTimeW = 30
 
 type meetingOverlayLocalUI struct {
-	collapsed bool
-	list      ui.ListState
-	menu      meetingMenu
-	abandon   bool
+	collapsed    bool
+	list         ui.ListState
+	menu         meetingMenu
+	targetScroll ui.ScrollState
+	abandon      bool
 	// endAsk: the overlay's End button asks first; it sits next to Pause
 	// (11-25: the user asked for it). Meetings and the menu bar end at
 	// once, as the end card's End recording does: there it was chosen.
@@ -27,6 +28,9 @@ type meetingOverlayLocalUI struct {
 	// else above it.
 	endBelow bool
 	resizing bool
+	// captionHover: the pointer is over the caption band, which then shows
+	// its controls above the captions.
+	captionHover bool
 }
 
 type meetingOverlayAnimation struct {
@@ -83,6 +87,11 @@ func meetingOverlayView(
 		if model.ShowExpanded {
 			face.Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border)
 		}
+		captions := model.Captions
+		if captions {
+			_, size := captionBandWidth(state)
+			face.Padding(captionPadY-layout.Border, float32(size.padX)-layout.Border)
+		}
 		if model.AskingCard {
 			face.Padding(0, meetingOvAskPadX-layout.Border)
 		}
@@ -95,6 +104,8 @@ func meetingOverlayView(
 				meetingOverlayAsking(c, state, actions)
 			case model.ShowFinishing:
 				meetingOverlayFinishing(c, state.FinishingText, pillLook{motion: animation.motion, phase: animation.phase})
+			case captions:
+				meetingCaptionBand(c, state, model, actions, local, style.font, face.Hovered())
 			default:
 				meetingOverlayBar(c, state, model, actions, local)
 				meetingOverlayProblem(c, state.ProblemText, !model.ShowExpanded)
@@ -169,9 +180,15 @@ func meetingOverlayBar(c *ui.Context, state meetingOverlayViewState, model meeti
 		})
 		if model.ShowExpanded && state.Live {
 			meetingModeCapsule(c, state, actions, local)
+			if state.TargetTitle != "" && state.Live {
+				meetingTargetCapsule(c, state, actions, local)
+			}
 		} else {
 			// Align the text's visible strokes with the waveform and SVG centers.
-			cardHead(c, state.ModeTitle).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)
+			title := cardHead(c, state.ModeTitle).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)
+			if model.Captions { // the band is narrower: the title gives way, the buttons stay
+				title.Shrink(1).MinWidth(0).Ellipsis("…").Tooltip(state.ModeTitle)
+			}
 		}
 		if state.Paused {
 			cardNote(c, i18n.T("Paused")).FixedLineHeight(layout.LineH).SingleLine().Shrink(0).Translate(0, -1.5)
@@ -243,8 +260,60 @@ func meetingBarRule(c *ui.Context) {
 func meetingModeCapsule(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
 	open := local.menu == meetingMenuMode
 	button := ui.ButtonBase(c.Key("mt-mode")).Label(i18n.T("Meeting mode")).Checked(open).Tooltip(state.ModeHint)
-	if cardMenuCapsule(c, button, state.ModeTitle, open, open, true, 1).Clicked() {
+	if cardMenuCapsule(c, button, state.ModeTitle, open, open, true, 1).Shrink(1).MinWidth(2 * layout.CardBtn).Clicked() {
 		actions.toggleMeetingMenu(meetingMenuMode)
+	}
+}
+
+// meetingCaptionBand is captions as on a screen: the newest pair, centred,
+// and nothing else. The bar (source, language, pause, end) covers its top
+// while the pointer is over it, and a menu opens below the bar.
+func meetingCaptionBand(c *ui.Context, state meetingOverlayViewState, model meetingOverlayModel, actions meetingOverlayActions, local *meetingOverlayLocalUI, font string, hovered bool) {
+	if local.menu != meetingMenuNone && local.menu != meetingMenuEnd {
+		meetingOverlayBar(c, state, model, actions, local)
+		meetingOverlayMenu(c, state, actions, local)
+		return
+	}
+	if hovered != local.captionHover { // the band grows by the bar (captionHoverH)
+		local.captionHover = hovered
+		actions.hoverMeetingCaptions()
+	}
+	if state.CaptionHover { // above the captions: the audience still reads them
+		meetingOverlayBar(c, state, model, actions, local)
+	}
+	_, size := captionBandWidth(state)
+	ui.Column(c.Key("mt-captions")).Grow(1).MinHeight(0).Justify(ui.Center).AlignItems(ui.Center).Gap(captionLineGap).Children(func() {
+		if len(state.Rows) == 0 {
+			if !state.Paused { // paused, it is not listening; Paused says so
+				ui.Text(c, i18n.T("Listening…")).FontSize(layout.CardTextSize).TextColor(ovText2(c))
+			}
+			return
+		}
+		row := state.Rows[len(state.Rows)-1]
+		readingFont(ui.Text(c, row.Text).FontSize(size.source).FontWeight(readingWeight(font, 600)).TextColor(ovText(c)).TextAlign(ui.Center), font)
+		if row.Translation != "" && row.Translation != row.Text {
+			readingFont(ui.Text(c, row.Translation).FontSize(size.translation).TextColor(ovText(c)).TextAlign(ui.Center), font)
+		}
+	})
+	if state.CaptionHover {
+		meetingOverlayProblem(c, state.ProblemText, true)
+		return
+	}
+	if state.ProblemText != "" && !state.Collapsed { // collapsed, the text fills the corner
+		// A warning stays in sight as a mark in the corner; the bar spells it out.
+		ui.Icon(c, icons.DangerTriangle.Linear).Size(14, 14).TextColor(mtWarn).Absolute().Left(captionMarkInset).Top(captionMarkInset).Tooltip(state.ProblemText)
+	}
+	if state.Paused { // the last caption stays up; say it is not live
+		cardNote(c, i18n.T("Paused")).SingleLine().Absolute().Right(captionMarkInset).Top(captionMarkInset)
+	}
+}
+
+func meetingTargetCapsule(c *ui.Context, state meetingOverlayViewState, actions meetingOverlayActions, local *meetingOverlayLocalUI) {
+	open := local.menu == meetingMenuTarget
+	button := ui.ButtonBase(c.Key("mt-target")).Label(i18n.T("Translate into")).Checked(open)
+	// The language gives way first in a narrow bar (its name ellipsized), the buttons stay.
+	if cardMenuCapsule(c, button, state.TargetTitle, open, open, true, 1).Shrink(1).MinWidth(2 * layout.CardBtn).Clicked() {
+		actions.toggleMeetingMenu(meetingMenuTarget)
 	}
 }
 
@@ -318,10 +387,7 @@ func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bo
 	ui.Row(c).Gap(meetingOvWhoGap).AlignItems(ui.Stretch).Shrink(0).Children(func() {
 		who := ui.Box(c).Width(meetingOvWhoW).Shrink(0)
 		if row.First {
-			whoColor := ovText2(c)
-			if row.Me && !ovLight(c) {
-				whoColor = ovText(c)
-			}
+			whoColor := speakerColor(row.SpeakerID, !ovLight(c))
 			who.Children(func() {
 				ui.Text(c, row.Who).FontSize(meetingOvWhoSize).FontWeight(600).TextColor(whoColor).
 					Margin(meetingOvWhoTop, 0, 0, 0).SingleLine().Ellipsis("…").Tooltip(row.Who)
@@ -337,11 +403,12 @@ func meetingOverlayLine(c *ui.Context, row meetingOverlayTranscriptRow, after bo
 			color := ovText(c)
 			if row.Live {
 				color = ovLiveColor(c)
+			} else if row.Translation != "" {
+				color = ovText2(c)
 			}
 			readingFont(ui.Text(c, row.Text).FontSize(layout.CardTextSize).FontWeight(readingWeight(font, layout.CardTextWeight)).TextColor(color), font)
 			if row.Translation != "" {
-				// Its own line, smaller and dimmer: read apart from what was said.
-				readingFont(ui.Text(c, row.Translation).FontSize(layout.CardTextSize-1).TextColor(ovText2(c)), font)
+				readingFont(cardTranslation(c, row.Translation), font)
 			}
 		})
 	})
@@ -357,16 +424,40 @@ func meetingOverlayMenu(c *ui.Context, state meetingOverlayViewState, actions me
 			}
 			return
 		}
+		if local.menu == meetingMenuTarget {
+			label, action := i18n.T("Live translation"), "on"
+			if state.TranslationOn {
+				label, action = i18n.T("Turn off live translation"), "off"
+			}
+			if meetingTranslationAction(c.Key("mt-toggle-translation"), label) {
+				actions.meetingSetTargetID(action)
+			}
+			ui.Box(c).Height(1).Shrink(0).Background(ovCardRule(c))
+			ui.Scroll(c.Key("mt-targets")).TrackScroll(&local.targetScroll).Height(meetingOvTargetRows * ovLangRowH).Shrink(0).Children(func() {
+				ui.Column(c).Gap(0).Children(func() {
+					for _, option := range state.Targets {
+						tip := ""
+						if option.Selected {
+							tip = i18n.T("Turn off translation")
+						}
+						if menuRowWithTooltip(c.Key("mt-target-"+option.ID), option.Title, "", option.Selected, false, tip) {
+							actions.meetingSetTargetID(option.ID)
+						}
+					}
+				})
+			})
+			return
+		}
 		for _, option := range state.MoreItems {
 			clicked := menuRow(c.Key("mt-"+option.ID), option.Label, "", option.Selected, option.Danger)
 			if !clicked {
 				continue
 			}
 			switch option.ID {
-			case "translate":
-				actions.toggleMeetingTranslation(state.ID)
 			case "copy":
 				actions.copyLiveMeetingTranscript()
+			case "dictionary":
+				actions.openMeetingDictionary()
 			case "cancel":
 				actions.requestMeetingDiscard()
 			}
@@ -458,4 +549,23 @@ func meetingAbandonDialog(c *ui.Context, actions meetingOverlayActions, local *m
 			}
 		})
 	})
+}
+
+func (local *meetingOverlayLocalUI) resetTargetScroll() {
+	local.targetScroll = ui.ScrollState{}
+}
+
+// Hint that the entire row is clickable and give a stronger press response.
+func meetingTranslationAction(c *ui.Context, label string) bool {
+	b := ui.ButtonBase(c).Height(ovLangRowH).Padding(0, 10).Radius(8).Shrink(0).Label(label).Cursor(ui.CursorPointer)
+	if b.Pressed() {
+		b.Background(ovInk(c, 0.16))
+	} else if b.Hovered() {
+		b.Background(ovInk(c, 0.08))
+	}
+	return b.Children(func() {
+		ui.Row(c).Fill().AlignItems(ui.Center).Children(func() {
+			cardRow(c, label).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+		})
+	}).Clicked()
 }

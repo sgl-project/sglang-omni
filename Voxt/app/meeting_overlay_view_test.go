@@ -75,11 +75,12 @@ func TestMeetingProblemMessageKeys(t *testing.T) {
 	}{
 		{meeting.ProblemKeySystemSilent, "If you see no text when others speak, allow Voxt in System Settings → Privacy & Security → Screen & System Audio Recording."},
 		{meeting.ProblemKeyLiveBacklog, "Live captions are falling behind. The final transcript will catch up after you end the meeting."},
+		{meeting.ProblemKeySpeakerStopped, "Live speaker labels are unavailable. Recording continues. Check the speaker model in Meeting settings before your next meeting."},
 		{meeting.ProblemKeyDiskLow, "Disk space is running low. End the meeting soon or free space on this Mac."},
 		{meeting.ProblemKeyHelperOld, "Recording system audio needs a newer Voxt helper. Update Voxt, or record the microphone only."},
 		{"meeting.track.degraded.system", "One audio track stopped. Voxt switched to a simpler capture mode."},
 	} {
-		if got := meetingOverlayProblemText(tc.key); got != tc.want {
+		if got := meetingOverlayProblemText(tc.key); got != platformText(tc.want) {
 			t.Errorf("key %q: got %q want %q", tc.key, got, tc.want)
 		}
 	}
@@ -145,6 +146,24 @@ func TestMeetingOverlayRows(t *testing.T) {
 	}
 }
 
+// TestMeetingOverlayLiveSpeaker: in a merged stream, the live line shows
+// under its speaker label, like committed lines, not under "Others".
+func TestMeetingOverlayLiveSpeaker(t *testing.T) {
+	s := meeting.Snapshot{
+		Segments:     []meeting.Segment{{ID: "a", Source: meeting.SourceSystem, Speaker: "s2", End: time.Second, Text: "Sounds good."}},
+		Live:         map[meeting.Source]string{meeting.SourceSystem: "and then"},
+		LiveSpeakers: map[meeting.Source]string{meeting.SourceSystem: "s2"},
+	}
+	if rows := meetingOverlayRows(s); rows[1].Who == rows[0].Who {
+		t.Fatalf("rows %+v: the classifier's label shows without its timing", rows)
+	}
+	s.StreamSpeakers = true // a merged stream's label comes with its text
+	rows := meetingOverlayRows(s)
+	if len(rows) != 2 || rows[1].Who != rows[0].Who || rows[1].First {
+		t.Fatalf("rows %+v, want the live line under the same speaker", rows)
+	}
+}
+
 func TestFormatMeetingElapsed(t *testing.T) {
 	for d, want := range map[time.Duration]string{7 * time.Second: "0:07", 754 * time.Second: "12:34", time.Hour + 62*time.Second: "1:01:02"} {
 		if got := formatMeetingElapsed(d); got != want {
@@ -183,5 +202,17 @@ func TestMeetingOverlayTranslation(t *testing.T) {
 	// The window grows by the translation lines, or they fall outside it.
 	if without := meetingOverlayBodyHeight(rows, meetingOvWidths[0]); withTranslation <= without {
 		t.Fatalf("body %d with translations, %d without: want taller", withTranslation, without)
+	}
+}
+
+func TestMeetingOverlayTranslationWrapsAtLargerSize(t *testing.T) {
+	text := strings.Repeat("This is a long translated sentence. ", 4)
+	width := meetingOvWidths[0] - 2*layout.CardPadX - layout.CardInset
+	rows := []meetingOverlayTranscriptRow{{Text: text}}
+	source := meetingOverlayBodyHeight(rows, width)
+	rows[0].Translation = text
+	translation := meetingOverlayBodyHeight(rows, width) - source - 2
+	if translation <= source {
+		t.Fatalf("same text needs more height as a translation: got %d, source %d", translation, source)
 	}
 }

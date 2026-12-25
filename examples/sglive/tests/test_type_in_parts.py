@@ -1,0 +1,339 @@
+"""A long text is typed while the model is still writing it."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from gateway.executor import browser as executor_browser
+from gateway.executor import model, options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind
+from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page, async_playwright
+
+FIELDS = """<body style="margin:0"><textarea style="width:100%;height:300px"></textarea>
+<input aria-label=Other><script>window.letters=0;document.onkeydown=e=>{if(e.key.length===1&&!e.ctrlKey&&!e.metaKey)window.letters++}</script>"""
+# An editor of paragraphs. With drops=true it loses lines that are entered after others, as Lexical does.
+EDITOR = """<body style="margin:0"><div contenteditable style="height:300px"><p><br></p></div><script>const drops=%s;
+document.querySelector("div").addEventListener("beforeinput",e=>{
+if(drops&&e.data?.includes("\\n")&&getSelection().isCollapsed&&e.target.innerText.trim())e.preventDefault()})</script>"""
+LINES = (
+    "Plan for Friday, please read it before we meet:\n- fix the login page for all of the browsers that people still use\n\n"
+    "- write the notes for the new version, and then send them around to everybody in the team"
+)
+FIRST = "Dear team, thank you all for the work on the release this week. "
+REST = "The next one is planned for Friday, so please send your notes by Thursday."
+
+
+def read_reply(
+    monkeypatch: pytest.MonkeyPatch, reply: str, in_parts: bool
+) -> list[tuple[dict, str]]:
+    async def deltas(
+        self: Executor, client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncIterator[str]:
+        for start in range(0, len(reply), 3):
+            yield reply[start : start + 3]
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+
+    async def run() -> list[tuple[dict, str]]:
+        runner = Executor("", "local", Tabs([AsyncMock()]), None, None)
+        stream = runner.ask_model(None, "t", [], "", b"", None, "", in_parts)
+        return [step async for step in stream]
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "type " + FIRST + REST,
+        "append " + FIRST + "\n\n" + REST + "\nenter the room, not the key",
+        "type_json " + json.dumps(FIRST + '\n"' + REST + '"\n'),
+        "append_json " + json.dumps("明天下午三点开会，请大家准时参加。😀" * 6),
+        "type " + "明天下午三点开会，请大家准时参加。" * 6,
+        "type " + FIRST + FIRST + "x" * 45 + "`  </think>",
+        # The "ask" of the next line would make the rest long enough for a part.
+        "type " + FIRST + "x" * 37,
+        "type_json " + json.dumps(FIRST + FIRST + "x" * 45 + ".\n"),
+        "type_json " + json.dumps(FIRST + "\n\n\n- a b\n\n\n- c d\n" * 3 + REST),
+    ],
+)
+def test_the_parts_are_the_text_that_was_typed_at_once(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    reply = f"click 5 5 Body\n{command}\nask enter\nkey Tab\n"
+    whole = read_reply(monkeypatch, reply, in_parts=False)
+    parts = read_reply(monkeypatch, reply, in_parts=True)
+    typing = [action for action, _ in parts if action["action"] in ("type", "append")]
+    assert len(typing) > 1
+    # A line break that is typed alone sends the message in some chat boxes.
+    assert all(action["text"].strip() for action in typing)
+    # The caret can be one character early for each line break, and must still be in the last line.
+    assert all(
+        len(action["text"].rpartition("\n")[2]) > action["text"].count("\n")
+        for action in typing[:-1]
+    )
+    assert "".join(action["text"] for action in typing) == whole[1][0]["text"]
+    assert parts[len(typing)][1] == whole[1][1]
+    assert parts[len(typing) + 1 :] == whole[2:]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "type weather in Pittsburgh\nenter\n",
+        'type_json "eggs\\nbread"\nkey Tab\n',
+        # Plain type refuses a JSON string, and only its end shows that it is one.
+        "type " + json.dumps(FIRST + "\n" + REST) + "\n",
+    ],
+)
+def test_a_short_or_refused_text_is_one_action(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    assert read_reply(monkeypatch, reply, in_parts=True) == read_reply(
+        monkeypatch, reply, in_parts=False
+    )
+
+
+def run_typing(
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[list[str]],
+    between,
+    check,
+    html: str = FIELDS,
+) -> None:
+    """Streams each reply in its pieces. between(page, runner) runs before the last piece of the first reply."""
+    texts: list[str] = []
+    events: list[dict] = []
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=options.VIEWPORT)
+            await page.set_content(html)
+
+            async def deltas(
+                self: Executor, client: httpx.AsyncClient, image: str, text: str
+            ) -> AsyncIterator[str]:
+                texts.append(text)
+                *pieces, last = replies[len(texts) - 1]
+                for piece in pieces:
+                    yield piece
+                if len(texts) == 1:
+                    await between(page, runner)
+                else:
+                    pass
+                yield last
+
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+            async def emit(event: dict) -> None:
+                events.append(json.loads(json.dumps(event, default=str)))
+
+            runner = Executor(
+                "", "local", Tabs([page]), emit, AsyncMock(return_value=True)
+            )
+            runner.may_act.set()
+            await asyncio.wait_for(runner.run("Write the mail"), 30)
+            await check(page, runner, texts, events)
+            await browser.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("command", ["type", "type_json"])
+def test_the_start_is_on_the_page_before_the_reply_ends(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    line = f"{command} " + (
+        FIRST + REST if command == "type" else json.dumps(FIRST + REST)
+    )
+
+    async def between(page: Page, runner: Executor) -> None:
+        shown = await page.input_value("textarea")
+        assert len(shown) >= model.TEXT_PART_CHARS and (FIRST + REST).startswith(shown)
+
+    async def check(page, runner, texts, events) -> None:
+        assert await page.input_value("textarea") == FIRST + REST
+        # Only the lines of a JSON text can be list items, which key presses would let an editor reformat.
+        letters = len(FIRST + REST) if command == "type" else 0
+        assert await page.evaluate("window.letters") == letters
+        # One text stays one action, one line of the history and one row on the page.
+        assert [metric.action for metric in runner.metrics][1:] == [
+            {"action": "type", "text": FIRST + REST}
+        ]
+        assert texts[1].endswith(f"click 500 125 Body\n{line}")
+        typing = [e for e in events if e.get("action", {}).get("action") == "type"]
+        assert [e["type"] for e in typing].count("action") == 1
+        assert len({e["action_id"] for e in typing}) == 1
+        assert typing[-1]["type"] == "action_text"
+        assert typing[-1]["action"]["text"] == FIRST + REST
+
+    pieces = ["click 500 125 Body\n", line[:75], line[75:] + "\n"]
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
+
+
+@pytest.mark.parametrize("drops", ["false", "true"])
+@pytest.mark.parametrize("text", [LINES, FIRST + "\n- bring the notes"])
+def test_a_rich_editor_never_shows_a_wrong_text(
+    monkeypatch: pytest.MonkeyPatch, text: str, drops: str
+) -> None:
+    async def between(page: Page, runner: Executor) -> None:
+        shown = await page.inner_text("div")
+        assert len(shown) >= 40
+        assert "".join(text.split()).startswith("".join(shown.split()))
+        assert ("write the notes" in shown) == (text == LINES and drops == "false")
+
+    async def check(page, runner, texts, events) -> None:
+        paragraphs = await page.eval_on_selector_all(
+            "p", "all=>all.map(p=>p.textContent)"
+        )
+        assert [line.rstrip() for line in paragraphs] == [
+            line.rstrip() for line in text.split("\n")
+        ]
+
+    encoded = json.dumps(text)
+    pieces = [encoded[start : start + 9] for start in range(0, len(encoded) - 9, 9)]
+    pieces = ["click 500 125 Body\ntype_json ", *pieces]
+    pieces.append(encoded[9 * (len(pieces) - 1) :] + "\n")
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check, EDITOR % drops)
+
+
+def test_an_append_to_a_rich_editor_waits_for_the_whole_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def between(page: Page, runner: Executor) -> None:
+        assert (await page.inner_text("div")).strip() == "Hello"
+
+    async def check(page, runner, texts, events) -> None:
+        assert (await page.inner_text("div")).strip() == "Hello" + FIRST + REST
+
+    pieces = ["click 500 125 Body\n", "append " + FIRST, REST + "\n"]
+    html = (EDITOR % "false").replace("<br>", "Hello")
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check, html)
+
+
+def test_a_field_that_stops_answering_is_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def between(page: Page, runner: Executor) -> None:
+        runner.enter_text = AsyncMock(side_effect=PlaywrightError("gone"))
+
+    async def check(page, runner, texts, events) -> None:
+        assert "the rest of the text was not typed" in texts[1]
+
+    pieces = ["click 500 125 Body\n", "type " + FIRST, REST + "\nkey Tab\n"]
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
+
+
+def test_the_rest_never_goes_into_another_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def between(page: Page, runner: Executor) -> None:
+        await page.focus("input")
+
+    async def check(page, runner, texts, events) -> None:
+        assert await page.input_value("input") == ""
+        assert FIRST.startswith(await page.input_value("textarea"))
+        assert "the rest of the text was not typed" in texts[1]
+        assert "key Tab" not in texts[1]
+
+    pieces = ["click 500 125 Body\n", "type " + FIRST, REST + "\nkey Tab\n"]
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
+
+
+def test_a_stop_ends_the_typing(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def between(page: Page, runner: Executor) -> None:
+        runner.stopped.set()
+
+    async def check(page, runner, texts, events) -> None:
+        shown = await page.input_value("textarea")
+        assert shown and FIRST.startswith(shown)
+        assert len(texts) == 1
+
+    pieces = ["click 500 125 Body\n", "type " + FIRST, REST + "\nkey Tab\n"]
+    run_typing(monkeypatch, [pieces], between, check)
+
+
+def test_typing_waits_while_the_user_speaks(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def speak(page: Page, runner: Executor) -> None:
+        await asyncio.sleep(0.3)
+        assert FIRST.startswith(await page.input_value("textarea"))
+        runner.may_act.set()
+
+    async def between(page: Page, runner: Executor) -> None:
+        runner.may_act.clear()
+        speaking.append(asyncio.create_task(speak(page, runner)))
+
+    async def check(page, runner, texts, events) -> None:
+        await speaking[0]
+        assert await page.input_value("textarea") == FIRST + REST
+
+    speaking: list[asyncio.Task] = []
+    pieces = ["click 500 125 Body\n", "type " + FIRST, REST + "\n"]
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
+
+
+def test_a_cut_off_json_text_goes_on_where_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    encoded = json.dumps(FIRST + REST)
+
+    async def between(page: Page, runner: Executor) -> None:
+        shown = await page.input_value("textarea")
+        replies[1][0] = "append_json " + json.dumps((FIRST + REST)[len(shown) :]) + "\n"
+
+    async def check(page, runner, texts, events) -> None:
+        assert await page.input_value("textarea") == FIRST + REST
+        assert "No text was entered" not in texts[1]
+        assert "is entered up to" in texts[1] and "append_json" in texts[1]
+
+    replies = [
+        ["click 500 125 Body\n", "type_json " + encoded[:70], encoded[70:72]],
+        [""],
+        ["done Written"],
+    ]
+    run_typing(monkeypatch, replies, between, check)
+
+
+@pytest.mark.parametrize("after", ["", "question Who reads it?\n", "key Tab\n"])
+def test_a_text_whose_reply_is_lost_is_not_taken_for_the_whole_text(
+    monkeypatch: pytest.MonkeyPatch, after: str
+) -> None:
+    async def between(page: Page, runner: Executor) -> None:
+        raise httpx.RemoteProtocolError("closed without a complete message")
+
+    async def check(page, runner, texts, events) -> None:
+        shown = await page.input_value("textarea")
+        if after:
+            assert shown == FIRST + REST and "CUT OFF" not in texts[1]
+        else:
+            assert shown and FIRST.startswith(shown)
+            assert f"\ntype {shown.rstrip()}   CUT OFF:" in texts[1]
+
+    patch_all(monkeypatch, "executor", "LOST_REPLY_WAITS_S", (0, 0, 0))
+    rest = [REST + "\n" + after] if after else []
+    pieces = ["click 500 125 Body\n", "type " + FIRST, *rest, ""]
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
+
+
+def test_memory_keeps_a_growing_text_as_one_action() -> None:
+    gateway = Gateway()
+    gateway.memory.record(EventKind.INSTRUCTION, "Write the mail")
+    grown = {"type": "action_text", "action": {"action": "type", "text": "Dear team"}}
+    asyncio.run(gateway.on_executor_event(grown))
+    assert gateway.memory.lines() == ['User: "Write the mail"']
+    gateway.memory.record(EventKind.ACTION, "type Dear")
+    asyncio.run(gateway.on_executor_event(grown))
+    assert gateway.memory.lines()[1:] == ["  you: type Dear team"]

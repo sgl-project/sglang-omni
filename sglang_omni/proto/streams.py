@@ -41,7 +41,7 @@ SESSION_CONTROL_INTERNAL = (
     "session_internal"  # a control routed between graph nodes, not published
 )
 SEGMENTATION_MODE = "segmentation.mode"  # set whether speech events gate PCM
-# `turn_detection.type` of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
+# turn_detection.type of a realtime session: speech boundaries end turns, or an end-of-turn model holds a turn across a pause
 SERVER_VAD = "server_vad"
 SEMANTIC_VAD = "semantic_vad"
 
@@ -101,10 +101,14 @@ REPLY_PROGRESS = "reply.progress"
 REPLY_DELIVERED = "reply.delivered"
 # {"text_end": int}; after the client's truncate, the history keeps the cut reply's first text_end characters, sent again whenever the cut moves
 REPLY_HEARD = "reply.heard"
+# {"text": str}; display-only content from a speech tool call
+REPLY_SCREEN = "reply.screen"
 # {"language"?: str}; the synthesizer starts the audio of the reply's next sentence, spoken in language when it tags one
 REPLY_SENTENCE = "reply.sentence"
+# the synthesizer sends no more audio for the turn; a graph that paces that audio holds the turn.done after it until the audio's time has passed
+REPLY_SYNTHESIZED = "reply.synthesized"
 # Controls between nodes; a graph delivers them to readers and control edges, never to the client.
-NODE_CONTROLS = frozenset({REPLY_DELIVERED, REPLY_SENTENCE})
+NODE_CONTROLS = frozenset({REPLY_DELIVERED, REPLY_SENTENCE, REPLY_SYNTHESIZED})
 # Reports a node makes on its own output; the client hears a report only from a node whose output no node reads as data, the end of the route that builds it.
 REPORT_CONTROLS = frozenset({REPLY_PROGRESS})
 
@@ -142,7 +146,7 @@ def is_presentation_chunk(output: OutputChunk) -> bool:
 
 
 def edge_event(chunk: TimedChunk) -> str | None:
-    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as `tool_response`."""
+    """The event a control edge takes a node's chunk by: the control type of a session control chunk, the format of any other, such as tool_response."""
     if chunk.format in (SESSION_CONTROL, SESSION_CONTROL_INTERNAL):
         return control_type(chunk)
     else:
@@ -192,7 +196,7 @@ class ImagePort:
 
 @dataclass(frozen=True)
 class PluginPort:
-    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their `params`."""
+    """A stream of a format neither the framework nor the realtime protocol interprets, such as PluginPort("motion", "smplx_motion", {"fps": 25}); its node stamps the chunks on the Session input timeline, and a client renders the formats it knows by their params."""
 
     modality: str
     format: str
@@ -209,7 +213,7 @@ class PluginPort:
 
 @dataclass(frozen=True)
 class SessionPorts:
-    """What a pipeline's Session accepts and produces; `input` is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the `turn_detection.type` values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
+    """What a pipeline's Session accepts and produces; input is one audio port and the image ports of the nodes that see; hot_settings are the realtime session fields a CONFIGURE control may change while it is open; turn_detection_types are the turn_detection.type values its nodes implement; skips_screen_blocks says its reply audio never speaks what a reply writes between <screen> and </screen>."""
 
     input: tuple[AudioPort | ImagePort, ...]
     output: AudioPort | None

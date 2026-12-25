@@ -384,7 +384,7 @@ def attach_process_memory_fraction_defaults(groups: list[StageGroup]) -> None:
     """Expose the per-GPU process budget loaded through each stage.
 
     Stage resource fractions remain component budgets for placement. A process
-    constructs its stages in ``stage_specs`` order, so a stage that profiles
+    constructs its stages in stage_specs order, so a stage that profiles
     process-scoped memory must include earlier stages but not reserve memory
     assigned to stages that have not been constructed yet.
     """
@@ -690,7 +690,7 @@ class MultiProcessPipelineRunner:
     @property
     def prep(self) -> PipelineRuntimePrep:
         """Return the resolved runtime prep (placement plan, process plan,
-        endpoints, fused stages). Valid only after :meth:`start`."""
+        endpoints, fused stages). Valid only after start."""
         if (
             self._prep is None
         ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -715,7 +715,7 @@ class MultiProcessPipelineRunner:
     @property
     def stage_http_routes(self) -> list[tuple[str, tuple[str, ...], str]]:
         """Each stage that serves HTTP routes: its name, path prefixes, and
-        Unix socket. Valid only after :meth:`start`."""
+        Unix socket. Valid only after start."""
         if not self.started:
             raise RuntimeError("Runner not started")
         else:
@@ -1279,8 +1279,8 @@ class MultiProcessPipelineRunner:
         ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             try:
                 await self._coordinator.stop()  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(f"Coordinator stop failed during runner shutdown: {exc}")
             self._coordinator = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         else:
             pass

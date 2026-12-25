@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -18,8 +19,12 @@ from transformers import PreTrainedTokenizerFast
 from sglang_omni.vendor.sensenova_u1.configuration_neo_chat import NEOChatConfig
 from sglang_omni.vendor.sensenova_u1.modeling_neo_chat import NEOChatModel
 
+TINY_HEAD_DIM = 8
 
-def tiny_sensenova_config(num_hidden_layers: int = 1) -> NEOChatConfig:
+
+def tiny_sensenova_config(
+    num_hidden_layers: int = 1, *, head_dim: int = TINY_HEAD_DIM
+) -> NEOChatConfig:
     return NEOChatConfig(
         vision_config={
             "hidden_size": 32,
@@ -35,7 +40,7 @@ def tiny_sensenova_config(num_hidden_layers: int = 1) -> NEOChatConfig:
             "num_hidden_layers": num_hidden_layers,
             "num_attention_heads": 4,
             "num_key_value_heads": 2,
-            "head_dim": 8,
+            "head_dim": head_dim,
             "max_position_embeddings": 2048,
             "max_position_embeddings_hw": 64,
         },
@@ -51,10 +56,13 @@ def tiny_sensenova_config(num_hidden_layers: int = 1) -> NEOChatConfig:
     )
 
 
-def tiny_sensenova_model(num_hidden_layers: int = 1) -> NEOChatModel:
+def tiny_sensenova_model(
+    num_hidden_layers: int = 1, *, head_dim: int = TINY_HEAD_DIM
+) -> NEOChatModel:
     """Build the same weights on every call, so separate models can be compared."""
     torch.manual_seed(0)
-    return NEOChatModel(tiny_sensenova_config(num_hidden_layers)).eval()
+    config = tiny_sensenova_config(num_hidden_layers, head_dim=head_dim)
+    return NEOChatModel(config).eval()
 
 
 def tiny_sensenova_tokenizer() -> PreTrainedTokenizerFast:
@@ -87,3 +95,16 @@ def mock_cpu_device_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(torch.cpu, "memory_reserved", lambda device: 0, raising=False)
     monkeypatch.setattr(torch.cpu, "memory_allocated", lambda device: 0, raising=False)
+
+
+def single_device_server_args() -> SimpleNamespace:
+    """Server arguments for a one-device launch that sets no option explicitly."""
+    return SimpleNamespace(
+        num_gpus=1,
+        tp_size=1,
+        dp_size=1,
+        sp_degree=1,
+        enable_torch_compile=False,
+        lora_path=None,
+        is_arg_explicitly_set=lambda option: False,
+    )

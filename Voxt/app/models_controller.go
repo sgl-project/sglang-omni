@@ -92,9 +92,24 @@ func (a *app) readModelStatus() (installed []string) {
 // progress, its end, a deletion).
 func (a *app) modelsChanged() {
 	before := a.modelStatus
+	speech := false
 	for _, id := range a.readModelStatus() {
-		if m, _ := models.Lookup(id); m.Kind == models.ASR || m.Kind == models.LLM {
+		m, _ := models.Lookup(id)
+		if m.Kind == models.ASR || m.Kind == models.LLM {
 			a.toast(i18n.T("%s is installed.", uitext.ModelName(id)))
+		}
+		speech = speech || m.Kind == models.ASR || m.Kind == models.Draft || m.Kind == models.VAD
+	}
+	if speech && omniWarmOnInstall && !a.meetingActive() && !a.sess.State.Live() {
+		// A first load compiles the GPU kernels (minutes with CUDA, Windows
+		// only): it starts when the download ends, but does not retire the
+		// model of a meeting or session going on.
+		a.warmSpeech()
+	}
+	if status := a.modelStatus[models.SpeakerDiarization]; a.enableSpeakersOnInstall && !status.Downloading {
+		a.enableSpeakersOnInstall = false
+		if status.Installed && status.Err == nil {
+			a.applyMeetingLiveSpeakers(true)
 		}
 	}
 	for id, s := range a.modelStatus {
@@ -103,6 +118,7 @@ func (a *app) modelsChanged() {
 		}
 	}
 	a.checkModels()
+	a.meetingANEInstalled() // meeting_ane.go: load the chosen model once installed
 	if a.shownPath() == modelsPath {
 		a.readModelMemory() // models_memory.go: a deleted model was unloaded
 	}
@@ -335,6 +351,7 @@ func (a *app) modelsViewStateInput() modelsViewStateInput {
 		NetworkOpen: a.netOpen, NetworkForm: a.netForm, FamilyOthers: familyOthers, FamilyReadOnly: readOnly,
 		AdvancedOpen: a.modelAdvanced, HiddenOpen: a.modelHiddenOpen,
 		Assignment: a.assignmentStateInput(), SpeechContextUnused: a.speechContextUnused(),
+		NoRuntime: a.runtimeKnown && !a.runtimeOK,
 	}
 }
 

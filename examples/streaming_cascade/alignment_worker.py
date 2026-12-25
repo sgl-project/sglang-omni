@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A forced-alignment worker for the `forced` method of the cascade's alignment node: word ends of known text in its audio.
+"""A forced-alignment worker for the forced method of the cascade's alignment node: word ends of known text in its audio.
 
-Each request is aligned in its `language`, a language name such as `English`
-or `Chinese`, or in the worker's `--language` when it names none.
+Each request is aligned in its language, a language name such as English
+or Chinese, or in the worker's --language when it names none.
 """
 
 import argparse

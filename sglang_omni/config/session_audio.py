@@ -83,10 +83,10 @@ def validate_fused_endpoint_graph(graph: SessionGraph) -> None:
 class StageGroup:
     """Stages a stage-route node names, added to the pipeline together.
 
-    `pipeline` is the config class of the model serving them: its factory
+    pipeline is the config class of the model serving them: its factory
     kwargs for these stages and its pipeline defaults apply here.
-    `model_path` is their checkpoint when it is not the pipeline's
-    `model_path`; `ports` is what a node over them accepts and publishes.
+    model_path is their checkpoint when it is not the pipeline's
+    model_path; ports is what a node over them accepts and publishes.
     """
 
     stages: Callable[[], list[StageConfig]]

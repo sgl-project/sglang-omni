@@ -1,41 +1,58 @@
 import AppKit
 import VoxtNewHelperKit
 
-/// clipboard.image: the picture on the clipboard as a JPEG, for Rewrite's
-/// language model when the user turned that on. The clipboard is read on
-/// the main thread; the picture is drawn off it.
-enum ClipboardImage {
-    static func read(_ p: ClipboardImageParams) async -> ClipboardImageResult {
-        let (types, file, changeCount, index) = await onMain { () -> ([String], URL?, Int, Int?) in
-            let pb = NSPasteboard.general
-            let changeCount = pb.changeCount
-            let types = pb.types ?? []
-            let file = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
-            if file != nil || types.contains(.string) {
-                return (types.map(\.rawValue), file, changeCount, nil)
-            }
-            let items = pb.pasteboardItems ?? []
-            // Pick the item the preferred format would have come from.
-            // Its alternatives must represent that same item.
-            for type in ClipboardPicture.imageTypes {
-                let format = NSPasteboard.PasteboardType(type)
-                if let index = items.firstIndex(where: { $0.types.contains(format) }) {
-                    return (items[index].types.map(\.rawValue), nil, changeCount, index)
-                }
-            }
-            return ([], nil, changeCount, nil)
-        }
-        let result = await ClipboardPicture.image(types: types, file: file, maxSide: screenSide(p.maxSide)) { type in
-            guard let index else { return nil }
-            return await onMain {
-                let pb = NSPasteboard.general
-                guard pb.changeCount == changeCount, let items = pb.pasteboardItems, items.indices.contains(index) else {
-                    return nil
-                }
-                let data = items[index].data(forType: NSPasteboard.PasteboardType(type))
-                return pb.changeCount == changeCount ? data : nil
-            }
-        }
+/// clipboard.image reads the user's picture for Rewrite. Keep access to
+/// the live pasteboard on the main thread and decode the picture off it.
+struct ClipboardImage {
+    let types: [String]
+    let file: URL?
+    let data: @Sendable (String) async -> Data?
+
+    static func read(_ p: ClipboardImageParams, from clipboard: PasteClipboard) async -> ClipboardImageResult {
+        let source = await onMain { Self.source(from: clipboard) }
+        let result = await ClipboardPicture.image(types: source.types, file: source.file,
+                                                  maxSide: screenSide(p.maxSide), dataForType: source.data)
         return ClipboardImageResult(jpeg: result.image.flatMap(ScreenWindow.jpeg), tooLarge: result.tooLarge ? true : nil)
+    }
+
+    @MainActor private static func source(from clipboard: PasteClipboard) -> ClipboardImage {
+        let pb = clipboard.board
+        let snapshot = clipboard.ownedSnapshot
+        let changeCount = pb.changeCount
+        let types: [[NSPasteboard.PasteboardType]]
+        let file: URL?
+        if let snapshot {
+            types = snapshot.map { Array($0.keys) }
+            file = snapshot.lazy.compactMap { item -> URL? in
+                guard let data = item[.fileURL], let url = URL(dataRepresentation: data, relativeTo: nil),
+                      url.isFileURL else { return nil }
+                return url
+            }.first
+        } else {
+            types = (pb.pasteboardItems ?? []).map(\.types)
+            file = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first
+        }
+        if file != nil || types.contains(where: { $0.contains(.string) }) {
+            return ClipboardImage(types: types.flatMap { $0.map(\.rawValue) }, file: file) { _ in nil }
+        }
+        // All alternative formats must come from the same item.
+        for type in ClipboardPicture.imageTypes {
+            let format = NSPasteboard.PasteboardType(type)
+            guard let index = types.firstIndex(where: { $0.contains(format) }) else { continue }
+            let saved = snapshot?[index]
+            return ClipboardImage(types: types[index].map(\.rawValue), file: nil) { type in
+                let format = NSPasteboard.PasteboardType(type)
+                if let saved { return saved[format] }
+                return await onMain {
+                    let pb = clipboard.board
+                    guard pb.changeCount == changeCount, let items = pb.pasteboardItems, items.indices.contains(index) else {
+                        return nil
+                    }
+                    let data = items[index].data(forType: format)
+                    return pb.changeCount == changeCount ? data : nil
+                }
+            }
+        }
+        return ClipboardImage(types: [], file: nil) { _ in nil }
     }
 }

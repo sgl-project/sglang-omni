@@ -43,6 +43,7 @@
       {
         "key": "segment-mic",
         "who": "You",
+        "speaker_id": "me",
         "text": "First part",
         "me": true,
         "live": false,
@@ -52,6 +53,7 @@
       {
         "key": "segment-system",
         "who": "Speaker 1",
+        "speaker_id": "s1",
         "text": "A complete answer.",
         "me": false,
         "live": false,
@@ -61,6 +63,7 @@
       {
         "key": "live/mic",
         "who": "You",
+        "speaker_id": "me",
         "text": "still listening",
         "me": true,
         "live": true,
@@ -70,6 +73,7 @@
       {
         "key": "live/system",
         "who": "Others",
+        "speaker_id": "",
         "text": "system live",
         "me": false,
         "live": true,
@@ -85,9 +89,9 @@
         "selected": true
       },
       {
-        "id": "subtitles",
+        "id": "captions",
         "title": "Subtitles",
-        "hint": "System audio only",
+        "hint": "Show the latest phrase in a subtitle band",
         "selected": false
       },
       {
@@ -97,10 +101,151 @@
         "selected": false
       }
     ],
+    "target_title": "Translate",
+    "targets": [
+      {
+        "id": "auto",
+        "title": "Automatic",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "English",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "Simplified Chinese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "zh-Hant",
+        "title": "Traditional Chinese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "Japanese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "Korean",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "Spanish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "French",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "German",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "Italian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "Portuguese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "Russian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "Dutch",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "Turkish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "Polish",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "Ukrainian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "Arabic",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "Hebrew",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "Hindi",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "Thai",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "Vietnamese",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "Indonesian",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "Malay",
+        "hint": "",
+        "selected": false
+      }
+    ],
     "more_items": [
       {
-        "id": "translate",
-        "label": "Live translation",
+        "id": "dictionary",
+        "label": "Dictionary…",
         "selected": false,
         "danger": false
       },
