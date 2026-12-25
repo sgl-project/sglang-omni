@@ -54,6 +54,8 @@ class TickConfig:
 
 
 PHONE_VIEWPORT = (360, 800)
+# note (XXXXRT666): measured in Chromium, which clicks when a finger lifts within 15 px of where it touched and scrolls from 16 px on.
+TAP_SLOP_PX = 15
 SWIPE_STEPS = 10
 SWIPE_STEP_S = 0.016
 # note (XXXXRT666): a finger that rests before it lifts scrolls the page as far as it moved; without the rest, 400 px became 660 px and the page kept moving for a second.
@@ -179,8 +181,16 @@ def valid_point(point) -> bool:
 
 
 def steps(action: dict) -> list[dict]:
-    """The inputs that make up an action, each of which the gate judges: the tap of a TYPE can land on a button, and a newline presses Enter, which can send."""
-    if action["action"] != "TYPE":
+    """The inputs that make up an action, each of which the gate judges: the tap of a TYPE can land on a button, a newline presses Enter, which can send, and a finger that hardly moves taps."""
+    if action["action"] == "SWIPE":
+        start, end = (action.get(name, (500, 500)) for name in ("point1", "point2"))
+        moved = [
+            (float(end[axis]) - float(start[axis])) / 1000 * PHONE_VIEWPORT[axis]
+            for axis in (0, 1)
+        ]
+        is_tap = math.hypot(*moved) <= TAP_SLOP_PX
+        return [{"action": "CLICK", "point": start}] if is_tap else [action]
+    elif action["action"] != "TYPE":
         return [action]
     else:
         first, *others = re.split(r"\r\n|\r|\n", str(action.get("value", "")))

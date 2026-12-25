@@ -362,6 +362,7 @@ def test_the_gateway_plays_a_request_and_reports_its_action() -> None:
         '{"action": "LONGPRESS"}',
         '{"action": "DRAG"}',
         '{"action": "ENTER"}',
+        '{"action": "SWIPE", "point1": [500, 300], "point2": [500, 310]}',
         '{"action": "TYPE", "point": [500, 300], "value": "hi"}',
         '{"action": "TYPE", "value": "hi\\n"}',
     ],
