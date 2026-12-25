@@ -94,7 +94,7 @@ class ModelClient(httpx.AsyncClient):
 
 
 class Gateway(Speech, Routing, Questions, BarControl, Front):
-    def __init__(self) -> None:
+    def __init__(self, http: ModelClient | None = None) -> None:
         self.clients: set[WebSocket] = set()
         self.without_frames: set[WebSocket] = set()
         self.browser_senders: dict[WebSocket, BrowserSender] = {}
@@ -163,7 +163,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.consumed_speech_reason: str | None = None
         self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
-        self.http = ModelClient()
+        self.http = http if http is not None else ModelClient()
         self.connecting: asyncio.Task[None] | None = None
         self.speech: list[bytes] = []
         self.preroll: collections.deque[bytes] = collections.deque(maxlen=2)

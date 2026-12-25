@@ -522,7 +522,8 @@ class BrowserActions:
                     f"no tab {action['index']}; {await self.tabs.describe()}"
                 )
             self.tabs.select(action["index"] - 1)
-            await self.page.bring_to_front()
+            if not self.tabs.background:
+                await self.page.bring_to_front()
         else:
             raise ValueError(f"unknown action {kind}")
 

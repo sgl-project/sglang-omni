@@ -73,6 +73,8 @@ To compare executors on a task with one right answer at every step, start the ga
 
 Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change. This is off by default and applies to browser line mode without listen-ahead or an active draft, and turns off `--draft-steps`. Repeated early wakes slow the wake rate. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to make up time saved by earlier wakes. Ordinary actions use the standard execution path.
 
+For [parallel tasks in one gateway](gateway/parallel/README.md), add `--max-active-tasks 2` and choose **Pair tasks** in the local web client. The default is one task.
+
 ### Concurrent browser sessions
 
 Run the same typed click task on independent offline Chromium pages sharing one OpenAI-compatible router and vision endpoint. Start the model server first. From this folder, run

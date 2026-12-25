@@ -1162,6 +1162,8 @@ class Routing:
                     if kind != "open_app":
                         raise
                     result = {"status": "uncertain", "message": str(exc)}
+            elif kind == "type_text" and self.tabs.background:
+                await self.tabs.insert_text(action["text"], self.executor)
             elif kind == "type_text":
                 await page.keyboard.type(action["text"])
             elif kind == "press_key":
@@ -1175,7 +1177,8 @@ class Routing:
                         f"no tab {action['index']}; {await self.tabs.describe()}"
                     )
                 self.tabs.select(action["index"] - 1)
-                await self.tabs.page.bring_to_front()
+                if not self.tabs.background:
+                    await self.tabs.page.bring_to_front()
             else:
                 raise ValueError(f"unknown route {kind}")
         except Exception as exc:
