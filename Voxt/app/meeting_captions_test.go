@@ -215,8 +215,8 @@ func TestSubtitlesSavedBeforeCaptionsStaySystemOnly(t *testing.T) {
 }
 
 // A call that is detected is a Meeting whatever was last picked by hand,
-// which stays; one started by hand is a voice memo before the first pick.
-func TestDetectedCallIsNoVoiceMemo(t *testing.T) {
+// which stays; one started by hand is a Meeting too before the first pick.
+func TestMeetingIsNoVoiceMemoUnasked(t *testing.T) {
 	s := meetingOfWords(t, "let us begin the weekly meeting now", func(st *settings.Settings) { st.Features.Meeting.Mode = "" })
 	s.startMeetingFor("us.zoom.xos")
 	s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
@@ -226,8 +226,8 @@ func TestDetectedCallIsNoVoiceMemo(t *testing.T) {
 	s.meetingDiscard()
 	s.pump("discarded", func() bool { return s.meetSnap.State == meeting.StateIdle })
 	s.startMeeting()
-	s.pump("the voice memo", func() bool { return s.meetSnap.State == meeting.StateRecording })
-	if s.meetSnap.Mode != meeting.ModeRecording {
+	s.pump("the meeting by hand", func() bool { return s.meetSnap.State == meeting.StateRecording })
+	if s.meetSnap.Mode != meeting.ModeMeeting {
 		t.Fatalf("started by hand: records %q", s.meetSnap.Mode)
 	}
 	s.meetingDiscard()

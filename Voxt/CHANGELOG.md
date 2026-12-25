@@ -22,7 +22,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
 - **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
 - **Transcribe with a word selected** (#5577) starts recording. It no longer adds the word to the dictionary.
-- **One voice panel** (#5577): the recording's bar, the result card and Ask share one place and one shows at a time. Starting another feature closes the card, and an answer still being written finishes into History. What you typed in Ask and did not send is there when you open it again. With the cursor in Ask, Transcribe writes into its field.
+- **One voice panel** (#5577): the recording's bar, the result card and Ask share one place and one shows at a time. Starting another feature closes the card, and an answer still being written finishes into History. What you typed in Ask and did not send is there when you open it again. With the cursor in Ask, Transcribe writes into its field. With history off, a result still waiting in the card is copied when the next recording takes its place, and the bar says so.
 - **A new main window** (#5577): Home, Saved, History, Notes, Meetings, Tasks, Dictionary, Snippets, Lab and Settings in one sidebar. Settings holds what most people change. Lab holds the instructions, models and experiments, and tries your saved instructions on your own text. History shows one line per entry. The whole app uses one set of colours.
 - **Fewer settings** (#5577): Words as you speak is on or off. The sidebar's layout, After you speak, Return finishes recording, and when and how long a meeting's summary is written are no longer in Settings; the settings file still has them.
 - **A long result unfolds** (#5577) from the recording bar like a sheet of paper. Nothing is shown after a normal insert. A result that had no text field to go to is copied and stays in the card.
@@ -80,7 +80,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
 - **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。
 - **选中一个词后按转录快捷键**（#5577）会直接开始录音，不再把这个词加进词典。
-- **只有一个语音面板**（#5577）：录音条、结果卡片和提问共用一个位置，同一时间只显示一个。启动别的功能会关闭卡片，还在生成的回答在后台写完并存入历史。提问里没发送的内容，下次打开时还在。光标在提问里时，转录会写进它的输入框。
+- **只有一个语音面板**（#5577）：录音条、结果卡片和提问共用一个位置，同一时间只显示一个。启动别的功能会关闭卡片，还在生成的回答在后台写完并存入历史。提问里没发送的内容，下次打开时还在。光标在提问里时，转录会写进它的输入框。历史关闭时，卡片里还没处理的结果会在下次录音开始时自动复制，录音条上会提示。
 - **新的主窗口**（#5577）：侧边栏里是首页、已保存、历史、笔记、会议、任务、词典、片段、实验室和设置。设置只放大多数人会改的项目；实验室放提示词、模型和实验功能，还可以用自己的文字试用保存的提示词。历史每条占一行。整个 App 使用同一套颜色。
 - **设置更少**（#5577）：「边说边出字」只有开和关。侧边栏布局、说完之后、按 Return 键结束录音，以及会议总结的时机和长度不再出现在设置里，设置文件里仍可更改。
 - **长结果会展开**（#5577）：从录音条像纸一样展开。正常插入后不再提示。没有输入框可放的结果会复制，并留在卡片里。

@@ -99,6 +99,7 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	if n := a.speechWaits(req.Kind); n != nil { // Translate: only when it comes to speech
 		req.SpeechWait = n.text
 	}
+	waiting := ""
 	focused := a.askFocused(req.Target)
 	inAsk := focused && req.Kind == store.KindTranscribe && !req.Try && !req.Note && !req.Task
 	if req.Try && (a.sess.State.Live() || a.bgID != "") {
@@ -133,6 +134,7 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 					a.closeBox()
 				}
 			}
+			waiting = a.unsavedResult()
 			a.under, a.answer = answerCard{}, answerCard{}
 			a.followUp, a.emptyCard = "", false
 		}
@@ -149,7 +151,20 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	if inAsk {
 		a.boxDictationID = id
 	}
+	if waiting != "" {
+		a.copyRecent(waiting, false)
+		a.holdPillNote(id, i18n.T("The last result was copied"))
+	}
 	return id, nil
+}
+
+// unsavedResult is the open card's text when a session that takes its place
+// would lose it: no history keeps it, and nobody copied it.
+func (a *app) unsavedResult() string {
+	if card := a.answer; card.open && card.problem == nil && !card.copied && card.copySeq == 0 && !a.prefs.Privacy.KeepHistory {
+		return card.text
+	}
+	return ""
 }
 
 // askFocused reports whether the user types in the Ask card, target being

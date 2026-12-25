@@ -229,10 +229,16 @@ func (a *app) showPillNote(id, text string) {
 	if a.sess.ID != id || a.sess.State != session.Recording || a.sess.Try {
 		return // a try's page shows no pill; a recording that stopped needs no word
 	}
+	a.holdPillNote(id, text)
+}
+
+// holdPillNote is showPillNote for a session that is about to record.
+func (a *app) holdPillNote(id, text string) {
 	a.pillNote.seq++
 	seq := a.pillNote.seq
 	a.pillNote.id, a.pillNote.text = id, text
 	a.overlaySync()
+	a.boxSync()
 	a.later(pillNoteTime, func() {
 		if a.pillNote.seq == seq {
 			a.clearPillNote(id, "")
@@ -252,6 +258,7 @@ func (a *app) clearPillNote(id, text string) {
 		a.ov.live.w = 0
 	}
 	a.overlaySync()
+	a.boxSync()
 }
 
 // pillSession is the session as the pill shows it: its note on the live

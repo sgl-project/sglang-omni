@@ -125,7 +125,7 @@ func TestRewriteCardInputStaysAtTheFoot(t *testing.T) {
 	if asked.Y >= answer.Y || answer.Y >= after.Y || after.Y != editor.Y {
 		t.Errorf("asked at %.0f, the answer at %.0f, the text box at %.0f (was %.0f)", asked.Y, answer.Y, after.Y, editor.Y)
 	}
-	if has(tt, "Insert") || !has(tt, "Send") || !has(tt, "Copy") || has(tt, "Save as note") {
+	if !has(tt, "Insert") || !has(tt, "Send") || !has(tt, "Copy") || has(tt, "Save as note") {
 		t.Errorf("unexpected answer actions: %q", firstTexts(tt))
 	}
 }

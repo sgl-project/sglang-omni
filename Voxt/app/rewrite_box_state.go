@@ -112,6 +112,9 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		state.Subtitle, state.SubtitleError = notice.Text, !a.notice.ok && !a.notice.info
 		state.NoticeAction, state.NoticeActionLabel = notice.Action, notice.ActionLabel
 	}
+	if state.Subtitle == "" && a.pillNote.id != "" && a.pillNote.id == a.box.session {
+		state.Subtitle = a.pillNote.text // Ask has no pill to say it on
+	}
 	if state.Subtitle == "" && a.boxAnswered() {
 		state.Subtitle = a.answer.msg // "Copied", why Insert did not work
 	}

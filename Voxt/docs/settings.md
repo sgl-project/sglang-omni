@@ -317,7 +317,7 @@ And their own fields:
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `features.meeting.mode` | string | `""` | the mode last picked on the meeting card, for a meeting started by hand: `meeting` (microphone and system audio), `captions` (Subtitles: captions with their translation, microphone and system audio), `recording` (Voice memo: microphone only, the audio kept); `""` = `recording`. From earlier versions: `translate` (a meeting with each line translated) and `subtitles` (system audio only), kept until you pick another | The meeting card’s mode. A detected call always starts as a meeting, and captions Voxt offers as Subtitles, without saving it |
+| `features.meeting.mode` | string | `""` | the mode last picked on the meeting card, for a meeting started by hand: `meeting` (microphone and system audio), `captions` (Subtitles: captions with their translation, microphone and system audio), `recording` (Voice memo: microphone only, the audio kept); `""` = `meeting`. From earlier versions: `translate` (a meeting with each line translated) and `subtitles` (system audio only), kept until you pick another | The meeting card’s mode. A detected call always starts as a meeting, and captions Voxt offers as Subtitles, without saving it |
 | `features.meeting.translateLines` | bool | `false` | `true` translates each line of a meeting | Translate each line, on the meeting card |
 | `features.meeting.captionsTop` | bool | `false` | `true` has Subtitles at the top of the screen | Move to the top, in the captions’ ⋯ menu |
 | `features.meeting.onlyTranslation` | bool | `false` | `true` leaves the original out of Subtitles while they are translated | Only show the translation, in the captions’ menu |
