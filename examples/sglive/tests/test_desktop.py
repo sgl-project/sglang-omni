@@ -3043,9 +3043,9 @@ def test_windows_taskbar_click_only_uses_the_verified_point(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar executor")
-@pytest.mark.parametrize("numbered", [False, True])
+@pytest.mark.parametrize("case", ["numbered", "named", "ambiguous", "canvas"])
 def test_windows_executor_verifies_listed_taskbar_buttons_and_keeps_coordinate_clicks(
-    monkeypatch: pytest.MonkeyPatch, numbered: bool
+    monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
@@ -3062,21 +3062,27 @@ def test_windows_executor_verifies_listed_taskbar_buttons_and_keeps_coordinate_c
         "name": "Taskbar: Example Editor",
         "taskbar_runtime_id": (1, 2),
     }
-    page.elements = AsyncMock(return_value=[button] if numbered else [])
+    buttons = (
+        [button, {**button, "taskbar_runtime_id": (3, 4)}]
+        if case == "ambiguous"
+        else [button]
+    )
+    page.elements = AsyncMock(return_value=buttons if case != "canvas" else [])
     image = io.BytesIO()
     Image.new("RGB", (64, 40)).save(image, "JPEG")
     page.screenshot = AsyncMock(return_value=image.getvalue())
     emit = AsyncMock()
     agent = Executor("https://example.org/v1", "test", Tabs([page]), emit, AsyncMock())
     agent.may_act.set()
-    replies = iter(
-        ["click #1\n" if numbered else "click 173 969 Canvas\n", "done ok\n"]
+    click = {"numbered": "click #1", "canvas": "click 173 969 Canvas"}.get(
+        case, "click 300 969 Taskbar: Example Editor"
     )
+    replies = iter([f"{click}\n", "done ok\n"])
 
     async def deltas(
         client: httpx.AsyncClient, image: str, text: str
     ) -> AsyncIterator[str]:
-        if numbered:
+        if case != "canvas":
             assert "#1 button Taskbar: Example Editor" in text
         else:
             assert "Taskbar:" not in text
@@ -3084,7 +3090,7 @@ def test_windows_executor_verifies_listed_taskbar_buttons_and_keeps_coordinate_c
 
     monkeypatch.setattr(agent, "deltas", deltas)
     assert asyncio.run(agent.run("Choose the target")) == "ok"
-    if numbered:
+    if case in ("numbered", "named"):
         page.click_taskbar_button.assert_awaited_once()
         assert page.click_taskbar_button.await_args.args[:2] == (button, 10)
         page.mouse.click.assert_not_awaited()
@@ -3092,8 +3098,11 @@ def test_windows_executor_verifies_listed_taskbar_buttons_and_keeps_coordinate_c
             call.args[0].get("execution_method") == "taskbar_button"
             for call in emit.await_args_list
         )
-    else:
+    elif case == "canvas":
         page.mouse.click.assert_awaited_once()
+        page.click_taskbar_button.assert_not_awaited()
+    else:
+        page.mouse.click.assert_not_awaited()
         page.click_taskbar_button.assert_not_awaited()
 
 

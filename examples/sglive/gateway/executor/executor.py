@@ -910,6 +910,32 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # window changes, and the model then clicked "Add New Tab" a second time.
                             keys = action.get("modifiers")
                             line = f'{entry["role"]} "{entry["name"]}" ({action["action"]}{f" with {keys}" if keys else ""})'
+                        elif (
+                            DESKTOP
+                            and not (MACOS or CLIENT)
+                            and action["action"] == "click"
+                            and (label := action.get("element", "")).startswith(
+                                "Taskbar: "
+                            )
+                        ):
+                            matches = [
+                                control
+                                for control in self.table
+                                if control["name"] == label
+                            ]
+                            if len(matches) == 1 and "taskbar_runtime_id" in matches[0]:
+                                (entry,) = matches
+                                self.resolve_control(action, entry, fence)
+                            elif any(
+                                "taskbar_runtime_id" in control
+                                for control in self.table
+                            ):
+                                action = {
+                                    "action": "unreadable",
+                                    "message": "Use the number of the intended taskbar button",
+                                }
+                            else:
+                                pass
                         if action["action"] == "unreadable":
                             explanation = action.get(
                                 "message",
@@ -1482,9 +1508,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
-                        if action["action"] in ENDS_STEP or any(
-                            history_parts(history[-1])[1].startswith(word)
-                            for word in ("FAILED:", "UNSURE:")
+                        if (
+                            execution_method == "taskbar_button"
+                            or action["action"] in ENDS_STEP
+                            or any(
+                                history_parts(history[-1])[1].startswith(word)
+                                for word in ("FAILED:", "UNSURE:")
+                            )
                         ):
                             break
                 if self.lost_reply is None:
