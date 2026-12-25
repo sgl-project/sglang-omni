@@ -187,6 +187,9 @@ func TestSGLiveModelCheck(t *testing.T) {
 			t.Fatalf("%s: the page has the key", tc.code)
 		}
 	}
+	if log := a.logs.Tail(1, "app"); len(log) != 1 || !strings.Contains(log[0].Message, "[key]") {
+		t.Fatalf("the log of a failure: %+v", log)
+	}
 	for _, entry := range a.logs.Tail(100, "app") {
 		if strings.Contains(entry.Message, "sk-") {
 			t.Fatalf("the log has the key: %s", entry.Message)
@@ -278,7 +281,10 @@ func TestSGLiveConsents(t *testing.T) {
 	}
 	frames(tt)
 	allow("the speech service")
-	fake.speech = "doubao"
+	a.updateSettings(func(s *settings.Settings) {
+		providers.PutSpeech(s, settings.Provider{ID: "groq", Endpoint: "https://speech.example/v1"})
+	})
+	fake.speech = "groq" // another service at the same address
 	agreed(true, false)
 	fake.speech, fake.cloud = "asr.fixture", false
 	agreed(true, true)
