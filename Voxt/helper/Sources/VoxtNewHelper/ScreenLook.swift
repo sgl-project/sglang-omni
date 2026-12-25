@@ -37,12 +37,11 @@ final class ScreenLook: Sendable {
         guard CGPreflightScreenCaptureAccess() else {
             throw RPCError.denied(PermissionName.screenRecording, "Voxt may not record the screen")
         }
-        _ = await onQueue { [front] in front.comes { $0 != p.hide } }
+        _ = await onQueue { [front] in front.comes { p.refuses($0 ?? 0) == nil } }
         for _ in 0..<Self.tries {
             let app = await front.current()
-            guard app.pid > 0 else { throw RPCError(Code.internal, "No app is in front") }
-            // The list would offer Voxt's own buttons, which the picture leaves out.
-            guard app.pid != p.hide else { throw RPCError(Code.internal, "Voxt itself is in front") }
+            if await onQueue({ ScreenWindow.systemAsks(front: app) }) { throw SystemPrompts.refusal }
+            if let refusal = p.refuses(app.pid) { throw refusal }
             guard let target = await onQueue({ Self.target(pid: app.pid) }) else {
                 try await Task.sleep(nanoseconds: Self.slideMs * 1_000_000)
                 continue
@@ -55,6 +54,8 @@ final class ScreenLook: Sendable {
             let jpeg = try await picture
             let done = monotonicMs()
             let after = await front.current()
+            // One that came meanwhile can be in the picture.
+            if await onQueue({ ScreenWindow.systemAsks(front: after) }) { throw SystemPrompts.refusal }
             guard after.pid == app.pid, await onQueue({ Self.target(pid: app.pid) }) == target else { continue }
             guard jpeg.count <= ScreenRules.maxJPEG else { throw RPCError(Code.internal, "The picture of the screen is too large") }
             front.out.logLine("debug", "screen.look: \(view.listed.count) controls in \(ms(listed - t0)), with the picture \(ms(done - t0))\(view.cut ? ", cut" : "")")

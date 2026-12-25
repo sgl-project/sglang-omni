@@ -138,8 +138,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 page.pointer_bar = gateway.bar
                 gateway.tabs = Tabs([page])
             else:
-                gateway.tabs = Tabs([DesktopPage()])
+                page = DesktopPage()
+                gateway.tabs = Tabs([page])
                 listeners = on_physical_input(notify)
+                page.monitor = listeners
             frames = (
                 asyncio.create_task(gateway.frame_loop())
                 if not NATIVE_CLIENT or FRONT_WS

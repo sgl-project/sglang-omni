@@ -1642,6 +1642,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
         page.buttons_within = MagicMock(return_value=[])
+        page.security_switch = MagicMock(return_value=None)
 
         async def record_act(
             fence,
@@ -1766,6 +1767,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "claude-sonnet-5-5",
             "deepseek-flash",
             "deepseek-ai/DeepSeek-V4",
+            "kimi-k3.1-pro",
+            "moonshotai/Kimi-K3",
         ):
             self.assertTrue(model_profile(model).pixel_coordinates)
         for model in ("Qwen/Qwen3.8-27B", "Hcompany/Holo4-27B", "test"):

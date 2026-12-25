@@ -368,6 +368,11 @@ def is_line_delete_key(combo: str) -> bool:
     )
 
 
+def is_backspace(combo: str) -> bool:
+    """Whether combo is Backspace alone, which outside a text field deletes what is selected, as Delete does."""
+    return split_shortcut(combo) == ([], "backspace")
+
+
 def is_risky_key(combo: str) -> bool:
     """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
     modifiers, key = split_shortcut(combo)

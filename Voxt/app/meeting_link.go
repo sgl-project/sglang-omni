@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"path/filepath"
 	"sync/atomic"
@@ -94,6 +95,7 @@ func (a *app) openMeetings() {
 			return uitext.LangLabel(a.prefs.General.MainLanguage)
 		},
 		Context:         a.meetingTranscriptContext,
+		SpeechSettings:  func() (settings.Settings, string) { return a.lib.settings.Get(), i18n.Locale() },
 		SystemCaptureOK: a.systemCaptureOK,
 		Warn: func(msg string) {
 			a.post(func() {
@@ -110,7 +112,7 @@ func (a *app) openMeetings() {
 	a.meetMgr.Subscribe(func(s meeting.Snapshot) {
 		a.post(func() {
 			// Audio and caption callbacks may post in a different order than they committed.
-			if s.Presenting && (s.State == meeting.StateRecording || s.State == meeting.StatePaused) {
+			if s.State == meeting.StateRecording || s.State == meeting.StatePaused {
 				s = a.meetMgr.Current()
 			}
 			a.meetingChanged(s)
@@ -165,10 +167,10 @@ func (a *app) meetingActive() bool {
 func (a *app) meetingChanged(s meeting.Snapshot) {
 	prev := a.meetSnap
 	a.meetSnap = s
-	if s.ID != prev.ID && (s.Presenting || prev.Presenting) {
+	if s.Presenting != prev.Presenting || s.ID != prev.ID && s.Presenting {
 		a.meetOvUI.collapsed, a.meetOvUI.captionHover = false, false
 	}
-	if s.ID != prev.ID || s.State != prev.State {
+	if s.ID != prev.ID || s.State != prev.State || s.Mode != prev.Mode {
 		a.meetOvUI.menu = meetingMenuNone // a menu for the state it opened in
 		a.meetOvUI.endAsk = false         // and End's question
 	}
@@ -217,14 +219,12 @@ func (a *app) keepUnanswered(id string) {
 	})
 }
 
-// meetingModeTranslate is the mode menu's Live translation: a meeting's
-// capture with each line translated in the card.
+// The live translation shortcut starts a meeting with translation enabled.
 const meetingModeTranslate meeting.Mode = "translate"
 
-// meetingModeOf is the mode menu's pick for s.
 func meetingModeOf(s meeting.Snapshot) meeting.Mode {
-	if s.Mode == meeting.ModeMeeting && s.Translate != "" && !s.Presenting {
-		return meetingModeTranslate
+	if s.Presenting {
+		return meeting.ModeCaptions
 	}
 	return s.Mode
 }
@@ -387,8 +387,9 @@ func (a *app) reprocessMeeting(id string, parent context.Context) {
 // meetingTranscriptContext is the dictionary and speech context a
 // transcript's correction gets, as dictation's clean-up has them.
 func (a *app) meetingTranscriptContext(ctx context.Context) meeting.TranscriptContext {
-	d := a.prefs.Dictionary
-	tc := meeting.TranscriptContext{Notes: session.PromptDictionary(a.prefs), Speech: d.SpeechContext}
+	prefs := a.lib.settings.Get()
+	d := prefs.Dictionary
+	tc := meeting.TranscriptContext{Notes: session.PromptDictionary(prefs), Speech: d.SpeechContext}
 	if d.Enabled && d.Glossary {
 		terms, _ := a.lib.store.Dictionary().List(ctx, "")
 		for _, t := range terms {
@@ -432,13 +433,20 @@ func (a *app) meetingSetMode(mode meeting.Mode) {
 	if a.meetMgr == nil || a.meetSnap.ID == "" {
 		return
 	}
-	id, mode := a.meetSnap.ID, mode
+	id := a.meetSnap.ID
+	a.meetModeChanging = true
 	a.async(func() {
-		if err := a.meetMgr.SetMode(context.Background(), id, mode); err != nil {
-			a.post(func() {
-				a.meetingFailed("mode", i18n.T("Could not change the meeting mode: %v", err), err)
-			})
-		}
+		err := a.meetMgr.SetMode(context.Background(), id, mode)
+		a.post(func() {
+			a.meetModeChanging = false
+			if a.meetSnap.ID == id && err != nil {
+				if errors.Is(err, meeting.ErrCaptionModel) {
+					a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
+				} else {
+					a.meetingFailed("mode", i18n.T("Could not change the meeting mode: %v", err), err)
+				}
+			}
+		})
 	})
 }
 

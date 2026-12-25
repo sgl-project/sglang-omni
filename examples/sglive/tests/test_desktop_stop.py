@@ -59,6 +59,9 @@ class Desktop:
     def __init__(self) -> None:
         self.window, self.injected = 1, []
 
+    def leave_system_prompts(self) -> None:
+        pass
+
     def foreground(self) -> Target:
         return Target(self.window)
 
@@ -90,6 +93,9 @@ class Desktop:
 
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
+
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
 
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after

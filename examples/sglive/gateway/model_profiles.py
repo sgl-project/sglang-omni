@@ -50,8 +50,11 @@ PROFILES = (
             pixel_coordinates=True,
         ),
     ),
-    # DeepSeek, and Claude behind another host's Chat Completions API, such as anthropic/claude-sonnet-5-5.
-    (r"(?i)\s*(.*/)?(claude-|deepseek)[^/]*$", ModelProfile(pixel_coordinates=True)),
+    # DeepSeek, Kimi K3, and Claude behind another host's Chat Completions API, such as anthropic/claude-sonnet-5-5.
+    (
+        r"(?i)\s*(.*/)?(claude-|deepseek|kimi-k3)[^/]*$",
+        ModelProfile(pixel_coordinates=True),
+    ),
     # The models OpenAI hosts; gpt-oss has open weights and is commonly served by sglang.
     (r"(?i)\s*(.*/)?gpt-(?!oss)[^/]*$", ModelProfile(sglang_extensions=False)),
     # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
