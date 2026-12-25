@@ -371,30 +371,12 @@ func (s *Session) begin(text, backupDir string) {
 	s.p.baseline.Store(&before)
 	cfg := s.cfg
 	cfg.BackupDir = backupDir
-	s.prompt(text + "\n\n" + standing(cfg))
-}
-
-// prompt gives dsh a turn to do.
-func (s *Session) prompt(text string) bool {
-	if s.Snapshot().State == Stopping {
-		return false
-	}
-	ctx, cancel := context.WithTimeoutCause(context.Background(), s.startWait, errors.New("DeepSeek Harness took no request"))
-	defer cancel()
-	s.prompted = true
-	err := s.p.call(ctx, "session/prompt", map[string]any{
-		"sessionId": s.Snapshot().ID, "contentBlocks": []any{map[string]string{"type": "text", "text": text}},
-	})
+	prompt, err := s.taskPrompt(text, cfg)
 	if err != nil {
-		if said := (*rpcError)(nil); !errors.As(err, &said) {
-			s.giveUp() // it could still take the request, and work unseen
-		}
-		if s.Snapshot().State != Stopping {
-			s.prompted = false
-		}
 		s.fail(err)
+		return
 	}
-	return err == nil
+	s.prompt(prompt)
 }
 
 // Cancel the turn itself. Answering an open question first would let

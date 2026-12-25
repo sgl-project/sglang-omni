@@ -101,6 +101,16 @@ export function guard(ctx, backup, enabled) {
 
 export function apply(ctx, { socket: path, computer, browserLabels }) {
   let endBrowser;
+  // One SDK process per conversation. Restrict the actual registry before
+  // step capture so removed tools cannot be selected on a retry either.
+  let mode = 'normal', release;
+  function select(agent) {
+    release?.();
+    release = undefined;
+    if (mode === 'normal') return;
+    const allow = [mode === 'browser' ? 'voxt_browser' : 'read'];
+    release = agent.ctx.tools.restrict({ allow });
+  }
   if (computer) ctx.inject(['tools'], async scope => {
     try {
       endBrowser = await (await import('./computer.mjs')).connect(scope, computer, browserLabels);
@@ -178,6 +188,13 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   };
 
   const answer = async ({ method, sessionId, text }) => {
+    if (method === 'toolset') {
+      if (!['browser', 'read', 'normal'].includes(text)) return { ok: false };
+      mode = text;
+      const current = ctx.agents.get(sessionId);
+      if (current) select(current);
+      return { ok: true };
+    }
     if (method === 'privacy') return { ok: process.platform === 'darwin' };
     if (method === 'versions') {
       failed = false;
@@ -211,6 +228,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
 
   ctx.on('agent/created', ({ agent }) => {
     // A subagent has what the one that started it gave it.
+    if (!agent.session.header.parentSession) select(agent);
     if (!agent.session.header.parentSession) ctx.permissionPresets.set(agent.session, process.env.DSH_PERMISSION_MODE);
   });
 
