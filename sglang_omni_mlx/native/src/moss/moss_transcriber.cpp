@@ -85,7 +85,9 @@ constexpr size_t kChunkBatchRows = 4;
 // chunk boundary, as MLXAudio's splitter cuts.
 constexpr float kCutSearchSeconds = 5.0f;
 constexpr float kCutEnergyWindowMilliseconds = 100.0f;
-const char *const kTimestampPattern = R"(\[(\d+(?:[\.,]\d+)?)\])";
+// Note (XXXXRT666): MOSS writes its timestamps with decimals; a bare [1] is a
+// reference in the speech.
+const char *const kTimestampPattern = R"(\[(\d+[\.,]\d+)\])";
 const char *const kSegmentPattern =
     R"(\[(\d+(?:[\.,]\d+)?)\]\[(S\d+)\]([\s\S]*?)\[(\d+(?:[\.,]\d+)?)\])";
 

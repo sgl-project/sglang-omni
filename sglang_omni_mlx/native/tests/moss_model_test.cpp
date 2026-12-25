@@ -4,6 +4,7 @@
 #include <string>
 
 #include "moss/moss_model.h"
+#include "moss/moss_transcriber.h"
 
 namespace {
 
@@ -87,5 +88,9 @@ int main() {
           "audio of nearly the same length keeps as many frames");
   Require(moss::ThinSilence(1490, 1500).positions.size() == 1500,
           "a window without later silence keeps every frame");
+
+  Require(moss::OffsetTimestampTags("[0.50][S01]see [1] and [2,25]", 60.0) ==
+              "[60.50][S01]see [1] and [62.25]",
+          "a chunk's offset moves its timestamps, not a bare reference");
   return 0;
 }
