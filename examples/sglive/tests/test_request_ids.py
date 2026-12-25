@@ -13,8 +13,9 @@ import httpx
 import pytest
 from gateway import server
 from gateway.config import Settings
-from gateway.executor.executor import Executor
+from gateway.executor.executor import IGNORED, Executor, Ignored
 from gateway.executor.tabs import Tabs
+from gateway.router import route_request
 from gateway.session.gateway import Gateway
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
@@ -101,10 +102,17 @@ class Session:
         else:
             return {"action": "ignore" if words == "chat" else "look"}
 
-    async def run(self, agent: Executor, task: str) -> None:
+    async def run(self, agent: Executor, task: str) -> Ignored | None:
         name = re.search(r'now says: "(\w+)', task)[1]
         if name == "fail":
             raise self.failure
+        if name == "chatter":
+            return IGNORED
+        if agent.accept_request is not None:
+            await agent.accept_request()
+            agent.accept_request = None
+        else:
+            pass
         if name == "ask":
             assert await agent.ask("Which day?") == self.answer
         while name == "work":
@@ -308,18 +316,76 @@ def test_a_stop_ends_only_the_request_before_it(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("content", [None, "ignore", '{"tool":"ignore"}'])
 def test_an_ignored_follow_up_leaves_the_task_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: str | None
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            if content is not None:
+                # Exercise the real router for the follow-up, not the scripted ignore route.
+                reply = {
+                    "choices": [
+                        {"message": {"content": content}, "finish_reason": "stop"}
+                    ]
+                }
+                transport = httpx.MockTransport(
+                    lambda request: httpx.Response(200, json=reply)
+                )
+                await session.gateway.http.aclose()
+                session.gateway.http = httpx.AsyncClient(transport=transport)
+                patch_all(monkeypatch, "session", "route_request", route_request)
+            else:
+                pass
+            socket.send(text("chat", "b"))
+            await until(lambda: socket.ended() == ["b"])
+            session.steps.release()
+            await until(lambda: session.acted == ["work"])
+            assert socket.ended() == ["b"]
+
+    asyncio.run(run())
+
+
+def test_executor_ignore_keeps_the_original_request_and_memory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
             socket.send(text("work", "a"))
             await until(lambda: socket.of("task"))
-            socket.send(text("chat", "b"))
+            original = session.gateway.task
+            memory = session.gateway.memory.lines()
+            socket.send(text("chatter", "b"))
             await until(lambda: socket.ended() == ["b"])
+            assert session.gateway.task is original
+            assert session.gateway.memory.lines() == memory
+            assert not socket.of("stopped")
+            assert socket.of("ignored")[-1]["request"] == "b"
+            assert len(socket.of("task")) == 1
             session.steps.release()
             await until(lambda: session.acted == ["work"])
-            assert socket.ended() == ["b"]
+
+    asyncio.run(run())
+
+
+def test_executor_failure_before_accepting_a_follow_up_keeps_the_original(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("work", "a"))
+            await until(lambda: socket.of("task"))
+            original = session.gateway.task
+            socket.send(text("fail", "b"))
+            await until(lambda: socket.ended() == ["b"])
+            assert session.gateway.task is original
+            assert not socket.of("stopped")
+            assert socket.of("error")[-1]["request"] == "b"
+            assert not socket.of("error")[-1]["terminal"]
+            session.steps.release()
+            await until(lambda: session.acted == ["work"])
 
     asyncio.run(run())
 

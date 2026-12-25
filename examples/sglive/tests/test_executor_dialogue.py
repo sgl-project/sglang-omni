@@ -16,10 +16,11 @@ from gateway.executor import actions
 from gateway.executor import browser as executor_browser
 from gateway.executor import executor, model
 from gateway.executor import prompts as executor_prompts
-from gateway.executor.executor import Ask, Executor
+from gateway.executor.executor import IGNORED, Ask, Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from PIL import Image
+from playwright.async_api import Error as PlaywrightError
 
 
 def test_cli_main_enables_execution_and_asks_free_text_separately_from_confirmation(
@@ -883,5 +884,78 @@ def test_encoded_multiline_text_counts_as_one_action_at_the_line_limit(
         agent.may_act.set()
         assert await agent.run("Enter the document") == "Finished"
         agent.execute.assert_awaited_once_with({"action": "type", "text": literal})
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reply", ["ignore", "progress Checking the page\nignore"])
+def test_an_unaccepted_follow_up_ignores_without_adopting_or_emitting_progress(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = line_executor(monkeypatch, [reply])
+        accept = AsyncMock()
+        agent.accept_request = accept
+        assert (
+            await asyncio.wait_for(agent.run("Background conversation"), 2) is IGNORED
+        )
+        accept.assert_not_awaited()
+        agent.execute.assert_not_awaited()
+        agent.confirm.assert_not_awaited()
+        assert not [
+            event.args[0]
+            for event in agent.emit.await_args_list
+            if event.args[0]["type"] == "assistant_message"
+        ]
+
+    asyncio.run(run())
+
+
+def test_a_follow_up_is_adopted_before_its_progress_and_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = line_executor(
+            monkeypatch, ["progress Opening the report\nkey Enter", "done Opened"]
+        )
+
+        async def accept() -> None:
+            agent.execute.assert_not_awaited()
+            agent.confirm.assert_not_awaited()
+            agent.may_act.set()
+
+        adoption = AsyncMock(side_effect=accept)
+        agent.accept_request = adoption
+        assert await asyncio.wait_for(agent.run("Open the report"), 2) == "Opened"
+        adoption.assert_awaited_once()
+        agent.execute.assert_awaited_once()
+        assert [
+            event.args[0]["kind"]
+            for event in agent.emit.await_args_list
+            if event.args[0]["type"] == "assistant_message"
+        ] == ["progress"]
+
+    asyncio.run(run())
+
+
+def test_a_candidate_screenshot_cannot_stop_the_previous_tasks_loading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        patch_all(monkeypatch, "executor", "DESKTOP", False)
+        patch_all(monkeypatch, "executor", "MACOS", False)
+        page = AsyncMock()
+        page.is_closed = Mock(return_value=False)
+        page.screenshot.return_value = b"view"
+        agent = Executor(
+            "http://model/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        )
+        agent.accept_request = AsyncMock()
+        agent.capture = AsyncMock(side_effect=PlaywrightError("Page is loading"))
+        agent.stop_loading = AsyncMock(return_value=True)
+        monkeypatch.setattr(executor_browser.asyncio, "sleep", AsyncMock())
+        assert await agent.screenshot() == b"view"
+        agent.stop_loading.assert_not_awaited()
+        agent.accept_request.assert_not_awaited()
 
     asyncio.run(run())
