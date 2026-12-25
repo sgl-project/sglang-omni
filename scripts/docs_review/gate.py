@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Experimental: decide whether a reviewer change beats run-to-run noise on the same cases.
 
-Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when its recall rises by more than that and its false positives do not.
+Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when its recall rises by more than that and its false positives do not, both with every undecided match left a false positive and with every one credited.
 
 The formal gate reads the model_only view that views writes; the legacy view, read from a rescored run's cases.json, reproduces earlier gate reports.
 """
@@ -42,6 +42,7 @@ GateView = Literal["model_only", "legacy"]
 GATE_VIEWS: tuple[GateView, ...] = ("model_only", "legacy")
 DEFAULT_GATE_VIEW: GateView = "model_only"
 Metric = Literal["caught", "false_positives"]
+ScenarioName = Literal["strict", "all_undecided_credited"]
 EXPERIMENTAL_NOTICE = (
     "Experimental. Do not use this verdict for a formal evaluation until an A/A test "
     "on the frozen dataset has been run and the team has confirmed the thresholds."
@@ -105,6 +106,18 @@ class MetricChange(BaseModel):
     candidate_counts: list[int]
     change: float
     noise: float
+
+
+class GateScenario(BaseModel):
+    """One way of counting the undecided matches, and what keeps it from passing."""
+
+    caught_defects: MetricChange
+    false_positives: MetricChange
+    recall_gain: float
+    false_positive_rise_per_case: float
+    noise_failures: list[str]
+    limit_failures: list[str]
+    passed: bool
 
 
 class GateConfig(BaseModel):
@@ -175,6 +188,8 @@ class GateReport(BaseModel):
     paired_coverage: float | Literal["not_computable"] | None = None
     dataset_split_case_count: int | None = None
     config: dict[str, object] = Field(default_factory=dict)
+    # The strict counts and those with every undecided match credited; a pass needs both.
+    scenarios: dict[ScenarioName, GateScenario] = Field(default_factory=dict)
     # Per run, the cases of the split its view excluded, with the reason.
     excluded_by_view: dict[str, dict[str, str]] = Field(default_factory=dict)
     # The inputs every run was checked to share before any verdict.
@@ -447,10 +462,19 @@ def decide_gate(
     baseline: list[ScoredRun],
     candidate: list[ScoredRun],
     split: Split,
-    noise_multiplier: float = DEFAULT_NOISE_MULTIPLIER,
+    config: GateConfig | None = None,
+    split_case_count: int | None = None,
 ) -> GateReport:
-    if noise_multiplier <= 0:
-        raise ValueError("noise_multiplier must be above zero")
+    """The verdict on the cases every run completed, under the configuration's noise multiplier and fixed limits.
+
+    Both scenarios, strict and every undecided match credited, must pass the noise test and the limits. When only one does, the result depends on the undecided matches and goes to a person. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
+    """
+    settings = config if config is not None else GateConfig()
+    if settings.minimum_paired_coverage is not None and split_case_count is None:
+        raise ValueError(
+            "minimum_paired_coverage is measured against the dataset's cases in the "
+            "split; give their number"
+        )
     else:
         check_comparable(baseline, candidate)
     runs = [*baseline, *candidate]
@@ -480,7 +504,7 @@ def decide_gate(
         pass
 
     def measure(
-        metric: Metric, credit_undecided: bool = False
+        metric: Metric, credit_undecided: bool
     ) -> tuple[MetricChange, dict[int, float]]:
         baseline_counts, candidate_counts = (
             [
@@ -508,30 +532,73 @@ def decide_gate(
                 candidate_variance,
                 len(baseline),
                 len(candidate),
-                noise_multiplier,
+                settings.noise_multiplier,
             ),
         )
         noise_by_run_count = {
             count: noise_band(
-                baseline_variance, candidate_variance, count, count, noise_multiplier
+                baseline_variance,
+                candidate_variance,
+                count,
+                count,
+                settings.noise_multiplier,
             )
             for count in PLANNED_RUN_COUNTS
         }
         return change, noise_by_run_count
 
-    caught, smallest_passing_gain = measure("caught")
-    false_positives, _ = measure("false_positives")
-    reasons: list[str] = []
-    if caught.change < -caught.noise:
-        reasons.append("Recall fell by more than the noise.")
-    elif caught.change <= caught.noise:
-        reasons.append("Recall did not rise by more than the noise.")
-    else:
-        pass
-    if false_positives.change > false_positives.noise:
-        reasons.append("False positives rose by more than the noise.")
-    else:
-        pass
+    def scenario(credit_undecided: bool) -> GateScenario:
+        caught, _ = measure("caught", credit_undecided)
+        false_positives, _ = measure("false_positives", credit_undecided)
+        recall_gain = caught.change / labeled_defect_count
+        false_positive_rise = false_positives.change / len(paired)
+        noise_failures: list[str] = []
+        if caught.change < -caught.noise:
+            noise_failures.append("Recall fell by more than the noise.")
+        elif caught.change <= caught.noise:
+            noise_failures.append("Recall did not rise by more than the noise.")
+        else:
+            pass
+        if false_positives.change > false_positives.noise:
+            noise_failures.append("False positives rose by more than the noise.")
+        else:
+            pass
+        limit_failures: list[str] = []
+        if (
+            settings.minimum_recall_gain is not None
+            and recall_gain < settings.minimum_recall_gain
+        ):
+            limit_failures.append(
+                f"Recall rose by {recall_gain:+.3f}, less than the required "
+                f"{settings.minimum_recall_gain:.3f}."
+            )
+        else:
+            pass
+        if (
+            settings.maximum_false_positive_rise_per_case is not None
+            and false_positive_rise > settings.maximum_false_positive_rise_per_case
+        ):
+            limit_failures.append(
+                f"False positives per case rose by {false_positive_rise:+.3f}, more "
+                "than the allowed "
+                f"{settings.maximum_false_positive_rise_per_case:.3f}."
+            )
+        else:
+            pass
+        return GateScenario(
+            caught_defects=caught,
+            false_positives=false_positives,
+            recall_gain=recall_gain,
+            false_positive_rise_per_case=false_positive_rise,
+            noise_failures=noise_failures,
+            limit_failures=limit_failures,
+            passed=not noise_failures and not limit_failures,
+        )
+
+    strict = scenario(credit_undecided=False)
+    credited = scenario(credit_undecided=True)
+    _, smallest_passing_gain = measure("caught", credit_undecided=False)
+    reasons = list(strict.noise_failures)
     if lost:
         reasons.append(
             f"The candidate did not complete {len(lost)} cases that the current "
@@ -540,12 +607,8 @@ def decide_gate(
     else:
         pass
     undecided_count = sum(run.cases[i].undecided_count for run in runs for i in paired)
-    caught_if_credited, _ = measure("caught", credit_undecided=True)
-    false_positives_if_credited, _ = measure("false_positives", credit_undecided=True)
-    if not reasons and (
-        caught_if_credited.change <= caught_if_credited.noise
-        or false_positives_if_credited.change > false_positives_if_credited.noise
-    ):
+    # Either way round: deciding the undecided matches could change the verdict.
+    if not lost and strict.passed != credited.passed:
         reasons.append(
             f"The result depends on {undecided_count} undecided matches; decide them "
             "and rescore the runs."
@@ -557,6 +620,26 @@ def decide_gate(
         reasons.append(f"The cases are not a frozen version ({dataset_version}).")
     else:
         pass
+    coverage: float | None
+    if split_case_count is None:
+        coverage = None
+        incomplete = False
+    else:
+        coverage = round(len(paired) / split_case_count, 6) if split_case_count else 0.0
+        incomplete = (
+            settings.minimum_paired_coverage is not None
+            and coverage < settings.minimum_paired_coverage
+        )
+    if incomplete:
+        assert settings.minimum_paired_coverage is not None
+        reasons.append(
+            f"Only {len(paired)} of {split_case_count} cases of the "
+            f"dataset's {split} split were completed by every run ({coverage:.0%}); "
+            f"the configuration asks for {settings.minimum_paired_coverage:.0%}."
+        )
+    else:
+        pass
+    reasons.extend(strict.limit_failures)
     notes = [
         f"The {role} runs record different reviewer commits; check that only tooling "
         "changed between them."
@@ -580,25 +663,35 @@ def decide_gate(
             )
         else:
             pass
+    if incomplete:
+        verdict: GateVerdict = "incomplete"
+    elif reasons:
+        verdict = "needs_human"
+    else:
+        verdict = "pass"
     configuration = baseline[0].configuration
     return GateReport(
-        verdict="needs_human" if reasons else "pass",
+        verdict=verdict,
         reasons=reasons,
         notes=notes,
         split=split,
         dataset_version=dataset_version,
-        noise_multiplier=noise_multiplier,
+        noise_multiplier=settings.noise_multiplier,
         baseline_runs=[run.name for run in baseline],
         candidate_runs=[run.name for run in candidate],
         paired_case_count=len(paired),
         paired_pull_request_count=len({c.pull_request_number for c in reference}),
         labeled_defect_count=labeled_defect_count,
         undecided_count=undecided_count,
-        caught_defects=caught,
-        false_positives=false_positives,
+        caught_defects=strict.caught_defects,
+        false_positives=strict.false_positives,
         excluded_cases=excluded,
         smallest_passing_gain_by_run_count=smallest_passing_gain,
         evaluation_view=runs[0].view,
+        scoring_protocol=configuration.scoring_protocol,
+        paired_coverage=coverage,
+        dataset_split_case_count=split_case_count,
+        scenarios={"strict": strict, "all_undecided_credited": credited},
         excluded_by_view=excluded_by_view,
         fingerprints={
             "cases_sha256": configuration.dataset.cases_sha256,
@@ -625,7 +718,9 @@ def render_gate(report: GateReport) -> str:
         verdict = "**Incomplete.** " + " ".join(report.reasons)
     elif report.verdict == "pass":
         verdict = (
-            "**Pass.** Recall rose by more than the noise and false positives did not."
+            "**Pass.** Recall rose by more than the noise and false positives did "
+            "not, with every undecided match left a false positive and with every one "
+            "credited."
         )
     else:
         verdict = "**Needs a person.** " + " ".join(report.reasons)
@@ -682,14 +777,33 @@ def render_gate(report: GateReport) -> str:
             report.paired_case_count,
         ),
         "",
-        f"Noise is {report.noise_multiplier} standard deviations of the difference "
-        "between the two means, measured by how each pull request's count moved "
-        "between repeated runs. It covers the model's randomness on these cases, not "
-        "how the reviewer would do on other pull requests.",
-        "",
-        "| Runs of each version | A passing gain in caught defects | In recall points |",
-        "| --- | --- | --- |",
+        "| Scenario | Caught, change (noise) | False positives, change (noise) "
+        "| Recall gain | False positives per case | Result |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
+    for name, scenario in report.scenarios.items():
+        failures = [*scenario.noise_failures, *scenario.limit_failures]
+        lines.append(
+            f"| {'strict' if name == 'strict' else 'every undecided match credited'} "
+            f"| {scenario.caught_defects.change:+.1f} "
+            f"({scenario.caught_defects.noise:.1f}) "
+            f"| {scenario.false_positives.change:+.1f} "
+            f"({scenario.false_positives.noise:.1f}) "
+            f"| {scenario.recall_gain:+.3f} | {scenario.false_positive_rise_per_case:+.3f} "
+            f"| {'passes' if scenario.passed else ' '.join(failures)} |"
+        )
+    lines.extend(
+        [
+            "",
+            f"Noise is {report.noise_multiplier} standard deviations of the difference "
+            "between the two means, measured by how each pull request's count moved "
+            "between repeated runs. It covers the model's randomness on these cases, "
+            "not how the reviewer would do on other pull requests.",
+            "",
+            "| Runs of each version | A passing gain in caught defects | In recall points |",
+            "| --- | --- | --- |",
+        ]
+    )
     for run_count, gain in report.smallest_passing_gain_by_run_count.items():
         points = 100 * gain / report.labeled_defect_count
         lines.append(f"| {run_count} | more than {gain:.1f} | more than {points:.1f} |")
@@ -810,7 +924,7 @@ def evaluate_gate(
     split: Split,
     dataset: list[ReplayCase] | None = None,
 ) -> GateReport:
-    """decide_gate under a configuration: consistency, coverage and the team's fixed limits on top of the noise test.
+    """decide_gate under a configuration, with the coverage measured against the dataset.
 
     Coverage is the share of the dataset's cases in the split that every run completed. A rescored run leaves cases it could not score out of cases.json, and views.json lists no row for them, so the runs alone would overstate it. Without the dataset, or with runs that record no fingerprint of the cases they were scored on, it is not computable, and a configured minimum is refused.
     """
@@ -836,53 +950,14 @@ def evaluate_gate(
         split_cases = (
             dataset_split_cases(dataset, runs, split) if dataset is not None else None
         )
-    report = decide_gate(baseline, candidate, split, config.noise_multiplier)
-    reasons = list(report.reasons)
-    coverage: float | Literal["not_computable"]
-    if split_cases is None or not fingerprinted:
-        coverage = "not_computable"
-        incomplete = False
-    else:
-        coverage = (
-            round(report.paired_case_count / len(split_cases), 6)
-            if split_cases
-            else 0.0
-        )
-        incomplete = (
-            config.minimum_paired_coverage is not None
-            and coverage < config.minimum_paired_coverage
-        )
-    if incomplete:
-        assert split_cases is not None and isinstance(coverage, float)
-        reasons.append(
-            f"Only {report.paired_case_count} of {len(split_cases)} cases of the "
-            f"dataset's {split} split were completed by every run ({coverage:.0%}); "
-            f"the configuration asks for {config.minimum_paired_coverage:.0%}."
-        )
-    else:
-        pass
-    recall_gain = report.caught_defects.change / report.labeled_defect_count
-    if (
-        config.minimum_recall_gain is not None
-        and recall_gain < config.minimum_recall_gain
-    ):
-        reasons.append(
-            f"Recall rose by {recall_gain:+.3f}, less than the required "
-            f"{config.minimum_recall_gain:.3f}."
-        )
-    else:
-        pass
-    fp_rise = report.false_positives.change / report.paired_case_count
-    if (
-        config.maximum_false_positive_rise_per_case is not None
-        and fp_rise > config.maximum_false_positive_rise_per_case
-    ):
-        reasons.append(
-            f"False positives per case rose by {fp_rise:+.3f}, more than the allowed "
-            f"{config.maximum_false_positive_rise_per_case:.3f}."
-        )
-    else:
-        pass
+    computable = split_cases is not None and fingerprinted
+    report = decide_gate(
+        baseline,
+        candidate,
+        split,
+        config,
+        len(split_cases) if split_cases is not None and computable else None,
+    )
     notes = list(report.notes)
     if split_cases is None:
         notes.append(
@@ -905,23 +980,14 @@ def evaluate_gate(
         )
     else:
         pass
-    if incomplete:
-        verdict: GateVerdict = "incomplete"
-    elif reasons:
-        verdict = "needs_human"
-    else:
-        verdict = "pass"
     return report.model_copy(
         update={
-            "verdict": verdict,
-            "reasons": reasons,
             "notes": notes,
             "mode": config.mode,
             "binding": binding,
-            "scoring_protocol": next(
-                iter({run.configuration.scoring_protocol for run in baseline})
+            "paired_coverage": (
+                report.paired_coverage if computable else "not_computable"
             ),
-            "paired_coverage": coverage,
             "dataset_split_case_count": (
                 len(split_cases) if split_cases is not None else None
             ),

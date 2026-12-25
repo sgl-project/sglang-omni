@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import shutil
 from datetime import datetime, timezone
@@ -703,6 +704,7 @@ VIEW_DATASET = {
     "labels_sha256": "labels-a",
 }
 EXCLUSION = "unknown source: 1 findings could not be attributed"
+DEPENDS = "The result depends on"
 
 
 def write_view_run(
@@ -860,6 +862,7 @@ def test_identical_versions_never_pass_and_a_copied_run_is_refused(
     assert report.caught_defects.change == 0
     assert report.verdict == "needs_human"
     assert report.reasons == ["Recall did not rise by more than the noise."]
+    assert not any(s.passed for s in report.scenarios.values())
     shutil.copytree(tmp_path / "repeat" / "a1", tmp_path / "copy")
     with pytest.raises(ValueError, match="not independent runs"):
         evaluate_gate(
@@ -913,6 +916,13 @@ def test_model_only_gains_are_judged_against_the_noise_and_the_limits(
 
     assert (report.verdict, report.reasons) == (verdict, reasons)
     assert report.evaluation_view == "model_only"
+    # Without undecided matches the two scenarios count the same, so they agree.
+    strict, credited = (
+        report.scenarios["strict"],
+        report.scenarios["all_undecided_credited"],
+    )
+    assert strict == credited
+    assert strict.passed == (verdict == "pass")
     assert (report.mode, report.binding) == ("dry_run", False)
 
 
@@ -1071,6 +1081,172 @@ def test_no_common_valid_case_is_refused(tmp_path: Path, how: str) -> None:
         evaluate_gate(GateConfig(), baseline, candidate, "held_out")
 
 
+def test_a_fixed_limit_applies_with_every_undecided_match_credited_too(
+    tmp_path: Path,
+) -> None:
+    """The fixed limits were applied to the strict counts only, so a gain that rested on the baseline's undecided matches passed."""
+    # Both baseline runs leave two missed defects undecided; credited, the candidate's gain is 3 of 20, not 5.
+    undecided = {"undecided": {7, 8}, "false_positives": {7: 1, 8: 1}}
+    runs = [
+        load_scored_run(write_run(tmp_path / "a1", {0, 1, 2, 3, 4}, **undecided)),  # type: ignore[arg-type]
+        load_scored_run(write_run(tmp_path / "a2", {0, 1, 2, 5, 6}, **undecided)),  # type: ignore[arg-type]
+        load_scored_run(write_run(tmp_path / "c", set(range(10)), prompt="b")),
+    ]
+
+    report = evaluate_gate(
+        GateConfig(minimum_recall_gain=0.2), runs[:2], runs[2:], "held_out"
+    )
+
+    assert report.verdict == "needs_human"
+    assert report.reasons == [
+        "The result depends on 4 undecided matches; decide them and rescore the runs."
+    ]
+    strict, credited = (
+        report.scenarios["strict"],
+        report.scenarios["all_undecided_credited"],
+    )
+    assert (strict.recall_gain, credited.recall_gain) == (0.25, 0.15)
+    assert strict.passed and not credited.passed
+    assert credited.limit_failures == [
+        "Recall rose by +0.150, less than the required 0.200."
+    ]
+
+
+def test_a_strict_failure_that_credit_would_lift_is_left_to_a_person(
+    tmp_path: Path,
+) -> None:
+    """A candidate whose undecided matches would carry it past the noise was reported as failing, with no word that a person's decisions could change that."""
+    baseline, candidate = view_runs(
+        tmp_path,
+        set(range(7)),
+        false_positives=dict.fromkeys(range(7, 10), 1),
+        undecided={7, 8, 9},
+    )
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+    assert not report.scenarios["strict"].passed
+    assert report.scenarios["all_undecided_credited"].passed
+    assert report.verdict == "needs_human"
+    assert report.reasons[-1] == (
+        "The result depends on 3 undecided matches; decide them and rescore the runs."
+    )
+    assert "every undecided match credited | +5.0" in render_gate(report)
+
+
+def test_the_verdict_needs_both_scenarios_on_every_small_case(tmp_path: Path) -> None:
+    """Exhaustive over small runs: a pass needs both scenarios to clear the noise and the limits; when only one does, the result is left to a person."""
+    # baseline_pair moves 4 cases between its runs: a run's variance is 2 in both scenarios, a false positive's 0.
+    caught_noise = 1.645 * (2 / 2 + 2 / 1) ** 0.5
+    false_positive_noise = 1.0
+    domain = itertools.product(
+        range(5, 11),  # cases the candidate catches: 0 .. n-1
+        (0, 2, 4),  # missed cases the candidate leaves undecided
+        (0, 2),  # missed cases both baseline runs leave undecided
+        (False, True),  # the candidate's run excludes case 0
+        (None, (0.15, 0.05)),  # fixed limits: recall gain, false positive rise
+    )
+    outcomes = set()
+    for index, (caught, undecided, baseline_undecided, excluded, limits) in enumerate(
+        domain
+    ):
+        root = tmp_path / str(index)
+        candidate_undecided = set(range(caught, caught + undecided))
+        base_undecided = set(range(10, 10 + baseline_undecided))
+        baseline, candidate = view_runs(
+            root,
+            set(range(caught)),
+            baseline={
+                "undecided": base_undecided,
+                "false_positives": dict.fromkeys(base_undecided, 1),
+            },
+            undecided=candidate_undecided,
+            false_positives=dict.fromkeys(candidate_undecided, 1),
+            excluded={0} if excluded else set(),
+        )
+        config = (
+            GateConfig()
+            if limits is None
+            else GateConfig(
+                minimum_recall_gain=limits[0],
+                maximum_false_positive_rise_per_case=limits[1],
+            )
+        )
+
+        report = evaluate_gate(config, baseline, candidate, "held_out")
+
+        paired = [i for i in range(CASE_COUNT) if not (excluded and i == 0)]
+        baseline_caught = sum(1 for i in paired if i < 5)
+        candidate_caught = sum(1 for i in paired if i < caught)
+        expected = {
+            "strict": (
+                candidate_caught - baseline_caught,
+                undecided - baseline_undecided,
+            ),
+            "all_undecided_credited": (
+                candidate_caught + undecided - baseline_caught - baseline_undecided,
+                0,
+            ),
+        }
+        passed = {}
+        for name, (caught_change, false_positive_change) in expected.items():
+            scenario = report.scenarios[name]  # type: ignore[index]
+            assert (
+                scenario.caught_defects.change,
+                scenario.false_positives.change,
+            ) == (caught_change, false_positive_change), (index, name)
+            assert scenario.caught_defects.noise == pytest.approx(caught_noise)
+            assert scenario.false_positives.noise == false_positive_noise
+            passed[name] = (
+                caught_change > caught_noise
+                and false_positive_change <= false_positive_noise
+                and (
+                    limits is None
+                    or (
+                        caught_change / len(paired) >= limits[0]
+                        and false_positive_change / len(paired) <= limits[1]
+                    )
+                )
+            )
+            assert scenario.passed == passed[name], (index, name)
+        outcomes.add((passed["strict"], passed["all_undecided_credited"]))
+        both = passed["strict"] and passed["all_undecided_credited"]
+        depends = any(r.startswith(DEPENDS) for r in report.reasons)
+        assert (report.verdict == "pass") == (both and not excluded), index
+        assert depends == (
+            not excluded and passed["strict"] != passed["all_undecided_credited"]
+        ), index
+        assert report.reasons[: len(report.scenarios["strict"].noise_failures)] == (
+            report.scenarios["strict"].noise_failures
+        )
+        # Without confirmed thresholds no verdict binds, a pass included.
+        assert (report.mode, report.binding) == ("dry_run", False), index
+    # The domain holds both agreements and both disagreements.
+    assert outcomes == set(itertools.product((False, True), repeat=2))
+
+
+def test_without_thresholds_the_gate_is_an_advisory_noise_check(tmp_path: Path) -> None:
+    baseline, candidate = view_runs(tmp_path, set(range(7)))
+
+    report = evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+    assert all(
+        report.config[name] is None
+        for name in (
+            "minimum_recall_gain",
+            "maximum_false_positive_rise_per_case",
+            "minimum_paired_coverage",
+        )
+    )
+    assert not any(s.limit_failures for s in report.scenarios.values())
+    assert (report.verdict, report.mode, report.binding) == (
+        "needs_human",
+        "dry_run",
+        False,
+    )
+    assert any("thresholds wait for" in note for note in report.notes)
+
+
 def test_enforce_without_confirmed_thresholds_is_refused_by_the_command(
     tmp_path: Path,
 ) -> None:
@@ -1216,7 +1392,7 @@ def test_the_legacy_gate_reproduces_an_earlier_report(tmp_path: Path) -> None:
     )
 
     saved = json.loads((tmp_path / "gate" / "gate.json").read_text(encoding="utf-8"))
-    added = {"excluded_by_view", "fingerprints"}
+    added = {"scenarios", "excluded_by_view", "fingerprints"}
     assert {name: value for name, value in saved.items() if name not in added} == (
         EARLIER_LEGACY_REPORT
     )
