@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gateway.bar.state import Bar
+from gateway.bar.state import MAX_TEXT_CHARACTERS, Bar
 
 if sys.platform == "darwin":
     import AppKit
@@ -516,5 +516,237 @@ def test_native_draft_keeps_question_id_captured_when_editing_started(
         bar_macos.send_message.assert_called_with(
             {"type": "bar_text", "text": "ordinary command"}
         )
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize(
+    "chinese, expected_notice, expected_idle_status, expected_reply_status",
+    [
+        (True, f"输入不能超过 {MAX_TEXT_CHARACTERS} 字", "等待指令", "等待回复"),
+        (
+            False,
+            f"Max {MAX_TEXT_CHARACTERS:,} characters",
+            "Ready",
+            "Waiting for your reply",
+        ),
+    ],
+)
+def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice(
+    monkeypatch: pytest.MonkeyPatch,
+    chinese: bool,
+    expected_notice: str,
+    expected_idle_status: str,
+    expected_reply_status: str,
+) -> None:
+    """Over-limit bar submissions must cancel composing, keep the draft, and show a clear notice."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    session.bar = Bar(chinese=chinese)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        capsule = session.content.subviews()[1]
+        field = next(
+            view
+            for view in capsule.subviews()
+            if isinstance(view, AppKit.NSTextField) and view.isEditable()
+        )
+        status_button = next(
+            view
+            for view in capsule.subviews()
+            if isinstance(view, bar_macos.StatusButton)
+        )
+        overlong_text = "a" * (MAX_TEXT_CHARACTERS + 1)
+
+        # Over-limit command submission exits editing, cancels compose, preserves draft, and shows notice.
+        bar_macos.send_message.reset_mock()
+        session.controls.begin_editing()
+        field.setStringValue_(overlong_text)
+        session.controls.finish_editing()
+        assert session.panel.editing is False
+        assert str(field.stringValue()) == overlong_text
+        assert str(status_button.attributedTitle().string()) == expected_notice
+        room = (
+            status_button.cell().titleRectForBounds_(status_button.bounds()).size.width
+        )
+        assert status_button.attributedTitle().size().width <= room
+        assert [call.args[0] for call in bar_macos.send_message.call_args_list] == [
+            {"type": "bar_command", "command": "compose"},
+            {"type": "bar_command", "command": "cancel_compose"},
+        ]
+
+        # Re-entering editing and cancelling restores the normal idle status.
+        bar_macos.send_message.reset_mock()
+        session.controls.begin_editing()
+        session.controls.cancel_editing()
+        assert str(status_button.attributedTitle().string()) == expected_idle_status
+
+        # Exact limit command (with surrounding spaces) submits normally and clears the draft.
+        exact_command = "c" * MAX_TEXT_CHARACTERS
+        bar_macos.send_message.reset_mock()
+        session.controls.begin_editing()
+        field.setStringValue_(f"  {exact_command}  ")
+        session.controls.finish_editing()
+        assert str(field.stringValue()) == ""
+        assert [call.args[0] for call in bar_macos.send_message.call_args_list] == [
+            {"type": "bar_command", "command": "compose"},
+            {"type": "bar_text", "text": exact_command},
+        ]
+
+        # Over-limit question reply cancels compose and preserves draft until shortened.
+        session.event(
+            {
+                "type": "assistant_message",
+                "kind": "question",
+                "id": 7,
+                "text": "Which file?",
+            }
+        )
+        bar_macos.send_message.reset_mock()
+        session.controls.begin_editing()
+        field.setStringValue_(overlong_text)
+        session.controls.finish_editing()
+        assert session.panel.editing is False
+        assert str(field.stringValue()) == overlong_text
+        assert str(status_button.attributedTitle().string()) == expected_notice
+        assert [call.args[0] for call in bar_macos.send_message.call_args_list] == [
+            {"type": "bar_command", "command": "compose"},
+            {"type": "bar_command", "command": "cancel_compose"},
+        ]
+
+        exact_reply = "r" * MAX_TEXT_CHARACTERS
+        bar_macos.send_message.reset_mock()
+        session.controls.begin_editing()
+        field.setStringValue_(exact_reply)
+        session.controls.finish_editing()
+        assert str(field.stringValue()) == ""
+        assert str(status_button.attributedTitle().string()) == expected_reply_status
+        assert [call.args[0] for call in bar_macos.send_message.call_args_list] == [
+            {"type": "bar_command", "command": "compose"},
+            {"type": "question_response", "id": 7, "text": exact_reply},
+        ]
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize(
+    "chinese, expected_notice, expected_step_status, expected_confirm_status, expected_declined_status, expected_idle_status",
+    [
+        (
+            True,
+            f"输入不能超过 {MAX_TEXT_CHARACTERS} 字",
+            "步骤 1 · ✓ 点击 Notes",
+            "等待确认",
+            "已取消： 点击 Delete",
+            "等待指令",
+        ),
+        (
+            False,
+            f"Max {MAX_TEXT_CHARACTERS:,} characters",
+            "Step 1 · ✓ click Notes",
+            "Waiting for your confirmation",
+            "Cancelled: click Delete",
+            "Ready",
+        ),
+    ],
+)
+def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
+    monkeypatch: pytest.MonkeyPatch,
+    chinese: bool,
+    expected_notice: str,
+    expected_step_status: str,
+    expected_confirm_status: str,
+    expected_declined_status: str,
+    expected_idle_status: str,
+) -> None:
+    """Running task status updates must not hide the length notice immediately, while expiry, confirm, and disconnect clear it."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    session.bar = Bar(chinese=chinese)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": "Open notes", "route": "look"})
+        capsule = session.content.subviews()[1]
+        field = next(
+            view
+            for view in capsule.subviews()
+            if isinstance(view, AppKit.NSTextField) and view.isEditable()
+        )
+        status_button = next(
+            view
+            for view in capsule.subviews()
+            if isinstance(view, bar_macos.StatusButton)
+        )
+        overlong_text = "a" * (MAX_TEXT_CHARACTERS + 1)
+
+        # Over-limit submission during a running task keeps the notice visible across subsequent task updates.
+        session.controls.begin_editing()
+        field.setStringValue_(overlong_text)
+        session.controls.finish_editing()
+        assert str(status_button.attributedTitle().string()) == expected_notice
+
+        session.event(
+            {
+                "type": "action_started",
+                "action": {"action": "click", "target": "Notes"},
+            }
+        )
+        assert str(status_button.attributedTitle().string()) == expected_notice
+
+        session.event(
+            {
+                "type": "action",
+                "step": 0,
+                "status": "succeeded",
+                "action": {"action": "click", "target": "Notes"},
+            }
+        )
+        assert str(status_button.attributedTitle().string()) == expected_notice
+
+        # Once LIMIT_NOTICE_SECONDS elapses, the next refresh restores the latest task status with no new event.
+        session.now += bar_macos.LIMIT_NOTICE_SECONDS
+        session.tick()
+        assert str(status_button.attributedTitle().string()) == expected_step_status
+
+        # A safety confirmation request preempts the notice immediately.
+        session.controls.begin_editing()
+        field.setStringValue_(overlong_text)
+        session.controls.finish_editing()
+        assert str(status_button.attributedTitle().string()) == expected_notice
+
+        session.event(
+            {
+                "type": "confirm_request",
+                "action": {"action": "click", "target": "Delete"},
+            }
+        )
+        assert str(status_button.attributedTitle().string()) == expected_confirm_status
+
+        # Over-limit submission during an active confirmation never obscures the confirmation prompt.
+        session.controls.begin_editing()
+        field.setStringValue_(overlong_text)
+        session.controls.finish_editing()
+        assert str(status_button.attributedTitle().string()) == expected_confirm_status
+
+        # Clearing limit_notice_until during confirmation ensures no stale notice resurfaces once declined.
+        session.event(
+            {"type": "declined", "action": {"action": "click", "target": "Delete"}}
+        )
+        assert str(status_button.attributedTitle().string()) == expected_declined_status
+
+        # Disconnect clears the notice even when reconnect arrives in the same refresh batch.
+        session.controls.begin_editing()
+        field.setStringValue_(overlong_text)
+        session.controls.finish_editing()
+        assert str(status_button.attributedTitle().string()) == expected_notice
+
+        session.views.put(
+            session.bar.apply({"type": "session_state", "connected": False})
+        )
+        session.views.put(
+            session.bar.apply({"type": "session_state", "connected": True})
+        )
+        session.tick()
+        assert str(status_button.attributedTitle().string()) == expected_idle_status
 
     session.run(scenario)

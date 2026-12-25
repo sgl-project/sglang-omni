@@ -81,7 +81,7 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	if identity == "" && a.panelLetterKeys() { // tasks_panel_window.go: the task panel's r and c
 		identity = "task/" + a.panel.current
 	}
-	if identity == "" {
+	if identity == "" || a.bar.view.Typing { // SGLive's bar has a field too
 		a.hotkeyCardIdentity = ""
 		return 0
 	}
@@ -105,6 +105,9 @@ func (a *app) cardAwaitsReturn() bool {
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
 // shortcut).
 func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
+	if e.Binding == proto.HotkeyCancel {
+		a.stopSGLiveTask() // whatever else it does here
+	}
 	if a.keyRec.ID != "" {
 		return // sent before the helper heard of the pause
 	}
@@ -118,6 +121,12 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	target := a.front
 	if e.Front != nil {
 		target = *e.Front
+	}
+	if e.Binding == hotkey.SGLive {
+		if e.Phase == proto.PhaseTrigger {
+			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
+		}
+		return
 	}
 	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
 		a.panelFold()

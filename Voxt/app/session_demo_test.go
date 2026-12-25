@@ -98,7 +98,10 @@ type sessionDemoActionCase struct {
 
 func sessionDemoActionCases() []sessionDemoActionCase {
 	return []sessionDemoActionCase{
-		{name: "skip", fixture: "en/overlay-composing-skip", methods: []string{"skipLLM"}, steps: steps("Use transcript"), want: []string{"skipLLM"}},
+		{name: "skip", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
+			card := host.sessionState.Card
+			card.Writing, card.Busy, card.CanUseTranscript = true, true, true
+		}, methods: []string{"skipLLM"}, steps: steps("Use transcript"), want: []string{"skipLLM"}},
 		{name: "cancel", fixture: "en/overlay-recording", methods: []string{"cancelSession"}, steps: steps("Cancel"), want: []string{"cancelSession"}},
 		{name: "switch mode", fixture: "en/overlay-recording", setup: func(host *meetingDemoHost) { host.sessionState.Pill.CanSwitch = true },
 			methods: []string{"switchNext"}, steps: steps("Switch mode"), want: []string{"switchNext"}},
@@ -113,6 +116,7 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		{name: "retry", fixture: "en/card-failed", methods: []string{"retryAnswer"}, steps: steps("Try again"), want: []string{`retryAnswer ""`}},
 		{name: "task", fixture: "en/card-rewrite", methods: []string{"answerToTask", "toggleResultMenu"}, steps: steps("More", "Hand to DeepSeek Harness"), want: []string{"toggleResultMenu", "toggleResultMenu", "answerToTask"}},
 		{name: "reset position", fixture: "en/card-short", methods: []string{"resetVoicePlace"}, steps: steps("More", "Reset position"), want: []string{"toggleResultMenu", "toggleResultMenu", "resetVoicePlace"}},
+		{name: "add a word", fixture: "en/card-short", methods: []string{"addWordFromCard"}, steps: steps("More", "Add a word to Dictionary…"), want: []string{"toggleResultMenu", "toggleResultMenu", "addWordFromCard"}},
 		{name: "save as note", fixture: "en/card-short", methods: []string{"saveAnswerNote"}, steps: steps("More", "Save as note"), want: []string{"toggleResultMenu", "toggleResultMenu", "saveAnswerNote"}},
 		{name: "insert", fixture: "en/card-short", methods: []string{"insertAnswer"}, steps: steps("Insert"), want: []string{"insertAnswer"}},
 		{name: "copy", fixture: "en/card-short", methods: []string{"copyAnswer"}, steps: steps("Copy"), want: []string{"copyAnswer"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // navPage is a page of the sidebar.
@@ -28,6 +29,7 @@ type navGroup struct {
 var navGroups = []navGroup{
 	{"", []navPage{
 		{"/home", "Home", homeIcon},
+		{sglivePath, "SGLive", sgliveIcon},
 	}},
 	{"Saved", []navPage{
 		{"/history", "History", historyIcon},
@@ -80,8 +82,13 @@ var shortcutPages = []string{"/home", "/history", "/notes", "/meetings", "/dicti
 
 // pageHidden reports whether path is the page of a feature the user hid
 // (settings.Features.Hidden, whose ids are the pages' paths).
-func (a *app) pageHidden(path string) bool {
-	return a.prefs.Features.IsHidden(strings.TrimPrefix(path, "/"))
+func (a *app) pageHidden(path string) bool { return pageHiddenIn(a.prefs.Features, path) }
+
+func pageHiddenIn(features settings.Features, path string) bool {
+	if path == sglivePath { // its section of the settings shows also while it is off
+		return !features.SGLive.On || !sgliveShipped()
+	}
+	return features.IsHidden(strings.TrimPrefix(path, "/"))
 }
 
 // pages are every page of the sidebar, in its order: the router's pages,
@@ -142,6 +149,9 @@ func (a *app) navBadge(path string) string {
 	if path == "/dictionary" && len(a.suggestions) > 0 {
 		return itoa(len(a.suggestions))
 	}
+	if path == sglivePath {
+		return a.sgliveBadge()
+	}
 	if n := a.tasksAsking(); path == tasksPath && n > 0 {
 		return itoa(n)
 	}
@@ -161,6 +171,8 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 		return translator.T("Experiments")
 	case "/home":
 		return translator.T("Home")
+	case sglivePath:
+		return "SGLive"
 	case "/history":
 		return translator.T("History")
 	case "/transcribe":
@@ -226,6 +238,7 @@ var (
 	notesIcon          = icons.LineNotes
 	tasksIcon          = icons.LineTasks
 	meetingIcon        = icons.LinePeople
+	sgliveIcon         = icons.LineWaveform
 	permissionsIcon    = icons.LineShield
 	logsIcon           = icons.ClipboardList
 	settingsIcon       = icons.LineGear

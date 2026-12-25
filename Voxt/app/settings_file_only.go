@@ -48,13 +48,18 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"features.translate.showCard", translator.T("Translate shows a card"), "", &s.Features.Translate.ShowCard},
 		{"features.rewrite.showCard", translator.T("Ask shows a card"), "", &s.Features.Rewrite.ShowCard},
 		{"features.strictShortcuts", translator.T("Strict shortcuts"), "", &s.Features.StrictShortcuts},
-		{"features.taskAsk", translator.T("Tasks ask before changing other files"), "", &s.Features.TaskAsk},
 		{"features.transcribe.cleanup", translator.T("Basic clean-up for Transcribe"), "", &s.Features.Transcribe.Cleanup},
 		{"features.translate.cleanup", translator.T("Basic clean-up for Translate"), "", &s.Features.Translate.Cleanup},
 		{"features.rewrite.cleanup", translator.T("Clean up what you say to Ask"), "", &s.Features.Rewrite.Cleanup},
 		{"features.rewrite.polishInstruction", translator.T("Polish what you say to Ask"), "", &s.Features.Rewrite.PolishInstruction},
 		{"features.meeting.presentationSeconds", translator.T("Longest caption in Subtitles"), sec, &s.Features.Meeting.PresentationSeconds},
 		{"features.translate.fallback", translator.T("Translate asks first"), "", &s.Features.Translate.Fallback},
+		{"features.tasksOn", translator.T("Show Tasks"), "", &s.Features.TasksOn},
+		{"features.cardSizes", translator.T("Size a card opens at"), "", &s.Features.CardSizes},
+		{"features.sessions", translator.T("Shortcuts of sessions 1 to 3"), "", (*[3]settings.Hotkey)(s.Features.Sessions[:3])},
+		{"features.meeting.powerSavingModel", translator.T("Model of power-saving meetings"), "", &s.Features.Meeting.PowerSavingModel},
+		{"features.meeting.powerSavingLiveOnly", translator.T("Power-saving meetings keep the live transcript"), "", &s.Features.Meeting.PowerSavingLiveOnly},
+		{"appearance.windowTransparency", translator.T("Window transparency"), "%", &s.Appearance.WindowTransparency},
 
 		{"tuning.asr.piecesAfterSec", translator.T("Split recordings longer than"), sec, &asr.PiecesAfterSec},
 		{"tuning.asr.pieceMinSec", translator.T("Shortest piece"), sec, &asr.PieceMinSec},
@@ -109,6 +114,8 @@ func fileOnlyChanges(translator *i18n.Translator, prefs settings.Settings) []lab
 
 func fileOnlyValue(translator *i18n.Translator, s fileOnlySetting) string {
 	switch v := s.value.(type) {
+	case *[3]settings.Hotkey:
+		return ""
 	case *bool:
 		if *v {
 			return translator.T("On")

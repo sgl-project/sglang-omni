@@ -63,6 +63,8 @@ func settingsSectionIcon(id string) icons.Icon {
 		return rewriteIcon
 	case "meetings":
 		return meetingIcon
+	case "sglive":
+		return sgliveIcon
 	case "appearance":
 		return icons.LineContrast
 	case "privacy":
@@ -194,7 +196,7 @@ func settingsGroups() []struct {
 		ids   []string
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
-		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings"}},
+		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings", "sglive"}},
 		{i18n.T("Voice and AI"), []string{"audio", "models"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},
@@ -220,6 +222,8 @@ func settingsSectionNote(id string) string {
 		return i18n.T("Select text and say what to change, or ask it to write")
 	case "meetings":
 		return i18n.T("Records both sides of a call, then writes the summary")
+	case "sglive":
+		return i18n.T("Control this Mac with your voice")
 	case "languages":
 		return i18n.T("What you speak, and the language of Voxt’s menus")
 	case "appearance":
@@ -328,6 +332,8 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 					navRow(c, "open-lab", i18n.T("Change how summaries are written"), "", i18n.T("Lab"), func() { actions.navigate("/lab-meetings") })
 				})
 			}
+		case "sglive":
+			sgliveSection(c, *state.SGLive, actions)
 		case "appearance":
 			appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
 			font := ""

@@ -21,12 +21,14 @@ const (
 	actionLanguage    = "language" // the Language models page (remote_page.go)
 	actionPermissions = "permissions"
 	actionHelper      = "helper"
-	actionRetry       = "retry"   // the session's entry, in History (history_retry.go)
-	actionSignIn      = "signin"  // the ChatGPT (Codex) dialog (remote_chatgpt.go)
-	actionMeeting     = "meeting" // the meeting entry names, in Meetings
-	actionUndo        = "undo"    // the notice's undo
-	actionSound       = "sound"   // System Settings' sound input
-	actionUsage       = "usage"   // the ChatGPT usage page, in the browser
+	actionRetry       = "retry"        // the session's entry, in History (history_retry.go)
+	actionSignIn      = "signin"       // the ChatGPT (Codex) dialog (remote_chatgpt.go)
+	actionMeeting     = "meeting"      // the meeting entry names, in Meetings
+	actionUndo        = "undo"         // the notice's undo
+	actionSound       = "sound"        // System Settings' sound input
+	actionUsage       = "usage"        // the ChatGPT usage page, in the browser
+	actionSGLive      = "sglive"       // SGLive's settings
+	actionSGLiveAgain = "sglive-again" // its bar, with the microphone off
 )
 
 // sessionNotice is a one-line message in the overlay, where
@@ -136,6 +138,11 @@ func (a *app) noticeAction(action string) {
 		undo()
 	case actionSound:
 		openExternal(soundInputURL)
+	case actionSGLive:
+		a.showMainWindow()
+		a.navigate(sgliveSetupPath)
+	case actionSGLiveAgain:
+		a.openSGLive(false)
 	case actionUsage:
 		go openBrowser(chatgptUsageURL)
 	}

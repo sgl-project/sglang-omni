@@ -69,6 +69,10 @@ func (a *app) setTaskCapsule(on bool) {
 	a.syncTaskPanel()
 }
 
+func (a *app) setTaskAsk(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = on })
+}
+
 func (a *app) setTaskBackup(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskBackup = on })
 }

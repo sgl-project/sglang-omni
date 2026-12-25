@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,9 @@ func TestFileOnlySettings(t *testing.T) {
 		{"audio.vad", `{"off":true}`, "Skip silence: Off"},
 		{"audio.vad", `{"leadMS":300}`, "Skip silence"},
 		{"overlay.radius", "4", "Corner radius: 4"},
+		{"features.cardSizes", `{"translate":2}`, "Size a card opens at: map[translate:2]"},
+		{"features.meeting.powerSavingLiveOnly", "true", "Power-saving meetings keep the live transcript: On"},
+		{"features.sessions", `[{"keys":"F6"}]`, "Shortcuts of sessions 1 to 3"},
 		{"features.hidden", `["notes"]`, "Left out of the sidebar: [notes]"},
 		{"general.copyResult", "true", "Also copy the result to the clipboard: On"},
 		{"history.keepCount", "50", "Most entries kept for each feature: 50"},
@@ -50,6 +54,22 @@ func TestFileOnlySettings(t *testing.T) {
 		revertLabChange(&prefs, changes[0].ID)
 		if left := fileOnlyChanges(translator, prefs); len(left) != 0 {
 			t.Errorf("%s did not go back: %+v", item.path, left)
+		}
+	}
+}
+
+// docs/settings.md, "Settings without a control", names each of them.
+func TestFileOnlySettingsAreDocumented(t *testing.T) {
+	doc, err := os.ReadFile("docs/settings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(doc), "## Settings without a control\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	prefs := settings.Defaults()
+	for _, setting := range fileOnlySettings(i18n.NewTranslator("en"), &prefs) {
+		if !strings.Contains(section, "`"+setting.path+"`") {
+			t.Errorf("not listed: %s", setting.path)
 		}
 	}
 }

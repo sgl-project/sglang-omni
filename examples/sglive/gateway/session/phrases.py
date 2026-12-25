@@ -113,6 +113,7 @@ def match_dictation_start(text: str) -> re.Match[str] | None:
 
 def only_vocabulary(text: str) -> bool:
     """True for a transcript that is only names from the vocabulary prompt, which the ASR model reads back for short noise."""
+    text = re.sub(r"^\s*Keywords\s*[:：]\s*", "", text, flags=re.IGNORECASE)
     terms = {term.strip().casefold() for term in VOCABULARY.split(",") if term.strip()}
     parts = [
         part.strip().casefold()

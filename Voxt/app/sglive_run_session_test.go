@@ -1,0 +1,151 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/hehehai/actnowkit/sounds"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+)
+
+var escapeKey = proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap}
+
+func (b *barApp) record(kind store.Kind) {
+	b.t.Helper()
+	b.startSession(session.StartRequest{Kind: kind})
+	b.pump("the recording", func() bool { return b.sess.State == session.Recording })
+}
+
+// TestSGLiveHeldWhileFeaturesSwitch: a recording that becomes another feature's,
+// also Ask with its box, is still one recording, and SGLive's shortcut is no
+// feature that it switches to.
+func TestSGLiveHeldWhileFeaturesSwitch(t *testing.T) {
+	b := newBarApp(t, "")
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	b.record(store.KindTranscribe)
+	b.said(`{"hold":true}`, 1)
+	id := b.sess.ID
+	tab := hotkey.ModeBindings(b.modeHotkeyGeneration(), nil)[0].ID
+	for _, kind := range []store.Kind{store.KindTranslate, store.KindRewrite} {
+		b.hotkeyFired(proto.HotkeyEventParams{Binding: tab, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+		b.pump(string(kind), func() bool { return b.sess.Kind == kind })
+		if b.press(); b.sess.ID != id || b.sess.Kind != kind || b.sess.State != session.Recording || b.bar.wantMic {
+			t.Fatalf("SGLive's shortcut during %s: %+v, microphone %t", kind, b.sess, b.bar.wantMic)
+		}
+	}
+	b.said(`{"hold":false}`, 0)
+	b.cancelSession()
+	b.said(`{"hold":false}`, 1)
+	b.said(`{"hold":true}`, 1)
+}
+
+// TestSGLiveHeldByAMeeting: a meeting, subtitles and a voice memo record the
+// microphone too. A dictation within one ends nothing.
+func TestSGLiveHeldByAMeeting(t *testing.T) {
+	b := newBarApp(t, "", func(s *settings.Settings) {
+		s.Features.Meeting.NoFinalPass, s.Features.Meeting.NoAutoSummary = true, true
+	})
+	useTestSounds(t, b.app)
+	b.playSound = func(sounds.Target) {}
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	for i, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeCaptions, meeting.ModeRecording} {
+		b.startMeetingThen(mode, func(msg string, err error) { t.Errorf("%s: %s %v", mode, msg, err) })
+		b.pump(string(mode), func() bool { return b.meetSnap.State == meeting.StateRecording })
+		b.said(`{"hold":true}`, i+1)
+		b.record(store.KindTranscribe)
+		b.cancelSession()
+		b.pump("the end of the dictation", func() bool { return b.sess.State.Ended() })
+		b.said(`{"hold":false}`, i)
+		if err := b.meetMgr.Discard(t.Context(), b.meetSnap.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.pump("the end of "+string(mode), func() bool { return !b.meetingActive() })
+		b.said(`{"hold":false}`, i+1)
+	}
+}
+
+// TestSGLiveWhileAShortcutIsRecorded: the keys go to the button, so SGLive's own
+// shortcut does nothing, but an Esc that Voxt had swallowed still stops the task.
+func TestSGLiveWhileAShortcutIsRecorded(t *testing.T) {
+	b := newBarApp(t, "")
+	b.keyRec.ID = "note/0"
+	if b.press(); b.bar.gone != nil {
+		t.Fatal("the shortcut opened the bar")
+	}
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	b.hotkeyFired(escapeKey)
+	b.said(`{"stop":true}`, 1)
+	if b.press(); b.bar.wantMic {
+		t.Error("the shortcut opened the microphone")
+	}
+}
+
+// TestSGLiveInTheVoicePanel: its notice never takes the place of a recording, shows
+// on a card that is open and leads to its settings. Esc closes the card and stops
+// the task too.
+func TestSGLiveInTheVoicePanel(t *testing.T) {
+	b := newBarApp(t, "")
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	b.record(store.KindTranscribe)
+	b.gateway.Crash(t, b.run(1))
+	b.phase(sgliveFailed)
+	if mode := b.overlayModeNow(); b.notice == nil || mode != ovRecording {
+		t.Errorf("during a recording: %s, notice %+v", mode, b.notice)
+	}
+	b.cancelSession()
+	b.pump("the end of the recording", func() bool { return b.sess.State.Ended() })
+
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	b.app.answer = answerCard{open: true, id: "1", kind: store.KindRewrite, text: "an answer"}
+	b.sgliveSlow(t.Context(), "The model", actionSGLive)
+	if card := b.cachedCard(); card.Message != b.notice.text || card.NoticeActionLabel != "SGLive settings" {
+		t.Errorf("on the card: %q, button %q", card.Message, card.NoticeActionLabel)
+	}
+	if b.noticeAction(actionSGLive); b.shownPath() != sgliveSetupPath {
+		t.Errorf("the button opened %s", b.shownPath())
+	}
+	b.hotkeyFired(escapeKey)
+	if b.app.answer.open {
+		t.Error("the card is still open")
+	}
+	b.said(`{"stop":true}`, 1)
+}
+
+// TestSGLiveTypingBesideACard: a card that waits to replace a selection has
+// Return wherever the pointer is, and C too with the pointer on it, but neither
+// while the user types in SGLive's bar.
+func TestSGLiveTypingBesideACard(t *testing.T) {
+	b := newBarApp(t, "")
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	b.app.answer = answerCard{open: true, id: "1", kind: store.KindRewrite, text: "an answer", replace: true, target: b.app.front}
+	b.syncHotkeys()
+	keys := func(copies, inserts bool) {
+		t.Helper()
+		b.pump("the keys of the card", func() bool {
+			return strings.Contains(b.hotkeysSent, `"card.copy/`) == copies && strings.Contains(b.hotkeysSent, `"card.insert/`) == inserts
+		})
+	}
+	keys(false, true)
+	b.gateway.ClickField(t, b.run(1))
+	keys(false, false)
+	b.gateway.ClickField(t, b.run(1))
+	keys(false, true)
+	b.ov.cardHover = true
+	b.syncHotkeys()
+	keys(true, true)
+	b.gateway.ClickField(t, b.run(1))
+	keys(false, false)
+	b.gateway.Crash(t, b.run(1))
+	keys(true, true)
+}

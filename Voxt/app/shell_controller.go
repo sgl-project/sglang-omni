@@ -78,6 +78,7 @@ type shellState struct {
 	navState      // shell_nav_controller.go
 	commandsState // shell_commands_controller.go
 	shellUI       shellLocalUI
+	typing        bool // a text field of the window had the focus in the last frame
 	// shellViewModel is the frame's aggregate, reused between frames
 	// (shellModel).
 	shellViewModel shellViewState
@@ -189,7 +190,7 @@ func (a *app) navigate(path string) {
 	if path == "/settings" || path == "/settings/" {
 		path = "/settings/" + a.lastSettings
 	}
-	if !a.prefs.Features.TasksOn && (path == tasksPath || path == labTasksPath) {
+	if !a.prefs.Features.TasksOn && (path == tasksPath || path == labTasksPath) || path == sglivePath && a.pageHidden(path) {
 		path = "/home"
 	}
 	if rest, ok := strings.CutPrefix(path, "/settings/"); ok && rest != "" {
@@ -413,6 +414,10 @@ func (a *app) view(c *uiContext) {
 		a.legacyReportDialog(c)   // legacy_report.go
 	})
 	a.keysFrame() // key_recorder_controller.go
+	if focused := a.textFocused(); focused != a.typing {
+		a.typing = focused
+		a.syncHotkeys() // cardAwaitsReturn: Return is the field's
+	}
 }
 
 // syncNav makes the sidebar follow the router (Back, deep links, ⌘1…),

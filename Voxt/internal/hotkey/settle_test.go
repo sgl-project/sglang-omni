@@ -40,6 +40,20 @@ func TestSettleOrder(t *testing.T) {
 	}
 }
 
+// SGLive's keys were free while it was off, so a session may have them by now.
+func TestSettleSGLive(t *testing.T) {
+	same := settings.Hotkey{Keys: "Control+Option+J", Trigger: settings.TriggerTap}
+	f := settings.Features{SessionsOn: true, SGLive: settings.SGLive{Shortcut: same}}
+	f.Sessions[0] = same
+	if Settle(&f); f.Sessions[0] != same || f.SGLive.Shortcut != same {
+		t.Errorf("off: %+v, SGLive %+v", f.Sessions[0], f.SGLive.Shortcut)
+	}
+	f.SGLive.On = true
+	if Settle(&f); f.Sessions[0] != same || f.SGLive.Shortcut.Keys != "" {
+		t.Errorf("on: %+v, SGLive %+v", f.Sessions[0], f.SGLive.Shortcut)
+	}
+}
+
 func TestTakenBy(t *testing.T) {
 	f := settings.Defaults().Features
 	chord, err := Parse(settings.DefaultTranscribe)
@@ -57,8 +71,8 @@ func TestTakenBy(t *testing.T) {
 	}
 }
 
-// Settings from before keys were one feature's: Voxt's own presets had two
-// that shared; the later feature gets the preset's key of now, if it is free.
+// Settings from before keys were one feature's: the first feature keeps the
+// keys, and the later one gets no others in their place.
 func TestSettleOldPresets(t *testing.T) {
 	tap := func(keys string) settings.Hotkey {
 		return settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
@@ -66,12 +80,7 @@ func TestSettleOldPresets(t *testing.T) {
 	f := settings.Features{Note: tap("RightCommand")}
 	f.Transcribe.Hotkeys = []settings.Hotkey{tap("Mouse3"), tap("RightCommand")}
 	f.Rewrite.Hotkeys = []settings.Hotkey{{Keys: "Mouse3", Trigger: settings.TriggerDouble}}
-	taken := f
-	if Settle(&f); f.Note != tap("RightOption") || len(f.Rewrite.Hotkeys) != 1 || f.Rewrite.Hotkeys[0] != tap("Fn+Control") {
-		t.Errorf("note %+v, ask %+v", f.Note, f.Rewrite.Hotkeys)
-	}
-	taken.Translate.Hotkeys = []settings.Hotkey{tap("Fn+Control"), tap("RightOption")}
-	if Settle(&taken); taken.Note.Keys != "" || len(taken.Rewrite.Hotkeys) != 0 {
-		t.Errorf("taken: note %+v, ask %+v", taken.Note, taken.Rewrite.Hotkeys)
+	if Settle(&f); len(f.Transcribe.Hotkeys) != 2 || f.Note.Keys != "" || len(f.Rewrite.Hotkeys) != 0 {
+		t.Errorf("transcribe %+v, note %+v, ask %+v", f.Transcribe.Hotkeys, f.Note, f.Rewrite.Hotkeys)
 	}
 }

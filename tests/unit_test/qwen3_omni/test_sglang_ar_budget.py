@@ -85,6 +85,7 @@ def make_configurator(
     configurator.kv_cache_bytes = kv_cache_bytes
     configurator.mambaish_config = None
     configurator.is_draft_worker = False
+    configurator.native_budget_cap_bytes = None
     return configurator
 
 

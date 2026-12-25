@@ -17,6 +17,7 @@ from gateway.bar.confirmation import ConfirmationContent
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar.pointer import AgentPointerOverlay
 from gateway.bar.state import (
+    MAX_TEXT_CHARACTERS,
     READY,
     BarView,
     Phase,
@@ -55,6 +56,7 @@ CLOSE_SIZE = 18
 CLOSE_OVERHANG = 7
 DRAG_THRESHOLD_POINTS = 4
 PROGRESS_SECONDS = 8.0
+LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
@@ -731,8 +733,74 @@ def main() -> None:
         action_button.setAccessibilityLabel_(description)
         action_button.setEnabled_(enabled)
 
+    limit_notice_until = 0.0
+
+    def refresh_status(now: float | None = None) -> None:
+        nonlocal limit_notice_until
+        if now is None:
+            now = time.monotonic()
+        else:
+            pass
+        chinese = current_view.chinese
+        if limit_notice_until and (
+            not current_view.connected
+            or current_view.confirming
+            or now >= limit_notice_until
+        ):
+            limit_notice_until = 0.0
+        else:
+            pass
+        if limit_notice_until:
+            limit_notice = (
+                f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
+                if chinese
+                else f"Max {MAX_TEXT_CHARACTERS:,} characters"
+            )
+            style_button(status_button, limit_notice, PANEL_GLASS)
+            status_button.setToolTip_(limit_notice)
+            status_button.setAccessibilityLabel_(limit_notice)
+            return
+        else:
+            pass
+        if current_view.confirming:
+            task_status = "等待确认" if chinese else "Waiting for your confirmation"
+        elif current_view.question_id is not None:
+            task_status = "等待回复" if chinese else "Waiting for your reply"
+        else:
+            task_status = current_view.status
+        if current_view.phase is Phase.HEARING and not current_view.confirming:
+            task_status = "正在听取指令…" if chinese else "Listening to you…"
+        elif (
+            current_view.phase is Phase.IDLE
+            and current_view.mic_message
+            and not current_view.mic_active
+        ):
+            task_status = current_view.mic_message
+        else:
+            pass
+        if (
+            current_view.phase is Phase.IDLE
+            and current_view.mic_active
+            and task_status == ("等待指令" if chinese else READY)
+        ):
+            task_status = "正在监听" if chinese else "Listening"
+        else:
+            pass
+        style_button(status_button, task_status, PANEL_GLASS)
+        usage = (
+            "点击输入指令，拖动背景移动"
+            if chinese
+            else "Click to type a command, drag the background to move"
+        )
+        status_button.setToolTip_(
+            f"{current_view.confirmation_action or current_view.assistant_text or task_status} · {usage}"
+        )
+        status_button.setAccessibilityLabel_(
+            task_status + ("，点击输入指令" if chinese else ", click to type a command")
+        )
+
     def end_editing(submit: bool) -> None:
-        nonlocal editing_question_id
+        nonlocal editing_question_id, limit_notice_until
         if not panel.editing:
             return
         editor = command_field.currentEditor()
@@ -748,7 +816,12 @@ def main() -> None:
         panel.resignKeyWindow()
         resize_capsule(current_width())
         refresh_action()
-        if submit and text:
+        if submit and text and len(text) <= MAX_TEXT_CHARACTERS:
+            if limit_notice_until:
+                limit_notice_until = 0.0
+                refresh_status()
+            else:
+                pass
             command_field.setStringValue_("")
             if reply_id is not None:
                 send_message(
@@ -757,6 +830,15 @@ def main() -> None:
             else:
                 send_message({"type": "bar_text", "text": text})
         else:
+            if submit and len(text) > MAX_TEXT_CHARACTERS:
+                now = time.monotonic()
+                limit_notice_until = now + LIMIT_NOTICE_SECONDS
+                refresh_status(now)
+            elif limit_notice_until:
+                limit_notice_until = 0.0
+                refresh_status()
+            else:
+                pass
             send_command("cancel_compose")
 
     def begin_editing() -> None:
@@ -816,10 +898,20 @@ def main() -> None:
 
     def refresh(timer: AppKit.NSTimer) -> None:
         nonlocal panel_visible, hidden_for_pointer_lock, placed, tracked_screen
-        nonlocal checked_at, current_view, progress_until, assistant_revision
+        nonlocal checked_at, current_view, progress_until, limit_notice_until
+        nonlocal assistant_revision
         now = time.monotonic()
         if has_controls and progress_until and now >= progress_until:
             progress_until = 0.0
+        else:
+            pass
+        limit_notice_expired = bool(
+            has_controls and limit_notice_until and now >= limit_notice_until
+        )
+        if limit_notice_expired:
+            limit_notice_until = 0.0
+        else:
+            pass
         if has_controls:
             hovered = bool(
                 panel.isVisible()
@@ -915,39 +1007,11 @@ def main() -> None:
                 if chinese
                 else "End the session and turn off the microphone"
             )
-            if current_view.confirming:
-                task_status = "等待确认" if chinese else "Waiting for your confirmation"
-            elif current_view.question_id is not None:
-                task_status = "等待回复" if chinese else "Waiting for your reply"
+            if disconnected:
+                limit_notice_until = 0.0
             else:
-                task_status = current_view.status
-            if current_view.phase is Phase.HEARING and not current_view.confirming:
-                task_status = "正在听取指令…" if chinese else "Listening to you…"
-            elif (
-                current_view.phase is Phase.IDLE
-                and current_view.mic_message
-                and not current_view.mic_active
-            ):
-                task_status = current_view.mic_message
-            if (
-                current_view.phase is Phase.IDLE
-                and current_view.mic_active
-                and task_status == ("等待指令" if chinese else READY)
-            ):
-                task_status = "正在监听" if chinese else "Listening"
-            style_button(status_button, task_status, PANEL_GLASS)
-            usage = (
-                "点击输入指令，拖动背景移动"
-                if chinese
-                else "Click to type a command, drag the background to move"
-            )
-            status_button.setToolTip_(
-                f"{current_view.confirmation_action or current_view.assistant_text or task_status} · {usage}"
-            )
-            status_button.setAccessibilityLabel_(
-                task_status
-                + ("，点击输入指令" if chinese else ", click to type a command")
-            )
+                pass
+            refresh_status(now)
             bar_outline.layer().setBorderColor_(
                 layer_color(
                     STATUS_TINTS.get(
@@ -959,6 +1023,12 @@ def main() -> None:
             refresh_action()
             if disconnected:
                 end_editing(False)
+            else:
+                pass
+        elif limit_notice_expired:
+            refresh_status(now)
+        else:
+            pass
 
         if pointer is not None:
             pointer.refresh()

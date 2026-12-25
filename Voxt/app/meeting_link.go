@@ -157,7 +157,7 @@ func (a *app) languageModelIsLocal(id string) bool {
 // does: the helper records one capture.start at a time.
 func (a *app) mic() *session.MicTee {
 	if a.micTee == nil {
-		a.micTee = &session.MicTee{Audio: session.HelperAudio{H: a.host.sup}}
+		a.micTee = &session.MicTee{Audio: heldAudio{session.HelperAudio{H: a.host.sup}, &a.sgliveHolds}} // sglive_run_gateway.go
 	}
 	return a.micTee
 }
@@ -248,9 +248,9 @@ func meetingModeFrom(pick meeting.Mode) meeting.Mode {
 }
 
 // startMeeting starts one by hand: in the mode the user last picked on the
-// card, a voice memo before the first pick, and a Meeting during a call.
+// card, a Meeting before the first pick and during a call.
 func (a *app) startMeeting() {
-	pick := cmp.Or(meeting.Mode(a.prefs.Features.Meeting.Mode), meeting.ModeRecording)
+	pick := cmp.Or(meeting.Mode(a.prefs.Features.Meeting.Mode), meeting.ModeMeeting)
 	if a.callAppName() != "" {
 		pick = meeting.ModeMeeting
 	}

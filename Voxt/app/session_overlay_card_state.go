@@ -515,13 +515,17 @@ func (a *app) sessionCardProjectionInput() sessionCardProjectionInput {
 	if a.hotkeyPlan().Cancel != nil {
 		input.CancelKey = chordLabel(a.prefs.Features.Cancel.Keys)
 	}
-	for _, binding := range hotkey.ResultBindings(1, a.hotkeyPlan().Cancel, hotkey.CardCopy, hotkey.CardInsert) {
+	for _, binding := range hotkey.ResultBindings(1, a.hotkeyPlan().Cancel, hotkey.CardCopy, hotkey.CardInsert, hotkey.CardRewrite) {
 		action, _, _ := hotkey.CardAction(binding.ID)
 		switch action {
 		case hotkey.CardCopy:
 			input.CopyKey = true
 		case hotkey.CardInsert:
 			input.InsertKey = true
+		case hotkey.CardRewrite:
+			if !input.Chat {
+				input.FollowKeys = "R" // the card's own, while the pointer is on it
+			}
 		}
 	}
 	input.ThinkingProvider, _ = a.llmService(a.answer.llmID)

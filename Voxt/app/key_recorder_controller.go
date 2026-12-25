@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hehehai/actnowkit/shortcuts"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -130,6 +131,8 @@ func (a *app) pressKeys(keys string, known bool) {
 	default:
 		if other := hotkey.TakenBy(a.prefs.Features, feature, index, chord); other != "" {
 			refusal = i18n.X("shortcut", "Used by %s", uitext.FeatureTitleFor(i18n.CurrentTranslator(), other))
+		} else if app := a.keysOfApp(keys); app != "" {
+			refusal = i18n.X("shortcut", "Used by %s", app)
 		}
 	}
 	if refusal == "" {
@@ -144,6 +147,19 @@ func (a *app) pressKeys(keys string, known bool) {
 		}
 	})
 	a.listenForKeys()
+}
+
+// keysOfApp names the app of the ActNow family that has keys, "" for none.
+// macOS does not say which keys other apps took.
+func (a *app) keysOfApp(keys string) string {
+	normalized, err := shortcuts.Normalize(keys)
+	if err != nil || a.fam == nil {
+		return ""
+	}
+	for _, hit := range a.fam.UsedBy(normalized) {
+		return familyAppName(hit.App)
+	}
+	return ""
 }
 
 func (a *app) saveKeys(feature string, index int, keys string) {

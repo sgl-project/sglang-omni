@@ -68,6 +68,9 @@ supervised.EXIT_LIMIT_S = 1 if held == "stuck" else 10
 sys.exit(supervised.run())
 """
 ON_A_MAC = pytest.mark.skipif(sys.platform != "darwin", reason="macOS input")
+NOT_ON_WINDOWS = pytest.mark.skipif(
+    sys.platform == "win32", reason="needs ps or SIGTERM"
+)
 
 
 @pytest.fixture
@@ -144,6 +147,7 @@ def test_only_the_token_opens_the_gateway(launch) -> None:
         assert json.loads(socket.recv()) == {"type": "ready", "screen": "client"}
 
 
+@NOT_ON_WINDOWS
 def test_the_key_reaches_the_model_and_nothing_else(launch, model_server) -> None:
     address = f"http://127.0.0.1:{model_server.server_port}/v1"
     shape = {
@@ -187,7 +191,9 @@ def begin_task(socket: ClientConnection, log: Path, pressed: str) -> None:
 
 
 # In the log: 10 and 11 are a key down and up, 1 and 2 the mouse button down and up, 5 and 6 a move and a drag.
-@pytest.mark.parametrize("is_terminated", [False, True])
+@pytest.mark.parametrize(
+    "is_terminated", [False, pytest.param(True, marks=NOT_ON_WINDOWS)]
+)
 @pytest.mark.parametrize(
     ("held", "pressed", "released"),
     [

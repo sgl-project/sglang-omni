@@ -63,6 +63,11 @@ func SpeechContext(s settings.Settings, locale, id string, hints []string) strin
 	return asr.BuildSpeechPrompt(strings.TrimSpace(s.Dictionary.SpeechContext), tpl, MainLanguage(s, locale), s.General.OtherLanguages, hints)
 }
 
+// fileRequest asks the speech model for the text of prepared audio (prepare).
+func (r *run) fileRequest(upload []byte) asr.FileRequest {
+	return asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off}
+}
+
 func (r *run) speechLang() string {
 	return SpeechLang(r.settings, r.m.cfg.Locale())
 }
@@ -504,16 +509,16 @@ func (r *run) streamDSP() (*dsp.HighPass, *dsp.Leveler) {
 	return hp, lev
 }
 
-// The loudest sample of a recording from a muted input, and from one whose
-// volume is next to nothing. A quiet room is louder.
+// The loudest sample of a recording from a muted input, and from one that
+// was silent all the way through.
 const (
-	mutedPeak = 2  // -84 dBFS: digital silence, but for a rounding
-	quietPeak = 10 // -70 dBFS
+	mutedPeak  = 2   // -84 dBFS: digital silence, but for a rounding
+	silentPeak = 100 // -50 dBFS
 )
 
-// inputProblem is what is wrong with the input when the recording has next
-// to no sound, nil for none.
-func (r *run) inputProblem() *Problem {
+// silence is why the recording has nothing in it: a muted input, or near
+// silence throughout; nil when it has sound.
+func (r *run) silence() *Problem {
 	pcm, err := r.pcm.bytes()
 	if err != nil || len(pcm) < 2 {
 		return nil
@@ -526,10 +531,28 @@ func (r *run) inputProblem() *Problem {
 	switch {
 	case peak <= mutedPeak:
 		return &Problem{Code: ProblemMicMuted}
-	case peak <= quietPeak:
-		return &Problem{Code: ProblemMicQuiet, Device: r.m.snapshot(r).Device}
+	case peak <= silentPeak:
+		return &Problem{Code: ProblemNoSpeech}
 	}
 	return nil
+}
+
+// endWordless ends a recording without words. Silence leaves no trace. A
+// recording with sound in it is kept in the history, for Retry: the voice
+// activity detection or the model may be wrong.
+func (r *run) endWordless() {
+	problem := r.silence()
+	if problem == nil && pcmDuration(r.pcm.size()) >= r.m.cfg.MinRecording {
+		r.recognitionFailed = true
+		r.finish(Done, &Problem{Code: ProblemNoWords}, "", finishOpts{})
+		return
+	}
+	if problem == nil {
+		problem = &Problem{Code: ProblemNoSpeech}
+	}
+	r.logf("info", "nothing heard: %s", problem.Code)
+	total := r.now().Sub(r.m.snapshot(r).StartedAt)
+	r.m.end(r, Done, func(s *Snapshot) { s.Problem, s.Timings.Total = problem, total }, nil)
 }
 
 // pcmDuration is how long n bytes of the recording's PCM play.

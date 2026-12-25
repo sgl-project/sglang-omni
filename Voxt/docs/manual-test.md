@@ -1473,7 +1473,7 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 ### Meeting card shapes and offered captions
 
-1. Start a voice memo from Meetings on a new profile: a pill at the bottom right with a red dot, the time and a waveform that follows your voice. Point at it: it grows to the left and shows mode, pause, end and ⋯. Pause: the waveform is flat and the dot grey.
+1. Start a meeting from Meetings on a new profile: the card is Meeting. Pick Voice memo: a pill at the bottom right with a red dot, the time and a waveform that follows your voice. Point at it: it grows to the left and shows mode, pause, end and ⋯. Pause: the waveform is flat and the dot grey.
 2. Join a Zoom call and click Record: the card is Meeting, though the last one picked by hand was Voice memo. Others without a name show a coloured bar only. Name one in the meeting's details: the name shows on the card.
 3. Point at the card and choose ⋯ → Fold into a pill: a pill with the time and two people. End, start the next call: it is still folded.
 4. Present in Keynote in full screen: “Show live captions?” shows at the top right. Click Show captions: the strip is at the bottom, 24 points above the edge, and is seen in the recording of a shared screen with Hide from screen sharing on. A click on its words reaches the slide; a click on its buttons does not. ⋯ → Move to the top moves it there, where its menus open downward; restart Voxt and present again: still at the top.
@@ -1482,8 +1482,8 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 ### Dictation that hears nothing
 
 1. Tap Transcribe's key for less than 0.3 s: the bar goes without a word, and History has nothing new.
-2. Hold it for two seconds without speaking: “Didn’t hear anything” in grey for 1.5 s, nothing in History. Repeat with AirPods and in a very quiet room: neither may say that the microphone is muted.
-3. Set the input volume to 0 in System Settings, or mute the microphone, and dictate: “Your microphone is muted” or “… is very quiet” with Sound settings…, for 6 s; a click opens Sound's Input.
+2. Hold it for two seconds without speaking. In near silence: “Didn’t hear anything” in grey for 1.5 s, nothing in History. With room noise: “Nothing came through”, and History keeps the recording. Repeat with AirPods and in a very quiet room: neither may say that the microphone is muted.
+3. Set the input volume to 0 in System Settings, or mute the microphone, and dictate: “Your microphone is muted” with Sound settings…, for 6 s; a click opens Sound's Input.
 4. Make a sound the model finds no words in (hum): “Nothing came through”, and History has it, with Retry.
 
 ### Meeting detection review follow-up

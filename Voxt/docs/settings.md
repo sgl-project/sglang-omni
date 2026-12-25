@@ -244,9 +244,19 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.taskModel.model` | string | absent (shown as `deepseek-flash`) | The model ID selected for tasks. The built-in and configured official Flash choices share one menu entry. Follow-ups require the same service, address and model as the original task. |
 | `features.taskDir` | string | absent (`~/Voxt Tasks`) | Lab → Tasks → Task folder |
 | `features.taskBackup` | bool | absent (`false`) | Lab → Tasks → Back up the folder before each turn. Before each turn, save the existing files except .trash to a local ZIP in `harness/Backups`. Voxt stores symbolic links as links without following them. Special files such as named pipes cause the backup to fail. A failed backup prevents the request. Before each backup Voxt removes unlocked partial ZIPs older than 24 hours. Limits are 10,000 entries, 256 MiB per turn and 1 GiB of archives. Move old archives out manually. Files outside the task folder are excluded. |
-| `features.taskAsk` | bool | `true` | In this file only: Lab lists it once changed, and puts it back. dsh requests approval to write or edit a file outside the task folder (except temporary folders). For an outside move, rename or deletion, review the exact command before approving it. A shell approval covers the entire command. This setting does not block reading or network access. Off, it asks for nothing: it can change or delete anything the account can |
+| `features.taskAsk` | bool | `true` | Lab → Tasks → Ask before changing other files. dsh requests approval to write or edit a file outside the task folder (except temporary folders). For an outside move, rename or deletion, review the exact command before approving it. A shell approval covers the entire command. This setting does not block reading or network access. Off, it asks for nothing: it can change or delete anything the account can |
 | `features.taskToldAll` | bool | absent (`false`) | Set by Got it on the Tasks page: the user read what a task may do, and which model receives what it reads. Changing the task model resets this acknowledgement. No task is sent before acknowledgement. |
 | `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
+| `features.sglive.on` | bool | absent (`false`) | Settings → SGLive. The section shows only if this Voxt contains SGLive. Turning it on opens nothing and leaves the microphone off. |
+| `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on, then turns the microphone on and off. |
+| `features.sglive.model.provider` | string | absent (none chosen) | Settings → SGLive → Model. The menu has every preset model of each service that is ready, except ChatGPT sign-in, services that use the Responses or Messages format, and a plain http address of another computer. Voxt first sends the service one small test picture, and uses the model only if it names the two colours. It sends the picture again each time SGLive opens. The choice does not change the model for text clean-up. |
+| `features.sglive.model.baseURL` | string | absent | The address of that service. Use HTTPS or a server on this Mac. If the address of the service changes, choose the model again. |
+| `features.sglive.model.model` | string | absent | The model ID |
+| `features.sglive.toldModel.provider` | string | absent | Set by Allow under What SGLive sends to the model. SGLive does not open while this field and the next two differ from `features.sglive.model`. |
+| `features.sglive.toldModel.baseURL` | string | absent | The address that the user allowed |
+| `features.sglive.toldModel.model` | string | absent | The model that the user allowed |
+| `features.sglive.toldRecognizer` | string | absent | Set by Allow under What SGLive sends to the speech service, which shows only if the speech model of Transcribe is an online service. Another service or address asks again. |
+| `features.sglive.toldRecognizerAddress` | string | absent | The address of that speech service |
 | `features.strictShortcuts` | bool | `false` | In this file only: Lab lists it once changed, and puts it back. Only the starting feature's shortcut stops a recording |
 | `features.returnFinishes` | bool | `true` | In this file only: Lab lists it once changed, and puts it back. While Voxt records, Return ends the recording and is not typed into your app: it stops a Transcribe, Translate, Rewrite or Tasks recording (not a note's). A task waits for you to check the transcript and press Return again to send; off, Return reaches the app. Until 2.1.3 it was `features.transcribe.returnFinishes`, Transcribe's alone, which a document without this field still keeps |
 
@@ -256,7 +266,7 @@ Voxt saves previous versions for built-in edits and writes in the backed-up fold
 
 Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Lab → Experiments → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
 
-A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Ask, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts.
+A key belongs to one shortcut, however it is pressed. When two have the same keys, the first keeps them and the later one is cleared, in this order: Transcribe, Translate, Ask, Save a note, Start or end a meeting, Speak a task, Paste the last result, Cancel, the session shortcuts, SGLive.
 
 Settings → Shortcuts → presets set the four main shortcuts at once; no field stores the preset, Voxt recognises it from the keys.
 
@@ -317,7 +327,7 @@ And their own fields:
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `features.meeting.mode` | string | `""` | the mode last picked on the meeting card, for a meeting started by hand: `meeting` (microphone and system audio), `captions` (Subtitles: captions with their translation, microphone and system audio), `recording` (Voice memo: microphone only, the audio kept); `""` = `recording`. From earlier versions: `translate` (a meeting with each line translated) and `subtitles` (system audio only), kept until you pick another | The meeting card’s mode. A detected call always starts as a meeting, and captions Voxt offers as Subtitles, without saving it |
+| `features.meeting.mode` | string | `""` | the mode last picked on the meeting card, for a meeting started by hand: `meeting` (microphone and system audio), `captions` (Subtitles: captions with their translation, microphone and system audio), `recording` (Voice memo: microphone only, the audio kept); `""` = `meeting`. From earlier versions: `translate` (a meeting with each line translated) and `subtitles` (system audio only), kept until you pick another | The meeting card’s mode. A detected call always starts as a meeting, and captions Voxt offers as Subtitles, without saving it |
 | `features.meeting.translateLines` | bool | `false` | `true` translates each line of a meeting | Translate each line, on the meeting card |
 | `features.meeting.captionsTop` | bool | `false` | `true` has Subtitles at the top of the screen | Move to the top, in the captions’ ⋯ menu |
 | `features.meeting.onlyTranslation` | bool | `false` | `true` leaves the original out of Subtitles while they are translated | Only show the translation, in the captions’ menu |
@@ -462,3 +472,85 @@ Voxt writes these itself. Do not edit them; they are listed so that every field 
 | `family.prompted` | array of strings | Shortcut conflicts already shown |
 | `family.keysSince` | object, string → `{"keys": string, "since": RFC 3339 string}` | When each shared shortcut got its keys |
 | `audio.soundPreset` | string | An old sound choice, turned into `startSound` and `stopSound` at start |
+
+## Settings without a control
+
+These are only in the settings file: every setting taken out of the window is here, and Voxt still follows it. The first column is the path to change ([Changing a setting](#changing-a-setting)); the tables above say more. Once one of the first table differs from Voxt's own value, **Lab → How it works** lists it and can put it back.
+
+| Setting | What it is | Values, Voxt's own first |
+|---|---|---|
+| `features.hidden` | Left out of the sidebar | `[]`; any of `notes`, `meetings` |
+| `general.copyResult` | Also copy the result to the clipboard | `false` |
+| `general.closeToTray` | Keep running when the window closes | `true` |
+| `privacy.sendClipboardImageWithSelection` | Send selected text and a copied picture together | `false` |
+| `privacy.historySelection` | Programs that read the history also get the text you selected | `false` |
+| `history.keepCount` | Most entries kept for each feature | `0` (no limit); `50`, `100`, `300`, `500`, `1000` |
+| `models.llmWait` | Longest wait for the AI service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |
+| `models.hidden` | Speech models left out of the menus | `[]`; speech model ids |
+| `models.faster` | Speed-up models switched by hand | `{}`; speech model id → `true` or `false` |
+| `audio.vad` | Skip silence | object: `off` (`false`) and the numbers above |
+| `audio.clean` | Optimise sound | object: `off` (`false`) and the numbers above |
+| `audio.liveResult` | Use the live text as the result | `false` |
+| `audio.uploadMB` | Upload size limit | `0` (the service’s limit); MB |
+| `overlay.face` | Recording bar colours | `""` (as Appearance); `light`, `dark` |
+| `overlay.radius` | Corner radius | `16`; 0–40 |
+| `appearance.opening` | Play the opening at start | `true` |
+| `appearance.openingMillis` | Opening speed | `2000`; `3000`, `1000` |
+| `overlay.liveLines` | Live text on several lines | `true`; `false` is one line |
+| `features.returnFinishes` | Return finishes recording | `true` |
+| `features.transcribe.showCard` | Transcribe shows a card | `false` |
+| `features.translate.showCard` | Translate shows a card | `false` |
+| `features.rewrite.showCard` | Ask shows a card | `true` |
+| `features.strictShortcuts` | Strict shortcuts | `false` |
+| `features.transcribe.cleanup` | Basic clean-up for Transcribe | `true` |
+| `features.translate.cleanup` | Basic clean-up for Translate | `true` |
+| `features.rewrite.cleanup` | Clean up what you say to Ask | `true` |
+| `features.rewrite.polishInstruction` | Polish what you say to Ask | `true` |
+| `features.meeting.presentationSeconds` | Longest caption in Subtitles | `0` (3); `3`, `5`, `8` |
+| `features.translate.fallback` | Translate asks first | `""` (none); a language model id |
+| `features.tasksOn` | Show Tasks | `true`; `false` hides Tasks after a restart |
+| `features.cardSizes` | Size a card opens at | `{}`; `transcribe`, `translate`, `rewrite` → `0` small to `3` fill |
+| `features.sessions` | Shortcuts of sessions 1 to 3 | four shortcuts; the first three are only here |
+| `features.meeting.powerSavingModel` | Model of power-saving meetings | `""` (`ane.cohere-2b`); `ane.cohere-nano` |
+| `features.meeting.powerSavingLiveOnly` | Power-saving meetings keep the live transcript | `false` |
+| `appearance.windowTransparency` | Window transparency | `8`; 5–15 |
+| `tuning.asr.piecesAfterSec` | Split recordings longer than | `0` or absent: Voxt’s own |
+| `tuning.asr.pieceMinSec` | Shortest piece | `0` or absent: Voxt’s own |
+| `tuning.asr.pieceMaxSec` | Longest piece | `0` or absent: Voxt’s own |
+| `tuning.asr.pauseMinMS` | Shortest pause to cut at | `0` or absent: Voxt’s own |
+| `tuning.asr.earlyPiecesAfterSec` | Split recordings longer than (Fastest) | `0` or absent: Voxt’s own |
+| `tuning.asr.earlyPieceMinSec` | Shortest piece (Fastest) | `0` or absent: Voxt’s own |
+| `tuning.asr.earlyPieceMaxSec` | Longest piece (Fastest) | `0` or absent: Voxt’s own |
+| `tuning.clean.partWords` | Part size for a long text | `0` or absent: Voxt’s own |
+| `tuning.clean.partsTogether` | Parts sent at once | `0` or absent: Voxt’s own |
+| `tuning.clean.earlyCleanAfterSec` | Clean up piece by piece past (Fastest) | `0` or absent: Voxt’s own |
+| `tuning.clean.separateParts` | Clean up each piece on its own | `false` |
+| `tuning.clean.carrySentence` | Move a cut sentence to the next piece | `false` |
+| `tuning.clean.liveBlockChars` | Block size (Balanced) | `0` or absent: Voxt’s own |
+| `tuning.clean.liveContextChars` | Earlier text sent with a block (Balanced) | `0` or absent: Voxt’s own |
+| `tuning.clean.headPauseMS` | Pause before sending (Fastest) | `0` or absent: Voxt’s own |
+| `tuning.clean.headAsks` | Most sends per recording (Fastest) | `0` or absent: Voxt’s own |
+| `tuning.clean.headKeep` | Requests kept running (Fastest) | `0` or absent: Voxt’s own |
+| `tuning.clean.liveMaxTerms` | Largest dictionary for cleaning up while you speak | `0` or absent: Voxt’s own |
+| `tuning.clean.liveOnLocalLLM` | Clean up while you speak with a model on this Mac | `false` |
+| `tuning.meeting.correctThinking` | Thinking for the correction | `""` (`low`); `none`, `medium`, `high` |
+| `features.meeting.noAutoSummary` | Leave the meeting summary to you | `false` |
+| `tuning.meeting.summaryChars` | Summary length | absent or `0`: 1,200 characters per 20 minutes of meeting, 1,200 to 3,600 |
+| `tuning.meeting.summaryWindowWords` | Summary chunk size | absent or `0`: 3,000 words |
+| `tuning.meeting.summaryInWindows` | Summarise in chunks | `false` |
+| `tuning.meeting.summaryLive` | Summary while recording | `""`: nothing while it records; `warm`, `notes`, `append` |
+| `tuning.meeting.summaryLiveMinutes` | Minutes per part while recording | absent or `0`: 10 |
+| `tuning.meeting.afterStop` | Work only after the meeting ends | `false` |
+| `tuning.meeting.overlapOnLocalLLM` | Correct during the final pass with a model on this Mac | `false` |
+
+Lab does not list these:
+
+| Setting | What it is | Values, Voxt's own first |
+|---|---|---|
+| `appearance.hideLab` | Leave Lab out of the sidebar | `false` |
+| `audio.startSound`, `audio.stopSound` | A macOS sound instead of a built-in one | `system:<macOS sound name>` |
+| `audio.soundVolume` | A volume between Quiet, Medium and Loud | `0` (70); 1–100, negative is muted |
+| `features.meeting.noFinalPass` | Meetings keep the live transcript, without the last pass | `false` |
+| `providers.llm[…].apiFormat` | How a language model service is called | `""` chat completions; `responses`, `messages` |
+| `providers.llm[…].generation` | Request settings but thinking and extra parameters, which its dialog has: `maxOutputTokens`, `temperature`, `promptCache`, `warmUp` and the others above | absent |
+| `providers.asr[…].recognitionPrompt` | A speech service's recognition hint | `""` |

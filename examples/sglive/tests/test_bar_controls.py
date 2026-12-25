@@ -11,10 +11,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from gateway.bar import state as bar
-from gateway.bar.state import BarProcess
+from gateway.bar.state import MAX_TEXT_CHARACTERS, BarProcess
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
+from gateway.session.progress import TaskProgress
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 
@@ -837,3 +838,126 @@ def test_macos_input_panel_handles_standard_edit_shortcuts() -> None:
         delegate.field_editor = None
         panel.close()
         pasteboard.releaseGlobally()
+
+
+def test_rejected_bar_submissions_release_composing_and_executor_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Oversized or invalid bar_text and question_response events must cancel composing so tasks do not stall."""
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.desktop_connected = True
+        gateway.clients.add(AsyncMock())
+        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor.may_act.set()
+        monitor = SimpleNamespace(composing=False)
+        gateway.tabs = Tabs([SimpleNamespace(monitor=monitor)])
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.task_progress = TaskProgress(desktop=True)
+        gateway.start_text = Mock()
+        gateway.answer_question = AsyncMock()
+        process = Mock(stdin=io.BytesIO(), stdout=io.BytesIO())
+        panel = BarProcess(
+            process,
+            control_loop=asyncio.get_running_loop(),
+            command=gateway.schedule_bar_command,
+            text=gateway.submit_bar_text,
+            reply=gateway.submit_bar_reply,
+        )
+        panel.send = Mock()
+        rejected_events: list[dict[str, object]] = [
+            {"type": "bar_text", "text": "a" * (MAX_TEXT_CHARACTERS + 1)},
+            {
+                "type": "question_response",
+                "id": 1,
+                "text": "b" * (MAX_TEXT_CHARACTERS + 1),
+            },
+            {"type": "bar_text", "text": "   "},
+            {"type": "bar_text", "text": 42},
+            {"type": "question_response", "id": 0, "text": "ok"},
+            {"type": "question_response", "id": True, "text": "ok"},
+            {"type": "question_response", "id": 2, "text": "   "},
+        ]
+        try:
+            for rejected_event in rejected_events:
+                panel.receive(b'{"type":"bar_command","command":"compose"}')
+                await asyncio.sleep(0)
+                assert gateway.composing is True
+                assert monitor.composing is True
+                assert gateway.bar_progress is gateway.task_progress
+                assert not gateway.executor.may_act.is_set()
+
+                panel.receive(json.dumps(rejected_event).encode())
+                await asyncio.sleep(0)
+                assert gateway.composing is False
+                assert monitor.composing is False
+                assert gateway.bar_progress is None
+                assert gateway.executor.may_act.is_set()
+                gateway.start_text.assert_not_called()
+                gateway.answer_question.assert_not_called()
+
+            # Missing text or reply callbacks must also release composing instead of wedging the gateway.
+            original_text_handler = panel.text
+            panel.text = None
+            panel.receive(b'{"type":"bar_command","command":"compose"}')
+            await asyncio.sleep(0)
+            assert gateway.composing is True
+            panel.receive(b'{"type":"bar_text","text":"valid command"}')
+            await asyncio.sleep(0)
+            assert gateway.composing is False
+            assert gateway.executor.may_act.is_set()
+            panel.text = original_text_handler
+
+            original_reply_handler = panel.reply
+            panel.reply = None
+            panel.receive(b'{"type":"bar_command","command":"compose"}')
+            await asyncio.sleep(0)
+            assert gateway.composing is True
+            panel.receive(b'{"type":"question_response","id":5,"text":"valid reply"}')
+            await asyncio.sleep(0)
+            assert gateway.composing is False
+            assert gateway.executor.may_act.is_set()
+            panel.reply = original_reply_handler
+
+            # Submissions at the exact character limit are accepted and clear composing.
+            boundary_text = "x" * MAX_TEXT_CHARACTERS
+            panel.receive(b'{"type":"bar_command","command":"compose"}')
+            await asyncio.sleep(0)
+            panel.receive(
+                json.dumps(
+                    {"type": "bar_text", "text": f"  {boundary_text}  "}
+                ).encode()
+            )
+            await asyncio.sleep(0)
+            assert gateway.composing is False
+            assert gateway.executor.may_act.is_set()
+            gateway.start_text.assert_called_once()
+            assert gateway.start_text.call_args.args[0] == boundary_text
+
+            boundary_reply = "y" * MAX_TEXT_CHARACTERS
+            panel.receive(b'{"type":"bar_command","command":"compose"}')
+            await asyncio.sleep(0)
+            panel.receive(
+                json.dumps(
+                    {
+                        "type": "question_response",
+                        "id": 3,
+                        "text": f" {boundary_reply} ",
+                    }
+                ).encode()
+            )
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert gateway.composing is False
+            assert gateway.executor.may_act.is_set()
+            gateway.answer_question.assert_awaited_once_with(3, boundary_reply)
+        finally:
+            panel.close()
+            gateway.task.cancel()
+            await asyncio.gather(gateway.task, return_exceptions=True)
+            await gateway.http.aclose()
+
+    asyncio.run(run())

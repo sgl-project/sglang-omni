@@ -126,35 +126,26 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 
 // pillWorkingCapsule is the bar while it works on what was heard: a capsule
 // with only the glowing word ("Cleaning up"), the state's one green. Once
-// the work is slow (pillSkipAfter) "Use transcript" follows a rule, and ×
-// ends the row; until then only Esc cancels. No mode name, time, words or
-// thin line.
+// the work is slow (pillSlowAfter) × ends the row; until then only Esc
+// cancels. No mode name, time, words or thin line.
 func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	pill := &state.Pill
-	var skip bool
 	row := ui.Row(c.Key("ov-working")).Fill().AlignItems(ui.Center).Gap(layout.WorkGap).
 		Padding(0, layout.WorkEndPad-layout.Border, 0, layout.WorkPadX-layout.Border)
 	row.Children(func() {
 		glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
-		if !pill.SkipReady || actions == nil {
+		if !pill.Slow || actions == nil {
 			return
 		}
-		// Only once the window has grown to them: a frame before, they ran
+		// Only once the window has grown to it: a frame before, it ran
 		// out of the capsule.
 		full, _ := workingCapsuleW(pill, func(k ovSized) (float32, bool) { w, _ := c.MeasureText(k.wrap, k.span()); return w, true })
 		if full > look.w+1 {
 			return
 		}
-		if pill.CanSkip {
-			ui.Box(c).Size(1, 14).Shrink(0).Background(tok(c.Theme()).Pressed)
-			skip = pillTextButton(c, "ov-skip", pill.SkipLabel, false)
-		}
 		ui.Box(c).Grow(1).MinWidth(0)
 		pillControls(c, false, pill.CancelTip, actions)
 	})
-	if skip {
-		actions.skipLLM()
-	}
 }
 
 // startingIcon is the feature's icon while the microphone or the speech

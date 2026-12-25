@@ -10,10 +10,12 @@ import (
 // settingsSectionCatalogEntry is a section of the settings dialog.
 type settingsSectionCatalogEntry struct{ id, title, en string }
 
-// settingsSections are the sections, without the hidden features'.
+// settingsSections are the sections, without the hidden features' and those this Voxt does not contain.
 func settingsSections(features settings.Features) []settingsSectionCatalogEntry {
 	sections := buildSettingsSections(i18n.CurrentTranslator())
-	return slices.DeleteFunc(sections, func(s settingsSectionCatalogEntry) bool { return features.IsHidden(s.id) })
+	return slices.DeleteFunc(sections, func(s settingsSectionCatalogEntry) bool {
+		return features.IsHidden(s.id) || s.id == "sglive" && !sgliveShipped()
+	})
 }
 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
@@ -33,6 +35,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting"},
 		{"rewrite", translator.X("voice feature", "Ask"), "Ask rewrite shortcut review before inserting"},
 		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording"},
+		{"sglive", "SGLive", "SGLive voice control screen mouse keyboard microphone model shortcut"},
 	}
 }
 
@@ -57,6 +60,7 @@ type settingsDialogViewState struct {
 	Feature     *featureViewState                `json:"feature,omitempty"`
 	Choice      *modelChoiceViewState            `json:"choice,omitempty"` // the feature's models
 	Meeting     *settingsMeetingViewState        `json:"meeting,omitempty"`
+	SGLive      *settingsSGLiveViewState         `json:"sglive,omitempty"`
 	HideLab     bool                             `json:"hide_lab,omitempty"`
 	Appearance  *settingsAppearanceViewState     `json:"appearance,omitempty"`
 	Privacy     *settingsPrivacyViewState        `json:"privacy,omitempty"`

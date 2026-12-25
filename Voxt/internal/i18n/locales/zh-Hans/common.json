@@ -298,7 +298,6 @@
   "Manage usage": "管理用量",
   "Your ChatGPT plan has no usage left, so the recognised text was inserted.": "ChatGPT 套餐的额度用完了，已插入识别原文",
   "Language model debug": "语言模型调试",
-  "Use transcript": "用识别原文",
   "No API key is saved for the remote model. Add one in Settings › AI and speech.": "远程模型还没有保存 API Key，请在“设置 › AI 与语音”里添加",
   "Nothing answers at the remote model's address. Check the address in Settings › AI and speech.": "远程模型的地址没有响应。请到“设置 › AI 与语音”里检查地址。",
   "The speech model is not set up correctly. Check it in Settings › AI and speech.": "语音识别模型设置有误，请到“设置 › AI 与语音”里检查",
@@ -363,6 +362,7 @@
   "Sessions": "会话",
   "New session": "新会话",
   "Insert": "插入",
+  "Replace": "替换",
   "Tasks": "任务",
   "Choose…": "选择…",
   "Change…": "更改…",
@@ -577,7 +577,6 @@
   "Tasks has no key yet. Pick one to speak a task from any app.": "“任务”还没有快捷键。选一个，就能在任意应用里说出任务",
   "Add ⌃, ⌥, ⇧ or ⌘": "请加上 ⌃、⌥、⇧ 或 ⌘",
   "%s has no key yet. Pick one to use it from any app.": "“%s”还没有快捷键。选一个，就能在任意应用里使用",
-  "Meetings has no key yet. Pick one to start a meeting from any app.": "“会议”还没有快捷键。选一个，就能在任意应用里开始会议",
   "shortcut\u0004Used by %s": "已被 %s 使用",
   "Nothing came through": "没有收到内容",
   "Sound": "音效",
@@ -588,5 +587,12 @@
   "Ask about this": "就此提问",
   "Stop and save": "停止并保存",
   "Continue recording": "继续录音",
-  "Reset position": "重置位置"
+  "Reset position": "重置位置",
+  "Add an AI service…": "添加 AI 服务…",
+  "Model": "模型",
+  "Open SGLive": "打开 SGLive",
+  "Close SGLive": "关闭 SGLive",
+  "Add a word to Dictionary…": "把词加进词典…",
+  "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并打开麦克风；SGLive 已打开时，用来开关麦克风",
+  "SGLive settings": "SGLive 设置"
 }
