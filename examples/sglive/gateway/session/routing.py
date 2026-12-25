@@ -332,7 +332,7 @@ class Routing:
             self.delegate_received_at = received
             self.confirm_declined = False
             task_started = True
-            session = "\n".join(self.memory.lines())
+            session = "\n".join(self.memory.lines(for_vision=True))
             self.record("context_characters", len(session))
             session = session or "(nothing yet)"
             previous_memory = deepcopy(self.memory)
@@ -947,7 +947,7 @@ class Routing:
 
     def look_task(self, text: str) -> str:
         # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
-        entries = self.memory.lines()
+        entries = self.memory.lines(for_vision=True)
         self.record("context_characters", len("\n".join(entries)))
         names = [name.strip() for name in VOCABULARY.split(",") if name.strip()]
         # The session also holds what the executor typed, and a name it got wrong must not count as heard.
@@ -965,7 +965,7 @@ class Routing:
         return f'Session so far:\n{self.session_text()}\nThe user now says: "'
 
     def session_text(self) -> str:
-        return "\n".join(self.memory.lines()) or "(nothing yet)"
+        return "\n".join(self.memory.lines(for_vision=True)) or "(nothing yet)"
 
     @staticmethod
     def revision_note(entries: list[str]) -> str:

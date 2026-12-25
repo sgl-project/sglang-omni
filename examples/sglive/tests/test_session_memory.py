@@ -333,6 +333,7 @@ def test_the_context_stays_bounded_ordered_and_marks_abandoned_requests(
             interrupted_requests.add(current_request)
         lines = memory.lines()
         assert len("\n".join(lines)) <= budget_characters
+        assert len("\n".join(memory.lines(for_vision=True))) <= budget_characters
         request_numbers = [
             int(match.group(1))
             for line in lines
@@ -535,7 +536,8 @@ def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
     ]
     session_context = execute.await_args.args[0].split("Session so far:\n")[1]
     assert session_context.startswith(earlier_request)
+    assert "Clicked: 29 0 Field" in session_context
     assert gateway.memory.lines()[-1] == 'User: "fill the signup form"'
     assert gateway.samples["context_characters"] == [
-        len("\n".join(gateway.memory.lines()[:-1]))
+        len("\n".join(gateway.memory.lines(for_vision=True)[:-1]))
     ]
