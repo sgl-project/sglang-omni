@@ -359,12 +359,15 @@ def test_a_request_shape_replaces_the_sglang_fields(
     }
 
 
-def test_a_request_shape_comes_before_the_rules_for_openai(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("temperature", [None, 1])
+def test_a_request_shape_keeps_its_token_field_for_openai_models(
+    monkeypatch: pytest.MonkeyPatch, temperature: int | None
 ) -> None:
-    """A service that resells an OpenAI model has the token field and the temperature that Voxt knows for it."""
-    shape = config.RequestShape(max_tokens_field="max_tokens", extra_body={})
+    """GPT-6 answers 400 to the gateway's own temperature, but the user can set one in Voxt."""
+    extra_body = {} if temperature is None else {"temperature": temperature}
+    shape = config.RequestShape(max_tokens_field="max_tokens", extra_body=extra_body)
     monkeypatch.setattr(config, "request_shape", shape)
     body = with_reasoning(line_body("openai/gpt-6", "image", "text"), None)
-    assert (body["max_tokens"], body["temperature"]) == (LINE_MAX_TOKENS, 0)
+    assert body.get("temperature") == temperature
+    assert body["max_tokens"] == LINE_MAX_TOKENS
     assert "max_completion_tokens" not in body

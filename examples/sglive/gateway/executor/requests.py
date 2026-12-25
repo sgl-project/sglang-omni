@@ -91,14 +91,13 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body.pop("priority", None)
         if isinstance(body.get("stream_options"), dict):
             body["stream_options"].pop("continuous_usage_stats", None)
+    if rejects_custom_temperature(body["model"]):
+        body.pop("temperature", None)
     if shape:
         body[shape.max_tokens_field] = body.pop("max_tokens")
         return merge_patch(body, shape.extra_body)
-    elif not uses_sglang_extensions(body["model"]):
-        if "max_tokens" in body:
-            body["max_completion_tokens"] = body.pop("max_tokens")
-        if rejects_custom_temperature(body["model"]):
-            body.pop("temperature", None)
+    elif not uses_sglang_extensions(body["model"]) and "max_tokens" in body:
+        body["max_completion_tokens"] = body.pop("max_tokens")
     return body
 
 
