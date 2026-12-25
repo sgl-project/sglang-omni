@@ -31,9 +31,12 @@ if MACOS:
 elif CLIENT:
     pass
 elif DESKTOP and sys.platform == "win32":
+    from gateway.desktop.browser_touch import BrowserInput
     from gateway.desktop.windows import DesktopPage, on_physical_input
 elif DESKTOP:
     raise RuntimeError("--desktop requires macOS or Windows")
+else:
+    BrowserInput = None
 # Comma-separated: one browser tab per URL.
 START_URL = settings.start_url or (ROOT / "testpage" / "form.html").as_uri()
 # Desktop mode shows what was heard and what the agent is doing in a bar above every window. So does browser mode with a window of its own, which covers the page with the captions as an application does.
@@ -140,8 +143,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             else:
                 page = DesktopPage()
                 gateway.tabs = Tabs([page])
-                listeners = on_physical_input(notify)
-                page.monitor = listeners
+                if BrowserInput is None or not BrowserInput.available():
+                    listeners = on_physical_input(notify)
+                    page.monitor = listeners
+                else:
+                    browser_input = BrowserInput(gateway, loop)
+                    monitor = on_physical_input(browser_input.native)
+                    page.monitor = monitor
+                    listeners = monitor
+                    receiver = browser_input.start(monitor)
+                    if receiver is not None:
+                        listeners = (*monitor, receiver)
             frames = (
                 asyncio.create_task(gateway.frame_loop())
                 if not NATIVE_CLIENT or FRONT_WS
