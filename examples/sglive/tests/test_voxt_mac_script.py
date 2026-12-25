@@ -58,6 +58,7 @@ def test_the_key_is_in_the_environment_of_the_gateway_only(
     chosen = ["--model", model, *(["--base-url", address] if address else [])]
     launch, environment = voxt_mac.model_settings(voxt_mac.parse(chosen))
     assert KEY not in " ".join(launch)
+    assert "--executor-notes" in launch
     assert environment["EXECUTOR_API_KEY"] == KEY
     assert not {"SGLIVE_API_KEY", "VISION_API_KEY"} & environment.keys()
     if address:

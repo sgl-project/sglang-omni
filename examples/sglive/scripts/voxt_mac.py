@@ -166,6 +166,8 @@ def model_settings(arguments: argparse.Namespace) -> tuple[list[str], dict[str, 
         environment["ANTHROPIC_BASE_URL"] = address.removesuffix("/v1")
     launch = [
         "--desktop",
+        # Note (Jiaxin Deng): Kimi 3 told all of five new mails in 4 of 5 runs with notes, and in none without.
+        "--executor-notes",
         *("--executor-base-url", address, "--executor-model", router),
         *("--vision-model", model),
     ]
