@@ -589,6 +589,13 @@ final class TextIO: @unchecked Sendable {
     }
 }
 
+/// The marks that macOS gave key itself, out of the flags of its new event.
+func ownMarks(_ key: UInt16, of made: CGEventFlags) -> CGEventFlags {
+    // Note (Jiaxin Deng): shortcuts for arrows and function keys, such as the next Space, need the fn mark. On any other key it is
+    // the user's held fn key, and Command+C would become fn+Command+C.
+    made.intersection((96...126).contains(key) ? [.maskSecondaryFn, .maskNumericPad] : .maskNumericPad)
+}
+
 /// One key press (down and up), marked as VoxtNew's own (the event tap
 /// lets it through). The key-up carries no modifiers: macOS keeps those
 /// of the last key event as held, and an app that then posts a click
@@ -597,8 +604,7 @@ func keyEvents(_ key: UInt16, flags: CGEventFlags) -> [CGEvent] {
     let src = CGEventSource(stateID: .hidSystemState)
     return [true, false].compactMap { down in
         guard let e = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down) else { return nil }
-        // Note (Jiaxin Deng): macOS marks arrows and function keys itself, and its shortcuts for them, such as the next Space, need the mark.
-        e.flags = down ? flags.union(e.flags.intersection([.maskSecondaryFn, .maskNumericPad])) : []
+        e.flags = down ? flags.union(ownMarks(key, of: e.flags)) : []
         e.setIntegerValueField(.eventSourceUserData, value: InjectedEvent.marker)
         return e
     }

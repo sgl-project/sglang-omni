@@ -301,27 +301,28 @@ final class ScreenInput: @unchecked Sendable {
         }
         // The user's Command+V must not paste what was typed just before.
         if combo.flags.contains(.maskCommand) { await textio.clipboard.waitForRestore() }
-        if let miss = await ready(job, aim) { return ScreenActResult(miss) }
-        // After the wait for the keyboard, and before the check that allows the key.
-        let before = await ScreenLook.onQueue { [self] in
-            aim.window.map { changes.before($0, hide: Int(getppid()), element: aim.focus) }
-        }
-        if let miss = await ScreenLook.onQueue({ [self] in recheck(aim) }) { return ScreenActResult(miss) }
         // Down then up; a key-up carries no modifiers.
         let events = combo.keys.map { keyEvents(UInt16($0), flags: combo.flags) }
         guard events.allSatisfy({ $0.count == 2 }) else { return ScreenActResult(.noEvent) }
-        let r = await InputAct.hold(job, gate, ms: ms, clock: Self.clock,
-                                   down: { for pair in events { pair[0].post(tap: .cghidEventTap) } },
-                                   up: { for pair in events.reversed() { pair[1].post(tap: .cghidEventTap) } },
-                                   check: { [self] in
-                                       await ScreenLook.onQueue { [self] in
-                                           if !watch.alive { return .notWatching }
-                                           if !inWindow(aim) { return .anotherView }
-                                           return textio.secureInputOwner() == nil ? nil : .secure
-                                       }
-                                   })
+        var before: ScreenBefore?
+        let r = await InputAct.press(job, gate, ms: ms, clock: Self.clock,
+                                     check: { [self] in await ScreenLook.onQueue { [self] in recheck(aim) } },
+                                     before: { [self] in
+                                         before = await ScreenLook.onQueue { [self] in
+                                             aim.window.map { changes.before($0, hide: Int(getppid()), element: aim.focus) }
+                                         }
+                                     },
+                                     down: { for pair in events { pair[0].post(tap: .cghidEventTap) } },
+                                     up: { for pair in events.reversed() { pair[1].post(tap: .cghidEventTap) } },
+                                     held: { [self] in
+                                         await ScreenLook.onQueue { [self] in
+                                             if !watch.alive { return .notWatching }
+                                             if !inWindow(aim) { return .anotherView }
+                                             return textio.secureInputOwner() == nil ? nil : .secure
+                                         }
+                                     })
         if r.result == ScreenOutcome.done { gate.deliver(job, r) }
-        return await ScreenLook.onQueue { [self] in
+        return await ScreenLook.onQueue { [self, before] in
             r.compared { before.flatMap { changes.change(since: $0, near: nil, goOn: { gate.stopped(job) == nil }) } }
         }
     }

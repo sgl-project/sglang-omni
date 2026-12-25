@@ -18,4 +18,12 @@ final class KeyEventsTests: XCTestCase {
         XCTAssertEqual(keyEvents(103, flags: []).map(\.flags), [.maskSecondaryFn, []])
         XCTAssertEqual(keyEvents(0, flags: .maskCommand).map(\.flags), [.maskCommand, []])
     }
+
+    /// A new event has the fn key that the user holds, which made Command+C another shortcut.
+    func testTheUsersFnKeyMarksNoOtherKey() {
+        let held: CGEventFlags = [.maskSecondaryFn, .maskCommand, .maskShift]
+        for key: UInt16 in [0, 8, 36, 49, 51] { XCTAssertEqual(ownMarks(key, of: held), []) }
+        // F5, F1, Home, forward delete, F2, the arrows
+        for key: UInt16 in [96, 122, 115, 117, 120, 123, 126] { XCTAssertEqual(ownMarks(key, of: held), .maskSecondaryFn) }
+    }
 }

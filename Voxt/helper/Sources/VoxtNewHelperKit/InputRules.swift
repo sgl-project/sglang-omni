@@ -342,6 +342,15 @@ public enum InputAct {
         }
     }
 
+    /// Presses keys once check finds nothing wrong right before them. before sees the screen ahead of that last check.
+    public static func press(_ job: String, _ gate: PressGate, ms: Double, clock: ActClock, check: () async -> ScreenMiss?, before: () async -> Void,
+                             down: () -> Void, up: @escaping () -> Void, held: () async -> ScreenMiss?) async -> ScreenActResult {
+        if let miss = await ready(job, gate, clock: clock, check: check) { return ScreenActResult(miss) }
+        await before()
+        if let miss = await check() { return ScreenActResult(miss) }
+        return await hold(job, gate, ms: ms, clock: clock, down: down, up: up, check: held)
+    }
+
     /// Presses keys and holds them for ms. The gate lets them go before this
     /// returns, or at once when the act ends in any other way. check says what is wrong with the window by now.
     public static func hold(_ job: String, _ gate: PressGate, ms: Double, clock: ActClock, down: () -> Void, up: @escaping () -> Void,

@@ -78,6 +78,19 @@ final class InputActTests: XCTestCase {
         XCTAssertEqual(fake.answers.map(\.reason), [nil])
     }
 
+    /// The picture before the key takes a while, so a password field can have the focus by then.
+    func testSecureInputPostsNothingOrLetsTheKeyGo() async throws {
+        for (secure, events, result) in [(50.0, [], ScreenOutcome.failed), (250.0, ["down 100.0", "up 300.0"], ScreenOutcome.unsure)] {
+            let (fake, gate) = try begin()
+            let miss = { fake.time >= secure ? ScreenMiss.secure : nil }
+            let r = await InputAct.press("job", gate, ms: 3000, clock: fake.clock, check: { miss() }, before: { fake.time += 100 },
+                                         down: { fake.events.append("down \(fake.time)") }, up: { fake.events.append("up \(fake.time)") },
+                                         held: { miss() })
+            XCTAssertEqual(fake.events, events)
+            XCTAssertEqual(r.result, result)
+        }
+    }
+
     /// Such a dialog need not be in front, so the window stays the same.
     func testADialogOfMacOSLetsTheKeyGo() async throws {
         var (fake, gate) = try begin()
