@@ -17,7 +17,7 @@ from types import ModuleType
 
 import pytest
 from gateway import config
-from gateway.executor.requests import line_body, with_reasoning
+from gateway.executor.requests import LINE_MAX_TOKENS, line_body, with_reasoning
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
@@ -357,3 +357,14 @@ def test_a_request_shape_replaces_the_sglang_fields(
         "stream_options": {"include_usage": True, "extra": 1},
         "top_p": 0.5,
     }
+
+
+def test_a_request_shape_comes_before_the_rules_for_openai(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A service that resells an OpenAI model has the token field and the temperature that Voxt knows for it."""
+    shape = config.RequestShape(max_tokens_field="max_tokens", extra_body={})
+    monkeypatch.setattr(config, "request_shape", shape)
+    body = with_reasoning(line_body("openai/gpt-6", "image", "text"), None)
+    assert (body["max_tokens"], body["temperature"]) == (LINE_MAX_TOKENS, 0)
+    assert "max_completion_tokens" not in body

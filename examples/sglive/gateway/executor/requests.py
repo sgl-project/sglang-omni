@@ -69,6 +69,14 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
+def rejects_custom_temperature(model: str) -> bool:
+    """Whether OpenAI's hosted API for this model only accepts the default temperature (1), rejecting any
+    other value outright. True of the gpt-6 family; gpt-4o and gpt-5 still accept temperature 0.
+    """
+    name = model.strip().lower().rsplit("/", 1)[-1]
+    return name.startswith("gpt-6")
+
+
 def with_reasoning(body: dict, reasoning: str | None) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     if reasoning:
@@ -86,8 +94,12 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
     if shape:
         body[shape.max_tokens_field] = body.pop("max_tokens")
         return merge_patch(body, shape.extra_body)
-    else:
-        return body
+    elif not uses_sglang_extensions(body["model"]):
+        if "max_tokens" in body:
+            body["max_completion_tokens"] = body.pop("max_tokens")
+        if rejects_custom_temperature(body["model"]):
+            body.pop("temperature", None)
+    return body
 
 
 LineImages = str | tuple[str, str, str]
