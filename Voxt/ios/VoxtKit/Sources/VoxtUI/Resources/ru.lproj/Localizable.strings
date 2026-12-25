@@ -118,6 +118,9 @@
 "API key" = "Ключ API";
 "API key (optional)" = "Ключ API (необязательно)";
 "API key was rejected. Check your key in Settings → Providers." = "API-ключ отклонён. Проверьте ключ в Настройки → Провайдеры.";
+"API key was rejected: %@" = "API-ключ отклонён: %@";
+"Show API key" = "Показать API-ключ";
+"Hide API key" = "Скрыть API-ключ";
 "API keys already saved on this iPhone" = "Ключи API уже сохранены на этом iPhone";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "Ключи API и токены авторизации всегда удаляются, даже если включена запись чувствительных данных.";
 "App directory" = "Каталог приложений";

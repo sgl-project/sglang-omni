@@ -118,6 +118,9 @@
 "API key" = "API कुंजी";
 "API key (optional)" = "API कुंजी (वैकल्पिक)";
 "API key was rejected. Check your key in Settings → Providers." = "API कुंजी अस्वीकार कर दी गई। सेटिंग्स → प्रदाता में अपनी कुंजी जांचें।";
+"API key was rejected: %@" = "API कुंजी अस्वीकार कर दी गई: %@";
+"Show API key" = "API कुंजी दिखाएँ";
+"Hide API key" = "API कुंजी छिपाएँ";
 "API keys already saved on this iPhone" = "API कुंजियाँ इस iPhone पर पहले से सहेजी गई हैं";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "संवेदनशील कैप्चर चालू होने पर भी API कुंजियाँ और ऑथ टोकन हमेशा हटा दिए जाते हैं।";
 "App directory" = "ऐप निर्देशिका";

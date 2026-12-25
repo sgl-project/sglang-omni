@@ -794,6 +794,7 @@ struct ProviderAccountDetailView: View {
     @State private var currentAccountID: String?
     @State private var label = ""
     @State private var apiKey = ""
+    @State private var showAPIKey = false
     @State private var llmBaseURL = ""
     @State private var speechEndpoint = ""
     @State private var appID = ""
@@ -1011,16 +1012,46 @@ struct ProviderAccountDetailView: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    SecureField(
-                        providersLocked
-                            ? L("Configured by your organization")
-                            : (isCustom ? L("API key (optional)") : L("API key")),
-                        text: $apiKey
-                    )
-                        .noAutoCap()
-                        .autocorrectionDisabled()
-                        .disabled(providersLocked)
-                        .accessibilityIdentifier("provider.detail.apiKey")
+                    let apiKeyPlaceholder = providersLocked
+                        ? L("Configured by your organization")
+                        : (isCustom ? L("API key (optional)") : L("API key"))
+                    HStack(spacing: VoxtSpacing.sp2) {
+                        if showAPIKey && !providersLocked {
+                            TextField(apiKeyPlaceholder, text: $apiKey)
+                                .font(.system(.body, design: .monospaced))
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                                .disabled(providersLocked)
+                                .accessibilityIdentifier("provider.detail.apiKey")
+                        } else {
+                            SecureField(apiKeyPlaceholder, text: $apiKey)
+                                .noAutoCap()
+                                .autocorrectionDisabled()
+                                .disabled(providersLocked)
+                                .accessibilityIdentifier("provider.detail.apiKey")
+                        }
+                        if !providersLocked && !apiKey.isEmpty {
+                            Button {
+                                showAPIKey.toggle()
+                            } label: {
+                                Image(systemName: showAPIKey ? "eye.slash" : "eye")
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(showAPIKey ? L("Hide API key") : L("Show API key"))
+                            .accessibilityIdentifier("provider.detail.apiKey.toggleVisibility")
+
+                            Button {
+                                apiKey = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L("Clear"))
+                            .accessibilityIdentifier("provider.detail.apiKey.clear")
+                        }
+                    }
                 } else {
                     Text(L("Runs locally — no API key required."))
                         .voxtText(.callout)
@@ -1232,6 +1263,9 @@ struct ProviderAccountDetailView: View {
             Task { @MainActor in
                 isHydrating = false
             }
+        }
+        .onDisappear {
+            showAPIKey = false
         }
         .sheet(item: $addAnotherEntry) { entry in
             AddProviderAccountSheet(model: model, preselectedEntry: entry)
@@ -1654,6 +1688,7 @@ struct AddProviderAccountSheet: View {
     @State private var selectedProviderID = "custom"
     @State private var label = ""
     @State private var apiKey = ""
+    @State private var showAPIKey = false
     @State private var baseURL = ""
     @State private var speechEndpoint = ""
     @State private var appID = ""
@@ -1833,9 +1868,42 @@ struct AddProviderAccountSheet: View {
                                 }
                                 .padding(.vertical, 4)
                             }
-                            SecureField(isCustom ? L("API key (optional)") : L("API key"), text: $apiKey)
-                                .noAutoCap()
-                                .autocorrectionDisabled()
+                            let addKeyPlaceholder = isCustom ? L("API key (optional)") : L("API key")
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                if showAPIKey {
+                                    TextField(addKeyPlaceholder, text: $apiKey)
+                                        .font(.system(.body, design: .monospaced))
+                                        .noAutoCap()
+                                        .autocorrectionDisabled()
+                                        .accessibilityIdentifier("providers.add.apiKey")
+                                } else {
+                                    SecureField(addKeyPlaceholder, text: $apiKey)
+                                        .noAutoCap()
+                                        .autocorrectionDisabled()
+                                        .accessibilityIdentifier("providers.add.apiKey")
+                                }
+                                if !apiKey.isEmpty {
+                                    Button {
+                                        showAPIKey.toggle()
+                                    } label: {
+                                        Image(systemName: showAPIKey ? "eye.slash" : "eye")
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(showAPIKey ? L("Hide API key") : L("Show API key"))
+                                    .accessibilityIdentifier("providers.add.apiKey.toggleVisibility")
+
+                                    Button {
+                                        apiKey = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(theme.colors.textMuted.color)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(L("Clear"))
+                                    .accessibilityIdentifier("providers.add.apiKey.clear")
+                                }
+                            }
                         }
                     }
                 }
@@ -1869,6 +1937,9 @@ struct AddProviderAccountSheet: View {
                     selectedRegion = AIProviderRegion.defaultRegion()
                     applyRegionDefaults(providerID: selectedProviderID, region: selectedRegion)
                 }
+            }
+            .onDisappear {
+                showAPIKey = false
             }
             .onChange(of: selectedProviderID) { _, next in
                 if AIProviderRegion.supportsDualRegion(providerID: next) {

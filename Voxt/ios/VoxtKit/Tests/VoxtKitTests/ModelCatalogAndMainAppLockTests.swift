@@ -423,4 +423,29 @@ import VoxtBridge
         let source = try String(contentsOf: hubURL, encoding: .utf8)
         #expect(!source.contains("persistValidatedDraftIfNeeded"))
     }
+
+    @Test func providersHubAPIKeyFieldHasRevealClearAndDisappearReset() throws {
+        let testFile = URL(fileURLWithPath: #filePath)
+        let hubURL = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoxtUI/ProvidersHubView.swift")
+        let source = try String(contentsOf: hubURL, encoding: .utf8)
+
+        guard let detailStart = source.range(of: "struct ProviderAccountDetailView: View {"),
+              let addStart = source.range(of: "struct AddProviderAccountSheet: View {") else {
+            Issue.record("Could not locate ProviderAccountDetailView or AddProviderAccountSheet")
+            return
+        }
+        let detailSection = String(source[detailStart.lowerBound..<addStart.lowerBound])
+        let addSection = String(source[addStart.lowerBound...])
+
+        for (name, section) in [("ProviderAccountDetailView", detailSection), ("AddProviderAccountSheet", addSection)] {
+            #expect(section.contains("@State private var showAPIKey = false"), "\(name) must hold showAPIKey state")
+            #expect(section.contains("\"eye.slash\"") && section.contains("\"eye\""), "\(name) must provide eye reveal toggle")
+            #expect(section.contains("\"xmark.circle.fill\""), "\(name) must provide one-tap clear button")
+            #expect(section.contains(".onDisappear") && section.contains("showAPIKey = false"), "\(name) must reset showAPIKey on disappear")
+        }
+    }
 }

@@ -118,6 +118,9 @@
 "API key" = "API 密钥";
 "API key (optional)" = "API 密钥（可不填）";
 "API key was rejected. Check your key in Settings → Providers." = "API 密钥被拒绝，请在设置 → 模型提供方中检查密钥。";
+"API key was rejected: %@" = "API 密钥被拒绝：%@";
+"Show API key" = "显示 API 密钥";
+"Hide API key" = "隐藏 API 密钥";
 "API keys already saved on this iPhone" = "本机已存有对应 API 密钥";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "即使开启包含敏感内容，API 密钥和鉴权令牌也始终会自动脱敏。";
 "App directory" = "应用目录";

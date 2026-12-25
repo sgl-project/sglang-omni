@@ -17,7 +17,7 @@ import (
 // named in each comment.
 const (
 	CodeNoKey         = "llm.no_key"           // provider: a remote service has no API key saved
-	CodeAuth          = "llm.auth"             // provider, status: refused (401/403)
+	CodeAuth          = "llm.auth"             // provider, status[, detail]: refused (401/403)
 	CodeRateLimited   = "llm.rate_limited"     // provider, retry_after (seconds, may be empty)
 	CodeServer        = "llm.server"           // provider, status: 5xx
 	CodeOverloaded    = "llm.overloaded"       // provider: 529 / "overloaded"
@@ -171,7 +171,11 @@ func HTTPError(provider, model string, status int, detail string, retryAfter tim
 	var e *Error
 	switch {
 	case status == 401 || status == 403:
-		e = newErr(CodeAuth, "provider", provider, "status", fmt.Sprint(status))
+		if clipped := clip(detail, 300); clipped != "" {
+			e = newErr(CodeAuth, "provider", provider, "status", fmt.Sprint(status), "detail", clipped)
+		} else {
+			e = newErr(CodeAuth, "provider", provider, "status", fmt.Sprint(status))
+		}
 	case status == 429:
 		e = newErr(CodeRateLimited, "provider", provider, "retry_after", retryAfterParam(retryAfter))
 		e.Retryable = true

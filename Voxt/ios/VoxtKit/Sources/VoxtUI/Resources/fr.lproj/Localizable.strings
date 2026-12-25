@@ -118,6 +118,9 @@
 "API key" = "Clé API";
 "API key (optional)" = "Clé API (facultative)";
 "API key was rejected. Check your key in Settings → Providers." = "La clé API a été refusée. Vérifiez votre clé dans Réglages → Fournisseurs.";
+"API key was rejected: %@" = "La clé API a été refusée : %@";
+"Show API key" = "Afficher la clé API";
+"Hide API key" = "Masquer la clé API";
 "API keys already saved on this iPhone" = "Clés API déjà enregistrées sur cet iPhone";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "Les clés API et jetons d’authentification sont toujours supprimés, même si la capture sensible est activée.";
 "App directory" = "Répertoire d'apps";

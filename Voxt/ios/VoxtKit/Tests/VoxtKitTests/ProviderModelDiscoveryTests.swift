@@ -224,6 +224,16 @@ import Testing
         #expect(formattedClean.contains("gemini-2.5-flash"))
 
         #expect(!VoxtErrorDisplay.message(for: #"llm.auth provider="gemini" status="401""#).contains("llm.auth"))
+        let authWithDetail = VoxtErrorDisplay.message(for: #"llm.auth provider="deepseek" status="401" detail="Authentication Fails, Your api key is invalid""#)
+        #expect(authWithDetail.contains("Authentication Fails, Your api key is invalid"))
+        #expect(!authWithDetail.contains("llm.auth"))
+        #expect(!authWithDetail.contains("detail="))
+        let sessionAuth = SessionProblem.config(#"llm.auth provider="deepseek" status="401" detail="Authentication Fails""#).message
+        #expect(sessionAuth.contains("Authentication Fails"))
+        #expect(!sessionAuth.contains("llm.auth"))
+        let coreConfigAuth = VoxtErrorDisplay.message(for: CoreError(code: CoreError.config, message: #"llm.auth provider="deepseek" status="401" detail="Invalid key""#))
+        #expect(coreConfigAuth.contains("Invalid key"))
+        #expect(!coreConfigAuth.contains("llm.auth"))
         #expect(!VoxtErrorDisplay.message(for: #"llm.rate_limited provider="openai" retry_after="5""#).contains("llm.rate_limited"))
         #expect(!VoxtErrorDisplay.message(for: #"llm.overloaded provider="anthropic""#).contains("llm.overloaded"))
         #expect(!VoxtErrorDisplay.message(for: #"llm.timeout provider="openai" seconds="20""#).contains("llm.timeout"))

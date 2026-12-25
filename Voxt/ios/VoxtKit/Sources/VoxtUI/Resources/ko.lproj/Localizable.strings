@@ -118,6 +118,9 @@
 "API key" = "API 키";
 "API key (optional)" = "API 키(선택)";
 "API key was rejected. Check your key in Settings → Providers." = "API 키가 거부되었습니다. 설정 → 제공업체에서 키를 확인하세요.";
+"API key was rejected: %@" = "API 키가 거부되었습니다: %@";
+"Show API key" = "API 키 표시";
+"Hide API key" = "API 키 숨기기";
 "API keys already saved on this iPhone" = "이 iPhone에 이미 저장된 API 키";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "민감 정보 수집을 켜더라도 API 키와 인증 토큰은 항상 제거됩니다.";
 "App directory" = "앱 디렉터리";
