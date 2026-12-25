@@ -185,6 +185,7 @@ WS_EX_APPWINDOW = 0x40000
 SW_RESTORE = 9
 VK_MENU = 0x12
 CHROMIUM_BROWSERS = {"chrome", "edge"}
+VERIFY_START_RESULT = CHROMIUM_BROWSERS | {"code", "obs", "steam"}
 PACKAGED_APP_HOSTS = {"applicationframehost", "wwahost"}
 APP_ALIASES = {
     "google chrome": "chrome",
@@ -201,6 +202,10 @@ APP_ALIASES = {
     "paint": "mspaint",
     "画图": "mspaint",
     "visual studio code": "code",
+    "vs code": "code",
+    "vscode": "code",
+    "obs studio": "obs",
+    "obs64": "obs",
 }
 UNICODE_TEXT = 13
 
@@ -511,6 +516,12 @@ def matching_windows(name: str) -> list[int]:
         ):
             pass
         elif executable == wanted:
+            applications.append(window)
+        elif (
+            wanted == "steam"
+            and executable == "steamwebhelper"
+            and window_app_id(window).casefold() == "valve.steam.client"
+        ):
             applications.append(window)
         elif executable in PACKAGED_APP_HOSTS and app_name_key(title) == wanted:
             applications.append(window)
@@ -944,7 +955,7 @@ class DesktopPage:
             self.leave_system_prompts()
             active = self.foreground()
             if active not in (before, start, 0):
-                if app_name_key(name) in CHROMIUM_BROWSERS and (
+                if app_name_key(name) in VERIFY_START_RESULT and (
                     active not in await asyncio.to_thread(matching_windows, name)
                     or self.foreground() != active
                 ):

@@ -2823,6 +2823,10 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
         50: "Chrome",
         60: "Normal tab - Google Chrome",
         70: "Calculator",
+        80: "obs64.exe - Project - Visual Studio Code",
+        90: "OBS 32.0",
+        100: "Steam",
+        110: "Steam helper dialog",
     }
     binaries = {
         10: "explorer.exe",
@@ -2832,6 +2836,10 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
         50: "explorer.exe",
         60: "chrome.exe",
         70: "ApplicationFrameHost.exe",
+        80: "Code.exe",
+        90: "obs64.exe",
+        100: "steamwebhelper.exe",
+        110: "steamwebhelper.exe",
     }
 
     def enumerate_windows(collect, context: int) -> bool:
@@ -2879,12 +2887,20 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
     monkeypatch.setattr(
         windows_desktop,
         "window_app_id",
-        {40: "Chrome._crx_pwa", 60: "Chrome"}.__getitem__,
+        {
+            40: "Chrome._crx_pwa",
+            60: "Chrome",
+            100: "Valve.Steam.Client",
+            110: "",
+        }.__getitem__,
     )
 
     assert windows_desktop.matching_windows("Chrome") == [60]
     assert windows_desktop.matching_windows("calc") == [70]
     assert windows_desktop.matching_windows("File Explorer") == [50]
+    assert windows_desktop.matching_windows("OBS Studio") == [90]
+    assert windows_desktop.matching_windows("VS Code") == [80]
+    assert windows_desktop.matching_windows("Steam") == [100]
     titles.pop(60)
     assert windows_desktop.matching_windows("Chrome") == []
 
@@ -2961,8 +2977,10 @@ def test_windows_open_app_retries_before_falling_back_to_start(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+@pytest.mark.parametrize("name", ["Chrome", "OBS", "Steam", "VS Code"])
 def test_windows_open_app_falls_back_to_start_search(
     monkeypatch: pytest.MonkeyPatch,
+    name: str,
 ) -> None:
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     monkeypatch.setattr(page, "leave_system_prompts", Mock())
@@ -2974,14 +2992,14 @@ def test_windows_open_app_falls_back_to_start_search(
     activate = Mock()
     monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
 
-    asyncio.run(page.open_app("Chrome"))
+    asyncio.run(page.open_app(name))
 
     activate.assert_not_called()
     assert [call.args[0] for call in page.keyboard.press.await_args_list] == [
         "win",
         "enter",
     ]
-    page.keyboard.type_keys.assert_awaited_once_with("Chrome")
+    page.keyboard.type_keys.assert_awaited_once_with(name)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
