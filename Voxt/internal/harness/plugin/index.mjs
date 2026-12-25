@@ -122,7 +122,50 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
+// A tool can run before the SDK delivers assistant/message to Go. Close
+// dispatch synchronously, then let Session handle cancellation and the UI.
+// Keep thresholds aligned with internal/harness/usage.go.
+export function guardUsage(ctx) {
+  let turn;
+  const reset = () => { turn = { total: 0, unmetered: 0, stopped: false }; };
+  reset();
+  ctx.on('llm/stream', async function* (options, next) {
+    const current = turn;
+    if (current.stopped) {
+      yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Task budget reached' } } };
+      return;
+    }
+    let tokens, tool = false;
+    for await (const chunk of next()) {
+      // A usage chunk replaces any earlier estimate in this response.
+      if (chunk.type === 'usage') tokens = chunk.usage.totalTokens;
+      if (chunk.type === 'block-start' && chunk.blockType === 'tool-call') tool = true;
+      if (chunk.type === 'finish' && !options.purpose && options.sessionId) {
+        if (Number.isSafeInteger(tokens) && tokens > 0) current.total += tokens;
+        else current.unmetered++;
+        const remaining = 100_000 - current.total;
+        if (remaining <= 0 || current.unmetered >= 25 ||
+            ((tool || chunk.reason.kind === 'tool-calls') && tokens > remaining)) current.stopped = true;
+      }
+      yield chunk;
+    }
+  }, { prepend: true });
+  ctx.on('tools/pre-execute', async (_, next) => {
+    const current = turn;
+    if (current.stopped) return { kind: 'cancel' };
+    const gate = await next();
+    return current !== turn || current.stopped ? { kind: 'cancel' } : gate;
+  }, { prepend: true });
+  // The SDK resolves permission prompts after pre-execute. Recheck the
+  // limit before dispatch in case another agent used the remaining budget.
+  ctx.inject(['tools'], scope => {
+    scope.tools.guard(() => turn.stopped ? 'Task budget reached' : undefined);
+  });
+  return reset;
+}
+
 export function apply(ctx, { socket: path, computer, browserLabels }) {
+  const resetUsage = guardUsage(ctx);
   let endBrowser;
   // One SDK process per conversation. Restrict the actual registry before
   // step capture so removed tools cannot be selected on a retry either.
@@ -213,6 +256,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   const answer = async ({ method, sessionId, text }) => {
     if (method === 'toolset') {
       if (!['browser', 'read', 'normal'].includes(text)) return { ok: false };
+      resetUsage();
       mode = text;
       const current = ctx.agents.get(sessionId);
       if (current) select(current);
