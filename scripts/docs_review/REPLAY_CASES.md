@@ -393,6 +393,7 @@ Before any verdict the gate refuses, as an error, runs that differ in any of the
 - the view they were read in;
 - the dataset (`cases_sha256`, and with `--cases` the fingerprint of those cases) and every case's pull request, commits, split and labels;
 - the labels (`labels_sha256`, recorded by `rescore`, `replay` and `views`); runs that record none can be compared only with runs that record none;
+- the version they record for those cases: runs that name different versions of the same cases, for example one scored with the cases' manifest beside them and one without, are refused whichever run comes first. When every run records one version and it is `unversioned` or modified (`+modified`), the result goes to a person because the cases are not a frozen version;
 - the scoring protocol and the matching rules;
 - the match decisions: the fingerprint of every decision given (`match_decisions_sha256`), over all the cases the files cover. One decision file may hold the decisions on the findings of several runs, so what must be the same is that input, not the decisions on each run's own findings; decisions given to some runs only are refused;
 - the confirmed duplicate groups (`duplicate_groups_sha256`, `views` only): the same groups input for every run, or none for any. `legacy` merges no duplicates.

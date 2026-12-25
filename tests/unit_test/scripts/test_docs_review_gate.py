@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -997,6 +998,49 @@ def test_runs_that_differ_in_an_input_are_refused_before_any_verdict(
 
     with pytest.raises(ValueError, match=refusal):
         evaluate_gate(GateConfig(), baseline, candidate, "held_out")
+
+
+@pytest.mark.parametrize("unversioned", ["a1", "a2", "c", "every run"])
+def test_the_frozen_version_check_does_not_depend_on_the_order_of_the_runs(
+    tmp_path: Path, unversioned: str
+) -> None:
+    """Only the first baseline run's version was read: a run scored without the manifest beside the cases made the result go to a person when it came first and was ignored anywhere else."""
+    runs = {
+        name: load_view_run(
+            write_view_run(
+                tmp_path / name,
+                caught,
+                prompt=prompt,
+                **(
+                    {"dataset": {**VIEW_DATASET, "version": "unversioned"}}
+                    if unversioned in (name, "every run")
+                    else {}
+                ),
+            )
+        )
+        for name, caught, prompt in (
+            ("a1", {0, 1, 2, 3, 4}, "prompt-a"),
+            ("a2", {0, 1, 2, 5, 6}, "prompt-a"),
+            ("c", set(range(10)), "b"),
+        )
+    }
+
+    for first, second in (("a1", "a2"), ("a2", "a1")):
+        if unversioned == "every run":
+            report = decide_gate([runs[first], runs[second]], [runs["c"]], "held_out")
+            assert (report.verdict, report.reasons) == (
+                "needs_human",
+                ["The cases are not a frozen version (unversioned)."],
+            )
+        else:
+            with pytest.raises(
+                ValueError,
+                match=re.escape(
+                    "the runs record different versions of the same cases: "
+                    "['unversioned', 'v1.2']"
+                ),
+            ):
+                decide_gate([runs[first], runs[second]], [runs["c"]], "held_out")
 
 
 def test_runs_read_in_different_views_or_placing_a_case_differently_are_refused(

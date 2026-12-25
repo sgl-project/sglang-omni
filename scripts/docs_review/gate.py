@@ -352,6 +352,7 @@ def check_comparable(baseline: list[ScoredRun], candidate: list[ScoredRun]) -> N
     runs = [*baseline, *candidate]
     views = {run.view for run in runs}
     protocols = {run.configuration.scoring_protocol for run in runs}
+    versions = {run.configuration.dataset.version for run in runs}
     if len(baseline) < 2:
         raise ValueError("the noise needs at least two runs of the current version")
     elif not candidate:
@@ -367,6 +368,12 @@ def check_comparable(baseline: list[ScoredRun], candidate: list[ScoredRun]) -> N
         raise ValueError(
             "the runs were scored on different labels, or some record no fingerprint "
             "of their labels; score every run on the same cases with the current tool"
+        )
+    elif len(versions) > 1:
+        # Same cases, another version name: some runs were scored without the manifest beside the cases.
+        raise ValueError(
+            f"the runs record different versions of the same cases: {sorted(versions)}; "
+            "score every run on one copy of the cases with its manifest beside it"
         )
     elif len(protocols) > 1:
         raise ValueError(f"the runs were scored with different protocols: {protocols}")
@@ -651,6 +658,7 @@ def decide_gate(
         )
     else:
         pass
+    # check_comparable refused runs that record different versions, so every run records this one.
     dataset_version = baseline[0].configuration.dataset.version
     if dataset_version == "unversioned" or dataset_version.endswith("+modified"):
         reasons.append(f"The cases are not a frozen version ({dataset_version}).")
