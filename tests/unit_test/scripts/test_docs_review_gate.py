@@ -1134,9 +1134,91 @@ def test_a_strict_failure_that_credit_would_lift_is_left_to_a_person(
     assert "every undecided match credited | +5.0" in render_gate(report)
 
 
-def test_the_verdict_needs_both_scenarios_on_every_small_case(tmp_path: Path) -> None:
-    """Exhaustive over small runs: a pass needs both scenarios to clear the noise and the limits; when only one does, the result is left to a person."""
-    # baseline_pair moves 4 cases between its runs: a run's variance is 2 in both scenarios, a false positive's 0.
+@pytest.mark.parametrize(
+    ("current", "limits"),
+    [("quiet", None), ("quiet", (0.25, 0.05)), ("noisy", None)],
+    ids=["noise only", "with fixed limits", "noisy current version"],
+)
+def test_a_pass_never_rests_on_matches_nobody_decided(
+    tmp_path: Path, current: str, limits: tuple[float, float] | None
+) -> None:
+    """The gate credited the current version's and the candidate's undecided matches alike, so it passed a gain that a person deciding those matches against the candidate would erase."""
+    # Both current runs catch five defects and leave two missed defects undecided (the noisy pair disagrees on two more); the candidate catches three more than they do and leaves two undecided.
+    count = 10 if current == "quiet" else 14
+    first, second = ({7}, {8}) if current == "noisy" else (set(), set())
+    config = (
+        GateConfig()
+        if limits is None
+        else GateConfig(
+            minimum_recall_gain=limits[0],
+            maximum_false_positive_rise_per_case=limits[1],
+        )
+    )
+    candidate_caught = set(range(len(first) + 8))
+    candidate_undecided = {len(candidate_caught), len(candidate_caught) + 1}
+
+    def gate(name: str, decided: bool) -> GateReport:
+        """decided: a person decided the current version's undecided matches as the defects and the candidate's as no label."""
+        current_undecided = set() if decided else {5, 6}
+        runs = [
+            load_view_run(
+                write_view_run(
+                    tmp_path / name / run,
+                    set(range(5)) | own | ({5, 6} if decided else set()),
+                    undecided=current_undecided,
+                    false_positives=dict.fromkeys(current_undecided, 1),
+                    count=count,
+                )
+            )
+            for run, own in (("a1", first), ("a2", second))
+        ]
+        runs.append(
+            load_view_run(
+                write_view_run(
+                    tmp_path / name / "c",
+                    candidate_caught,
+                    undecided=set() if decided else candidate_undecided,
+                    false_positives=dict.fromkeys(candidate_undecided, 1),
+                    prompt="b",
+                    count=count,
+                )
+            )
+        )
+        return evaluate_gate(config, runs[:2], runs[2:], "held_out")
+
+    undecided, decided = gate("undecided", decided=False), gate("decided", True)
+
+    assert (undecided.verdict, undecided.reasons) == (
+        "needs_human",
+        [
+            "The result depends on 6 undecided matches; decide them and rescore the runs."
+        ],
+    )
+    assert undecided.scenarios["strict"].passed
+    assert undecided.scenarios["all_undecided_credited"].passed
+    least = undecided.scenarios["only_baseline_credited"]
+    assert (least.caught_defects.change, least.false_positives.change) == (1.0, 2.0)
+    assert not least.passed
+    # Decided that way, the runs fail outright, with the counts of the least favourable scenario.
+    assert decided.verdict == "needs_human"
+    assert not any(reason.startswith(DEPENDS) for reason in decided.reasons)
+    assert decided.scenarios["strict"] == least
+
+
+# Whether a scenario credits the undecided matches of the current version, and of the candidate.
+SCENARIO_CREDITS = {
+    "strict": (False, False),
+    "all_undecided_credited": (True, True),
+    "only_baseline_credited": (True, False),
+    "only_candidate_credited": (False, True),
+}
+
+
+def test_a_pass_holds_however_the_undecided_matches_are_decided_on_every_small_case(
+    tmp_path: Path,
+) -> None:
+    """Exhaustive over small runs, against counts worked out from the states: a pass needs the least favourable count for the candidate (its undecided matches left false positives, the current version's credited) to clear the noise and the limits, and a result only the most favourable count clears is left to a person."""
+    # baseline_pair moves 4 cases between its runs: a run's variance is 2 in every scenario, a false positive's 0.
     caught_noise = 1.645 * (2 / 2 + 2 / 1) ** 0.5
     false_positive_noise = 1.0
     domain = itertools.product(
@@ -1146,6 +1228,7 @@ def test_the_verdict_needs_both_scenarios_on_every_small_case(tmp_path: Path) ->
         (False, True),  # the candidate's run excludes case 0
         (None, (0.15, 0.05)),  # fixed limits: recall gain, false positive rise
     )
+    mismatches: list[tuple[int, str]] = []
     outcomes = set()
     for index, (caught, undecided, baseline_undecided, excluded, limits) in enumerate(
         domain
@@ -1176,53 +1259,89 @@ def test_the_verdict_needs_both_scenarios_on_every_small_case(tmp_path: Path) ->
         report = evaluate_gate(config, baseline, candidate, "held_out")
 
         paired = [i for i in range(CASE_COUNT) if not (excluded and i == 0)]
-        baseline_caught = sum(1 for i in paired if i < 5)
-        candidate_caught = sum(1 for i in paired if i < caught)
-        expected = {
-            "strict": (
-                candidate_caught - baseline_caught,
-                undecided - baseline_undecided,
-            ),
-            "all_undecided_credited": (
-                candidate_caught + undecided - baseline_caught - baseline_undecided,
-                0,
-            ),
+        # Caught defects and false positives of one run on the paired cases, with its undecided matches left false positives or credited.
+        totals = {
+            "current": {
+                False: (sum(1 for i in paired if i < 5), baseline_undecided),
+                True: (sum(1 for i in paired if i < 5) + baseline_undecided, 0),
+            },
+            "candidate": {
+                False: (sum(1 for i in paired if i < caught), undecided),
+                True: (sum(1 for i in paired if i < caught) + undecided, 0),
+            },
         }
-        passed = {}
-        for name, (caught_change, false_positive_change) in expected.items():
-            scenario = report.scenarios[name]  # type: ignore[index]
-            assert (
-                scenario.caught_defects.change,
-                scenario.false_positives.change,
-            ) == (caught_change, false_positive_change), (index, name)
-            assert scenario.caught_defects.noise == pytest.approx(caught_noise)
-            assert scenario.false_positives.noise == false_positive_noise
-            passed[name] = (
+
+        def clears(
+            credit_current: bool, credit_candidate: bool
+        ) -> tuple[float, float, bool]:
+            current_caught, current_false = totals["current"][credit_current]
+            candidate_caught, candidate_false = totals["candidate"][credit_candidate]
+            caught_change = candidate_caught - current_caught
+            false_change = candidate_false - current_false
+            return (
+                caught_change,
+                false_change,
                 caught_change > caught_noise
-                and false_positive_change <= false_positive_noise
+                and false_change <= false_positive_noise
                 and (
                     limits is None
                     or (
                         caught_change / len(paired) >= limits[0]
-                        and false_positive_change / len(paired) <= limits[1]
+                        and false_change / len(paired) <= limits[1]
                     )
-                )
+                ),
             )
-            assert scenario.passed == passed[name], (index, name)
-        outcomes.add((passed["strict"], passed["all_undecided_credited"]))
-        both = passed["strict"] and passed["all_undecided_credited"]
+
+        least, most = clears(True, False)[2], clears(False, True)[2]
+        expected_verdict = "pass" if least and not excluded else "needs_human"
         depends = any(r.startswith(DEPENDS) for r in report.reasons)
-        assert (report.verdict == "pass") == (both and not excluded), index
-        assert depends == (
-            not excluded and passed["strict"] != passed["all_undecided_credited"]
-        ), index
-        assert report.reasons[: len(report.scenarios["strict"].noise_failures)] == (
-            report.scenarios["strict"].noise_failures
+        mismatches += [
+            (index, what)
+            for what, matches in (
+                ("verdict", report.verdict == expected_verdict),
+                ("depends", depends == (most and not least and not excluded)),
+                *(
+                    (
+                        f"scenario {name}",
+                        (
+                            scenario.caught_defects.change,
+                            scenario.false_positives.change,
+                            scenario.passed,
+                            scenario.caught_defects.noise
+                            == pytest.approx(caught_noise),
+                            scenario.false_positives.noise,
+                        )
+                        == (
+                            *clears(*SCENARIO_CREDITS[name]),
+                            True,
+                            false_positive_noise,
+                        ),
+                    )
+                    for name, scenario in report.scenarios.items()
+                ),
+                (
+                    "strict failures first",
+                    report.reasons[: len(report.scenarios["strict"].noise_failures)]
+                    == report.scenarios["strict"].noise_failures,
+                ),
+                # Without confirmed thresholds no verdict binds, a pass included.
+                ("binding", (report.mode, report.binding) == ("dry_run", False)),
+            )
+            if not matches
+        ]
+        outcomes.add(
+            (
+                tuple(sorted(report.scenarios)),
+                clears(False, False)[2] and clears(True, True)[2] and not least,
+                not clears(False, False)[2] and not clears(True, True)[2] and most,
+            )
         )
-        # Without confirmed thresholds no verdict binds, a pass included.
-        assert (report.mode, report.binding) == ("dry_run", False), index
-    # The domain holds both agreements and both disagreements.
-    assert outcomes == set(itertools.product((False, True), repeat=2))
+
+    assert not mismatches, f"{len(mismatches)} mismatches (state, check): {mismatches}"
+    # Every report has the four scenarios, and the domain holds both ways a result can depend on undecided matches: the strict and the all-credited counts pass while the least favourable fails, and both fail while the most favourable passes.
+    names = tuple(sorted(SCENARIO_CREDITS))
+    assert {outcome[0] for outcome in outcomes} == {names}
+    assert {(names, True, False), (names, False, True)} <= outcomes
 
 
 def test_without_thresholds_the_gate_is_an_advisory_noise_check(tmp_path: Path) -> None:

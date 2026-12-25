@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Experimental: decide whether a reviewer change beats run-to-run noise on the same cases.
 
-Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when its recall rises by more than that and its false positives do not, both with every undecided match left a false positive and with every one credited.
+Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when its recall rises by more than that and its false positives do not however the undecided matches are counted: all left false positives, all credited, or credited for the current version only or for the candidate only.
 
 The formal gate reads the model_only view that views writes; the legacy view, read from a rescored run's cases.json, reproduces earlier gate reports.
 """
@@ -42,7 +42,25 @@ GateView = Literal["model_only", "legacy"]
 GATE_VIEWS: tuple[GateView, ...] = ("model_only", "legacy")
 DEFAULT_GATE_VIEW: GateView = "model_only"
 Metric = Literal["caught", "false_positives"]
-ScenarioName = Literal["strict", "all_undecided_credited"]
+ScenarioName = Literal[
+    "strict",
+    "all_undecided_credited",
+    "only_baseline_credited",
+    "only_candidate_credited",
+]
+# Whether a scenario credits the undecided matches of the baseline runs, and of the candidate runs: credit to the two sides moves the verdict in opposite directions, so only_baseline_credited is the least favourable count for the candidate and only_candidate_credited the most.
+SCENARIO_CREDIT: dict[ScenarioName, tuple[bool, bool]] = {
+    "strict": (False, False),
+    "all_undecided_credited": (True, True),
+    "only_baseline_credited": (True, False),
+    "only_candidate_credited": (False, True),
+}
+SCENARIO_LABELS: dict[ScenarioName, str] = {
+    "strict": "strict",
+    "all_undecided_credited": "every undecided match credited",
+    "only_baseline_credited": "only the current version's undecided matches credited",
+    "only_candidate_credited": "only the candidate's undecided matches credited",
+}
 EXPERIMENTAL_NOTICE = (
     "Experimental. Do not use this verdict for a formal evaluation until an A/A test "
     "on the frozen dataset has been run and the team has confirmed the thresholds."
@@ -188,7 +206,7 @@ class GateReport(BaseModel):
     paired_coverage: float | Literal["not_computable"] | None = None
     dataset_split_case_count: int | None = None
     config: dict[str, object] = Field(default_factory=dict)
-    # The strict counts and those with every undecided match credited; a pass needs both.
+    # The counts under every way of counting the undecided matches (SCENARIO_CREDIT); a pass needs every one.
     scenarios: dict[ScenarioName, GateScenario] = Field(default_factory=dict)
     # Per run, the cases of the split its view excluded, with the reason.
     excluded_by_view: dict[str, dict[str, str]] = Field(default_factory=dict)
@@ -467,7 +485,7 @@ def decide_gate(
 ) -> GateReport:
     """The verdict on the cases every run completed, under the configuration's noise multiplier and fixed limits.
 
-    Both scenarios, strict and every undecided match credited, must pass the noise test and the limits. When only one does, the result depends on the undecided matches and goes to a person. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
+    Every scenario of SCENARIO_CREDIT must pass the noise test and the limits: the strict one, every undecided match credited, and the two that credit one side only, the least and the most favourable counts for the candidate. When some pass and others do not, deciding the undecided matches could change the verdict, so it goes to a person. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
     """
     settings = config if config is not None else GateConfig()
     if settings.minimum_paired_coverage is not None and split_case_count is None:
@@ -504,16 +522,17 @@ def decide_gate(
         pass
 
     def measure(
-        metric: Metric, credit_undecided: bool
+        metric: Metric, credit_baseline: bool, credit_candidate: bool
     ) -> tuple[MetricChange, dict[int, float]]:
         baseline_counts, candidate_counts = (
             [
-                counts_by_pull_request(
-                    [run.cases[i] for i in paired], metric, credit_undecided
-                )
+                counts_by_pull_request([run.cases[i] for i in paired], metric, credit)
                 for run in group
             ]
-            for group in (baseline, candidate)
+            for group, credit in (
+                (baseline, credit_baseline),
+                (candidate, credit_candidate),
+            )
         )
         baseline_variance = run_variance(baseline_counts)
         # A single candidate run cannot show its own noise, so it is taken to be as noisy as the current version.
@@ -547,9 +566,11 @@ def decide_gate(
         }
         return change, noise_by_run_count
 
-    def scenario(credit_undecided: bool) -> GateScenario:
-        caught, _ = measure("caught", credit_undecided)
-        false_positives, _ = measure("false_positives", credit_undecided)
+    def scenario(credit_baseline: bool, credit_candidate: bool) -> GateScenario:
+        caught, _ = measure("caught", credit_baseline, credit_candidate)
+        false_positives, _ = measure(
+            "false_positives", credit_baseline, credit_candidate
+        )
         recall_gain = caught.change / labeled_defect_count
         false_positive_rise = false_positives.change / len(paired)
         noise_failures: list[str] = []
@@ -595,9 +616,9 @@ def decide_gate(
             passed=not noise_failures and not limit_failures,
         )
 
-    strict = scenario(credit_undecided=False)
-    credited = scenario(credit_undecided=True)
-    _, smallest_passing_gain = measure("caught", credit_undecided=False)
+    scenarios = {name: scenario(*credit) for name, credit in SCENARIO_CREDIT.items()}
+    strict = scenarios["strict"]
+    _, smallest_passing_gain = measure("caught", False, False)
     reasons = list(strict.noise_failures)
     if lost:
         reasons.append(
@@ -607,8 +628,9 @@ def decide_gate(
     else:
         pass
     undecided_count = sum(run.cases[i].undecided_count for run in runs for i in paired)
-    # Either way round: deciding the undecided matches could change the verdict.
-    if not lost and strict.passed != credited.passed:
+    passed = [s.passed for s in scenarios.values()]
+    # Either way round: some way of deciding the undecided matches passes and another does not.
+    if not lost and any(passed) and not all(passed):
         reasons.append(
             f"The result depends on {undecided_count} undecided matches; decide them "
             "and rescore the runs."
@@ -691,7 +713,7 @@ def decide_gate(
         scoring_protocol=configuration.scoring_protocol,
         paired_coverage=coverage,
         dataset_split_case_count=split_case_count,
-        scenarios={"strict": strict, "all_undecided_credited": credited},
+        scenarios=scenarios,
         excluded_by_view=excluded_by_view,
         fingerprints={
             "cases_sha256": configuration.dataset.cases_sha256,
@@ -719,8 +741,9 @@ def render_gate(report: GateReport) -> str:
     elif report.verdict == "pass":
         verdict = (
             "**Pass.** Recall rose by more than the noise and false positives did "
-            "not, with every undecided match left a false positive and with every one "
-            "credited."
+            "not, however the undecided matches are decided: with every one left a "
+            "false positive, with every one credited, and with only the current "
+            "version's or only the candidate's credited."
         )
     else:
         verdict = "**Needs a person.** " + " ".join(report.reasons)
@@ -784,7 +807,7 @@ def render_gate(report: GateReport) -> str:
     for name, scenario in report.scenarios.items():
         failures = [*scenario.noise_failures, *scenario.limit_failures]
         lines.append(
-            f"| {'strict' if name == 'strict' else 'every undecided match credited'} "
+            f"| {SCENARIO_LABELS[name]} "
             f"| {scenario.caught_defects.change:+.1f} "
             f"({scenario.caught_defects.noise:.1f}) "
             f"| {scenario.false_positives.change:+.1f} "
