@@ -467,8 +467,9 @@ def press_control(
     held: bool = False,
     *,
     chromium: bool = False,
+    check_only: bool = False,
 ) -> bool:
-    """Check the control and press it. False when the caller should use the pointer."""
+    """Check the control and press it. False when the caller should use the pointer. check_only: press nothing."""
     element = control["element"]
     chain = []
     actual = hit(x, y)
@@ -541,6 +542,8 @@ def press_control(
         or (not error and "AXPress" not in (actions or ()))
     ):
         return False
+    if check_only:
+        return True
     if not error:
         error = AX.AXUIElementPerformAction(element, "AXPress")
         if error == AX.kAXErrorActionUnsupported and not labelled:
