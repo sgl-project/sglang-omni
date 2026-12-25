@@ -35,6 +35,11 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.device import resolve_concrete_device
 
+# note (zhaochenyang20): Reference loading and encoding of four requests overlap; one serial worker capped SeedTTS EN throughput on one H200. With the 20 s encoder lanes all four were busy 5% of the time and a request waited under 0.1 ms for a worker (streaming SeedTTS EN, one H100).
+SOLO_ENCODE_WORKERS = 4
+# note (XXXXRT666): On CUDA the workers that wait for one encode fill the next batch, so two per row keep a full batch queued.
+WORKERS_PER_ENCODE_ROW = 2
+
 
 def create_preprocessing_executor(
     model_path: str,
@@ -45,7 +50,7 @@ def create_preprocessing_executor(
     max_reference_seconds: float,
     max_input_seconds: float,
     silence_prefill_frames: int,
-    max_concurrency: int,
+    max_concurrency: int | None = None,
     max_encode_batch: int,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     """Build the prompt preprocessor with the encoders required by the checkpoint."""
@@ -62,13 +67,12 @@ def create_preprocessing_executor(
         snapshot_directory, encoder_device
     )
     if reference_encoder.input_conv.weight.is_cuda:
-        # The references of concurrent workers encode together, padded to a power of two rows.
-        reference_encoder.capture_encode_graphs(
-            tuple(
-                2**exponent
-                for exponent in range((max_encode_batch - 1).bit_length() + 1)
-            )
-        )
+        reference_encoder.capture_encode_graphs(max_encode_batch)
+        default_concurrency = WORKERS_PER_ENCODE_ROW * max_encode_batch
+    else:
+        default_concurrency = SOLO_ENCODE_WORKERS
+    if max_concurrency is None:
+        max_concurrency = default_concurrency
     else:
         pass
     if config.chat_format is not None:

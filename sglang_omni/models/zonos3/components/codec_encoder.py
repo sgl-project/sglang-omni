@@ -325,8 +325,8 @@ class Zonos3CodecEncoder(nn.Module):
         return torch.cat([semantic_codes[:, None], residual_codes], dim=1)
 
     @torch.inference_mode()
-    def capture_encode_graphs(self, row_counts: tuple[int, ...] = (1,)) -> None:
-        """Capture every lane length bucket of each row count before serving, so no capture overlaps the vocoder's."""
+    def capture_encode_graphs(self, max_encode_rows: int) -> None:
+        """Let up to max_encode_rows lanes encode together and, before serving so no capture overlaps the vocoder's, capture every lane length bucket of each power of two rows up to the one that holds them."""
         device = self.input_conv.weight.device
         graph_backend = current_platform.get_device_graph_backend(device)
         if graph_backend is None:
@@ -339,7 +339,8 @@ class Zonos3CodecEncoder(nn.Module):
             graph_pool = graph_backend.graph_pool_handle()
             graph_stream = device_module.Stream(device=device)
             # note (zhaochenyang20): the graphs share one pool, so longest first each shorter bucket reuses blocks the longer ones freed; on one H100 the reference encoder reserved 8.8 GiB shortest first and 5.3 GiB longest first.
-            for row_count in sorted(row_counts, reverse=True):
+            for exponent in reversed(range((max_encode_rows - 1).bit_length() + 1)):
+                row_count = 1 << exponent
                 for bucket_frames in reversed(encode_graph_buckets(row_count)):
                     internal_waveform = torch.zeros(
                         row_count,
@@ -371,7 +372,7 @@ class Zonos3CodecEncoder(nn.Module):
                         lane_frame_counts=lane_frame_counts,
                         codes=codes,
                     )
-            self.max_encode_rows = max(row_counts)
+            self.max_encode_rows = max_encode_rows
 
     def reference_lanes(self, waveform: torch.Tensor) -> list[ReferenceLane]:
         """Cut a (1, samples) 44.1 kHz waveform into lanes on its device, where both resamplers run."""

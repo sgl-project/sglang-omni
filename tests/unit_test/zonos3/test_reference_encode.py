@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import torch
 from transformers import Wav2Vec2BertConfig, Wav2Vec2BertModel
 
+from sglang_omni.models.zonos3 import stages
+from sglang_omni.models.zonos3.components import codec_encoder
 from sglang_omni.models.zonos3.components.codec import CODEBOOK_COUNT, SAMPLE_RATE_HZ
 from sglang_omni.models.zonos3.components.codec_encoder import (
     LANE_FRAMES,
@@ -23,6 +26,7 @@ from sglang_omni.models.zonos3.components.codec_encoder import (
 from sglang_omni.models.zonos3.components.semantic_features import (
     W2vBertSemanticFeatures,
 )
+from sglang_omni.models.zonos3.config import Zonos3PreprocessingFactoryArgs
 from sglang_omni.models.zonos3.prompt import (
     PendingReferenceEncode,
     ReferenceAudio,
@@ -140,6 +144,33 @@ def test_references_that_wait_for_an_encode_share_the_next_one(
     assert not hook.pending_encodes and not hook.is_encoding
 
 
+def test_a_batch_limit_between_powers_of_two_admits_no_more_lanes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph_backend = Mock()
+    graph_backend.capture.side_effect = lambda **_options: contextlib.nullcontext(
+        Mock()
+    )
+    monkeypatch.setattr(
+        codec_encoder,
+        "current_platform",
+        Mock(get_device_graph_backend=Mock(return_value=graph_backend)),
+    )
+    monkeypatch.setattr(torch, "get_device_module", lambda _device: MagicMock())
+    encoder = Mock(spec=Zonos3CodecEncoder, max_encode_rows=1, encode_graphs={})
+    encoder.input_conv = SimpleNamespace(weight=torch.empty(0))
+    Zonos3CodecEncoder.capture_encode_graphs(encoder, 3)
+    assert {row_count for row_count, _ in encoder.encode_graphs} == {1, 2, 4}
+
+    hook = Zonos3ReferenceCodeHook(encoder)
+    pending = [
+        PendingReferenceEncode(lanes=build_lanes(8), lane_stream=Mock())
+        for _ in range(4)
+    ]
+    hook.pending_encodes = deque(pending)
+    assert hook.next_batch() == pending[:3]
+
+
 @pytest.fixture(scope="module")
 def semantic_features(
     tmp_path_factory: pytest.TempPathFactory,
@@ -205,3 +236,33 @@ def test_cuda_teacher_places_each_rows_own_padding(
     torch.testing.assert_close(
         in_order, swapped.flip(0), rtol=0, atol=FEATURE_TOLERANCE
     )
+
+
+@pytest.mark.parametrize(("is_cuda", "worker_count"), [(True, 8), (False, 4)])
+def test_unset_workers_double_the_batch_only_where_references_batch(
+    monkeypatch: pytest.MonkeyPatch, is_cuda: bool, worker_count: int
+) -> None:
+    encoder = Mock(spec=Zonos3CodecEncoder)
+    encoder.input_conv = SimpleNamespace(weight=Mock(is_cuda=is_cuda))
+    monkeypatch.setattr(
+        Zonos3CodecEncoder, "from_model_directory", lambda *_arguments: encoder
+    )
+    params = {
+        "model": {"text_tokenizer_spec": {"path": "", "offset": 0, "bos": 0, "eos": 0}}
+    }
+    for name, value in {
+        "serving_checkpoint": "",
+        "language_model_directory": "",
+        "load_params": params,
+        "zonos3_config_from_params": Mock(chat_format=None),
+        "codec_registry_entry": Mock(),
+        "Zonos3SpeechPreprocessor": Mock(),
+    }.items():
+        monkeypatch.setattr(stages, name, Mock(return_value=value))
+    monkeypatch.setattr(stages, "Tokenizer", Mock())
+    # The launcher leaves unset arguments out.
+    factory_args = Zonos3PreprocessingFactoryArgs().model_dump(exclude_none=True)
+    scheduler = stages.create_preprocessing_executor(
+        "", device="cpu", max_new_tokens=1, **factory_args
+    )
+    assert scheduler.max_concurrency == worker_count
