@@ -36,6 +36,7 @@ class StartLine(BaseModel):
 
     token: str = Field(min_length=32, pattern=SECRET)
     key: str = Field("", pattern=SECRET)
+    request: config.RequestShape | None = None
 
 
 class TokenGate:
@@ -123,6 +124,7 @@ def run() -> int:
         print(error, file=sys.stderr)
         return BAD_INPUT
     set_credentials(start.key)
+    config.request_shape = start.request
     # The other modules read the settings and the environment when they are imported.
     from gateway.server import app
 

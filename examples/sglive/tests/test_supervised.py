@@ -17,6 +17,7 @@ from types import ModuleType
 
 import pytest
 from gateway import config
+from gateway.executor.requests import line_body, with_reasoning
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
@@ -73,13 +74,16 @@ ON_A_MAC = pytest.mark.skipif(sys.platform != "darwin", reason="macOS input")
 def launch() -> Iterator[Callable[[list[str]], tuple[subprocess.Popen[bytes], int]]]:
     processes = []
 
-    def ready(command: list[str]) -> tuple[subprocess.Popen[bytes], int]:
+    def ready(
+        command: list[str], **start_line: object
+    ) -> tuple[subprocess.Popen[bytes], int]:
         pipe = subprocess.PIPE
         process = subprocess.Popen(
             command, cwd=ROOT, stdin=pipe, stdout=pipe, stderr=pipe, bufsize=0
         )
         processes.append(process)
-        process.stdin.write(json.dumps({"token": TOKEN, "key": KEY}).encode() + b"\n")
+        line = {"token": TOKEN, "key": KEY, **start_line}
+        process.stdin.write(json.dumps(line).encode() + b"\n")
         event = json.loads(process.stdout.readline())
         assert event == {"event": "ready", "port": event["port"]}
         return process, event["port"]
@@ -104,7 +108,8 @@ def model_server() -> Iterator[http.server.ThreadingHTTPServer]:
     class Refusal(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             self.server.seen.append(self.headers["Authorization"])
-            self.rfile.read(int(self.headers["Content-Length"]))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            self.server.bodies.append(json.loads(body))
             self.send_response(401)
             self.end_headers()
             self.wfile.write(self.headers["Authorization"].encode())
@@ -117,7 +122,7 @@ def model_server() -> Iterator[http.server.ThreadingHTTPServer]:
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refusal)
-    server.seen = []
+    server.seen, server.bodies = [], []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
     server.shutdown()
@@ -141,7 +146,11 @@ def test_only_the_token_opens_the_gateway(launch) -> None:
 
 def test_the_key_reaches_the_model_and_nothing_else(launch, model_server) -> None:
     address = f"http://127.0.0.1:{model_server.server_port}/v1"
-    process, port = launch([*COMMAND, "--executor-base-url", address])
+    shape = {
+        "max_tokens_field": "max_completion_tokens",
+        "extra_body": {"thinking": {"type": "disabled"}, "temperature": None},
+    }
+    process, port = launch([*COMMAND, "--executor-base-url", address], request=shape)
     shown = subprocess.run(
         ["ps", "-ww", "-o", "command=", "-p", str(process.pid)], capture_output=True
     ).stdout.decode()
@@ -156,6 +165,16 @@ def test_the_key_reaches_the_model_and_nothing_else(launch, model_server) -> Non
     shown += process.stdout.read().decode() + process.stderr.read().decode()
     assert process.wait(10) == 0
     assert set(model_server.seen) == {f"Bearer {KEY}"}
+    # Every request has the shape, also those of the start.
+    for body in model_server.bodies:
+        assert body["thinking"] == {"type": "disabled"}
+        assert body["max_completion_tokens"] > 0
+        assert not body.keys() & {
+            "max_tokens",
+            "temperature",
+            "priority",
+            "chat_template_kwargs",
+        }
     assert KEY not in shown and TOKEN not in shown
 
 
@@ -214,6 +233,7 @@ def test_the_end_of_input_ends_a_stuck_gateway(launch, tmp_path: Path) -> None:
         json.dumps({"key": f"{KEY}\n", "token": TOKEN}),
         json.dumps({"key": f"{KEY}é", "token": TOKEN}),
         json.dumps({KEY: "", "token": TOKEN}),
+        json.dumps({"key": KEY, "token": TOKEN, "request": {"extra_body": [KEY]}}),
     ],
 )
 def test_a_bad_line_ends_the_start_without_showing_it(line: str) -> None:
@@ -295,4 +315,31 @@ def test_permissions_only_reads_them(
         "accessibility": True,
         "screen_recording": False,
         "input_monitoring": True,
+    }
+
+
+@pytest.mark.parametrize("reasoning", [None, "low"])
+def test_a_request_shape_replaces_the_sglang_fields(
+    monkeypatch: pytest.MonkeyPatch, reasoning: str | None
+) -> None:
+    def request() -> dict:
+        return with_reasoning(line_body("m", "image", "text"), reasoning)
+
+    plain = request()
+    assert plain["stream_options"]["continuous_usage_stats"]
+    shape = config.RequestShape(
+        max_tokens_field="max_completion_tokens",
+        extra_body={"stream_options": {"extra": 1}, "temperature": None, "top_p": 0.5},
+    )
+    monkeypatch.setattr(config, "request_shape", shape)
+    expected = {
+        name: value
+        for name, value in plain.items()
+        if name not in ("max_tokens", "temperature", "chat_template_kwargs")
+    }
+    assert request() == {
+        **expected,
+        "max_completion_tokens": plain["max_tokens"],
+        "stream_options": {"include_usage": True, "extra": 1},
+        "top_p": 0.5,
     }

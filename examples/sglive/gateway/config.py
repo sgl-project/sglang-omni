@@ -12,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     ValidationError,
     field_validator,
     model_validator,
@@ -42,6 +43,16 @@ def option(
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 WILDCARD_TO_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}
+
+
+class RequestShape(BaseModel):
+    """How one model service wants a Chat Completions request, from a supervisor that knows the service."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    # A JSON merge patch for every request: an object is merged into, and null takes a field out.
+    extra_body: dict[str, JsonValue] = {}
 
 
 class Settings(BaseModel):
@@ -368,3 +379,5 @@ def read_file(path: str) -> dict[str, object]:
 
 # python -m gateway replaces this before it imports the modules that read it.
 settings = Settings()
+# None leaves the requests as they are, with the fields of an SGLang server.
+request_shape: RequestShape | None = None
