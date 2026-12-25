@@ -1565,6 +1565,8 @@ def test_browser_site_names_cannot_supply_a_path_or_more_instructions() -> None:
     }
     for text in (
         "打开微信",
+        "打开百度",
+        "Open Baidu",
         "不要打开 GitHub",
         "打开 GitHub 并登录",
         "open github.com.evil",

@@ -439,8 +439,6 @@ SITES = {
     "bilibili": "https://www.bilibili.com/",
     "arxiv": "https://arxiv.org/",
     "google": "https://www.google.com/",
-    "百度": "https://www.baidu.com/",
-    "baidu": "https://www.baidu.com/",
 }
 PAGE_KEYS = {"向上翻页": "PageUp", "向下翻页": "PageDown"}
 
