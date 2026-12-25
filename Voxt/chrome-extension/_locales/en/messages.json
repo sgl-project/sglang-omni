@@ -1,0 +1,22 @@
+{
+  "description": {"message": "Read a site you approve in a dedicated Chrome tab for a Voxt task."},
+  "reading": {"message": "Voxt · Reading"},
+  "connect": {"message": "Connect"},
+  "disconnect": {"message": "Disconnect"},
+  "setup": {"message": "Set up the Voxt native host, then connect. Pin Voxt to see task requests."},
+  "failure": {"message": "Check the Voxt native host installation and extension ID, then reconnect."},
+  "idle": {"message": "Connected. A question mark on Voxt means a task needs your approval."},
+  "pending": {"message": "Open this address using your signed-in Chrome profile?"},
+  "opening": {"message": "Opening a dedicated task tab…"},
+  "ready": {"message": "Voxt may read this page. Interact with the task tab to pause."},
+  "paused": {"message": "Voxt · Paused"},
+  "warning": {"message": "Check the full address. Opening a link can change account data. Page text may go to your task model."},
+  "allow": {"message": "Allow this task"},
+  "pause": {"message": "Pause"},
+  "resume": {"message": "Resume"},
+  "stop": {"message": "Stop"},
+  "error": {"message": "Could not complete that action. Check access and try again."},
+  "sites": {"message": "Site permissions"},
+  "scope": {"message": "Chrome remembers site permissions. Voxt asks again before opening each task tab."},
+  "revoke": {"message": "Revoke"}
+}
