@@ -2961,6 +2961,39 @@ def test_windows_volume_applies_relative_changes_to_the_current_endpoint(
     assert endpoint.method_calls == calls
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize("initial", [False, True])
+@pytest.mark.parametrize("target", [False, True])
+def test_windows_system_mute_is_idempotent(
+    monkeypatch: pytest.MonkeyPatch, initial: bool, target: bool
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMute.side_effect = (
+        [initial, target, target] if initial != target else [target, target]
+    )
+    monkeypatch.setattr(windows_volume, "default_output", Mock(return_value=endpoint))
+
+    assert windows_volume.set_muted(target) is target
+    assert windows_volume.set_muted(target) is target
+    if initial != target:
+        endpoint.SetMute.assert_called_once_with(target, None)
+    else:
+        endpoint.SetMute.assert_not_called()
+    endpoint.SetMasterVolumeLevelScalar.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+def test_windows_system_mute_fails_if_readback_does_not_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(page, "leave_system_prompts", Mock())
+    monkeypatch.setattr(windows_desktop, "set_muted", Mock(return_value=False))
+
+    with pytest.raises(PlaywrightError, match="did not reach the requested state"):
+        page.set_system_mute(True)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
 @pytest.mark.parametrize("minimized", [False, True], ids=["behind", "minimized"])
 def test_windows_open_app_restores_an_existing_window(

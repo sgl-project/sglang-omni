@@ -116,12 +116,26 @@ RELATIVE_VOLUME_TOOL = tool(
         },
     },
 )
-RELATIVE_VOLUME_RULE = (
+SYSTEM_MUTE_TOOL = tool(
+    "set_system_mute",
+    "Mute or unmute the default Windows audio output",
+    {
+        "state": {"type": "string", "description": "muted or unmuted"},
+        "rest": {
+            "type": "string",
+            "description": "Any other work requested, or an empty string for a standalone mute request",
+        },
+    },
+)
+SYSTEM_AUDIO_RULE = (
+    "\nset_system_mute: set an explicit mute state for Windows system output, such as 把电脑静音, 关掉静音, or bring back the sound. "
+    "Use muted to silence output and unmuted to restore it. This does not mute a mic or a specific app or tab. "
+    "Call this only for a standalone system action. Copy any other work into rest."
     "\nadjust_system_volume: only when making Windows system output louder or quieter is the whole request. "
     "Recognize natural requests like 小点声，太吵了, 能不能把声音往上提十个点, or turn the sound down by eight. "
     "A follow-up like 再大一点 or a little quieter can omit the target if the preceding request adjusted system volume. "
     "Use the stated amount as percentage points and leave points empty if the user gave no amount. "
-    "Use look for a target level, mute, a single app, a video, microphone gain, your speaking voice, "
+    "Use look for a target level, a single app, a video, microphone gain, your speaking voice, "
     "an unrelated control, or a request with other work. If you call adjust_system_volume, copy any other work into rest. "
     "Use ignore for a remark that does not request a change.\n"
 )
@@ -372,8 +386,21 @@ SYSTEM_VOLUME = re.compile(
     re.IGNORECASE,
 )
 VOLUME_WORDS = re.compile(
-    r"音量|声音|太吵|太响|太轻|大[一]?点(?:儿)?声|小[一]?点(?:儿)?声|大小声|[大小]声[一]?点"
-    r"|\b(?:volume|sound|speakers?|louder|quieter)\b",
+    r"音量|声音|静音|太吵|太响|太轻|大[一]?点(?:儿)?声|小[一]?点(?:儿)?声|大小声|[大小]声[一]?点"
+    r"|\b(?:volume|sound|audio|speakers?|louder|quieter|mute|unmute|muted)\b",
+    re.IGNORECASE,
+)
+MUTE_COMMAND = re.compile(
+    r"(?:请|帮我|麻烦你?)?\s*(?:把\s*)?(?:(?:系统|电脑)\s*(?:的|设为)?\s*)?"
+    r"(?:打开|开启|设为)?静音(?:一下)?"
+    r"|(?:please\s+)?mute(?:\s+(?:the\s+)?(?:system\s+)?(?:audio|sound|speakers?|volume))?",
+    re.IGNORECASE,
+)
+UNMUTE_COMMAND = re.compile(
+    r"(?:请|帮我|麻烦你?)?\s*(?:把\s*)?(?:(?:系统|电脑)\s*(?:的)?\s*)?"
+    r"(?:(?:取消|解除|关闭|关掉)(?:\s*(?:系统|电脑)\s*的?)?静音|恢复声音)"
+    r"|(?:please\s+)?(?:unmute(?:\s+(?:the\s+)?(?:system\s+)?(?:audio|sound|speakers?|volume))?"
+    r"|turn\s+off\s+mute)",
     re.IGNORECASE,
 )
 DEFAULT_VOLUME_STEP_PERCENT = 5
@@ -510,6 +537,15 @@ def instant(text: str) -> dict[str, str | int] | None:
         and not MACOS
         and not CLIENT
         and sys.platform == "win32"
+        and (MUTE_COMMAND.fullmatch(phrase) or UNMUTE_COMMAND.fullmatch(phrase))
+    ):
+        state = "unmuted" if UNMUTE_COMMAND.fullmatch(phrase) else "muted"
+        return {"action": "set_system_mute", "state": state}
+    elif (
+        DESKTOP
+        and not MACOS
+        and not CLIENT
+        and sys.platform == "win32"
         and (match := SYSTEM_VOLUME.fullmatch(phrase))
     ):
         digits = "零一二三四五六七八九"
@@ -576,8 +612,8 @@ def is_dictating(log: list[str]) -> bool:
     )
 
 
-def can_route_system_volume(text: str, log: list[str]) -> bool:
-    """Offer the volume tool for audio wording or a follow-up to a system volume action."""
+def can_route_system_audio(text: str, log: list[str]) -> bool:
+    """Offer system audio tools for audio wording or a follow-up to a system audio action."""
     if not DESKTOP or MACOS or CLIENT or sys.platform != "win32":
         return False
     elif VOLUME_WORDS.search(in_simplified(text)):
@@ -586,7 +622,10 @@ def can_route_system_volume(text: str, log: list[str]) -> bool:
         for line in reversed(log):
             if line.startswith("User") or line.startswith("  (interrupted:"):
                 break
-            elif re.fullmatch(r"  you: (?:set|adjust)_system_volume -?[0-9]+", line):
+            elif re.fullmatch(
+                r"  you: (?:(?:set|adjust)_system_volume -?[0-9]+|set_system_mute (?:muted|unmuted))",
+                line,
+            ):
                 return True
             else:
                 pass
@@ -625,9 +664,9 @@ async def route_request(
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
-        if can_route_system_volume(text, log):
-            prompt += RELATIVE_VOLUME_RULE
-            tools = [*tools, RELATIVE_VOLUME_TOOL]
+        if can_route_system_audio(text, log):
+            prompt += SYSTEM_AUDIO_RULE
+            tools = [*tools, RELATIVE_VOLUME_TOOL, SYSTEM_MUTE_TOOL]
         else:
             pass
         if allow_progress:
@@ -740,11 +779,19 @@ async def route_request(
             }
         else:
             return {"action": "look"}
-    if route["action"] == "adjust_system_volume":
+    if route["action"] in ("adjust_system_volume", "set_system_mute") and re.search(
+        r"\w", route.get("rest", "")
+    ):
+        return {"action": "look"}
+    elif route["action"] == "set_system_mute":
+        state = route["state"]
+        if state not in ("muted", "unmuted"):
+            raise ValueError("Invalid system mute state")
+        else:
+            return {"action": "set_system_mute", "state": state}
+    elif route["action"] == "adjust_system_volume":
         direction, points = route["direction"], route["points"]
-        if re.search(r"\w", route.get("rest", "")):
-            return {"action": "look"}
-        elif direction not in ("up", "down") or (
+        if direction not in ("up", "down") or (
             points and not re.fullmatch(r"[0-9]{1,3}", points)
         ):
             raise ValueError("Invalid system volume adjustment")

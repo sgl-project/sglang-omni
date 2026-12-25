@@ -16,7 +16,7 @@ from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
 )
-from gateway.desktop.windows_volume import set_volume
+from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import split_shortcut
 from gateway.executor.options import VIEWPORT, dump
 from PIL import ImageGrab
@@ -879,6 +879,19 @@ class DesktopPage:
             raise PlaywrightError(
                 "Could not set the default Windows output volume"
             ) from error
+
+    def set_system_mute(self, muted: bool) -> bool:
+        self.leave_system_prompts()
+        try:
+            actual = set_muted(muted)
+        except comtypes.COMError as error:
+            raise PlaywrightError("Could not set Windows system mute") from error
+        if actual != muted:
+            raise PlaywrightError(
+                "Windows system mute did not reach the requested state"
+            )
+        else:
+            return actual
 
     async def open_app(self, name: str) -> None:
         if not name.strip():

@@ -1222,6 +1222,34 @@ def test_windows_system_volume_shortcut_matches_only_an_absolute_level(
 
 
 @pytest.mark.parametrize(
+    ("text", "state"),
+    [
+        ("静音。", "muted"),
+        ("帮我把电脑静音。", "muted"),
+        ("关掉静音。", "unmuted"),
+        ("取消系统静音。", "unmuted"),
+        ("Please mute the system audio.", "muted"),
+        ("Unmute the speakers.", "unmuted"),
+        ("把麦克风静音。", None),
+        ("Mute this tab.", None),
+        ("静音，然后打开游戏。", None),
+    ],
+)
+def test_windows_system_mute_shortcut_sets_an_explicit_state(
+    monkeypatch: pytest.MonkeyPatch, text: str, state: str | None
+) -> None:
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "CLIENT", False)
+    monkeypatch.setattr(router, "MACOS", False)
+    monkeypatch.setattr(router.sys, "platform", "win32")
+    assert router.instant(text) == (
+        {"action": "set_system_mute", "state": state} if state else None
+    )
+    monkeypatch.setattr(router, "DESKTOP", False)
+    assert router.instant(text) is None
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("下", "ArrowDown"),

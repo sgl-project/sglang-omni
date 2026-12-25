@@ -1,7 +1,7 @@
 """Read and set the default Windows output volume through Core Audio."""
 
 from ctypes import POINTER, c_float, c_int, c_void_p
-from ctypes.wintypes import DWORD, UINT
+from ctypes.wintypes import BOOL, DWORD, UINT
 
 import comtypes
 from comtypes import COMMETHOD, GUID, HRESULT, IUnknown
@@ -44,6 +44,40 @@ class IAudioEndpointVolume(IUnknown):
             "GetMasterVolumeLevelScalar",
             (["out"], POINTER(c_float), "level"),
         ),
+        COMMETHOD(
+            [],
+            HRESULT,
+            "SetChannelVolumeLevel",
+            ([], UINT, "channel"),
+            ([], c_float, "decibels"),
+            ([], POINTER(GUID), "context"),
+        ),
+        COMMETHOD(
+            [],
+            HRESULT,
+            "SetChannelVolumeLevelScalar",
+            ([], UINT, "channel"),
+            ([], c_float, "level"),
+            ([], POINTER(GUID), "context"),
+        ),
+        COMMETHOD(
+            [],
+            HRESULT,
+            "GetChannelVolumeLevel",
+            ([], UINT, "channel"),
+            (["out"], POINTER(c_float), "decibels"),
+        ),
+        COMMETHOD(
+            [],
+            HRESULT,
+            "GetChannelVolumeLevelScalar",
+            ([], UINT, "channel"),
+            (["out"], POINTER(c_float), "level"),
+        ),
+        COMMETHOD(
+            [], HRESULT, "SetMute", ([], BOOL, "muted"), ([], POINTER(GUID), "context")
+        ),
+        COMMETHOD([], HRESULT, "GetMute", (["out"], POINTER(BOOL), "muted")),
     ]
 
 
@@ -84,6 +118,23 @@ class IMMDeviceEnumerator(IUnknown):
     ]
 
 
+def default_output() -> POINTER(IAudioEndpointVolume):
+    enumerator = comtypes.CoCreateInstance(MMDEVICE_ENUMERATOR, IMMDeviceEnumerator)
+    device = enumerator.GetDefaultAudioEndpoint(RENDER, CONSOLE)
+    return device.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
+
+
+def set_muted(muted: bool) -> bool:
+    """Set the default playback endpoint's mute state and return its readback."""
+    endpoint = default_output()
+    current = bool(endpoint.GetMute())
+    if current == muted:
+        return current
+    else:
+        endpoint.SetMute(muted, None)
+        return bool(endpoint.GetMute())
+
+
 def set_volume(percent: int, *, relative: bool = False) -> int:
     """Set or adjust the default playback endpoint and return its reported level."""
     minimum_percent = -100 if relative else 0
@@ -92,11 +143,7 @@ def set_volume(percent: int, *, relative: bool = False) -> int:
             f"System volume amount must be between {minimum_percent} and 100"
         )
     else:
-        enumerator = comtypes.CoCreateInstance(MMDEVICE_ENUMERATOR, IMMDeviceEnumerator)
-        device = enumerator.GetDefaultAudioEndpoint(RENDER, CONSOLE)
-        endpoint = device.Activate(
-            IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None
-        )
+        endpoint = default_output()
         if relative:
             current_percent = round(endpoint.GetMasterVolumeLevelScalar() * 100)
             percent = min(100, max(0, current_percent + percent))

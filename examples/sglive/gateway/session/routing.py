@@ -21,7 +21,7 @@ from gateway.router import (
     ENGLISH_SELECT_ALL,
     ENGLISH_UNDO,
     KEYS,
-    can_route_system_volume,
+    can_route_system_audio,
     instant,
     route_request,
     shortcut_key,
@@ -754,7 +754,7 @@ class Routing:
             is_same_window = self.is_typed_window()
             shortcut = instant(text)
             recent_lines = self.memory.recent_lines()
-            volume_request = can_route_system_volume(text, recent_lines)
+            audio_request = can_route_system_audio(text, recent_lines)
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
@@ -763,7 +763,7 @@ class Routing:
                 and not CLIENT
                 and progress is None
                 and shortcut is None
-                and not volume_request
+                and not audio_request
                 and not (self.task and not self.task.done())
             ):
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
@@ -798,7 +798,7 @@ class Routing:
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if self.listen_ahead and progress is None and not volume_request:
+                    if self.listen_ahead and progress is None and not audio_request:
                         draft, route = await self.listen_ahead.route(text, routing)
                     else:
                         route = await routing
@@ -1185,6 +1185,17 @@ class Routing:
                     if CJK_CHARACTER.search(self.task_text or "")
                     else f"System volume is {volume_percent}%."
                 )
+            elif kind == "set_system_mute":
+                muted = page.set_system_mute(action["state"] == "muted")
+                result["muted"] = muted
+                if CJK_CHARACTER.search(self.task_text or ""):
+                    answer = "系统已静音。" if muted else "已取消系统静音。"
+                else:
+                    answer = (
+                        "System audio is muted."
+                        if muted
+                        else "System audio is unmuted."
+                    )
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
