@@ -221,7 +221,11 @@ class Speech:
             # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
             # Other ASR models reject a prompt or take it as the instruction.
             data={"model": ASR_MODEL}
-            | ({"prompt": VOCABULARY} if "qwen3-asr" in ASR_MODEL.lower() else {}),
+            | (
+                {"prompt": f"Keywords: {VOCABULARY}"}
+                if VOCABULARY.strip() and "qwen3-asr" in ASR_MODEL.lower()
+                else {}
+            ),
         )
         if settings.supervised and not reply.is_success:
             # The usual message has the address, and the supervisor's has a secret in its path.

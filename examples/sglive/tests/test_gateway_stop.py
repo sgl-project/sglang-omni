@@ -47,6 +47,29 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.addAsyncCleanup(self.gateway.http.aclose)
 
+    async def test_transcription_labels_only_nonempty_qwen_vocabulary(self) -> None:
+        for model, vocabulary, expected in (
+            ("Qwen3-ASR-0.6B", "Chrome, Safari", "Keywords: Chrome, Safari"),
+            ("Qwen3-ASR-0.6B", "", None),
+            ("whisper-1", "Chrome, Safari", None),
+        ):
+            with (
+                self.subTest(model=model, vocabulary=vocabulary),
+                patch.object(speech, "ASR_MODEL", model),
+                patch.object(speech, "VOCABULARY", vocabulary),
+                patch.object(self.gateway.http, "post") as post,
+            ):
+                post.return_value = httpx.Response(
+                    200,
+                    json={"text": "打开 Chrome"},
+                    request=httpx.Request("POST", "http://asr"),
+                )
+                self.assertEqual(
+                    await self.gateway.transcribe(bytes(3200)), "打开 Chrome"
+                )
+                post.assert_awaited_once()
+                self.assertEqual(post.await_args.kwargs["data"].get("prompt"), expected)
+
     async def send(self, event: dict[str, str | int | bool]) -> None:
         socket = AsyncMock()
         socket.headers = {}
@@ -773,6 +796,14 @@ def test_vocabulary_read_back_is_dropped(monkeypatch) -> None:
     assert not phrases.only_vocabulary("SGLang, vLLM, press Enter.")
     assert not phrases.only_vocabulary("Open Slay the Spire 2.")
     assert not phrases.only_vocabulary("打开 Safari，搜索 SGLang，然后点第一个结果")
+
+
+def test_labeled_vocabulary_echo(monkeypatch) -> None:
+    patch_all(monkeypatch, "session", "VOCABULARY", "SGLang, SGLive, vLLM")
+    assert phrases.only_vocabulary("Keywords: SGLang, SGLive, vLLM")
+    assert phrases.only_vocabulary("keywords：SGLang、SGLive、vLLM。")
+    assert not phrases.only_vocabulary("Keywords: SGLang, SGLive, vLLM，停。")
+    assert not phrases.only_vocabulary("SGLang")
 
 
 def test_stop_phrases_stop_the_agent() -> None:
