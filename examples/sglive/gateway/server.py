@@ -112,7 +112,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         gateway.tts = gateway.build_tts()
     else:
         pass
-    gateway.ready_models = ()
+    gateway.ready_models = gateway.loading_models = ()
     warming: asyncio.Task[None] | None = None
     listeners: tuple[Listener, ...] = ()
     frames: asyncio.Task[None] | None = None
@@ -234,6 +234,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 cleanup.push_async_callback(gateway.stop, "shutdown")
             cleanup.push_async_callback(cancel_task, native_client)
             cleanup.callback(setattr, gateway, "ready_models", ())
+            cleanup.callback(setattr, gateway, "loading_models", ())
             cleanup.push_async_callback(cancel_task, warming)
             for listener in reversed(listeners):
                 cleanup.callback(listener.stop)
@@ -303,12 +304,10 @@ async def client_socket(socket: WebSocket) -> None:
         screen = "client" if CLIENT else "desktop" if DESKTOP else "browser"
         ready = {"type": "ready", "screen": screen}
         await socket.send_text(json.dumps(ready))
-        sent_models: tuple[str, ...] = ()
-        while gateway.ready_models and gateway.ready_models != sent_models:
-            sent_models = gateway.ready_models
-            await socket.send_text(
-                json.dumps({"type": "models_ready", "models": list(sent_models)})
-            )
+        sent_models: tuple[tuple[str, ...], ...] = ((), ())
+        while (models := (gateway.ready_models, gateway.loading_models)) != sent_models:
+            sent_models = models
+            await socket.send_text(json.dumps(gateway.models_event()))
         gateway.clients.add(socket)
         if not DESKTOP:
             sender = BrowserSender(socket)

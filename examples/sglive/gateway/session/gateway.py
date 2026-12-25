@@ -59,6 +59,8 @@ if not DESKTOP:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = 16
+# The order in which models_ready names the local models.
+MODEL_ORDER = ("router", "executor", "asr")
 MEMORY_BUDGET_CHARACTERS = 2000
 # The conversations of a client whose memory is kept; the one used longest ago is forgotten first.
 MAX_CONVERSATIONS = 20
@@ -174,7 +176,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
         self.tts_barge_in_speech_seconds = 0.0
         self.is_tts_interrupted_by_voice = False
+        # The local models that have answered, and those that warm-up asked and that have not answered yet.
         self.ready_models: tuple[str, ...] = ()
+        self.loading_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
         self.last_action_t: float | None = None
         self.samples: dict[str, list[float]] = {
@@ -251,6 +255,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if request_id is not None and event["type"] not in (
             "stopped",
             "screen_upload",
+            "models_ready",
             "tts_audio",
             "tts_done",
             "tts_stop",
@@ -344,6 +349,39 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             }
 
         return {name: stats(values) for name, values in self.samples.items()}
+
+    def models_event(self) -> dict[str, object]:
+        event: dict[str, object] = {
+            "type": "models_ready",
+            "models": list(self.ready_models),
+        }
+        if self.loading_models:
+            event["loading"] = list(self.loading_models)
+        else:
+            pass
+        return event
+
+    async def models_loading(self, names: tuple[str, ...]) -> None:
+        """Warm-up is about to ask these local models, which may still have to load."""
+        if not names:
+            return
+        self.loading_models = tuple(
+            model for model in MODEL_ORDER if model in (*self.loading_models, *names)
+        )
+        await self.broadcast(self.models_event())
+
+    async def model_answered(self, name: str, is_warm: bool = False) -> None:
+        """A model that was loading replied to a request or, with is_warm, to warm-up, or warm-up could not reach it."""
+        if is_warm:
+            self.ready_models = tuple(
+                model for model in MODEL_ORDER if model in (*self.ready_models, name)
+            )
+        elif name not in self.loading_models:
+            return
+        else:
+            pass
+        self.loading_models = tuple(m for m in self.loading_models if m != name)
+        await self.broadcast(self.models_event())
 
     async def on_executor_event(self, event: dict) -> None:
         if event["type"] == "action":
