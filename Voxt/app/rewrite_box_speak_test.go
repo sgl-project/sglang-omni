@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -53,6 +55,35 @@ func TestClosingAskEndsItsDictation(t *testing.T) {
 				t.Error("Ask is still open")
 			}
 		})
+	}
+}
+
+// Ask's answer goes into the app it was asked from; one that did not go in
+// says why in the card, which stays.
+func TestAskAnswerInserts(t *testing.T) {
+	a, fs, _, pasted := newAnswerKeyTest(t)
+	a.box = rewriteBox{open: true, shown: true}
+	a.answer = answerCard{open: true, id: "r1", conv: "r1", kind: store.KindRewrite, text: "one", target: proto.App{PID: 812, BundleID: "com.apple.Notes"},
+		turns: []compose.Turn{{Instruction: "summarize", Answer: compose.Answer{Content: "one"}}}}
+	paste := fs.handlers[proto.MethodTextFocus]
+	fs.handlers[proto.MethodTextFocus] = func(json.RawMessage) (any, error) {
+		return proto.FocusResult{PID: 530, Error: "no focused element"}, nil
+	}
+	insert := func() {
+		tt := ui.NewTester(a.boxView, 460, 420)
+		frames(tt)
+		if err := tt.ClickControl("Insert"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert()
+	if !a.box.open || a.answer.msg == "" || a.boxViewState().Subtitle != a.answer.msg || len(*pasted) != 0 {
+		t.Fatalf("no text field: open %v, says %q, pasted %v", a.box.open, a.boxViewState().Subtitle, *pasted)
+	}
+	fs.handlers[proto.MethodTextFocus] = paste
+	insert()
+	if len(*pasted) != 1 || (*pasted)[0].Text != "one" || a.answer.open || a.box.open {
+		t.Fatalf("pasted %v, answer %v, box %v", *pasted, a.answer.open, a.box.open)
 	}
 }
 
@@ -119,7 +150,7 @@ func TestRewriteCardShowsWhatItUses(t *testing.T) {
 
 	chat := &fakeChat{texts: []string{"one", "two"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
-	check(t, "with an answer", a.boxView, "More", "Close", "Add", "Ask about this", "Send", "Copy")
+	check(t, "with an answer", a.boxView, "More", "Close", "Add", "Ask about this", "Send", "Replace", "Copy")
 	tr.setText("shorter")
 	a.boxActions().speak()
 	a.pump("recording", func() bool { return a.sess.State == session.Recording })

@@ -29,6 +29,7 @@ type settingsGeneralViewState struct {
 	Dock               bool                        `json:"dock"`
 	CloseToTray        bool                        `json:"close_to_tray"`
 	OpenAtLogin        bool                        `json:"open_at_login"`
+	Sounds             bool                        `json:"sounds"`
 	Tasks              *settingsTasksViewState     `json:"tasks,omitempty"` // while Tasks is on
 }
 
@@ -53,7 +54,7 @@ func buildSettingsGeneralViewState(translator *i18n.Translator, prefs settings.S
 	state := settingsGeneralViewState{
 		LanguageOptions: settingsAppLanguageOptions(translator), MainLanguageOptions: settingsMainLanguageOptions(translator),
 		CopyResult: prefs.General.CopyResult, MenuBar: prefs.General.MenuBar, Dock: !prefs.General.HideDock,
-		CloseToTray: prefs.General.CloseToTray, OpenAtLogin: prefs.General.LaunchAtLogin,
+		CloseToTray: prefs.General.CloseToTray, OpenAtLogin: prefs.General.LaunchAtLogin, Sounds: prefs.Audio.Sounds,
 	}
 	state.Language = state.LanguageOptions[0].Label
 	for _, option := range state.LanguageOptions[1:] {

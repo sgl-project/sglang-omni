@@ -15,7 +15,6 @@ package main
 
 import (
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -108,9 +107,9 @@ func shellView(c *ui.Context, state *shellViewState, actions shellActions, local
 	t := c.Theme()
 	c.Root().LetterSpacing(-.003 * t.FontSize)
 	if state.Still {
-		// Tests and snapshots show every change at once, as does the
-		// user's Reduce motion.
-		c.DisableAnimations()
+		c.DisableAnimations() // tests and snapshots show every change at once
+	} else if state.ReduceMotion {
+		c.ReduceMotion()
 	}
 	if state.Opening != nil {
 		openingView(c, state.Opening)
@@ -162,7 +161,7 @@ func toastsView(c *ui.Context, state *shellViewState, local *shellLocalUI) {
 			box := p.Root.Row().AlignItems(ui.Center).Gap(px(t, sp3)).Padding(px(t, 8), px(t, 14)).Radius(px(t, radiusCard)).
 				MaxWidth(min(px(t, 480), page-px(t, sp8))).Background(k.PopWindow).TextColor(k.Text).Border(hairline, k.PopLine).Shadow(0, 12, 32, 0, k.Shade(.45))
 			// The exit transition starts only after MyGo's paused lifetime ends.
-			box.Transition(ui.ElementTransition{Duration: 180 * time.Millisecond, Enter: &ui.Motion{Y: 8}, Exit: &ui.Motion{}})
+			box.Transition(comes(motionBase, ui.Motion{Y: 8}))
 			if ts.Action != "" {
 				box.Padding(px(t, 8), px(t, 10), px(t, 8), px(t, 14))
 			}

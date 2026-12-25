@@ -1,0 +1,495 @@
+diff --git a/ui/api_gen.go b/ui/api_gen.go
+index b90736d..12c7fe7 100644
+--- a/ui/api_gen.go
++++ b/ui/api_gen.go
+@@ -417,6 +417,17 @@ func (_handle *Context) ReadClipboard() string {
+ 	return _ctx.ReadClipboard()
+ }
+ 
++// ReduceMotion shows the frame as while the desktop asks for less motion
++// (Preferences.ReduceMotion), for an app with a setting of its own for it:
++// call it in every frame, before building what animates.
++func (_handle *Context) ReduceMotion() {
++	_ctx := _handle.build()
++	if _ctx == nil {
++		return
++	}
++	_ctx.ReduceMotion()
++}
++
+ // Region returns the user's regional formats (mygo.App.Region): the
+ // locale of the formats, the first day of the week and the hour cycle,
+ // which dates and times follow. A frame follows their changes.
+@@ -2438,7 +2449,7 @@ func Toolbar(c *Context, fn func()) Element {
+ // TooltipBase shows a tip without a look by anchor: fn styles the tip and
+ // builds its content. It shows once the pointer has rested on anchor for
+ // 0.6 seconds, at once as anchor gets the keyboard focus from the
+-// keyboard, and at once too within 0.4 seconds of another tip going, as
++// keyboard, and at once too within a second of another tip going, as
+ // the pointer moves along a toolbar. It goes as the pointer leaves anchor
+ // or presses it, and with Escape, until the pointer comes back or the
+ // focus does. Over elements inside one another, the innermost one's tip
+diff --git a/ui/base.go b/ui/base.go
+index e57527c..76c27ea 100644
+--- a/ui/base.go
++++ b/ui/base.go
+@@ -25,6 +25,7 @@ import "fmt"
+ func coreButtonBase(c *context) *node {
+ 	b := coreRow(c).Center().Focusable().Shrink(0)
+ 	b.flags |= flagClickable | flagHover
++	b.pressable()
+ 	return b
+ }
+ 
+diff --git a/ui/context.go b/ui/context.go
+index c4ec23e..24f4e8b 100644
+--- a/ui/context.go
++++ b/ui/context.go
+@@ -380,6 +380,11 @@ func (c *context) AnimationFrame() { c.rt.animating = true }
+ // towards a target, go on as they were: Seek a Timeline to jump it.
+ func (c *context) DisableAnimations() { c.rt.instantFrame = c.rt.frame }
+ 
++// ReduceMotion shows the frame as while the desktop asks for less motion
++// (Preferences.ReduceMotion), for an app with a setting of its own for it:
++// call it in every frame, before building what animates.
++func (c *context) ReduceMotion() { c.rt.stillFrame = c.rt.frame }
++
+ // instant reports whether this frame shows changes at once
+ // (DisableAnimations).
+ func (rt *engine) instant() bool { return rt.instantFrame == rt.frame && rt.frame != 0 }
+diff --git a/ui/element.go b/ui/element.go
+index aaaf42f..df4d807 100644
+--- a/ui/element.go
++++ b/ui/element.go
+@@ -263,6 +263,8 @@ type node struct {
+ 	pose     Pose
+ 	poseAnim Animation
+ 	poseSet  bool
++	// presses is a button, which shows held down as Theme.PressScale says.
++	presses bool
+ 	poseM    scene.Affine
+ 	poseFade float32
+ 	reposed  bool
+diff --git a/ui/preferences.go b/ui/preferences.go
+index 9bc078f..934b407 100644
+--- a/ui/preferences.go
++++ b/ui/preferences.go
+@@ -43,6 +43,11 @@ func (rt *engine) preferences() Preferences {
+ 		}
+ 		rt.prefsKnown = true
+ 	}
++	if rt.stillFrame == rt.frame && rt.frame != 0 {
++		p := rt.prefs
++		p.ReduceMotion = true
++		return p
++	}
+ 	return rt.prefs
+ }
+ 
+diff --git a/ui/press.go b/ui/press.go
+new file mode 100644
+index 0000000..b985942
+--- /dev/null
++++ b/ui/press.go
+@@ -0,0 +1,66 @@
++package ui
++
++import "time"
++
++// The motion of controls: what the pointer holds down gives way at once,
++// what appears slows down as it arrives, and what goes speeds up and is
++// gone sooner.
++const (
++	pressDown  = 80 * time.Millisecond
++	pressUp    = 160 * time.Millisecond
++	popupEnter = 180 * time.Millisecond
++	popupExit  = 120 * time.Millisecond
++	popupScale = 0.96
++	popupRise  = 2
++)
++
++var (
++	easeArrive = CubicBezier(.22, 1, .36, 1)
++	easeLeave  = CubicBezier(.4, 0, 1, 1)
++)
++
++// pressable makes e show the press on it, as the theme says.
++func (e *node) pressable() {
++	e.presses = true
++	if d := e.c.theme.ButtonFade; d > 0 {
++		e.Transition(ElementTransition{Duration: d, Ease: easeArrive, Colors: true})
++	}
++}
++
++// held reports whether the pointer holds e down and is still on it: as
++// Pressed, without asking for a frame.
++func (e *node) held() bool {
++	s, rt := e.st, e.c.rt
++	return s.pressed && !e.disabled() && rt.contains(s, Rect{s.x, s.y, s.w, s.h}, rt.pointerX, rt.pointerY)
++}
++
++// showPress poses a button as it is held down or let go, as the frame
++// commits.
++func (rt *engine) showPress(e *node) {
++	t := e.c.theme
++	if t.PressScale <= 0 || t.PressWidth > 0 && e.w > t.PressWidth {
++		return
++	}
++	held := e.held() && !rt.preferences().ReduceMotion
++	if !held && e.st.pose == nil {
++		return // never pressed
++	}
++	if held && e.st.pose == nil {
++		// It starts at its size, not at the pressed one.
++		e.st.pose = &poseRec{frame: rt.frame - 1}
++		e.st.pose.ch[2] = channel{value: 1, target: 1, at: rt.c.now}
++	}
++	if held {
++		e.AnimatePose(Pose{Scale: t.PressScale}, Animation{Duration: pressDown, Ease: easeArrive})
++	} else {
++		e.AnimatePose(Pose{}, Animation{Duration: pressUp, Ease: easeArrive})
++	}
++}
++
++// popupTransition is how a popup of the theme's look comes from what
++// opened it, and goes.
++func popupTransition() ElementTransition {
++	from := &Motion{Y: -popupRise, Scale: popupScale}
++	return ElementTransition{Duration: popupEnter, Ease: easeArrive, Colors: true, Enter: from, Exit: from,
++		ExitAnimation: &Animation{Duration: popupExit, Ease: easeLeave}}
++}
+diff --git a/ui/press_test.go b/ui/press_test.go
+new file mode 100644
+index 0000000..4b8795f
+--- /dev/null
++++ b/ui/press_test.go
+@@ -0,0 +1,106 @@
++package ui
++
++import (
++	"testing"
++	"time"
++)
++
++func pressTheme(c *context) *Theme {
++	th := *LightTheme()
++	th.PressScale, th.PressWidth, th.ButtonFade = 0.9, 200, 160*time.Millisecond
++	c.SetTheme(&th)
++	return &th
++}
++
++// TestButtonPresses: a button held down shrinks, comes back as the pointer
++// slides off it, and does nothing then; a wide one keeps its size.
++func TestButtonPresses(t *testing.T) {
++	var b, wide *node
++	clicks, still := 0, false
++	tt, now := clockTester(func(c *context) {
++		pressTheme(c)
++		if still {
++			c.ReduceMotion()
++		}
++		coreColumn(c).Padding(20).Gap(20).AlignItems(Start).Children(func() {
++			if b = coreButton(c, "Save").Width(100).Height(30); b.Clicked() {
++				clicks++
++			}
++			wide = coreButton(c, "Row").Width(300).Height(30)
++		})
++	}, 400, 300)
++	tick := ticker(tt, now)
++	width := func(e *node) float32 { return e.visualRect(Rect{0, 0, e.w, e.h}).W }
++	settle := func() {
++		for range 12 {
++			tick(20 * time.Millisecond)
++		}
++	}
++	tt.Press(70, 35)
++	tick(40 * time.Millisecond)
++	if w := width(b); w >= 100 || w <= 89 {
++		t.Errorf("40 ms into the press it is %v wide", w)
++	}
++	settle()
++	if w := width(b); abs32(w-90) > .1 {
++		t.Errorf("held down it is %v wide", w)
++	}
++	if clicks != 0 {
++		t.Error("it acts before it is let go")
++	}
++	tt.Move(390, 290)
++	settle()
++	if w := width(b); w != 100 {
++		t.Errorf("with the pointer off it is %v wide", w)
++	}
++	tt.Release(390, 290)
++	settle()
++	if clicks != 0 {
++		t.Error("let go beside it, it acts")
++	}
++	tt.Press(70, 85)
++	settle()
++	if w := width(wide); w != 300 {
++		t.Errorf("a row held down is %v wide", w)
++	}
++	tt.Release(70, 85)
++	still = true
++	tt.Press(70, 35)
++	tick(16 * time.Millisecond)
++	settle()
++	if w := width(b); w != 100 {
++		t.Errorf("with less motion it is %v wide held down", w)
++	}
++	tt.Release(70, 35)
++	if clicks != 1 {
++		t.Errorf("%d clicks", clicks)
++	}
++}
++
++// TestTooltipLeaves: a tip fades out after the pointer goes.
++func TestTooltipLeaves(t *testing.T) {
++	tt, now := clockTester(func(c *context) {
++		coreRow(c).Padding(80, 40).Children(func() { coreButton(c, "Save").Label("save").Tooltip("Saves the file") })
++	}, 400, 300)
++	tick := ticker(tt, now)
++	shot := func() string { return string(tt.Image().Pix) }
++	r, _ := tt.Find("save")
++	tt.Move(390, 290)
++	tick(time.Second)
++	bare := shot()
++	tt.Move(r.X+r.W/2, r.Y+r.H/2)
++	tick(650 * time.Millisecond)
++	tick(tooltipFade)
++	tick(tooltipFade)
++	tt.Move(390, 290)
++	tick(time.Millisecond)
++	tick(60 * time.Millisecond)
++	if shot() == bare {
++		t.Error("the tip is gone at once")
++	}
++	tick(tooltipGone)
++	tick(tooltipGone)
++	if shot() != bare {
++		t.Error("the tip stays")
++	}
++}
+diff --git a/ui/runtime.go b/ui/runtime.go
+index 1c3742b..8a31c96 100644
+--- a/ui/runtime.go
++++ b/ui/runtime.go
+@@ -188,6 +188,8 @@ type engine struct {
+ 	matched map[any]*matchRec
+ 	// instantFrame is the frame that DisableAnimations shows at once.
+ 	instantFrame uint64
++	// stillFrame is the frame that ReduceMotion shows without motion.
++	stillFrame uint64
+ 	// paints counts the frames painted, those painting the last frame's
+ 	// elements again included.
+ 	paints uint64
+@@ -896,6 +898,9 @@ func (rt *engine) commitElement(e *node, clip Rect, hidden bool) {
+ 	if e.flags&flagPage != 0 {
+ 		rt.commitPage = e.id
+ 	}
++	if e.presses && !e.poseSet {
++		rt.showPress(e)
++	}
+ 	if e.poseSet {
+ 		rt.samplePose(e)
+ 	}
+diff --git a/ui/theme.go b/ui/theme.go
+index 2386f10..e01576b 100644
+--- a/ui/theme.go
++++ b/ui/theme.go
+@@ -1,6 +1,9 @@
+ package ui
+ 
+-import "runtime"
++import (
++	"runtime"
++	"time"
++)
+ 
+ // Theme holds the colors and metrics widgets use. Change a copy of
+ // LightTheme or DarkTheme and set it with Context.SetTheme.
+@@ -68,6 +71,15 @@ type Theme struct {
+ 	// ButtonEdge is the light along a button's top edge and ButtonShadow
+ 	// the shadow under it, in place of its border; zero keeps the border.
+ 	ButtonEdge, ButtonShadow Color
++
++	// PressScale is how large a button shows while the pointer holds it
++	// down, as 0.965: it shrinks in 80 ms and comes back in 160. One wider
++	// than PressWidth, as a row that is a button, keeps its size. Zero
++	// keeps every button's.
++	PressScale, PressWidth float32
++	// ButtonFade is how long a button's colors take to change, as the
++	// pointer comes, presses and goes; zero changes them at once.
++	ButtonFade time.Duration
+ }
+ 
+ // Space returns n units of the theme's Spacing, to size elements of your
+diff --git a/ui/toggle.go b/ui/toggle.go
+index 3c92fb5..d16e0f3 100644
+--- a/ui/toggle.go
++++ b/ui/toggle.go
+@@ -132,6 +132,7 @@ func coreSegmentedBase(c *context, selected *int, n int) segmentedParts {
+ func (p segmentedParts) Segment(i int) *node {
+ 	s := coreRadioBase(p.c, p.selected, i).Center()
+ 	s.segment = true
++	s.pressable()
+ 	s.afterInput(func() {
+ 		if s.Changed() {
+ 			p.Track.st.markChanged()
+diff --git a/ui/tooltip.go b/ui/tooltip.go
+index 1d29c88..eaa7c49 100644
+--- a/ui/tooltip.go
++++ b/ui/tooltip.go
+@@ -8,13 +8,14 @@ import (
+ const (
+ 	// tooltipDelay is how long the pointer rests on an element before its
+ 	// tip shows, and tooltipWarm how soon after a tip goes another shows at
+-	// once, as the pointer moves along a toolbar: Base UI's.
++	// once, as the pointer moves along a toolbar.
+ 	tooltipDelay = 600 * time.Millisecond
+-	tooltipWarm  = 400 * time.Millisecond
++	tooltipWarm  = time.Second
+ 	// tooltipFade is how long Tooltip's tip takes to fade in, rising
+-	// tooltipRise DIPs.
+-	tooltipFade = 180 * time.Millisecond
+-	tooltipRise = 4
++	// tooltipRise DIPs, and tooltipGone to go.
++	tooltipFade = 160 * time.Millisecond
++	tooltipGone = 120 * time.Millisecond
++	tooltipRise = 3
+ )
+ 
+ // tooltips is which element's tip shows, which the frame decides once
+@@ -40,7 +41,7 @@ type tooltips struct {
+ // TooltipBase shows a tip without a look by anchor: fn styles the tip and
+ // builds its content. It shows once the pointer has rested on anchor for
+ // 0.6 seconds, at once as anchor gets the keyboard focus from the
+-// keyboard, and at once too within 0.4 seconds of another tip going, as
++// keyboard, and at once too within a second of another tip going, as
+ // the pointer moves along a toolbar. It goes as the pointer leaves anchor
+ // or presses it, and with Escape, until the pointer comes back or the
+ // focus does. Over elements inside one another, the innermost one's tip
+@@ -117,15 +118,18 @@ func (e *node) Tooltip(s string) *node {
+ 		}
+ 		tip.Children(func() { coreText(c, s) })
+ 		tip.AttachTo(e, AnchorTop, AnchorBottom).Margin(0, 0, t.Space(1.5), 0)
+-		if tip.hasState() && tip.st.born == c.rt.frame {
+-			tip.Jump("tip", 0)
+-		}
+-		in := tip.AnimateTo("tip", 1, Animation{Duration: tooltipFade, Ease: EaseOut})
+-		tip.Opacity(in).Transform(Translation(0, (1-in)*tooltipRise))
++		tip.Transition(TooltipTransition())
+ 	})
+ 	return e
+ }
+ 
++// TooltipTransition is how Tooltip's tip comes and goes, for a tip of
++// TooltipBase to do the same.
++func TooltipTransition() ElementTransition {
++	return ElementTransition{Duration: tooltipFade, Ease: easeArrive, Colors: true, Enter: &Motion{Y: tooltipRise}, Exit: &Motion{},
++		ExitAnimation: &Animation{Duration: tooltipGone, Ease: easeLeave}}
++}
++
+ // showTooltip returns the element whose tip shows in the frame, deciding it
+ // once: the innermost element with a tip under the pointer once it has
+ // rested there long enough, or the one with the keyboard focus from the
+diff --git a/ui/tooltip_test.go b/ui/tooltip_test.go
+index e36f320..f5da580 100644
+--- a/ui/tooltip_test.go
++++ b/ui/tooltip_test.go
+@@ -50,7 +50,7 @@ func TestTooltipBase(t *testing.T) {
+ 	}
+ 	// Not once the tips have been gone a while.
+ 	tt.Move(390, 290)
+-	tick(time.Second)
++	tick(2 * time.Second)
+ 	tt.Move(s.X+s.W/2, s.Y+s.H/2)
+ 	tick(16 * time.Millisecond)
+ 	if tt.HasText("Saves the file") {
+@@ -145,7 +145,7 @@ func TestTooltipAnchored(t *testing.T) {
+ 		tick(time.Second)
+ 		tt.Move(x, w.Y+w.H-2)
+ 		tick(time.Second)
+-		tt.Frame()
++		tick(time.Second) // the tip has risen
+ 		r, ok := tt.Find("Wide")
+ 		if !ok {
+ 			t.Fatalf("no tip with the pointer at %v; texts %q", x, tt.Texts())
+diff --git a/ui/transition.go b/ui/transition.go
+index 1b662b2..1f02649 100644
+--- a/ui/transition.go
++++ b/ui/transition.go
+@@ -39,6 +39,9 @@ type ElementTransition struct {
+ 	// it, goes there under its siblings, taking neither room, the pointer
+ 	// nor the focus, and is then gone.
+ 	Exit *Motion
++	// ExitAnimation, if set, is how it goes there instead: what goes
++	// is best gone sooner than what comes takes to arrive.
++	ExitAnimation *Animation
+ 	// Match, if set, is an identity the element shares with one that the
+ 	// frame before showed elsewhere, even in another parent, as a photo's
+ 	// thumbnail in a grid and the photo in a detail view: the element
+@@ -433,8 +436,9 @@ func (rt *engine) animateLayout(root *node, w, h float32) {
+ 		case r.fresh:
+ 			r.rest(next, now)
+ 			// An element appearing in a parent that was there comes in;
+-			// whole new parts of the interface, as a page, appear at once.
+-			if m := r.t.Enter; m != nil && (!still || m.fades()) && !resized && e.st.born == rt.frame && e.parent.st.born != rt.frame {
++			// whole new parts of the interface, as a page, appear at once. The
++			// layer over the window is there whether it holds anything or not.
++			if m := r.t.Enter; m != nil && (!still || m.fades()) && !resized && e.st.born == rt.frame && (e.parent == c.overlay || e.parent.st.born != rt.frame) {
+ 				var axis uint8
+ 				if !still {
+ 					axis = collapseAxis(m, e.parent)
+@@ -611,7 +615,14 @@ func (r *transition) apply(e *node, s tbox) {
+ 			layoutBox(e, max(s.w, 0), max(s.h, 0))
+ 		}
+ 	}
+-	e.x, e.y = s.x, s.y
++	if e.attach != 0 {
++		// Its place is its anchor's to say, once more after this.
++		if s.x != e.x || s.y != e.y {
++			e.transform = e.transform.Then(Translation(s.x-e.x, s.y-e.y))
++		}
++	} else {
++		e.x, e.y = s.x, s.y
++	}
+ 	if s.alpha < 1 {
+ 		o := float32(1)
+ 		if e.opacitySet {
+@@ -650,6 +661,13 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
+ 			byID = rt.elementsByID(root)
+ 		}
+ 		p := byID[r.parent]
++		if p == nil && r.parent == overlayID {
++			// It was the last one over the window: its layer went with it.
++			p = rt.c.overlayRoot()
++			p.w, p.h = root.w, root.h
++			root.add(p)
++			byID[overlayID] = p
++		}
+ 		if p == nil || p.leaving != 0 {
+ 			// Its parent went too.
+ 			delete(rt.trans, id)
+@@ -673,6 +691,9 @@ func (rt *engine) animateExits(root *node, now time.Time, still, instant bool) {
+ 			if !still {
+ 				r.collapse = collapseAxis(r.t.Exit, p)
+ 			}
++			if a := r.t.ExitAnimation; a != nil {
++				r.t.Animation = a
++			}
+ 			// From where it showed, as fast as it went.
+ 			r.head(r.gone.moved(r.t.Exit, r.collapse, still), moveAll, now)
+ 		}
+diff --git a/ui/widgets.go b/ui/widgets.go
+index 83a212f..33d48a3 100644
+--- a/ui/widgets.go
++++ b/ui/widgets.go
+@@ -626,6 +626,7 @@ func corePopover(c *context, anchor *node, open *bool, fn func()) *node {
+ func stylePanel(c *context, panel *node) {
+ 	t := c.theme
+ 	panel.Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius + 2)
++	panel.Transition(popupTransition()).TransformOrigin(0, 0)
+ 	if t.Panel.A > 0 {
+ 		panel.Background(t.Panel).Border(0.5, t.PanelBorder).Shadow(0, 12, 36, 0, t.PanelShadow)
+ 		return

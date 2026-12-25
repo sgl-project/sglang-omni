@@ -4,8 +4,6 @@ package main
 // (labTextSheet), and an app rule's settings (appenhance_group.go).
 
 import (
-	"time"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -28,7 +26,7 @@ func sheetFrame(c *ui.Context, key string, open *bool, motion *sheetMotion, titl
 			motion.shown = true
 			backdrop.Jump("in", 0)
 		}
-		in := backdrop.AnimateTo("in", 1, ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut})
+		in := backdrop.AnimateTo("in", 1, arrive(motionPanel))
 		backdrop.Column().Justify(ui.Start).AlignItems(ui.Center).Padding(titleBarHeight, 0, 0, 0).Background(k.Shade(.32 * in))
 		r := px(t, 12)
 		panel.Width(min(w-px(t, 32), px(t, width))).MaxHeight(min(h-titleBarHeight-px(t, 16), px(t, 640))).Radius(0, 0, r, r).Background(k.PopWindow).Label(title).

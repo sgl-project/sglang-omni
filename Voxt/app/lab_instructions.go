@@ -52,7 +52,7 @@ func labInstructions(c *ui.Context, state *labTestViewState, form *llmDebugUI, l
 			return
 		}
 		full := groupCard(c.Key("lab-full-text")).Padding(px(t, sp3), px(t, 14)).Gap(px(t, sp3)).Margin(px(t, 2), 0, 0, 0).
-			Transition(ui.ElementTransition{Duration: 150 * time.Millisecond, Enter: &ui.Motion{}})
+			Transition(comes(motionQuick, ui.Motion{}))
 		full.Children(func() {
 			for i := range state.Layers {
 				layer := &state.Layers[i]
@@ -125,7 +125,7 @@ func labLayer(c *ui.Context, n int, layer *labLayerViewState, flash bool, open, 
 		if hovered || eye.FocusVisible() || layer.Skipped {
 			shown = 1
 		}
-		eye.Opacity(eye.Animate("shown", shown, hoverFade))
+		eye.Opacity(eye.Animate("shown", shown, motionQuick))
 		if eye.Clicked() {
 			skip()
 		}

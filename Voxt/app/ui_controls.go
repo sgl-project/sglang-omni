@@ -5,7 +5,6 @@ package main
 
 import (
 	"runtime"
-	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -42,12 +41,18 @@ func toggle(c *ui.Context, on *bool) ui.Element {
 	if *on {
 		target = 1
 	}
-	at := sw.Animate("knob", target, 180*time.Millisecond)
+	at := sw.AnimateTo("knob", target, arrive(motionBase))
+	held := float32(0)
+	if sw.Pressed() {
+		held = 1
+	}
+	held = sw.AnimateTo("held", held, arrive(motionQuick))
 	sw.Background(k.Ink(.16).Mix(k.Accent, at))
 	return sw.Draw(func(p *ui.Painter, r ui.Rect) {
 		in := px(t, 2)
 		d := r.H - 2*in
-		knob := ui.Rect{X: r.X + in + at*(r.W-r.H), Y: r.Y + in, W: d, H: d}
+		w := d * (1 + held*4/18) // held down, the knob stretches
+		knob := ui.Rect{X: r.X + in + at*(r.W-2*in-w), Y: r.Y + in, W: w, H: d}
 		p.Shadow(knob, d/2, 0, 1, 2, 0, k.Shade(.35))
 		p.Fill(knob, ui.RGB(255, 255, 255), d/2)
 	})
@@ -118,22 +123,23 @@ func tabs(c *ui.Context, key, label string, at *int, names ...string) bool {
 	t := c.Theme()
 	k := tok(t)
 	was := *at
-	ui.Row(c.Key(key)).Gap(px(t, 2)).Role(ui.RoleTabList).Label(label).Shrink(0).Children(func() {
+	var pills []ui.Element
+	row := ui.Row(c.Key(key)).Gap(px(t, 2)).Role(ui.RoleTabList).Label(label).Shrink(0)
+	row.Children(func() {
 		for i, name := range names {
 			tab := ui.ButtonBase(c.Key(i)).Height(px(t, 22)).Padding(0, px(t, 10)).Radius(px(t, radiusControl)).Role(ui.RoleTab).Selected(*at == i).Label(name)
 			color := k.Text70
-			if *at == i {
-				tab.Background(k.Pressed)
-				color = k.Ink(1)
-			} else if tab.Hovered() {
+			if *at == i || tab.Hovered() {
 				color = k.Ink(1)
 			}
+			pills = append(pills, tab)
 			tab.Children(func() { ui.Text(c, name).FontSize(px(t, 12.5)).TextColor(color).SingleLine() })
 			if tab.Clicked() {
 				*at = i
 			}
 		}
 	})
+	slidingFace(row, pills, *at, func(p *ui.Painter, r ui.Rect) { p.Fill(r, k.Pressed, px(t, radiusControl)) })
 	return *at != was
 }
 

@@ -223,7 +223,7 @@ func boxLastSlot(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 			actions.send()
 		}
 	default:
-		if cardGreen(c.Key("box-send"), i18n.T("Send"), state.CanSend, "⌘↵", true) {
+		if cardGreen(c.Key("box-send"), i18n.T("Send"), state.CanSend, "⌘↵", true, false) {
 			actions.textChanged(local.text)
 			actions.send()
 		}
@@ -409,9 +409,7 @@ func boxModeIcon(c *ui.Context, canSwitch bool, switchMode func()) {
 func boxMenuButton(c *ui.Context, key, label string, icon icons.Icon) ui.Element {
 	k := tok(c.Theme())
 	button := ui.ButtonBase(c.Key(key)).Size(layout.CardBtn, layout.CardBtn).Radius(vRadiusControl).Center().Shrink(0).Label(label).Tooltip(label)
-	if button.Hovered() {
-		button.Background(k.Fill)
-	}
+	buttonFace(button, ui.Color{}, k.Fill, k.Pressed)
 	return button.Children(func() {
 		ui.Icon(c, icon.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(k.Text70)
 	})

@@ -34,6 +34,8 @@ type overlayState struct {
 		area         mygo.Rectangle
 		cardHover    bool // the pointer is over the answer card: its letter keys bind
 		pointerWatch bool // cardHovered looks again where a still pointer is (watchCardPointer)
+		keyWatch     bool // lookCardKeys looks at ⌘ again soon; down since commandAt
+		commandAt    time.Time
 		resize       cardResize
 		long         longResults // which results are long (session_overlay_long.go)
 		style        mygo.VibrancyStyle
@@ -58,6 +60,7 @@ type overlayState struct {
 
 // langMenuState owns the native language or thinking menu window.
 type langMenuState struct {
+	last  sessionMenuViewState // what it showed, for its way out
 	win   *mygo.Window
 	shown bool
 	frame mygo.Rectangle
@@ -238,6 +241,8 @@ func (a *app) overlaySync() {
 	a.ov.shown, a.ov.ui.face.foldAt = true, time.Time{}
 	a.ov.fade++
 	a.ov.visible = true
+	_, a.ov.ui.face.up = a.voiceAnchor(a.ov.area)
+	a.watchCardKeys()
 	if a.ov.epoch.IsZero() {
 		a.ov.epoch = time.Now()
 	}
@@ -335,12 +340,23 @@ func (a *app) revealOverlay() {
 	if a.ov.win == nil || !a.ov.shown {
 		return
 	}
+	if !fade && a.ov.mode == ovRecording && a.overlayMotion() {
+		a.ov.ui.pillAt = time.Now()
+		a.ov.win.Invalidate()
+		a.fadeInOverlay(motionBase)
+		return
+	}
 	if !fade {
 		a.ov.win.SetOpacity(1)
 		return
 	}
-	a.fadeSteps(panelFade, func(part float64) {
-		if a.ov.win != nil && a.ov.shown {
+	a.fadeInOverlay(panelFade)
+}
+
+func (a *app) fadeInOverlay(d time.Duration) {
+	sequence := a.ov.fade
+	a.fadeSteps(d, func(part float64) {
+		if a.ov.win != nil && a.ov.shown && a.ov.fade == sequence {
 			a.ov.win.SetOpacity(part)
 		}
 	})

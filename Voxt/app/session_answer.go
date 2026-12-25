@@ -366,8 +366,10 @@ func (a *app) cardSessionLive() bool {
 	return a.answer.open && s.State.Live() && !s.Try && (a.followUp != "" && a.followUp == a.answer.id || s.ID == a.answer.redo || s.ID == a.answer.id)
 }
 
-// copyMark is how long Copy shows its mark (Voxt's).
-const copyMark = 2 * time.Second
+// cardTranslates says the card's language can be picked now.
+func (a *app) cardTranslates() bool {
+	return a.answer.open && a.answer.kind == store.KindTranslate && a.answer.problem == nil && !a.cardSessionLive()
+}
 
 // insertAnswer inserts the card's text where the user is typing: the
 // app the session started in (the user chose to, so any focused element
@@ -408,6 +410,9 @@ func (a *app) insertAnswer() {
 				a.setDelivery(card.id, "insert", into)
 				a.closeAnswer()
 				a.noticeMoved(into, card.target, a.answer.open)
+				if landing, ok := res.Landing(); ok {
+					a.flashInserted(landing.App.PID, landing.At, card.text)
+				}
 				return
 			}
 			if card.replace && slices.Contains(selectionGone, res.Reason) {
@@ -415,10 +420,12 @@ func (a *app) insertAnswer() {
 				a.markCopied()
 				a.answer.msg = i18n.T("The selection has changed. Copied.")
 				a.overlaySync()
+				a.boxSync()
 				return
 			}
 			a.answer.msg = uitext.DeliveryText(res, card.target)
 			a.overlaySync()
+			a.boxSync()
 		})
 	})
 }

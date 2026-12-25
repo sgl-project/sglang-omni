@@ -25,8 +25,10 @@ func cardIconButton(context *ui.Context, label, tip string, icon icons.Icon, ena
 	case !enabled:
 		ink = ink.Alpha(0.4)
 	case button.Hovered():
-		button.Background(k.Fill)
 		ink = k.Ink(1)
+	}
+	if enabled {
+		buttonFace(button, ui.Color{}, k.Fill, k.Pressed)
 	}
 	return button.Children(func() {
 		ui.Icon(context, icon.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(ink)
@@ -42,11 +44,7 @@ func cardPrimary(context *ui.Context, label string, enabled bool) bool {
 	}
 	theme := context.Theme()
 	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label)
-	fill := theme.Accent
-	if button.Hovered() {
-		fill = theme.AccentHover
-	}
-	button.Background(fill).Border(1, fill)
+	buttonFace(button, theme.Accent, theme.AccentHover, theme.AccentPressed).Border(1, ui.Color{})
 	return button.Children(func() {
 		cardLabel(context, label, theme.AccentText).SingleLine()
 	}).Clicked()
@@ -60,14 +58,14 @@ func cardCapsule(context *ui.Context, label string, enabled bool) bool {
 
 func cardCapsuleWithIcon(context *ui.Context, label string, enabled bool, icon *icons.Icon) bool {
 	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label).Disabled(!enabled)
-	background, alpha := ovInk(context, 0.10), float32(0.88)
-	switch {
-	case !enabled:
-		background, alpha = ovInk(context, 0.04), 0.4*0.88
-	case button.Hovered():
-		background = ovInk(context, 0.14)
+	alpha := float32(0.88)
+	if enabled {
+		buttonFace(button, ovInk(context, 0.10), ovInk(context, 0.14), ovInk(context, 0.20))
+	} else {
+		button.Background(ovInk(context, 0.04))
+		alpha *= 0.4
 	}
-	button.Background(background).Border(layout.Border, ui.Color{})
+	button.Border(layout.Border, ui.Color{})
 	return button.Children(func() {
 		ink := ovInk(context, alpha)
 		if icon != nil {
@@ -88,7 +86,8 @@ func cardLanguage(context *ui.Context, card *sessionCardViewState, actions sessi
 	if !card.CanLanguage && !card.Busy {
 		alpha = 0.6
 	}
-	if cardMenuCapsule(context, button, card.LanguageLabel, open, open && !top, card.CanLanguage, alpha).Clicked() {
+	tooltip(context, button, withKeys(i18n.T("Translate into"), "L"))
+	if cardMenuCapsule(context, button, card.LanguageLabel, open, open && !top, card.CanLanguage, alpha, local.Card.keys && card.CanLanguage).Clicked() {
 		actions.toggleLangMenu()
 	}
 }
@@ -96,7 +95,7 @@ func cardLanguage(context *ui.Context, card *sessionCardViewState, actions sessi
 // cardMenuCapsule is a card's menu button, in button (a ButtonBase): the answer
 // card's language and the meeting card's mode look alike. up: its menu is
 // open below it.
-func cardMenuCapsule(c *ui.Context, button ui.Element, label string, open, up, enabled bool, alpha float32) ui.Element {
+func cardMenuCapsule(c *ui.Context, button ui.Element, label string, open, up, enabled bool, alpha float32, keys bool) ui.Element {
 	background := ovInk(c, 0.10)
 	if open || enabled && button.Hovered() {
 		background = ovInk(c, 0.14)
@@ -111,5 +110,6 @@ func cardMenuCapsule(c *ui.Context, button ui.Element, label string, open, up, e
 			cardLabel(c, label, ovInk(c, 0.88*alpha)).SingleLine().Ellipsis("…").MaxWidth(layout.CardLangMaxW).MinWidth(0)
 			ui.Icon(c, chevron.Bold).Size(10, 10).TextColor(ovInk(c, 0.50*alpha)).Shrink(0)
 		})
+		cardKeyCap(c, keys, "L")
 	})
 }

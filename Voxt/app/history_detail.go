@@ -69,8 +69,8 @@ func historyButtons(c *ui.Context, state *historyDetailViewState, actions histor
 		return
 	}
 	ui.Row(c.Key("hist-detail-buttons")).Wrap().Gap(px(t, 6)).AlignItems(ui.Center).Children(func() {
-		if state.Failed == "" && state.CopyText != "" && ui.Button(c.Key("copy"), i18n.T("Copy")).Clicked() {
-			actions.copyHistoryText(state.CopyText)
+		if state.Failed == "" && state.CopyText != "" {
+			copyWordButton(c, ui.Button(c.Key("copy"), "").Label(i18n.T("Copy")), func() { actions.copyHistoryText(state.CopyText) })
 		}
 		if state.RetryButton == "" {
 			return
@@ -130,12 +130,9 @@ func detailBlock(c *ui.Context, key, name, copyLabel string, copyText, body func
 			}
 			body()
 		})
-		b := iconButtonSized(c.Key("copy"), icons.LineCopy, copyLabel, 22, 13)
+		b := copyIconButton(c.Key("copy"), copyLabel, 22, 13, copyText)
 		if !block.Hovered() && !b.Focused() {
 			b.Opacity(0)
-		}
-		if b.Clicked() {
-			copyText()
 		}
 	})
 }

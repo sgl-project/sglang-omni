@@ -211,6 +211,12 @@ func (a *app) addWordFromHistory() {
 	a.openDictionaryTerm("")
 }
 
+// addWordFromCard is the same from a result's card, over another app.
+func (a *app) addWordFromCard() {
+	a.openWindow()
+	a.addWordFromHistory()
+}
+
 func (a *app) openHistoryDetail(id string) { a.histUI.sel = id }
 func (a *app) closeHistoryDetail()         { a.histUI.sel = "" }
 
@@ -248,9 +254,7 @@ func (a *app) copyHistoryText(text string) {
 	}
 	if err != nil {
 		a.toast(i18n.T("Could not copy: %v", err))
-		return
 	}
-	a.toast(i18n.T("Copied"))
 }
 
 func (a *app) historyEntryByID(id string) (store.Entry, bool) {

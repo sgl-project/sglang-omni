@@ -49,9 +49,9 @@ func TestSessionCardBuilderLocaleRedoAndActions(t *testing.T) {
 	if english.CopyTooltip != "Copy" || english.FollowTooltip != "Ask about this" {
 		t.Errorf("action labels: %+v", english)
 	}
-	input.CopyKey, input.InsertKey = true, true
+	input.CopyKey, input.InsertKey, input.FollowKeys = true, true, "R"
 	english = buildSessionCardViewState(i18n.NewTranslator("en"), input)
-	if english.MainKey != "↵" || english.CopyTooltip != withKeys("Copy", "C") {
+	if english.MainKey != "↵" || english.CopyTooltip != withKeys("Copy", "C") || english.FollowTooltip != withKeys("Ask about this", "R") {
 		t.Errorf("card key labels: %+v", english)
 	}
 	chinese = buildSessionCardViewState(i18n.NewTranslator("zh-Hans"), input)

@@ -169,12 +169,17 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					inset := float32(layout.CardBtn-layout.CardBtnIcon) / 2
 					ui.Row(context).Height(layout.CardBtn).Shrink(0).Margin(-14, 0, 0, -inset).Children(func() {
 						card := state.Card
-						icon := icons.Copy
-						if card.Copied {
-							icon = icons.CopyCheck
-						}
-						if voiceIconButton(context.Key("box-copy"), cardCopyLabel(card), card.CopyTooltip, icon, true) {
+						if voiceCopyButton(context.Key("box-copy"), card, false) {
 							actions.card.copyAnswer()
+						}
+						if card.CanInsert && !card.ReadOnly {
+							label := i18n.T("Insert")
+							if card.Replace {
+								label = i18n.T("Replace")
+							}
+							if voiceIconButton(context.Key("box-insert"), label, label, icons.LineInsert, true) {
+								actions.card.insertAnswer()
+							}
 						}
 					})
 				}

@@ -8,13 +8,14 @@ import (
 const (
 	// tooltipDelay is how long the pointer rests on an element before its
 	// tip shows, and tooltipWarm how soon after a tip goes another shows at
-	// once, as the pointer moves along a toolbar: Base UI's.
+	// once, as the pointer moves along a toolbar.
 	tooltipDelay = 600 * time.Millisecond
-	tooltipWarm  = 400 * time.Millisecond
+	tooltipWarm  = time.Second
 	// tooltipFade is how long Tooltip's tip takes to fade in, rising
-	// tooltipRise DIPs.
-	tooltipFade = 180 * time.Millisecond
-	tooltipRise = 4
+	// tooltipRise DIPs, and tooltipGone to go.
+	tooltipFade = 160 * time.Millisecond
+	tooltipGone = 120 * time.Millisecond
+	tooltipRise = 3
 )
 
 // tooltips is which element's tip shows, which the frame decides once
@@ -40,7 +41,7 @@ type tooltips struct {
 // TooltipBase shows a tip without a look by anchor: fn styles the tip and
 // builds its content. It shows once the pointer has rested on anchor for
 // 0.6 seconds, at once as anchor gets the keyboard focus from the
-// keyboard, and at once too within 0.4 seconds of another tip going, as
+// keyboard, and at once too within a second of another tip going, as
 // the pointer moves along a toolbar. It goes as the pointer leaves anchor
 // or presses it, and with Escape, until the pointer comes back or the
 // focus does. Over elements inside one another, the innermost one's tip
@@ -117,13 +118,16 @@ func (e *node) Tooltip(s string) *node {
 		}
 		tip.Children(func() { coreText(c, s) })
 		tip.AttachTo(e, AnchorTop, AnchorBottom).Margin(0, 0, t.Space(1.5), 0)
-		if tip.hasState() && tip.st.born == c.rt.frame {
-			tip.Jump("tip", 0)
-		}
-		in := tip.AnimateTo("tip", 1, Animation{Duration: tooltipFade, Ease: EaseOut})
-		tip.Opacity(in).Transform(Translation(0, (1-in)*tooltipRise))
+		tip.Transition(TooltipTransition())
 	})
 	return e
+}
+
+// TooltipTransition is how Tooltip's tip comes and goes, for a tip of
+// TooltipBase to do the same.
+func TooltipTransition() ElementTransition {
+	return ElementTransition{Duration: tooltipFade, Ease: easeArrive, Colors: true, Enter: &Motion{Y: tooltipRise}, Exit: &Motion{},
+		ExitAnimation: &Animation{Duration: tooltipGone, Ease: easeLeave}}
 }
 
 // showTooltip returns the element whose tip shows in the frame, deciding it

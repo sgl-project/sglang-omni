@@ -44,10 +44,11 @@ type meetingsActions interface {
 type meetingOverlayActions interface {
 	meetingPauseResume()
 	requestMeetingFinish()
-	meetingSetModeID(id string)
 	meetingSetTargetID(languageCode string) // "": not translated
 	toggleMeetingMenu(menu meetingMenu)
 	chooseMeetingMore(id string)
+	pickMeetingIntro(mode string)
+	closeMeetingIntro()
 	setMeetingOverlayCollapsed(collapsed bool)
 	meetingCardPointer(over bool)
 	answerMeetingCard(question string, yes bool)
@@ -65,9 +66,10 @@ type meetingOverlayAfterFrame struct{ a *app }
 
 func (o meetingOverlayAfterFrame) meetingPauseResume()   { o.a.post(o.a.meetingPauseResume) }
 func (o meetingOverlayAfterFrame) requestMeetingFinish() { o.a.post(o.a.requestMeetingFinish) }
-func (o meetingOverlayAfterFrame) meetingSetModeID(id string) {
-	o.a.post(func() { o.a.meetingSetModeID(id) })
+func (o meetingOverlayAfterFrame) pickMeetingIntro(mode string) {
+	o.a.post(func() { o.a.pickMeetingIntro(mode) })
 }
+func (o meetingOverlayAfterFrame) closeMeetingIntro() { o.a.post(o.a.closeMeetingIntro) }
 func (o meetingOverlayAfterFrame) meetingSetTargetID(code string) {
 	o.a.post(func() { o.a.meetingSetTargetID(code) })
 }

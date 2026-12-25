@@ -40,6 +40,8 @@ type Meeting struct {
 	PresentationSeconds int    `json:"presentationSeconds,omitempty"` // a caption phrase's maximum length, s (0: 3); captions only
 	// Collapsed folds the meeting card into a pill.
 	Collapsed bool `json:"collapsed,omitempty"`
+	// IntroSeen: the first meeting's card has introduced the three modes.
+	IntroSeen bool `json:"introSeen,omitempty"`
 	// CardAt is the card's bottom right corner on the screen, where the user
 	// dragged it; nil: the bottom right of the screen.
 	CardAt *CardPoint `json:"cardAt,omitempty"`

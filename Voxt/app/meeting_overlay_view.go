@@ -49,7 +49,7 @@ const (
 	meetingMenuHintRowH = 45
 	meetingMenuRuleH    = 1 + 2*meetingMenuPad
 	meetingMenuGap      = 2 // between the menu and the card
-	meetingMenuMaxH     = 320
+	meetingMenuMaxH     = 420
 	meetingMenuMaxW     = 360
 	meetingMenuIconW    = 16 + 8
 )
@@ -68,7 +68,6 @@ type meetingMenu int
 
 const (
 	meetingMenuNone meetingMenu = iota
-	meetingMenuMode
 	meetingMenuMore
 	meetingMenuTarget // the language each line is translated into
 )
@@ -83,6 +82,17 @@ type meetingOverlayModel struct {
 	MemoLines     bool // a voice memo shows what was just said
 	NoticeH       int
 	MenuW, MenuH  int
+	// ContentW and ContentH are the face's once it is there; Moving: it is on
+	// its way, FaceW by FaceH the room it has.
+	ContentW, ContentH int
+	Moving             bool
+}
+
+// window is the model with its window around the face and the menu.
+func (m meetingOverlayModel) window() meetingOverlayModel {
+	m.Width = max(m.FaceW, m.MenuW+meetingCardPadX) + 2*layout.Pad
+	m.Height = m.FaceH + m.MenuH + 2*layout.Pad
+	return m
 }
 
 // textLines is how many lines s takes at width.
@@ -114,6 +124,8 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, 
 	switch {
 	case state.Question != nil:
 		body = meetingCardTitleH + 2 + meetingCardSubH + meetingCardAskGap + meetingCardBtnH + 12
+	case state.Intro:
+		body = meetingIntroH
 	case state.Saved:
 		body = meetingCardBtnH + 12
 	case model.MemoLines:
@@ -148,16 +160,15 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, 
 	}
 	model.FaceH = min(meetingCardRowH+int(math.Ceil(float64(body))), meetingCardMaxH)
 	model.MenuW, model.MenuH = meetingMenuSize(state, menu)
-	model.Width = max(model.FaceW, model.MenuW+meetingCardPadX) + 2*layout.Pad
-	model.Height = model.FaceH + model.MenuH + 2*layout.Pad
-	return model
+	model.ContentW, model.ContentH = model.FaceW, model.FaceH
+	return model.window()
 }
 
 // meetingPillWidth is a pill's: the dot, the time and the mode's icon or a
 // voice memo's waveform, and its controls when over.
 func meetingPillWidth(state meetingOverlayViewState, over bool) int {
 	elapsed, _ := ui.ShapeText(state.ElapsedText, ui.Font{Size: layout.CardRowSize, Weight: 600, Features: "tnum"}, 0).Size()
-	width := meetingCardPadX + 8 + meetingCardRowGap + int(math.Ceil(float64(elapsed))) + 2 + meetingCardRowGap
+	width := meetingCardPadX + meetingStatDotW + meetingStatGap + int(math.Ceil(float64(elapsed))) + meetingStatPadX + meetingCardRowGap
 	if state.Shape == meetingShapeMemo {
 		width += meetingWaveW
 	} else {
@@ -170,15 +181,11 @@ func meetingPillWidth(state meetingOverlayViewState, over bool) int {
 	if !over {
 		return width + meetingCardPadX
 	}
-	buttons := 3 // Expand or the mode, End, More
-	if !state.Starting {
-		buttons++ // Pause
+	buttons := 2 // End, More
+	if state.CanFold {
+		buttons++
 	}
-	width += meetingCardRowGap + buttons*(meetingCardRowGap+meetingCardIconW) + 8
-	if state.Shape == meetingShapeMemo {
-		width += 12 // the mode's chevron
-	}
-	return width
+	return width + meetingCardRowGap + buttons*(meetingCardRowGap+meetingCardIconW) + 8
 }
 
 func meetingMemoHeight(state meetingOverlayViewState, width float32) float32 {
@@ -213,11 +220,6 @@ func meetingLinesHeight(state meetingOverlayViewState, width float32) float32 {
 func meetingMenuSize(state meetingOverlayViewState, menu meetingMenu) (width, height int) {
 	labels, hints := []string{}, []string{}
 	switch menu {
-	case meetingMenuMode:
-		width, height = 280, len(state.Modes)*meetingMenuHintRowH
-		for _, option := range state.Modes {
-			hints = append(hints, option.Hint)
-		}
 	case meetingMenuTarget:
 		width, height = 190, len(state.Targets)*meetingMenuRowH
 		for _, option := range state.Targets {
@@ -227,9 +229,15 @@ func meetingMenuSize(state meetingOverlayViewState, menu meetingMenu) (width, he
 			}
 		}
 	case meetingMenuMore:
-		width, height = 210, len(state.MoreItems)*meetingMenuRowH
+		width = 210
 		for _, option := range state.MoreItems {
 			labels = append(labels, option.Label)
+			if option.Hint != "" {
+				hints = append(hints, option.Hint)
+				height += meetingMenuHintRowH
+			} else {
+				height += meetingMenuRowH
+			}
 			if option.Rule {
 				height += meetingMenuRuleH
 			}
@@ -246,6 +254,20 @@ func meetingMenuSize(state meetingOverlayViewState, menu meetingMenu) (width, he
 	fit(labels, 13, 0)
 	fit(hints, layout.MeetingMenuHint, meetingMenuIconW)
 	return min(width, meetingMenuMaxW), min(height+2*meetingMenuPad, meetingMenuMaxH) + meetingMenuGap
+}
+
+// meetingMenuOrigin is where along a menu's width its button is, 0 to 1: the
+// menu grows from there. The buttons end at the menu's right edge.
+func meetingMenuOrigin(state meetingOverlayViewState, menu meetingMenu, width int) float32 {
+	button := meetingCardIconW + meetingCardRowGap
+	from := meetingCardIconW / 2 // ⋯
+	if state.CanFold {
+		from += button
+	}
+	if menu == meetingMenuTarget {
+		from += 2 * button // past End
+	}
+	return max(0, 1-float32(from)/float32(max(width, 1)))
 }
 
 // meetingCardHome is where the card first shows: at the bottom right, over

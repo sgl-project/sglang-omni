@@ -132,6 +132,7 @@ func coreSegmentedBase(c *context, selected *int, n int) segmentedParts {
 func (p segmentedParts) Segment(i int) *node {
 	s := coreRadioBase(p.c, p.selected, i).Center()
 	s.segment = true
+	s.pressable()
 	s.afterInput(func() {
 		if s.Changed() {
 			p.Track.st.markChanged()

@@ -245,8 +245,8 @@ func historyRow(c *ui.Context, state *historyRowViewState, query string, at int,
 			if rowButton(c.Key("retry"), i18n.T("Retry")).Label(i18n.T("Retry “%s”", state.Title)).Disabled(state.Retry.Disabled).Clicked() {
 				actions.retryHistoryEntry(state.ID)
 			}
-		} else if state.CopyText != "" && rowButton(c.Key("copy"), i18n.T("Copy")).Label(i18n.T("Copy “%s”", state.Title)).Clicked() {
-			actions.copyHistoryText(state.CopyText)
+		} else if state.CopyText != "" {
+			copyWordButton(c, rowButton(c.Key("copy"), "").Label(i18n.T("Copy “%s”", state.Title)), func() { actions.copyHistoryText(state.CopyText) })
 		}
 	})
 }

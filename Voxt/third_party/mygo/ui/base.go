@@ -25,6 +25,7 @@ import "fmt"
 func coreButtonBase(c *context) *node {
 	b := coreRow(c).Center().Focusable().Shrink(0)
 	b.flags |= flagClickable | flagHover
+	b.pressable()
 	return b
 }
 

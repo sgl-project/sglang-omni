@@ -380,6 +380,11 @@ func (c *context) AnimationFrame() { c.rt.animating = true }
 // towards a target, go on as they were: Seek a Timeline to jump it.
 func (c *context) DisableAnimations() { c.rt.instantFrame = c.rt.frame }
 
+// ReduceMotion shows the frame as while the desktop asks for less motion
+// (Preferences.ReduceMotion), for an app with a setting of its own for it:
+// call it in every frame, before building what animates.
+func (c *context) ReduceMotion() { c.rt.stillFrame = c.rt.frame }
+
 // instant reports whether this frame shows changes at once
 // (DisableAnimations).
 func (rt *engine) instant() bool { return rt.instantFrame == rt.frame && rt.frame != 0 }

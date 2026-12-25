@@ -34,9 +34,8 @@
       "heard": true,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false,
-      "skip_ready": true,
+      "slow": true,
       "cancel_tip": "Cancel Esc"
     }
   },

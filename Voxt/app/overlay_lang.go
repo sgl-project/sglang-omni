@@ -68,7 +68,9 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 	defer context.Root().Background(ui.Transparent)
 	k := tok(context.Theme())
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
-		ui.Column(context.Key("ov-lang-face")).Fill().Radius(ovLangRadius).Background(k.Pop).Border(layout.Border, ui.Color{}).
+		face := ui.Column(context.Key("ov-lang-face"))
+		local.langMotion.apply(context, face)
+		face.Fill().Radius(ovLangRadius).Background(k.Pop).Border(layout.Border, ui.Color{}).
 			Shadow(0, 0, 0, hairline, k.PopLine).Shadow(0, layout.ShadowY, layout.ShadowBlur, 0, k.Shade(.5)).
 			Label(state.Label).Children(func() {
 			ui.Scroll(context.Key("ov-lang-scroll")).Fill().TrackScroll(&local.langScroll).Children(func() {
@@ -80,6 +82,8 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 								switch option.Label {
 								case i18n.T("Save as note"):
 									actions.saveAnswerNote()
+								case i18n.T("Add a word to Dictionary…"):
+									actions.addWordFromCard()
 								case i18n.T("Thinking level"):
 									actions.toggleThinkMenu()
 								case i18n.T("Hand to DeepSeek Harness"):

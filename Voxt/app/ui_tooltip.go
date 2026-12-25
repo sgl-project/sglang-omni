@@ -3,7 +3,6 @@ package main
 import (
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -47,7 +46,7 @@ func tooltip(c *ui.Context, e ui.Element, tip string) ui.Element {
 	ui.TooltipBase(c, e, func(box ui.Element) { // MyGo's look (Element.Tooltip)
 		box.Padding(t.Space(1.25), t.Space(2)).Radius(t.Space(1.25)).Background(fill).FontSize(t.FontSize-1).
 			Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, .2)).AttachTo(e, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, t.Space(1.5), 0).
-			Transition(ui.ElementTransition{Duration: 120 * time.Millisecond, Enter: &ui.Motion{}})
+			Transition(ui.TooltipTransition())
 		box.Children(func() {
 			ui.RichText(c, ui.Span{Text: name + keyGap, Color: ink}, ui.Span{Text: keys, Color: ink.Alpha(.6)}).SingleLine()
 		})

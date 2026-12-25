@@ -37,6 +37,21 @@ func Frontmost() App { return frontmost() }
 // (NSEvent.pressedMouseButtons); false off macOS.
 func MouseButtonDown() bool { return mouseButtonDown() }
 
+// CommandDown reports whether ⌘ is held down, in any app
+// (NSEvent.modifierFlags); false off macOS.
+func CommandDown() bool { return commandDown() }
+
+// AlignmentTick is the light tap of a Force Touch trackpad as what is
+// dragged lines up (NSHapticFeedbackManager); nothing without one, or off
+// macOS. Main thread.
+func AlignmentTick() { alignmentTick() }
+
+// TextFrame is where text, at UTF-16 offset at of the element with the
+// keyboard focus in the app pid, is on the screen (origin at the primary
+// display's top left). False where the app does not tell, or has another
+// text there. It asks the app: not on the main thread.
+func TextFrame(pid, at int, text string) (WindowFrame, bool) { return textFrame(pid, at, text) }
+
 // WindowNumber is the window server's number of the NSWindow at handle
 // (mygo.Window.NativeHandle), as screencapture -l takes it; 0 off macOS.
 // Main thread.

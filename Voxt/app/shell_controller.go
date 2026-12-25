@@ -78,6 +78,7 @@ type shellState struct {
 	navState      // shell_nav_controller.go
 	commandsState // shell_commands_controller.go
 	shellUI       shellLocalUI
+	typing        bool // a text field of the window had the focus in the last frame
 	// shellViewModel is the frame's aggregate, reused between frames
 	// (shellModel).
 	shellViewModel shellViewState
@@ -325,8 +326,8 @@ func (a *app) shellModel(now time.Time) *shellViewState {
 		Theme: a.prefs.Appearance.Theme, Scale: a.prefs.Appearance.Scale,
 		AccentPalette: a.prefs.Appearance.Palette,
 		Transparent:   a.prefs.Appearance.Theme == settings.ThemeTransparent,
-		Still:         a.win == nil || a.prefs.Appearance.ReduceMotion,
-		Toasts:        a.toasts, Undos: a.undos,
+		Still:         a.win == nil, ReduceMotion: a.prefs.Appearance.ReduceMotion,
+		Toasts: a.toasts, Undos: a.undos,
 		Nav: a.navModel(), Notices: a.noticesModel(),
 		Update:  a.sidebarUpdateModel(),
 		Palette: &a.paletteView, Sheet: &a.sheetView,
@@ -413,6 +414,10 @@ func (a *app) view(c *uiContext) {
 		a.legacyReportDialog(c)   // legacy_report.go
 	})
 	a.keysFrame() // key_recorder_controller.go
+	if focused := a.textFocused(); focused != a.typing {
+		a.typing = focused
+		a.syncHotkeys() // cardAwaitsReturn: Return is the field's
+	}
 }
 
 // syncNav makes the sidebar follow the router (Back, deep links, ⌘1…),

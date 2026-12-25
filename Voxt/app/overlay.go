@@ -40,6 +40,8 @@ type sessionOverlayLocalUI struct {
 	cardPreviews  []answerInputPreview
 	cardResizing  bool // a resize handle of the answer card is held
 	langScroll    ui.ScrollState
+	langMotion    menuMotion
+	pillAt        time.Time // when the recording's bar began to come; zero: at once
 	// mdCard and mdBubble are how the card's and its bubbles' Markdown
 	// renders (overlay_card_markdown.go).
 	mdCard, mdBubble markdown.Options
@@ -126,8 +128,8 @@ func sessionOverlayView(
 	switch {
 	case animation.Motion && (state.Mode == ovRecording || state.Mode == ovWorking || state.Mode == ovAnswer && state.Card != nil && (state.Card.Recording || state.Card.Busy && !state.Card.Conversation)):
 		context.After(layout.Tick)
-	case state.Mode == ovWorking && state.Pill.CanSkip && !state.Pill.SkipReady:
-		context.After(250 * time.Millisecond) // Use transcript shows after pillSkipAfter, with less motion too
+	case state.Mode == ovWorking && !state.Pill.Slow:
+		context.After(250 * time.Millisecond) // × shows after pillSlowAfter, with less motion too
 	}
 	look := pillLook{lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
@@ -147,7 +149,12 @@ func sessionOverlayView(
 			overlayNotice(context, state.Notice, layoutState.Radius, layoutState.Alpha, actions)
 		default:
 			local.Overlay.face.pillFor = state.SessionID // the card that comes next rises from here (sheetFace)
-			voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace)).Children(func() {
+			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha)
+			if since := context.Now().Sub(local.Overlay.pillAt); since < motionBase { // it floats in
+				context.After(frameTime)
+				face.Translate(0, pillRise*(1-easeOut(max(0, float32(since.Seconds()/motionBase.Seconds())))))
+			}
+			face.DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace)).Children(func() {
 				overlayPill(context, state, look, actions)
 			})
 		}

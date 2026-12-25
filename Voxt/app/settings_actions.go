@@ -7,9 +7,11 @@ type settingsGeneralActions interface {
 	addOtherLanguage(languageCode string)
 	removeOtherLanguage(languageCode string)
 	setMenuBar(on bool)
+	setRecordingSounds(on bool)
 	setDock(on bool)
 	setOpenAtLogin(on bool)
 	openOnboarding()
+	saveBundle()
 }
 
 type settingsAppearanceActions interface {
@@ -83,6 +85,7 @@ type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskCapsule(on bool)
+	setTaskAsk(on bool)
 	setTaskBackup(on bool)
 	showTaskBackups(versions bool)
 }

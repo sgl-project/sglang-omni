@@ -185,7 +185,9 @@ func homeRecent(c *ui.Context, state *homeViewState, actions homeActions) {
 						ui.Text(c, item.Meta).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55)).SingleLine().Ellipsis("…").MinWidth(0)
 					})
 				}, func() {
-					if ui.Button(c.Key("act"), label).Label(label + ": " + item.Meta).Clicked() {
+					if !open {
+						copyWordButton(c, ui.Button(c.Key("act"), "").Label(label+": "+item.Meta), act)
+					} else if ui.Button(c.Key("act"), label).Label(label + ": " + item.Meta).Clicked() {
 						act()
 					}
 				})

@@ -626,6 +626,7 @@ func corePopover(c *context, anchor *node, open *bool, fn func()) *node {
 func stylePanel(c *context, panel *node) {
 	t := c.theme
 	panel.Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius + 2)
+	panel.Transition(popupTransition()).TransformOrigin(0, 0)
 	if t.Panel.A > 0 {
 		panel.Background(t.Panel).Border(0.5, t.PanelBorder).Shadow(0, 12, 36, 0, t.PanelShadow)
 		return

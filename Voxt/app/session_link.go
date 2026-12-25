@@ -468,6 +468,7 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		a.showNotice(sessionNotice{text: i18n.T("Saved to Notes"), ok: true})
 	} else if s.Inserted && s.Landing != nil {
 		a.noticeMoved(s.Landing.App, s.Target, back)
+		a.flashInserted(s.Landing.App.PID, s.Landing.At, s.Result)
 	}
 	a.historyChanged()
 }

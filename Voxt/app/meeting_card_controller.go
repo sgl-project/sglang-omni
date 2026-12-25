@@ -5,6 +5,7 @@ package main
 
 import (
 	"cmp"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -99,17 +100,23 @@ func (a *app) meetingSwitch(s meeting.Snapshot, mode meeting.Mode, translate boo
 }
 
 // meetingSetTargetID translates each line into code, "" for none, from now
-// on and in the next meetings.
+// on and in the next meetings; meetingTargetAuto follows Translate's target.
 func (a *app) meetingSetTargetID(code string) {
 	a.meetOvUI.menu = meetingMenuNone
 	s := a.meetSnap
 	if a.meetMgr == nil || s.ID == "" {
 		return
 	}
-	if code != "" {
+	main := ""
+	switch code {
+	case "":
+	case meetingTargetAuto:
+		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = "" })
+		code, main = a.automaticMeetingTarget()
+	default:
 		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = code })
 	}
-	if err := a.meetMgr.SetTranslate(s.ID, code, ""); err != nil {
+	if err := a.meetMgr.SetTranslate(s.ID, code, main); err != nil {
 		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
 	} else if s.Mode == meeting.ModeMeeting {
 		a.saveMeetingTranslate(code != "")
@@ -119,6 +126,10 @@ func (a *app) meetingSetTargetID(code string) {
 
 func (a *app) chooseMeetingMore(id string) {
 	a.meetOvUI.menu = meetingMenuNone
+	if mode, ok := strings.CutPrefix(id, meetingMoreMode); ok {
+		a.meetingSetModeID(mode)
+		return
+	}
 	switch id {
 	case "only-translation":
 		a.updateSettings(func(s *settings.Settings) {
@@ -127,12 +138,9 @@ func (a *app) chooseMeetingMore(id string) {
 	case "move":
 		a.setMeetingCaptionsTop(!a.prefs.Features.Meeting.CaptionsTop)
 		return
-	case "fold":
-		a.setMeetingOverlayCollapsed(true)
-		return
 	case "copy":
 		a.copyLiveMeetingExport()
-		a.cardSays(i18n.T("Copied the transcript so far"))
+		a.meetOvUI.copied = time.Now()
 	case "context":
 		meetingID := a.meetSnap.ID
 		a.showMainWindow()
@@ -144,6 +152,44 @@ func (a *app) chooseMeetingMore(id string) {
 		a.meetOvUI.question = meetingAskDiscard
 	}
 	a.syncMeetingOverlay()
+}
+
+// pickMeetingIntro picks a mode in the first meeting's introduction, which
+// stays: Got it takes it.
+func (a *app) pickMeetingIntro(mode string) {
+	a.meetOvIntro.pick = meeting.Mode(mode)
+	a.syncMeetingOverlay()
+}
+
+// closeMeetingIntro ends the introduction, for good: the card takes the shape
+// of the mode picked.
+func (a *app) closeMeetingIntro() {
+	pick := a.meetOvIntro.pick
+	a.meetingIntroSeen()
+	if pick == "" || pick == a.meetSnap.Mode {
+		a.syncMeetingOverlay()
+		return
+	}
+	a.meetingSetModeID(string(pick))
+}
+
+func (a *app) meetingIntroSeen() {
+	a.meetOvIntro = meetingIntro{}
+	if !a.prefs.Features.Meeting.IntroSeen {
+		a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.IntroSeen = true })
+	}
+}
+
+// followMeetingIntro shows the introduction in the first meeting, and counts
+// it as seen once that ends. A talk being shown is no place for it: the
+// audience sees the card.
+func (a *app) followMeetingIntro(s meeting.Snapshot) {
+	switch recording := s.State == meeting.StateStarting || s.State == meeting.StateRecording || s.State == meeting.StatePaused; {
+	case !recording && a.meetOvIntro.id != "":
+		a.meetingIntroSeen()
+	case recording && a.meetOvIntro.id != s.ID && !a.prefs.Features.Meeting.IntroSeen && !s.Presenting && s.ID != "":
+		a.meetOvIntro = meetingIntro{id: s.ID, pick: s.Mode}
+	}
 }
 
 // allowMeetingSystemAudio opens the pane where macOS lets Voxt hear other apps.

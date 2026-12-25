@@ -1466,24 +1466,35 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 
 ### Presentation captions
 
-1. In Meetings, select a language model and a translation language. Click Start meeting, then choose Subtitles in the card's mode menu. Change the language with the translate button that shows when the pointer is over the card; the mode menu returns to Meeting.
+1. In Meetings, select a language model and a translation language. Click Start meeting, then choose Subtitles in the card's ⋯ menu. Change the language with the translate button that shows when the pointer is over the card; the mode menu returns to Meeting.
 2. With permission to record and send speech text to the selected model, turn on captions. Check the audience display itself. For screen sharing, check the Hide from screen sharing setting and share the screen containing the overlay.
 3. Speak for 15 minutes. Include pauses, a long sentence, names and numbers. Check that each edited line and its translation appear together, that earlier lines stay unchanged. Note delays and missing captions. The saved transcript is separate from the projected captions.
 4. Interrupt the model connection. Expect a warning, no raw text and no replay of old lines when service resumes. End the meeting, then start another one. No old caption should appear. Switch back to Meeting and check that normal live previews return.
 
 ### Meeting card shapes and offered captions
 
-1. Start a voice memo from Meetings on a new profile: a pill at the bottom right with a red dot, the time and a waveform that follows your voice. Point at it: it grows to the left and shows mode, pause, end and ⋯. Pause: the waveform is flat and the dot grey.
+1. Start a meeting from Meetings on a new profile: the card says “Voxt records in three ways”, with Meeting chosen, and goes on recording. Pick Voice memo: nothing changes yet. Click Got it: a pill at the bottom right with a red dot, the time and a waveform that follows your voice. Point at it: it grows to the left and shows end and ⋯. Point at the dot: it turns to the pause sign. Click it: the waveform is flat, the sign and the time are grey. End, start another: no introduction.
 2. Join a Zoom call and click Record: the card is Meeting, though the last one picked by hand was Voice memo. Others without a name show a coloured bar only. Name one in the meeting's details: the name shows on the card.
-3. Point at the card and choose ⋯ → Fold into a pill: a pill with the time and two people. End, start the next call: it is still folded.
-4. Present in Keynote in full screen: “Show live captions?” shows at the top right. Click Show captions: the strip is at the bottom, 24 points above the edge, and is seen in the recording of a shared screen with Hide from screen sharing on. A click on its words reaches the slide; a click on its buttons does not. ⋯ → Move to the top moves it there, where its menus open downward; restart Voxt and present again: still at the top.
+3. Point at the card and click Fold into a pill at the right: the card shrinks into a pill with the time and two people. End, start the next call: it is still folded.
+4. Present in Keynote in full screen: “Show live captions?” shows at the top right. Click Show captions: the strip is at the bottom, 24 points above the edge, and is seen in the recording of a shared screen with Hide from screen sharing on. A click on its words reaches the slide; a click on its buttons does not. ⋯ → Move to top moves it there, where its menus open downward; restart Voxt and present again: still at the top.
 5. Play a video in Chrome for a minute: no card.
+
+### Motion
+
+1. Press and hold a button, slide off it and let go: it shrinks at once and does nothing. Do the same on a switch and a segmented control.
+2. Dictate in TextEdit, Notes, a browser and Slack. The inserted text lights up once where the app says where it is, in the right place on a second display too; elsewhere nothing shows and nothing is wrong.
+3. With a result card open, hold ⌘ for a second: L, C, R and M show; let go: they are gone. Press ⌘C quickly in the app in front: it copies there and no key shows.
+4. Press Return on a card with Insert: the button goes down, then the card leaves.
+5. Speak a long instruction into Ask with the panel at the bottom of the screen, and with it at the top: the card grows line by line, its foot or its top still, with no flash.
+6. Drag the panel over the middle of the screen and against each edge with a Force Touch trackpad: one light tap each time.
+7. Fold and unfold the meeting card, open ⋯ and close it: the blur behind follows the card and no frame flashes.
+8. Turn on Reduce motion and go through 1, 4, 5 and 7 again: nothing scales or moves.
 
 ### Dictation that hears nothing
 
 1. Tap Transcribe's key for less than 0.3 s: the bar goes without a word, and History has nothing new.
-2. Hold it for two seconds without speaking: “Didn’t hear anything” in grey for 1.5 s, nothing in History. Repeat with AirPods and in a very quiet room: neither may say that the microphone is muted.
-3. Set the input volume to 0 in System Settings, or mute the microphone, and dictate: “Your microphone is muted” or “… is very quiet” with Sound settings…, for 6 s; a click opens Sound's Input.
+2. Hold it for two seconds without speaking. In near silence: “Didn’t hear anything” in grey for 1.5 s, nothing in History. With room noise: “Nothing came through”, and History keeps the recording. Repeat with AirPods and in a very quiet room: neither may say that the microphone is muted.
+3. Set the input volume to 0 in System Settings, or mute the microphone, and dictate: “Your microphone is muted” with Sound settings…, for 6 s; a click opens Sound's Input.
 4. Make a sound the model finds no words in (hum): “Nothing came through”, and History has it, with Retry.
 
 ### Meeting detection review follow-up

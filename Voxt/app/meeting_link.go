@@ -200,6 +200,7 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 		a.holdMeetingANE(s.State.Active())
 		a.syncCaptionOffer()
 	}
+	a.followMeetingIntro(s)
 	a.syncMicWatch()          // captions look for a presentation (meeting_detect.go)
 	a.followRecordedMeeting() // meeting_detect_end.go: quiet, a sound, or ended in Voxt
 	if s.State == meeting.StateAsking && s.Mistake && (prev.State != meeting.StateAsking || prev.ID != s.ID) {
@@ -248,9 +249,9 @@ func meetingModeFrom(pick meeting.Mode) meeting.Mode {
 }
 
 // startMeeting starts one by hand: in the mode the user last picked on the
-// card, a voice memo before the first pick, and a Meeting during a call.
+// card, a Meeting before the first pick and during a call.
 func (a *app) startMeeting() {
-	pick := cmp.Or(meeting.Mode(a.prefs.Features.Meeting.Mode), meeting.ModeRecording)
+	pick := cmp.Or(meeting.Mode(a.prefs.Features.Meeting.Mode), meeting.ModeMeeting)
 	if a.callAppName() != "" {
 		pick = meeting.ModeMeeting
 	}

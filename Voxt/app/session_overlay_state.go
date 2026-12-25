@@ -37,6 +37,7 @@ type sessionOverlayActions interface {
 	retryAnswer(language string)
 	answerToTask()
 	insertAnswer()
+	addWordFromCard() // opens Dictionary's Add a word
 	copyAnswer()
 	// editAnswer makes text the card's answer; editing: its field is open.
 	editAnswer(text string, editing bool)
@@ -105,18 +106,15 @@ type sessionPillViewState struct {
 	LiveText      string                `json:"live_text,omitempty"`
 	ElapsedText   string                `json:"elapsed_text"`
 	ThinkingLabel string                `json:"thinking_label,omitempty"`
-	SkipLabel     string                `json:"skip_label,omitempty"`
 	Levels        [session.Bars]float64 `json:"levels"`
 	LiveHint      bool                  `json:"live_hint,omitempty"`
 	LivePreview   bool                  `json:"live_preview,omitempty"` // LiveText is livePreview's: drawn dim
 	Heard         bool                  `json:"heard"`
 	Starting      bool                  `json:"starting"`
 	Waiting       string                `json:"waiting"`
-	CanSkip       bool                  `json:"can_skip"`
 	CanThink      bool                  `json:"can_think"`
-	// SkipReady: the work has run pillSkipAfter, so "Use transcript"
-	// shows (it is room in the row from the start, so nothing moves).
-	SkipReady bool `json:"skip_ready,omitempty"`
+	// Slow: the work has run pillSlowAfter, so × shows.
+	Slow bool `json:"slow,omitempty"`
 	// CancelTip is the × button's tooltip, with the cancel shortcut.
 	CancelTip string `json:"cancel_tip,omitempty"`
 }
@@ -205,8 +203,7 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 		Waiting:       string(snapshot.Waiting),
 		Heard:         !snapshot.HeardAt.IsZero(),
 		Starting:      snapshot.Waiting != session.WaitNone || snapshot.State == session.Reading,
-		CanSkip:       canSkip(snapshot, input.Mode),
-		SkipReady:     pillSkipReady(snapshot, now),
+		Slow:          pillSlow(snapshot, now),
 		Quote:         pillQuoteFor(translator, snapshot),
 		LangText:      input.LangText,
 		CancelTip:     input.CancelTip,
@@ -216,9 +213,6 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 	state.LiveText, state.LiveHint = pillLineFor(translator, snapshot, now)
 	noted := input.PillNoteText != "" && input.PillNoteID == snapshot.ID && snapshot.State == session.Recording
 	state.LivePreview = !state.LiveHint && !noted && livePreview(snapshot)
-	if state.CanSkip {
-		state.SkipLabel = translator.T("Use transcript")
-	}
 	if !state.CanThink {
 		state.ThinkingLabel = ""
 	}
@@ -260,12 +254,6 @@ func pillSessionFor(snapshot session.Snapshot, hideLiveText bool, noteID, noteTe
 		snapshot.Partial = noteText
 	}
 	return snapshot
-}
-
-// canSkip: the pill in mode offers Use transcript (session.Manager's
-// SkipLLM, #3821).
-func canSkip(snapshot session.Snapshot, mode overlayMode) bool {
-	return mode == ovWorking && snapshot.State == session.Composing && snapshot.CanSkip
 }
 
 // pillLineFor is the line under the pill's row: the live text, else (hint)
@@ -379,8 +367,8 @@ type sessionPillProjectionKey struct {
 	thinkingLabel, locale       string
 	mode                        overlayMode
 	hideLiveText, showTime      bool
-	canSkip, canThink, heard    bool
-	skipReady                   bool   // the work has run pillSkipAfter
+	canThink, heard             bool
+	slow                        bool   // the work has run pillSlowAfter
 	cancelTip                   string // the × button's tooltip
 	maxLen, uploadLen           time.Duration
 	elapsedSecond, lengthSecond int
@@ -463,8 +451,8 @@ func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now t
 		pillNoteID: input.PillNoteID, pillNoteText: input.PillNoteText,
 		thinkingLabel: input.ThinkingLabel, locale: locale, mode: input.Mode,
 		hideLiveText: input.HideLiveText, showTime: input.ShowTime,
-		canSkip: snapshot.CanSkip, canThink: input.CanThink, heard: !snapshot.HeardAt.IsZero(),
-		skipReady: pillSkipReady(snapshot, now), cancelTip: input.CancelTip,
+		canThink: input.CanThink, heard: !snapshot.HeardAt.IsZero(),
+		slow: pillSlow(snapshot, now), cancelTip: input.CancelTip,
 		maxLen: snapshot.MaxLen, uploadLen: snapshot.UploadLen,
 	}
 	if input.ShowTime {
@@ -531,9 +519,9 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 		key := sessionPillKeyFor(input, locale, now)
 		if !projection.pillReady || key != projection.pillKey {
 			next.Pill = buildSessionPillViewState(projection.translator, input, now)
-			grew := projection.pillReady && key.skipReady && !projection.pillKey.skipReady
+			grew := projection.pillReady && key.slow && !projection.pillKey.slow
 			projection.pillKey, projection.pillReady = key, true
-			if grew { // time alone brought "Use transcript" and ×: the window is still as wide as the word
+			if grew { // time alone brought ×: the window is still as wide as the word
 				a.post(a.overlaySync)
 			}
 		}

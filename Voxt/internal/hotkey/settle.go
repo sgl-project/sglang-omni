@@ -94,15 +94,15 @@ func TakenBy(f settings.Features, feature string, index int, c Chord) string {
 }
 
 // Settle takes keys two shortcuts have (settings from before they were
-// refused, or written by hand) from the later one, which gets its presets'
-// other keys if those are free (settled).
+// refused, or written by hand) from the later one, which is then not set:
+// its page asks for a key.
 func Settle(f *settings.Features) {
 	var seen []Chord
 	for _, feature := range bound {
 		for i := 0; i < len(HotkeysOf(*f, feature)); {
 			c, err := Parse(HotkeysOf(*f, feature)[i].Keys)
 			if err == nil && slices.ContainsFunc(seen, c.Overlaps) {
-				settled(f, feature, i)
+				SetKeys(f, feature, i, "")
 				continue
 			}
 			if err == nil {
@@ -110,19 +110,5 @@ func Settle(f *settings.Features) {
 			}
 			i++
 		}
-	}
-}
-
-// settled takes feature's i-th keys away. The two that Voxt's own presets
-// shared get what the presets give now: the note right Option where right
-// Command transcribes, Ask fn⌃ where it was the middle button's double click.
-func settled(f *settings.Features, feature string, i int) {
-	next := map[string]string{Note + settings.DefaultNote: settings.CommandNote, Rewrite + "Mouse3": "Fn+Control"}[feature+HotkeysOf(*f, feature)[i].Keys]
-	if c, err := Parse(next); err != nil || TakenBy(*f, feature, i, c) != "" {
-		next = ""
-	}
-	SetKeys(f, feature, i, next)
-	if next != "" {
-		SetTrigger(f, feature, i, settings.TriggerTap)
 	}
 }

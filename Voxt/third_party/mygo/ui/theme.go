@@ -1,6 +1,9 @@
 package ui
 
-import "runtime"
+import (
+	"runtime"
+	"time"
+)
 
 // Theme holds the colors and metrics widgets use. Change a copy of
 // LightTheme or DarkTheme and set it with Context.SetTheme.
@@ -68,6 +71,15 @@ type Theme struct {
 	// ButtonEdge is the light along a button's top edge and ButtonShadow
 	// the shadow under it, in place of its border; zero keeps the border.
 	ButtonEdge, ButtonShadow Color
+
+	// PressScale is how large a button shows while the pointer holds it
+	// down, as 0.965: it shrinks in 80 ms and comes back in 160. One wider
+	// than PressWidth, as a row that is a button, keeps its size. Zero
+	// keeps every button's.
+	PressScale, PressWidth float32
+	// ButtonFade is how long a button's colors take to change, as the
+	// pointer comes, presses and goes; zero changes them at once.
+	ButtonFade time.Duration
 }
 
 // Space returns n units of the theme's Spacing, to size elements of your

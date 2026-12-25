@@ -17,7 +17,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if general := state.General; general != nil {
 			host.settingsForm.settingsGeneralLocalUI = settingsGeneralLocalUI{
 				language: general.Language, mainLanguage: general.MainLanguage, copyResult: general.CopyResult,
-				menuBar: general.MenuBar, dock: general.Dock, closeToTray: general.CloseToTray, openAtLogin: general.OpenAtLogin,
+				menuBar: general.MenuBar, dock: general.Dock, closeToTray: general.CloseToTray, openAtLogin: general.OpenAtLogin, sounds: general.Sounds,
 			}
 			host.settingsForm.loginIs = general.OpenAtLogin
 		}
@@ -87,7 +87,10 @@ func (host *meetingDemoHost) removeOtherLanguage(languageCode string) {
 }
 
 func (host *meetingDemoHost) setMenuBar(on bool) { host.record("setMenuBar %t", on) }
-func (host *meetingDemoHost) setDock(on bool)    { host.record("setDock %t", on) }
+func (host *meetingDemoHost) setRecordingSounds(on bool) {
+	host.record("setRecordingSounds %t", on)
+}
+func (host *meetingDemoHost) setDock(on bool) { host.record("setDock %t", on) }
 
 func (host *meetingDemoHost) setOpenAtLogin(on bool)  { host.record("setOpenAtLogin %t", on) }
 func (host *meetingDemoHost) setTheme(theme string)   { host.record("setTheme %s", theme) }
@@ -139,6 +142,7 @@ func (host *meetingDemoHost) openShortcutPermissions() { host.record("openShortc
 func (host *meetingDemoHost) setTaskModel(id string) { host.record("setTaskModel %s", id) }
 
 func (host *meetingDemoHost) chooseTasksFolder()     { host.record("chooseTasksFolder") }
+func (host *meetingDemoHost) setTaskAsk(on bool)     { host.record("setTaskAsk %t", on) }
 func (host *meetingDemoHost) setTaskBackup(on bool)  { host.record("setTaskBackup %t", on) }
 func (host *meetingDemoHost) setTaskCapsule(on bool) { host.record("setTaskCapsule %t", on) }
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
@@ -181,6 +185,7 @@ func (host *meetingDemoHost) eraseAll() {
 func (host *meetingDemoHost) setStorageModelBackup(on bool) {
 	host.record("setStorageModelBackup %t", on)
 }
+func (host *meetingDemoHost) saveBundle()               { host.record("saveBundle") }
 func (host *meetingDemoHost) openReport()               { host.record("openReport") }
 func (host *meetingDemoHost) closeReport()              { host.record("closeReport") }
 func (host *meetingDemoHost) reportBug(_ aboutServices) { host.record("reportBug") }

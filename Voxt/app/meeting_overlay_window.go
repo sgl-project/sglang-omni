@@ -31,12 +31,20 @@ type meetingOverlayState struct {
 	meetStop       meetingStop
 	meetOvDragging bool
 	meetOvAfter    meetingAfter
+	meetOvIntro    meetingIntro
 	// meetOvStrip: the window is set up for the captions (no material);
 	// meetOvThrough: clicks go through it; meetOvFollows: the pointer is looked for.
 	meetOvStrip, meetOvThrough, meetOvFollows bool
 	// meetTranslated is whether Meeting's lines were translated when the
 	// card last left that mode; nil: not known.
 	meetTranslated *bool
+}
+
+// meetingIntro is the introduction to the modes in the first meeting: in
+// which one, "" for none now, and the mode picked in it.
+type meetingIntro struct {
+	id   string
+	pick meeting.Mode
 }
 
 // meetingAfter is the meeting that ended, for the card that says where it went.
@@ -63,10 +71,11 @@ func (a *app) rebuildMeetingOverlay() {
 	if ended {
 		snap = after.snap
 	}
+	auto, _ := a.automaticMeetingTarget()
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, meetingCardInput{
 		App: a.callAppName(), Collapsed: a.prefs.Features.Meeting.Collapsed,
 		CaptionsTop: a.prefs.Features.Meeting.CaptionsTop, OnlyTranslation: a.prefs.Features.Meeting.OnlyTranslation, Question: a.meetOvUI.question,
-		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font),
+		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto, Intro: a.meetOvIntro.pick,
 	})
 	if ended && after.closed {
 		a.meetOvView.Visible = false
@@ -77,6 +86,10 @@ func (a *app) rebuildMeetingOverlay() {
 		room = screen.Width
 	}
 	a.meetOvModel = meetingOverlayLayoutModel(a.meetOvView, a.meetOvUI.menu, a.meetOvUI.over, room)
+	if gone := a.meetOvUI.leaving; gone.menu != meetingMenuNone && a.meetOvUI.menu == meetingMenuNone {
+		a.meetOvModel.MenuW, a.meetOvModel.MenuH = meetingMenuSize(gone.state, gone.menu)
+		a.meetOvModel = a.meetOvModel.window()
+	}
 }
 
 func (a *app) meetingOverlayStyle() meetingOverlayFaceStyle {
@@ -94,6 +107,8 @@ func (a *app) meetingOverlayModel() meetingOverlayModel {
 }
 
 func (a *app) syncMeetingOverlay() {
+	a.rebuildMeetingOverlay()
+	a.closeMeetingMenuSlowly()
 	model := a.meetingOverlayModel()
 	if !a.overlayNative() {
 		return
@@ -125,6 +140,8 @@ func (a *app) syncMeetingOverlay() {
 		a.meetOvWin.OnMove(func() { a.post(a.meetingOverlayDragged) })
 	}
 	a.meetingOverlayDragged()
+	model = a.moveMeetingFace(model)
+	a.meetOvModel = model
 	area, screen := a.meetingOverlayArea()
 	corner := meetingCardHome(area, screen)
 	switch at := a.prefs.Features.Meeting.CardAt; {
@@ -142,12 +159,6 @@ func (a *app) syncMeetingOverlay() {
 	}
 	frame, below := meetingCardFrame(model, corner, area)
 	a.meetOvUI.menuBelow = below
-	top, bottom := float64(layout.Pad), float64(layout.Pad) // the blur is the face's; the menu draws its own
-	if below {
-		bottom += float64(model.MenuH)
-	} else {
-		top += float64(model.MenuH)
-	}
 	strip := a.meetOvView.Shape == meetingShapeStrip
 	if strip != a.meetOvStrip {
 		a.meetOvStrip = strip
@@ -158,8 +169,7 @@ func (a *app) syncMeetingOverlay() {
 		a.meetOvWin.SetVibrancy(material)
 		a.meetOvWin.SetMovable(!strip)
 	}
-	radius := min(float64(model.Radius), float64(model.FaceH)/2)
-	blur := mygo.VibrancyStyle{Top: top, Right: layout.Pad, Bottom: bottom, Left: float64(model.Width - layout.Pad - model.FaceW), Radius: radius, Dark: a.prefs.Overlay.Dark, Light: !a.prefs.Overlay.Dark}
+	blur := a.meetingBlur(model)
 	a.meetOvWin.SetVibrancyStyle(blur)
 	if frame != a.meetOvFrame || !a.meetOvShown {
 		// The resize draws the new frame at once: the blur's corners are
@@ -308,6 +318,9 @@ func (a *app) meetingCardPointer(over bool) {
 // it is, or, open, as it is closed, so that no place opens and closes it by
 // turns.
 func (a *app) meetingPointerOn() bool {
+	if a.meetOvModel.Moving {
+		return a.meetOvUI.over // it settles first
+	}
 	at := overlayCursor()
 	return pointIn(at, meetingFaceRect(a.meetOvFrame, a.meetOvPlaced, a.meetOvUI.menuBelow)) || a.meetOvUI.over && pointIn(at, a.meetOvRest)
 }

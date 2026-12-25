@@ -154,12 +154,12 @@ func TestAnswerCardButtons(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if a.answer.open || tt.Clipboard() != "Answer c1" || a.ov.mode != ovNotice || !has(tt, "Copied") || len(a.toasts) != 0 {
+	if !a.answer.open || !a.answer.copied || tt.Clipboard() != "Answer c1" || a.ov.mode != ovAnswer || !has(tt, "Copied") || len(a.toasts) != 0 {
 		t.Errorf("copy: %+v %q %v", a.answer, tt.Clipboard(), a.toasts)
 	}
-	ft.advance(okTime)
-	if a.notice != nil {
-		t.Errorf("Copied stays: %+v", a.notice)
+	ft.advance(copyMark)
+	if a.answer.copied {
+		t.Error("the tick stays")
 	}
 	card("c2")
 	frames(tt)
@@ -230,8 +230,6 @@ func TestSessionProblemTexts(t *testing.T) {
 		{session.Problem{Code: session.ProblemHelper}, "The helper stopped. Try again in a moment.", actionHelper},
 		{session.Problem{Code: session.ProblemNoSpeech}, "Didn’t hear anything", actionNone},
 		{session.Problem{Code: session.ProblemMicMuted}, "Your microphone is muted", actionSound},
-		{session.Problem{Code: session.ProblemMicQuiet, Device: "MacBook microphone"}, "MacBook microphone is very quiet", actionSound},
-		{session.Problem{Code: session.ProblemMicQuiet}, "Your microphone is very quiet", actionSound},
 		{session.Problem{Code: session.ProblemNoWords}, "Nothing came through", actionNone},
 		{session.Problem{Code: session.ProblemTooShort}, "", actionNone},
 		{session.Problem{Code: session.ProblemInternal, Err: errors.New("boom")}, "Something went wrong: boom", actionNone},
@@ -363,7 +361,7 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 			Scene: sceneMatch("Code review", appctx.SourceURL, "github.com")}, nil, nil},
 		{"overlay-recognizing", session.Snapshot{State: session.Recognizing}, nil, nil},
 		{"overlay-composing", session.Snapshot{State: session.Composing, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil},
-		{"overlay-composing-skip", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, StoppedAt: now.Add(-pillSkipAfter - time.Second), Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil}, // Use transcript (#3821)
+		{"overlay-composing-skip", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, StoppedAt: now.Add(-pillSlowAfter - time.Second), Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil}, // Use transcript (#3821)
 		{"overlay-composing-think", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, LLM: session.Model{ID: "zhipu"},
 			Thinking: &llm.Thinking{Mode: llm.ThinkOff}, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"},
 			func() { a.prefs.Providers.LLM = []settings.Provider{{ID: "zhipu"}} }, nil}, // the thinking level (#3940)

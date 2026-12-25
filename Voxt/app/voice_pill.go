@@ -115,9 +115,7 @@ func pillLanguage(c *ui.Context, pill *sessionPillViewState, actions sessionOver
 		Radius(vRadiusKey).Border(hairline, k.PopLine).Label(pill.LangText).Disabled(!can)
 	if can {
 		chip.Tooltip(i18n.T("Change language"))
-		if chip.Hovered() {
-			chip.Background(k.Fill)
-		}
+		buttonFace(chip, ui.Color{}, k.Fill, k.Pressed)
 	}
 	if chip.Children(func() {
 		ui.Row(c).Gap(langArrowW - langArrow).AlignItems(ui.Center).Children(func() {
@@ -129,25 +127,6 @@ func pillLanguage(c *ui.Context, pill *sessionPillViewState, actions sessionOver
 	}).Clicked() {
 		actions.togglePillLangMenu()
 	}
-}
-
-// pillTextButton is a word button on the row ("Use transcript"): plain
-// text.secondary, no fill until hovered, 10 either side, as
-// recordingPillRow counts it; with shrink it gives way when the row is
-// full (the thinking level).
-func pillTextButton(c *ui.Context, key, label string, shrink bool) bool {
-	k := tok(c.Theme())
-	button := ui.ButtonBase(c.Key(key)).Height(layout.CtrlBtn).Padding(0, 10).Radius(vRadiusControl).Center().Shrink(0).Label(label)
-	if shrink {
-		button.Shrink(1).MinWidth(0)
-	}
-	color := k.Text70
-	if button.Hovered() {
-		color = k.Ink(1)
-	}
-	return button.Children(func() {
-		ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(color).SingleLine().Ellipsis(" ").Shrink(1).MinWidth(0)
-	}).Clicked()
 }
 
 // pillControls are the row's end: × (its tooltip names the cancel
@@ -171,9 +150,7 @@ func pillControls(c *ui.Context, recording bool, cancelTip string, actions sessi
 	button := func(key, label, tip string, body func()) bool {
 		b := ui.ButtonBase(c.Key(key)).Size(layout.CtrlBtn, layout.CtrlBtn).Radius(vRadiusControl).Center().Shrink(0).Label(label)
 		tooltip(c, b, tip)
-		if b.Hovered() {
-			b.Background(k.Fill)
-		}
+		buttonFace(b, ui.Color{}, k.Fill, k.Pressed)
 		return b.Children(body).Clicked()
 	}
 	ui.Row(c.Key("ov-controls")).Height(layout.RowH).Shrink(0).Gap(layout.CtrlGap).AlignItems(ui.Center).Children(func() {

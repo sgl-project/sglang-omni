@@ -25,7 +25,7 @@
       {
         "id": "captions",
         "title": "Subtitles",
-        "hint": "Captions for a talk, a video or your own slides",
+        "hint": "Captions for a talk, a video or your slides",
         "selected": true
       },
       {
@@ -35,12 +35,19 @@
         "selected": false
       }
     ],
+    "can_pause": true,
+    "can_fold": true,
     "translates": false,
     "target_title": "Simplified Chinese",
     "targets": [
       {
         "id": "",
         "title": "Don’t translate",
+        "selected": false
+      },
+      {
+        "id": "auto",
+        "title": "Automatic (now: )",
         "selected": false
       },
       {
@@ -156,8 +163,28 @@
     ],
     "more_items": [
       {
+        "id": "mode-meeting",
+        "label": "Meeting",
+        "mode": "meeting",
+        "hint": "A call on Zoom, Meet or Teams"
+      },
+      {
+        "checked": true,
+        "id": "mode-captions",
+        "label": "Subtitles",
+        "mode": "captions",
+        "hint": "Captions for a talk, a video or your slides"
+      },
+      {
+        "id": "mode-recording",
+        "label": "Voice memo",
+        "mode": "recording",
+        "hint": "Thinking out loud, or a talk in the room"
+      },
+      {
         "id": "copy",
-        "label": "Copy transcript"
+        "label": "Copy transcript",
+        "rule": true
       },
       {
         "id": "context",

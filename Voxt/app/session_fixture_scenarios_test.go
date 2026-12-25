@@ -117,9 +117,6 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 		sessionProblemFixture("session-problem-mic-muted", session.ProblemMicMuted, func(snapshot *session.Snapshot) {
 			snapshot.State = session.Done
 		}),
-		sessionProblemFixture("session-problem-mic-quiet", session.ProblemMicQuiet, func(snapshot *session.Snapshot) {
-			snapshot.State, snapshot.Problem.Device = session.Done, "MacBook Pro Microphone"
-		}),
 		sessionProblemFixture("session-problem-too-short", session.ProblemTooShort, func(snapshot *session.Snapshot) {
 			snapshot.State = session.Cancelled
 		}),

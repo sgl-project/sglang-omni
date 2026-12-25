@@ -148,7 +148,6 @@ type meetingVoiceViewState struct {
 }
 
 type meetingsViewState struct {
-	KeyNotice         *keyNoticeViewState     `json:"key_notice,omitempty"`
 	Read              bool                    `json:"read"`
 	Loading           bool                    `json:"loading"`
 	Error             string                  `json:"error"`

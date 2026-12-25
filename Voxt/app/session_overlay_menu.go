@@ -47,9 +47,7 @@ func (a *app) syncLangMenu() {
 		}
 		if menu.shown {
 			menu.shown = false
-			if menu.win != nil {
-				menu.win.Hide()
-			}
+			a.hideLangMenu()
 		}
 		return
 	}
@@ -73,16 +71,18 @@ func (a *app) syncLangMenu() {
 	} else if !menu.shown {
 		a.ov.ui.langScroll.Y = float32(max(0, state.SelectedIndex*ovLangRowH-langMenuHeight()/2))
 	}
+	opens := !menu.shown
 	menu.shown = true
 	if !a.overlayNative() {
 		return
 	}
+	menu.last = *state
 	if menu.win == nil {
 		content := sessionLanguageMenuContent(
 			func() sessionMenuViewState {
 				a.refreshSessionOverlay(time.Now())
-				if a.ov.projection.view.Menu == nil {
-					return sessionMenuViewState{SelectedIndex: -1}
+				if a.ov.projection.view.Menu == nil || !menu.shown {
+					return menu.last // on its way out
 				}
 				return *a.ov.projection.view.Menu
 			},
@@ -96,8 +96,36 @@ func (a *app) syncLangMenu() {
 	if moved {
 		menu.win.SetContentBounds(frame)
 	}
+	if opens {
+		a.ov.ui.langMotion = menuMotion{down: down}
+		if a.overlayMotion() {
+			a.ov.ui.langMotion.opened = time.Now()
+		}
+		menu.win.SetIgnoreMouseEvents(false)
+	}
 	menu.win.Invalidate()
 	showFloating(menu.win, frame.X, frame.Y)
+}
+
+// hideLangMenu hides the menu's window, once it has faded.
+func (a *app) hideLangMenu() {
+	menu := &a.ov.lang
+	if menu.win == nil {
+		return
+	}
+	if !a.overlayMotion() {
+		menu.win.Hide()
+		return
+	}
+	closed := time.Now()
+	a.ov.ui.langMotion.closed = closed
+	menu.win.SetIgnoreMouseEvents(true)
+	menu.win.Invalidate()
+	a.later(motionLeave, func() {
+		if menu.win != nil && !menu.shown && a.ov.ui.langMotion.closed.Equal(closed) {
+			menu.win.Hide()
+		}
+	})
 }
 
 func (a *app) closeLangWindow() {

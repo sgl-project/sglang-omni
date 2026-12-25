@@ -20,11 +20,12 @@ func (host *meetingDemoHost) chooseMeetingMore(id string) {
 	switch id {
 	case "discard":
 		host.overlayUI.question = meetingAskDiscard
-	case "fold":
-		host.overlayCollapsed = true
 	}
 	host.record("chooseMeetingMore %s", id)
 }
+
+func (host *meetingDemoHost) pickMeetingIntro(mode string) { host.record("pickMeetingIntro %s", mode) }
+func (host *meetingDemoHost) closeMeetingIntro()           { host.record("closeMeetingIntro") }
 
 func (host *meetingDemoHost) allowMeetingSystemAudio() { host.record("allowMeetingSystemAudio") }
 func (host *meetingDemoHost) openSavedMeeting()        { host.record("openSavedMeeting") }

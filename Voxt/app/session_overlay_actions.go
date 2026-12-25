@@ -6,10 +6,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 func (a *app) copyOverlayText(text string) {
@@ -20,20 +18,14 @@ func (a *app) copyOverlayText(text string) {
 	_ = mygo.Clipboard.Write(transfer.TextData(text))
 }
 
-// copyAnswer copies the card's text. A Transcribe or Translate card is done
-// with then: it closes and Copied shows for a moment. An Ask card stays for
-// the next instruction, and so does a card while a session runs.
+// copyAnswer copies the card's text: Copy turns into a tick for a moment and
+// the card stays.
 func (a *app) copyAnswer() {
 	a.closeLangMenu()
 	if !a.answer.open || a.answer.text == "" {
 		return
 	}
 	a.markCopied()
-	if a.answer.kind == store.KindRewrite || a.sess.State.Live() || a.bgID != "" && a.bgSess.State.Live() {
-		return
-	}
-	a.closeAnswer()
-	a.showNotice(sessionNotice{text: i18n.T("Copied"), ok: true, over: a.answer.open})
 }
 
 // markCopied copies the card's text and marks its Copy for a moment.

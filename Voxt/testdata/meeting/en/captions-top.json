@@ -27,7 +27,7 @@
       {
         "id": "captions",
         "title": "Subtitles",
-        "hint": "Captions for a talk, a video or your own slides",
+        "hint": "Captions for a talk, a video or your slides",
         "selected": true
       },
       {
@@ -37,12 +37,19 @@
         "selected": false
       }
     ],
+    "can_pause": true,
+    "can_fold": true,
     "translates": true,
     "target_title": "Simplified Chinese",
     "targets": [
       {
         "id": "",
         "title": "Don’t translate",
+        "selected": false
+      },
+      {
+        "id": "auto",
+        "title": "Automatic (now: )",
         "selected": false
       },
       {
@@ -158,16 +165,32 @@
     ],
     "more_items": [
       {
-        "id": "only-translation",
-        "label": "Only show the translation"
+        "id": "mode-meeting",
+        "label": "Meeting",
+        "mode": "meeting",
+        "hint": "A call on Zoom, Meet or Teams"
+      },
+      {
+        "checked": true,
+        "id": "mode-captions",
+        "label": "Subtitles",
+        "mode": "captions",
+        "hint": "Captions for a talk, a video or your slides"
+      },
+      {
+        "id": "mode-recording",
+        "label": "Voice memo",
+        "mode": "recording",
+        "hint": "Thinking out loud, or a talk in the room"
       },
       {
         "id": "move",
-        "label": "Move to the bottom"
+        "label": "Move to bottom",
+        "rule": true
       },
       {
-        "id": "fold",
-        "label": "Fold into a pill"
+        "id": "only-translation",
+        "label": "Only show the translation"
       },
       {
         "id": "copy",

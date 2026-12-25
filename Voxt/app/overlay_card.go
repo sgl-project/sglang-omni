@@ -25,6 +25,8 @@ type answerCardUI struct {
 	editing, editFocused, editDone bool
 	draft, selection               string
 	pressedAt                      time.Time
+	mainPressed                    bool // Return pressed the main button (pressCardMain)
+	keys                           bool // ⌘ is held: each button shows its key (lookCardKeys)
 	thumbs                         []*ui.Bitmap
 	preview                        int
 	previewScroll                  ui.ScrollState

@@ -58,7 +58,7 @@ func sessionOverlayBenchmarkStates(a *app, now time.Time) []overlayBenchmarkStat
 		{name: "overlay-working-scene", snapshot: session.Snapshot{State: session.Composing, Target: proto.App{Name: "Google Chrome"}, Scene: sceneMatch("Code review", appctx.SourceURL, "github.com")}},
 		{name: "overlay-recognizing", snapshot: session.Snapshot{State: session.Recognizing}},
 		{name: "overlay-composing", snapshot: session.Snapshot{State: session.Composing, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}},
-		{name: "overlay-composing-skip", snapshot: session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, StoppedAt: now.Add(-pillSkipAfter - time.Second), Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}},
+		{name: "overlay-composing-skip", snapshot: session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, StoppedAt: now.Add(-pillSlowAfter - time.Second), Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}},
 		{name: "overlay-composing-think", snapshot: session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, LLM: session.Model{ID: llm.Custom}, Thinking: &llm.Thinking{Mode: llm.ThinkOff}, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, setup: func() {
 			a.prefs.Providers.LLM = []settings.Provider{{ID: llm.Custom}}
 		}},
@@ -257,7 +257,6 @@ func BenchmarkW0MeetingOverlayStates(b *testing.B) {
 		{name: "meeting-overlay-pill-problem", snapshot: problem, collapsed: true, sentinel: problemText},
 		{name: "meeting-overlay-asking", snapshot: asking, sentinel: "Keep this meeting?"},
 		{name: "meeting-overlay-finishing", snapshot: finishing, sentinel: "Writing the summary"},
-		{name: "meeting-overlay-menu-mode", snapshot: recording, menu: meetingMenuMode, sentinel: "Only your microphone"},
 		{name: "meeting-overlay-menu-more", snapshot: paused, menu: meetingMenuMore, sentinel: "Copy transcript"},
 	}
 	for _, state := range states {
