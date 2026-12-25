@@ -25,6 +25,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The live text only goes on**: while you speak, the recording bar leaves out the punctuation at the very end, which the model guesses and then takes back with the next words.
 - **No gap before the result card**: with no text field to put the result in, the recording bar stays until the card takes its place. It used to disappear for about a second.
 - **The recording bar is as high as its text**: the size you drag it to is the most it grows to, so a short recording no longer opens a tall, empty bar. Past that size the text scrolls by whole lines, and the first line is no longer cut through.
+- **The Ask card keeps its place when you resize it**: its sides change its width and its height follows what is in it. Its top and bottom edges, which only moved the card's saved place, no longer take a drag.
 - **The live text stays while Voxt works on it**: the recording bar shows up to ten lines again, not three, and scrolls back to earlier ones. Its text is 480 points wide again, not 302. After you stop, it keeps its size and words until the result is in, instead of shrinking to a small capsule.
 - **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
 - **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
@@ -91,6 +92,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **实时文字只往后接**：说话时，录音浮窗不再显示句末的标点。模型会先猜一个标点，等后面的字出来又改掉，看起来像原地改写。
 - **结果卡片前不再空一秒**：没有可以输入的地方时，录音浮窗会一直留到结果卡片接上，不再先消失约一秒。
 - **录音浮窗的高度跟着文字走**：拖出来的大小是上限，录一句短话不再打开一个又高又空的浮窗。文字超出后按整行滚动，第一行不再被切掉一半。
+- **调整 Ask 卡片大小后位置不变**：拖左右边改宽度，高度跟着内容走。上下边拖了没有效果，还会带偏卡片的位置，现在不能拖了。
 - **转录中保留实时预览**：录音浮窗重新最多显示十行（之前只有三行），可以往回滚动看前面的内容。文字宽度也恢复到 480（之前是 302）。停止录音后，浮窗的大小和文字保持不变，直到结果出来，不再缩成一个小胶囊。
 - **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
 - **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。

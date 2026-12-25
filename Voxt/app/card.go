@@ -27,6 +27,8 @@ const (
 	cardEdgeRight
 	cardEdgeTop
 	cardEdgeBottom
+
+	cardEdgesAll = cardEdgeLeft | cardEdgeRight | cardEdgeTop | cardEdgeBottom
 )
 
 // cardResizeBodyMin is the least text a resized card keeps.
@@ -91,7 +93,7 @@ func (a *app) endCardResizeOf(c floatingCard) {
 	}
 	window, w, h := c.face()
 	key := r.key
-	if key == recordingSizeKey && r.edges&(cardEdgeTop|cardEdgeBottom) == 0 { // only as high as its text now, not a height the user chose
+	if r.edges&(cardEdgeTop|cardEdgeBottom) == 0 { // the height of its content now, not one the user chose
 		h = a.prefs.Features.CardFrames[key].H
 	}
 	*r = cardResize{}

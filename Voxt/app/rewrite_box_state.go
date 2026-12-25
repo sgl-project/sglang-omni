@@ -359,13 +359,11 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 // boxFace is the card's size: the one being dragged to, the one the user
 // gave Rewrite's card, or Rewrite's card size.
 func (a *app) boxFace() (int, int) {
-	if a.box.resize.edges != 0 {
-		return a.box.resize.frame.W, a.box.resize.frame.H
-	}
 	w := a.boxSizeW()
-	if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 && frame.H > 0 {
-		minW, minH := rewriteCardWindow{a}.minFace()
-		w, _ = layout.FitFace(frame.W, frame.H, minW, minH, a.box.area, a.prefs.Overlay.Margin)
+	if a.box.resize.edges != 0 {
+		w = a.box.resize.frame.W
+	} else if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 {
+		w, _ = layout.FitFace(frame.W, 0, layout.AnswerW, 0, a.box.area, a.prefs.Overlay.Margin)
 	}
 	return w, a.boxFitHeight()
 }

@@ -161,7 +161,7 @@ func sessionOverlayView(
 			face.Children(func() {
 				overlayPill(context, state, look, actions)
 				if layoutState.LiveLines && (layoutState.Height > layout.PillH || local.Overlay.cardResizing) { // the row alone has no lines to make room for
-					cardResizeEdges(context, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
+					cardResizeEdges(context, cardEdgesAll, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
 				}
 			})
 		}
