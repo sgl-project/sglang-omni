@@ -12,12 +12,16 @@ from gateway.bar.state import BarProcess
 from gateway.child_process import child_options, interpreter_options
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import ROOT
+from gateway.session.progress import CurrentProgress, TaskProgress
 
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
 
 class BarControl:
     """The part of the gateway that runs the status bar."""
+
+    current_progress: CurrentProgress
+    bar_progress: TaskProgress | None
 
     def start_bar(self) -> None:
         args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
@@ -70,11 +74,16 @@ class BarControl:
             if self.executor:
                 self.executor.may_act.clear()
         else:
+            self.bar_progress = None
             self.release()
 
     def schedule_bar_command(self, command: str) -> None:
         if command in ("compose", "cancel_compose"):
             if self.desktop_connected and not self.desktop_ending and self.clients:
+                if command == "compose" and not self.composing:
+                    self.bar_progress = self.current_progress()
+                else:
+                    pass
                 self.set_composing(command == "compose")
             return
         asyncio.create_task(self.handle_bar_command(command))

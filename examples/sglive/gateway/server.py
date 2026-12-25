@@ -415,6 +415,9 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.set_composing(bool(gateway.composing_clients))
         if not gateway.clients:
             gateway.client_process_id = None
+            # Note (Zihao Wang): a route can finish and another client can arrive while TTS shuts down.
+            gateway.track_progress = False
+            gateway.task_progress = None
         else:
             pass
         if DESKTOP:
@@ -434,7 +437,9 @@ async def client_socket(socket: WebSocket) -> None:
         elif not gateway.clients:
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
             unresolved_speech = (
-                gateway.pending and gateway.pending_text is None and not gateway.speech
+                gateway.pending
+                and (gateway.pending_text is None or gateway.checking_stop)
+                and not gateway.speech
             )
             if (
                 gateway.dictating

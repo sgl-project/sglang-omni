@@ -111,6 +111,11 @@ class Settings(BaseModel):
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
     )
+    task_progress: bool = Field(
+        default=False,
+        description="answer progress questions during native macOS and browser screen tasks",
+        json_schema_extra={"group": "voice"},
+    )
     vad_rms: float = option(
         500,
         "voice",
