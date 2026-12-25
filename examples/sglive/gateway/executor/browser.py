@@ -705,10 +705,10 @@ class BrowserActions:
         last_batch: Sequence[tuple[int, int]] = (),
         repetitions: int = 0,
     ) -> None:
-        """Waits SETTLE_S after a pointer action or browser submission, prefilling an early frame meanwhile."""
-        deadline = time.perf_counter() + SETTLE_S
-        if self.prefill:
-            await asyncio.sleep(PREFILL_AT_S)
+        """Waits SETTLE_S after a pointer action or browser submission, sending early frames meanwhile."""
+        started = time.perf_counter()
+        for at_s in PREFILL_AT_S if self.prefill else ():
+            await asyncio.sleep(max(0, started + at_s - time.perf_counter()))
             shot = await self.screenshot()
             sample = (
                 previous_shot.next_sample(shot)
@@ -729,4 +729,4 @@ class BrowserActions:
             else:
                 pass
             self.prefill.warm(await self.step_request(task, seen, shot))
-        await asyncio.sleep(max(0, deadline - time.perf_counter()))
+        await asyncio.sleep(max(0, started + SETTLE_S - time.perf_counter()))

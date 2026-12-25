@@ -123,11 +123,12 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual([metric.prefilled for metric in metrics], [False, True])
 
-    async def test_moving_screen_costs_one_prefill_a_settle(self) -> None:
-        # Each screen is seen by the step and again right before its click; the early frame between two is of neither.
-        shots = iter([jpeg(shade) for shade in (0, 0, 25, 50, 50, 75, 100)])
+    async def test_moving_screen_costs_two_prefills_a_settle(self) -> None:
+        # Each screen is seen by the step and again right before its click; the two early frames between two are of neither.
+        shades = (0, 0, 25, 50, 75, 75, 100, 125, 150)
+        shots = iter([jpeg(shade) for shade in shades])
         early, steps, metrics = await self.run_task(shots=shots)
-        self.assertEqual((len(early), len(steps)), (2, 3))
+        self.assertEqual((len(early), len(steps)), (4, 3))
         self.assertEqual([metric.prefilled for metric in metrics], [False, False])
 
     async def test_busy_server_gets_no_prefill(self) -> None:
@@ -223,3 +224,29 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             gate.set()
             self.assertTrue(await prefill.claim(body(30)))
             self.assertEqual(prefill.sent, 2)
+
+    async def test_a_new_frame_replaces_the_draft_without_asking_for_the_load(
+        self,
+    ) -> None:
+        """The server counts the draft of the old frame as load, which would leave the new one unsent."""
+        methods: list[str] = []
+        count = executor_prefill.LOAD_COUNTS[0]
+
+        async def handle(request: httpx.Request) -> httpx.Response:
+            methods.append(request.method)
+            if request.method == "GET":
+                running = len(methods) - 1
+                return httpx.Response(200, json={"loads": [{count: running}]})
+            else:
+                await asyncio.Event().wait()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
+            prefill.warm(body(10))
+            old = next(iter(prefill.inflight.values()))
+            await asyncio.sleep(0.01)
+            prefill.warm(body(20))
+            await asyncio.sleep(0.01)
+            self.assertTrue(old.cancelled())
+            self.assertEqual(methods, ["GET", "POST", "POST"])
+            prefill.close()

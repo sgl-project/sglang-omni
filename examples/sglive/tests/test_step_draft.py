@@ -55,6 +55,9 @@ class Reply(httpx.AsyncByteStream):
             await asyncio.Event().wait()
         elif self.end == "cut":
             raise httpx.ReadError("cut")
+        elif self.end == "late cut":
+            await asyncio.sleep(0.6)
+            raise httpx.ReadError("cut")
         for data in ENDS[self.end]:
             yield data
 
@@ -274,6 +277,33 @@ def test_hold_during_settle_keeps_the_draft_from_acting() -> None:
         assert run.actions[1]["drafted"]
 
     asyncio.run(check())
+
+
+def test_a_line_of_a_draft_runs_while_the_next_one_is_written() -> None:
+    """A step that waited for the whole draft would hang here, as this one never ends."""
+
+    async def check() -> None:
+        run = Run([FIRST, Reply("click 90 90 next\nclick 80", "hang")])
+        task = asyncio.create_task(run.answer())
+        async with asyncio.timeout(5):
+            while run.clicks < 2:
+                await asyncio.sleep(0.01)
+        assert len(run.bodies) == 2
+        assert not run.streams[1].closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert run.streams[1].closed
+
+    asyncio.run(check())
+
+
+def test_a_draft_that_breaks_after_its_first_line_does_not_repeat_it() -> None:
+    """The line has been done by then, so another reply to the same screen would do it twice."""
+    run = Run([FIRST, Reply("click 90 90 next\nclick 80", "late cut"), "done ok"])
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 2
+    assert "next" in run.bodies[-1]["messages"][1]["content"][1]["text"]
 
 
 def test_stop_during_settle_closes_the_draft() -> None:
