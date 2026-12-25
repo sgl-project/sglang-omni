@@ -771,8 +771,11 @@ VIEW_DATASET = {
 }
 EXCLUSION = "unknown source: 1 findings could not be attributed"
 WAITING = "still wait for a person"
-AGAIN_WITH_VIEWS = "run views on every run again with the decisions"
-AGAIN_WITH_RESCORE = "rescore every run with the decisions"
+AGAIN_WITH_VIEWS = (
+    "answer the questions in each run's model_only_undecided.json and run views on "
+    "every run again with the answers"
+)
+AGAIN_WITH_RESCORE = "decide them and rescore every run with the decisions"
 
 
 def waiting_reason(baseline: int, candidate: int, again: str = AGAIN_WITH_VIEWS) -> str:
@@ -780,8 +783,7 @@ def waiting_reason(baseline: int, candidate: int, again: str = AGAIN_WITH_VIEWS)
     return (
         f"{baseline + candidate} findings on the cases every run scored still wait for "
         f"a person, {baseline} in the current version's runs and {candidate} in the "
-        "candidate's, so the gate neither passes nor fails the candidate; decide them "
-        f"and {again}."
+        f"candidate's, so the gate neither passes nor fails the candidate; {again}."
     )
 
 
@@ -2059,13 +2061,18 @@ def write_replay_run(
 
 
 def write_findings_run(
-    root: Path, name: str, prompt: str, findings_by_case: dict[int, list[Finding]]
+    root: Path,
+    name: str,
+    prompt: str,
+    findings_by_case: dict[int, list[Finding]],
+    judgements_by_case: dict[int, dict[str, dict[str, object]]] | None = None,
 ) -> Path:
-    """A saved replay run over the cases in root/replay_cases; findings_by_case gives the findings of the case of each index."""
+    """A saved replay run over the cases in root/replay_cases; findings_by_case gives the findings of the case of each index, judgements_by_case the verdicts saved on it by finding id."""
     run = root / name
     rows = []
     for case in load_cases(root / "replay_cases"):
-        findings = findings_by_case.get(int(case.sample_id.removeprefix("case-")), [])
+        index = int(case.sample_id.removeprefix("case-"))
+        findings = findings_by_case.get(index, [])
         report = Report(
             advisory=True,
             execution="complete",
@@ -2095,6 +2102,11 @@ def write_findings_run(
                 "input_sha256": case.input_sha256,
                 "latency_seconds": 1.0,
                 "request_count": 1,
+                **(
+                    {"judgements": judgements_by_case[index]}
+                    if index in (judgements_by_case or {})
+                    else {}
+                ),
             }
         )
     (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
@@ -2344,8 +2356,10 @@ SKIPPED_LABEL = ReplayDefect(
 )
 
 
-def views_of(root: Path, name: str, output_name: str, *extra: str) -> Path:
-    """views on one saved run with evidence-v2; returns its output directory."""
+def views_of(
+    root: Path, name: str, output_name: str, *extra: str, scoring: str = "evidence-v2"
+) -> Path:
+    """views on one saved run, with evidence-v2 unless scoring says otherwise; returns its output directory."""
     output = root / output_name
     assert (
         main(
@@ -2356,7 +2370,7 @@ def views_of(root: Path, name: str, output_name: str, *extra: str) -> Path:
                 "--run",
                 str(root / name),
                 "--scoring",
-                "evidence-v2",
+                scoring,
                 *extra,
                 "--output-directory",
                 str(output),
@@ -2850,3 +2864,226 @@ def test_no_verdict_rests_on_how_a_person_will_split_the_decisions(
         [waiting_reason(waiting, 0)],
     )
     assert saved["pending_adjudication"] == {"baseline": waiting, "candidate": 0}
+
+
+# The questions views writes for model_only, beside each run's views.json.
+
+QUESTIONS = "model_only_undecided.json"
+AUDIT_ON_PORT = review_finding(
+    "PERFORMANCE_EVIDENCE", 5, PORT_LABEL.note, relation="introduced"
+)
+
+
+def asked(scored: Path) -> list[dict[str, object]]:
+    """The questions views wrote beside a run's views.json, or none when it wrote no such file."""
+    path = scored / QUESTIONS
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def answer_all(questions: list[dict[str, object]], answer: str, path: Path) -> Path:
+    """These questions, each answered with answer, written to path as a decision file."""
+    path.write_text(
+        json.dumps(
+            [{**q, "decision": answer, "decided_by": "annotator-a"} for q in questions]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_match_only_model_only_leaves_undecided_is_asked_beside_views_json(
+    tmp_path: Path,
+) -> None:
+    """A model finding worded like a label that the audit's finding caught is undecided in model_only, which leaves the audit out, but a plain false positive in the scoring rescore asks from, so the gate waited on findings no question file asked about."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL])
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            if i < 2 and name == "c1":
+                # Worded like port, on a line no label covers.
+                findings[i] = [
+                    AUDIT_ON_PORT,
+                    review_finding("DOCS_MATCH_CODE", 9, f"{PORT_CLAIM} (c1 {i})."),
+                ]
+            elif i < 2:
+                findings[i] = [AUDIT_ON_PORT]
+            else:
+                findings[i] = [
+                    review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+                ]
+        write_findings_run(tmp_path, name, prompt, findings)
+
+    scored = [views_of(tmp_path, name, f"{name}-views") for name in RUNS]
+    waiting = gate_of(tmp_path, scored)
+    rescored = tmp_path / "c1-rescored"
+    assert (
+        main(
+            [
+                "rescore",
+                "--cases",
+                str(tmp_path / "replay_cases"),
+                "--run",
+                str(tmp_path / "c1"),
+                "--scoring",
+                "evidence-v2",
+                "--output-directory",
+                str(rescored),
+            ]
+        )
+        == 0
+    )
+
+    assert (waiting["verdict"], waiting["reasons"]) == (
+        "needs_human",
+        [waiting_reason(0, 2)],
+    )
+    # rescore scores the audit's finding too, so it asks nothing here.
+    assert json.loads((rescored / "undecided.json").read_text(encoding="utf-8")) == []
+    questions = asked(scored[2])
+    assert [
+        (
+            q["sample_id"],
+            q["pending_kind"],
+            q["ambiguity"],
+            [label["defect_id"] for label in q["labels"]],  # type: ignore[union-attr]
+        )
+        for q in questions
+    ] == [
+        ("case-00", "undecided", "wording_only", ["port"]),
+        ("case-01", "undecided", "wording_only", ["port"]),
+    ]
+    # views.json names the same findings as the questions, and counts them.
+    rows = json.loads((scored[2] / "views.json").read_text(encoding="utf-8"))["cases"]
+    assert {
+        row["sample_id"]: row["views"]["model_only"]["pending_findings"]
+        for row in rows
+        if "pending_findings" in row["views"]["model_only"]
+    } == {q["sample_id"]: {q["finding_id"]: "undecided"} for q in questions}
+    assert (
+        "2 findings of model_only still wait for a person (2 undecided matches); "
+        "views.json counts them per case under pending_adjudication, "
+        f"{QUESTIONS} asks about each of them"
+    ) in (scored[2] / "views.md").read_text(encoding="utf-8")
+    assert (asked(scored[0]), asked(scored[1])) == ([], [])
+    answers = answer_all(questions, "port", tmp_path / "answers.json")
+    decided = gate_of(
+        tmp_path,
+        [
+            views_of(
+                tmp_path, name, f"{name}-decided", "--match-decisions", str(answers)
+            )
+            for name in RUNS
+        ],
+    )
+    assert (decided["verdict"], decided["reasons"]) == ("pass", [])
+    # A file answered where views wrote it is never written over by the next views run.
+    answer_all(questions, "port", scored[2] / QUESTIONS)
+    same_directory = [
+        "views",
+        "--cases",
+        str(tmp_path / "replay_cases"),
+        "--run",
+        str(tmp_path / "c1"),
+        "--scoring",
+        "evidence-v2",
+        "--output-directory",
+        str(scored[2]),
+        "--match-decisions",
+    ]
+    assert main([*same_directory, str(scored[2] / QUESTIONS)]) == 1
+    assert [q["decision"] for q in asked(scored[2])] == ["port", "port"]
+    # Scored again into the same directory with nothing left to ask, the old questions go.
+    assert main([*same_directory, str(answers)]) == 0
+    assert not (scored[2] / QUESTIONS).exists()
+
+
+@pytest.mark.parametrize("scoring", ["evidence-v2", "lines-v1"])
+def test_a_stale_verdict_waits_only_where_a_decision_can_settle_it(
+    tmp_path: Path, scoring: str
+) -> None:
+    """A saved verdict on a label that a new label replaced kept the gate waiting for a person with no question to answer, and under lines-v1, which takes no decision and where a verdict moves only the judged figures, it kept these runs from any verdict for good."""
+    flag_new = FLAG_LABEL.model_copy(
+        update={
+            "defect_id": "flag-new",
+            "note": "The --stage-arg flag was renamed and the guide still spells it the old way.",
+            "replaces": ["flag-old"],
+        }
+    )
+    replay_cases(tmp_path, labels=[PORT_LABEL, flag_new])
+    stray = review_finding(
+        "DOCS_MATCH_CODE",
+        30,
+        "The troubleshooting table lists an exit code nobody documents.",
+    )
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        write_findings_run(
+            tmp_path,
+            name,
+            prompt,
+            {
+                i: [
+                    review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i})."),
+                    *([stray] if name == "c1" and i == 5 else []),
+                ]
+                for i in range(CASE_COUNT)
+                if name == "c1" or i >= 2
+            },
+            (
+                {
+                    5: {
+                        finding_key(stray): {
+                            "verdict": "same_defect",
+                            "defect_id": "flag-old",
+                            "reason": "judged before the label was replaced",
+                        }
+                    }
+                }
+                if name == "c1"
+                else None
+            ),
+        )
+
+    scored = [
+        views_of(tmp_path, name, f"{name}-views", scoring=scoring) for name in RUNS
+    ]
+    saved = gate_of(tmp_path, scored)
+
+    if scoring == "evidence-v2":
+        assert (saved["verdict"], saved["reasons"]) == (
+            "needs_human",
+            [waiting_reason(0, 1)],
+        )
+        [question] = asked(scored[2])
+        assert (
+            question["sample_id"],
+            question["finding_id"],
+            question["pending_kind"],
+            question["ambiguity"],
+            [label["defect_id"] for label in question["labels"]],  # type: ignore[union-attr]
+            question["stale_reason"],
+        ) == (
+            "case-05",
+            finding_key(stray),
+            "stale_judgement",
+            "stale_judgement",
+            ["flag-new"],
+            "label flag-old was replaced by flag-new",
+        )
+        answers = answer_all([question], "none", tmp_path / "answers.json")
+        saved = gate_of(
+            tmp_path,
+            [
+                views_of(
+                    tmp_path, name, f"{name}-decided", "--match-decisions", str(answers)
+                )
+                for name in RUNS
+            ],
+        )
+    else:
+        # The verdict moves only the judged figures, which the gate never reads.
+        assert [asked(directory) for directory in scored] == [[], [], []]
+    assert (saved["verdict"], saved["reasons"], saved["pending_adjudication"]) == (
+        "pass",
+        [],
+        {"baseline": 0, "candidate": 0},
+    )

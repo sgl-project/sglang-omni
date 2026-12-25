@@ -43,6 +43,7 @@ from scripts.docs_review.sources import (
 from scripts.docs_review.views import (
     PENDING_KINDS,
     DuplicateGroup,
+    PendingQuestion,
     ViewFigures,
     check_same_denominators,
     load_duplicate_groups,
@@ -1213,6 +1214,53 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
     assert model_only["merged"]["merged_duplicates"] == {
         PENDING_IDS["on the flag line"]: PENDING_IDS["caught"]
     }
+    # Each waiting finding has its question, with the labels a person may answer.
+    assert {name: row.get("pending_findings") for name, row in model_only.items()} == {
+        "undecided": {PENDING_IDS["on the flag line"]: "undecided"},
+        "merged": {PENDING_IDS["on the flag line"]: "merged_undecided"},
+        "stale decision": {PENDING_IDS["false positive"]: "stale_decision"},
+        "retired label": {PENDING_IDS["stale"]: "retired_label"},
+        "stale verdict": {PENDING_IDS["false positive"]: "stale_judgement"},
+        "decided verdict": None,
+        "verdict on an undecided match": {PENDING_IDS["on the flag line"]: "undecided"},
+        "nothing pending": None,
+    }
+    assert [
+        (
+            question.sample_id,
+            question.pending_kind,
+            question.ambiguity,
+            [label.defect_id for label in question.labels],
+            question.stale_reason,
+        )
+        for question in views.model_only_questions
+    ] == [
+        ("undecided", "undecided", "lines_only", ["flag"], ""),
+        ("merged", "merged_undecided", "lines_only", ["flag"], ""),
+        (
+            "stale decision",
+            "stale_decision",
+            "stale_decision",
+            [],
+            "label anchor is not in the case",
+        ),
+        (
+            "retired label",
+            "retired_label",
+            "stale_decision",
+            ["flag-new"],
+            "label flag-old was replaced by flag-new",
+        ),
+        (
+            "stale verdict",
+            "stale_judgement",
+            "stale_judgement",
+            [],
+            "label anchor is not in the case",
+        ),
+        ("verdict on an undecided match", "undecided", "lines_only", ["flag"], ""),
+    ]
+    assert "model_only_questions" not in views.model_dump()
     # Only model_only, the gate's view, records it.
     assert not any(
         "pending_adjudication" in scored[view]
@@ -1238,8 +1286,8 @@ def model_only_case(
     report: Report,
     decisions: dict[str, str],
     groups: list[DuplicateGroup],
-) -> tuple[tuple[int, int], tuple[int, int], dict[str, int]]:
-    """The strict and the credited counts (caught, false positives) of one case in model_only, and what waits for a person."""
+) -> tuple[tuple[int, int], tuple[int, int], list[PendingQuestion]]:
+    """The strict and the credited counts (caught, false positives) of one case in model_only, and the questions about what waits for a person."""
     scored = score_view_case(
         "model_only",
         case,
@@ -1256,14 +1304,28 @@ def model_only_case(
             scored.result.matched_if_credited_count,
             scored.result.extra_if_credited_count,
         ),
-        dict(scored.pending),
+        scored.waiting,
     )
+
+
+def asked_by_rescore(
+    case: ReplayCase, report: Report, decisions: dict[str, str], output: Path
+) -> list[MatchQuestion]:
+    """The questions rescore asks about the case in undecided.json, with the labels each one shows."""
+    output.mkdir()
+    write_match_files(
+        [score_report(case, report, EVIDENCE_V2, False, decisions)], output
+    )
+    return [
+        MatchQuestion.model_validate(question)
+        for question in json.loads((output / "undecided.json").read_text("utf-8"))
+    ]
 
 
 def test_credited_counts_bound_every_decision_on_every_small_group(
     tmp_path: Path,
 ) -> None:
-    """Exhaustive over the findings a case can hold of PENDING_FINDINGS and every confirmed group of two or more of them: model_only counts each question rescore asks about the case as waiting for a person, and every way of answering all of them, each with no label or a label its question shows, scores between the strict and the credited counts."""
+    """Exhaustive over the model findings a case can hold of PENDING_FINDINGS, with no audit finding, and every confirmed group of two or more of them: the questions views writes for model_only are those rescore asks about the case, and every way of answering all of them, each with no label or a label its question shows, catches between the strict and the credited count and leaves the false positives between the credited and the strict count. No two findings of this domain compete for one label; when they do, an answer under a confirmed group can raise the false positives above the strict count."""
     case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
     stale_decision = {PENDING_IDS["stale"]: "flag-old"}
     names = list(PENDING_FINDINGS)
@@ -1275,18 +1337,7 @@ def test_credited_counts_bound_every_decision_on_every_small_group(
     seen: set[str] = set()
     for index, present in enumerate(subsets):
         report = make_report([PENDING_FINDINGS[name] for name in present])
-        # The questions rescore asks about the case, with the labels each one shows.
-        output = tmp_path / str(index)
-        output.mkdir()
-        write_match_files(
-            [score_report(case, report, EVIDENCE_V2, False, stale_decision)], output
-        )
-        asked = [
-            MatchQuestion.model_validate(question)
-            for question in json.loads(
-                (output / "undecided.json").read_text(encoding="utf-8")
-            )
-        ]
+        asked = asked_by_rescore(case, report, stale_decision, tmp_path / str(index))
         groupings: list[list[DuplicateGroup]] = [[]] + [
             [
                 DuplicateGroup(
@@ -1303,13 +1354,16 @@ def test_credited_counts_bound_every_decision_on_every_small_group(
         ]
         for groups in groupings:
             state = (present, [group.finding_ids for group in groups])
-            strict, credited, pending = model_only_case(
+            strict, credited, waiting = model_only_case(
                 case, report, stale_decision, groups
             )
 
-            assert sum(pending.values()) == len(asked), state
-            assert pending or credited == strict, state
-            seen.update(kind for kind, count in pending.items() if count)
+            # One source of questions: without an audit finding, model_only asks what rescore asks.
+            assert [
+                MatchQuestion.model_validate(dict(question)) for question in waiting
+            ] == asked, state
+            assert waiting or credited == strict, state
+            seen.update(question.pending_kind for question in waiting)
             for answers in itertools.product(
                 *(["none", *(l.defect_id for l in q.labels)] for q in asked)
             ):

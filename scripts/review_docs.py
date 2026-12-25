@@ -100,7 +100,12 @@ from scripts.docs_review.sources import (
     recover_run_sources,
 )
 from scripts.docs_review.transport import HttpChatSender
-from scripts.docs_review.views import load_duplicate_groups, render_views, score_views
+from scripts.docs_review.views import (
+    MODEL_ONLY_QUESTIONS,
+    load_duplicate_groups,
+    render_views,
+    score_views,
+)
 from scripts.docs_review.visibility import find_visibility_issues
 
 # Apart from 1 (an error) and 2 (bad arguments), so automation can tell them apart.
@@ -929,6 +934,18 @@ def run_sources_command(parsed: argparse.Namespace) -> int:
 
 
 def run_views_command(parsed: argparse.Namespace) -> int:
+    questions_path: Path = parsed.output_directory / MODEL_ONLY_QUESTIONS
+    if questions_path.exists() and any(
+        questions_path.samefile(path) for path in parsed.match_decisions
+    ):
+        # Writing the questions again would wipe out the answers given in that very file.
+        raise ValueError(
+            f"{questions_path} is given with --match-decisions, and views would "
+            "write over it; copy the answered file elsewhere first, or give another "
+            "--output-directory"
+        )
+    else:
+        pass
     cases = load_cases(parsed.cases)
     # The same rule as rescore: a later file may replace a decision the labels made stale.
     decisions, replaced = resolve_match_decisions(
@@ -965,6 +982,22 @@ def run_views_command(parsed: argparse.Namespace) -> int:
     (parsed.output_directory / "views.md").write_text(
         render_views(result), encoding="utf-8"
     )
+    if result.model_only_questions:
+        questions_path.write_text(
+            json.dumps(
+                [q.model_dump(mode="json") for q in result.model_only_questions],
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        print(
+            f"{len(result.model_only_questions)} findings of model_only need a "
+            f"person, in {MODEL_ONLY_QUESTIONS}"
+        )
+    else:
+        # Questions left from an earlier scoring into this directory no longer apply.
+        questions_path.unlink(missing_ok=True)
     print(parsed.output_directory / "views.md")
     return 0
 

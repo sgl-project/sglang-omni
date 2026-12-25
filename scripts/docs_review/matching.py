@@ -163,8 +163,10 @@ MatchOutcome = Literal[
     "caught", "repeat", "neutral", "false_positive", "undecided", "ignored"
 ]
 MatchBasis = Literal["lines", "wording", "person", "none"]
-# Why a person has to look: the finding may report more than one label, shares only the lines of a label, describes a missed defect from other lines, or a person's decision names a label that is no longer a defect or nit of the case (deleted, now skip, or replaced by a new label).
-Ambiguity = Literal["several_labels", "lines_only", "wording_only", "stale_decision"]
+# Why a person has to look: the finding may report more than one label, shares only the lines of a label, describes a missed defect from other lines, or a person's decision names a label that is no longer a defect or nit of the case (deleted, now skip, or replaced by a new label); in the questions views writes for model_only, also a judge's verdict that names such a label.
+Ambiguity = Literal[
+    "several_labels", "lines_only", "wording_only", "stale_decision", "stale_judgement"
+]
 NO_LABEL = "none"
 # note (onedaydayy): chosen on the dev split of v1.2 only. Below it nearly every pair that merely shared lines was found; raising it sends more clear matches to a person, lowering it credits unrelated findings.
 MINIMUM_WORDING_OVERLAP = 0.30
@@ -231,7 +233,7 @@ class MatchRecord(BaseModel):
 class MatchQuestion(BaseModel):
     """One finding the rules cannot place, for a person to decide.
 
-    decision is the id of the label the finding reports, or none when it reports none of them; blank means not decided yet. stale_decision is an earlier decision that names a label the case no longer scores, with stale_reason saying what became of it.
+    decision is the id of the label the finding reports, or none when it reports none of them; blank means not decided yet. stale_decision is an earlier decision that names a label the case no longer scores, with stale_reason saying what became of it; a stale_judgement question has no such decision, and stale_reason says what became of the label the judge's verdict names.
     """
 
     sample_id: str

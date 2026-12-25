@@ -28,7 +28,7 @@ views are also scored on their common effective sample, the cases scored in
 every one of them (by sample id and head), so they can be compared on the
 same cases. audit_only is scored on the declared audit sample instead.
 
-Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS); run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
+Each case row carries the case's identity and labels and, per view, the counts the evaluation gate reads, and in model_only what still waits for a person (PENDING_KINDS), with the ids of those findings; the same findings are the questions of MODEL_ONLY_QUESTIONS, so what a person is asked for model_only is what the gate counts as waiting. run_configuration records what produced the figures, with the fingerprints of the dataset, labels, match decisions and confirmed duplicate groups, so the gate can refuse runs scored on other inputs.
 
 audit_only scores a sampled case only when the run proves that the audit
 ran on it: findings attributed to the audit (by a native field, the marker
@@ -57,7 +57,10 @@ from scripts.docs_review.evaluate import (
     evaluate_samples,
 )
 from scripts.docs_review.matching import (
+    EVIDENCE_V2,
     LINES_V1,
+    MatchQuestion,
+    MatchRecord,
     ReplacedDecision,
     ScoringProtocol,
     finding_key,
@@ -72,6 +75,7 @@ from scripts.docs_review.replay import (
     Split,
     dataset_version,
     match_decisions_fingerprint,
+    match_question,
     matching_description,
     resolve_scoring_protocol,
     score_report,
@@ -111,7 +115,7 @@ INCOMPLETE_REVIEW = "incomplete review"
 # A complete case model_only leaves out: a finding it cannot attribute could be
 # the model's, so neither its labels nor its findings can be scored fairly.
 UNKNOWN_SOURCE = "unknown source"
-# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), and a judge verdict on a label the case no longer scores that no person has decided over.
+# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), and a judge verdict on a label the case no longer scores that no person has decided over. Only under evidence-v2: lines-v1 has no undecided match, takes no decision, and a verdict changes only its judged figures, which the gate never reads.
 PendingKind = Literal[
     "undecided",
     "merged_undecided",
@@ -126,6 +130,8 @@ PENDING_KINDS: tuple[PendingKind, ...] = (
     "retired_label",
     "stale_judgement",
 )
+# Written beside views.json while anything waits: one question per waiting finding of model_only, as undecided.json asks them.
+MODEL_ONLY_QUESTIONS = "model_only_undecided.json"
 
 
 @dataclass(kw_only=True)
@@ -289,6 +295,12 @@ class CommonSampleFigures(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class PendingQuestion(MatchQuestion):
+    """The question about one finding that waits for a person in model_only, and why it waits; read as an undecided.json entry, answered it is a match decision."""
+
+    pending_kind: PendingKind
+
+
 @dataclass(kw_only=True)
 class ViewCase:
     """How one case scores in one view.
@@ -309,8 +321,14 @@ class ViewCase:
     by_source: dict[str, int] = field(default_factory=dict)
     head_commit_sha: str = ""
     fired_rules: set[str] = field(default_factory=set)
-    # model_only only: what still waits for a person, by kind; empty when nothing does.
-    pending: dict[PendingKind, int] = field(default_factory=dict)
+    # model_only only: a question for each finding that still waits for a person; empty when nothing does.
+    waiting: list[PendingQuestion] = field(default_factory=list)
+
+    @property
+    def pending(self) -> dict[PendingKind, int]:
+        """The waiting findings counted by kind, so the counts are those of the questions; empty when nothing waits."""
+        counts = Counter(question.pending_kind for question in self.waiting)
+        return {kind: counts[kind] for kind in PENDING_KINDS} if counts else {}
 
 
 def metric(numerator: float, denominator: float, what: str) -> Metric:
@@ -473,9 +491,9 @@ def score_view_case(
         result = unmerged
     view_case.result = result
     view_case.merged = dropped
-    if view == "model_only":
-        view_case.pending = pending_adjudication(
-            case, unmerged, result, dropped, judgements or {}
+    if view == "model_only" and scoring == EVIDENCE_V2:
+        view_case.waiting = pending_adjudication(
+            case, kept, unmerged, result, dropped, judgements or {}
         )
     else:
         pass
@@ -484,38 +502,77 @@ def score_view_case(
 
 def pending_adjudication(
     case: ReplayCase,
+    findings: list[Finding],
     unmerged: CaseResult,
     result: CaseResult,
     dropped: dict[str, str],
     judgements: dict[str, Judgement],
-) -> dict[PendingKind, int]:
-    """What on this case still waits for a person, by kind, each finding once; empty when nothing does.
+) -> list[PendingQuestion]:
+    """A question for each of the view's findings on this case that still waits for a person, each finding once and in report order; empty when nothing does.
 
     result scores the findings a confirmed group left (dropped holds the others), unmerged every finding of the view, with the run's saved verdicts.
     """
     retired = case.retired_label_ids
-    records = {record.finding_id: record for record in result.match_records}
-    kind_by_finding: dict[str, PendingKind] = {}
-    for finding in result.undecided:
-        record = records[finding_key(finding)]
-        if record.stale_decision is None:
-            kind_by_finding[record.finding_id] = "undecided"
+    finding_by_id = {finding_key(finding): finding for finding in findings}
+    unmerged_records = {record.finding_id: record for record in unmerged.match_records}
+    waiting: dict[str, PendingQuestion] = {}
+
+    def wait(record: MatchRecord, kind: PendingKind, question: MatchQuestion) -> None:
+        waiting[record.finding_id] = PendingQuestion(
+            **dict(question), pending_kind=kind
+        )
+
+    for record in result.match_records:
+        if record.outcome != "undecided":
+            continue
+        elif record.stale_decision is None:
+            kind: PendingKind = "undecided"
         elif record.stale_decision in retired:
-            kind_by_finding[record.finding_id] = "retired_label"
+            kind = "retired_label"
         else:
-            kind_by_finding[record.finding_id] = "stale_decision"
+            kind = "stale_decision"
+        wait(record, kind, question_about(case, finding_by_id, record))
     for record in unmerged.match_records:
         if record.finding_id in dropped and record.outcome == "undecided":
-            kind_by_finding[record.finding_id] = "merged_undecided"
+            wait(
+                record,
+                "merged_undecided",
+                question_about(case, finding_by_id, record),
+            )
         else:
             pass
     for entry in replace(unmerged, judgements=judgements).stale_judgements():
-        if entry["reason_code"] == TARGET_INVALID:
-            kind_by_finding.setdefault(str(entry["finding_id"]), "stale_judgement")
+        finding_id = str(entry["finding_id"])
+        if entry["reason_code"] == TARGET_INVALID and finding_id not in waiting:
+            record = unmerged_records[finding_id]
+            # A person answers it like a match: the labels that replaced the verdict's own are in view.
+            question = match_question(
+                case,
+                finding_by_id[finding_id],
+                record,
+                "stale_judgement",
+                retired_label_id=str(entry["defect_id"] or ""),
+                stale_reason=str(entry["stale_reason"]),
+            )
+            wait(record, "stale_judgement", question)
         else:
             pass
-    counts = Counter(kind_by_finding.values())
-    return {kind: counts[kind] for kind in PENDING_KINDS} if counts else {}
+    return [waiting[key] for key in dict.fromkeys(finding_by_id) if key in waiting]
+
+
+def question_about(
+    case: ReplayCase, finding_by_id: dict[str, Finding], record: MatchRecord
+) -> MatchQuestion:
+    """The question undecided.json asks about the finding of this undecided record."""
+    assert record.ambiguity is not None
+    return match_question(
+        case,
+        finding_by_id[record.finding_id],
+        record,
+        record.ambiguity,
+        retired_label_id=record.stale_decision or "",
+        stale_reason=record.stale_reason or "",
+    )
 
 
 def as_metric(value: AuditMetric) -> Metric:
@@ -814,6 +871,10 @@ class ViewsResult(BaseModel):
     unverified_inputs: list[str]
     unverified_inputs_scored: bool
     without_output: list[str]
+    # The questions of MODEL_ONLY_QUESTIONS, case by case: written to that file, never to views.json.
+    model_only_questions: list[PendingQuestion] = Field(
+        default_factory=list, exclude=True
+    )
 
 
 def load_duplicate_groups(path: Path | None) -> list[DuplicateGroup]:
@@ -1111,8 +1172,14 @@ def score_views(
                     "pending_scope": view_case.pending_scope,
                     "merged_duplicates": view_case.merged,
                     **(
-                        {"pending_adjudication": view_case.pending}
-                        if view_case.pending
+                        {
+                            "pending_adjudication": view_case.pending,
+                            "pending_findings": {
+                                question.finding_id: question.pending_kind
+                                for question in view_case.waiting
+                            },
+                        }
+                        if view_case.waiting
                         else {}
                     ),
                 }
@@ -1240,6 +1307,9 @@ def score_views(
         unverified_inputs=unverified_inputs,
         unverified_inputs_scored=allow_unverified_inputs,
         without_output=without_output,
+        model_only_questions=[
+            question for c in per_view["model_only"] for question in c.waiting
+        ],
     )
 
 
@@ -1413,9 +1483,10 @@ def render_views(result: ViewsResult) -> str:
             + ", ".join(
                 f"{count} {described[kind]}" for kind, count in pending.items() if count
             )
-            + "); views.json counts them per case under pending_adjudication, and "
-            "the gate neither passes nor fails while any of them is on a case every "
-            "compared run scored."
+            + "); views.json counts them per case under pending_adjudication, "
+            f"{MODEL_ONLY_QUESTIONS} asks about each of them, and the gate neither "
+            "passes nor fails while any of them is on a case every compared run "
+            "scored."
         )
     else:
         pass

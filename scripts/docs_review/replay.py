@@ -48,6 +48,7 @@ from scripts.docs_review.evaluate import (
 from scripts.docs_review.matching import (
     EVIDENCE_V2,
     LINES_V1,
+    Ambiguity,
     DefectKind,
     MatchQuestion,
     MatchRecord,
@@ -1428,6 +1429,45 @@ def scoring_code_sha256() -> str:
     return digest.hexdigest()
 
 
+def match_question(
+    case: ReplayCase,
+    finding: Finding,
+    record: MatchRecord,
+    ambiguity: Ambiguity,
+    retired_label_id: str,
+    stale_reason: str,
+) -> MatchQuestion:
+    """What a person is asked about one finding: the labels it is a candidate for, then those of the case that replace retired_label_id.
+
+    A replacing label is shown only when the case scores it, a defect or a nit: one now skip needs adjudicating again itself.
+    """
+    label_by_id = {label.defect_id: label for label in case.labeled_defects}
+    candidate_ids = [candidate.defect_id for candidate in record.candidates]
+    replacing_ids = [
+        defect_id
+        for defect_id in label_replacements(case.labeled_defects).get(
+            retired_label_id, []
+        )
+        if defect_id not in candidate_ids
+        and label_by_id[defect_id].kind in ("defect", "nit")
+    ]
+    return MatchQuestion(
+        sample_id=case.sample_id,
+        head_commit_sha=case.head_commit_sha,
+        finding_id=record.finding_id,
+        rule_id=finding.rule_id,
+        file_path=finding.file_path,
+        line_start=finding.line_start,
+        line_end=finding.line_end,
+        quote=finding.quote,
+        claim=finding.claim,
+        ambiguity=ambiguity,
+        labels=[label_by_id[defect_id] for defect_id in candidate_ids + replacing_ids],
+        stale_decision=record.stale_decision or "",
+        stale_reason=stale_reason,
+    )
+
+
 def write_match_files(results: list[CaseResult], output_directory: Path) -> None:
     """matches.json says what became of every finding; undecided.json asks a person about the rest."""
     records = {
@@ -1439,36 +1479,18 @@ def write_match_files(results: list[CaseResult], output_directory: Path) -> None
     questions: list[dict[str, object]] = []
     for result in results:
         finding_by_id = {finding_key(f): f for f in result.undecided}
-        label_by_id = {d.defect_id: d for d in result.case.labeled_defects}
-        replaced_by = label_replacements(result.case.labeled_defects)
         for record in result.match_records:
             if record.ambiguity is None:
                 continue
             else:
-                finding = finding_by_id[record.finding_id]
-            candidate_ids = [c.defect_id for c in record.candidates]
-            # A decision on a replaced label is asked again with the labels that replaced it in view, those the case scores: one now skip needs adjudicating again itself.
-            shown_ids = candidate_ids + [
-                defect_id
-                for defect_id in replaced_by.get(record.stale_decision or "", [])
-                if defect_id not in candidate_ids
-                and label_by_id[defect_id].kind in ("defect", "nit")
-            ]
-            question = MatchQuestion(
-                sample_id=result.case.sample_id,
-                head_commit_sha=result.case.head_commit_sha,
-                finding_id=record.finding_id,
-                rule_id=finding.rule_id,
-                file_path=finding.file_path,
-                line_start=finding.line_start,
-                line_end=finding.line_end,
-                quote=finding.quote,
-                claim=finding.claim,
-                ambiguity=record.ambiguity,
-                labels=[label_by_id[defect_id] for defect_id in shown_ids],
-                stale_decision=record.stale_decision or "",
-                stale_reason=record.stale_reason or "",
-            )
+                question = match_question(
+                    result.case,
+                    finding_by_id[record.finding_id],
+                    record,
+                    record.ambiguity,
+                    retired_label_id=record.stale_decision or "",
+                    stale_reason=record.stale_reason or "",
+                )
             questions.append(question.model_dump(mode="json"))
     for name, content in (("matches.json", records), ("undecided.json", questions)):
         (output_directory / name).write_text(

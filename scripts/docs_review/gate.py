@@ -27,7 +27,7 @@ from pydantic import (
 )
 
 from scripts.docs_review.replay import ReplayCase, Split, dataset_fingerprint
-from scripts.docs_review.views import VIEWS_SCHEMA
+from scripts.docs_review.views import MODEL_ONLY_QUESTIONS, VIEWS_SCHEMA
 
 # One-sided 5%: how often noise alone would look like a gain if it is normally distributed.
 DEFAULT_NOISE_MULTIPLIER = 1.645
@@ -681,15 +681,16 @@ def decide_gate(
     waiting = pending["baseline"] + pending["candidate"]
     if waiting:
         again = (
-            "run views on every run again with the decisions"
+            f"answer the questions in each run's {MODEL_ONLY_QUESTIONS} and run views "
+            "on every run again with the answers"
             if runs[0].view == "model_only"
-            else "rescore every run with the decisions"
+            else "decide them and rescore every run with the decisions"
         )
         reasons = [
             f"{waiting} findings on the cases every run scored still wait for a "
             f"person, {pending['baseline']} in the current version's runs and "
             f"{pending['candidate']} in the candidate's, so the gate neither passes "
-            f"nor fails the candidate; decide them and {again}."
+            f"nor fails the candidate; {again}."
         ]
     else:
         # With nothing left to decide every scenario counts the same, so the strict one is the verdict.
