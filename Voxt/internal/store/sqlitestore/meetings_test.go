@@ -308,3 +308,31 @@ func TestMeetingsReplaceFailsMidTransaction(t *testing.T) {
 		t.Fatalf("rolled back: %+v", segs)
 	}
 }
+
+func TestMeetingSpeakerCounts(t *testing.T) {
+	m, ctx := openTest(t, t.TempDir()).Meetings(), context.Background()
+	one, err := m.CreateMeeting(ctx, meetingID("m-one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := m.CreateMeeting(ctx, meetingID("m-two"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var segs []store.MeetingSegment
+	for _, speaker := range []string{"me", "s1", "s2", "s1", "", "~3"} {
+		s := seg(store.SegmentSystem, "hi")
+		s.Speaker = speaker
+		segs = append(segs, s)
+	}
+	if err := m.AppendSegments(ctx, one.Seq, segs); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := m.SpeakerCounts(ctx, []int64{one.Seq, two.Seq})
+	if err != nil || counts[one.Seq] != 3 || counts[two.Seq] != 0 {
+		t.Fatalf("%v %v", counts, err)
+	}
+	if counts, err := m.SpeakerCounts(ctx, nil); err != nil || len(counts) != 0 {
+		t.Fatalf("%v %v", counts, err)
+	}
+}

@@ -51,6 +51,9 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
 
 ## Voice
 
+* On macOS, use `--desktop --native-client --task-progress`. Turn on the microphone before starting a screen task, or type in the floating bar. During a screen task the router can choose `progress` for a status question such as “到哪一步了？” or “Are you done yet?”. The subtitle shows the latest progress message or attempted action and the same task continues. An attempted action alone does not confirm its result or predict how much time remains.
+* `--task-progress` is off by default. It also works in browser tasks without a realtime front, where optional TTS can read the reply aloud. The native client displays subtitles only. Dictation, clarification replies and confirmations keep their usual meaning.
+
 * The included macOS microphone component enables Apple voice processing to reduce speaker echo. Other audio uses the minimum ducking level with speech-dependent ducking, rather than fixed attenuation while the microphone is open. Pass `--no-native-mic-voice-processing` to use raw microphone capture with headphones or an incompatible input/output device. A failure to enable voice processing stops microphone startup and leaves text input available; it does not silently switch to raw capture. This setting does not configure an external `--native-capture-helper`, whose processing depends on that helper.
 
 * `--vad-rms` (500): how loud a microphone chunk must be to count as speech. When the microphone has gone 12 s without a 0.6 s pause below it, usually because people talk nearby, speech must also be 8 times as loud as the quietest moments of those 12 s to start and 3 times to continue, so that the talkers do not hold the agent. One loud voice next to you, such as a video, and loud typing still count as your speech.
@@ -68,5 +71,9 @@ The README shows [how to pass these](../README.md#settings). Defaults are in `py
   in an `utterances/` folder beside it, never deleted.
 
 * `--browser-profile` (browser mode): a folder that keeps the browser's cookies and sign-ins between runs. Start once with `--headed` and sign in to the sites you want to use by voice. Use a folder of its own, never the profile of your everyday browser, and protect it like a password: a copy or a synced backup gives the sign-ins away. It needs a loopback `--host`. The agent then acts with your accounts: actions recognized as send, submit, delete or pay still ask first, everything else does not.
+
+* `--supervised`: for a program that starts the gateway as its child, with `--desktop` or `--client-screen`. With `--desktop --native-client` it runs the floating bar and the microphone too, and the other program can turn the microphone on or off or hold it. It chooses the port, so `--host` and `--port` are refused. [The gateway inside Voxt](../../../Voxt/docs/sglive.md#the-gateway-inside-voxt-for-mac) describes the start and the end. Without it nothing changes.
+
+* `--permissions` (macOS): prints whether this process has the permissions of `--desktop`, as `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`, and exits. It opens no dialog, takes no screenshot and needs no key. macOS counts the permissions for the app that started the process.
 
 * `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in `examples/sglive`). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.

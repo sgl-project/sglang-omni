@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -225,7 +226,7 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 			if len(pendingPieces) == 0 && !piecesBroken {
 				return
 			}
-			if r.req.Kind == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
+			if r.kindNow() == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
 				if piecesBroken {
 					r.earlyCleanup().stop()
 				} else {
@@ -501,6 +502,52 @@ func (r *run) streamDSP() (*dsp.HighPass, *dsp.Leveler) {
 		lev = dsp.NewLeveler(asr.SampleRate, dp, vp)
 	}
 	return hp, lev
+}
+
+// The loudest sample of a recording from a muted input, and from one that
+// was silent all the way through.
+const (
+	mutedPeak  = 2   // -84 dBFS: digital silence, but for a rounding
+	silentPeak = 100 // -50 dBFS
+)
+
+// silence is why the recording has nothing in it: a muted input, or near
+// silence throughout; nil when it has sound.
+func (r *run) silence() *Problem {
+	pcm, err := r.pcm.bytes()
+	if err != nil || len(pcm) < 2 {
+		return nil
+	}
+	peak := 0
+	for i := 0; i+1 < len(pcm); i += 2 {
+		v := int(int16(binary.LittleEndian.Uint16(pcm[i:])))
+		peak = max(peak, v, -v)
+	}
+	switch {
+	case peak <= mutedPeak:
+		return &Problem{Code: ProblemMicMuted}
+	case peak <= silentPeak:
+		return &Problem{Code: ProblemNoSpeech}
+	}
+	return nil
+}
+
+// endWordless ends a recording without words. Silence leaves no trace. A
+// recording with sound in it is kept in the history, for Retry: the voice
+// activity detection or the model may be wrong.
+func (r *run) endWordless() {
+	problem := r.silence()
+	if problem == nil && pcmDuration(r.pcm.size()) >= r.m.cfg.MinRecording {
+		r.recognitionFailed = true
+		r.finish(Done, &Problem{Code: ProblemNoWords}, "", finishOpts{})
+		return
+	}
+	if problem == nil {
+		problem = &Problem{Code: ProblemNoSpeech}
+	}
+	r.logf("info", "nothing heard: %s", problem.Code)
+	total := r.now().Sub(r.m.snapshot(r).StartedAt)
+	r.m.end(r, Done, func(s *Snapshot) { s.Problem, s.Timings.Total = problem, total }, nil)
 }
 
 // pcmDuration is how long n bytes of the recording's PCM play.

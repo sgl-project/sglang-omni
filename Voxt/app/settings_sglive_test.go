@@ -15,8 +15,8 @@ func newSGLiveSettingsApp(t *testing.T) (*app, *ui.Tester) {
 	a, _, tt := newTestApp(t)
 	fakeTasks(t, a)
 	a.tasks.sglive = true
-	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn, s.Features.TaskTold = false, false })
-	a.navigate("/settings/experimental")
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
+	a.navigate(labExperimentsPath)
 	frames(tt)
 	return a, tt
 }
@@ -38,81 +38,15 @@ func TestSGLiveSettingsSection(t *testing.T) {
 			}
 		}
 	}
-	if !has(tt, "Tasks with SGLive") || has(tt, "Tasks with DeepSeek Harness") || !has(tt, "Screen Recording") || !has(tt, "Accessibility") {
+	if !has(tt, "Screen Recording") || !has(tt, "Accessibility") {
 		t.Fatalf("SGLive section: %q", tt.Texts())
 	}
 
 	a.tasks.sglive = false
 	frames(tt)
-	if a.experimentalSettingsModel().SGLive != nil || has(tt, "Tasks with SGLive") || has(tt, "Screen Recording") {
+	if a.experimentalSettingsModel().SGLive != nil || has(tt, "Screen Recording") {
 		t.Fatal("the SGLive section shows without a gateway")
 	}
-}
-
-func TestSGLiveFirstTurnOn(t *testing.T) {
-	const question = "Let SGLive see your screen?"
-	features := func(a *app) settings.Features { return a.settings.Get().Features }
-	turnOn := map[string]func(a *app, tt *ui.Tester){
-		"Experimental": func(_ *app, tt *ui.Tester) {
-			if err := tt.ClickControl("Tasks with SGLive"); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"Shown features": func(a *app, _ *ui.Tester) {
-			a.navigate("/settings/general")
-			a.setFeatureShown("tasks", true)
-		},
-	}
-	leave := map[string]func(a *app, tt *ui.Tester){
-		"Cancel": func(_ *app, tt *ui.Tester) { click(t, tt, "Cancel") },
-		"Escape": func(_ *app, tt *ui.Tester) { tt.Key(0, ui.KeyEscape) },
-		"close Settings": func(a *app, tt *ui.Tester) {
-			a.settingsOpen = false
-			frames(tt)
-			a.navigate("/settings/experimental")
-		},
-	}
-	for from, on := range turnOn {
-		for how, off := range leave {
-			t.Run(from+", "+how, func(t *testing.T) {
-				a, tt := newSGLiveSettingsApp(t)
-				on(a, tt)
-				frames(tt)
-				if !has(tt, question) || features(a).TasksOn || features(a).TaskTold {
-					t.Fatalf("turned on before the user was told: %+v", features(a))
-				}
-				off(a, tt)
-				frames(tt)
-				if has(tt, question) || features(a).TasksOn || features(a).TaskTold {
-					t.Fatalf("not left off: %+v", features(a))
-				}
-				on(a, tt)
-				frames(tt)
-				if !has(tt, question) {
-					t.Fatal("not asked again")
-				}
-				click(t, tt, "Turn on")
-				if f := features(a); has(tt, question) || !f.TasksOn || !f.TaskTold || !f.TaskToldSGLive {
-					t.Fatalf("not turned on: %+v", f)
-				}
-				a.setTasksOn(false)
-				a.setTasksOn(true)
-				frames(tt)
-				if has(tt, question) || !features(a).TasksOn {
-					t.Fatal("asked a second time")
-				}
-			})
-		}
-	}
-	t.Run("DeepSeek Harness", func(t *testing.T) {
-		a, tt := newSGLiveSettingsApp(t)
-		a.tasks.sglive = false
-		a.setTasksOn(true)
-		frames(tt)
-		if has(tt, question) || !features(a).TasksOn {
-			t.Fatal("the switch without a gateway changed")
-		}
-	})
 }
 
 // TestTaskToldOther: what the user agreed to for DeepSeek Harness says

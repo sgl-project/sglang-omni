@@ -178,7 +178,11 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 		}
 	}
 	ta.Script = meetingScript(a.prefs, i18n.Locale(), readingLanguages())
-	if caps.Stream && a.liveMeetingSpeakers(meetingModeFrom(a.prefs.Features.Meeting)) {
+	mode := meetingModeFrom(meeting.Mode(a.prefs.Features.Meeting.Mode))
+	if a.meetMgr != nil { // the meeting's own, which may not be the one last picked
+		mode = cmp.Or(a.meetMgr.Current().Mode, mode)
+	}
+	if caps.Stream && a.liveMeetingSpeakers(mode) {
 		// Meeting finalization owns the full pass. Stream shutdown drains
 		// live words instead of re-decoding an entire meeting at each pause.
 		ta.StreamReq.LiveResult = true

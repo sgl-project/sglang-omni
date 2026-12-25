@@ -68,7 +68,7 @@ func TestTaskSessionRoundTrip(t *testing.T) {
 		t.Fatalf("return to task: %+v", v.Card)
 	}
 	a.panelFold()
-	a.setTasksOn(false)
+	setTasksOn(a, false)
 	if chips := a.boxViewState().Sessions; len(chips) != 1 || chips[0].Task || !chips[0].Current {
 		t.Fatalf("unexpected chips with tasks disabled: %+v", chips)
 	}

@@ -12,23 +12,19 @@ func TestHomeDemoActionControls(t *testing.T) {
 		steps   []historyDemoStep
 		want    []string
 	}{
-		{name: "guide", fixture: "en/home-empty", steps: historySteps("Open setup guide"), want: []string{"openHomeGuide"}},
 		{name: "add shortcut", fixture: "en/home-shortcut-missing", steps: historySteps("Add a shortcut to start"), want: []string{"addHomeShortcut"}},
-		{name: "activity pages", fixture: "en/home-normal", steps: historySteps("Earlier weeks"), want: []string{"activityBack"}},
-		{name: "speech download", fixture: "en/home-speech-missing", steps: historySteps("Speech recognition: Download (2.5 GB)"), want: []string{"fixHomeReadiness download-speech"}},
-		{name: "speech on disk", fixture: "en/home-speech-on-disk", steps: historySteps("Speech recognition: Open Speech models"), want: []string{"fixHomeReadiness speech-models"}},
-		{name: "speech downloading", fixture: "en/home-speech-downloading", steps: historySteps("Speech recognition: Open Speech models"), want: []string{"fixHomeReadiness speech-models"}},
-		{name: "language models", fixture: "en/home-llm-missing", steps: historySteps("Language model: Open Language models"), want: []string{"fixHomeReadiness language-models"}},
+		{name: "first step", fixture: "en/home-normal", steps: historySteps("Add names you use: Open Dictionary"), want: []string{"startHomeStep dictionary"}},
+		{name: "hide the suggestion", fixture: "en/home-next", steps: historySteps("Not now"), want: []string{"hideHomeNext meetings"}},
+		{name: "speech download", fixture: "en/home-speech-missing", steps: historySteps("Hears your voice: Download (2.5 GB)"), want: []string{"fixHomeReadiness download-speech"}},
+		{name: "speech on disk", fixture: "en/home-speech-on-disk", steps: historySteps("Hears your voice: Open AI and speech"), want: []string{"fixHomeReadiness speech-models"}},
+		{name: "speech downloading", fixture: "en/home-speech-downloading", steps: historySteps("Hears your voice: Open AI and speech"), want: []string{"fixHomeReadiness speech-models"}},
+		{name: "language models", fixture: "en/home-llm-missing", steps: historySteps("Polishes, translates and writes: Set up…"), want: []string{"fixHomeReadiness language-models"}},
 		{name: "microphone ask", fixture: "en/home-microphone-notdetermined", steps: historySteps("Microphone: Ask now"), want: []string{"fixHomeReadiness microphone"}},
 		{name: "microphone permissions", fixture: "en/home-microphone-denied", steps: historySteps("Microphone: Open Permissions"), want: []string{"fixHomeReadiness permissions"}},
 		{name: "accessibility permissions", fixture: "en/home-access-missing", steps: historySteps("Accessibility: Open Permissions"), want: []string{"fixHomeReadiness permissions"}},
 		{name: "shortcut settings", fixture: "en/home-shortcut-missing", steps: historySteps("Shortcut: Open Transcribe"), want: []string{"fixHomeReadiness transcribe"}},
 		{name: "helper restart", fixture: "en/home-helper-stopped", steps: historySteps("Helper: Restart helper"), want: []string{"fixHomeReadiness restart-helper"}},
 		{name: "app relaunch", fixture: "en/home-helper-reason-updated", steps: historySteps("Helper: Restart Voxt"), want: []string{"fixHomeReadiness relaunch"}},
-		{name: "fold looking back", fixture: "en/home-looking-back", steps: historySteps("Looking back"), want: []string{"setInsightsClosed true"}},
-		{name: "open looking back", fixture: "en/home-looking-back-closed", steps: historySteps("Looking back"), want: []string{"setInsightsClosed false"}},
-		{name: "share card", fixture: "en/home-normal", steps: historySteps("Share a card of Voxt and you"), want: []string{"openShare"}},
-		{name: "share folded looking back", fixture: "en/home-looking-back-closed", steps: historySteps("Share a look back"), want: []string{"openInsightsShare"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")
@@ -54,7 +50,6 @@ func TestHomeDemoActionControls(t *testing.T) {
 					t.Fatalf("%s: %v (controls %q)", step.label, err, tester.AccessLabels())
 				}
 				frames(tester)
-				tester.Advance(shareSparkleLength) // Share opens once its stars have flown
 			}
 			if !slices.Equal(host.calls, test.want) {
 				t.Fatalf("calls %q, want %q", host.calls, test.want)
@@ -70,12 +65,12 @@ func TestHomeDemoUsage(t *testing.T) {
 	}
 	selectMeetingDemoFixture(t, host, "en/home-normal")
 	tester := newMeetingDemoTester(t, host)
-	for _, text := range []string{"Today", "30 days", "Per minute", "Latency", "120", "150", "200", "2.0 s", "fixture-speech"} {
+	for _, text := range []string{"Last 30 days", "characters spoken", "100", "Fixture speech model", "Get the most out of Voxt", "1 of 5 done"} {
 		if !tester.HasText(text) {
 			t.Errorf("no %q in %q", text, tester.Texts())
 		}
 	}
-	for _, text := range []string{"Recent results", "Try it", "By feature"} {
+	for _, text := range []string{"Recent results", "Try it", "By feature", "Looking back", "Latency"} {
 		if tester.HasText(text) {
 			t.Errorf("removed Home section %q is still visible", text)
 		}
@@ -89,7 +84,7 @@ func TestHomeDemoUsage(t *testing.T) {
 
 	selectMeetingDemoFixture(t, host, "en/home-history-off")
 	tester = newMeetingDemoTester(t, host)
-	if !tester.HasText("History is off, so nothing is counted.") || tester.HasText("Per minute") {
+	if !tester.HasText("History is off, so nothing shows here") || tester.HasText("characters a minute") {
 		t.Fatalf("history-off Home: %q", tester.Texts())
 	}
 }
@@ -103,78 +98,5 @@ func TestHomeDemoHidesFeatureTry(t *testing.T) {
 	tester := newMeetingDemoTester(t, host)
 	if tester.HasText("Try it") {
 		t.Fatal("the feature-owned Try card leaked into the Home demo")
-	}
-}
-
-// TestLookingBackNumbersWhole: Looking back's cards never cut a number,
-// its unit or its label ("226 characters a minute" was "2… characters a
-// min…"), and they go four in a row while they fit, else two by two.
-func TestLookingBackNumbersWhole(t *testing.T) {
-	host, err := loadMeetingDemoHost("testdata/meeting")
-	if err != nil {
-		t.Fatal(err)
-	}
-	selectMeetingDemoFixture(t, host, "en/home-looking-back")
-	tester := newMeetingDemoTester(t, host)
-	widths := func() (number, unit float32) {
-		t.Helper()
-		frames(tester)
-		n, ok := tester.Find("226")
-		u, ok2 := tester.Find("characters a minute")
-		if !ok || !ok2 {
-			t.Fatalf("no speed card: %q", tester.Texts())
-		}
-		return n.W, u.W
-	}
-	number, unit := widths() // the demo's own window: room for all four
-	label := func() float32 {
-		t.Helper()
-		l, ok := tester.Find("Time spoken")
-		if !ok {
-			t.Fatalf("label cut: %q", tester.Texts())
-		}
-		return l.W
-	}
-	whole := label()
-	// rows is how many rows the four cards take, by their numbers' tops.
-	rows := func() int {
-		t.Helper()
-		tops := map[float32]bool{}
-		for _, text := range []string{"2,220", "42", "226", "9"} {
-			r, ok := tester.Find(text)
-			if !ok {
-				t.Fatalf("no %q: %q", text, tester.Texts())
-			}
-			tops[r.Y] = true
-		}
-		return len(tops)
-	}
-	// The widths of the 2→1 flip are the font's: the checks are the
-	// invariant (tight: two by two, wide: four in a row, one flip
-	// between, no truncation at any width).
-	tester.SetSize(400, 700)
-	if got := rows(); got != 2 {
-		t.Errorf("400 wide: the cards take %d rows, want 2", got)
-	}
-	flip := 0
-	for width := 400; width <= 740; width += 20 {
-		tester.SetSize(width, 700)
-		if n, u := widths(); n < number-1 || u < unit-1 { // a pixel of rounding
-			t.Errorf("%d wide: the speed is %.0f and its unit %.0f wide, want %.0f and %.0f", width, n, u, number, unit)
-		}
-		if l := label(); l < whole-1 {
-			t.Errorf("%d wide: Time spoken is %.0f wide, want %.0f", width, l, whole)
-		}
-		switch got := rows(); {
-		case got != 2 && got != 1:
-			t.Errorf("%d wide: the cards take %d rows", width, got)
-		case got == 1 && flip == 0:
-			flip = width
-		case got == 2 && flip != 0:
-			t.Errorf("%d wide: back to two rows after the flip at %d", width, flip)
-		}
-	}
-	if flip == 0 {
-		t.Error("the cards never go four in a row by 740 wide")
 	}
 }

@@ -5,11 +5,12 @@
     "revision": 1,
     "session_id": "session-loading",
     "state": "reading",
-    "mode": "working",
+    "mode": "recording",
     "pill": {
       "kind": "translate",
       "title": "翻译",
-      "working_label": "正在读取选中的文字…",
+      "working_label": "翻译中",
+      "lang_text": "→ 英语",
       "elapsed_text": "0:00",
       "levels": [
         0,
@@ -30,18 +31,18 @@
         0
       ],
       "heard": false,
-      "starting": false,
+      "starting": true,
       "waiting": "",
-      "can_skip": false,
-      "can_think": false
+      "can_think": false,
+      "cancel_tip": "取消 Esc"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

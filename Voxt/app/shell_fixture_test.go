@@ -23,7 +23,6 @@ import (
 type shellFixtureScenario struct {
 	readyLocal      bool     // speech and language models installed
 	hidden          []string // features hidden (their pages leave the sidebar)
-	closed          []string // sidebar sections closed
 	rail            bool     // the user's layout choice: icons only
 	sidebarWidth    float64  // DIPs at 100 %
 	suggestions     int      // dictionary suggestions (the Dictionary item's badge)
@@ -55,7 +54,7 @@ func shellFixtureScenarios() []meetingFixtureScenario {
 
 	add("shell-nav", "nav-sidebar", shellFixtureScenario{readyLocal: true})
 	add("shell-nav", "nav-rail", shellFixtureScenario{readyLocal: true, rail: true})
-	add("shell-nav", "nav-badge-sections", shellFixtureScenario{readyLocal: true, suggestions: 2, hidden: []string{"notes"}, closed: []string{"Resources"}, sidebarWidth: 240})
+	add("shell-nav", "nav-badge-sections", shellFixtureScenario{readyLocal: true, suggestions: 2, hidden: []string{"notes"}, sidebarWidth: 240})
 	add("shell-nav", "nav-notices", shellFixtureScenario{readyLocal: true, notices: shellFixtureNotices(2)})
 	add("shell-nav", "nav-settings-open", shellFixtureScenario{readyLocal: true, settingsOpen: true, current: "/dictionary"})
 
@@ -183,9 +182,6 @@ func shellFixtureApply(t *testing.T, a *app, in shellFixtureScenario) {
 		}
 		if in.sidebarWidth != 0 {
 			s.Appearance.SidebarWidth = in.sidebarWidth
-		}
-		if len(in.closed) > 0 {
-			s.Appearance.ClosedSections = in.closed
 		}
 		if in.noHotkeys {
 			s.Features.Transcribe.Hotkeys = nil

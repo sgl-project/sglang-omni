@@ -66,7 +66,7 @@ const (
 
 // TestAnnouncements: the running version's announcement becomes one short
 // card, whose What's new shows the full notes. Dismissed, it does not come
-// back after a restart, and Settings → About → Updates keeps the full notes.
+// back after a restart.
 // Another version gets no card until Voxt updates to it. The requests carry
 // nothing of the user's: the revision only, and no header but Go's own.
 func TestAnnouncements(t *testing.T) {
@@ -82,7 +82,7 @@ func TestAnnouncements(t *testing.T) {
 		t.Fatalf("short card for the running version: %q", tt.Texts())
 	}
 	click(t, tt, "What's new")
-	if !a.announceShownOpen || !has(tt, "Done") || !hasSuffix(tt, " · Version 2.0.3") ||
+	if !a.announceShownOpen || !has(tt, "Done") || !hasSuffix(tt, ", Version 2.0.3") ||
 		!has(tt, longAnnouncementLine) || !has(tt, "The fourth line is only in the full notes.") {
 		t.Fatalf("What's new: %q", tt.Texts())
 	}
@@ -117,8 +117,7 @@ func TestAnnouncements(t *testing.T) {
 		t.Errorf("after dismissing: %d requests, %q", srv.count()-before, tt.Texts())
 	}
 
-	// A restart into the same version does not show the card again. Offline,
-	// the Settings entry still opens the whole announcement after dismissal.
+	// A restart into the same version does not show the card again.
 	a.quit()
 	a.lib.close()
 	srv.set(func(s *announceServer) { s.revision, s.status = "r2", http.StatusServiceUnavailable })
@@ -129,14 +128,6 @@ func TestAnnouncements(t *testing.T) {
 	if has(bt, "Voxt 2.0.3 is out") || has(bt, "Welcome to Voxt") {
 		t.Errorf("seen ones again: %q", bt.Texts())
 	}
-	b.navigate("/settings/about")
-	see(t, bt, "What's new in 2.0.3")
-	click(t, bt, "Read")
-	if !b.announceShownOpen || !has(bt, "The fourth line is only in the full notes.") {
-		t.Errorf("Settings full notes: %q", bt.Texts())
-	}
-	click(t, bt, "Done")
-	b.navigate("/home")
 
 	// A different version does not show early. Updating to it shows its card
 	// even when the server's revision and list have not changed.
@@ -210,8 +201,7 @@ func TestAnnouncementsFor(t *testing.T) {
 }
 
 // TestAnnouncementsLegacyState: the old revision-and-IDs document still
-// suppresses the card it already showed. The next fetch keeps its full notes
-// for Settings, and the old IDs do not suppress a later version's card.
+// suppresses the card it already showed, and the old IDs do not suppress a later version's card.
 func TestAnnouncementsLegacyState(t *testing.T) {
 	dir := t.TempDir()
 	lib, err := openLibrary(dir)
@@ -232,9 +222,6 @@ func TestAnnouncementsLegacyState(t *testing.T) {
 	if has(tt, "Voxt 2.0.3 is out") {
 		t.Fatalf("the legacy card showed again: %q", tt.Texts())
 	}
-	a.navigate("/settings/about")
-	see(t, tt, "What's new in 2.0.3")
-	a.navigate("/home")
 
 	next := strings.ReplaceAll(newAnnouncement, "2.0.3", "2.0.4")
 	srv.set(func(s *announceServer) {

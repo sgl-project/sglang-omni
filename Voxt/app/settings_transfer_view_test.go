@@ -28,10 +28,10 @@ func TestSettingsTransferPanel(t *testing.T) {
 		Sections: []transferToggleView{{Key: "prompts", Title: "My prompts", Checked: true}},
 		History:  []transferToggleView{{Key: "undo-1", Title: "Before import"}},
 	}
-	state := settingsStorageViewState{Transfer: s}
+	state := settingsStorageViewState{Transfer: s, Network: settingsStorageNetworkViewState{SourceLabels: []string{"Automatic"}}}
 	tt := ui.NewTester(func(c *ui.Context) {
 		c.DisableAnimations()
-		ui.Column(c).Width(850).Children(func() { storageSettings(c, state, host, &local) })
+		ui.Column(c).Width(850).Children(func() { storageSettings(c, state, host, &local, func() {}) })
 	}, 900, 1200)
 	expect := func(label, op, key string) {
 		t.Helper()
@@ -41,7 +41,7 @@ func TestSettingsTransferPanel(t *testing.T) {
 			t.Fatalf("expected %s on %q when clicking %q", op, key, label)
 		}
 	}
-	expect("Manage sync…", "open", "")
+	expect("Settings for another computer", "open", "")
 	s.Expanded = true
 	expect("My prompts", "toggle", "prompts")
 	local.transferPassword = "synthetic-pass"
@@ -63,7 +63,7 @@ func TestSettingsTransferPanel(t *testing.T) {
 	s.Changes = []transferChangeView{{
 		Key: "rewrite", Title: "Rewrite", Current: "Original", Incoming: "Replacement", Conflict: true,
 	}}
-	if !has(tt, "On this device · Original") || !has(tt, "Incoming · Replacement") {
+	if !has(tt, "On this device: Original") || !has(tt, "Incoming: Replacement") {
 		t.Fatal("review needs both values")
 	}
 	if local.transferPassword != "" {
@@ -91,10 +91,6 @@ func TestSettingsTransferPanel(t *testing.T) {
 	i18n.SetLocale("en")
 	s.RetryStop, s.Enabled = false, true
 	local.transferPassword = "unrelated-file-password"
-	expect("Review sync", "sync", "")
-	if host.calls[0].Password != "" || local.transferPassword != "" {
-		t.Fatal("an active sync must use its saved credential")
-	}
 	expect("Turn off sync", "stop", "")
 	local.transferPassword = "clear-on-close"
 	expect("Close", "close", "")

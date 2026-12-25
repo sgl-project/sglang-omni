@@ -34,31 +34,30 @@ func TestHistoryDemoActionControls(t *testing.T) {
 		{name: "load", fixture: "en/history-page-error", steps: historySteps("Try again"), want: []string{"loadHistory"}},
 		{name: "search", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Search history", text: "agenda"}}, want: []string{`searchHistory "agenda"`}},
 		{name: "clear search", fixture: "en/history-page-search-empty", steps: historySteps("Clear search"), want: []string{`searchHistory ""`}},
-		{name: "tab", fixture: "en/history-page-normal", steps: historySteps("Translate"), want: []string{"showHistoryTab 1"}},
-		{name: "settings", fixture: "en/history-page-normal", steps: historySteps("History settings"), want: []string{"openHistorySettingsDialog"}},
+		{name: "tab", fixture: "en/history-page-normal", steps: historySteps("Translate"), want: []string{"showHistoryTab 2"}},
+		{name: "settings", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "History settings…", menu: true}}, want: []string{"openHistorySettingsDialog"}},
 		{name: "missing folder settings", fixture: "en/history-page-audio-missing", steps: historySteps("History settings"), want: []string{"openHistorySettingsDialog"}},
-		{name: "privacy", fixture: "en/history-page-off", steps: historySteps("Privacy settings"), want: []string{"openHistoryPrivacy"}},
+		{name: "privacy", fixture: "en/history-page-off", steps: historySteps("Open settings"), want: []string{"openHistoryPrivacy"}},
 		{name: "empty transcribe", fixture: "en/history-page-empty-transcribe", steps: historySteps("Set up Transcribe"), want: []string{"openHistoryFeature transcribe"}},
 		{name: "empty translate", fixture: "en/history-page-empty-translate", steps: historySteps("Set up Translate"), want: []string{"openHistoryFeature translate"}},
-		{name: "empty rewrite", fixture: "en/history-page-empty-rewrite", steps: historySteps("Set up Rewrite"), want: []string{"openHistoryFeature rewrite"}},
+		{name: "empty rewrite", fixture: "en/history-page-empty-rewrite", steps: historySteps("Set up Ask"), want: []string{"openHistoryFeature rewrite"}},
 		{name: "open detail", fixture: "en/history-page-normal", steps: historySteps("Weekly plan"), want: []string{"openHistoryDetail history-inserted"}},
-		{name: "close selected row", fixture: "en/history-detail-normal", steps: historySteps("Weekly plan"), want: []string{"closeHistoryDetail"}},
-		{name: "close detail", fixture: "en/history-detail-normal", steps: historySteps("Close"), want: []string{"closeHistoryDetail"}},
+		{name: "selected row", fixture: "en/history-detail-normal", steps: historySteps("Weekly plan"), want: []string{"openHistoryDetail history-inserted"}},
 		{name: "copy result", fixture: "en/history-detail-normal", steps: historySteps("Copy result"), want: []string{`copyHistoryText ` + quoted(copyResult)}},
 		{name: "copy raw", fixture: "en/history-detail-normal", steps: historySteps("Copy recognised text"), want: []string{`copyHistoryText ` + quoted(copyRaw)}},
 		{name: "copy instruction", fixture: "en/history-detail-rewrite-selection", steps: historySteps("Copy instruction"), want: []string{`copyHistoryText "Rewrite formally"`}},
 		{name: "copy selected text", fixture: "en/history-detail-translate-selection", steps: historySteps("Copy selected text"), want: []string{`copyHistoryText "selected source"`}},
-		{name: "detail reveal", fixture: "en/history-detail-normal", steps: historySteps("Show recording in Finder"), want: []string{"showHistoryRecording history-inserted"}},
-		{name: "transcribe again", fixture: "en/history-detail-transcribe-again", steps: historySteps("Transcribe again"), want: []string{"retryHistoryEntry history-inserted"}},
+		{name: "detail reveal", fixture: "en/history-detail-normal", steps: []historyDemoStep{{label: "More about this entry"}, {label: "Show recording in Finder", menu: true}}, want: []string{"showHistoryRecording history-inserted"}},
+		{name: "export", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Export…", menu: true}, {label: "JSON Lines"}, {label: "With the recordings"}, {label: "Export…"}}, want: []string{"exportHistory jsonl true"}},
 		{name: "detail retry", fixture: "en/history-detail-retry", steps: historySteps("Retry"), want: []string{"retryHistoryEntry history-retry"}},
-		{name: "row retry", fixture: "en/history-page-normal", steps: historySteps("Retry"), want: []string{"retryHistoryEntry history-cancelled"}},
+		{name: "row retry", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Transcribe in Notes, 5 min ago · Can retry", hover: true}, {label: "Retry “Nothing came through”"}}, want: []string{"retryHistoryEntry history-cancelled"}},
 		{name: "menu copy", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Copy", menu: true}}, want: []string{`copyHistoryText ` + quoted(copyResult)}},
 		{name: "menu raw", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Copy recognised text", menu: true}}, want: []string{`copyHistoryText ` + quoted(copyRaw)}},
 		{name: "menu details", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Show details", menu: true}}, want: []string{"openHistoryDetail history-inserted"}},
 		{name: "menu reveal", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Show recording in Finder", menu: true}}, want: []string{"showHistoryRecording history-inserted"}},
-		{name: "menu retry", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "No text", context: true}, {label: "Retry", menu: true}}, want: []string{"retryHistoryEntry history-cancelled"}},
+		{name: "menu retry", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Transcribe in Notes, 5 min ago · Can retry", context: true}, {label: "Retry", menu: true}}, want: []string{"retryHistoryEntry history-cancelled"}},
 		{name: "menu delete", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Delete", menu: true}, {label: "Delete"}}, want: []string{"deleteHistoryEntry history-inserted"}},
-		{name: "delete cancel", fixture: "en/history-detail-normal", steps: historySteps("Delete entry…", "Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
+		{name: "delete cancel", fixture: "en/history-detail-normal", steps: []historyDemoStep{{label: "More about this entry"}, {label: "Delete", menu: true}, {label: "Cancel"}}, check: func(t *testing.T, host *meetingDemoHost) {
 			if host.historyUI.delAsk {
 				t.Fatal("delete confirmation stayed open")
 			}
@@ -84,15 +83,6 @@ func TestHistoryDemoActionControls(t *testing.T) {
 			}
 		}},
 		{name: "cancel move", fixture: "en/history-settings-move", steps: historySteps("Cancel"), want: []string{"cancelHistoryWork"}},
-		{name: "cleanup off", fixture: "en/history-settings-normal", steps: historySteps("Clean up history"), want: []string{"setHistoryCleanup false"}},
-		{name: "cleanup days", fixture: "en/history-settings-normal", steps: []historyDemoStep{{label: "30 days", click: true}, {label: "1 week", click: true}}, want: []string{"setHistoryCleanupDays 7"}},
-		{name: "cleanup count", fixture: "en/history-settings-normal", steps: []historyDemoStep{{label: "No limit", click: true}, {label: "100", click: true}}, want: []string{"setHistoryCleanupCount 100"}},
-		{name: "cleanup confirm", fixture: "en/history-settings-prune-ask", steps: historySteps("Delete"), want: []string{"savePendingHistoryCleanup"}},
-		{name: "cleanup cancel", fixture: "en/history-settings-prune-ask", steps: historySteps("Cancel"), check: func(t *testing.T, host *meetingDemoHost) {
-			if host.historySettingsUI.pruneAsk {
-				t.Fatal("cleanup confirmation stayed open")
-			}
-		}},
 		{name: "settings done", fixture: "en/history-settings-normal", steps: historySteps("Done"), check: func(t *testing.T, host *meetingDemoHost) {
 			if host.historySettingsUI.open {
 				t.Fatal("settings dialog stayed open")
@@ -110,14 +100,6 @@ func TestHistoryDemoActionControls(t *testing.T) {
 			}
 		}},
 		{name: "access off", fixture: "en/history-access-on", steps: historySteps("Allow reading"), want: []string{"setHistoryAccess false"}},
-		{name: "access selection", fixture: "en/history-access-on", steps: historySteps("Include selected text"), want: []string{"setHistorySelection false"}},
-		{name: "access log", fixture: "en/history-access-on", steps: historySteps("Read log…", "Done"), check: func(t *testing.T, host *meetingDemoHost) {
-			if host.historyAccessUI.listOpen {
-				t.Fatal("read log stayed open")
-			}
-		}},
-		{name: "access copy", fixture: "en/history-access-on", steps: historySteps("Copy"), want: []string{"copyHistoryAccessCommand"}},
-		{name: "access docs", fixture: "en/history-access-on", steps: historySteps("How to use it"), want: []string{"openHistoryAccessDocs"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")
@@ -133,6 +115,9 @@ func TestHistoryDemoActionControls(t *testing.T) {
 				step.label = platformText(step.label)
 				var err error
 				switch {
+				case step.hover:
+					rect, _ := tester.Find(step.label)
+					tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
 				case step.context:
 					err = tester.RightClick(step.label)
 				case step.menu:

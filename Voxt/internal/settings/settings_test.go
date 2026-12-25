@@ -285,7 +285,7 @@ func TestDeviceNames(t *testing.T) {
 }
 
 // TestMigrateOverlayOpacity: version 2 makes the overlay translucent,
-// version 3 0.8 and rounder (24), but each keeps a value the user chose
+// version 3 0.8; corners of 24, the old default, become 16; each keeps a value the user chose
 // (anything but an older version's default).
 func TestMigrateOverlayOpacity(t *testing.T) {
 	for _, tc := range []struct {
@@ -298,6 +298,7 @@ func TestMigrateOverlayOpacity(t *testing.T) {
 		{`{"version":2,"overlay":{"position":"bottom","opacity":1,"radius":20,"margin":96}}`, 1, 20},
 		{`{"version":2,"overlay":{"position":"bottom","opacity":0.6,"radius":16,"margin":96}}`, 0.6, DefaultRadius},
 		{`{"version":3,"overlay":{"position":"bottom","opacity":0.72,"radius":16,"margin":96}}`, 0.72, 16},
+		{`{"version":8,"overlay":{"position":"bottom","opacity":0.8,"radius":24,"margin":96}}`, 0.8, DefaultRadius},
 		{`{"version":1}`, DefaultOpacity, DefaultRadius},
 	} {
 		s, err := Migrate([]byte(tc.doc))
@@ -305,7 +306,7 @@ func TestMigrateOverlayOpacity(t *testing.T) {
 			t.Errorf("%s: %+v %v", tc.doc, s.Overlay, err)
 		}
 	}
-	if d := Defaults().Overlay; d.Opacity != 0.8 || d.Radius != 24 {
+	if d := Defaults().Overlay; d.Opacity != 0.8 || d.Radius != DefaultRadius {
 		t.Errorf("defaults %+v", d)
 	}
 	// The detection's settings are all zero (the package's defaults) and
@@ -395,8 +396,8 @@ func TestNoteShortcut(t *testing.T) {
 }
 
 // TestNoteShortcutYieldsToTaken: a document from before the note shortcut
-// whose shortcut already taps right Command keeps the note off, rather than
-// the note's keys going silently to that shortcut.
+// whose shortcut already taps right Command gets no key for the note: the
+// Notes page asks for one.
 func TestNoteShortcutYieldsToTaken(t *testing.T) {
 	tapNote := Hotkey{Keys: DefaultNote, Trigger: TriggerTap}
 	for _, tc := range []struct {
@@ -468,84 +469,6 @@ func TestMigrateShortcuts(t *testing.T) {
 	}
 }
 
-// TestShortcutPresets: a preset gives its keys to each shortcut still on
-// a preset's keys and keeps the ones the user changed, added or removed;
-// the preset shown is the one those shortcuts follow.
-func TestShortcutPresets(t *testing.T) {
-	tap := func(k string) []Hotkey { return []Hotkey{{Keys: k, Trigger: TriggerTap}} }
-	f := Defaults().Features
-	if got := PresetOf(f); got != PresetOption {
-		t.Fatalf("defaults: preset %q", got)
-	}
-	if !ApplyPreset(&f, PresetFn) {
-		t.Fatal("fn changed nothing")
-	}
-	want := Defaults().Features
-	want.Transcribe.Hotkeys, want.Translate.Hotkeys, want.Rewrite.Hotkeys = tap("Fn"), tap("Fn+Shift"), tap("Fn+Control")
-	want.PasteLast = Hotkey{Keys: "Control+Command+V", Trigger: TriggerTap}
-	if !reflect.DeepEqual(f, want) || PresetOf(f) != PresetFn {
-		t.Fatalf("fn: %+v, preset %q", f, PresetOf(f))
-	}
-	if !ApplyPreset(&f, PresetOption) || !reflect.DeepEqual(f, Defaults().Features) {
-		t.Fatalf("back to right Option: %+v", f)
-	}
-
-	// Other keys, another trigger, a second shortcut: the user's.
-	f.Transcribe.Hotkeys = tap("RightCommand")
-	f.Translate.Hotkeys = append(tap(DefaultTranslate), Hotkey{Keys: "F5"})
-	f.Rewrite.Hotkeys = []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerLong}}
-	user := f
-	if !ApplyPreset(&f, PresetFn) || f.PasteLast != (Hotkey{Keys: "Control+Command+V", Trigger: TriggerTap}) {
-		t.Fatalf("paste last: %+v", f.PasteLast)
-	}
-	f.PasteLast = user.PasteLast
-	if !reflect.DeepEqual(f, user) {
-		t.Fatalf("the user's shortcuts changed:\n%+v\n%+v", f, user)
-	}
-	// Every shortcut the user's: no preset, and choosing one changes none.
-	f.PasteLast = Hotkey{Keys: "F6"}
-	f.Rewrite.Hotkeys = nil
-	user = f
-	if PresetOf(f) != "" || ApplyPreset(&f, PresetFn) || !reflect.DeepEqual(f, user) {
-		t.Fatalf("all the user's: %+v, preset %q", f, PresetOf(f))
-	}
-
-	// Two presets mixed: none shows; choosing one gives it every such shortcut.
-	f = Defaults().Features
-	f.Transcribe.Hotkeys = []Hotkey{{Keys: "Fn"}} // an older document's tap
-	if got := PresetOf(f); got != "" {
-		t.Fatalf("mixed: preset %q", got)
-	}
-	if !ApplyPreset(&f, PresetOption) || !reflect.DeepEqual(f, Defaults().Features) {
-		t.Fatalf("mixed to right Option: %+v", f)
-	}
-	if ApplyPreset(&f, "unknown") || !reflect.DeepEqual(f, Defaults().Features) {
-		t.Fatalf("unknown preset: %+v", f)
-	}
-	f = Defaults().Features
-	if !ApplyPreset(&f, PresetCommand) {
-		t.Fatal("command changed nothing")
-	}
-	wantCmd := Defaults().Features
-	wantCmd.Transcribe.Hotkeys, wantCmd.Translate.Hotkeys, wantCmd.Rewrite.Hotkeys = tap("RightCommand"), tap("RightCommand+Shift"), tap("RightCommand+Option")
-	wantCmd.PasteLast = Hotkey{Keys: "Control+Command+V", Trigger: TriggerTap}
-	if !reflect.DeepEqual(f, wantCmd) || PresetOf(f) != PresetCommand {
-		t.Fatalf("command: %+v preset %q", f, PresetOf(f))
-	}
-	f = Defaults().Features
-	if !ApplyPreset(&f, PresetMouseMiddle) {
-		t.Fatal("mouse middle changed nothing")
-	}
-	wantMouse := Defaults().Features
-	wantMouse.Transcribe.Hotkeys = tap("Mouse3")
-	wantMouse.Translate.Hotkeys = tap("Fn+Shift")
-	wantMouse.Rewrite.Hotkeys = []Hotkey{{Keys: "Mouse3", Trigger: TriggerDouble}}
-	wantMouse.PasteLast = Hotkey{Keys: "Control+Command+V", Trigger: TriggerTap}
-	if !reflect.DeepEqual(f, wantMouse) || PresetOf(f) != PresetMouseMiddle {
-		t.Fatalf("mouse middle: %+v preset %q", f, PresetOf(f))
-	}
-}
-
 // TestBetaUpdates: betas follow the running version until the user
 // chooses, older documents have no choice, and a choice either way stays.
 func TestBetaUpdates(t *testing.T) {
@@ -605,21 +528,19 @@ func TestMuteOutput(t *testing.T) {
 	}
 }
 
-// TestMigrateShowCard: each feature has its own card switch. The one
-// switch of the 2.0.3 betas (features.showCard), on, turns all three on;
-// Translate's own (2.0.1's) is read as it is; Rewrite's is on unless the
-// document says off.
+// TestMigrateShowCard: the card switches have left the settings window. A
+// document of before that starts at the default, whatever it had; one
+// written since keeps what the settings file says.
 func TestMigrateShowCard(t *testing.T) {
 	type cards struct{ transcribe, translate, rewrite bool }
 	for _, tc := range []struct {
 		doc  string
 		want cards
 	}{
-		{`{"version":4,"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
-		{`{"version":4,"features":{"translate":{"cleanup":true}}}`, cards{false, false, true}},
-		{`{"version":4,"features":{"showCard":true,"translate":{}}}`, cards{true, true, true}},
-		{`{"version":4,"features":{"rewrite":{"showCard":false}}}`, cards{false, false, false}},
-		{`{"version":4,"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
+		{`{"version":8,"features":{"translate":{"showCard":true}}}`, cards{false, false, true}},
+		{`{"version":8,"features":{"showCard":true,"rewrite":{"showCard":false}}}`, cards{false, false, true}},
+		{`{"version":8,"panel":{},"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
+		{`{"version":8,"panel":{},"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
 	} {
 		s, err := Migrate([]byte(tc.doc))
 		f := s.Features
@@ -752,14 +673,14 @@ func TestStrictShortcutsDefault(t *testing.T) {
 // install and saved when off; a document from before version 7, which
 // left it out when off, keeps it off, and one that had it on keeps it on.
 func TestLearnOnForFreshInstalls(t *testing.T) {
-	if s, err := Migrate(nil); err != nil || !s.Dictionary.Learn || s.Dictionary.AutoAdd {
+	if s, err := Migrate(nil); err != nil || !s.Dictionary.Learn {
 		t.Fatalf("fresh install: learn %t %v", s.Dictionary.Learn, err)
 	}
 	for doc, want := range map[string]bool{
 		`{"version":6,"dictionary":{"enabled":true}}`:              false,
 		`{"version":6,"dictionary":{"enabled":true,"learn":true}}`: true,
 	} {
-		if s, err := Migrate([]byte(doc)); err != nil || s.Dictionary.Learn != want || s.Dictionary.AutoAdd {
+		if s, err := Migrate([]byte(doc)); err != nil || s.Dictionary.Learn != want {
 			t.Errorf("%s: learn %t, want %t (%v)", doc, s.Dictionary.Learn, want, err)
 		}
 	}

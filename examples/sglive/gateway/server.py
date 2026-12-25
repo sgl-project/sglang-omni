@@ -21,12 +21,13 @@ from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
-from gateway.session.gateway import HTTP_LIMITS, Gateway, ModelClient
+from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
 if MACOS:
+    import Foundation
     from gateway.desktop.macos import DesktopPage
     from gateway.desktop.macos_input import InputMonitor
 elif CLIENT:
@@ -58,6 +59,14 @@ class ShutdownHandler(Protocol):
 
 
 shutdown_server: ShutdownHandler | None = None
+# A supervised gateway knows its port, and the headers with its token, only once it listens.
+native_address: asyncio.Future[tuple[str, dict[str, str]]] | None = None
+
+
+async def run_when_listening(
+    address: asyncio.Future[tuple[str, dict[str, str]]], chinese: bool
+) -> None:
+    await NativeDesktopClient(*await address, chinese=chinese).run()
 
 
 def request_shutdown(failed: bool = False) -> None:
@@ -100,7 +109,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "Native audio playback is unsupported; use --front-ws off with --native-client."
         )
     elif gateway.http.is_closed:
-        gateway.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
+        gateway.http = ModelClient()
         gateway.tts = gateway.build_tts()
     else:
         pass
@@ -148,15 +157,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 if not NATIVE_CLIENT or FRONT_WS
                 else None
             )
-            native_client = (
-                watch_native_client(
-                    asyncio.create_task(
-                        NativeDesktopClient(settings.native_client_url).run()
+            if NATIVE_CLIENT:
+                # note (Haoling Pu): a page chooses the language itself; without one, the texts follow macOS.
+                system_language = Foundation.NSLocale.preferredLanguages()[0]
+                chinese = system_language.startswith("zh")
+                if gateway.bar:
+                    gateway.bar.send(
+                        {"type": "language", "language": "zh" if chinese else "en"}
                     )
+                session = (
+                    NativeDesktopClient(
+                        settings.native_client_url, chinese=chinese
+                    ).run()
+                    if native_address is None
+                    else run_when_listening(native_address, chinese)
                 )
-                if NATIVE_CLIENT
-                else None
-            )
+                native_client = watch_native_client(asyncio.create_task(session))
+            else:
+                native_client = None
         else:
             playwright = await async_playwright().start()
             # The gateway's own Chromium: nothing of the user's own browser or desktop is reachable.
@@ -379,6 +397,13 @@ async def client_socket(socket: WebSocket) -> None:
                             pass
                     elif event.get("frames") is True:
                         gateway.without_frames.discard(socket)
+                    if gateway.native_controls_active and event.get("language") in (
+                        "zh",
+                        "en",
+                    ):
+                        gateway.bar.send(
+                            {"type": "language", "language": event["language"]}
+                        )
                     if CLIENT:
                         gateway.tabs.page.ready = event.get("screen") is True
                 elif event["type"] == "call_result" and CLIENT:
@@ -405,6 +430,9 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.set_composing(bool(gateway.composing_clients))
         if not gateway.clients:
             gateway.client_process_id = None
+            # Note (Zihao Wang): a route can finish and another client can arrive while TTS shuts down.
+            gateway.track_progress = False
+            gateway.task_progress = None
         else:
             pass
         if DESKTOP:
@@ -424,7 +452,9 @@ async def client_socket(socket: WebSocket) -> None:
         elif not gateway.clients:
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
             unresolved_speech = (
-                gateway.pending and gateway.pending_text is None and not gateway.speech
+                gateway.pending
+                and (gateway.pending_text is None or gateway.checking_stop)
+                and not gateway.speech
             )
             if (
                 gateway.dictating

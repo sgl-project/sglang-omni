@@ -40,6 +40,7 @@ func readMeetingDemoFixture(path string) (meetingFixtureState, error) {
 		fixture.Kind == "history-settings" && fixture.HistorySettings != nil ||
 		fixture.Kind == "history-access" && fixture.HistoryAccess != nil ||
 		fixture.Kind == "session-overlay" && fixture.Session != nil && fixture.SessionUI != nil ||
+		fixture.Kind == "voice-primitives" && fixture.VoicePrimitives != nil ||
 		fixture.Kind == "updates-settings" && fixture.UpdatesSettings != nil ||
 		fixture.Kind == "updates-release" && fixture.UpdatesRelease != nil ||
 		fixture.Kind == "home" && fixture.Home != nil ||
