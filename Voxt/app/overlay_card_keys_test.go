@@ -306,8 +306,21 @@ func TestReturnReplacesWithThePointerElsewhere(t *testing.T) {
 	snap(a, session.Snapshot{ID: "over", State: session.Recording})
 	snap(a, session.Snapshot{ID: "over", State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonCard})
 	a.syncHotkeys()
-	if copyID, insertID := configuredCardKeys(fs); copyID == "" || insertID == "" {
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID == "" {
 		t.Fatalf("a replacement waits: copy %q, insert %q", copyID, insertID)
+	}
+	// Return and C typed in another app are that app's (a chat's message).
+	a.answer.target = proto.App{PID: 812, BundleID: "com.apple.Notes"}
+	activate := func(front proto.App) {
+		a.helperNotified(appActivated(front))
+	}
+	activate(proto.App{PID: 530, BundleID: "com.tinyspeck.slackmacgap"})
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Fatalf("another app in front: copy %q, insert %q", copyID, insertID)
+	}
+	activate(a.answer.target)
+	if _, insertID := configuredCardKeys(fs); insertID == "" {
+		t.Fatal("back in its app, Return is not the card's")
 	}
 	a.answer.msg = "The selection changed, so it was copied."
 	a.syncHotkeys()
@@ -317,8 +330,8 @@ func TestReturnReplacesWithThePointerElsewhere(t *testing.T) {
 }
 
 // TestCopyClosesTheCard: Copy ends a Transcribe or Translate card, wherever
-// the pointer is while it waits to replace a selection: it closes and only
-// Copied shows. An Ask card stays, and leaves C to the app from then on.
+// it was going: it closes and only Copied shows. An Ask card stays. Off the
+// card C is the app's.
 func TestCopyClosesTheCard(t *testing.T) {
 	for _, tc := range []struct {
 		kind   session.Kind
@@ -326,7 +339,6 @@ func TestCopyClosesTheCard(t *testing.T) {
 	}{{store.KindTranscribe, true}, {store.KindTranslate, true}, {store.KindRewrite, false}} {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			a, fs, copied, pasted := newAnswerKeyTest(t)
-			a.ov.cardHover = false
 			snap(a, session.Snapshot{ID: "c", Kind: tc.kind, State: session.Recording})
 			snap(a, session.Snapshot{ID: "c", Kind: tc.kind, State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonReplace})
 			copyID, _ := configuredCardKeys(fs)
@@ -340,6 +352,8 @@ func TestCopyClosesTheCard(t *testing.T) {
 			if said := a.notice != nil && a.notice.text == i18n.T("Copied"); said != tc.closes {
 				t.Errorf("notice %+v", a.notice)
 			}
+			a.ov.cardHover = false
+			a.syncHotkeys()
 			if copyID, _ := configuredCardKeys(fs); copyID != "" {
 				t.Errorf("C is still the card's: %q", copyID)
 			}

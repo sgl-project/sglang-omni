@@ -132,7 +132,7 @@ func TestOnboardingDemoPermissionControls(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, tester := onboardingDemoTester(t, cmp.Or(test.fixture, "en/step-permissions"))
-			clickOnboardingRowControl(t, tester, test.row, test.control)
+			clickOnboardingRowControl(t, host, tester, test.row, test.control)
 			if !slices.Equal(host.calls, []string{test.want}) {
 				t.Fatalf("calls %q, want %q", host.calls, test.want)
 			}
@@ -179,7 +179,7 @@ func ensureOnboardingDemoVisible(t *testing.T, tester *ui.Tester, label string) 
 	t.Fatalf("%q is not visible: %q", label, tester.Texts())
 }
 
-func clickOnboardingRowControl(t *testing.T, tester *ui.Tester, row, control string) {
+func clickOnboardingRowControl(t *testing.T, host *meetingDemoHost, tester *ui.Tester, row, control string) {
 	t.Helper()
 	for range 5 {
 		if _, ok := tester.Find(row); ok {
@@ -213,6 +213,13 @@ func clickOnboardingRowControl(t *testing.T, tester *ui.Tester, row, control str
 	if !ok {
 		t.Fatal("Microphone is not visible")
 	}
-	tester.ClickAt(button.X+button.W/2, button.Y+button.H/2+title.Y-baseTitle.Y)
+	// Buttons are centred in their rows, whose texts wrap differently with
+	// the platform's font.
+	for _, off := range []float32{0, 9, -9, 18, -18, 27, -27} {
+		if tester.ClickAt(button.X+button.W/2, button.Y+button.H/2+title.Y-baseTitle.Y+off); len(host.calls) > 0 {
+			break
+		}
+		frames(tester)
+	}
 	frames(tester)
 }

@@ -35,6 +35,27 @@ func TestDictationGoesIntoAsk(t *testing.T) {
 	}
 }
 
+// Ask closed during a dictation into it, with or without an answer, takes
+// the dictation with it: the microphone stayed on with nothing on screen.
+func TestClosingAskEndsItsDictation(t *testing.T) {
+	for name, closeAsk := range map[string]func(*app){"box": (*app).closeBox, "answer": (*app).closeAnswer} {
+		t.Run(name, func(t *testing.T) {
+			a, tr, _ := rewriteSelecting(t, &fakeChat{texts: []string{"one"}}, chatA, "summarize")
+			a.box.ui.editorActive = true
+			a.box.ui.editorID = -1
+			startSaying(a, tr, "transcribe/0", proto.App{BundleID: selfBundleID, Name: "Voxt"}, "shorter")
+			if a.boxDictationID == "" || a.boxDictationID != a.sess.ID || !a.sess.State.Live() {
+				t.Fatalf("no dictation into Ask: %s", a.sess.State)
+			}
+			closeAsk(a.app)
+			a.pump("the dictation to end", func() bool { return a.sess.State == session.Cancelled })
+			if a.box.open {
+				t.Error("Ask is still open")
+			}
+		})
+	}
+}
+
 // TestRewriteCardSpeakButton: once an answer is in, the Rewrite card shows
 // Speak with the Rewrite shortcut beside it, and Speak records the next
 // instruction there. The card showed only the text input, so the next
