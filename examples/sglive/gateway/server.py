@@ -239,6 +239,12 @@ async def index() -> Response:
     return FileResponse(ROOT / "client" / "index.html")
 
 
+@app.get("/metrics/speculation")
+async def speculation_metrics() -> dict:
+    """Session counters. Cancelled streams need not have final usage."""
+    return dict(gateway.speculation)
+
+
 @app.get("/metrics")
 async def metrics() -> dict:
     return gateway.summary()

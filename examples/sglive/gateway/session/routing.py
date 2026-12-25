@@ -15,6 +15,7 @@ from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.requests import executor_headers
+from gateway.executor.speculation import Speculation
 from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
@@ -621,6 +622,7 @@ class Routing:
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
             executor = run = None
+            speculation = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
             if (
@@ -644,7 +646,10 @@ class Routing:
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
+                speculation = executor.speculation = Speculation(self.speculation)
                 run = asyncio.create_task(executor.run(self.look_task(text)))
+                self.speculation["started"] += 1
+                run.add_done_callback(speculation.task_done)
             try:
                 routing = route_request(
                     self.http,
@@ -723,6 +728,7 @@ class Routing:
                         )
                         task += note
                     if run:
+                        speculation.decide("adopted")
                         adopted.set()
                         if executor.drafted:
                             executor.drafted.set_result(
@@ -755,6 +761,8 @@ class Routing:
                 else:
                     await self.fast(route, route_ms)
             finally:
+                if speculation is not None:
+                    speculation.decide("discarded")
                 if run:
                     if not run.done():
                         executor.stopped.set()
