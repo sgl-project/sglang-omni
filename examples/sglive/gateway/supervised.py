@@ -140,6 +140,12 @@ class Supervisor:
 
     def follow(self, server: SupervisedServer) -> None:
         """Runs in a thread, so that a stuck event loop cannot keep the process alive."""
+        try:
+            self.read_commands(server)
+        finally:
+            self.end(server)
+
+    def read_commands(self, server: SupervisedServer) -> None:
         while line := self.input.readline(MAX_LINE_BYTES):
             is_whole = line.endswith(b"\n")
             while line and not line.endswith(b"\n"):
@@ -148,7 +154,16 @@ class Supervisor:
                 server.receive(Command.model_validate_json(line if is_whole else b""))
             except ValueError:
                 # It is not repeated: it can hold a secret that was sent at the wrong time.
-                print("--supervised: ignored a line on standard input", file=sys.stderr)
+                try:
+                    print(
+                        "--supervised: ignored a line on standard input",
+                        file=sys.stderr,
+                    )
+                except OSError:
+                    # Nobody reads the errors any more, but the lines still count.
+                    pass
+
+    def end(self, server: SupervisedServer) -> None:
         self.has_ended = True
         # A supervisor that crashed reads no more output, and a failed print must not cut the cleanup short.
         null = os.open(os.devnull, os.O_WRONLY)

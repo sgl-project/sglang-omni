@@ -28,6 +28,13 @@ entitlements="$(codesign -d --entitlements - --xml "$microphone" 2>/dev/null)"
 grep -aq "<key>NSMicrophoneUsageDescription</key>" "$microphone" ||
   { echo "the microphone program has no usage description" >&2; exit 1; }
 
+# Voxt/NOTICE says where the licences are. PyObjC's is only in some of its packages.
+for package in "$1"/lib/python3.12/site-packages/*.dist-info "$1"/lib/python3.12/site-packages/pyobjc_framework_cocoa-*.dist-info; do
+  [[ "$package" == */pyobjc_* && "$package" != */pyobjc_framework_cocoa-* ]] && continue
+  [[ -n "$(find "$package" -type f \( -iname '*licen[cs]e*' -o -iname 'copying*' \))" ]] ||
+    { echo "$package has no licence" >&2; exit 1; }
+done
+
 pipes="$(mktemp -d)"
 trap 'rm -rf "$pipes"' EXIT
 start_and_end() { # start_and_end PYTHON ARGUMENTS…: with --supervised, a port without a model server, and a token

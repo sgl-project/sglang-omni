@@ -165,8 +165,8 @@ The SGLive gateway (VoxtNew.app/Contents/Resources/sglive)
     bzip2, zlib and liblzma (LICENSES/sglive/, copied to sglive/licenses)
   - the Python packages of scripts/sglive/requirements.txt, unmodified
     but for the parts that are left out and the Intel halves and library
-    paths of their modules. Each has its licence in its .dist-info folder
-    in sglive/lib/python3.12/site-packages. certifi's list of root
+    paths of their modules. Each but some of PyObjC has its licence in its
+    .dist-info folder in sglive/lib/python3.12/site-packages. certifi's list of root
     certificates is under the Mozilla Public License 2.0; its source is
     the file itself. PyObjC (Copyright Ronald Oussoren and others) is
     MIT, with its text in the folders of its Cocoa and Quartz packages.

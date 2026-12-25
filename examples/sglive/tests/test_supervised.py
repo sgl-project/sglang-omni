@@ -223,6 +223,19 @@ def test_the_end_of_input_ends_a_stuck_gateway(launch, tmp_path: Path) -> None:
         assert process.wait(9) == 4
 
 
+@pytest.mark.parametrize("line", [b'{"mic": tr', b'{"mic": true}\n', b"unknown\n"])
+def test_an_ignored_line_of_a_crashed_supervisor_does_not_keep_the_gateway(
+    launch, line: bytes
+) -> None:
+    """The message about the line failed, and the gateway ran on with an open microphone."""
+    process, _ = launch(COMMAND)
+    process.stdout.close()
+    process.stderr.close()
+    process.stdin.write(line)
+    process.stdin.close()
+    assert process.wait(9) == 0
+
+
 @pytest.mark.parametrize(
     "line",
     [
