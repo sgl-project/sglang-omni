@@ -184,12 +184,20 @@ class Speech:
         # Note (Jiaxin Deng): joined to the sentence before it, "停" comes back as "打开下一关，停", which is no stop phrase, so
         # the new speech is also heard on its own, and a stop does not wait for the longer transcript.
         joined = asyncio.create_task(self.transcribe(pcm))
+        stopping = False
         try:
             text = await self.transcribe(pcm[carried_bytes:])
-            return text if is_stop(text) else await joined
+            stopping = is_stop(text)
+            return text if stopping else await joined
         finally:
             joined.cancel()
-            await asyncio.gather(joined, return_exceptions=True)
+            if stopping and self.checking_stop:
+                # Note (Zihao Wang): cleanup of the longer request must not run out the typed input's stop check.
+                joined.add_done_callback(
+                    lambda task: task.cancelled() or task.exception()
+                )
+            else:
+                await asyncio.gather(joined, return_exceptions=True)
 
     async def transcribe(self, pcm: bytes, sample: str = "asr_ms") -> str:
         buffer = io.BytesIO()

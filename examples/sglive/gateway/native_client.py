@@ -28,7 +28,9 @@ NATIVE_MIC_VOICE_PROCESSING = settings.native_mic_voice_processing
 
 
 class NativeDesktopClient:
-    def __init__(self, url: str, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, url: str, headers: dict[str, str] | None = None, *, chinese: bool = False
+    ) -> None:
         address = urlsplit(url)
         if address.scheme != "ws" or address.hostname not in (
             "127.0.0.1",
@@ -38,6 +40,7 @@ class NativeDesktopClient:
             raise ValueError("The native client requires a loopback WebSocket URL")
         self.url = url
         self.connection_options = {"extra_headers": headers} if headers else {}
+        self.chinese = chinese
         self.socket: WebSocketClientProtocol | None = None
         self.process: asyncio.subprocess.Process | None = None
         self.reader: asyncio.Task[None] | None = None
@@ -104,7 +107,11 @@ class NativeDesktopClient:
             return str(executable)
         compiler = shutil.which("swiftc")
         if compiler is None:
-            raise RuntimeError("未找到原生麦克风组件；仍可输入文字指令。")
+            raise RuntimeError(
+                "未找到原生麦克风组件；仍可输入文字指令。"
+                if self.chinese
+                else "The microphone component was not found. You can still type."
+            )
         staged = cache / f".sglive-native-mic.{os.getpid()}.{uuid.uuid4().hex}"
         build = await asyncio.create_subprocess_exec(
             compiler,
@@ -141,7 +148,11 @@ class NativeDesktopClient:
                     await build.wait()
                 raise
             if build.returncode:
-                raise RuntimeError("原生麦克风组件无法启动；仍可输入文字指令。")
+                raise RuntimeError(
+                    "原生麦克风组件无法启动；仍可输入文字指令。"
+                    if self.chinese
+                    else "The microphone component could not start. You can still type."
+                )
             os.replace(staged, executable)
         finally:
             staged.unlink(missing_ok=True)
@@ -177,16 +188,29 @@ class NativeDesktopClient:
                     self.capture_stopped.set()
                     error = event.get("error")
                     if isinstance(error, dict):
-                        raise RuntimeError(str(error.get("message", "麦克风已断开。")))
+                        disconnected = (
+                            "麦克风已断开。"
+                            if self.chinese
+                            else "The microphone was disconnected."
+                        )
+                        raise RuntimeError(str(error.get("message", disconnected)))
                     elif not self.stopping:
-                        raise RuntimeError("麦克风已停止，请重新开启监听。")
+                        raise RuntimeError(
+                            "麦克风已停止，请重新开启监听。"
+                            if self.chinese
+                            else "The microphone stopped. Turn it on again."
+                        )
                 else:
                     pass
         except (ValueError, binascii.Error, RuntimeError, ConnectionClosed) as exc:
             await self.capture_failed(str(exc))
         finally:
             if not self.stopping:
-                await self.capture_failed("麦克风已断开，请检查设备与系统麦克风权限。")
+                await self.capture_failed(
+                    "麦克风已断开，请检查设备与系统麦克风权限。"
+                    if self.chinese
+                    else "The microphone was disconnected. Check the device and the microphone permission in System Settings."
+                )
 
     async def read_audio(self) -> None:
         process = self.process
@@ -196,7 +220,11 @@ class NativeDesktopClient:
                 await self.send_pcm(await process.stdout.readexactly(PCM_FRAME_BYTES))
         except asyncio.IncompleteReadError:
             if not self.stopping:
-                await self.capture_failed("麦克风已断开，请检查设备与系统麦克风权限。")
+                await self.capture_failed(
+                    "麦克风已断开，请检查设备与系统麦克风权限。"
+                    if self.chinese
+                    else "The microphone was disconnected. Check the device and the microphone permission in System Settings."
+                )
         except ConnectionClosed:
             # Note (Jinyan): The session's final cleanup owns capture after disconnect.
             pass
@@ -210,13 +238,22 @@ class NativeDesktopClient:
                 if self.ready is not None and not self.ready.done():
                     self.ready.set_result(None)
             elif message.startswith("ERROR ") and not self.stopping:
-                await self.capture_failed(
+                echo_failed = (
                     "麦克风回声消除无法启动，请检查输入输出设备；仍可输入文字指令。"
+                    if self.chinese
+                    else "Echo cancellation could not start. Check the input and output devices. You can still type."
+                )
+                await self.capture_failed(
+                    echo_failed
                     if message == "ERROR voice processing unavailable"
                     else message.removeprefix("ERROR ")
                 )
         if not self.stopping and self.ready is not None and not self.ready.done():
-            await self.capture_failed("无法打开麦克风，请检查系统麦克风权限。")
+            await self.capture_failed(
+                "无法打开麦克风，请检查系统麦克风权限。"
+                if self.chinese
+                else "The microphone could not be opened. Check its permission in System Settings."
+            )
 
     async def finish_capture_failure(
         self, failed_process: asyncio.subprocess.Process, message: str
@@ -297,7 +334,11 @@ class NativeDesktopClient:
                 await asyncio.wait_for(self.process.stdout.readline(), 5)
             )
             if not isinstance(hello, dict) or "error" in hello:
-                raise RuntimeError("原生麦克风组件连接失败。")
+                raise RuntimeError(
+                    "原生麦克风组件连接失败。"
+                    if self.chinese
+                    else "Could not connect to the microphone component."
+                )
             self.reader = asyncio.create_task(self.read_helper())
             await self.helper_request(
                 "capture",
@@ -312,7 +353,11 @@ class NativeDesktopClient:
         if self.capture_error is not None:
             raise RuntimeError(self.capture_error)
         if self.process.returncode is not None:
-            raise RuntimeError("麦克风已断开，请重新开启监听。")
+            raise RuntimeError(
+                "麦克风已断开，请重新开启监听。"
+                if self.chinese
+                else "The microphone was disconnected. Turn it on again."
+            )
 
     async def wait_or_kill(self, process: asyncio.subprocess.Process) -> None:
         try:
@@ -425,11 +470,12 @@ class NativeDesktopClient:
                 await self.tear_down_capture()
             except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
                 await self.tear_down_capture()
-                message = (
+                timed_out = (
                     "麦克风启动超时，请检查系统麦克风权限后重试。"
-                    if isinstance(exc, TimeoutError)
-                    else str(exc)
+                    if self.chinese
+                    else "The microphone took too long to start. Check its permission in System Settings and try again."
                 )
+                message = timed_out if isinstance(exc, TimeoutError) else str(exc)
                 try:
                     await self.report_mic(False, message[:160])
                 except ConnectionClosed:

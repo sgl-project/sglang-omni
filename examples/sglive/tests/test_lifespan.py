@@ -91,6 +91,9 @@ def stub_desktop(
         "STATUS_BAR": True,
         "FRONT_WS": "",
         "NATIVE_CLIENT": native_client,
+        "Foundation": Mock(
+            NSLocale=Mock(preferredLanguages=Mock(return_value=["en-US"]))
+        ),
         "DesktopPage": maybe_fail(stage == "desktop_page", "page", Mock()),
         "InputMonitor": maybe_fail(stage == "input_monitor", "mon", listeners[0]),
         "on_physical_input": maybe_fail(stage == "physical_input", "hook", listeners),
@@ -271,6 +274,41 @@ def test_browser_startup_failure_cleans_up_resources(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("supervised", [False, True])
+@pytest.mark.parametrize(
+    "system_language, language",
+    [("zh-Hans-US", "zh"), ("zh-Hant-TW", "zh"), ("en-GB", "en"), ("fr-FR", "en")],
+)
+def test_the_bar_follows_the_system_language_without_a_page(
+    monkeypatch: pytest.MonkeyPatch,
+    system_language: str,
+    language: str,
+    supervised: bool,
+) -> None:
+    async def run() -> None:
+        if supervised:
+            address = asyncio.get_running_loop().create_future()
+            address.set_result(("ws://127.0.0.1:1/ws", {}))
+            monkeypatch.setattr(server, "native_address", address)
+        gw, _, _ = setup_gateway(monkeypatch)
+        stub_desktop(monkeypatch, macos=True, native_client=True)
+        server.Foundation.NSLocale.preferredLanguages.return_value = [
+            system_language,
+            "zh-Hans",
+            "en",
+        ]
+        client = Mock(return_value=Mock(run=AsyncMock()))
+        monkeypatch.setattr(server, "NativeDesktopClient", client)
+        send = Mock()
+        monkeypatch.setattr(BarProcess, "send", send)
+        async with server.lifespan(server.app):
+            await asyncio.sleep(0)
+            send.assert_called_once_with({"type": "language", "language": language})
+            assert client.call_args.kwargs == {"chinese": language == "zh"}
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("native_client", [False, True])
 def test_desktop_normal_shutdown_preserves_order(
     monkeypatch: pytest.MonkeyPatch, native_client: bool
@@ -293,7 +331,7 @@ def test_desktop_normal_shutdown_preserves_order(
                 raise
 
         class StubNativeClient:
-            def __init__(self, url: str) -> None:
+            def __init__(self, url: str, *, chinese: bool) -> None:
                 self.url = url
 
             async def run(self) -> None:
@@ -466,7 +504,7 @@ def test_shutdown_tolerates_previously_failed_background_task(
             (monitor,) = stub_desktop(monkeypatch, macos=True, native_client=True)
 
             class FailingNativeClient:
-                def __init__(self, url: str) -> None:
+                def __init__(self, url: str, *, chinese: bool) -> None:
                     self.url = url
 
                 async def run(self) -> None:
