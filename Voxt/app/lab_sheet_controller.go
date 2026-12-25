@@ -89,17 +89,11 @@ func (a *app) saveLabText(id, text string) {
 	if text == strings.TrimSpace(a.labBuiltin(id)) {
 		text = "" // Voxt's own words are no words of the user's
 	}
-	was, off := a.labOwnText(id), a.prefs.Dictionary.NotesOff
+	// The Dictionary page controls whether personal notes are sent. Save
+	// and Undo only own the text, even if the switch changed in between.
+	was := a.labOwnText(id)
 	a.setLabText(id, text)
-	if id == labNotes && off {
-		a.updateSettings(func(s *settings.Settings) { s.Dictionary.NotesOff = false })
-	}
-	a.toastUndo(i18n.T("Saved"), func() {
-		a.setLabText(id, was)
-		if id == labNotes && off {
-			a.updateSettings(func(s *settings.Settings) { s.Dictionary.NotesOff = true })
-		}
-	})
+	a.toastUndo(i18n.T("Saved"), func() { a.setLabText(id, was) })
 }
 
 func (a *app) restoreLabText(id string) {

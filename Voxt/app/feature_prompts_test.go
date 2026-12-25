@@ -318,3 +318,23 @@ func TestPreviewFollowsTheDictionary(t *testing.T) {
 		t.Errorf("the filtered reload did not reach the preview: %q", whole)
 	}
 }
+
+// Editing a personal dictionary in Lab must respect the switch on Dictionary.
+func TestLabPreservesPersonalDictionarySwitch(t *testing.T) {
+	a, _ := pageTester(t, "/lab-transcribe")
+	a.setDictionaryEnabled(true)
+	a.setLabText(labNotes, "Before")
+	a.setDictionaryNotesOff(true)
+	a.saveLabText(labNotes, "After")
+	saved := a.lib.settings.Get()
+	if saved.Dictionary.Notes != "After" || !saved.Dictionary.NotesOff || session.PromptDictionary(saved) != "" {
+		t.Error("saving changed which personal dictionary text a session can send")
+	}
+
+	// Undo must also leave any newer choice intact.
+	a.setDictionaryNotesOff(false)
+	a.undos[len(a.undos)-1].Undo()
+	if session.PromptDictionary(a.lib.settings.Get()) != "Before" {
+		t.Error("undo should restore the text and keep the switch on")
+	}
+}
