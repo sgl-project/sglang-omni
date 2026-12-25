@@ -14,6 +14,7 @@ import bisect
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import NamedTuple, Protocol
 
 import numpy as np
@@ -110,14 +111,32 @@ class WriteDraftKV(Protocol):
     ) -> None: ...
 
 
+class IntegerRow(IntEnum):
+    """The rows of integers, in a RequestState and in the staged vector alike."""
+
+    # The host leaves these two zero: a prefill gives them on the device.
+    SEQUENCE_LENGTH = 0
+    LAST_TOKEN = 1
+    OUTPUT_LENGTH = 2
+    MIN_NEW_TOKENS = 3
+    SEED = 4
+    TOP_K = 5
+
+
+class RealRow(IntEnum):
+    """The rows of reals, in a RequestState and in the staged vector alike."""
+
+    REPETITION_PENALTY = 0
+    TEMPERATURE = 1
+    TOP_P = 2
+
+
 @dataclass(kw_only=True)
 class RequestState:
     """What a round reads and advances of each request: a column each in integers and
     reals, a row each in the others."""
 
-    # sequence length, last token, output length, minimum new tokens, seed, top k
     integers: torch.Tensor
-    # repetition penalty, temperature, top p
     reals: torch.Tensor
     recent_tokens: torch.Tensor
     # the tokens in the output, the last one included
@@ -126,8 +145,10 @@ class RequestState:
     @classmethod
     def zeros(cls, count: int, device: torch.device) -> RequestState:
         return cls(
-            integers=torch.zeros((6, count), dtype=torch.int64, device=device),
-            reals=torch.ones((3, count), dtype=torch.float32, device=device),
+            integers=torch.zeros(
+                (len(IntegerRow), count), dtype=torch.int64, device=device
+            ),
+            reals=torch.ones((len(RealRow), count), dtype=torch.float32, device=device),
             recent_tokens=torch.zeros(
                 (count, COSYVOICE3_RAS_WINDOW_SIZE), dtype=torch.int64, device=device
             ),
@@ -147,21 +168,31 @@ class CapturedRound:
 
 
 def staged_size(rows: int) -> int:
-    """The int64 values staged for rows: each one's slot, start, integers without the
-    sequence length and last token, reals as float64 and recent tokens."""
-    return rows * (1 + 1 + 4 + 3 + COSYVOICE3_RAS_WINDOW_SIZE)
+    """The int64 values staged for rows: each one's slot, start, integers, reals as
+    float64 and recent tokens."""
+    return rows * (2 + len(IntegerRow) + len(RealRow) + COSYVOICE3_RAS_WINDOW_SIZE)
 
 
 def split_staged(
     staged: torch.Tensor, rows: int
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    ends = [rows * count for count in (1, 2, 6, 9)]
+    row_slots, starts, integers, reals, recent_tokens = staged[
+        : staged_size(rows)
+    ].split(
+        [
+            rows,
+            rows,
+            rows * len(IntegerRow),
+            rows * len(RealRow),
+            rows * COSYVOICE3_RAS_WINDOW_SIZE,
+        ]
+    )
     return (
-        staged[: ends[0]],
-        staged[ends[0] : ends[1]],
-        staged[ends[1] : ends[2]].reshape(4, rows),
-        staged[ends[2] : ends[3]].reshape(3, rows),
-        staged[ends[3] : staged_size(rows)].reshape(rows, -1),
+        row_slots,
+        starts,
+        integers.reshape(-1, rows),
+        reals.reshape(-1, rows),
+        recent_tokens.reshape(rows, -1),
     )
 
 
@@ -233,19 +264,14 @@ class DecodeBurstRunner:
         start_tokens = self.start_tokens[:rows]
         slots = self.slots
         state = self.rows
+        integers = integers.clone()
+        # A padding row's block must stay inside its page table row.
+        integers[IntegerRow.SEQUENCE_LENGTH] = torch.where(
+            row_slots == PADDING_SLOT, 1, self.start_lengths[:rows]
+        )
+        integers[IntegerRow.LAST_TOKEN] = start_tokens
         state.integers[:, :rows] = torch.where(
-            is_start,
-            torch.cat(
-                [
-                    # A padding row's block must stay inside its page table row.
-                    torch.where(
-                        row_slots == PADDING_SLOT, 1, self.start_lengths[:rows]
-                    ).unsqueeze(0),
-                    start_tokens.unsqueeze(0),
-                    integers,
-                ]
-            ),
-            slots.integers[:, row_slots],
+            is_start, integers, slots.integers[:, row_slots]
         )
         state.reals[:, :rows] = torch.where(
             is_start, reals.view(torch.float64).float(), slots.reals[:, row_slots]
@@ -263,12 +289,14 @@ class DecodeBurstRunner:
             presence,
         )
         self.token_counts[:rows] = 0
-        self.top_ks[:rows] = state.integers[5, :rows]
+        self.top_ks[:rows] = state.integers[IntegerRow.TOP_K, :rows]
         sampler = self.draft_sampler
-        sampler.repetition_penalties[:rows] = state.reals[0, :rows]
-        sampler.temperatures[:rows] = state.reals[1, :rows]
-        sampler.min_new_tokens[:rows] = state.integers[3, :rows]
-        sampler.greedy[:rows] = state.integers[5, :rows] == 1
+        sampler.repetition_penalties[:rows] = state.reals[
+            RealRow.REPETITION_PENALTY, :rows
+        ]
+        sampler.temperatures[:rows] = state.reals[RealRow.TEMPERATURE, :rows]
+        sampler.min_new_tokens[:rows] = state.integers[IntegerRow.MIN_NEW_TOKENS, :rows]
+        sampler.greedy[:rows] = state.integers[IntegerRow.TOP_K, :rows] == 1
         self.target_runner.buffers.req_pool_indices[:rows] = row_slots
         self.place_round(rows, kind)
 
@@ -276,9 +304,8 @@ class DecodeBurstRunner:
         """Fill the draft graph's inputs from the rows' state."""
         buffers = self.target_runner.buffers
         state = self.rows
-        sequence_lengths, last_tokens, output_lengths, _, seeds, _ = state.integers[
-            :, :rows
-        ].unbind(0)
+        sequence_lengths = state.integers[IntegerRow.SEQUENCE_LENGTH, :rows]
+        output_lengths = state.integers[IntegerRow.OUTPUT_LENGTH, :rows]
         positions = sequence_lengths.unsqueeze(1) + self.block_offsets
         slots = buffers.req_pool_indices[:rows]
         token_count = rows * self.width
@@ -289,7 +316,7 @@ class DecodeBurstRunner:
         ].view(-1)
         block_ids = buffers.input_ids[:token_count].view(rows, self.width)
         block_ids.fill_(MASK_TOKEN_ID)
-        block_ids[:, 0] = last_tokens
+        block_ids[:, 0] = state.integers[IntegerRow.LAST_TOKEN, :rows]
         sampler = self.draft_sampler
         sampler.presence_mask[:rows] = state.presence[:rows]
         sampler.output_lengths[:rows] = output_lengths
@@ -302,7 +329,9 @@ class DecodeBurstRunner:
                 min_new_tokens=sampler.min_new_tokens[:rows],
                 temperatures=sampler.temperatures[:rows],
                 greedy=sampler.greedy[:rows],
-                seeds=seeds if kind.is_seeded else None,
+                seeds=(
+                    state.integers[IntegerRow.SEED, :rows] if kind.is_seeded else None
+                ),
             ),
         )
 
@@ -315,12 +344,11 @@ class DecodeBurstRunner:
         token_count = rows * self.width
         output: LogitsProcessorOutput = self.verify_outputs[rows][1]
         slots = buffers.req_pool_indices[:rows]
-        _, _, output_lengths, _, seeds, _ = state.integers[:, :rows].unbind(0)
         draft_tokens = sampler.out[: rows * self.draft_count].view(rows, -1).long()
         if kind.is_seeded:
             uniform_noise, exponential_noise = seeded_verify_noise(
-                seeds,
-                output_lengths,
+                state.integers[IntegerRow.SEED, :rows],
+                state.integers[IntegerRow.OUTPUT_LENGTH, :rows],
                 draft_count=self.draft_count,
                 vocab_size=TOTAL_VOCAB_SIZE,
             )
@@ -340,7 +368,7 @@ class DecodeBurstRunner:
             sampler.temperatures[:rows],
             sampler.greedy[:rows],
             self.top_ks[:rows],
-            state.reals[2, :rows],
+            state.reals[RealRow.TOP_P, :rows],
             state.recent_tokens[:rows],
             uniform_noise,
             exponential_noise,
@@ -367,9 +395,9 @@ class DecodeBurstRunner:
         self.round_counts[:rows] = torch.cat(
             [self.round_counts[:rows, 1:], committed.unsqueeze(1)], dim=1
         )
-        state.integers[0, :rows] += committed
-        state.integers[1, :rows] = next_tokens.squeeze(1)
-        state.integers[2, :rows] += committed
+        state.integers[IntegerRow.SEQUENCE_LENGTH, :rows] += committed
+        state.integers[IntegerRow.LAST_TOKEN, :rows] = next_tokens.squeeze(1)
+        state.integers[IntegerRow.OUTPUT_LENGTH, :rows] += committed
         history = torch.cat([state.recent_tokens[:rows], tokens], dim=1)
         state.recent_tokens[:rows] = history.gather(
             1, committed.unsqueeze(1) + self.window_offsets
@@ -424,7 +452,7 @@ class DecodeBurstRunner:
         reals = reals.view(np.float64)
         # A padding row starts greedy with neutral parameters.
         starts[:] = STARTED
-        integers[3] = 1
+        integers[IntegerRow.TOP_K] = 1
         reals[:] = 1.0
         for row, request in enumerate(requests):
             slot = request.kv.req_pool_idx
@@ -447,19 +475,15 @@ class DecodeBurstRunner:
                 if values.sampling_seed is None
                 else values.sampling_seed
             )
-            integers[:, row] = (
-                len(output_ids) + 1,
-                values.min_new_tokens,
-                seed & SAMPLING_SEED_MASK,
-                min(values.top_k, TOTAL_VOCAB_SIZE),
-            )
+            integers[IntegerRow.OUTPUT_LENGTH, row] = len(output_ids) + 1
+            integers[IntegerRow.MIN_NEW_TOKENS, row] = values.min_new_tokens
+            integers[IntegerRow.SEED, row] = seed & SAMPLING_SEED_MASK
+            integers[IntegerRow.TOP_K, row] = min(values.top_k, TOTAL_VOCAB_SIZE)
             is_filtered = values.top_p < 1.0 or values.top_k < TOTAL_VOCAB_SIZE
-            reals[:, row] = (
-                values.repetition_penalty,
-                values.temperature,
-                # The stage samples the full softmax when a request filters no tokens.
-                values.top_p if is_filtered else np.inf,
-            )
+            reals[RealRow.REPETITION_PENALTY, row] = values.repetition_penalty
+            reals[RealRow.TEMPERATURE, row] = values.temperature
+            # The stage samples the full softmax when a request filters no tokens.
+            reals[RealRow.TOP_P, row] = values.top_p if is_filtered else np.inf
             recent_tokens[row] = recent_token_window(output_ids)
         self.uploads.upload(size)
 
@@ -497,7 +521,7 @@ class DecodeBurstRunner:
             self.target_runner.backend.replay(graph_key, None)
             captured.finish.replay()
         # note (XXXXRT): the next burst rewrites these buffers, maybe before the host copy runs, so the result owns its tensors.
-        sequence_lengths, last_tokens = self.rows.integers[:2, :count].clone().unbind(0)
+        integers = self.rows.integers[:, :count].clone()
         # The counts of each round follow a request's tokens, past the accepted ones.
         output = torch.cat([self.tokens[:count], self.round_counts[:count]], dim=1)
         result = GenerationBatchResult(
@@ -506,12 +530,13 @@ class DecodeBurstRunner:
             accept_lens=self.token_counts[:count].int(),
             can_run_cuda_graph=True,
             next_draft_input=make_draft_input_v2(
-                bonus_tokens=last_tokens, new_seq_lens=sequence_lengths
+                bonus_tokens=integers[IntegerRow.LAST_TOKEN],
+                new_seq_lens=integers[IntegerRow.SEQUENCE_LENGTH],
             ),
             speculative_num_draft_tokens=self.width,
             speculative_output_stride=output.shape[1],
             num_non_draft_tokens_per_req=self.rounds,
-            new_seq_lens=sequence_lengths,
+            new_seq_lens=integers[IntegerRow.SEQUENCE_LENGTH],
         )
         self.uncounted.append((list(requests), result))
         return result
