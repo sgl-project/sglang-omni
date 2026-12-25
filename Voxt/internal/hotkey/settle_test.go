@@ -40,6 +40,20 @@ func TestSettleOrder(t *testing.T) {
 	}
 }
 
+// SGLive's keys were free while it was off, so a session may have them by now.
+func TestSettleSGLive(t *testing.T) {
+	same := settings.Hotkey{Keys: "Control+Option+J", Trigger: settings.TriggerTap}
+	f := settings.Features{SessionsOn: true, SGLive: settings.SGLive{Shortcut: same}}
+	f.Sessions[0] = same
+	if Settle(&f); f.Sessions[0] != same || f.SGLive.Shortcut != same {
+		t.Errorf("off: %+v, SGLive %+v", f.Sessions[0], f.SGLive.Shortcut)
+	}
+	f.SGLive.On = true
+	if Settle(&f); f.Sessions[0] != same || f.SGLive.Shortcut.Keys != "" {
+		t.Errorf("on: %+v, SGLive %+v", f.Sessions[0], f.SGLive.Shortcut)
+	}
+}
+
 func TestTakenBy(t *testing.T) {
 	f := settings.Defaults().Features
 	chord, err := Parse(settings.DefaultTranscribe)
