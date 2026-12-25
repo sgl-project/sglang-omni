@@ -53,23 +53,13 @@ const (
 // they take 8 kHz audio only and Voxt records at 16 kHz (New refuses
 // them).
 var Models = []string{
-	// Qwen3 ASR HTTP (chat/completions with native system context biasing).
-	"qwen3-asr-flash",
-	"qwen3-asr-flash-2025-09-08",
-	// Qwen-Audio ASR streaming (inference protocol, inline hot words).
-	"qwen-audio-3.0-asr-flash-streaming",
-	// Qwen3 ASR realtime (realtime protocol).
-	"qwen3-asr-flash-realtime",
-	"qwen3-asr-flash-realtime-2026-02-10",
-	"qwen3-asr-flash-realtime-2025-10-27",
-	// Fun-ASR realtime (inference protocol).
+	// Live-verified Beijing DashScope models (canonical aliases first).
 	"fun-asr-realtime",
+	"qwen3-asr-flash-realtime",
+	"qwen3-asr-flash",
+	"qwen-audio-3.0-asr-flash-streaming",
 	"fun-asr-realtime-2026-02-28",
-	"fun-asr-realtime-2025-11-07",
-	"fun-asr-realtime-2025-09-15",
-	// Paraformer realtime (inference protocol).
 	"paraformer-realtime-v2",
-	"paraformer-realtime-v1",
 }
 
 // ChatCompletionsDefaultEndpoint is DashScope's OpenAI-compatible HTTP endpoint
@@ -207,6 +197,42 @@ func modelInfo(name string) model {
 
 func norm(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
+// isNonASRModel rejects DashScope voice-chat, omni, and TTS models (such as
+// qwen-audio-3.1-realtime-flash) that accept audio for dialogue/synthesis
+// rather than speech-to-text transcription.
+func isNonASRModel(name string) bool {
+	n := norm(name)
+	if strings.HasPrefix(n, "qwen-audio-") && !strings.Contains(n, "asr") && !strings.Contains(n, "transcribe") {
+		return true
+	}
+	for _, prefix := range []string{"qwen-omni", "cosyvoice", "sambert", "tts"} {
+		if strings.HasPrefix(n, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// isNonRealtimeFileModel rejects DashScope batch/file ASR models (such as
+// fun-asr-flash-2026-06-15, fun-asr-mtl, paraformer-v2, sensevoice-v1) that
+// do not speak the WebSocket realtime/inference streaming protocol.
+func isNonRealtimeFileModel(name string) bool {
+	n := norm(name)
+	if strings.HasPrefix(n, "fun-asr") && !strings.Contains(n, "realtime") && !strings.Contains(n, "streaming") {
+		return true
+	}
+	if strings.HasPrefix(n, "paraformer") && !strings.Contains(n, "realtime") {
+		return true
+	}
+	if strings.HasPrefix(n, "sensevoice") {
+		return true
+	}
+	if strings.HasPrefix(n, "qwen-audio-") && strings.Contains(n, "asr") && !strings.Contains(n, "streaming") && !strings.Contains(n, "realtime") {
+		return true
+	}
+	return false
+}
+
 // Endpoint is the WebSocket URL for what the user typed and model:
 //
 //   - "" is the Beijing default of the model's protocol.
@@ -291,6 +317,12 @@ func New(cfg asr.Config) (*Client, error) {
 		name = DefaultModel
 	}
 	info := modelInfo(name)
+	if isNonASRModel(name) {
+		return nil, asr.Errorf(ID, asr.KindConfig, "model %s is not a speech-to-text (ASR) model; switch to fun-asr-realtime or qwen3-asr-flash-realtime", name)
+	}
+	if isNonRealtimeFileModel(name) {
+		return nil, asr.Errorf(ID, asr.KindConfig, "model %s is a batch/file model and does not support realtime streaming; switch to fun-asr-realtime, qwen3-asr-flash-realtime, or qwen3-asr-flash", name)
+	}
 	if info.rate8k {
 		return nil, asr.Errorf(ID, asr.KindConfig, "model %s takes 8 kHz telephone audio only; Voxt records at 16 kHz", name)
 	}

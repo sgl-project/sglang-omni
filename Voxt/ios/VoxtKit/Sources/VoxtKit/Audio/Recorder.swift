@@ -41,10 +41,16 @@ public protocol AudioRecorder: AnyObject, Sendable {
     func cancel(lease: UUID)
     /// Marks a pending or active start lease as cancelled before/while it opens.
     func markLeaseCancelled(_ lease: UUID)
+    /// Whether host VoiceProcessingIO is active for the current capture route.
+    var isVoiceProcessingActive: Bool { get }
+    /// Current audio input port type raw value (e.g. "MicrophoneBuiltIn", "BluetoothHFP").
+    var activeInputPortType: String? { get }
 }
 
 public extension AudioRecorder {
     var activeInputDeviceName: String? { nil }
+    var isVoiceProcessingActive: Bool { true }
+    var activeInputPortType: String? { nil }
 
     func start(
         profile: AudioCaptureProfile,
@@ -112,6 +118,7 @@ protocol AudioSessionDriver: AnyObject {
 protocol AudioEngineDriver: AnyObject {
     var isRunning: Bool { get }
     var voiceProcessingStatus: String { get }
+    var activeInputPortType: String? { get }
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func stopAndReset()
@@ -122,6 +129,7 @@ protocol AudioEngineDriver: AnyObject {
 
 extension AudioEngineDriver {
     var voiceProcessingStatus: String { "off" }
+    var activeInputPortType: String? { nil }
 
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         try startTap(onBuffer: onBuffer)
@@ -286,7 +294,24 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
     private let engineLock = NSLock()
     private var _engine = AVAudioEngine()
     private var tapInstalled = false
-    private(set) var voiceProcessingStatus = "off"
+    private var _voiceProcessingStatus = "off"
+    private var _activeInputPortType: String?
+
+    var voiceProcessingStatus: String {
+        engineLock.withLock { _voiceProcessingStatus }
+    }
+
+    var activeInputPortType: String? {
+        engineLock.withLock { _activeInputPortType }
+    }
+
+    private func setVoiceProcessingStatus(_ status: String) {
+        engineLock.withLock { _voiceProcessingStatus = status }
+    }
+
+    private func setActiveInputPortType(_ portType: String?) {
+        engineLock.withLock { _activeInputPortType = portType }
+    }
 
     private var currentEngine: AVAudioEngine {
         engineLock.withLock { _engine }
@@ -309,6 +334,7 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
         #if os(iOS)
         let inputPort = AVAudioSession.sharedInstance().currentRoute.inputs.first
         let currentPort = inputPort?.portType.rawValue
+        setActiveInputPortType((currentPort?.isEmpty == false) ? currentPort : nil)
         let btHQActive = Self.isBluetoothHighQualityRecordingActive(on: inputPort)
         let hwVoiceCallProc = inputPort?.hasHardwareVoiceCallProcessing ?? false
         let wantVP = MicRecorder.shouldEnableVoiceProcessing(
@@ -320,13 +346,13 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
         if wantVP {
             do {
                 try startTapInternal(enableVoiceProcessing: true, onBuffer: onBuffer)
-                voiceProcessingStatus = "enabled"
+                setVoiceProcessingStatus("enabled")
                 return
             } catch {
                 // Fall back seamlessly to standard RemoteIO if VoiceProcessingIO fails
                 // on this route or simulator so recording is never blocked.
                 rebuild()
-                voiceProcessingStatus = "fallback(\(error.localizedDescription))"
+                setVoiceProcessingStatus("fallback(\(error.localizedDescription))")
                 try startTapInternal(enableVoiceProcessing: false, onBuffer: onBuffer)
                 return
             }
@@ -335,9 +361,9 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
                 rebuild()
             }
             if profile == .ambientMeeting {
-                voiceProcessingStatus = "off(ambient)"
+                setVoiceProcessingStatus("off(ambient)")
             } else {
-                voiceProcessingStatus = btHQActive ? "off(btHQ)" : "off(\(currentPort ?? "none"))"
+                setVoiceProcessingStatus(btHQActive ? "off(btHQ)" : "off(\(currentPort ?? "none"))")
             }
         }
         #endif
@@ -521,6 +547,18 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     ///
     /// `.ambientMeeting` keeps `VoiceProcessingIO` OFF (RemoteIO) so distant voices across a table
     /// are never suppressed as background noise.
+    /// Returns true when the active input port is a personal close-to-mouth
+    /// headset/Bluetooth microphone rather than a tabletop built-in mic.
+    public static func isCloseFieldHeadsetPort(_ portType: String?) -> Bool {
+        guard let portType, !portType.isEmpty else { return false }
+        switch portType {
+        case "BluetoothHFP", "BluetoothLE", "BluetoothA2DP", "HeadsetMic":
+            return true
+        default:
+            return false
+        }
+    }
+
     static func shouldEnableVoiceProcessing(
         portType: String?,
         isBluetoothHighQualityRecordingEnabled: Bool,
@@ -644,7 +682,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                             throw error
                         }
                     }
-                    if self.lock.withLock({ self.cancelledLeases.remove(lease) != nil }) {
+                    guard self.record(lease: lease, onLevel: onLevel, onInterrupted: onInterrupted) else {
                         if !self.held && !wasOpenBeforeStart {
                             self.close()
                         } else if self.held && (!self.engine.isRunning || self.activeProfile != .closeFieldDictation) {
@@ -652,7 +690,6 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                         }
                         throw CancellationError()
                     }
-                    self.record(lease: lease, onLevel: onLevel, onInterrupted: onInterrupted)
                 })
             }
         }
@@ -700,6 +737,22 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         #endif
     }
 
+    public var isVoiceProcessingActive: Bool {
+        engine.voiceProcessingStatus == "enabled"
+    }
+
+    public var activeInputPortType: String? {
+        if let port = engine.activeInputPortType, !port.isEmpty {
+            return port
+        }
+        #if os(iOS)
+        let port = AVAudioSession.sharedInstance().currentRoute.inputs.first?.portType.rawValue
+        return (port?.isEmpty == false) ? port : nil
+        #else
+        return nil
+        #endif
+    }
+
     /// Optional incremental sink receiving raw 16 kHz mono little-endian PCM16 chunks
     /// as audio arrives, encoded outside `lock` to keep CoreAudio tap latency O(chunk).
     public var onPCM16Chunk: (@Sendable (Data) -> Void)? {
@@ -707,14 +760,17 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         set { lock.withLock { pcm16Sink = newValue } }
     }
 
-    /// Starts keeping samples, with this recording's callbacks.
+    /// Starts keeping samples, with this recording's callbacks. False if the lease was cancelled first: checked under
+    /// the same lock, or a cancel in between left the microphone recording and the next start busy.
+    @discardableResult
     func record(
         lease: UUID = UUID(),
         onLevel: @escaping @Sendable (Float) -> Void,
         onInterrupted: @escaping @Sendable () -> Void
-    ) {
+    ) -> Bool {
         let startedAt = clock()
-        lock.withLock {
+        let started = lock.withLock {
+            guard cancelledLeases.remove(lease) == nil else { return false }
             sampleBlocks.removeAll(keepingCapacity: false)
             var first = ContiguousArray<Float>()
             first.reserveCapacity(Self.blockCapacity)
@@ -726,8 +782,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             lastLevelAt = nil
             activeRecordingLease = lease
             running = true
+            return true
         }
-        recordCurrentAudioRoute(event: "audio.route")
+        if started { recordCurrentAudioRoute(event: "audio.route") }
+        return started
     }
 
     /// On the queue: opens the session and the tap; a failure part way
@@ -954,7 +1012,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             var converting = false
         }
         let tapState = TapState()
-        try engine.startTap(profile: profile) { [weak self] buffer in
+        let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
             // A held microphone that does not record converts nothing; a
             // new recording starts the converter afresh.
             guard let self, self.lock.withLock({ self.running }) else {
@@ -970,6 +1028,23 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
                     onLevel(Self.level(chunk))
                 }
             }
+        }
+        do {
+            try engine.startTap(profile: profile, onBuffer: onBuffer)
+        } catch {
+            let e = error as NSError
+            guard error as? RecorderError == .noInput || e.code == Int(kAudioUnitErr_FormatNotSupported)
+                && (e.domain == "com.apple.coreaudio.avfaudio" || e.domain == NSOSStatusErrorDomain) else { throw error }
+            // An engine kept across a route change can still read the previous route's input format (0 Hz after a
+            // Bluetooth input goes, or one the new route rejects). Try a fresh engine once.
+            rebuildEngineObserver()
+            do {
+                try engine.startTap(profile: profile, onBuffer: onBuffer)
+            } catch {
+                DiagnosticsLog.shared.record(.audio, "audio.engine.rebuild", fields: ["ok": "false", "osStatus": "\((error as NSError).code)"])
+                throw error
+            }
+            DiagnosticsLog.shared.record(.audio, "audio.engine.rebuild", fields: ["ok": "true", "osStatus": "\(e.code)"])
         }
     }
 

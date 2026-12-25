@@ -393,16 +393,89 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var model = ""
         /// Optional App ID for speech services that use one (e.g. Doubao).
         public var appID = ""
-        /// Engine .local: the local 4B cleans up the text once it is ready; off types what was recognised.
+        /// Engine .local: the local model cleans up the text once it is ready; off types what was recognised
+        /// unless `useCloudCleanupWithLocalASR` explicitly opted into cloud cleanup.
         public var localCleanup = true
+        /// Engine .local with `localCleanup == false`: explicitly route cleanup to the chosen cloud LLM
+        /// instead of returning raw recognition-only text. Keeps legacy `localCleanup == false` offline by default.
+        public var useCloudCleanupWithLocalASR = false
+        /// Engine .local: which model recognises.
+        public var localRecognition = LocalRecognitionChoice.qwen3_06B
+        /// Which local model does it.
+        public var localCleanupModel = LocalCleanupChoice.qwen3_4B
+        /// Whether the user explicitly added the peer `On-Device ANE` provider in Settings → Providers.
+        public var localANEProviderAdded = false
+        /// Whether recognition and clean-up stay in memory together; nil: not chosen, so Voxt's recommendation.
+        public var localMemory: LocalMemoryMode?
+        /// True when both on-device ASR and on-device cleanup LLM are active (3-tier residency policy).
+        public var hasLocalCleanupActive: Bool { engine == .local && localCleanup }
+        /// Single-model mode exposes 2 residency tiers (`onDemand`, `turns` = keep warm briefly).
+        /// Dual-model mode exposes 3 residency tiers (`onDemand`, `turns` = keep speech warm, `together` = keep both warm).
+        public var availableMemoryModes: [LocalMemoryMode] {
+            hasLocalCleanupActive ? [.onDemand, .turns, .together] : [.onDemand, .turns]
+        }
+        /// The mode in use (clamped to `.turns` when single-model mode has stored `.together`).
+        public var memoryMode: LocalMemoryMode {
+            let raw = localMemory ?? recommendedMemory
+            if !hasLocalCleanupActive && raw == .together {
+                return .turns
+            }
+            return raw
+        }
+        /// The 1.7B with the 4B takes turns even where both fit: loaded together they brought a memory warning on a 12 GB
+        /// iPhone, and changing over takes 0.4 s.
+        public var recommendedMemory: LocalMemoryMode {
+            localCleanup && uses17B && localCleanupModel == .qwen3_4B ? .turns : LocalEngines.recommendedMemory
+        }
+        /// Both stay loaded because the user said so, not because Voxt recommends it.
+        public var keepsBothModels: Bool { hasLocalCleanupActive && localMemory == .together }
+
+        /// A backup from another iPhone may choose models this one cannot run: the defaults run on every one.
+        public mutating func dropUnsupportedLocalModels(on device: Qwen3ASRANEDeviceCapability = Qwen3ASRANEModelStore.deviceCapability()) {
+            if !localRecognition.runs(on: device) { localRecognition = .qwen3_06B }
+            if !localCleanupModel.runs(on: device) { localCleanupModel = .qwen3_4B }
+        }
+
+        /// The on-device model that cleans up this feature's text, nil when the chosen language model does (LocalSwitchCore).
+        func localCleanupName(for feature: Feature) -> String? {
+            guard engine == .local, feature == .transcribe else { return nil }
+            if localCleanup { return localCleanupModel.name }
+            return useCloudCleanupWithLocalASR ? nil : "none"
+        }
+
+        public enum LocalSpeechTarget: Equatable, Sendable {
+            case appleSpeech
+            case qwen3_06B
+            case qwen3_17B
+        }
+
+        /// Single source of truth for which on-device speech model is active, regardless of legacy `.localANE` / `.local` representation.
+        public var localSpeechTarget: LocalSpeechTarget? {
+            switch engine {
+            case .remote: return nil
+            case .localANE: return .qwen3_17B
+            case .onDevice: return effectiveLocalModel == .qwen3ASR17BANE ? .qwen3_17B : .appleSpeech
+            case .local: return localRecognition == .qwen3_17B ? .qwen3_17B : .qwen3_06B
+            }
+        }
 
         /// Effective local model even if an in-memory caller still sets legacy `engine = .localANE`.
         public var effectiveLocalModel: LocalSpeechModelID {
             engine == .localANE ? .qwen3ASR17BANE : localModel
         }
 
+        /// The 1.7B recognises, whatever cleans up after it.
+        public var uses17B: Bool {
+            switch engine {
+            case .localANE: true
+            case .onDevice: localModel == .qwen3ASR17BANE
+            case .local: localRecognition == .qwen3_17B
+            case .remote: false
+            }
+        }
+
         enum CodingKeys: String, CodingKey {
-            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup
+            case engine, localModel, requireOffline, preset, endpoint, model, appID, localCleanup, useCloudCleanupWithLocalASR, localRecognition, localCleanupModel, localANEProviderAdded, localMemory
         }
 
         public init(from decoder: Decoder) throws {
@@ -411,8 +484,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
             let decodedLocal = try c.decodeIfPresent(LocalSpeechModelID.self, forKey: .localModel)
             if decodedEngine == .localANE {
                 // Lossless migration from Build 94/95 `engine = "localANE"` into the unified local model catalog.
+                // Never fall back to `decodedLocal` because older builds serialized `localModel = "appleSpeech"`.
                 self.engine = .onDevice
-                self.localModel = decodedLocal ?? .qwen3ASR17BANE
+                self.localModel = .qwen3ASR17BANE
             } else {
                 self.engine = decodedEngine
                 self.localModel = decodedLocal ?? .appleSpeech
@@ -423,6 +497,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
             self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
             self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
             self.localCleanup = try c.decodeIfPresent(Bool.self, forKey: .localCleanup) ?? true
+            self.useCloudCleanupWithLocalASR = try c.decodeIfPresent(Bool.self, forKey: .useCloudCleanupWithLocalASR) ?? false
+            // a model this build does not know (settings synced from a newer one) reads as the default
+            self.localRecognition = try c.decodeIfPresent(String.self, forKey: .localRecognition).flatMap(LocalRecognitionChoice.init) ?? .qwen3_06B
+            self.localCleanupModel = try c.decodeIfPresent(String.self, forKey: .localCleanupModel).flatMap(LocalCleanupChoice.init) ?? .qwen3_4B
+            self.localANEProviderAdded = try c.decodeIfPresent(Bool.self, forKey: .localANEProviderAdded) ?? false
+            self.localMemory = try c.decodeIfPresent(String.self, forKey: .localMemory).flatMap(LocalMemoryMode.init)
         }
     }
 
@@ -533,6 +613,59 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var translate = Translate()
     public var rewrite = FeatureSettings(cleanup: true, structure: false)
     public var languageModel = LanguageModel()
+    /// Single source of truth for local-engine loading and routing: turning off dictation cleanup
+    /// always suppresses local cleanup LLM loading/execution regardless of stored `speech.localCleanup`.
+    public var effectiveLocalSpeech: AppSettings.Speech {
+        var s = speech
+        if !transcribe.cleanup {
+            s.localCleanup = false
+        }
+        return s
+    }
+
+    /// One-time migration for Build 141's `/v1/models` auto-enable corruption bug
+    /// (e.g. voice-chat `qwen-audio-3.1-realtime-flash` or file-only `fun-asr-flash-2026-06-15`
+    /// written over the user's working model) and retired DashScope snapshots verified
+    /// to return `"Model not exist."`. Not a general runtime fallback.
+    @discardableResult
+    public mutating func repairCorruptedAliyunSpeechSelection() -> Bool {
+        var changed = false
+        let fallbackModel = "fun-asr-realtime"
+        if speech.engine == .remote,
+           SavedProviderProfile.canonicalPreset(for: speech.preset) == "aliyun" {
+            let trimmed = speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let replacement = SpeechModelCompatibility.retiredAliyunSpeechModelReplacements[trimmed.lowercased()] {
+                speech.model = replacement
+                changed = true
+            } else if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
+                speech.model = fallbackModel
+                changed = true
+            }
+        }
+        for idx in savedSpeechServices.indices {
+            guard SavedProviderProfile.canonicalPreset(for: savedSpeechServices[idx].preset) == "aliyun"
+                    || SavedProviderProfile.canonicalPreset(for: savedSpeechServices[idx].id) == "aliyun" else {
+                continue
+            }
+            let trimmed = savedSpeechServices[idx].model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let replacement = SpeechModelCompatibility.retiredAliyunSpeechModelReplacements[trimmed.lowercased()] {
+                savedSpeechServices[idx].model = replacement
+                changed = true
+            } else if !trimmed.isEmpty && !ProviderModelDiscovery.isSupportedSpeechModel(trimmed, forProvider: "aliyun") {
+                savedSpeechServices[idx].model = fallbackModel
+                changed = true
+            }
+        }
+        for idx in providerAccounts.indices where providerAccounts[idx].providerID == "aliyun" {
+            let enabled = providerAccounts[idx].enabledModels
+            if enabled.count >= 50 && !enabled.contains(fallbackModel) {
+                providerAccounts[idx].enabledModels = []
+                changed = true
+            }
+        }
+        return changed
+    }
+
     public var speech = Speech()
     /// Saved remote language model profiles (including remembered per-preset settings & custom-N slots).
     public var savedLanguageModels: [SavedProviderProfile] = []
@@ -1014,7 +1147,7 @@ public extension AppSettings {
         guard let override = speechLongOverride else { return speech }
         var resolved = speech
         resolved.engine = override.engine
-        if override.engine == .onDevice || override.engine == .localANE {
+        if override.engine != .remote {
             resolved.localModel = override.engine == .localANE ? .qwen3ASR17BANE : override.localModel
             return resolved
         }
@@ -1035,6 +1168,55 @@ public extension AppSettings {
         resolved.model = m.isEmpty ? (saved?.model ?? "") : m
         resolved.appID = (account?.appID.isEmpty == false ? account?.appID : saved?.appID) ?? ""
         return resolved
+    }
+
+    /// Keeps existing `providerAccounts` endpoints (and non-empty `appID`) aligned with
+    /// `savedLanguageModels` / `savedSpeechServices` after import or older-peer sync,
+    /// because resolution helpers prefer `providerAccounts` overrides over saved profiles.
+    mutating func reconcileProviderAccountsFromSavedProfiles() {
+        for idx in providerAccounts.indices {
+            let providerID = providerAccounts[idx].providerID
+            let llmSlot: String?
+            let speechSlot: String?
+            if providerID == "custom" {
+                llmSlot = providerAccounts[idx].supportsLanguage ? providerAccounts[idx].id : nil
+                speechSlot = providerAccounts[idx].supportsSpeech ? providerAccounts[idx].id : nil
+            } else {
+                let canonicalLLM = providerID == "aliyun" ? "dashscope" : providerID
+                let canonicalSpeech = providerID == "volcengine" ? "doubao" : providerID
+                llmSlot = providerAccounts[idx].llmSlotID(canonicalLLMPreset: canonicalLLM)
+                speechSlot = providerAccounts[idx].speechSlotID(canonicalSpeechPreset: canonicalSpeech)
+            }
+            if let llmSlot, let saved = savedLanguageModels.first(where: { $0.id == llmSlot }) {
+                providerAccounts[idx].llmBaseURL = saved.endpoint
+                let savedModel = saved.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !savedModel.isEmpty {
+                    if providerID == "custom", !providerAccounts[idx].customModelIDs.contains(savedModel) {
+                        providerAccounts[idx].customModelIDs.append(savedModel)
+                    }
+                    if !providerAccounts[idx].enabledModels.isEmpty,
+                       !providerAccounts[idx].enabledModels.contains(savedModel) {
+                        providerAccounts[idx].enabledModels.append(savedModel)
+                    }
+                }
+            }
+            if let speechSlot, let saved = savedSpeechServices.first(where: { $0.id == speechSlot }) {
+                providerAccounts[idx].speechEndpoint = saved.endpoint
+                if !saved.appID.isEmpty {
+                    providerAccounts[idx].appID = saved.appID
+                }
+                let savedModel = saved.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !savedModel.isEmpty {
+                    if providerID == "custom", !providerAccounts[idx].customModelIDs.contains(savedModel) {
+                        providerAccounts[idx].customModelIDs.append(savedModel)
+                    }
+                    if !providerAccounts[idx].enabledModels.isEmpty,
+                       !providerAccounts[idx].enabledModels.contains(savedModel) {
+                        providerAccounts[idx].enabledModels.append(savedModel)
+                    }
+                }
+            }
+        }
     }
 
     /// Resets developer tuning toggles and custom feature rules back to factory defaults

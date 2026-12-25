@@ -207,6 +207,7 @@ func TestResolveASRPlanProviderSpecificsAndRPC(t *testing.T) {
 		byID[p.ID] = p
 	}
 	if !byID["soniox"].SupportsContext || byID["soniox"].BatchCodec != "m4a" ||
+		byID["soniox"].RestEndpoint != "https://api.soniox.com/v1" ||
 		byID["siliconflow"].SupportsContext || byID["siliconflow"].BatchCodec != "m4a" ||
 		!byID["aliyun"].SupportsContext || byID["aliyun"].BatchCodec != "wav" {
 		t.Fatalf("speech.presets capabilities wrong: soniox=%+v siliconflow=%+v aliyun=%+v",

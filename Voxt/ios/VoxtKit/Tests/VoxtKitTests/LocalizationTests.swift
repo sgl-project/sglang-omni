@@ -105,6 +105,31 @@ import VoxtBridge
         for value in en.values {
             #expect(value != "Pinned & recent", "do not advertise nonexistent pin feature")
         }
+        // Glossary lock: keep de.lproj idiomatic WLAN and zh-Hans.lproj consistent terminology.
+        let de = try Self.table("de")
+        for (key, value) in de where value.contains("Wi-Fi") {
+            Issue.record("de.lproj should use idiomatic Apple German WLAN instead of Wi-Fi (\(key)): \(value)")
+        }
+        for (key, value) in zh where value.contains("下载量") {
+            Issue.record("zh-Hans.lproj should use 下载大小 instead of 下载量 (\(key)): \(value)")
+        }
+        for (key, value) in zh where value.contains("润色") {
+            Issue.record("zh-Hans.lproj should use 整理 consistently instead of 润色 (\(key)): \(value)")
+        }
+        for (module, _) in Self.modules {
+            for locale in AppLocalization.supported {
+                let banned = [
+                    "telemetry", "遥测", "遙測", "テレメトリ", "텔레메트리",
+                    "télémétrie", "telemetrie", "телеметр", "टेलीमेट्री",
+                ]
+                for (key, value) in try Self.table(locale, in: module) {
+                    let lower = value.lowercased()
+                    for word in banned where lower.contains(word) {
+                        Issue.record("\(locale) (\(key)) must not use upload-implying term '\(word)': \(value)")
+                    }
+                }
+            }
+        }
         for (module, _) in Self.modules {
             for locale in AppLocalization.supported {
                 for (key, value) in try Self.table(locale, in: module) {
@@ -190,9 +215,9 @@ import VoxtBridge
     /// Statically scan
     /// shipped SwiftUI views so no raw untranslated literal slips past `L(...)` / `K(...)`.
     @Test func noUnlocalizedSwiftUILiteralsInShippedViews() throws {
-        let allowedLiterals: Set<String> = ["", "Voxt", " "]
+        let allowedLiterals: Set<String> = ["", "Voxt", "VoxtDesign", " "]
         let pattern = try NSRegularExpression(
-            pattern: #"\b(?:Text|Button|Label|Section|Toggle|Picker|navigationTitle)\(\s*"([^"\\]+)"\s*[,)]"#
+            pattern: #"\b(?:Text|Button|Label|Section|Toggle|Picker|navigationTitle|LabeledContent|VoxtSettingRow|VoxtSectionHeader|VoxtNotice|VoxtBadge)\(\s*(?:(?:title|message):\s*)?"([^"\\]+)"\s*[,)]"#
         )
         var violations: [String] = []
         for (module, _) in Self.modules {

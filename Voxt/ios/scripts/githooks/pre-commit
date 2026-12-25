@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Committed pre-commit gate: fast privacy, meta-eval, and product-principles checks
+# whenever a commit touches Voxt iOS, Go core, or CI config.
+# Auto-installed by test-kit.sh, build-core.sh, ios-gate.sh, and Xcode builds.
+set -euo pipefail
+
+REPO_DIR="$(git rev-parse --show-toplevel)"
+WATCH_PATHS=("Voxt/ios" "Voxt/internal" "Voxt/cmd" "Voxt/scripts" ".github/workflows/mac-ci.yaml")
+
+CHANGED="$(git -C "$REPO_DIR" diff --cached --name-only -- "${WATCH_PATHS[@]}" 2>/dev/null || true)"
+if [[ -z "$CHANGED" ]]; then
+  exit 0
+fi
+
+echo "=== [pre-commit] Privacy audit on staged diff ==="
+PRIVACY_RE='sk-[a-z0-9]{10,}|/Users/|/Volumes/|AuthKey_|BEGIN PRIVATE[ ]KEY'
+if git -C "$REPO_DIR" diff --cached -- . \
+    ':(exclude)Voxt/ios/scripts/ios-gate.sh' \
+    ':(exclude)Voxt/ios/scripts/githooks/pre-commit' \
+    | grep -E '^\+[^+]' | grep -E -i "$PRIVACY_RE" >/dev/null 2>&1; then
+  echo "BLOCKED: privacy pattern detected in staged diff." >&2
+  exit 1
+fi
+
+echo "=== [pre-commit] Gate integrity & governance meta-eval ==="
+python3 "$REPO_DIR/Voxt/ios/scripts/audit-gate-integrity.py"
+
+if [[ "$(uname -s)" == "Darwin" && -f "$REPO_DIR/Voxt/ios/build/macos/libvoxtcore.a" ]]; then
+  echo "=== [pre-commit] Fast principles, localization & screen evals ==="
+  (
+    cd "$REPO_DIR/Voxt/ios/VoxtKit"
+    VOXT_LOCAL="${VOXT_LOCAL:-1}" swift test --no-parallel \
+      --filter "LocalizationTests|ScreenQualityEvalTests|ModelRegistryConsistencyEvalTests|ProductPrinciplesEvalTests|TelemetryAnalyticsTests"
+  )
+fi

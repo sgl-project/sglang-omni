@@ -82,6 +82,7 @@ func (o *OpenAI) send(ctx context.Context, url string, body any, model string, t
 		// A signed-in token the server refuses may just be stale: one fresh
 		// one, one more try.
 		if resp.StatusCode == http.StatusUnauthorized && o.tokens != nil && attempt == 0 {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
 			resp.Body.Close()
 			stale = token
 			continue
@@ -248,6 +249,13 @@ func (o *OpenAI) chatFailure(r oaResponse) *Error {
 // errorDetail pulls the message out of the usual error bodies:
 // {"error":{"message":…,"code":…}}, {"error":"…"}, {"message":…}, {"detail":…}.
 func errorDetail(raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var arr []json.RawMessage
+		if json.Unmarshal(trimmed, &arr) == nil && len(arr) > 0 {
+			return errorDetail(arr[0])
+		}
+	}
 	var v struct {
 		Error   json.RawMessage `json:"error"`
 		Message string          `json:"message"`

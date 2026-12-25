@@ -297,3 +297,31 @@ func TestTaskModelSwitchFromDraft(t *testing.T) {
 		t.Fatal("add should open Language models without changing the draft")
 	}
 }
+
+func TestTaskFlashAliases(t *testing.T) {
+	a, _, _ := newTasksApp(t)
+	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "test-key"}}
+	for _, name := range []string{"", "deepseek-v4-flash", "deepseek-flash"} {
+		p := settings.Provider{ID: taskKeyProvider, Model: name}
+		a.updateSettings(func(s *settings.Settings) { providers.Put(s, p) })
+		m, ok := taskModelOf(p)
+		if !ok || !officialTaskFlash(m) || setupModel(local.LLM, p) != "deepseek-flash" {
+			t.Fatalf("unexpected Flash setup: %+v", m)
+		}
+		for _, selected := range []settings.TaskModel{{}, m} {
+			a.updateSettings(func(s *settings.Settings) { s.Features.TaskModel = selected })
+			state := a.tasksSettingsModel()
+			if len(state.Models) != 1 || state.Models[0].Code != selected.Provider || state.Model != "deepseek-flash" || state.Models[0].Label != state.Model {
+				t.Fatalf("Flash options: %+v (%s)", state.Models, state.Model)
+			}
+			if problem := a.taskModelProblem(&taskItem{model: selected}); problem != nil {
+				t.Fatalf("cannot resume original session: %+v", problem)
+			}
+		}
+	}
+	p := settings.Provider{ID: taskKeyProvider, Endpoint: "https://example.org/v1", Model: harness.TaskModel}
+	a.updateSettings(func(s *settings.Settings) { providers.Put(s, p) })
+	if len(a.taskModelOptions(false)) != 2 || a.taskModelProblem(nil) == nil {
+		t.Fatal("merged another destination or accepted a changed address")
+	}
+}

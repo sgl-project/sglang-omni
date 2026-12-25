@@ -353,8 +353,14 @@ jobs:
       - name: Helper tests
         run: swift test --package-path Voxt/helper
 
-      - name: iOS VoxtKit tests
-        run: Voxt/ios/scripts/test-kit.sh --no-parallel
+      - name: iOS gate integrity & product principles meta-audit
+        run: python3 Voxt/ios/scripts/audit-gate-integrity.py
+
+      - name: iOS VoxtKit tests (VOXT_LOCAL=1)
+        run: VOXT_LOCAL=1 Voxt/ios/scripts/test-kit.sh --no-parallel
+
+      - name: iOS VoxtKit tests (VOXT_LOCAL=0)
+        run: VOXT_LOCAL=0 Voxt/ios/scripts/test-kit.sh --no-parallel
 
       - name: iOS app and keyboard simulator build and bundle audit
         run: |

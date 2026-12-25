@@ -49,6 +49,7 @@ public struct RootView: View {
         if DictationChannel.isRecording(url) { return 0 }
         if DictationChannel.isHistory(url) { return 1 }
         if DictationChannel.isKeyboardMicSettings(url) { return 2 }
+        if DictationChannel.isLocalModelsSettings(url) { return 2 }
         return nil
     }
 
@@ -218,6 +219,15 @@ public struct RootView: View {
             Button(L("OK"), role: .cancel) { model.libraryMessage = nil }
         } message: {
             Text(model.libraryMessage ?? "")
+        }
+        .alert(L("Apply configuration?"), isPresented: Binding(
+            get: { model.pendingProvisioningProfile != nil },
+            set: { if !$0 { model.cancelPendingProvisioningProfile() } }
+        )) {
+            Button(L("Apply")) { model.confirmPendingProvisioningProfile() }
+            Button(L("Cancel"), role: .cancel) { model.cancelPendingProvisioningProfile() }
+        } message: {
+            Text((model.pendingProvisioningProfile?.summaryLines ?? []).joined(separator: "\n"))
         }
         .task {
             AppModel.removeExports()

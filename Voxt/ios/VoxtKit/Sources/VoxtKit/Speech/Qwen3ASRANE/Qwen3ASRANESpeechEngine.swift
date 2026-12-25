@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import VoxtBridge
 #if os(iOS)
@@ -12,13 +13,25 @@ public struct Qwen3ASRANERunSummary: Equatable, Sendable {
     public let tokPerSec: Double?
     public let rtf: Double?
     public let ttftMs: Int?
+    public let loadMs: Int?
+    public let wasColdLoad: Bool
 
-    public init(path: String, chunks: Int, tokPerSec: Double?, rtf: Double?, ttftMs: Int?) {
+    public init(
+        path: String,
+        chunks: Int,
+        tokPerSec: Double?,
+        rtf: Double?,
+        ttftMs: Int?,
+        loadMs: Int? = nil,
+        wasColdLoad: Bool = false
+    ) {
         self.path = path
         self.chunks = chunks
         self.tokPerSec = tokPerSec
         self.rtf = rtf
         self.ttftMs = ttftMs
+        self.loadMs = loadMs
+        self.wasColdLoad = wasColdLoad
     }
 }
 
@@ -446,6 +459,8 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         )
         self.memoryPressureSource = source
         source.setEventHandler { [weak self] in
+            if LocalEngines.keepsBoth { return }
+            if LocalEngines.dictating != nil { return } // AppModel handles memory warning safely when not dictating.
             Task { [weak self] in
                 await self?.unloadMemory()
             }
@@ -537,7 +552,9 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
                     chunks: chunks,
                     tokPerSec: tokPerSec,
                     rtf: rtf,
-                    ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil
+                    ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil,
+                    loadMs: totalLoadMs > 0 ? Int(totalLoadMs.rounded()) : nil,
+                    wasColdLoad: anyColdLoad
                 ))
                 Task { @MainActor in
                     let batteryAfter = Self.sampleBatteryState()
@@ -727,7 +744,9 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
             chunks: ranChunks,
             tokPerSec: batchTokPerSec,
             rtf: batchRTF,
-            ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil
+            ttftMs: firstTTFTMs > 0 ? Int(firstTTFTMs.rounded()) : nil,
+            loadMs: totalLoadMs > 0 ? Int(totalLoadMs.rounded()) : nil,
+            wasColdLoad: anyColdLoad
         ))
         store.markCompiled()
         guard !joined.isEmpty else {
@@ -757,6 +776,12 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         return segments.joined(separator: "\n")
     }
 
+    /// With the dictionary in its prompt the 1.7B can rarely stall after 0–2 tokens on >2 s audio.
+    /// Avoid doubling latency on normal slow speech with pauses.
+    static func isSuspiciouslyShort(tokens: Int, seconds: Double, prompt: String?) -> Bool {
+        prompt != nil && seconds > 2.0 && tokens <= 2
+    }
+
     public func canPrewarmCompiledModel() -> Bool {
         capabilityProvider().isAllowed && store.isCompiled
     }
@@ -773,6 +798,17 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
         #endif
     }
 
+    /// Loads the model into memory, or says why it cannot (LocalEngines' loader; `prewarmInBackground` drops the error).
+    public func load() async throws {
+        try requireSupportedDevice()
+        guard store.isDownloaded else { throw LocalEngineError.unavailable("Qwen3-ASR 1.7B missing") }
+        #if canImport(CoreAI)
+        guard #available(iOS 27.0, macOS 27.0, *), let runtime = runtimeBox as? Qwen3ASRANERuntime else { return }
+        try await runtime.warmLoad(store: store)
+        store.markCompiled()
+        #endif
+    }
+
     public func prepareAndCompile() async throws -> Double {
         try requireSupportedDevice()
         #if canImport(CoreAI)
@@ -780,23 +816,68 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
               let runtime = runtimeBox as? Qwen3ASRANERuntime else {
             throw SpeechError.unavailable("Qwen3-ASR ANE requires iOS 27 / macOS 27.")
         }
-        let elapsed = try await runtime.prepareAndCompile(store: store)
-        store.markCompiled()
-        let battery = await Self.sampleBatteryState()
-        var fields: [String: String] = [
-            "memPeakMB": String(format: "%.0f", Qwen3ASRANEMemory.residentFootprintMB()),
-            "thermal": Qwen3ASRANEMemory.thermalStateLabel(),
-            "batteryState": battery.state,
-            "lowPower": Qwen3ASRANEMemory.isLowPowerModeEnabled() ? "true" : "false",
-        ]
-        if let avail = Qwen3ASRANEMemory.availableMemoryMB() {
-            fields["availMemMB"] = String(format: "%.0f", avail)
+        let batBefore = await Self.sampleBatteryState()
+        let startWall = CFAbsoluteTimeGetCurrent()
+        do {
+            let elapsed = try await runtime.prepareAndCompile(store: store)
+            store.markCompiled()
+            let battery = await Self.sampleBatteryState()
+            let footprintMB = Qwen3ASRANEMemory.residentFootprintMB()
+            let thermal = Qwen3ASRANEMemory.thermalStateLabel()
+            var fields: [String: String] = [
+                "memPeakMB": String(format: "%.0f", footprintMB),
+                "thermal": thermal,
+                "batteryState": battery.state,
+                "lowPower": Qwen3ASRANEMemory.isLowPowerModeEnabled() ? "true" : "false",
+            ]
+            if let avail = Qwen3ASRANEMemory.availableMemoryMB() {
+                fields["availMemMB"] = String(format: "%.0f", avail)
+            }
+            if let pct = battery.percent {
+                fields["batteryPct"] = "\(pct)%"
+            }
+            DiagnosticsLog.shared.record(.asr, "asr.ane.compile", durationMs: Int((elapsed * 1000.0).rounded()), fields: fields)
+            let charging = battery.state == "charging" || battery.state == "full" || batBefore.state == "charging" || batBefore.state == "full"
+            let batDelta: Double? = {
+                guard !charging, let b = batBefore.percent, let a = battery.percent else { return nil }
+                return Double(max(0, b - a))
+            }()
+            DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+                source: "app",
+                stage: "ane_compile",
+                speechProvider: "Qwen3-ASR 1.7B (ANE)",
+                totalMs: Int((elapsed * 1000.0).rounded()),
+                success: true,
+                batteryBeforePct: batBefore.percent,
+                batteryAfterPct: battery.percent,
+                batteryDeltaPct: batDelta,
+                batteryCharging: charging,
+                residentMB: footprintMB,
+                peakResidentMB: footprintMB,
+                thermalState: thermal
+            ))
+            return elapsed
+        } catch {
+            let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - startWall) * 1000.0).rounded())
+            let battery = await Self.sampleBatteryState()
+            let footprintMB = Qwen3ASRANEMemory.residentFootprintMB()
+            let charging = battery.state == "charging" || battery.state == "full" || batBefore.state == "charging" || batBefore.state == "full"
+            DiagnosticsLog.shared.recordTelemetryRun(DiagnosticsStore.TelemetryRun(
+                source: "app",
+                stage: "ane_compile",
+                speechProvider: "Qwen3-ASR 1.7B (ANE)",
+                totalMs: elapsedMs,
+                success: false,
+                errorCategory: "ane_compile",
+                batteryBeforePct: batBefore.percent,
+                batteryAfterPct: battery.percent,
+                batteryCharging: charging,
+                residentMB: footprintMB,
+                peakResidentMB: footprintMB,
+                thermalState: Qwen3ASRANEMemory.thermalStateLabel()
+            ))
+            throw error
         }
-        if let pct = battery.percent {
-            fields["batteryPct"] = "\(pct)%"
-        }
-        DiagnosticsLog.shared.record(.asr, "asr.ane.compile", durationMs: Int((elapsed * 1000.0).rounded()), fields: fields)
-        return elapsed
         #else
         throw SpeechError.unavailable("This build does not include Apple Core AI.")
         #endif
@@ -860,7 +941,7 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
     }
 
     @MainActor
-    private static func sampleBatteryState() -> (percent: Int?, state: String) {
+    static func sampleBatteryState() -> (percent: Int?, state: String) {
         #if os(iOS)
         let device = UIDevice.current
         let wasMonitoringEnabled = device.isBatteryMonitoringEnabled
@@ -931,15 +1012,22 @@ public final class Qwen3ASRANESpeechEngine: StreamingSpeechEngine, @unchecked Se
 public final class Qwen3ASRANEModelManager: ObservableObject {
     public enum Phase: Equatable {
         case notDownloaded
-        case downloading(Qwen3ASRANEModelStore.DownloadProgress)
+        case downloading(DownloadState)
+        case downloadFailed(DownloadFailure)
         case downloaded
         case compiling(elapsedSeconds: Int)
         case ready(compileSeconds: Double?)
         case failed(String)
     }
 
-    @Published public private(set) var phase: Phase = .notDownloaded
-    @Published public var mirror: Qwen3ASRANEMirror = .huggingFace
+    private static let mirrorDefaultsKey = "voxt.local.downloadMirror"
+    @Published public internal(set) var phase: Phase = .notDownloaded
+    @Published public var mirror: Qwen3ASRANEMirror = .huggingFace {
+        didSet {
+            UserDefaults.standard.set(mirror.rawValue, forKey: Self.mirrorDefaultsKey)
+            downloader?.selectSource(index: mirror == .huggingFace ? 0 : 1)
+        }
+    }
     @Published public private(set) var lastTelemetry: Qwen3ASRANETelemetry?
     @Published public private(set) var isLoadedInMemory: Bool = false
     @Published public private(set) var selfTestMessage: String?
@@ -948,13 +1036,63 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     public let engine: Qwen3ASRANESpeechEngine
     public var store: Qwen3ASRANEModelStore { engine.store }
+    /// Set by the app: a dictation runs or another model loads, so a compile nobody tapped for waits.
+    public var busy: () -> Bool = { false }
 
+    private let makeDownloader: (Qwen3ASRANEModelStore) -> ModelDownloader
+    /// Made at the first download, or at launch to go on with one.
+    public private(set) var downloader: ModelDownloader?
+    private var downloads: AnyCancellable?
+    private var inForeground: Bool?
     private var activeTask: Task<Void, Never>?
     private var compileTimerTask: Task<Void, Never>?
 
-    public init(engine: Qwen3ASRANESpeechEngine = .shared) {
+    public init(engine: Qwen3ASRANESpeechEngine = .shared,
+                downloader: @escaping (Qwen3ASRANEModelStore) -> ModelDownloader = Qwen3ASRANEModelStore.downloader) {
         self.engine = engine
+        makeDownloader = downloader
+        if let raw = UserDefaults.standard.string(forKey: Self.mirrorDefaultsKey),
+           let saved = Qwen3ASRANEMirror(rawValue: raw) {
+            self.mirror = saved
+        }
         refreshStatus()
+        if !store.isDownloaded, FileManager.default.fileExists(atPath: store.stagingDirectory.path) { follow().start() }
+    }
+
+    /// The app came to the front or is leaving it (ModelDownloader.setForeground).
+    public func setForeground(_ active: Bool) {
+        inForeground = active
+        downloader?.setForeground(active)
+    }
+
+    private func follow() -> ModelDownloader {
+        if let downloader { return downloader }
+        let made = makeDownloader(store)
+        made.selectSource(index: mirror == .huggingFace ? 0 : 1)
+        made.setForeground(inForeground == true)
+        downloader = made
+        downloads = made.$state.sink { state in MainActor.assumeIsolated { [weak self] in self?.show(state, from: made.readyFolder) } }
+        return made
+    }
+
+    private func show(_ state: DownloadState, from ready: URL) {
+        switch state.phase {
+        case .downloading, .waitingForWiFi, .waitingForNetwork, .verifying:
+            phase = .downloading(state)
+        case .failed(let failure):
+            phase = .downloadFailed(failure)
+        case .paused:
+            if case .downloading = phase { phase = .notDownloaded }
+            refreshStatus()
+        case .ready where !store.isDownloaded:
+            do {
+                try store.install(from: ready)
+                phase = .downloaded
+                compileWhenIdle()
+            } catch { phase = .downloadFailed(.storage(error.localizedDescription)) }
+        case .ready, .idle:
+            break
+        }
     }
 
     public func refreshStatus() {
@@ -986,31 +1124,12 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
 
     public func startDownload() {
         activeTask?.cancel()
-        let selectedMirror = mirror
-        let storeRef = store
-        phase = .downloading(Qwen3ASRANEModelStore.DownloadProgress(
-            downloadedBytes: storeRef.existingBytes(),
-            totalBytes: Qwen3ASRANEModelStore.totalBytes,
-            completedFiles: 0,
-            totalFiles: storeRef.files.count,
-            currentFile: ""
-        ))
-        activeTask = Task { [weak self] in
-            let progressHandler: @Sendable (Qwen3ASRANEModelStore.DownloadProgress) -> Void = { [weak self] progress in
-                Task { @MainActor in
-                    self?.phase = .downloading(progress)
-                }
-            }
-            do {
-                try await storeRef.downloadAll(mirror: selectedMirror, onProgress: progressHandler)
-                guard !Task.isCancelled else { return }
-                self?.phase = .downloaded
-            } catch is CancellationError {
-                self?.refreshStatus()
-            } catch {
-                self?.phase = .failed(error.localizedDescription)
-            }
+        guard !store.isDownloaded else {
+            phase = .downloaded
+            return compileWhenIdle()
         }
+        try? store.deleteModel()  // files an older version left half done
+        follow().restart(from: mirror == .huggingFace ? 0 : 1)
     }
 
     public func cancelActiveOperation() {
@@ -1018,6 +1137,8 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         activeTask = nil
         compileTimerTask?.cancel()
         compileTimerTask = nil
+        if case .downloading = phase { downloader?.pause() }  // what is there is kept for the next try
+        if case .compiling = phase { phase = store.isCompiled ? .ready(compileSeconds: nil) : .downloaded }
         refreshStatus()
     }
 
@@ -1060,10 +1181,27 @@ public final class Qwen3ASRANEModelManager: ObservableObject {
         }
     }
 
+    /// Compiles a downloaded model only while genuinely in the foreground (`inForeground == true`).
+    private func compileWhenIdle() {
+        guard inForeground == true else { return }
+        activeTask?.cancel()
+        activeTask = Task { [weak self] in
+            while self?.busy() == true, self?.inForeground == true, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard !Task.isCancelled, let self, self.inForeground == true, self.phase == .downloaded else { return }
+            self.precompile()
+        }
+    }
+
     /// Warm-loads an already compiled ANE model in the foreground (typically ~0.36 s) so the
     /// first dictation from the keyboard or main app never stalls cold-loading in the background.
     public func prewarmIfCompiled() {
-        guard engine.canPrewarmCompiledModel() else { return }
+        guard engine.canPrewarmCompiledModel() else {
+            refreshStatus()
+            if inForeground == true, phase == .downloaded { compileWhenIdle() }
+            return
+        }
         prewarmRequestCount += 1
         engine.prewarmInBackground(priority: .userInitiated)
     }

@@ -344,10 +344,13 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
         XCTAssertLessThan(providersRange.lowerBound, speechSheetRange.lowerBound)
         XCTAssertLessThan(speechSheetRange.lowerBound, languageSheetRange.lowerBound)
 
-        // 3. ProvidersHubView routes On-device strictly to pure OnDeviceModelsView (never legacy SpeechSettings).
-        XCTAssertTrue(providersSrc.contains("OnDeviceModelsView(model: model)"))
+        // 3. ProvidersHubView routes built-in Apple Speech and peer On-Device ANE symmetrically (never legacy SpeechSettings).
+        XCTAssertTrue(providersSrc.contains("AppleSpeechProviderDetailView(model: model)"))
+        XCTAssertTrue(providersSrc.contains("LocalANEProviderDetailView(model: model)"))
         XCTAssertFalse(providersSrc.contains("SpeechSettings("))
-        XCTAssertTrue(settingsSrc.contains("struct OnDeviceModelsView:"))
+        XCTAssertTrue(settingsSrc.contains("struct AppleSpeechProviderDetailView:"))
+        XCTAssertTrue(settingsSrc.contains("struct LocalANEProviderDetailView:"))
+        XCTAssertTrue(settingsSrc.contains("struct LocalANEModelsView:"))
 
         // 4. History swipe-to-retry shows retrying indicator even when showRetry == false, and avoids dark-mode white-on-white tint.
         let unsentFuncRange = try XCTUnwrap(historySrc.range(of: "private func unsentRowContent("))
@@ -431,5 +434,30 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
         let names = DiagnosticsLog.shared.events().map(\.name)
         XCTAssertTrue(names.contains("mcp.send.start"))
         XCTAssertTrue(names.contains("mcp.send.ok"))
+    }
+
+    func testSaveProviderAccountPreservesDistinctASRKeyWhenLLMKeyUnchanged() throws {
+        let keys = MemoryKeyStore()
+        let model = makeModel(core: FakeOpenAIMCPCore(), keys: keys)
+
+        model.settings.savedLanguageModels = [
+            SavedProviderProfile(id: "custom", preset: "custom", label: "Gateway", endpoint: "https://llm.example.test/v1", model: "gpt-4.1-mini")
+        ]
+        model.settings.savedSpeechServices = [
+            SavedProviderProfile(id: "custom", preset: "custom", label: "Gateway", endpoint: "https://asr.example.test/v1", model: "whisper-1")
+        ]
+        try keys.setKey("sk-llm", for: KeyAccount.languageModel("custom"))
+        try keys.setKey("sk-asr", for: KeyAccount.speech("custom"))
+
+        let hydrated = try XCTUnwrap(model.configuredProviderAccounts.first(where: { $0.id == "custom" }))
+        // Pressing Save in ProviderAccountDetailView without changing the shown LLM key must NOT clobber a distinct ASR key.
+        XCTAssertNil(model.saveProviderAccount(hydrated, apiKey: "sk-llm"))
+        XCTAssertEqual(keys.key(KeyAccount.languageModel("custom")), "sk-llm")
+        XCTAssertEqual(keys.key(KeyAccount.speech("custom")), "sk-asr")
+
+        // Explicitly entering a brand-new key still updates both slots.
+        XCTAssertNil(model.saveProviderAccount(hydrated, apiKey: "sk-new"))
+        XCTAssertEqual(keys.key(KeyAccount.languageModel("custom")), "sk-new")
+        XCTAssertEqual(keys.key(KeyAccount.speech("custom")), "sk-new")
     }
 }

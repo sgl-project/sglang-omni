@@ -419,10 +419,19 @@ private struct ConnectAIStep: View {
     @State private var revealKey = false
     @State private var reuseOpenAIForSpeech = true
     @State private var showEditorWhenReady = false
+    @State private var showAPIKeyEditor = false
+    @State private var oauthBusy = false
+    @State private var oauthActiveProvider: String?
+    @State private var oauthLastProvider = "openrouter"
+    @State private var oauthError: String?
+    @State private var showManualPaste = false
+    @State private var manualCallback = ""
     @State private var testing = false
     @State private var testSucceeded = false
     @State private var testMessage: String?
     @State private var testTask: Task<Void, Never>?
+    @State private var discoveredModels: [String] = []
+    @State private var discoveringModels = false
 
     private var selectedPreset: Preset? {
         model.presets.first { $0.id == model.settings.languageModel.preset }
@@ -481,61 +490,226 @@ private struct ConnectAIStep: View {
                     }
                 }
             } else {
+                // Card 1: One-tap OAuth sign-in (OpenRouter PKCE & OpenAI Sign in with ChatGPT)
                 VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
                     VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
-                        HStack {
-                            Text(L("Service"))
-                                .voxtText(.footnote)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                            Spacer()
-                            Menu {
-                                ForEach(model.presets) { preset in
-                                    Button {
-                                        model.settings.languageModel.preset = preset.id
-                                        model.settings.languageModel.baseURL = ""
-                                        model.settings.languageModel.model = ""
-                                    } label: {
-                                        if preset.id == model.settings.languageModel.preset {
-                                            Label(preset.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(preset.name)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                VoxtActionChip(model.llmDisplayName, trailingSymbol: "chevron.down", style: .outlined)
+                        oauthRowButton(
+                            providerID: "openrouter",
+                            glyph: "OR",
+                            title: L("Sign in with OpenRouter"),
+                            subtitle: L("Claude, GPT, Gemini, and more"),
+                            identifier: "onboarding.signInOpenRouter"
+                        ) {
+                            startOAuthSignIn(provider: "openrouter")
+                        }
+
+                        if AppReleasePolicy.allowsUnofficialCodexSignIn {
+                            oauthRowButton(
+                                providerID: "codex",
+                                glyph: "OA",
+                                title: L("Sign in with ChatGPT"),
+                                subtitle: L("Use your OpenAI account"),
+                                identifier: "onboarding.signInOpenAI"
+                            ) {
+                                startOAuthSignIn(provider: "codex")
                             }
                         }
 
-                        if selectedPreset?.keyOptional != true {
-                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
-                                Text(L("API key"))
+                        Button {
+                            withAnimation(VoxtMotion.snappy) {
+                                showManualPaste.toggle()
+                            }
+                        } label: {
+                            Text(L("Having trouble? Paste sign-in link"))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                        .buttonStyle(.plain)
+
+                        if showManualPaste {
+                            TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .autocorrectionDisabled()
+                                .font(.system(size: 13, design: .monospaced))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .background(theme.colors.groupedCanvas.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                                )
+                            Button(L("Complete sign-in")) {
+                                completeManualOAuth()
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .compact))
+                            .disabled(oauthBusy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+
+                        if let oauthError {
+                            VoxtNotice(tone: .error, message: oauthError)
+                        }
+                    }
+                }
+
+                // Card 2: Collapsible manual API key entry
+                VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
+                    VStack(alignment: .leading, spacing: showAPIKeyEditor ? VoxtSpacing.sp3 : 0) {
+                        Button {
+                            withAnimation(VoxtMotion.snappy) {
+                                showAPIKeyEditor.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp3) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("Use an API key"))
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(L("OpenAI, Anthropic, custom gateway"))
+                                        .voxtText(.footnote)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: showAPIKeyEditor ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textMuted.color)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("onboarding.useAPIKey")
+
+                        if showAPIKeyEditor {
+                            Divider()
+                                .overlay(theme.colors.divider.color)
+
+                            HStack {
+                                Text(L("Service"))
                                     .voxtText(.footnote)
                                     .foregroundStyle(theme.colors.textSecondary.color)
-
-                                HStack(spacing: VoxtSpacing.sp2) {
-                                    Group {
-                                        if revealKey {
-                                            TextField(L("Paste API key"), text: $apiKey)
-                                        } else {
-                                            SecureField(L("Paste API key"), text: $apiKey)
+                                Spacer()
+                                Menu {
+                                    ForEach(model.presets) { preset in
+                                        Button {
+                                            model.settings.languageModel.preset = preset.id
+                                            model.settings.languageModel.baseURL = ""
+                                            model.settings.languageModel.model = ""
+                                        } label: {
+                                            if preset.id == model.settings.languageModel.preset {
+                                                Label(preset.name, systemImage: "checkmark")
+                                            } else {
+                                                Text(preset.name)
+                                            }
                                         }
                                     }
+                                } label: {
+                                    VoxtActionChip(model.llmDisplayName, trailingSymbol: "chevron.down", style: .outlined)
+                                }
+                            }
+
+                            if selectedPreset?.keyOptional != true {
+                                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                    Text(L("API key"))
+                                        .voxtText(.footnote)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+
+                                    HStack(spacing: VoxtSpacing.sp2) {
+                                        Group {
+                                            if revealKey {
+                                                TextField(L("Paste API key"), text: $apiKey)
+                                            } else {
+                                                SecureField(L("Paste API key"), text: $apiKey)
+                                            }
+                                        }
+                                        #if os(iOS)
+                                        .textInputAutocapitalization(.never)
+                                        #endif
+                                        .autocorrectionDisabled()
+                                        .font(.system(size: 14, design: .monospaced))
+                                        .accessibilityIdentifier("onboarding.apiKey")
+
+                                        Button {
+                                            revealKey.toggle()
+                                        } label: {
+                                            Image(systemName: revealKey ? "eye.slash" : "eye")
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundStyle(theme.colors.textSecondary.color)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .background(theme.colors.groupedCanvas.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+                                    )
+                                }
+                            }
+
+                            if isOpenAI {
+                                Toggle(isOn: $reuseOpenAIForSpeech) {
+                                    Text(L("Also use this OpenAI key for speech recognition"))
+                                        .voxtText(.footnote)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                HStack {
+                                    Text(L("Model"))
+                                        .voxtText(.footnote)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                    Spacer()
+                                    if discoveringModels {
+                                        ProgressView().controlSize(.mini)
+                                    }
+                                }
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    TextField(
+                                        selectedPreset?.defaultModel ?? L("Model ID"),
+                                        text: Binding(
+                                            get: { model.settings.languageModel.model },
+                                            set: { model.settings.languageModel.model = $0 }
+                                        )
+                                    )
                                     #if os(iOS)
                                     .textInputAutocapitalization(.never)
                                     #endif
                                     .autocorrectionDisabled()
                                     .font(.system(size: 14, design: .monospaced))
-                                    .accessibilityIdentifier("onboarding.apiKey")
+                                    .accessibilityIdentifier("onboarding.model")
 
-                                    Button {
-                                        revealKey.toggle()
+                                    Menu {
+                                        let choices = onboardingModelChoices
+                                        if !choices.isEmpty {
+                                            ForEach(choices, id: \.self) { candidate in
+                                                Button {
+                                                    model.settings.languageModel.model = candidate
+                                                    model.saveNow()
+                                                } label: {
+                                                    if candidate == activeModelDisplayValue {
+                                                        Label(candidate, systemImage: "checkmark")
+                                                    } else {
+                                                        Text(verbatim: candidate)
+                                                    }
+                                                }
+                                            }
+                                            Divider()
+                                        }
+                                        Button {
+                                            refreshOnboardingModels()
+                                        } label: {
+                                            Label(L("Refresh models"), systemImage: "arrow.clockwise")
+                                        }
+                                        .disabled(discoveringModels || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                                     } label: {
-                                        Image(systemName: revealKey ? "eye.slash" : "eye")
-                                            .font(.system(size: 14, weight: .medium))
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.system(size: 13, weight: .medium))
                                             .foregroundStyle(theme.colors.textSecondary.color)
                                     }
-                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("onboarding.modelMenu")
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 10)
@@ -545,38 +719,31 @@ private struct ConnectAIStep: View {
                                         .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
                                 )
                             }
-                        }
 
-                        if isOpenAI {
-                            Toggle(isOn: $reuseOpenAIForSpeech) {
-                                Text(L("Also use this OpenAI key for speech recognition"))
-                                    .voxtText(.footnote)
-                                    .foregroundStyle(theme.colors.textPrimary.color)
-                            }
-                        }
-
-                        Button {
-                            persistCurrentKeyIfNeeded()
-                            testTask?.cancel()
-                            testTask = Task { await runTest() }
-                        } label: {
-                            HStack(spacing: VoxtSpacing.sp2) {
-                                if testing {
-                                    ProgressView().controlSize(.small)
+                            Button {
+                                persistCurrentKeyIfNeeded()
+                                testTask?.cancel()
+                                testTask = Task { await runTest() }
+                            } label: {
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    if testing {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text(testing ? L("Testing…") : L("Test connection"))
                                 }
-                                Text(testing ? L("Testing…") : L("Test connection"))
                             }
-                        }
-                        .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
-                        .disabled(testing || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-                        .accessibilityIdentifier("onboarding.testAI")
+                            .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                            .disabled(testing || (selectedPreset?.keyOptional != true && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                            .accessibilityIdentifier("onboarding.testAI")
 
-                        if let testMessage {
-                            VoxtNotice(tone: testSucceeded ? .success : .error, message: testMessage)
+                            if let testMessage {
+                                VoxtNotice(tone: testSucceeded ? .success : .error, message: testMessage)
+                            }
                         }
                     }
                 }
 
+                // Card 3: Existing Mac library import
                 VoxtCard(surface: .elevated, padding: VoxtSpacing.sp4) {
                     HStack(spacing: VoxtSpacing.sp3) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -609,6 +776,10 @@ private struct ConnectAIStep: View {
             testing = false
             testMessage = nil
             testSucceeded = false
+            discoveredModels = model.cachedLiveModels(
+                forPreset: model.settings.languageModel.preset,
+                baseURL: model.settings.languageModel.baseURL.isEmpty ? nil : model.settings.languageModel.baseURL
+            )
             loadKeyForCurrentPreset()
         }
         .onAppear {
@@ -616,6 +787,13 @@ private struct ConnectAIStep: View {
                 showEditorWhenReady = true
             }
             loadKeyForCurrentPreset()
+            discoveredModels = model.cachedLiveModels(
+                forPreset: model.settings.languageModel.preset,
+                baseURL: model.settings.languageModel.baseURL.isEmpty ? nil : model.settings.languageModel.baseURL
+            )
+            if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                showAPIKeyEditor = true
+            }
         }
         .onChange(of: reuseOpenAIForSpeech) { _, enabled in
             if !enabled,
@@ -631,6 +809,107 @@ private struct ConnectAIStep: View {
         .onDisappear {
             testTask?.cancel()
             testTask = nil
+        }
+    }
+
+    @ViewBuilder
+    private func oauthRowButton(
+        providerID: String,
+        glyph: String,
+        title: String,
+        subtitle: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isBusyHere = oauthBusy && oauthActiveProvider == providerID
+        Button(action: action) {
+            HStack(spacing: VoxtSpacing.sp3) {
+                AppFaviconView(url: nil, glyph: glyph, bundledID: providerID, size: 34, cornerRadius: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                    Text(subtitle)
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
+                Spacer(minLength: 0)
+                if isBusyHere {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.colors.textMuted.color)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.colors.control.color, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(theme.colors.border.color, lineWidth: VoxtBorder.hairline)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(oauthBusy)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func startOAuthSignIn(provider: String) {
+        oauthBusy = true
+        oauthActiveProvider = provider
+        oauthLastProvider = provider
+        oauthError = nil
+        Task {
+            defer {
+                oauthBusy = false
+                oauthActiveProvider = nil
+            }
+            do {
+                if provider == "openrouter" {
+                    _ = try await model.startOpenRouterSignIn()
+                } else {
+                    _ = try await model.startOpenAISignIn()
+                }
+                showEditorWhenReady = false
+                loadKeyForCurrentPreset()
+            } catch {
+                if !(error is CancellationError) {
+                    let msg = VoxtErrorDisplay.message(for: error)
+                    if !msg.lowercased().contains("cancel") {
+                        oauthError = msg
+                    }
+                }
+            }
+        }
+    }
+
+    private func completeManualOAuth() {
+        let input = manualCallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+        oauthBusy = true
+        oauthActiveProvider = oauthLastProvider
+        oauthError = nil
+        Task {
+            defer {
+                oauthBusy = false
+                oauthActiveProvider = nil
+            }
+            do {
+                if oauthLastProvider == "openrouter" {
+                    _ = try await model.exchangeOpenRouterCallback(input)
+                } else {
+                    _ = try await model.exchangeOpenAICallback(input)
+                }
+                manualCallback = ""
+                showManualPaste = false
+                showEditorWhenReady = false
+                loadKeyForCurrentPreset()
+            } catch {
+                oauthError = VoxtErrorDisplay.message(for: error)
+            }
         }
     }
 
@@ -650,17 +929,82 @@ private struct ConnectAIStep: View {
         model.saveNow()
     }
 
+    private var onboardingModelChoices: [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for id in discoveredModels + (selectedPreset?.models ?? []) {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            out.append(trimmed)
+        }
+        return out
+    }
+
+    private var activeModelDisplayValue: String {
+        let cur = model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cur.isEmpty ? (selectedPreset?.defaultModel ?? "") : cur
+    }
+
+    private func refreshOnboardingModels() {
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let presetID = model.settings.languageModel.preset
+        let baseURL = model.settings.languageModel.baseURL
+        discoveringModels = true
+        Task {
+            defer { discoveringModels = false }
+            if let live = try? await model.fetchLiveModelsForPreset(
+                preset: presetID,
+                baseURL: baseURL.isEmpty ? nil : baseURL,
+                key: cleanKey.isEmpty ? nil : cleanKey
+            ), !live.isEmpty {
+                discoveredModels = live
+                if model.settings.languageModel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   let preferred = ProviderModelDiscovery.pickDefaultLanguageModel(from: live) {
+                    model.settings.languageModel.model = preferred
+                    model.saveNow()
+                }
+            }
+        }
+    }
+
     private func runTest() async {
         testing = true
         defer {
             if !Task.isCancelled { testing = false }
         }
+        let presetID = model.settings.languageModel.preset
+        let baseURL = model.settings.languageModel.baseURL
+        let currentModel = model.settings.languageModel.model
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = cleanKey.isEmpty ? model.keys.key(activeAccount) : cleanKey
         do {
-            let result = try await model.core.testProvider(model.settings.languageModel.provider(keys: model.keys))
-            model.persistRotatedLanguageModelKey(result.rotatedKey, preset: model.settings.languageModel.preset)
+            let outcome = try await model.testLanguageProviderWithModelFallback(
+                preset: presetID,
+                baseURL: baseURL.isEmpty ? nil : baseURL,
+                model: currentModel.isEmpty ? nil : currentModel,
+                key: key,
+                allowAutoSwitch: true
+            )
+            model.persistRotatedLanguageModelKey(outcome.result.rotatedKey, preset: presetID)
             guard !Task.isCancelled else { return }
             testSucceeded = true
-            testMessage = L("Connected in %d ms.", result.latencyMillis)
+            if let switched = outcome.switchedModel {
+                testMessage = L("Connected with %@ (%d ms).", switched, outcome.result.latencyMillis)
+            } else {
+                testMessage = L("Connected in %d ms.", outcome.result.latencyMillis)
+            }
+            if discoveredModels.isEmpty {
+                Task {
+                    if let live = try? await model.fetchLiveModelsForPreset(
+                        preset: presetID,
+                        baseURL: baseURL.isEmpty ? nil : baseURL,
+                        key: key,
+                        forceRefresh: false
+                    ), !live.isEmpty {
+                        discoveredModels = live
+                    }
+                }
+            }
         } catch {
             guard !Task.isCancelled else { return }
             testSucceeded = false

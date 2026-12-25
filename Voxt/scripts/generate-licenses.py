@@ -28,7 +28,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-
 LICENSE_FILENAMES = (
     "LICENSE",
     "LICENSE.txt",
@@ -127,7 +126,9 @@ def escape_go_mod_path(mod_path: str) -> str:
     return "".join(out)
 
 
-def parse_go_mod(go_mod_path: Path) -> tuple[list[tuple[str, str, bool]], dict[str, str]]:
+def parse_go_mod(
+    go_mod_path: Path,
+) -> tuple[list[tuple[str, str, bool]], dict[str, str]]:
     """Parse require entries (path, version, indirect) and replace directives."""
     requires: list[tuple[str, str, bool]] = []
     replaces: dict[str, str] = {}
@@ -201,14 +202,19 @@ def detect_license_name(text: str, filename: str = "") -> str:
         return "MIT + Commons Clause"
     if "apache license" in lower and ("version 2.0" in lower or "2.0" in fname_lower):
         return "Apache-2.0"
-    if "unicode" in lower and ("version 3" in lower or "license v3" in lower or "unicode-3.0" in fname_lower):
+    if "unicode" in lower and (
+        "version 3" in lower or "license v3" in lower or "unicode-3.0" in fname_lower
+    ):
         return "Unicode-3.0"
     if (
         "permission to use, copy, modify, and distribute this software for any" in lower
         or "permission to use, copy, modify, and/or distribute this software" in lower
     ):
         return "ISC"
-    if "permission is hereby granted, free of charge" in lower and "without restriction" in lower:
+    if (
+        "permission is hereby granted, free of charge" in lower
+        and "without restriction" in lower
+    ):
         return "MIT"
     if "redistribution and use in source and binary forms" in lower:
         if (
@@ -237,7 +243,12 @@ def clean_copyright_holder(raw: str) -> str:
     holder = re.sub(r"^copyright\s*", "", holder, flags=re.IGNORECASE)
     holder = re.sub(r"^(?:\(c\)|©)\s*", "", holder, flags=re.IGNORECASE)
     # Remove leading year ranges like "2020-2025," or "2009" or "2013-2022"
-    holder = re.sub(r"^(?:\d{4}(?:\s*[-–]\s*(?:\d{4}|present))?\s*,?\s*)+", "", holder, flags=re.IGNORECASE)
+    holder = re.sub(
+        r"^(?:\d{4}(?:\s*[-–]\s*(?:\d{4}|present))?\s*,?\s*)+",
+        "",
+        holder,
+        flags=re.IGNORECASE,
+    )
     holder = re.sub(r"^(?:by\s+)?", "", holder, flags=re.IGNORECASE)
     holder = re.sub(r"\s*<[^>]+>", "", holder)
     holder = re.sub(r"\s*\(https?://[^)]+\)", "", holder)
@@ -263,7 +274,11 @@ def extract_author_from_text(text: str) -> str | None:
             if "copyright owner" in lower or "copyright laws" in lower:
                 continue
             cleaned = clean_copyright_holder(stripped)
-            if cleaned and len(cleaned) <= 80 and not cleaned.lower().startswith("permission"):
+            if (
+                cleaned
+                and len(cleaned) <= 80
+                and not cleaned.lower().startswith("permission")
+            ):
                 return cleaned
     return None
 
@@ -297,7 +312,9 @@ def infer_go_author(mod_path: str) -> str:
     return parts[0]
 
 
-def find_file_case_insensitive(directory: Path, candidates: tuple[str, ...]) -> Path | None:
+def find_file_case_insensitive(
+    directory: Path, candidates: tuple[str, ...]
+) -> Path | None:
     if not directory.is_dir():
         return None
     try:
@@ -341,7 +358,11 @@ def collect_go_dependencies(repo_root: Path) -> list[dict[str, str]]:
                 go_list_by_path[mod_path] = item
 
     gomodcache_raw = run_go(["env", "GOMODCACHE"], cwd=repo_root)
-    gomodcache = Path(gomodcache_raw.strip()) if gomodcache_raw and gomodcache_raw.strip() else None
+    gomodcache = (
+        Path(gomodcache_raw.strip())
+        if gomodcache_raw and gomodcache_raw.strip()
+        else None
+    )
 
     entries: list[dict[str, str]] = []
     seen_paths: set[str] = set()
@@ -390,26 +411,37 @@ def collect_go_dependencies(repo_root: Path) -> list[dict[str, str]]:
             slug = mod_path.replace("/", "_")
             fallback_lic = repo_root / "LICENSES" / "go" / f"{slug}.LICENSE.txt"
             if fallback_lic.is_file():
-                license_text = fallback_lic.read_text(encoding="utf-8", errors="replace").strip()
+                license_text = fallback_lic.read_text(
+                    encoding="utf-8", errors="replace"
+                ).strip()
                 license_filename = fallback_lic.name
                 fallback_patents = repo_root / "LICENSES" / "go" / f"{slug}.PATENTS.txt"
                 if fallback_patents.is_file():
-                    pt = fallback_patents.read_text(encoding="utf-8", errors="replace").strip()
+                    pt = fallback_patents.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).strip()
                     if pt:
                         license_text = f"{license_text}\n\n---\n\n{pt}"
 
         if not license_text:
             # Skip only if completely unresolvable; warn to stderr so builds surface it.
-            print(f"[generate-licenses] warning: no LICENSE found for Go module {mod_path}@{version}", file=sys.stderr)
+            print(
+                f"[generate-licenses] warning: no LICENSE found for Go module {mod_path}@{version}",
+                file=sys.stderr,
+            )
             continue
 
         license_name = detect_license_name(license_text, license_filename)
 
         author = extract_author_from_text(license_text)
         if not author and found_dir is not None:
-            notice_file = find_file_case_insensitive(found_dir, ("NOTICE", "NOTICE.txt", "NOTICE.md"))
+            notice_file = find_file_case_insensitive(
+                found_dir, ("NOTICE", "NOTICE.txt", "NOTICE.md")
+            )
             if notice_file is not None:
-                author = extract_author_from_text(notice_file.read_text(encoding="utf-8", errors="replace"))
+                author = extract_author_from_text(
+                    notice_file.read_text(encoding="utf-8", errors="replace")
+                )
         if not author:
             author = infer_go_author(mod_path)
 
@@ -434,15 +466,25 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
     apache_path = repo_root / "LICENSES" / "Apache-2.0.txt"
     if not apache_path.is_file():
         apache_path = repo_root / "LICENSE"
-    apache_text = apache_path.read_text(encoding="utf-8", errors="replace").strip() if apache_path.is_file() else ""
+    apache_text = (
+        apache_path.read_text(encoding="utf-8", errors="replace").strip()
+        if apache_path.is_file()
+        else ""
+    )
 
     notice_path = repo_root / "NOTICE"
-    notice_text = notice_path.read_text(encoding="utf-8", errors="replace") if notice_path.is_file() else ""
+    notice_text = (
+        notice_path.read_text(encoding="utf-8", errors="replace")
+        if notice_path.is_file()
+        else ""
+    )
 
     # 1. Voxt / SGLang Omni itself
     root_license = repo_root / "LICENSE"
     if root_license.is_file():
-        voxt_license_text = root_license.read_text(encoding="utf-8", errors="replace").strip()
+        voxt_license_text = root_license.read_text(
+            encoding="utf-8", errors="replace"
+        ).strip()
         if notice_text:
             notice_header = "\n".join(notice_text.splitlines()[:12]).strip()
             if notice_header:
@@ -453,7 +495,9 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
                 "name": "Voxt (SGLang Omni)",
                 "author": "ActNow & SGLang-Omni Team",
                 "url": "https://github.com/sgl-project/sglang-omni",
-                "licenseName": detect_license_name(voxt_license_text, root_license.name),
+                "licenseName": detect_license_name(
+                    voxt_license_text, root_license.name
+                ),
                 "licenseText": voxt_license_text,
             }
         )
@@ -463,7 +507,9 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
     if gtcrn_doc.is_file():
         doc_text = gtcrn_doc.read_text(encoding="utf-8", errors="replace")
         url_match = re.search(r"https://github\.com/Xiaobin-Rong/gtcrn", doc_text)
-        gtcrn_url = url_match.group(0) if url_match else "https://github.com/Xiaobin-Rong/gtcrn"
+        gtcrn_url = (
+            url_match.group(0) if url_match else "https://github.com/Xiaobin-Rong/gtcrn"
+        )
         gtcrn_license = (
             "GTCRN: A Speech Enhancement Model Requiring Ultralow Computational Resources (ICASSP 2024)\n"
             f"Source: {gtcrn_url}\n\n"
@@ -512,7 +558,9 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
         )
 
     if (lang_dir / "languages.tsv").is_file() and "openai/whisper" in notice_text:
-        whisper_license = STANDARD_MIT_TEMPLATE.format(copyright_holder="2022 OpenAI").strip()
+        whisper_license = STANDARD_MIT_TEMPLATE.format(
+            copyright_holder="2022 OpenAI"
+        ).strip()
         entries.append(
             {
                 "id": "embedded:openai-whisper",
@@ -524,7 +572,11 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
             }
         )
 
-    if (lang_dir / "languages.tsv").is_file() and "k2-fsa/OmniVoice" in notice_text and apache_text:
+    if (
+        (lang_dir / "languages.tsv").is_file()
+        and "k2-fsa/OmniVoice" in notice_text
+        and apache_text
+    ):
         entries.append(
             {
                 "id": "embedded:omnivoice",
@@ -540,7 +592,9 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
         )
 
     # 4. On-device Qwen3-ASR ANE inference & weights (Luoke Labs, Apache-2.0)
-    ane_dir = repo_root / "ios" / "VoxtKit" / "Sources" / "VoxtKit" / "Speech" / "Qwen3ASRANE"
+    ane_dir = (
+        repo_root / "ios" / "VoxtKit" / "Sources" / "VoxtKit" / "Speech" / "Qwen3ASRANE"
+    )
     if ane_dir.is_dir() and apache_text:
         entries.append(
             {
@@ -553,8 +607,7 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
                     "qwen3-asr-ane — Apple Neural Engine (Core AI + Core ML) inference for Qwen3-ASR.\n"
                     "GitHub: https://github.com/luokelabs/qwen3-asr-ane\n"
                     "Hugging Face: https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE\n"
-                    "Licensed under the Apache License, Version 2.0.\n\n"
-                    + apache_text
+                    "Licensed under the Apache License, Version 2.0.\n\n" + apache_text
                 ),
             }
         )
@@ -623,18 +676,29 @@ def collect_spm_dependencies(repo_root: Path) -> list[dict[str, str]]:
         pins: list[dict[str, Any]] = []
         if isinstance(data.get("pins"), list):
             pins = data["pins"]
-        elif isinstance(data.get("object"), dict) and isinstance(data["object"].get("pins"), list):
+        elif isinstance(data.get("object"), dict) and isinstance(
+            data["object"].get("pins"), list
+        ):
             pins = data["object"]["pins"]
 
         for pin in pins:
             location = pin.get("location") or pin.get("repositoryURL") or ""
-            if not location or not (location.startswith("http://") or location.startswith("https://") or location.startswith("git@")):
+            if not location or not (
+                location.startswith("http://")
+                or location.startswith("https://")
+                or location.startswith("git@")
+            ):
                 continue
             name, author, clean_url = parse_spm_url_metadata(location)
             identity = str(pin.get("identity") or pin.get("package") or name).strip()
             key = identity.lower()
             if key not in discovered:
-                discovered[key] = {"identity": identity, "name": name, "author": author, "url": clean_url}
+                discovered[key] = {
+                    "identity": identity,
+                    "name": name,
+                    "author": author,
+                    "url": clean_url,
+                }
 
     # 2. Package.swift remote `.package(url: "...")` declarations
     pkg_url_re = re.compile(r'\.package\s*\([^)]*?url\s*:\s*"([^"]+)"', re.DOTALL)
@@ -650,7 +714,12 @@ def collect_spm_dependencies(repo_root: Path) -> list[dict[str, str]]:
             name, author, clean_url = parse_spm_url_metadata(raw_url)
             key = name.lower()
             if key not in discovered:
-                discovered[key] = {"identity": name, "name": name, "author": author, "url": clean_url}
+                discovered[key] = {
+                    "identity": name,
+                    "name": name,
+                    "author": author,
+                    "url": clean_url,
+                }
 
     entries: list[dict[str, str]] = []
     for key in sorted(discovered.keys()):
@@ -692,13 +761,55 @@ def collect_desktop_components(repo_root: Path) -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
 
     known_desktop_files: list[tuple[Path, str, str, str, str]] = [
-        (repo_root / "LICENSES" / "omni" / "mlx.LICENSE.txt", "desktop:mlx", "MLX", "Apple Inc.", "https://github.com/ml-explore/mlx"),
-        (repo_root / "LICENSES" / "omni" / "civetweb.LICENSE.md", "desktop:civetweb", "CivetWeb", "The CivetWeb Developers", "https://github.com/civetweb/civetweb"),
-        (repo_root / "LICENSES" / "omni" / "nlohmann_json.LICENSE.txt", "desktop:nlohmann-json", "JSON for Modern C++", "Niels Lohmann", "https://github.com/nlohmann/json"),
-        (repo_root / "LICENSES" / "omni" / "pcre2.LICENCE.txt", "desktop:pcre2", "PCRE2", "University of Cambridge & PCRE2 Authors", "https://github.com/PCRE2Project/pcre2"),
-        (repo_root / "LICENSES" / "web" / "KaTeX.txt", "desktop:katex", "KaTeX", "The KaTeX Authors", "https://katex.org"),
-        (repo_root / "LICENSES" / "Tabler-Icons.txt", "desktop:tabler-icons", "Tabler Icons", "Paweł Kuna", "https://tabler.io/icons"),
-        (repo_root / "LICENSES" / "Lucide.txt", "desktop:lucide", "Lucide", "Lucide Contributors", "https://lucide.dev"),
+        (
+            repo_root / "LICENSES" / "omni" / "mlx.LICENSE.txt",
+            "desktop:mlx",
+            "MLX",
+            "Apple Inc.",
+            "https://github.com/ml-explore/mlx",
+        ),
+        (
+            repo_root / "LICENSES" / "omni" / "civetweb.LICENSE.md",
+            "desktop:civetweb",
+            "CivetWeb",
+            "The CivetWeb Developers",
+            "https://github.com/civetweb/civetweb",
+        ),
+        (
+            repo_root / "LICENSES" / "omni" / "nlohmann_json.LICENSE.txt",
+            "desktop:nlohmann-json",
+            "JSON for Modern C++",
+            "Niels Lohmann",
+            "https://github.com/nlohmann/json",
+        ),
+        (
+            repo_root / "LICENSES" / "omni" / "pcre2.LICENCE.txt",
+            "desktop:pcre2",
+            "PCRE2",
+            "University of Cambridge & PCRE2 Authors",
+            "https://github.com/PCRE2Project/pcre2",
+        ),
+        (
+            repo_root / "LICENSES" / "web" / "KaTeX.txt",
+            "desktop:katex",
+            "KaTeX",
+            "The KaTeX Authors",
+            "https://katex.org",
+        ),
+        (
+            repo_root / "LICENSES" / "Tabler-Icons.txt",
+            "desktop:tabler-icons",
+            "Tabler Icons",
+            "Paweł Kuna",
+            "https://tabler.io/icons",
+        ),
+        (
+            repo_root / "LICENSES" / "Lucide.txt",
+            "desktop:lucide",
+            "Lucide",
+            "Lucide Contributors",
+            "https://lucide.dev",
+        ),
     ]
 
     for lic_path, entry_id, name, default_author, url in known_desktop_files:
@@ -745,7 +856,9 @@ def collect_desktop_components(repo_root: Path) -> list[dict[str, str]]:
                 dep_url = ""
                 if isinstance(repo_field, str):
                     dep_url = repo_field
-                elif isinstance(repo_field, dict) and isinstance(repo_field.get("url"), str):
+                elif isinstance(repo_field, dict) and isinstance(
+                    repo_field.get("url"), str
+                ):
                     dep_url = repo_field["url"]
                 dep_url = re.sub(r"^git\+", "", dep_url)
                 if dep_url.endswith(".git"):
@@ -757,7 +870,9 @@ def collect_desktop_components(repo_root: Path) -> list[dict[str, str]]:
                 fallback_author = dep_name
                 if isinstance(author_field, str) and author_field.strip():
                     fallback_author = clean_copyright_holder(author_field) or dep_name
-                elif isinstance(author_field, dict) and isinstance(author_field.get("name"), str):
+                elif isinstance(author_field, dict) and isinstance(
+                    author_field.get("name"), str
+                ):
                     fallback_author = author_field["name"].strip() or dep_name
 
                 entries.append(
@@ -794,12 +909,22 @@ def generate_entries(repo_root: Path, platform: str) -> list[dict[str, str]]:
 
 def default_output_path(repo_root: Path, platform: str) -> Path:
     if platform == "ios":
-        return repo_root / "ios" / "VoxtKit" / "Sources" / "VoxtUI" / "Resources" / "licenses.json"
+        return (
+            repo_root
+            / "ios"
+            / "VoxtKit"
+            / "Sources"
+            / "VoxtUI"
+            / "Resources"
+            / "licenses.json"
+        )
     return repo_root / "LICENSES" / "licenses.json"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate embedded open-source licenses JSON for Voxt.")
+    parser = argparse.ArgumentParser(
+        description="Generate embedded open-source licenses JSON for Voxt."
+    )
     parser.add_argument(
         "--platform",
         choices=("ios", "desktop"),
@@ -826,7 +951,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
-    out_path = args.out.resolve() if args.out is not None else default_output_path(repo_root, args.platform)
+    out_path = (
+        args.out.resolve()
+        if args.out is not None
+        else default_output_path(repo_root, args.platform)
+    )
 
     existing_bytes: bytes | None = None
     existing_by_id: dict[str, dict[str, str]] = {}
@@ -846,7 +975,11 @@ def main(argv: list[str] | None = None) -> int:
         text = entry.get("licenseText", "")
         if "was not available in the local SwiftPM checkout cache." in text:
             prev = existing_by_id.get(entry["id"])
-            if prev and isinstance(prev.get("licenseText"), str) and len(prev["licenseText"]) >= 200:
+            if (
+                prev
+                and isinstance(prev.get("licenseText"), str)
+                and len(prev["licenseText"]) >= 200
+            ):
                 entry["licenseText"] = prev["licenseText"]
                 if isinstance(prev.get("licenseName"), str) and prev["licenseName"]:
                     entry["licenseName"] = prev["licenseName"]
@@ -858,7 +991,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         if existing_bytes != rendered_bytes:
-            print(f"[generate-licenses] {out_path} is out of date ({len(entries)} entries).", file=sys.stderr)
+            print(
+                f"[generate-licenses] {out_path} is out of date ({len(entries)} entries).",
+                file=sys.stderr,
+            )
             return 1
         print(f"[generate-licenses] {out_path} is up to date ({len(entries)} entries).")
         return 0

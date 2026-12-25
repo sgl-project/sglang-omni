@@ -466,6 +466,11 @@ public struct KeyboardView: View {
                         model.dismissRecovery()
                     }
                 }
+            } else if let compileModel = model.compileNeededModel {
+                VoxtKeyPill(String(format: K("Compile %@ in Voxt"), compileModel), symbol: "cpu") {
+                    VoxtHaptics.lightImpact()
+                    model.openLocalModelsToCompile()
+                }
             } else {
                 Text(model.saved != nil && model.status == .ready ? K("Saved in History") : K("Tap to speak"))
                     .font(.system(size: 12, weight: .medium))
@@ -704,7 +709,7 @@ public struct KeyboardView: View {
 
     private func processingCapsule(translating: Bool, width: CGFloat) -> some View {
         VoxtVoiceCaptureCapsule(
-            mode: .processing(label: translating ? K("Translating…") : K("Transcribing…")),
+            mode: .processing(label: !model.waitingMessage.isEmpty ? model.waitingMessage : translating ? K("Translating…") : K("Transcribing…")),
             width: width,
             height: 54,
             accessibilityLabel: K("Tap to cancel")
@@ -738,14 +743,21 @@ public struct KeyboardView: View {
                 }
                 .frame(width: 106, height: 106)
 
-                Text(K("Open Voxt once so iOS keeps the mic ready"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.85)
-                    .frame(minHeight: 26)
-                    .padding(.horizontal, VoxtSpacing.sp5)
+                if let compileModel = model.compileNeededModel {
+                    VoxtKeyPill(String(format: K("Compile %@ in Voxt"), compileModel), symbol: "cpu") {
+                        VoxtHaptics.lightImpact()
+                        model.openLocalModelsToCompile()
+                    }
+                } else {
+                    Text(K("Open Voxt once so iOS keeps the mic ready"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .frame(minHeight: 26)
+                        .padding(.horizontal, VoxtSpacing.sp5)
+                }
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -967,6 +979,9 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$isHoldToTalkActive.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$dictionarySuggestion.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$learnedDictionaryTerm.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$waitingMessage.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$showPausedWhileClosedPill.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$compileNeededModel.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
 
         Publishers.MergeMany(structural)
@@ -1008,6 +1023,7 @@ private struct KeyboardListeningCapsule: View {
             width: width,
             height: 54,
             accessibilityLabel: accessibilityLabel,
+            observeScenePhase: false,
             action: onFinish
         )
         .onReceive(model.$status) { status in
@@ -1034,13 +1050,13 @@ private struct KeyboardHeroOrbHalo: View {
         Circle()
             .strokeBorder(theme.colors.orbHalo.color, lineWidth: VoxtBorder.standard)
             .frame(width: 96, height: 96)
-            .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : (inviteBreath && !reduceMotion ? 1.07 : 0.99))
-            .opacity(activeChoosing ? 0.9 : (inviteBreath && !reduceMotion ? 0.35 : 0.72))
+            .scaleEffect(activeChoosing ? 1.14 + CGFloat(level) * 0.24 : 1.0)
+            .opacity(activeChoosing ? 0.9 : 0.72)
             .animation(
                 activeChoosing
                     ? VoxtMotion.resolved(VoxtMotion.level, reduceMotion: reduceMotion)
-                    : VoxtMotion.resolved(.easeInOut(duration: 2.6).repeatForever(autoreverses: true), reduceMotion: reduceMotion),
-                value: activeChoosing ? Double(level) : (inviteBreath ? 1.0 : 0.0)
+                    : nil,
+                value: activeChoosing ? Double(level) : 0.0
             )
             .onReceive(model.$status) { status in
                 guard activeChoosing else { return }

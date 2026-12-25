@@ -251,15 +251,17 @@ extension AppModel {
             supportsOAuthSignIn: true
         )
         let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAccount: ProviderAccount
         if let targetID = targetAccountID,
            var existing = settings.providerAccounts.first(where: { $0.id == targetID }) {
             if !cleanLabel.isEmpty { existing.label = cleanLabel }
             _ = saveProviderAccount(existing, apiKey: key)
+            resolvedAccount = existing
         } else {
             let existingIDs = Set(configuredProviderAccounts.map(\.id))
             let hasDefault = existingIDs.contains("openrouter")
             if !hasDefault && targetAccountID == nil {
-                _ = createProviderAccount(for: entry, label: cleanLabel, apiKey: key)
+                resolvedAccount = createProviderAccount(for: entry, label: cleanLabel, apiKey: key).account
             } else if let targetID = targetAccountID, !targetID.isEmpty {
                 let acct = ProviderAccount(
                     id: targetID,
@@ -269,9 +271,17 @@ extension AppModel {
                     supportsLanguage: entry.llmPresetID != nil
                 )
                 _ = saveProviderAccount(acct, apiKey: key)
+                resolvedAccount = acct
             } else {
-                _ = createProviderAccount(for: entry, label: cleanLabel, apiKey: key)
+                resolvedAccount = createProviderAccount(for: entry, label: cleanLabel, apiKey: key).account
             }
+        }
+        // Activate newly signed-in OpenRouter account when the user had no working LLM yet.
+        let activeKey = (keys.key(KeyAccount.languageModel(settings.languageModel.preset)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if activeKey.isEmpty {
+            let defaultModel = presets.first(where: { $0.id == "openrouter" })?.defaultModel ?? ""
+            activateLanguageModel(account: resolvedAccount, model: defaultModel)
         }
         objectWillChange.send()
         return key
@@ -379,6 +389,7 @@ extension AppModel {
     }
 
     public func upsertConnector(_ config: KotoMCPServerConfig) {
+        guard !isScopeLocked(.mcpServers) else { return }
         if let idx = settings.connectors.firstIndex(where: { $0.id == config.id }) {
             settings.connectors[idx] = config
         } else {
@@ -391,6 +402,7 @@ extension AppModel {
     }
 
     public func removeOrDisconnectConnector(id: String) {
+        guard !isScopeLocked(.mcpServers) else { return }
         _ = saveKey("", for: KeyAccount.mcp(id))
         pendingMCPSessions.removeValue(forKey: id)
         if let idx = settings.connectors.firstIndex(where: { $0.id == id }) {
@@ -414,6 +426,9 @@ extension AppModel {
         customHeaderName: String,
         token: String
     ) async throws -> KotoMCPServerConfig {
+        guard !isScopeLocked(.mcpServers) else {
+            throw ConnectorSendError.serverError(L("Disabled by your organization's policy."))
+        }
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanURL = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = "custom-\(UUID().uuidString.prefix(8).lowercased())"
@@ -445,6 +460,9 @@ extension AppModel {
     /// Runs 1-tap RFC 9728 / 8414 / 7591 OAuth 2.1 + PKCE loopback login for any connector.
     @discardableResult
     public func connectConnectorOAuth(id: String) async throws -> KotoMCPServerConfig {
+        guard !isScopeLocked(.mcpServers) else {
+            throw CoreError(code: CoreError.config, message: managedOrganizationNotice ?? L("This setting is managed by your organization and cannot be changed."))
+        }
         guard var config = connector(id: id) else {
             throw ConnectorSendError.notConnected(id)
         }
@@ -507,6 +525,9 @@ extension AppModel {
     /// Manual fallback when user pastes the redirect URL or code for an MCP OAuth flow.
     @discardableResult
     public func exchangeConnectorOAuthCallback(id: String, input: String) async throws -> KotoMCPServerConfig {
+        guard !isScopeLocked(.mcpServers) else {
+            throw CoreError(code: CoreError.config, message: managedOrganizationNotice ?? L("This setting is managed by your organization and cannot be changed."))
+        }
         guard var config = connector(id: id) else {
             throw ConnectorSendError.notConnected(id)
         }
@@ -538,6 +559,9 @@ extension AppModel {
         authMode: KotoMCPAuthMode,
         customHeaderName: String
     ) async throws -> KotoMCPServerConfig {
+        guard !isScopeLocked(.mcpServers) else {
+            throw CoreError(code: CoreError.config, message: managedOrganizationNotice ?? L("This setting is managed by your organization and cannot be changed."))
+        }
         guard var config = connector(id: id) else {
             throw ConnectorSendError.notConnected(id)
         }
@@ -1011,6 +1035,10 @@ extension AppModel {
         if let status = saveKey(str, for: KeyAccount.mcp(id)) {
             throw ConnectorSendError.serverError(L("Couldn't save key (%d).", Int(status)))
         }
+    }
+
+    func saveManagedConnectorToken(_ token: String, for id: String) {
+        try? saveConnectorToken(token, for: id)
     }
 
     private func saveConnectorToken(_ token: String, for id: String) throws {

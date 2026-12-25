@@ -11,6 +11,7 @@ final class ChunkServer: URLProtocol, @unchecked Sendable {
         let lock = NSLock()
         var paths: [String] = []
         var cellularAllowed: [Bool] = []
+        var sessions: [String] = []
         var held: Set<String> = []
         var corruptOnce: Set<String> = []
         var offline = false
@@ -39,6 +40,7 @@ final class ChunkServer: URLProtocol, @unchecked Sendable {
         let (offline, held, corrupt) = site.lock.withLock {
             site.paths.append(url.path)
             site.cellularAllowed.append(request.allowsCellularAccess)
+            site.sessions.append(request.value(forHTTPHeaderField: "Session") ?? "")
             return (site.offline, site.held.contains(chunk), site.corruptOnce.remove(chunk) != nil)
         }
         if offline {
@@ -46,8 +48,10 @@ final class ChunkServer: URLProtocol, @unchecked Sendable {
             return
         }
         if held { return }
-        let data = try? Data(contentsOf: site.objects.appendingPathComponent(chunk))
-        let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        var data = try? Data(contentsOf: site.objects.appendingPathComponent(chunk))
+        let range = request.value(forHTTPHeaderField: "Range")?.split { "=-".contains($0) }.dropFirst().compactMap { Int($0) }
+        if let range { data = data?.subdata(in: range[0]..<range[1] + 1) }
+        let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : range == nil ? 200 : 206, httpVersion: "HTTP/1.1", headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if var data {
             if corrupt { data[data.startIndex] ^= 0xff }
@@ -103,11 +107,12 @@ let sampleModels: [String: Data] = [
 ]
 
 func makeDownloader(_ fixture: ModelsFixture, root: URL, concurrency: Int = 3, backoff: ManualBackoff = ManualBackoff(),
-                    reuseFolders: [URL] = [],
+                    reuseFolders: [URL] = [], mirrors: [URL] = [], autoFailoverMirrors: Bool = false,
                     freeBytes: @escaping @Sendable (URL) -> Int64 = { _ in .max }) -> ModelDownloader {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ChunkServer.self]
-    return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: root, configuration: configuration,
+    return ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, mirrors: mirrors,
+                           autoFailoverMirrors: autoFailoverMirrors, root: root, configuration: configuration,
                            maximumConcurrentChunks: concurrency, reserveBytes: 0, reuseFolders: reuseFolders,
                            freeBytes: freeBytes, after: { delay, work in backoff.schedule(delay, work) })
 }
@@ -243,6 +248,8 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         await waitFor(first) { $0.phase == .ready }
         let path = "coreml-4b-am/dec.mlmodelc/weight.bin", url = first.readyFolder.appendingPathComponent(path)
         let content = sampleModels[path]!
+        // the last two chunks can arrive together: .ready comes with the first, and the second still clears the partials
+        if !retry { first.invalidate() }
         try (change < 0 ? content.dropLast() : content + Data("x".utf8)).write(to: url)
         if partialThere {
             let partial = root.appendingPathComponent(fixture.catalog.version + ".partial/" + path)
@@ -255,7 +262,6 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
             downloader = first
             first.repair()
         } else {
-            first.invalidate()
             downloader = makeDownloader(fixture, root: root)
             downloader.start()
         }
@@ -363,6 +369,150 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         #expect(backoff.delays.count == 2)
     }
 
+    /// Opt-in failover: when `autoFailoverMirrors` is enabled, an unreachable host falls back to its mirror.
+    @Test func anUnreachableHostFallsBackToItsMirror() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.offline = true }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        let backoff = ManualBackoff()
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 1, backoff: backoff,
+                                        mirrors: [mirrorBase], autoFailoverMirrors: true)
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .waitingForNetwork && backoff.delays.count == 1 }
+        backoff.fire()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(fixture.site.requests.count == 1)
+        #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
+    }
+
+    /// Two transfers that fail together move on to the mirror once when `autoFailoverMirrors` is enabled.
+    @Test func transfersThatFailTogetherMoveOnOnce() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.offline = true }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        let backoff = ManualBackoff()
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 2, backoff: backoff,
+                                        mirrors: [mirrorBase], autoFailoverMirrors: true)
+        downloader.start()
+        await waitFor(downloader) { _ in fixture.site.requests.count == 2 && downloader.queue.sync { downloader.inflight.isEmpty } }
+        backoff.fire()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(fixture.site.requests.count == 2)
+        #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
+    }
+
+    /// With opt-in failover, a background stall moves to the mirror and the next launch resumes there.
+    @Test func aHostThatNeverAnswersFallsBackToItsMirror() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels), all = Set(fixture.catalog.files.flatMap(\.chunks))
+        fixture.site.lock.withLock { fixture.site.held = all }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        mirror.lock.withLock { mirror.held = all }
+        let root = dir.appendingPathComponent("staging")
+        let first = makeDownloader(fixture, root: root, concurrency: 1, mirrors: [mirrorBase], autoFailoverMirrors: true)
+        first.start()
+        await waitFor(first) { _ in fixture.site.requests.count == 1 }
+        for _ in 0..<3 { first.queue.sync { first.checkStall() } }
+        #expect(mirror.requests.isEmpty)
+        first.queue.sync { first.checkStall() }
+        await waitFor(first) { _ in mirror.requests.count == 1 }
+        first.invalidate()
+
+        mirror.lock.withLock { mirror.held = [] }
+        let second = makeDownloader(fixture, root: root, concurrency: 1, mirrors: [mirrorBase], autoFailoverMirrors: true)
+        second.start()
+        await waitFor(second) { $0.phase == .ready }
+        #expect(fixture.site.requests.count == 1)
+    }
+
+    /// Default behavior: never silently redirect to a mirror on failure or stall.
+    @Test func defaultDownloaderNeverAutoSwitchesToMirror() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.offline = true }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        let backoff = ManualBackoff()
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 1, backoff: backoff,
+                                        mirrors: [mirrorBase])
+        #expect(downloader.autoFailoverMirrors == false)
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .waitingForNetwork && backoff.delays.count == 1 }
+        backoff.fire()
+        await waitFor(downloader) { _ in fixture.site.requests.count == 2 }
+        #expect(mirror.requests.isEmpty, "Default downloader must never silently switch to mirror")
+    }
+
+    /// Per-model downloads must fetch ONLY the requested model, preserve previously installed parts in manifest.json,
+    /// and delete ONLY the specified parts.
+    @Test func downloadPartsFetchesOnlyRequestedModelAndPreservesPreviousParts() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var files = sampleModels
+        files["coreai-08b/model.bin"] = Data("08bweight".utf8)
+        let fixture = try makeModelsFixture(dir, files: files)
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"))
+        defer { downloader.invalidate() }
+
+        let state06 = downloader.downloadParts(["qasr06am"])
+        #expect(state06?.activeParts == ["qasr06am"])
+        #expect(state06?.phase == .downloading)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(downloader.isPartReadyOnDisk("qasr06am"))
+        #expect(!downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(!downloader.isPartReadyOnDisk("coreml-4b-am"))
+        #expect(downloader.snapshot.activeParts == ["qasr06am"])
+
+        let state08 = downloader.downloadParts(["coreai-08b"])
+        #expect(state08?.activeParts == ["coreai-08b"])
+        #expect(state08?.phase == .downloading)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(downloader.isPartReadyOnDisk("qasr06am"), "Previously installed 0.6B must be preserved")
+        #expect(downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(!downloader.isPartReadyOnDisk("coreml-4b-am"))
+        let manifestBoth = try #require(ModelCatalog.listed(downloader.readyFolder))
+        #expect(manifestBoth.keys.contains { $0.hasPrefix("qasr06am/") })
+        #expect(manifestBoth.keys.contains { $0.hasPrefix("coreai-08b/") })
+        #expect(!manifestBoth.keys.contains { $0.hasPrefix("coreml-4b-am/") })
+
+        downloader.deleteParts(["coreai-08b"])
+        #expect(!downloader.isPartReadyOnDisk("coreai-08b"))
+        #expect(downloader.isPartReadyOnDisk("qasr06am"), "Deleting 0.8B must leave 0.6B intact")
+        let manifestAfterDelete = try #require(ModelCatalog.listed(downloader.readyFolder))
+        #expect(manifestAfterDelete.keys.contains { $0.hasPrefix("qasr06am/") })
+        #expect(!manifestAfterDelete.keys.contains { $0.hasPrefix("coreai-08b/") })
+    }
+
+    /// Explicit manual selection switches cleanly to the chosen mirror and completes.
+    @Test func manualSelectSourceSwitchesToMirror() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        fixture.site.lock.withLock { fixture.site.offline = true }
+        let (mirrorBase, mirror) = ChunkServer.open(fixture.site.objects)
+        let backoff = ManualBackoff()
+        let downloader = makeDownloader(fixture, root: dir.appendingPathComponent("staging"), concurrency: 1, backoff: backoff,
+                                        mirrors: [mirrorBase])
+        downloader.selectSource(index: 1)
+        downloader.start()
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(fixture.site.requests.isEmpty)
+        #expect(Set(mirror.requests) == Set(fixture.catalog.files.flatMap(\.chunks)))
+    }
+
+    /// A build that downloads from Hugging Face gets hf-mirror.com as its mirror, same path; any other host gets none.
+    @Test func onlyAHuggingFaceBaseHasAMirror() {
+        let base = URL(string: "https://huggingface.co/someone/models/resolve/0123abcd")!
+        #expect(ModelDownloader.mirrors(of: base) == [URL(string: "https://hf-mirror.com/someone/models/resolve/0123abcd")!])
+        #expect(ModelDownloader.mirrors(of: URL(string: "https://github.com/someone/models/releases/download/v2")!) == [])
+        #expect(ModelDownloader.mirrors(of: URL(string: "https://huggingface.co.example.com/x")!) == [])
+    }
+
     /// A relaunch while a chunk still transfers in the background, and a network change before the session has listed
     /// its tasks: nothing is scheduled until adoption, so that transfer is neither fetched again nor cancelled, and only
     /// the free slots fill.
@@ -394,6 +544,38 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         try await Task.sleep(for: .milliseconds(50))
         #expect(fixture.site.requests.count == 3 && fixture.site.requests.filter { $0 == chunk }.count == 1, "\(fixture.site.requests)")
         #expect(running.state == .running)
+    }
+
+    /// In front, chunks come through the fast session; when the app leaves, the ones on their way start again in the
+    /// background session, and a chunk already verified is not fetched twice.
+    @Test func theAppInFrontDownloadsInTheForegroundSession() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels), all = Set(fixture.catalog.files.flatMap(\.chunks))
+        let last = try #require(fixture.catalog.files.flatMap(\.chunks).last)
+        fixture.site.lock.withLock { fixture.site.held = [last] }
+        func configuration(_ session: String) -> URLSessionConfiguration {
+            let c = URLSessionConfiguration.ephemeral
+            c.protocolClasses = [ChunkServer.self]
+            c.httpAdditionalHeaders = ["Session": session]
+            return c
+        }
+        let downloader = ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: dir.appendingPathComponent("staging"),
+                                         configuration: configuration("background"), foreground: configuration("front"), reserveBytes: 0,
+                                         freeBytes: { _ in .max })
+        defer { downloader.invalidate() }
+        let sessions = { fixture.site.lock.withLock { fixture.site.sessions } }
+        downloader.setForeground(true)
+        downloader.start()
+        await waitFor(downloader) { _ in fixture.site.requests.count == all.count && downloader.queue.sync { downloader.inflight.count == 1 } }
+        #expect(sessions() == Array(repeating: "front", count: all.count))
+        fixture.site.lock.withLock { fixture.site.held = [] }
+        downloader.setForeground(false)
+        await waitFor(downloader) { $0.phase == .ready }
+        #expect(sessions().dropFirst(all.count) == ["background"] && fixture.site.requests.last == last)
+        for (path, content) in sampleModels {
+            #expect(try Data(contentsOf: downloader.readyFolder.appendingPathComponent(path)) == content, "\(path)")
+        }
     }
 
     /// On cellular nothing is fetched until the user allows it; then requests may use cellular.
@@ -448,9 +630,9 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
         await waitFor(downloader) { $0.phase == .ready }
     }
 
-    /// The room asked for before a download covers the 4B's first compile, which fails as out of storage under 4 GB free;
-    /// recognition alone needs less.
-    @Test func theReserveCoversTheCompile() throws {
+    /// The room asked for before a download covers what each model takes when it compiles, with 2 GB left; one that is
+    /// there took its part already, so its compile does not stop the rest of the download.
+    @Test func theReserveCoversTheCompile() async throws {
         let dir = scratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let fixture = try makeModelsFixture(dir, files: sampleModels)
@@ -458,8 +640,25 @@ func readyManifest(_ downloader: ModelDownloader) -> [String: [String]] {
             ModelDownloader(catalog: catalog, baseURL: fixture.base, root: dir.appendingPathComponent("staging"), configuration: .ephemeral,
                             maximumConcurrentChunks: 0, freeBytes: { _ in 0 }).shortfall
         }
-        #expect(shortfall(fixture.catalog) == 37 + (4 << 30))
-        #expect(shortfall(fixture.catalog.recognitionOnly) == 16 + (1 << 30))
+        #expect(shortfall(fixture.catalog) == 37 + (3200 + 3400 + 2048) << 20)
+        #expect(shortfall(fixture.catalog.recognitionOnly) == 16 + (3200 + 2048) << 20)
+        #expect(ModelDownloader.defaultReserveBytes(["coreml-4b-am", "q4b.gguf"]) == (3400 + 2048) << 20)
+        #expect(ModelDownloader.defaultReserveBytes(["coreai-08b"]) == (800 + 2048) << 20)
+
+        final class Space: @unchecked Sendable { var bytes: Int64 = (3200 + 3400 + 2048) << 20 + 64 }
+        let space = Space(), configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ChunkServer.self]
+        fixture.site.lock.withLock { fixture.site.held = Set(fixture.chunks("coreml-4b-am/dec.mlmodelc/weight.bin")) }
+        let downloader = ModelDownloader(catalog: fixture.catalog, baseURL: fixture.base, root: dir.appendingPathComponent("staging"),
+                                         configuration: configuration, freeBytes: { _ in space.bytes })
+        downloader.start()
+        await waitFor(downloader) { $0.readyParts.contains("qasr06am") }
+        space.bytes -= 3200 << 20  // it compiled
+        fixture.site.lock.withLock { fixture.site.held = [] }
+        downloader.pause()
+        await waitFor(downloader) { $0.phase == .paused }
+        downloader.resume()
+        await waitFor(downloader) { $0.phase == .ready }
     }
 
     /// A new catalog fetches only the files that changed: the others come from the previous version's ready folder. Once
@@ -517,6 +716,35 @@ extension ModelDownloaderTests {
         let models = dir.appendingPathComponent("Models")
         #expect(try LocalInstall.prepare(from: downloader.readyFolder, to: models).isEmpty)
         #expect(LocalInstall.problem(models, [LocalInstall.asr]) == nil)
+    }
+
+    /// An install that ended halfway (the app was closed) has moved files into Models that its manifest does not list yet,
+    /// of a new model or of a new version of one: the next launch fetches only what neither folder has.
+    @Test(arguments: [false, true]) func anInstallCutShortIsNotDownloadedAgain(replaces: Bool) async throws {
+        let dir = scratchDirectory(), models = dir.appendingPathComponent("Models"), root = dir.appendingPathComponent("staging")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let moved = "coreml-4b-am/a.bin", lost = "coreml-4b-am/b.bin", old = Data("an old one".utf8)
+        try FileManager.default.createDirectory(at: models.appendingPathComponent("coreml-4b-am"), withIntermediateDirectories: true)
+        var listed: [String: [Any]] = ["qasr06am/vocab.bin": [3, "00"]]
+        if replaces {
+            try old.write(to: models.appendingPathComponent(moved))
+            listed[moved] = [old.count, sha256Hex(old)]
+        }
+        try JSONSerialization.data(withJSONObject: listed).write(to: models.appendingPathComponent("manifest.json"))
+        let fixture = try makeModelsFixture(dir, files: [moved: Data("moved in".utf8), lost: Data("not moved yet".utf8)])
+        let first = makeDownloader(fixture, root: root, reuseFolders: [models])
+        first.start()
+        await waitFor(first) { $0.phase == .ready }
+        try FileManager.default.removeItem(at: first.readyFolder.appendingPathComponent(lost))
+        #expect(try LocalInstall.prepare(from: first.readyFolder, to: models, keepSource: true) == [lost])
+        let before = fixture.site.requests.count
+
+        let second = makeDownloader(fixture, root: root, reuseFolders: [models])
+        second.start()
+        await waitFor(second) { $0.phase == .ready }
+        #expect(Set(fixture.site.requests.dropFirst(before)) == Set(fixture.chunks(lost)))
+        #expect(try LocalInstall.prepare(from: second.readyFolder, to: models, keepSource: true).isEmpty)
+        #expect(try Data(contentsOf: models.appendingPathComponent(moved)) == fixture.files[moved])
     }
 }
 #endif

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoxtBridge
 @testable import VoxtKit
 @testable import VoxtUI
 
@@ -129,11 +130,9 @@ struct Qwen3ASRANETests {
         #expect(files.contains { $0.path == "cai_q4m/chunk0.aimodel/main.mlirb" })
         #expect(files.contains { $0.path == "cai_q4m/head.aimodel/main.mlirb" })
 
-        let hfURL = Qwen3ASRANEModelStore.downloadURL(for: "embed.f16", mirror: .huggingFace)
-        #expect(hfURL.absoluteString == "https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/main/embed.f16")
-
-        let cnURL = Qwen3ASRANEModelStore.downloadURL(for: "embed.f16", mirror: .hfMirror)
-        #expect(cnURL.absoluteString == "https://hf-mirror.com/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/main/embed.f16")
+        let official = Qwen3ASRANEModelStore.baseURL(.huggingFace).absoluteString
+        #expect(official == "https://huggingface.co/luokelabs/Qwen3-ASR-1.7B-CoreAI-ANE/resolve/68c839bf5f9fe7aed8656461a885e6af492349c2")
+        #expect(ModelDownloader.mirrors(of: URL(string: official)!) == [Qwen3ASRANEModelStore.baseURL(.hfMirror)])
     }
 
     @Test("Model store detects missing, partial, and complete downloads cleanly")
@@ -148,18 +147,15 @@ struct Qwen3ASRANETests {
         ]
         let store = Qwen3ASRANEModelStore(rootDirectory: tmp, manifest: tinyManifest)
         #expect(!store.isDownloaded)
-        #expect(store.existingBytes() == 0)
 
         try FileManager.default.createDirectory(at: tmp.appendingPathComponent("sub"), withIntermediateDirectories: true)
         try Data([1, 2]).write(to: tmp.appendingPathComponent("a.bin")) // wrong size
         #expect(!store.isDownloaded)
-        #expect(store.existingBytes() == 0)
 
         try Data([1, 2, 3, 4]).write(to: tmp.appendingPathComponent("a.bin"))
         try Data([5, 6, 7]).write(to: tmp.appendingPathComponent("sub/b.bin"))
         #expect(store.isDownloaded)
         #expect(!store.isCompiled)
-        #expect(store.existingBytes() == 7)
 
         store.markCompiled()
         #expect(store.isCompiled)
@@ -223,6 +219,13 @@ struct Qwen3ASRANETests {
         #expect(!encoded.isEmpty)
         let decoded = bpe.decode(encoded)
         #expect(decoded == "Hi 你好")
+    }
+
+    @Test("the dictionary is split into words the way Qwen's own tokenizer does")
+    func wordSplit() {
+        #expect(Qwen3ASRBPE.words("Terms: Zellij, DINOv2, 张三丰") == ["Terms", ":", " Zellij", ",", " DINOv", "2", ",", " 张三丰"])
+        #expect(Qwen3ASRBPE.words("don't  stop\n\n42") == ["don", "'t", " ", " stop", "\n\n", "4", "2"])
+        #expect(Qwen3ASRBPE.words("e\u{301}")[0].unicodeScalars.count == 1)
     }
 
     @Test("ANE speech engine splits long audio <= 14s and blocks silence hallucinations")
@@ -417,8 +420,8 @@ struct Qwen3ASRANETests {
         #expect(!ram8GB.requiresHighRiskConfirmation)
 
         #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 3.9))
-        #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 4.4))
-        #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 4.5))
+        #expect(!Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.4))
+        #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 8.6))
         #expect(Qwen3ASRANEDeviceCapability.hasEnoughStorageForDownload(availableDiskGB: 20.0))
 
         // Adaptive idle unload duration scales with physical RAM
@@ -446,6 +449,40 @@ struct Qwen3ASRANETests {
         store.markCompiled()
         manager.refreshStatus()
         #expect(manager.phase == .ready(compileSeconds: nil))
+    }
+
+    @MainActor
+    @Test("The 1.7B compiles without a tap after its download and after an app update, once nothing else runs")
+    func compilesByItself() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data([1, 2, 3, 4]).write(to: dir.appendingPathComponent("a.bin"))
+        func manager(install: String) -> Qwen3ASRANEModelManager {
+            let store = Qwen3ASRANEModelStore(rootDirectory: dir, manifest: [.init(path: "a.bin", bytes: 4)], install: install)
+            return Qwen3ASRANEModelManager(engine: Qwen3ASRANESpeechEngine(store: store, capabilityProvider: { .supported }))
+        }
+        // the four bytes are no model, so a compile that started ends as failed
+        func compiled(_ m: Qwen3ASRANEModelManager) -> Bool { if case .failed = m.phase { true } else { false } }
+
+        let downloaded = manager(install: "1")
+        downloaded.setForeground(true)
+        var busy = true
+        downloaded.busy = { busy }
+        downloaded.startDownload()
+        try await require { downloaded.phase == .downloaded }
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(downloaded.phase == .downloaded, "waits for the dictation or the other model")
+        busy = false
+        try await require { compiled(downloaded) }
+
+        downloaded.store.markCompiled()
+        #expect(manager(install: "1").phase == .ready(compileSeconds: nil))
+        let updated = manager(install: "2")
+        updated.setForeground(true)
+        #expect(updated.phase == .downloaded, "an update compiles it again: not ready")
+        updated.prewarmIfCompiled()
+        try await require { compiled(updated) }
     }
 
     @MainActor
@@ -568,6 +605,18 @@ struct Qwen3ASRANETests {
 
         // Normal diverse token sequence never triggers.
         #expect(Qwen3ASRANERepetitionGuard.detectLoopTrimIndex(Array(1...80)) == nil)
+    }
+
+    @Test func aPhraseTheSpeakerRepeatedIsKeptAndARunawayLoopIsNot() {
+        let phrase = [1, 2, 3, 4], said = [9, 8] + phrase + phrase + phrase
+        // detectLoopTrimIndex alone would end the transcript here and lose what follows
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(said, audioSeconds: 5) == nil)
+        let runaway = [9, 8] + (0..<20).flatMap { _ in phrase }
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(runaway, audioSeconds: 5) == 6, "one copy stays")
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(runaway, audioSeconds: 14) == nil)
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(runaway, audioSeconds: 14, atLimit: true) == 6)
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex([9] + Array(repeating: 7, count: 40), audioSeconds: 1) == 2)
+        #expect(Qwen3ASRANERepetitionGuard.runawayTrimIndex(Array(1...80), audioSeconds: 1, atLimit: true) == nil, "no loop")
     }
 
     @Test("Qwen3ASRANEPauseChunker splits at natural pauses and preserves 100% of samples")
@@ -960,6 +1009,16 @@ struct Qwen3ASRANETests {
         }
     }
 
+    @Test("only near-empty prompted chunks trigger unprompted fallback")
+    func shortAnswerBesideTheDictionary() {
+        let short = { Qwen3ASRANESpeechEngine.isSuspiciouslyShort(tokens: $0, seconds: 13, prompt: $1) }
+        #expect(short(0, "Terms: Voxt"), "empty prompted output")
+        #expect(short(2, "Terms: Voxt"), "near-empty prompted output")
+        #expect(!short(15, "Terms: Voxt"), "slow speech with pauses must not double-run")
+        #expect(!short(45, "Terms: Voxt"))
+        #expect(!short(1, nil), "no dictionary: nothing to leave out")
+    }
+
     @Test("Qwen3ASRANEPauseChunker prefers cutting at a brief breath pause inside 5.5–8.0s to fit 1 encoder window")
     func pauseChunkerPrefersSingleEncoderWindowInside5_5To8s() {
         let rate = 16_000
@@ -987,6 +1046,49 @@ struct Qwen3ASRANETests {
         #expect(emitted.reduce(0) { $0 + $1.count } == audio.count)
         let firstSec = Double(emitted[0].count) / Double(rate)
         #expect(firstSec >= 5.5 && firstSec <= 8.0)
+    }
+
+    @MainActor
+    @Test("noteScenePhaseBackground does not unload ANE weights while keyboard dictation is busy")
+    func backgroundANEUnloadSkipsWhileKeyboardDictationIsBusy() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let suiteName = "voxt.ane.bg.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = Qwen3ASRANEModelStore(rootDirectory: dir.appendingPathComponent("ane", isDirectory: true))
+        let engine = Qwen3ASRANESpeechEngine(
+            store: store,
+            capabilityProvider: { .supported }
+        )
+        let manager = Qwen3ASRANEModelManager(engine: engine)
+        let channel = testChannel()
+        let model = AppModel(
+            core: FakeCore(),
+            keys: MemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir.appendingPathComponent("app", isDirectory: true),
+            channel: channel,
+            defaults: defaults,
+            aneModelManager: manager,
+            microphoneAllowed: { true }
+        )
+        model.backgroundANEUnloadDelay = .milliseconds(40)
+        await model.dictation?.activate()
+        try channel.send(DictationCommand(id: 1, action: .start))
+        model.dictation?.handleCommand()
+        for _ in 0..<60 where model.dictation?.isBusy != true {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.dictation?.isBusy == true)
+        #expect(!model.session.isBusy)
+
+        let beforeUnload = manager.unloadRequestCount
+        model.noteScenePhaseBackground()
+        try? await Task.sleep(for: .milliseconds(160))
+        #expect(manager.unloadRequestCount == beforeUnload)
+
+        model.dictation?.end()
     }
 }
 

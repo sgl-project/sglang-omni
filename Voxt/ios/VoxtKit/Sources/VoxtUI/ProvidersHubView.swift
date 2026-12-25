@@ -23,11 +23,9 @@ private extension View {
     }
 }
 
-/// Layer 1: Single source of truth for AI provider accounts (`Settings → Providers & accounts`).
-/// Follows the iOS Mail / Cherry Studio 3-layer pattern:
-/// - Shows ONLY On-Device + Connected accounts (zero 20-item greyed-out wall, zero top-right `+` dropdown)
-/// - Bottom `+ Add provider account` opens the searchable provider catalog (supports multi-account & custom gateways)
-/// - Each connected account pushes `Manage models` (Layer 2) to curate which models appear in Layer 3 pickers.
+/// Layer 1: Single source of truth for AI provider accounts (`Settings → Providers`).
+/// Every provider—built-in (`Apple Speech`), local runtime (`On-Device ANE`), or cloud/self-hosted—
+/// sits symmetrically in one neutral list with zero forced priority.
 struct ProvidersHubView: View {
     @ObservedObject var model: AppModel
     @State private var search = ""
@@ -36,6 +34,22 @@ struct ProvidersHubView: View {
 
     private var trimmedQuery: String {
         search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var showAppleSpeechRow: Bool {
+        trimmedQuery.isEmpty
+            || "apple speech ios offline built-in 语音 系统 苹果".contains(trimmedQuery)
+            || L("Apple Speech").lowercased().contains(trimmedQuery)
+            || L("Speech only, built-in").lowercased().contains(trimmedQuery)
+    }
+
+    private var showLocalANERow: Bool {
+        guard model.isLocalANEProviderActive else { return false }
+        return trimmedQuery.isEmpty
+            || "on-device ane local qwen offline coreml coreai 本机 离线 模型".contains(trimmedQuery)
+            || L("On-Device ANE").lowercased().contains(trimmedQuery)
+            || L("Speech & Language, on-device").lowercased().contains(trimmedQuery)
+            || L("Speech only, on-device").lowercased().contains(trimmedQuery)
     }
 
     private var filteredConfiguredAccounts: [ProviderAccount] {
@@ -51,6 +65,10 @@ struct ProvidersHubView: View {
         }
     }
 
+    private var visibleProviderCount: Int {
+        (showAppleSpeechRow ? 1 : 0) + (showLocalANERow ? 1 : 0) + filteredConfiguredAccounts.count
+    }
+
     var body: some View {
         Form {
             Section {
@@ -63,102 +81,125 @@ struct ProvidersHubView: View {
                 .listRowBackground(Color.clear)
             }
 
-            // 1. On-Device provider (always built-in, zero API key required)
-            if trimmedQuery.isEmpty
-                || "apple speech on-device offline qwen 本机 离线".contains(trimmedQuery)
-                || L("On-device").lowercased().contains(trimmedQuery)
-                || L("Offline recognition").lowercased().contains(trimmedQuery) {
-                Section {
+            // Single neutral peer list: Apple Speech, optional On-Device ANE, and connected cloud/self-hosted accounts.
+            Section {
+                if showAppleSpeechRow {
                     NavigationLink {
-                        OnDeviceModelsView(model: model)
+                        AppleSpeechProviderDetailView(model: model)
                     } label: {
                         HStack(spacing: VoxtSpacing.sp3) {
-                            VoxtIconBadge("iphone", size: 32, cornerRadius: 8, bordered: true)
+                            VoxtIconBadge("waveform", size: 32, cornerRadius: 8, bordered: true)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(L("On-device"))
+                                Text(L("Apple Speech"))
                                     .voxtText(.body)
                                     .foregroundStyle(theme.colors.textPrimary.color)
-                                Text(L("Offline recognition"))
+                                Text(L("Speech only, built-in"))
                                     .voxtText(.caption)
                                     .foregroundStyle(theme.colors.textSecondary.color)
                                     .lineLimit(1)
                             }
                             Spacer(minLength: VoxtSpacing.sp2)
-                            HStack(spacing: 6) {
-                                VoxtStatusDot(active: true)
-                                Text(model.isQwenANEReady ? L("2 models") : L("1 model"))
-                                    .voxtText(.caption)
-                                    .foregroundStyle(theme.colors.textSecondary.color)
-                            }
+                            Text(L("1 model"))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
                         }
                         .padding(.vertical, 2)
                     }
-                    .accessibilityIdentifier("providers.onDevice")
-                } header: {
-                    VoxtSectionHeader(L("On-device"))
-                        .textCase(nil)
+                    .accessibilityIdentifier("providers.appleSpeech")
                 }
-            }
 
-            // 2. Configured accounts/instances ONLY
-            Section {
-                if filteredConfiguredAccounts.isEmpty {
-                    Text(trimmedQuery.isEmpty ? L("No cloud providers connected yet.") : L("No matching providers."))
+                if showLocalANERow {
+                    NavigationLink {
+                        LocalANEProviderDetailView(model: model)
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp3) {
+                            VoxtIconBadge("cpu", size: 32, cornerRadius: 8, bordered: true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L("On-Device ANE"))
+                                    .voxtText(.body)
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                                Text(LocalEngines.available ? L("Speech & Language, on-device") : L("Speech only, on-device"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: VoxtSpacing.sp2)
+                            let count = model.installedLocalANEModelCount
+                            Text(count == 0 ? L("Not installed") : (count == 1 ? L("1 model") : L("%d models", count)))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .accessibilityIdentifier("providers.localANE")
+                }
+
+                ForEach(filteredConfiguredAccounts) { account in
+                    NavigationLink {
+                        if account.providerID == "codex" {
+                            CodexAccountDetailView(model: model, accountID: account.id)
+                        } else {
+                            ProviderAccountDetailView(
+                                model: model,
+                                existingAccount: account,
+                                entry: model.catalogEntry(for: account)
+                            )
+                        }
+                    } label: {
+                        configuredAccountRow(account)
+                    }
+                    .accessibilityIdentifier("providers.configured.\(account.id)")
+                    .swipeActions(edge: .trailing) {
+                        if !model.isScopeLocked(.providers) {
+                            Button(L("Delete"), role: .destructive) {
+                                model.removeProviderAccount(id: account.id)
+                            }
+                        }
+                    }
+                }
+
+                if visibleProviderCount == 0 {
+                    Text(L("No matching providers."))
                         .voxtText(.callout)
                         .foregroundStyle(theme.colors.textSecondary.color)
-                } else {
-                    ForEach(filteredConfiguredAccounts) { account in
-                        NavigationLink {
-                            if account.providerID == "codex" {
-                                CodexAccountDetailView(model: model, accountID: account.id)
-                            } else {
-                                ProviderAccountDetailView(
-                                    model: model,
-                                    existingAccount: account,
-                                    entry: model.catalogEntry(for: account)
-                                )
-                            }
-                        } label: {
-                            configuredAccountRow(account)
-                        }
-                        .accessibilityIdentifier("providers.configured.\(account.id)")
-                    }
-                    .onDelete { offsets in
-                        let items = filteredConfiguredAccounts
-                        for idx in offsets where items.indices.contains(idx) {
-                            model.removeProviderAccount(id: items[idx].id)
-                        }
-                    }
                 }
             } header: {
                 VoxtSectionHeader(
-                    filteredConfiguredAccounts.isEmpty
-                        ? L("Cloud")
-                        : "\(L("Cloud")) (\(filteredConfiguredAccounts.count))"
+                    visibleProviderCount == 0
+                        ? L("Providers")
+                        : "\(L("Providers")) (\(visibleProviderCount))"
                 )
                 .textCase(nil)
+            } footer: {
+                if model.isScopeLocked(.providers), let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
 
-            // 3. Single clear bottom action: + Add provider account
-            Section {
-                Button {
-                    VoxtHaptics.lightImpact()
-                    showingCatalogSheet = true
-                } label: {
-                    HStack(spacing: VoxtSpacing.sp2) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text(L("Add provider account"))
+            // Single clear bottom action: + Add provider account (hidden when locked by MDM)
+            if !model.isScopeLocked(.providers) {
+                Section {
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        showingCatalogSheet = true
+                    } label: {
+                        HStack(spacing: VoxtSpacing.sp2) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text(L("Add provider account"))
+                        }
                     }
+                    .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
+                    .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 2))
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("providers.add")
+                } footer: {
+                    Text(L("Add multiple accounts for the same provider (e.g. Personal / Work). Save a key once to share it across Speech and Language models."))
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                 }
-                .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
-                .listRowInsets(EdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 2))
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("providers.add")
-            } footer: {
-                Text(L("Add multiple accounts for the same provider (e.g. Personal / Work). Save a key once to share it across Speech and Language models."))
-                    .voxtText(.footnote)
-                    .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
         .voxtGroupedSurface()
@@ -196,12 +237,9 @@ struct ProvidersHubView: View {
             if expired {
                 VoxtBadge(L("Sign in again"))
             } else {
-                HStack(spacing: 6) {
-                    VoxtStatusDot(active: true)
-                    Text(modelCount == 1 ? L("1 model") : L("%d models", modelCount))
-                        .voxtText(.caption)
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                }
+                Text(modelCount == 1 ? L("1 model") : L("%d models", modelCount))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
             }
         }
         .padding(.vertical, 2)
@@ -230,6 +268,7 @@ struct ProviderCatalogSheet: View {
     @State private var search = ""
     @State private var selectedEntry: AIProviderEntry?
     @State private var showingCustom = false
+    @State private var confirmAddLocalANE = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
 
@@ -248,6 +287,12 @@ struct ProviderCatalogSheet: View {
         }
     }
 
+    private var showLocalANECatalogRow: Bool {
+        query.isEmpty
+            || "on-device ane local qwen offline neural engine 本机 离线 模型".contains(query)
+            || L("On-Device ANE").lowercased().contains(query)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -262,6 +307,43 @@ struct ProviderCatalogSheet: View {
                 }
 
                 Section {
+                    if showLocalANECatalogRow {
+                        let alreadyAdded = model.isLocalANEProviderActive
+                        Button {
+                            if alreadyAdded {
+                                dismiss()
+                            } else {
+                                confirmAddLocalANE = true
+                            }
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp3) {
+                                VoxtIconBadge("cpu", size: 32, cornerRadius: 8, bordered: true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(L("On-Device ANE"))
+                                        .voxtText(.body)
+                                        .foregroundStyle(theme.colors.textPrimary.color)
+                                    Text(LocalEngines.available ? L("Speech & Language, on-device") : L("Speech only, on-device"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                }
+                                Spacer()
+                                if alreadyAdded {
+                                    Text(L("Added"))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(theme.colors.textMuted.color)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("providers.available.localANE")
+                    }
+
                     ForEach(entries) { entry in
                         Button {
                             selectedEntry = entry
@@ -329,6 +411,16 @@ struct ProviderCatalogSheet: View {
                 AddProviderAccountSheet(model: model, preselectedEntry: nil, onSaved: { dismiss() })
                     .voxtThemed()
             }
+            .alert(L("Experimental feature"), isPresented: $confirmAddLocalANE) {
+                Button(L("Cancel"), role: .cancel) {}
+                Button(L("Continue")) {
+                    model.addLocalANEProvider()
+                    VoxtHaptics.success()
+                    dismiss()
+                }
+            } message: {
+                Text(L("On-Device ANE models are experimental. They use significantly more memory and battery and may warm up your iPhone."))
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -386,18 +478,15 @@ struct CodexAccountDetailView: View {
                         Text(verbatim: account.map(model.accountDisplayName) ?? entry.displayName)
                             .voxtText(.cardTitle)
                             .foregroundStyle(theme.colors.textPrimary.color)
-                        HStack(spacing: 6) {
-                            VoxtStatusDot(active: signedIn && !needsReconnect)
-                            Text(
-                                signedIn
-                                    ? (needsReconnect
-                                        ? L("Session expired")
-                                        : ((account?.email.isEmpty == false ? account?.email : nil) ?? L("Signed in")))
-                                    : L("Not signed in")
-                            )
-                            .voxtText(.caption)
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                        }
+                        Text(
+                            signedIn
+                                ? (needsReconnect
+                                    ? L("Session expired")
+                                    : ((account?.email.isEmpty == false ? account?.email : nil) ?? L("Signed in")))
+                                : L("Not signed in")
+                        )
+                        .voxtText(.caption)
+                        .foregroundStyle(theme.colors.textSecondary.color)
                     }
                     Spacer()
                 }
@@ -413,7 +502,7 @@ struct CodexAccountDetailView: View {
                         } label: {
                             HStack(spacing: VoxtSpacing.sp2) {
                                 if busy { ProgressView().controlSize(.small) }
-                                Text(L("Sign in with OpenAI"))
+                                Text(L("Sign in with ChatGPT"))
                             }
                         }
                         .buttonStyle(.voxt(.primary, size: .regular, fullWidth: true))
@@ -708,6 +797,9 @@ struct ProviderAccountDetailView: View {
     @State private var llmBaseURL = ""
     @State private var speechEndpoint = ""
     @State private var appID = ""
+    @State private var defaultModelID = ""
+    @State private var initialSavedModelID = ""
+    @State private var hasHydrated = false
     @State private var selectedRegion: AIProviderRegion = .defaultRegion()
     @State private var supportsSpeech = false
     @State private var supportsLanguage = true
@@ -720,10 +812,15 @@ struct ProviderAccountDetailView: View {
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var testing = false
+    @State private var discoveringModels = false
     @State private var confirmRemove = false
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
+
+    static func preferredAccountForHydration(live: ProviderAccount?, existing: ProviderAccount?) -> ProviderAccount? {
+        live ?? existing
+    }
 
     private var isCustom: Bool {
         (existingAccount?.providerID ?? entry?.id ?? "custom") == "custom"
@@ -754,6 +851,10 @@ struct ProviderAccountDetailView: View {
         return entry?.displayName ?? L("Custom (OpenAI-compatible)")
     }
 
+    private var providersLocked: Bool {
+        model.isScopeLocked(.providers)
+    }
+
     var body: some View {
         Form {
             Section {
@@ -782,6 +883,7 @@ struct ProviderAccountDetailView: View {
                     isCustom ? L("Name (e.g. Company Gateway)") : L("Account label (optional, e.g. Personal / Work)"),
                     text: $label
                 )
+                .disabled(providersLocked)
 
                 if supportsDualRegion {
                     Picker(L("Region"), selection: $selectedRegion) {
@@ -806,13 +908,24 @@ struct ProviderAccountDetailView: View {
                         .noAutoCap()
                         .autocorrectionDisabled()
                         .urlKeyboard()
+                        .disabled(providersLocked)
+                    if supportsLanguage {
+                        TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $defaultModelID)
+                            .noAutoCap()
+                            .autocorrectionDisabled()
+                            .disabled(providersLocked)
+                            .accessibilityIdentifier("provider.detail.modelID")
+                    }
                     Toggle(L("Language models"), isOn: $supportsLanguage)
+                        .disabled(providersLocked)
                     Toggle(L("Speech models"), isOn: $supportsSpeech)
+                        .disabled(providersLocked)
                     if supportsSpeech {
                         TextField(L("Speech endpoint (optional, defaults to Base URL)"), text: $speechEndpoint)
                             .noAutoCap()
                             .autocorrectionDisabled()
                             .urlKeyboard()
+                            .disabled(providersLocked)
                     }
                 }
 
@@ -855,9 +968,57 @@ struct ProviderAccountDetailView: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    SecureField(isCustom ? L("API key (optional)") : L("API key"), text: $apiKey)
+                    if isCustom && !providersLocked {
+                        VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                            Button {
+                                signInCustomOAuth()
+                            } label: {
+                                HStack(spacing: VoxtSpacing.sp2) {
+                                    if oauthBusy { ProgressView().controlSize(.small) }
+                                    Text(L("Sign in with OAuth"))
+                                }
+                            }
+                            .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                            .disabled(oauthBusy || llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("providers.custom.oauthSignIn")
+
+                            Text(L("Optional: auto-discovers OAuth 2.1 login and models if supported by your provider."))
+                                .voxtText(.caption)
+                                .foregroundStyle(theme.colors.textSecondary.color)
+
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showManualPaste.toggle()
+                                }
+                            } label: {
+                                Text(L("Having trouble? Paste sign-in link"))
+                                    .voxtText(.caption)
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showManualPaste {
+                                TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                    .noAutoCap()
+                                    .autocorrectionDisabled()
+                                Button(L("Complete sign-in")) {
+                                    completeCustomOAuthManual()
+                                }
+                                .buttonStyle(.voxt(.secondary, size: .compact))
+                                .disabled(oauthBusy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    SecureField(
+                        providersLocked
+                            ? L("Configured by your organization")
+                            : (isCustom ? L("API key (optional)") : L("API key")),
+                        text: $apiKey
+                    )
                         .noAutoCap()
                         .autocorrectionDisabled()
+                        .disabled(providersLocked)
                         .accessibilityIdentifier("provider.detail.apiKey")
                 } else {
                     Text(L("Runs locally — no API key required."))
@@ -892,7 +1053,7 @@ struct ProviderAccountDetailView: View {
                         save()
                     }
                     .buttonStyle(.voxt(.primary, size: .compact))
-                    .disabled(isCustom && llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(providersLocked || (isCustom && llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     .accessibilityIdentifier("provider.detail.save")
 
                     if liveAccount != nil {
@@ -961,6 +1122,22 @@ struct ProviderAccountDetailView: View {
                         )
                     }
                     .accessibilityIdentifier("providers.manageModels")
+
+                    if !providersLocked && (supportsLanguage || supportsSpeech) && entry?.isSignIn != true && !effectiveDiscoveryBaseURL(for: account).isEmpty {
+                        Button {
+                            discoverModels(for: account.id)
+                        } label: {
+                            HStack(spacing: VoxtSpacing.sp2) {
+                                if discoveringModels {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(discoveringModels ? L("Discovering models…") : L("Discover models"))
+                                    .foregroundStyle(theme.colors.textPrimary.color)
+                            }
+                        }
+                        .disabled(discoveringModels)
+                        .accessibilityIdentifier(isCustom ? "providers.custom.discoverModels" : "providers.discoverModels")
+                    }
                 } header: {
                     VoxtSectionHeader(L("Models"))
                         .textCase(nil)
@@ -971,7 +1148,7 @@ struct ProviderAccountDetailView: View {
                 }
 
                 Section {
-                    if let entry {
+                    if let entry, !providersLocked {
                         Button {
                             addAnotherEntry = entry
                         } label: {
@@ -987,6 +1164,13 @@ struct ProviderAccountDetailView: View {
                     Button(L("Remove provider"), role: .destructive) {
                         confirmRemove = true
                     }
+                    .disabled(providersLocked)
+                } footer: {
+                    if providersLocked, let notice = model.managedOrganizationNotice {
+                        Text(notice)
+                            .voxtText(.footnote)
+                            .foregroundStyle(theme.colors.textSecondary.color)
+                    }
                 }
             }
         }
@@ -996,34 +1180,52 @@ struct ProviderAccountDetailView: View {
         .hideTabBarOnPush()
         .onAppear {
             isHydrating = true
-            if let existing = existingAccount {
-                currentAccountID = existing.id
-                label = existing.label
-                llmBaseURL = existing.llmBaseURL
-                speechEndpoint = existing.speechEndpoint
-                appID = existing.appID
-                supportsSpeech = existing.supportsSpeech
-                supportsLanguage = existing.supportsLanguage
-                apiKey = model.accountKey(for: existing)
-                if AIProviderRegion.supportsDualRegion(providerID: existing.providerID) {
-                    selectedRegion = AIProviderRegion.inferredRegion(
-                        providerID: existing.providerID,
-                        llmBaseURL: existing.llmBaseURL,
-                        speechEndpoint: existing.speechEndpoint
-                    )
-                }
-            } else if let entry {
-                supportsSpeech = entry.speechPresetID != nil
-                supportsLanguage = entry.llmPresetID != nil
-                // Multi-account fix: only prefill the legacy default key when adding the FIRST account.
-                apiKey = model.isProviderConfigured(entry) ? "" : model.providerKey(for: entry)
-                if AIProviderRegion.supportsDualRegion(providerID: entry.id) {
-                    let region = AIProviderRegion.defaultRegion()
-                    selectedRegion = region
-                    if let ep = AIProviderRegion.endpoints(for: entry.id, region: region) {
-                        llmBaseURL = ep.llmBaseURL
-                        speechEndpoint = ep.speechEndpoint ?? ""
+            let sourceAccount = Self.preferredAccountForHydration(live: liveAccount, existing: existingAccount)
+            if !hasHydrated {
+                if let existing = sourceAccount {
+                    currentAccountID = existing.id
+                    label = existing.label
+                    llmBaseURL = existing.llmBaseURL
+                    speechEndpoint = existing.speechEndpoint
+                    appID = existing.appID
+                    supportsSpeech = existing.supportsSpeech
+                    supportsLanguage = existing.supportsLanguage
+                    apiKey = providersLocked ? "" : model.accountKey(for: existing)
+                    if existing.providerID == "custom" {
+                        let resolvedModel = model.resolvedTestLanguageModelID(for: existing)
+                        defaultModelID = resolvedModel
+                        initialSavedModelID = resolvedModel
                     }
+                    if AIProviderRegion.supportsDualRegion(providerID: existing.providerID) {
+                        selectedRegion = AIProviderRegion.inferredRegion(
+                            providerID: existing.providerID,
+                            llmBaseURL: existing.llmBaseURL,
+                            speechEndpoint: existing.speechEndpoint
+                        )
+                    }
+                } else if let entry {
+                    supportsSpeech = entry.speechPresetID != nil
+                    supportsLanguage = entry.llmPresetID != nil
+                    // Multi-account fix: only prefill the legacy default key when adding the FIRST account.
+                    apiKey = model.isProviderConfigured(entry) ? "" : model.providerKey(for: entry)
+                    if AIProviderRegion.supportsDualRegion(providerID: entry.id) {
+                        let region = AIProviderRegion.defaultRegion()
+                        selectedRegion = region
+                        if let ep = AIProviderRegion.endpoints(for: entry.id, region: region) {
+                            llmBaseURL = ep.llmBaseURL
+                            speechEndpoint = ep.speechEndpoint ?? ""
+                        }
+                    }
+                }
+                hasHydrated = true
+            } else if let fresh = liveAccount, fresh.providerID == "custom" {
+                // Returning from Manage models: refresh model only if draft is empty or no longer enabled,
+                // without clobbering unsaved edits to URL, label, or API key.
+                let draftModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if draftModel.isEmpty || (!fresh.enabledModels.isEmpty && !fresh.enabledModels.contains(draftModel)) {
+                    let resolvedModel = model.resolvedTestLanguageModelID(for: fresh)
+                    defaultModelID = resolvedModel
+                    initialSavedModelID = resolvedModel
                 }
             }
             Task { @MainActor in
@@ -1073,6 +1275,11 @@ struct ProviderAccountDetailView: View {
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
+                let cleanModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if isCustom, supportsLanguage, !cleanModel.isEmpty {
+                    model.setCustomPrimaryModelID(cleanModel, for: existing.id, replacing: initialSavedModelID)
+                    initialSavedModelID = cleanModel
+                }
                 statusIsError = false
                 statusMessage = entry?.keyOptional == true ? L("Saved.") : L("Saved to Keychain.")
             }
@@ -1107,6 +1314,11 @@ struct ProviderAccountDetailView: View {
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
+                let cleanModel = defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if supportsLanguage, !cleanModel.isEmpty {
+                    model.setCustomPrimaryModelID(cleanModel, for: created.id)
+                    initialSavedModelID = cleanModel
+                }
                 statusIsError = false
                 statusMessage = L("Saved to Keychain.")
             }
@@ -1134,6 +1346,122 @@ struct ProviderAccountDetailView: View {
                     statusIsError = false
                     statusMessage = L("Signed in to OpenRouter.")
                 }
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func effectiveDiscoveryBaseURL(for account: ProviderAccount) -> String {
+        let draftLLM = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draftSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let override = !draftLLM.isEmpty ? draftLLM : (!draftSpeech.isEmpty ? draftSpeech : nil)
+        return model.discoveryBaseURL(for: account, override: override)
+    }
+
+    private func discoverModels(for accountID: String) {
+        discoveringModels = true
+        statusMessage = nil
+        let cleanLLM = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let override = !cleanLLM.isEmpty ? cleanLLM : (!cleanSpeech.isEmpty ? cleanSpeech : nil)
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { discoveringModels = false }
+            do {
+                let found = try await model.discoverModelsForAccount(
+                    accountID: accountID,
+                    baseURLOverride: override,
+                    tokenOverride: cleanKey.isEmpty ? nil : cleanKey
+                )
+                statusIsError = false
+                statusMessage = L("Found %d models", found.count)
+                if let acct = model.configuredProviderAccounts.first(where: { $0.id == accountID }),
+                   isCustom,
+                   defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let resolved = model.resolvedTestLanguageModelID(for: acct)
+                    if !resolved.isEmpty {
+                        defaultModelID = resolved
+                        initialSavedModelID = resolved
+                    }
+                }
+            } catch {
+                statusIsError = true
+                statusMessage = VoxtErrorDisplay.message(for: error)
+            }
+        }
+    }
+
+    private func signInCustomOAuth() {
+        oauthBusy = true
+        statusMessage = nil
+        let targetID = liveAccount?.id
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBase = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { oauthBusy = false }
+            do {
+                let res = try await model.startCustomProviderOAuthSignIn(
+                    targetAccountID: targetID,
+                    label: cleanLabel,
+                    baseURL: cleanBase,
+                    speechEndpoint: cleanSpeech,
+                    supportsSpeech: supportsSpeech,
+                    supportsLanguage: supportsLanguage
+                )
+                currentAccountID = res.account.id
+                apiKey = model.accountKey(for: res.account)
+                let resolved = model.resolvedTestLanguageModelID(for: res.account)
+                if !resolved.isEmpty {
+                    defaultModelID = resolved
+                    initialSavedModelID = resolved
+                }
+                statusIsError = false
+                statusMessage = L("Found %d models", res.discoveredModels.count)
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    statusIsError = true
+                    statusMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func completeCustomOAuthManual() {
+        oauthBusy = true
+        statusMessage = nil
+        let raw = manualCallback
+        let targetID = liveAccount?.id
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBase = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSpeech = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { oauthBusy = false }
+            do {
+                let res = try await model.completeCustomProviderOAuthManual(
+                    input: raw,
+                    targetAccountID: targetID,
+                    label: cleanLabel,
+                    baseURL: cleanBase,
+                    speechEndpoint: cleanSpeech,
+                    supportsSpeech: supportsSpeech,
+                    supportsLanguage: supportsLanguage
+                )
+                currentAccountID = res.account.id
+                apiKey = model.accountKey(for: res.account)
+                manualCallback = ""
+                showManualPaste = false
+                let resolved = model.resolvedTestLanguageModelID(for: res.account)
+                if !resolved.isEmpty {
+                    defaultModelID = resolved
+                    initialSavedModelID = resolved
+                }
+                statusIsError = false
+                statusMessage = L("Found %d models", res.discoveredModels.count)
             } catch {
                 if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
                     statusIsError = true
@@ -1181,41 +1509,67 @@ struct ProviderAccountDetailView: View {
         testing = true
         statusMessage = nil
         defer { testing = false }
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            if account.supportsLanguage, let llmSlot = model.llmSlotID(for: account) {
-                let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
-                let savedModel = model.settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model ?? ""
-                let res = try await model.core.testProvider(
-                    CoreProvider(
-                        preset: canonical,
-                        baseURL: llmBaseURL.isEmpty ? nil : llmBaseURL,
-                        model: savedModel.isEmpty ? nil : savedModel,
-                        key: key.isEmpty ? nil : key
-                    )
-                )
-                model.persistRotatedLanguageModelKey(res.rotatedKey, preset: llmSlot)
-                statusIsError = false
-                statusMessage = L("Connected (%d ms)", res.latencyMillis)
-            } else if account.supportsSpeech, let speechSlot = model.speechSlotID(for: account) {
-                let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-                let savedModel = model.settings.savedSpeechServices.first(where: { $0.id == speechSlot })?.model ?? ""
-                let res = try await model.core.testSpeech(
-                    SpeechProvider(
-                        preset: canonical,
-                        endpoint: speechEndpoint.isEmpty ? nil : speechEndpoint,
-                        model: savedModel.isEmpty ? nil : savedModel,
-                        key: key.isEmpty ? nil : key,
-                        appID: appID.isEmpty ? nil : appID
-                    )
-                )
-                statusIsError = false
-                statusMessage = L("Connected (%d ms)", res.latencyMillis)
+        let draftKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = (providersLocked && draftKey.isEmpty) ? model.accountKey(for: account) : draftKey
+        let cleanLLMURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSpeechURL = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAppID = appID.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var languageOutcome: Result<(result: TestResult, switchedModel: String?), Error>?
+        if supportsLanguage, let llmSlot = model.llmSlotID(for: account) ?? (isCustom ? account.id : nil) {
+            let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+            let testModel = model.resolvedTestLanguageModelID(
+                for: account,
+                preferredModel: isCustom ? defaultModelID : nil
+            )
+            if isCustom && testModel.isEmpty {
+                statusIsError = true
+                statusMessage = L("Enter a model ID or add one in Manage models.")
+                return
             }
-        } catch {
-            statusIsError = true
-            statusMessage = VoxtErrorDisplay.message(for: error)
+            do {
+                let outcome = try await model.testLanguageProviderWithModelFallback(
+                    preset: canonical,
+                    baseURL: cleanLLMURL.isEmpty ? nil : cleanLLMURL,
+                    model: testModel.isEmpty ? nil : testModel,
+                    key: key.isEmpty ? nil : key,
+                    accountID: account.id,
+                    allowAutoSwitch: false
+                )
+                model.persistRotatedLanguageModelKey(outcome.result.rotatedKey, preset: llmSlot)
+                if let switched = outcome.switchedModel, isCustom {
+                    defaultModelID = switched
+                    initialSavedModelID = switched
+                }
+                languageOutcome = .success(outcome)
+            } catch {
+                languageOutcome = .failure(error)
+            }
         }
+
+        var speechOutcome: Result<(result: TestResult, switchedModel: String?), Error>?
+        if supportsSpeech, let speechSlot = model.speechSlotID(for: account) ?? (isCustom ? account.id : nil) {
+            let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+            let testModel = model.resolvedTestSpeechModelID(for: account)
+            do {
+                let outcome = try await model.testSpeechProviderWithModelFallback(
+                    preset: canonical,
+                    endpoint: cleanSpeechURL.isEmpty ? nil : cleanSpeechURL,
+                    model: testModel.isEmpty ? nil : testModel,
+                    key: key.isEmpty ? nil : key,
+                    appID: cleanAppID.isEmpty ? nil : cleanAppID,
+                    accountID: account.id,
+                    allowAutoSwitch: false
+                )
+                speechOutcome = .success(outcome)
+            } catch {
+                speechOutcome = .failure(error)
+            }
+        }
+
+        let evaluated = AppModel.evaluateDualConnectionTest(languageResult: languageOutcome, speechResult: speechOutcome)
+        statusIsError = evaluated.isError
+        statusMessage = evaluated.message
     }
 }
 
@@ -1232,6 +1586,7 @@ struct AddProviderAccountSheet: View {
     @State private var baseURL = ""
     @State private var speechEndpoint = ""
     @State private var appID = ""
+    @State private var modelID = ""
     @State private var selectedRegion: AIProviderRegion = .defaultRegion()
     @State private var supportsLanguage = true
     @State private var supportsSpeech = false
@@ -1241,6 +1596,10 @@ struct AddProviderAccountSheet: View {
     @State private var manualCallback = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voxtTheme) private var theme
+
+    static func preferredAccountForHydration(live: ProviderAccount?, existing: ProviderAccount?) -> ProviderAccount? {
+        live ?? existing
+    }
 
     private var isCustom: Bool { selectedProviderID == "custom" }
     private var isCodex: Bool { selectedProviderID == "codex" }
@@ -1260,7 +1619,9 @@ struct AddProviderAccountSheet: View {
                     Section {
                         Picker(L("Provider"), selection: $selectedProviderID) {
                             Text(L("Custom (OpenAI-compatible)")).tag("custom")
-                            Text(verbatim: AIProviderCatalog.codexSignIn.displayName).tag("codex")
+                            if AppReleasePolicy.allowsUnofficialCodexSignIn {
+                                Text(verbatim: AIProviderCatalog.codexSignIn.displayName).tag("codex")
+                            }
                             ForEach(AIProviderCatalog.apiProviders) { entry in
                                 Text(verbatim: entry.displayName).tag(entry.id)
                             }
@@ -1301,6 +1662,11 @@ struct AddProviderAccountSheet: View {
                                 .urlKeyboard()
                         }
                         if isCustom {
+                            if supportsLanguage {
+                                TextField(L("Model ID (e.g. gpt-4.1-mini)"), text: $modelID)
+                                    .noAutoCap()
+                                    .autocorrectionDisabled()
+                            }
                             Toggle(L("Language models"), isOn: $supportsLanguage)
                             Toggle(L("Speech models"), isOn: $supportsSpeech)
                             if supportsSpeech {
@@ -1347,6 +1713,48 @@ struct AddProviderAccountSheet: View {
                                             .autocorrectionDisabled()
                                         Button(L("Complete sign-in")) {
                                             completeOpenRouterSheetManual()
+                                        }
+                                        .buttonStyle(.voxt(.secondary, size: .compact))
+                                        .disabled(busy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            if isCustom {
+                                VStack(alignment: .leading, spacing: VoxtSpacing.sp2) {
+                                    Button {
+                                        signInCustomOAuthSheet()
+                                    } label: {
+                                        HStack(spacing: VoxtSpacing.sp2) {
+                                            if busy { ProgressView().controlSize(.small) }
+                                            Text(L("Sign in with OAuth"))
+                                        }
+                                    }
+                                    .buttonStyle(.voxt(.secondary, size: .regular, fullWidth: true))
+                                    .disabled(busy || baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    .accessibilityIdentifier("providers.custom.oauthSignIn")
+
+                                    Text(L("Optional: auto-discovers OAuth 2.1 login and models if supported by your provider."))
+                                        .voxtText(.caption)
+                                        .foregroundStyle(theme.colors.textSecondary.color)
+
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            showManualPaste.toggle()
+                                        }
+                                    } label: {
+                                        Text(L("Having trouble? Paste sign-in link"))
+                                            .voxtText(.caption)
+                                            .foregroundStyle(theme.colors.textSecondary.color)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if showManualPaste {
+                                        TextField(L("Paste callback URL or code"), text: $manualCallback)
+                                            .noAutoCap()
+                                            .autocorrectionDisabled()
+                                        Button(L("Complete sign-in")) {
+                                            completeCustomOAuthSheetManual()
                                         }
                                         .buttonStyle(.voxt(.secondary, size: .compact))
                                         .disabled(busy || manualCallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1442,7 +1850,7 @@ struct AddProviderAccountSheet: View {
             return
         }
         if isCustom {
-            let (_, err) = model.createCustomOpenAICompatibleAccount(
+            let (created, err) = model.createCustomOpenAICompatibleAccount(
                 label: label,
                 llmBaseURL: baseURL,
                 speechEndpoint: speechEndpoint,
@@ -1454,12 +1862,18 @@ struct AddProviderAccountSheet: View {
                 errorMessage = L("Couldn't save key (%d).", Int(err))
                 return
             }
+            let cleanModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if supportsLanguage, !cleanModel.isEmpty {
+                model.setCustomPrimaryModelID(cleanModel, for: created.id)
+            }
+            let createdID = created.id
+            Task { _ = try? await model.discoverModelsForAccount(accountID: createdID, forceRefresh: false) }
             dismiss()
             onSaved?()
             return
         }
         if let entry = selectedEntry {
-            let (_, err) = model.createProviderAccount(
+            let (created, err) = model.createProviderAccount(
                 for: entry,
                 label: label,
                 apiKey: apiKey,
@@ -1470,6 +1884,10 @@ struct AddProviderAccountSheet: View {
             if let err {
                 errorMessage = L("Couldn't save key (%d).", Int(err))
                 return
+            }
+            if entry.id != "codex" {
+                let createdID = created.id
+                Task { _ = try? await model.discoverModelsForAccount(accountID: createdID, forceRefresh: false) }
             }
             dismiss()
             onSaved?()
@@ -1505,6 +1923,58 @@ struct AddProviderAccountSheet: View {
             defer { busy = false }
             do {
                 _ = try await model.exchangeOpenRouterCallback(raw, targetAccountID: nil, label: label)
+                dismiss()
+                onSaved?()
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    errorMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func signInCustomOAuthSheet() {
+        busy = true
+        errorMessage = nil
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.startCustomProviderOAuthSignIn(
+                    targetAccountID: nil,
+                    label: label,
+                    baseURL: cleanBase,
+                    speechEndpoint: speechEndpoint,
+                    supportsSpeech: supportsSpeech,
+                    supportsLanguage: supportsLanguage
+                )
+                dismiss()
+                onSaved?()
+            } catch {
+                if !((error as? CoreError)?.code == CoreError.cancelled || error is CancellationError) {
+                    errorMessage = VoxtErrorDisplay.message(for: error)
+                }
+            }
+        }
+    }
+
+    private func completeCustomOAuthSheetManual() {
+        busy = true
+        errorMessage = nil
+        let raw = manualCallback
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { busy = false }
+            do {
+                _ = try await model.completeCustomProviderOAuthManual(
+                    input: raw,
+                    targetAccountID: nil,
+                    label: label,
+                    baseURL: cleanBase,
+                    speechEndpoint: speechEndpoint,
+                    supportsSpeech: supportsSpeech,
+                    supportsLanguage: supportsLanguage
+                )
                 dismiss()
                 onSaved?()
             } catch {

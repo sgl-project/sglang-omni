@@ -2,7 +2,10 @@ package aliyun
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +57,9 @@ type stream struct {
 	readerDone chan struct{}
 	closeOnce  sync.Once
 
+	textMu     sync.Mutex
+	latestText string
+
 	rechunk    asr.Rechunk // Send's goroutine only
 	sent       atomic.Int64
 	finishing  atomic.Bool
@@ -61,6 +67,14 @@ type stream struct {
 	timedOut   atomic.Bool
 	timerMu    sync.Mutex
 	timer      *time.Timer
+}
+
+var _ asr.Salvager = (*stream)(nil)
+
+func (s *stream) Salvage() string {
+	s.textMu.Lock()
+	defer s.textMu.Unlock()
+	return strings.TrimSpace(s.latestText)
 }
 
 func open(ctx context.Context, c *Client, h http.Header, p protocol, req asr.StreamRequest) (*stream, error) {
@@ -79,6 +93,20 @@ func open(ctx context.Context, c *Client, h http.Header, p protocol, req asr.Str
 	go s.read()
 	for _, m := range p.start() {
 		if err := conn.Write(ctx, websocket.MessageText, m); err != nil {
+			// Prefer a structured server error frame (e.g. bare DashScope InvalidParameter)
+			// over the secondary write failure when s.read() or the peer closed the socket.
+			wait := time.NewTimer(250 * time.Millisecond)
+			select {
+			case serr := <-s.startc:
+				wait.Stop()
+				if serr != nil {
+					s.Close()
+					return nil, serr
+				}
+			case <-wait.C:
+			case <-ctx.Done():
+				wait.Stop()
+			}
 			e := asr.WSError(ctx, ID, err)
 			s.Close()
 			return nil, e
@@ -120,6 +148,14 @@ func (s *stream) read() {
 	for {
 		typ, data, err := s.conn.Read(s.ctx)
 		if err != nil {
+			if started && s.finishing.Load() && !s.timedOut.Load() && s.ctx.Err() == nil && isGracefulTrailingClose(err) {
+				if text := strings.TrimSpace(s.p.current()); text != "" {
+					s.stopTimer()
+					s.emitFinal(text)
+					s.conn.CloseNow()
+					return
+				}
+			}
 			fail(s.readError(err))
 			return
 		}
@@ -141,6 +177,9 @@ func (s *stream) read() {
 		case stepText:
 			if t := s.p.current(); started && t != last {
 				last = t
+				s.textMu.Lock()
+				s.latestText = t
+				s.textMu.Unlock()
 				if !s.emit(asr.Event{Kind: asr.EventPartial, Text: t}) {
 					return
 				}
@@ -151,23 +190,37 @@ func (s *stream) read() {
 				return
 			}
 			s.stopTimer()
-			text := s.p.current()
-			r := asr.Result{
-				Text:     text,
-				Lang:     s.p.language(),
-				Duration: time.Duration(s.sent.Load()/2) * time.Second / time.Duration(s.rate),
-				Model:    s.model,
-			}
-			if at := s.finishedAt.Load(); at != 0 {
-				r.Latency = time.Since(time.Unix(0, at))
-			}
-			s.emit(asr.Event{Kind: asr.EventFinal, Text: text, Result: r})
+			s.emitFinal(s.p.current())
 			// Not Close: its handshake would hold the session's Close, and
 			// the text's insertion, until the service answers it.
 			s.conn.CloseNow()
 			return
 		}
 	}
+}
+
+func (s *stream) emitFinal(text string) {
+	r := asr.Result{
+		Text:     text,
+		Lang:     s.p.language(),
+		Duration: time.Duration(s.sent.Load()/2) * time.Second / time.Duration(s.rate),
+		Model:    s.model,
+	}
+	if at := s.finishedAt.Load(); at != 0 {
+		r.Latency = time.Since(time.Unix(0, at))
+	}
+	s.emit(asr.Event{Kind: asr.EventFinal, Text: text, Result: r})
+}
+
+func isGracefulTrailingClose(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var ce websocket.CloseError
+	if errors.As(err, &ce) {
+		return ce.Code == websocket.StatusNormalClosure || ce.Code == websocket.StatusGoingAway
+	}
+	return false
 }
 
 // emit sends ev unless the stream was closed; it reports whether it did.

@@ -94,6 +94,7 @@ extension SessionProblem {
         case .noSource: return L("Type or paste the text first.")
         case .other(let detail): return detail
         case .localModels(let p): return p.message
+        case .noStorage(let model, let bytes): return PackageProblem.message(model, lacks: bytes)
         case .cleanupSkipped(let s): return s.message
         }
     }
@@ -102,6 +103,13 @@ extension SessionProblem {
 extension SessionProblem {
     /// H4: its message already says what was kept.
     var isCleanupSkip: Bool { if case .cleanupSkipped = self { true } else { false } }
+    /// The notice under a result that is not the language model's.
+    var keptMessage: String { isCleanupSkip ? message : L("Kept as recognised: %@", message) }
+}
+
+extension HistoryEntry {
+    /// H4: the reason in place of the core's raw warning ("piece 1 of 1 …"); nil when the result is the full one.
+    var keptMessage: String? { cleanupSkip?.message ?? (warning.isEmpty ? nil : VoxtErrorDisplay.message(for: warning)) }
 }
 
 extension CleanupSkip {
@@ -136,6 +144,11 @@ extension PackageProblem {
         case .loadFailed: L("The models could not be loaded. Try again; if it keeps failing, copy the models again.")
         case .noSpace: L("Not enough free storage to prepare the speech model. Free up space, then try again.")
         }
+    }
+
+    static func message(_ why: String) -> String { shortage(why).map { message($0.model, lacks: $0.bytes) } ?? PackageProblem(why).message }
+    static func message(_ model: String, lacks bytes: Int64) -> String {
+        L("Not enough free storage to prepare %@. Free up %@ more, then try again.", model, LocalSetup.bytes(bytes))
     }
 
     /// A model's row on the settings page.
@@ -220,12 +233,69 @@ public enum VoxtErrorDisplay {
     }
 
     public static func message(for raw: String) -> String {
+        if PackageProblem.shortage(raw) != nil { return PackageProblem.message(raw) }
         let lower = raw.lowercased()
         if lower.contains("llm.sign_in")
             || lower.contains("sign-in expired")
             || lower.contains("invalid oauth session")
             || lower.contains("oauth refresh failed") {
             return L("Provider sign-in expired or missing. Sign in again in Settings → Providers.")
+        }
+        if lower.contains("llm.model_not_found") {
+            let modelName = extractGoParam("model", from: raw)
+            let cleanDetail = cleanLLMErrorDetail(extractGoParam("detail", from: raw))
+            if let modelName, !modelName.isEmpty {
+                if let cleanDetail, !cleanDetail.isEmpty {
+                    return L("Model \"%@\" is unavailable: %@", modelName, cleanDetail)
+                }
+                return L("Model \"%@\" is not available for this account. Choose another model in Settings → Providers.", modelName)
+            }
+            return L("This model is not available for your account. Choose another model in Settings → Providers.")
+        }
+        if lower.contains("llm.auth") {
+            return L("API key was rejected. Check your key in Settings → Providers.")
+        }
+        if lower.contains("llm.rate_limited") {
+            return L("Rate limit reached. Try again in a moment.")
+        }
+        if lower.contains("llm.overloaded") {
+            return L("The model service is temporarily overloaded. Try again shortly.")
+        }
+        if lower.contains("llm.timeout") {
+            return L("The model service timed out. Check your connection and try again.")
+        }
+        if lower.contains("llm.network") {
+            return L("Could not reach the model service. Check your connection and try again.")
+        }
+        if lower.contains("llm.server") {
+            return L("The model service returned a server error. Try again shortly.")
+        }
+        if lower.contains("llm.bad_request") {
+            if let cleanDetail = cleanLLMErrorDetail(extractGoParam("detail", from: raw)), !cleanDetail.isEmpty {
+                return cleanDetail
+            }
+            return L("The model service rejected this request. Check the model and settings in Settings → Providers.")
+        }
+        if lower.hasPrefix("asr "), let colon = lower.range(of: ": ") {
+            let after = lower[colon.upperBound...]
+            if after.hasPrefix("auth") {
+                return L("API key was rejected. Check your key in Settings → Providers.")
+            }
+            if after.hasPrefix("quota") {
+                return L("Rate limit reached. Try again in a moment.")
+            }
+            if after.hasPrefix("timeout") {
+                return L("The model service timed out. Check your connection and try again.")
+            }
+            if after.hasPrefix("network") {
+                return L("Could not reach the model service. Check your connection and try again.")
+            }
+            if after.hasPrefix("server") {
+                return L("The model service returned a server error. Try again shortly.")
+            }
+            if after.hasPrefix("config"), after.contains("(status 404)") || after.contains("model") {
+                return L("This model is not available for your account. Choose another model in Settings → Providers.")
+            }
         }
         if lower.contains("recording interrupted") && lower.contains("retry") {
             return L("Recording interrupted — audio is saved. Tap below to continue.")
@@ -252,7 +322,7 @@ public enum VoxtErrorDisplay {
             return L("Qwen3-ASR 1.7B is not downloaded yet. Open Settings → Speech models to download it.")
         }
         if lower.contains("qwen3-asr") && (lower.contains("requires ios 27") || lower.contains("core ai")) {
-            return L("Qwen3-ASR 1.7B requires iOS 27+ with Apple Core AI.")
+            return L("Qwen3-ASR 1.7B requires iOS 27+.")
         }
         if lower.contains("exceeded ane kv capacity") {
             return L("Audio segment was too long for the on-device neural model. Try a shorter clip or a remote speech model.")
@@ -276,6 +346,81 @@ public enum VoxtErrorDisplay {
             return L("Enter the API address in Settings → Language models.")
         }
         return raw
+    }
+
+    private static func extractGoParam(_ name: String, from raw: String) -> String? {
+        let marker = "\(name)=\""
+        guard let start = raw.range(of: marker) else { return nil }
+        var idx = start.upperBound
+        var result = ""
+        var escaped = false
+        while idx < raw.endIndex {
+            let ch = raw[idx]
+            if escaped {
+                switch ch {
+                case "\"": result.append("\"")
+                case "\\": result.append("\\")
+                case "n": result.append(" ")
+                case "t": result.append(" ")
+                default: result.append(ch)
+                }
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "\"" {
+                break
+            } else {
+                result.append(ch)
+            }
+            idx = raw.index(after: idx)
+        }
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func cleanLLMErrorDetail(_ rawDetail: String?) -> String? {
+        guard let rawDetail else { return nil }
+        var text = rawDetail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        // Unwrap nested JSON error message when upstream returned an array/object payload.
+        if text.contains("{") || text.contains("[") {
+            if let data = text.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                if let msg = findNestedErrorMessage(in: obj) {
+                    text = msg
+                }
+            } else if let regex = try? NSRegularExpression(pattern: #""message"\s*:\s*"([^"]+)""#),
+                      let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
+                      let r = Range(match.range(at: 1), in: text) {
+                text = String(text[r])
+            } else {
+                return nil
+            }
+        }
+        // Collapse whitespace and strip noisy Interactions API recommendation suffix.
+        text = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        if let recRange = text.range(of: " We recommend you to use the Interactions API", options: .caseInsensitive) {
+            text = String(text[..<recRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if text.count > 220 {
+            let end = text.index(text.startIndex, offsetBy: 220)
+            text = String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return text.isEmpty ? nil : text
+    }
+
+    private static func findNestedErrorMessage(in obj: Any) -> String? {
+        if let dict = obj as? [String: Any] {
+            if let msg = dict["message"] as? String, !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return msg
+            }
+            if let err = dict["error"] {
+                return findNestedErrorMessage(in: err)
+            }
+        } else if let arr = obj as? [Any], let first = arr.first {
+            return findNestedErrorMessage(in: first)
+        }
+        return nil
     }
 }
 

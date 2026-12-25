@@ -172,6 +172,7 @@ struct SyncAndBackupSettings: View {
                         subtitleLineLimit: nil
                     )
                 }
+                .disabled(model.isScopeLocked(.iCloudSync))
                 .accessibilityIdentifier("settings.icloudSync")
 
                 if let syncProvider = model.syncProvider {
@@ -186,7 +187,7 @@ struct SyncAndBackupSettings: View {
                         VoxtSettingRow(
                             title: L("Desktop sync"),
                             subtitle: syncProvider.displayName,
-                            statusActive: syncActive
+                            value: syncActive ? L("Active") : nil
                         )
                         Button(model.syncStatus == .syncing ? L("Syncing…") : L("Sync now")) {
                             Task { await model.syncWithDesktop() }
@@ -203,6 +204,12 @@ struct SyncAndBackupSettings: View {
             } header: {
                 VoxtSectionHeader(L("Cloud sync"))
                     .textCase(nil)
+            } footer: {
+                if model.isScopeLocked(.iCloudSync), let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
 
             Section {
@@ -226,7 +233,7 @@ struct SyncAndBackupSettings: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(model.readingLibrary)
+                .disabled(model.readingLibrary || model.isScopeLocked(.importExport))
                 .accessibilityIdentifier("settings.library.import")
 
                 Button {
@@ -252,7 +259,7 @@ struct SyncAndBackupSettings: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(model.exportingLibrary)
+                .disabled(model.exportingLibrary || model.isScopeLocked(.importExport))
                 .accessibilityIdentifier("settings.library.export")
 
                 Toggle(isOn: $includeExportKeys) {
@@ -262,7 +269,7 @@ struct SyncAndBackupSettings: View {
                         subtitleLineLimit: nil
                     )
                 }
-                .disabled(model.exportingLibrary)
+                .disabled(model.exportingLibrary || model.isScopeLocked(.importExport) || model.isScopeLocked(.providers))
                 .accessibilityIdentifier("settings.library.keys")
 
                 if includeExportKeys {
@@ -285,6 +292,13 @@ struct SyncAndBackupSettings: View {
             } header: {
                 VoxtSectionHeader(L("Transfer settings"))
                     .textCase(nil)
+            } footer: {
+                if (model.isScopeLocked(.iCloudSync) || model.isScopeLocked(.importExport) || model.isScopeLocked(.providers)),
+                   let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
 
             Section {
@@ -302,7 +316,14 @@ struct SyncAndBackupSettings: View {
                     )
                     .contentShape(Rectangle())
                 }
+                .disabled(model.isScopeLocked(.resetData))
                 .accessibilityIdentifier("settings.resetAllData")
+            } footer: {
+                if model.isScopeLocked(.resetData), let notice = model.managedOrganizationNotice {
+                    Text(notice)
+                        .voxtText(.footnote)
+                        .foregroundStyle(theme.colors.textSecondary.color)
+                }
             }
         }
         .voxtGroupedSurface()

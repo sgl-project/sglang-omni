@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
@@ -210,5 +211,86 @@ func TestTaskPanelStopControl(t *testing.T) {
 	frames(r.tt)
 	if len(run.did) != 1 || run.did[0] != "stop" || !r.a.panel.open {
 		t.Fatalf("expected one stop on the open card, got %v", run.did)
+	}
+}
+
+func TestTaskPanelResizeAfterClickFrame(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	item := r.begin("find the date")
+	answer(a, item, "12 December")
+	frames(r.tt)
+	for _, label := range []string{"Result ready", "Close"} {
+		open, frame := a.panel.open, a.panelFrame()
+		var pending []func()
+		a.postQueue = func(f func()) { pending = append(pending, f) }
+		click(t, r.tt, label)
+		a.postQueue = nil
+		if a.panel.open != open || a.panelFrame() != frame {
+			t.Fatalf("%s resized the window while drawing the old content", label)
+		}
+		for _, f := range pending {
+			f()
+		}
+		frames(r.tt)
+		if a.panel.open == open || a.panelFrame() == frame || a.panel.current != item.id {
+			t.Fatalf("%s did not switch the same task after the frame", label)
+		}
+	}
+}
+
+func TestTaskPanelDragRegions(t *testing.T) {
+	for _, region := range []string{"status", "body", "footer", "active tab", "other tab", "selectable reply"} {
+		t.Run(region, func(t *testing.T) {
+			r := newPanelRig(t)
+			a := r.a
+			a.panel.win.area = mygo.Rectangle{Width: 1500, Height: 1000}
+			first, second := r.begin("first report"), r.begin("second report")
+			answer(a, second, "Some selectable words.")
+			a.panelShowTask(second.id)
+			frames(r.tt)
+			center := func(text string) (float32, float32) {
+				b, ok := r.tt.Find(text)
+				if !ok {
+					t.Fatalf("missing %q in %v", text, r.tt.Texts())
+				}
+				return b.X + b.W/2, b.Y + b.H/2
+			}
+			x, y := center("Result ready")
+			switch region {
+			case "body":
+				x, y = 128, y+35
+			case "footer":
+				_, y = center("Record")
+				x = 222
+			case "active tab":
+				x, y = center("2 second report")
+			case "other tab":
+				x, y = center("1 first report")
+			case "selectable reply":
+				x, y = center("Some selectable words.")
+			}
+			before := a.panelFrame()
+			r.tt.Press(x, y)
+			frames(r.tt)
+			r.tt.Move(x+12, y-4)
+			frames(r.tt)
+			r.tt.Release(x+12, y-4)
+			frames(r.tt)
+			want := before
+			if region != "selectable reply" {
+				want.X += 12
+				want.Y -= 4
+			}
+			if got := a.panelFrame(); got != want || !a.panel.open || a.panel.current != second.id {
+				t.Fatalf("drag at %v,%v: got %v want %v, task changed=%v", x, y, got, want, a.panel.current != second.id)
+			}
+			if region == "other tab" {
+				click(t, r.tt, "1 first report")
+				if a.panel.current != first.id {
+					t.Fatal("click did not switch tabs")
+				}
+			}
+		})
 	}
 }

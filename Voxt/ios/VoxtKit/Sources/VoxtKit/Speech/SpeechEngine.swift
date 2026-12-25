@@ -365,8 +365,138 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
     }
 }
 
+/// Preserves pre-pause clauses when Apple's on-device `SFSpeechRecognizer` resets
+/// its rolling hypothesis buffer mid-sentence (emitting a new clause with `isFinal == false`).
+/// Also deduplicates if Apple later restores the full combined transcript prefix.
+internal struct AppleSpeechTranscriptAccumulator: Sendable {
+    var language: String?
+    var committedParts: [String] = []
+    var activeText: String = ""
+    var activeStartTime: TimeInterval? = nil
+    var activeEndTime: TimeInterval? = nil
+
+    init(language: String?) {
+        self.language = language
+    }
+
+    var fullText: String {
+        var parts = committedParts
+        if !activeText.isEmpty {
+            parts.append(activeText)
+        }
+        return AppleSpeechEngine.joinTranscriptParts(parts, language: language)
+    }
+
+    mutating func ingest(text raw: String, startTime: TimeInterval?, endTime: TimeInterval?) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return fullText }
+
+        // Deduplicate if Apple later restores the full transcript starting with committed clause(s).
+        let normIncoming = Self.normalized(trimmed)
+        if !normIncoming.isEmpty {
+            var popped = false
+            while let last = committedParts.last {
+                let normLast = Self.normalized(last)
+                if !normLast.isEmpty && normIncoming.hasPrefix(normLast) {
+                    committedParts.removeLast()
+                    popped = true
+                } else {
+                    break
+                }
+            }
+            if popped {
+                activeText = trimmed
+                activeStartTime = (startTime ?? 0) > 0 ? startTime : nil
+                activeEndTime = (endTime ?? 0) > 0 ? endTime : nil
+                return fullText
+            }
+        }
+
+        if Self.isBufferReset(
+            previous: activeText,
+            prevEnd: activeEndTime,
+            incoming: trimmed,
+            incomingStart: startTime
+        ) {
+            committedParts.append(activeText)
+            activeText = trimmed
+            activeStartTime = (startTime ?? 0) > 0 ? startTime : nil
+            activeEndTime = (endTime ?? 0) > 0 ? endTime : nil
+        } else {
+            activeText = trimmed
+            if let startTime, startTime > 0 {
+                if let existingStart = activeStartTime {
+                    activeStartTime = min(existingStart, startTime)
+                } else {
+                    activeStartTime = startTime
+                }
+            }
+            if let endTime, endTime > 0 {
+                activeEndTime = endTime
+            }
+        }
+        return fullText
+    }
+
+    mutating func commitActiveAndReset() -> String {
+        let committed = fullText
+        committedParts = []
+        activeText = ""
+        activeStartTime = nil
+        activeEndTime = nil
+        return committed
+    }
+
+    static func normalized(_ s: String) -> String {
+        String(s.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+    }
+
+    private static func isBufferReset(
+        previous: String,
+        prevEnd: TimeInterval?,
+        incoming: String,
+        incomingStart: TimeInterval?
+    ) -> Bool {
+        guard !previous.isEmpty, incoming != previous else { return false }
+        let normPrev = normalized(previous)
+        let normInc = normalized(incoming)
+        guard !normPrev.isEmpty, !normInc.isEmpty else { return false }
+
+        // Normal prefix extension / truncation or long substring revision is never a reset.
+        if normInc.hasPrefix(normPrev) || normPrev.hasPrefix(normInc) {
+            return false
+        }
+        if min(normPrev.count, normInc.count) >= 4 && (normInc.contains(normPrev) || normPrev.contains(normInc)) {
+            return false
+        }
+
+        // Case 1: Apple timestamp jumped forward past the previous hypothesis end.
+        if let incStart = incomingStart, incStart > 0, let pEnd = prevEnd, pEnd > 0, incStart >= pEnd - 0.15 {
+            return true
+        }
+
+        // Case 2: Zero-timestamp fallback — previous clause is substantial and incoming is disjoint.
+        if normPrev.count >= 4 {
+            let overlap = charOverlap(normPrev, normInc)
+            if overlap < 0.25 && (normInc.count < normPrev.count || normPrev.count >= 8) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func charOverlap(_ a: String, _ b: String) -> Double {
+        let setA = Set(a)
+        let setB = Set(b)
+        let denom = min(setA.count, setB.count)
+        guard denom > 0 else { return 0 }
+        return Double(setA.intersection(setB).count) / Double(denom)
+    }
+}
+
 /// Streams 16 kHz mono Float samples into `SFSpeechAudioBufferRecognitionRequest`,
-/// automatically rolling over every 45 s so long voice notes never hit Apple's 60 s cap.
+/// automatically rolling over every 45 s (and on spontaneous mid-utterance `isFinal`)
+/// so long voice notes never lose earlier clauses or hit Apple's 60 s cap.
 private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked Sendable {
     private let recognizer: SFSpeechRecognizer
     private let requireOffline: Bool
@@ -377,6 +507,10 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
 
     private let lock = NSLock()
     private var completedParts: [String] = []
+    private var accumulator: AppleSpeechTranscriptAccumulator
+    private var currentSegmentID: UInt64 = 0
+    private var spontaneousRollovers = 0
+    private static let maxSpontaneousRollovers = 12
     private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
     private var currentTask: SFSpeechRecognitionTask?
     private var currentPartial = ""
@@ -415,6 +549,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         self.recognizer = recognizer
         self.requireOffline = requireOffline
         self.language = language
+        self.accumulator = AppleSpeechTranscriptAccumulator(language: language)
         self.contextualStrings = Array(terms.map(\.term).prefix(100))
         self.maxSegmentSamples = max(Recording.sampleRate, maxSegmentSamples)
         self.format = format
@@ -508,6 +643,8 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
     }
 
     private func openSegmentLocked() {
+        currentSegmentID &+= 1
+        let activeSegmentID = currentSegmentID
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = requireOffline
         request.shouldReportPartialResults = true
@@ -516,6 +653,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         request.contextualStrings = contextualStrings
 
         currentRequest = request
+        accumulator = AppleSpeechTranscriptAccumulator(language: language)
         currentPartial = ""
         currentFinal = nil
         currentError = nil
@@ -526,40 +664,67 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         samplesInSegment = 0
 
         let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            self?.handleCallback(result: result, error: error)
+            self?.handleCallback(segmentID: activeSegmentID, result: result, error: error)
         }
         currentTask = task
     }
 
-    private func handleCallback(result: SFSpeechRecognitionResult?, error: Error?) {
+    private func handleCallback(segmentID: UInt64, result: SFSpeechRecognitionResult?, error: Error?) {
         let pending: [CheckedContinuation<String, Error>]
         let outcome: Result<String, Error>?
         var partialSnapshot: String?
         var partialCallback: (@Sendable (String) -> Void)?
         var shouldRescheduleSettle = false
         var previousSettle: Task<Void, Never>?
+        var rolledOverTask: SFSpeechRecognitionTask?
+        var rolledOverRequest: SFSpeechAudioBufferRecognitionRequest?
         lock.lock()
+        guard segmentID == currentSegmentID, !cancelled else {
+            lock.unlock()
+            return
+        }
         if let result {
             let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-            let changed = !text.isEmpty && text != currentPartial
+            let segments = result.bestTranscription.segments
+            let startTime = segments.first?.timestamp
+            let endTime = segments.last.map { $0.timestamp + $0.duration }
+            let prevFull = currentPartial
             if !text.isEmpty {
-                currentPartial = text
+                let accumulated = accumulator.ingest(text: text, startTime: startTime, endTime: endTime)
+                if !accumulated.isEmpty {
+                    currentPartial = accumulated
+                }
             }
+            let changed = !currentPartial.isEmpty && currentPartial != prevFull
             if changed, let cb = onPartial {
                 var combined = completedParts
-                combined.append(text)
+                combined.append(currentPartial)
                 partialSnapshot = AppleSpeechEngine.joinTranscriptParts(combined, language: language)
                 partialCallback = cb
             }
             if result.isFinal {
-                currentFinal = text
-                currentDone = true
-                endingSegment = false
-                previousSettle = settleTask
-                settleTask = nil
-                pending = waiters
-                waiters = []
-                outcome = text.isEmpty ? .failure(SpeechError.noSpeech) : .success(text)
+                let finalized = accumulator.commitActiveAndReset()
+                let resolvedText = finalized.isEmpty ? currentPartial : finalized
+                if !endingSegment && spontaneousRollovers < Self.maxSpontaneousRollovers {
+                    spontaneousRollovers += 1
+                    if !resolvedText.isEmpty {
+                        completedParts.append(resolvedText)
+                    }
+                    rolledOverRequest = currentRequest
+                    rolledOverTask = currentTask
+                    openSegmentLocked()
+                    pending = []
+                    outcome = nil
+                } else {
+                    currentFinal = resolvedText
+                    currentDone = true
+                    endingSegment = false
+                    previousSettle = settleTask
+                    settleTask = nil
+                    pending = waiters
+                    waiters = []
+                    outcome = resolvedText.isEmpty ? .failure(SpeechError.noSpeech) : .success(resolvedText)
+                }
             } else {
                 if endingSegment && !currentPartial.isEmpty {
                     shouldRescheduleSettle = true
@@ -568,36 +733,60 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
                 outcome = nil
             }
         } else if let error {
-            currentDone = true
-            endingSegment = false
-            previousSettle = settleTask
-            settleTask = nil
-            let salvaged = currentPartial
-            pending = waiters
-            waiters = []
-            if !salvaged.isEmpty {
-                currentFinal = salvaged
-                outcome = .success(salvaged)
+            let salvaged = accumulator.fullText.isEmpty ? currentPartial : accumulator.fullText
+            if !endingSegment && !salvaged.isEmpty && spontaneousRollovers < Self.maxSpontaneousRollovers {
+                spontaneousRollovers += 1
+                _ = accumulator.commitActiveAndReset()
+                completedParts.append(salvaged)
+                rolledOverRequest = currentRequest
+                rolledOverTask = currentTask
+                openSegmentLocked()
+                pending = []
+                outcome = nil
             } else {
-                let nsError = error as NSError
-                let noSpeech = nsError.domain == "kAFAssistantErrorDomain" && [203, 1110].contains(nsError.code)
-                let mapped: Error = noSpeech ? SpeechError.noSpeech : error
-                currentError = mapped
-                outcome = .failure(mapped)
+                currentDone = true
+                endingSegment = false
+                previousSettle = settleTask
+                settleTask = nil
+                pending = waiters
+                waiters = []
+                if !salvaged.isEmpty {
+                    currentFinal = salvaged
+                    outcome = .success(salvaged)
+                } else {
+                    let nsError = error as NSError
+                    let noSpeech = nsError.domain == "kAFAssistantErrorDomain" && [203, 1110].contains(nsError.code)
+                    let mapped: Error = noSpeech ? SpeechError.noSpeech : error
+                    currentError = mapped
+                    outcome = .failure(mapped)
+                }
             }
         } else {
-            currentDone = true
-            endingSegment = false
-            previousSettle = settleTask
-            settleTask = nil
-            let salvaged = currentPartial
-            pending = waiters
-            waiters = []
-            outcome = salvaged.isEmpty ? .failure(SpeechError.noSpeech) : .success(salvaged)
+            let salvaged = accumulator.fullText.isEmpty ? currentPartial : accumulator.fullText
+            if !endingSegment && !salvaged.isEmpty && spontaneousRollovers < Self.maxSpontaneousRollovers {
+                spontaneousRollovers += 1
+                _ = accumulator.commitActiveAndReset()
+                completedParts.append(salvaged)
+                rolledOverRequest = currentRequest
+                rolledOverTask = currentTask
+                openSegmentLocked()
+                pending = []
+                outcome = nil
+            } else {
+                currentDone = true
+                endingSegment = false
+                previousSettle = settleTask
+                settleTask = nil
+                pending = waiters
+                waiters = []
+                outcome = salvaged.isEmpty ? .failure(SpeechError.noSpeech) : .success(salvaged)
+            }
         }
         lock.unlock()
 
         previousSettle?.cancel()
+        rolledOverRequest?.endAudio()
+        rolledOverTask?.cancel()
         if let partialSnapshot, let partialCallback {
             partialCallback(partialSnapshot)
         }
@@ -734,9 +923,10 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     }
 
     /// Presets empirically verified to accept 32 kbps Apple hardware AAC (`.m4a`) uploads
-    /// cleanly with 6-8x smaller payloads and 0 accuracy degradation.
+    /// cleanly with 6-8x smaller payloads and 0 accuracy degradation (matches `speech_presets.json`).
     private static let m4aBatchPresets: Set<String> = [
         "openai", "siliconflow", "openrouter", "soniox", "minimax", "moss", "stepfun", "zhipu",
+        "groq", "mistral", "fireworks",
     ]
 
     public static func shouldCompressToM4A(preset: String, durationSeconds: Double) -> Bool {
@@ -750,11 +940,10 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
         let trimmedRecording = AudioTrimmer.trimSilence(input.recording)
         let url: URL
         if Self.shouldCompressToM4A(preset: preset, durationSeconds: trimmedRecording.duration) {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            let m4aURL = scratch.appendingPathComponent("\(UUID().uuidString).m4a")
             let pcm16 = WAV.encodePCM16(trimmedRecording.samples[...])
-            if let m4a = AudioCompressor.compressPCM16ToM4A(pcm16: pcm16) {
-                try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-                let m4aURL = scratch.appendingPathComponent("\(UUID().uuidString).m4a")
-                try m4a.write(to: m4aURL, options: .atomic)
+            if AudioCompressor.compressPCM16ToM4AFile(pcm16: pcm16, to: m4aURL) {
                 url = m4aURL
             } else {
                 url = try trimmedRecording.write(to: scratch)

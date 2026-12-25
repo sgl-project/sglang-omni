@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
@@ -33,7 +34,7 @@ type PortableLibrary struct {
 
 // KeysKey is the document a settings file keeps its API keys in, if any.
 // Only WritePortable writes it; a whole-library export never has one, and
-// StageImport drops it from a settings file imported as a whole library.
+// StageImport drops it unless the user asked to add the keys.
 const KeysKey = "keys:portable"
 
 // ReadPortable reads src, a library file, on a copy: opening a database
@@ -49,10 +50,13 @@ func ReadPortable(ctx context.Context, src string) (PortableLibrary, error) {
 		return PortableLibrary{}, err
 	}
 	v, err := sqlitestore.CheckFile(ctx, db)
-	if err == nil && (v < 1 || v > sqlitestore.Version()) {
-		err = fmt.Errorf("not a Voxt library this version can read (schema %d, this Voxt reads 1 to %d)", v, sqlitestore.Version())
-	}
-	if err != nil {
+	if err != nil || v < 1 || v > sqlitestore.Version() {
+		if v > sqlitestore.Version() || isForwardCompatibleSchemaError(err) {
+			return readPortableFallback(ctx, db)
+		}
+		if err == nil {
+			err = fmt.Errorf("not a Voxt library this version can read (schema %d, this Voxt reads 1 to %d)", v, sqlitestore.Version())
+		}
 		return PortableLibrary{}, err
 	}
 	s, err := sqlitestore.Open(ctx, dir)
@@ -60,11 +64,19 @@ func ReadPortable(ctx context.Context, src string) (PortableLibrary, error) {
 		return PortableLibrary{}, err
 	}
 	defer s.Close()
-	set, err := settings.Open(ctx, s.Documents(), nil)
+	rawSettings, hasSettings, err := s.Documents().Get(ctx, settings.Key)
 	if err != nil {
 		return PortableLibrary{}, err
 	}
-	out := PortableLibrary{Settings: settings.PortableOf(set.Get())}
+	var out PortableLibrary
+	if hasSettings {
+		out.Settings, err = decodePortableSettings(rawSettings)
+		if err != nil {
+			return PortableLibrary{}, err
+		}
+	} else {
+		out.Settings = settings.PortableOf(settings.Defaults())
+	}
 	if out.Terms, err = s.Dictionary().List(ctx, ""); err != nil {
 		return PortableLibrary{}, err
 	}
@@ -89,6 +101,57 @@ func ReadPortable(ctx context.Context, src string) (PortableLibrary, error) {
 		}
 	}
 	return out, nil
+}
+
+func isForwardCompatibleSchemaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unsupported voxt database version") ||
+		strings.Contains(msg, "unexpected tables or triggers") ||
+		strings.Contains(msg, "unexpected voxt schema")
+}
+
+func readPortableFallback(ctx context.Context, db string) (PortableLibrary, error) {
+	_, docs, terms, err := sqlitestore.ReadPortableRaw(ctx, db, []string{settings.Key, snippet.Key, KeysKey})
+	if err != nil {
+		return PortableLibrary{}, err
+	}
+	out := PortableLibrary{
+		Settings: settings.PortableOf(settings.Defaults()),
+		Terms:    terms,
+	}
+	if rawSettings, ok := docs[settings.Key]; ok {
+		out.Settings, err = decodePortableSettings(rawSettings)
+		if err != nil {
+			return PortableLibrary{}, err
+		}
+	}
+	if rawSnippets, ok := docs[snippet.Key]; ok {
+		var l snippet.List
+		if err := json.Unmarshal(rawSnippets, &l); err != nil {
+			return PortableLibrary{}, fmt.Errorf("the library's snippets: %w", err)
+		}
+		out.Snippets = l.Snippets
+	}
+	if rawKeys, ok := docs[KeysKey]; ok {
+		if err := json.Unmarshal(rawKeys, &out.Keys); err != nil {
+			return PortableLibrary{}, fmt.Errorf("the library's API keys: %w", err)
+		}
+	}
+	return out, nil
+}
+
+func decodePortableSettings(raw []byte) (settings.Portable, error) {
+	if s, err := settings.Migrate(raw); err == nil {
+		return settings.PortableOf(s), nil
+	}
+	p, err := settings.PortableFromRawJSON(raw)
+	if err != nil {
+		return settings.Portable{}, fmt.Errorf("settings: %w", err)
+	}
+	return p, nil
 }
 
 // WritePortable writes lib as a library file at dst: a new library with

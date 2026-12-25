@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Committed post-merge gate: invalidates stale ios-gate stamps and runs gate integrity
+# whenever a merge/pull touches Voxt iOS or Go core code.
+set -euo pipefail
+
+REPO_DIR="$(git rev-parse --show-toplevel)"
+GIT_DIR="$(git rev-parse --git-dir)"
+[[ "$GIT_DIR" = /* ]] || GIT_DIR="$REPO_DIR/$GIT_DIR"
+STAMP="$GIT_DIR/voxt-ios-gate.stamp"
+
+CHANGED="$(git -C "$REPO_DIR" diff-tree --no-commit-id --name-only -r HEAD^1 HEAD -- Voxt/ios Voxt/internal Voxt/cmd 2>/dev/null || true)"
+if [[ -z "$CHANGED" ]]; then
+  exit 0
+fi
+
+rm -f "$STAMP"
+echo "================================================================"
+echo "POST-MERGE GUARD: External/merged changes touched Voxt iOS/Go."
+echo "1. Cleared stale voxt-ios-gate.stamp (full gate required before push/release)."
+echo "2. Remember to audit every UI/behavior change against Voxt/ios/AGENTS.md."
+echo "================================================================"
+python3 "$REPO_DIR/Voxt/ios/scripts/audit-gate-integrity.py" || {
+  echo "WARNING: audit-gate-integrity.py reported violations after merge." >&2
+}

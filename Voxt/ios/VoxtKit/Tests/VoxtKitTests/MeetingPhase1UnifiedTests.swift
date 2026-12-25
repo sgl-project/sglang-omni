@@ -242,6 +242,10 @@ struct MeetingPhase1UnifiedTests {
         #expect(longSpeech.engine == .remote)
         #expect(longSpeech.preset == "soniox")
         #expect(longSpeech.model == "stt-rt-v4")
+
+        // Voxt's own recognition is not a remote service: it must not fall back to the primary engine.
+        settings.speechLongOverride = AppSettings.SpeechRoleOverride(engine: .local, accountID: "", slotID: "", model: "")
+        #expect(settings.resolvedSpeechForLongSession().engine == .local)
     }
 
     @Test @MainActor func pauseResumePreservesLiveDiarizationAndStreamsSummaryWithVersionsAndFollowUp() async throws {
