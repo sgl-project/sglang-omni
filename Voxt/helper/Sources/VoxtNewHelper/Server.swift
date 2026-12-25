@@ -156,6 +156,11 @@ final class Server: @unchecked Sendable {
 
     /// Handles one line, on the reader thread.
     func receive(_ line: String) {
+        // The stdin thread has no run loop to drain Foundation's JSON temporaries.
+        autoreleasepool { processLine(line) }
+    }
+
+    private func processLine(_ line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return }
         let clock = RequestClock()
