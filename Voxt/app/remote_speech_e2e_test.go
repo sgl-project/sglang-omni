@@ -332,3 +332,53 @@ func speechShots(a *app, tt *ui.Tester, save func(string)) {
 	delete(a.keyMasks, "asr.doubao")
 	delete(a.provTests, "asr.doubao")
 }
+
+func TestMuseSpeechSetup(t *testing.T) {
+	keys := &memKeys{m: map[string]string{}}
+	useKeys(t, keys)
+	a, _, tt := newTestApp(t)
+	a.navigate(modelsPath)
+	frames(tt)
+	scrollToText(tt, "Meta Muse Voice")
+	click(t, tt, "Meta Muse Voice")
+	frames(tt)
+	d := &a.provDlg
+	if d.model != "muse-voice-transcribe-1.0" || d.kind != local.ASR || hasExact(tt, "Recognition prompt") ||
+		!has(tt, "Remote speech recognition · realtime, while you speak") {
+		t.Fatalf("Muse setup: %q, %q", d.model, tt.Texts())
+	}
+	d.key = "mock-muse-key"
+	d.endpoint = asrtest.WSServer(t, "/v1/asr/realtime", func(c *asrtest.Conn) {
+		_, handshake := c.Read()
+		if !strings.Contains(string(handshake), "Bearer mock-muse-key") {
+			t.Error("missing handshake credential")
+		}
+		c.WriteText(`{"sessionId":"check"}`)
+		sent := 0
+		for {
+			_, frame, ok := c.TryRead()
+			if !ok {
+				t.Error("connection test abandoned")
+				return
+			}
+			if string(frame) == `{"type":"endStream"}` {
+				break
+			}
+			sent += len(frame)
+		}
+		if sent != asr.BytesPerSecond {
+			t.Errorf("test sent %d bytes of audio", sent)
+		}
+		c.WriteText(`{"type":"transcript","transcript":"","final":true,"audioProcessedMs":1000}`)
+	})
+	click(t, tt, "Test connection")
+	if d.test.res.Err != nil || !hasPrefix(tt, "Connection OK") {
+		t.Fatalf("test connection: %v, %q", d.test.res.Err, firstTexts(tt))
+	}
+	click(t, tt, "Save")
+	frames(tt)
+	model, ok := a.featureModel(local.ASR, hotkey.Transcribe)
+	if !ok || model.ID != "muse" || !model.Stream || keys.m["asr.muse"] != "mock-muse-key" || len(a.installed(local.LLM)) != 0 {
+		t.Fatalf("Transcribe's speech model: %+v, ready %v", model, ok)
+	}
+}

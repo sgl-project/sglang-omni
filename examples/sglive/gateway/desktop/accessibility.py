@@ -95,6 +95,7 @@ class Control(TypedDict):
     element: AXUIElementRef
     state: str
     in_page: NotRequired[bool]
+    inactive_tab: NotRequired[bool]
 
 
 def attribute(
@@ -151,6 +152,17 @@ def row_text(row: AXUIElementRef) -> str:
     return ""
 
 
+def switch_name(element: AXUIElementRef) -> str:
+    """The text beside a switch that names it, as in System Settings. label() does not read it: other apps would ask
+    about more of their switches.
+    """
+    beside = attribute(element, "AXTitleUIElement")
+    if beside is None or attribute(beside, "AXRole") != "AXStaticText":
+        return ""
+    name = attribute(beside, "AXValue") or attribute(beside, "AXTitle")
+    return " ".join(name.split())[:100] if isinstance(name, str) else ""
+
+
 def label(element: AXUIElementRef) -> str:
     name = explicit_label(element)
     if name:
@@ -199,6 +211,32 @@ def pressed_button(element: AXUIElementRef) -> AXUIElementRef | None:
         if element is None or role in ROLES or role in PAGE_ROLES:
             break
     return None
+
+
+def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:
+    """The listed kind of an element, or of the control that it is in; "" for neither."""
+    for _ in range(MAX_VISITS):
+        role = role_of(element)
+        if role in ROLES:
+            return ROLES[role], element
+        parent = attribute(element, "AXParent")
+        if parent is None or role in PAGE_ROLES:
+            break
+        element = parent
+    return "", element
+
+
+def holds_switch(element: AXUIElementRef) -> bool:
+    """Whether a switch is in an element. True also when the element has too much in it to tell."""
+    stack = [element]
+    for _ in range(MAX_ROW_VISITS):
+        if not stack:
+            return False
+        element = stack.pop()
+        if role_of(element) in ("AXCheckBox", "AXRadioButton"):
+            return True
+        stack.extend(visible_children(element)[:MAX_ROW_VISITS])
+    return bool(stack)
 
 
 def page_urls(element: AXUIElementRef) -> Iterator[str]:
@@ -291,7 +329,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             if (
                 not role
                 or is_disabled(element)
-                or attribute(element, "AXSubrole") == "AXSecureTextField"
+                or (subrole := attribute(element, "AXSubrole")) == "AXSecureTextField"
             ):
                 continue
             # Note (Jiaxin Deng): every row of a plain table in a page is an AXRow, and a click on it does nothing. A
@@ -311,10 +349,10 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             if left <= (x1 + x2) / 2 < right and top <= (y1 + y2) / 2 < bottom:
                 seen.add(key)
                 state = ""
+                value = None
                 if role in {"checkbox", "radio"}:
-                    state = {1: " [checked]", 0: " [unchecked]"}.get(
-                        attribute(element, "AXValue"), ""
-                    )
+                    value = attribute(element, "AXValue")
+                    state = {1: " [checked]", 0: " [unchecked]"}.get(value, "")
                 elif attribute(element, "AXSelected"):
                     # Note (Wilson Zheng): System Settings draws choices such as Light and Dark as buttons, and without this the model clicked the chosen one again.
                     state = " [selected]"
@@ -323,16 +361,25 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                     if in_page or raw_role == "AXWebArea"
                     else rows if raw_role == "AXRow" else outside
                 )
-                group.append(
-                    Control(
-                        role=role,
-                        name=name,
-                        element=element,
-                        state=state,
-                        in_page=in_page,
-                        rect=(x1 - left, y1 - top, x2 - left, y2 - top),
-                    )
+                control = Control(
+                    role=role,
+                    name=name,
+                    element=element,
+                    state=state,
+                    in_page=in_page,
+                    rect=(x1 - left, y1 - top, x2 - left, y2 - top),
                 )
+                # Note (Jin Xu): Chrome also exposes ordinary form choices as radio buttons.
+                if (
+                    not in_page
+                    and subrole == "AXTabButton"
+                    and role == "radio"
+                    and value == 0
+                ):
+                    control["inactive_tab"] = True
+                else:
+                    pass
+                group.append(control)
         # Note (Jiaxin Deng): rows are cut first, so a long list cannot use up the places of the buttons.
         outside = (outside + rows)[: MAX_CONTROLS - len(found)]
         # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.

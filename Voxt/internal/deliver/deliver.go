@@ -80,6 +80,9 @@ const (
 	// ReasonSecureInput: as ReasonUnconfirmed, while another app had
 	// secure event input on (Result.Paste.SecureInput).
 	ReasonSecureInput Reason = "secureInput"
+	// ReasonSystemPrompt: macOS asks the user something in a system dialog
+	// (Request.YieldToPrompt).
+	ReasonSystemPrompt Reason = "systemPrompt"
 )
 
 // DefaultVerifyMS is how long a paste's check waits for the focused
@@ -97,6 +100,9 @@ type Request struct {
 	// user switched to another editor while the task ran.
 	TargetOnly bool
 	TaskField  string // Original field and selection, required for a task insert.
+	// YieldToPrompt, with TargetOnly, inserts nothing while macOS asks the user
+	// for a permission, a password or the keychain.
+	YieldToPrompt bool
 	// Press are keys posted after the paste (app enhancement's auto
 	// key), PressDelayMS after it (0: the helper's 120). They are the
 	// start app's group's: pressed only when the text goes into Target.
@@ -248,7 +254,7 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	}
 	p, err := io.Paste(ctx, proto.PasteParams{
 		Text: r.Text, KeepClipboard: r.KeepClipboard, RestoreDelayMS: r.RestoreDelayMS,
-		TargetPID: res.To.PID, TargetOnly: r.TargetOnly, TaskField: r.TaskField,
+		TargetPID: res.To.PID, TargetOnly: r.TargetOnly, TaskField: r.TaskField, YieldToPrompt: r.YieldToPrompt,
 		Press: press, PressDelayMS: r.PressDelayMS, VerifyMS: r.VerifyMS,
 	})
 	if err != nil {
@@ -257,6 +263,9 @@ func insert(ctx context.Context, io TextIO, r Request) Result {
 	res.Paste = p
 	if !p.Posted {
 		res.Reason = ReasonNotFront
+		if p.SystemPrompt {
+			res.Reason = ReasonSystemPrompt
+		}
 		if p.Front != nil {
 			res.Front = *p.Front
 		}
@@ -309,6 +318,8 @@ func check(ctx context.Context, io TextIO, r Request) Result {
 	inTarget := r.Target.PID != 0 && focus.PID == r.Target.PID
 	var why Reason
 	switch {
+	case r.YieldToPrompt && focus.SystemPrompt:
+		why = ReasonSystemPrompt
 	case (self || requireTarget) && !inTarget:
 		why = ReasonNotFront
 	case Secure(focus):

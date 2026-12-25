@@ -2,6 +2,7 @@ package helpertest
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 )
@@ -12,7 +13,7 @@ func (f *fake) screenLook(m proto.Message) {
 	f.mu.Lock()
 	trusted, allowed := f.trusted, f.screen
 	f.looks++
-	look := f.looks
+	look, asks := f.looks, f.asks(f.looks-1)
 	f.press.target = "" // a new look drops it
 	f.mu.Unlock()
 	if !trusted {
@@ -23,13 +24,32 @@ func (f *fake) screenLook(m proto.Message) {
 		f.failData(m.ID, proto.CodePermissionDenied, map[string]string{"permission": proto.PermissionScreenRecording}, "Voxt may not record the screen")
 		return
 	}
+	var p proto.ScreenLookParams
+	m.DecodeParams(&p)
 	app := f.front()
+	if asks {
+		f.failData(m.ID, proto.CodeInternal, map[string]string{"reason": proto.ScreenSystemPrompt}, systemAsks)
+		return
+	}
+	if p.Front != 0 && p.Front != app.PID {
+		f.failData(m.ID, proto.CodeInternal, map[string]string{"reason": proto.ScreenAnotherApp}, "Another app is in front than the one the user spoke in")
+		return
+	}
 	f.result(m.ID, proto.ScreenLookResult{
 		View: fmt.Sprintf("view-%d", look), Window: fmt.Sprintf("window-%d", app.PID), App: app.Name, Title: "Form",
 		Size: [2]float64{1440, 900}, ImageSize: [2]int{1280, 800},
 		Controls: screenControls,
 		JPEG:     Shot(app.PID),
 	})
+}
+
+const systemAsks = "macOS is asking the user something in a system dialog, which only the user may answer"
+
+// asks reports whether macOS shows a dialog of its own after so many looks:
+// from the start with system-prompt=0. It needs mu.
+func (f *fake) asks(looks int) bool {
+	after, err := strconv.Atoi(f.opts["system-prompt"])
+	return err == nil && looks >= after
 }
 
 var screenControls = []proto.ScreenControl{
@@ -108,6 +128,8 @@ func (f *fake) screenAct(m proto.Message) {
 		f.notify(proto.MethodScreenUserInput, proto.Empty{})
 	}
 	switch {
+	case f.asks(f.looks):
+		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenViewChanged, Message: systemAsks})
 	case s.input:
 		f.result(m.ID, proto.ScreenActResult{Result: proto.ScreenRefused, Reason: proto.ScreenUserInput})
 	case !known:

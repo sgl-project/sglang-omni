@@ -30,7 +30,7 @@ from pydantic import JsonValue
 
 def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
     choice = {"index": 0, "delta": delta, "finish_reason": finish}
-    return "data: " + json.dumps({"choices": [choice]}) + "\n\n"
+    return "data: " + json.dumps({"choices": [choice]}, ensure_ascii=False) + "\n\n"
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
@@ -775,6 +775,16 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             tool_action("key", {"key": "Escape"}), {"action": "key", "key": "Escape"}
         )
 
+    async def test_unicode_separator_in_streamed_tool_arguments(self) -> None:
+        """A paragraph separator in the text to type used to cut the JSON event short."""
+        text = "one\u2029two"
+        arguments = json.dumps({"text": text}, ensure_ascii=False)
+        function = {"name": "type", "arguments": arguments}
+        call = {"index": 0, "id": "a", "function": function}
+        stream = event({"tool_calls": [call]}, "tool_calls").rstrip("\n")
+        actions = await self.stream_actions(stream)
+        self.assertEqual(actions, [{"action": "type", "text": text}])
+
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
         xml = "<function=key><parameter=key>Enter</parameter></function>"
@@ -997,6 +1007,96 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "finished")
         page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
+
+    async def test_retry_keeps_completed_tool_turns(self) -> None:
+        """A rate-limited request displaced an earlier action and left a stale observation in the retry."""
+        page = AsyncMock()
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(),
+            reasoning="low",
+        )
+        agent.may_act.set()
+        key = {"name": "key", "arguments": '{"key":"ArrowLeft"}'}
+        answer = {"name": "answer", "arguments": '{"content":"finished"}'}
+        first = event(
+            {
+                "reasoning_content": "Left first.",
+                "tool_calls": [{"index": 0, "id": "a", "function": key}],
+            },
+            "tool_calls",
+        )
+        last = event(
+            {"tool_calls": [{"index": 0, "id": "b", "function": answer}]}, "stop"
+        )
+
+        class Interrupted(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                xml = "<function=key><parameter=key>ArrowRight</parameter></function>"
+                yield event({"content": xml}).encode()
+                raise httpx.RemoteProtocolError("stream lost after the key")
+
+        replies = iter(
+            (
+                httpx.Response(200, text=first),
+                httpx.Response(200, stream=Interrupted()),
+                httpx.Response(429),
+                httpx.Response(200, text=last),
+            )
+        )
+        sent: list[bytes] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            sent.append(request.content)
+            return next(replies)
+
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patched("executor", "LOST_REPLY_WAITS_S", (0, 0, 0)),
+            patched("executor", "KEPT_TURNS", 3),
+            patched("executor", "looks_same", return_value=False),
+            patch.object(
+                agent, "screenshot", side_effect=[b"one", b"two", b"old", b"new"]
+            ),
+            patch.object(
+                agent.tabs,
+                "describe_for_executor",
+                side_effect=["one", "two", "stale tab", "fresh tab"],
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            ) as client:
+                agent.http = client
+                self.assertEqual(await agent.run("Move left then right"), "finished")
+        self.assertEqual(
+            [item.args[0] for item in page.keyboard.press.await_args_list],
+            ["ArrowLeft", "ArrowRight"],
+        )
+        messages = json.loads(sent[-1])["messages"]
+        self.assertEqual(messages[:-1], json.loads(sent[-2])["messages"][:-1])
+        results = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual(len(results), 2)
+        first_call = next(m for m in messages if m.get("tool_calls"))
+        self.assertEqual(first_call["tool_calls"][0]["id"], results[0]["tool_call_id"])
+        self.assertEqual(first_call["reasoning_content"], "Left first.")
+        self.assertEqual(results[0]["tool_call_id"], "a")
+        self.assertIn("ArrowLeft", results[0]["content"])
+        self.assertIn("ArrowRight", results[1]["content"])
+        self.assertNotIn(b"stale tab", sent[-1])
+        self.assertIn(b"fresh tab", sent[-1])
+        images = [
+            chunk["image_url"]["url"]
+            for message in messages
+            if isinstance(message["content"], list)
+            for chunk in message["content"]
+            if chunk["type"] == "image_url"
+        ]
+        self.assertEqual(images, [executor_requests.data_url(b"new")])
 
     async def test_fast_tab_switch_rejects_out_of_range_indices(self) -> None:
         gateway = Gateway()
@@ -1641,6 +1741,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
         page.buttons_within = MagicMock(return_value=[])
+        page.security_switch = MagicMock(return_value=None)
 
         async def record_act(
             fence,
@@ -1765,6 +1866,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "claude-sonnet-5-5",
             "deepseek-flash",
             "deepseek-ai/DeepSeek-V4",
+            "kimi-k3.1-pro",
+            "moonshotai/Kimi-K3",
         ):
             self.assertTrue(prompts.uses_pixel_coordinates(model))
         for model in ("Qwen/Qwen3.8-27B", "Hcompany/Holo4-27B", "test"):
