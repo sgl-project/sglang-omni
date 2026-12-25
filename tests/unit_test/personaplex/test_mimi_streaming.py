@@ -26,6 +26,7 @@ from sglang_omni.models.personaplex.components.mimi_transformer import (
     MimiTransformer,
     TransformerState,
 )
+from sglang_omni.models.personaplex.mimi_encode_graph import MimiEncodeSlots
 
 
 def test_causal_conv_chunks_match_whole():
@@ -327,3 +328,46 @@ def test_rows_at_different_offsets_step_together_like_their_own_streams():
         ]
     torch.testing.assert_close(batched, torch.cat(separate), atol=1e-6, rtol=1e-5)
     assert stacked.offset.tolist() == [steps + chunk for steps in taken]
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)],
+)
+@torch.inference_mode()
+def test_encode_slots_isolate_reset_and_continue_after_fallback(
+    random_codec: MimiCodec, device: str
+) -> None:
+    """Reused flags, aliased graph state or stale eager fallback corrupt stream codes."""
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is required for graph replay")
+    else:
+        pass
+    codec = random_codec.to(device)
+    slots = MimiEncodeSlots(codec, num_slots=2)
+    active = [slots.acquire(), slots.acquire()]
+    references = [codec.init_encode_state(batch_size=1) for _ in active]
+    with pytest.raises(RuntimeError, match="occupied"):
+        slots.acquire()
+    steps = 130 if device == "cuda" else 4
+    for index in range(steps):
+        stream_order = (0, 1) if index % 2 == 0 else (1, 0)
+        for stream_index in stream_order:
+            slot_index = active[stream_index]
+            frame_count = 2 if index == 2 else 1
+            waveform = torch.randn(
+                1, 1, codec.samples_per_frame * frame_count, device=device
+            ) * (0.1 + stream_index * 0.1)
+            expected = codec.encode_step(waveform, references[stream_index]).clone()
+            actual = slots.encode_step(waveform, slot_index).clone()
+            assert torch.equal(actual, expected)
+    for slot_index in active:
+        slots.release(slot_index)
+    reused = slots.acquire()
+    fresh_state = codec.init_encode_state(batch_size=1)
+    for _ in range(3):
+        waveform = torch.randn(1, 1, codec.samples_per_frame, device=device) * 0.2
+        expected = codec.encode_step(waveform, fresh_state).clone()
+        actual = slots.encode_step(waveform, reused).clone()
+        assert torch.equal(actual, expected)
+    slots.release(reused)

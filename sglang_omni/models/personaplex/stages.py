@@ -35,6 +35,7 @@ from sglang_omni.models.personaplex.engine_builder import (
     PersonaPlexSessionEngineBuilder,
 )
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
+from sglang_omni.models.personaplex.mimi_encode_graph import MimiEncodeSlots
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.prompts import (
     DEFAULT_TEXT_PROMPT,
@@ -235,15 +236,24 @@ def create_session_mimi_encode_executor(
     model_path: str,
     *,
     max_open_sessions: int,
+    enable_cuda_graph: bool,
     max_concurrency: int = 1,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
-    """Each session encodes on its own streaming state; max_concurrency sessions'
-    units encode at once."""
+    """Encode session units with independent states and optional fixed-frame graphs."""
+    if enable_cuda_graph and max_concurrency != 1:
+        raise ValueError("Mimi encode graphs require max_concurrency=1")
+    else:
+        pass
     codec, device = load_codec(model_path, device=device, gpu_id=gpu_id, mode="encode")
+    slots = (
+        MimiEncodeSlots(codec, num_slots=max_open_sessions)
+        if enable_cuda_graph
+        else None
+    )
     return SessionScheduler(
-        MimiEncodeHooks(codec, device),
+        MimiEncodeHooks(codec, device, encode_slots=slots),
         max_open_sessions=max_open_sessions,
         max_concurrency=max_concurrency,
     )

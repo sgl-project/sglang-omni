@@ -77,6 +77,16 @@ class PersonaPlexCode2WavStageConfig(StageConfig):
     )
 
 
+class PersonaPlexEncodeFactoryArgs(FactoryArgs):
+    enable_cuda_graph: bool = False
+
+
+class PersonaPlexEncodeStageConfig(StageConfig):
+    factory: PersonaPlexEncodeFactoryArgs = Field(
+        default_factory=PersonaPlexEncodeFactoryArgs
+    )
+
+
 def personaplex_stages_factory() -> list[StageConfig]:
     return [
         StageConfig(
@@ -129,7 +139,7 @@ def personaplex_session_stages_factory() -> list[StageConfig]:
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_preprocessing_executor",
             next=MIMI_ENCODE_STAGE,
         ),
-        StageConfig(
+        PersonaPlexEncodeStageConfig(
             name=MIMI_ENCODE_STAGE,
             process="pipeline",
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_mimi_encode_executor",
@@ -245,7 +255,8 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
     # Note (wilsonzheng0327): Async LM decode and offline code2wav factory fields
     # have no session counterpart.
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
-        LM_STAGE: PersonaPlexSessionLMStageConfig
+        LM_STAGE: PersonaPlexSessionLMStageConfig,
+        MIMI_ENCODE_STAGE: PersonaPlexEncodeStageConfig,
     }
 
     max_sessions: int = Field(default=1, ge=1)

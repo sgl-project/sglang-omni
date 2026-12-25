@@ -15,6 +15,7 @@ from sglang_omni.config.sources import patches_from_stages_mapping
 from sglang_omni.models.personaplex.config import (
     DEFAULT_LM_MAX_RUNNING_REQUESTS,
     PersonaPlexPipelineConfig,
+    PersonaPlexSessionPipelineConfig,
 )
 
 
@@ -136,3 +137,12 @@ def test_code2wav_decode_capacity_follows_the_lm_until_pinned() -> None:
     rebuild(config, "--lm.engine.max_running_requests", "24")
     with pytest.raises(ValueError, match="Omit num_decode_slots to derive it"):
         rebuild(config, "--lm.engine.max_running_requests", "25")
+
+
+def test_session_encoder_graph_option_reaches_stage_factory() -> None:
+    """The session stage schema must carry the encoder option through CLI merging."""
+    manager = ConfigManager(PersonaPlexSessionPipelineConfig(model_path="dummy"))
+    resolved = manager.merge_config(
+        manager.parse_extra_args(["--mimi_encode.factory.enable_cuda_graph", "true"])
+    )
+    assert resolved.stage_named("mimi_encode").factory.enable_cuda_graph is True
