@@ -60,7 +60,7 @@ A request with no natural end, such as playing a game, is never done: keep actin
 )
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
-open NAME            open or switch to an application, for example open {editor}
+open NAME            bring an existing application forward or launch it, for example open {editor}
 click #N             click control N of the Controls list; use it whenever the target is listed, it never misses
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
@@ -75,6 +75,11 @@ progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user
 ignore               the user's words are not a request for the computer
+When asked to click an application icon, use its taskbar or Dock button and look at the result before acting again.
+Use the numbered control if available. If the click opens window previews, select the requested title, or ask which
+window to choose. For a request to switch to an existing window, select that window and report if it is missing.
+To open a new window in an already running app, use that app's new-window command.
+The SGLive control page is where the user sends requests and sees progress. Leave its controls to the user.
 Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
@@ -191,11 +196,9 @@ TOOLS_PROMPT = (
 DESKTOP_PROMPT = (
     f"You control a {COMPUTER} for a user who talks to you by voice. Act with the tools. "
     + BATCH_RULE
-    + (
-        "Use open_app to launch applications. Use Command for Mac shortcuts. "
-        if MACOS or CLIENT
-        else "To open an application press the Win key, type its name and press Enter. "
-    )
+    + "Use open_app to bring an application forward or launch it. To click an application icon, use its taskbar or "
+    "Dock button and look at the result before acting again. Leave the SGLive control page to the user. "
+    + ("Use Command for Mac shortcuts. " if MACOS or CLIENT else "")
     + "Typing goes to the focused window. Call answer "
     "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
     "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
@@ -309,14 +312,13 @@ if DESKTOP:
             or (MACOS and entry["function"]["name"] == "hold")
         ],
     ]
-    if MACOS or CLIENT:
-        TOOLS.append(
-            tool(
-                "open_app",
-                "Open a Mac application by name",
-                {"name": {"type": "string"}},
-            )
+    TOOLS.append(
+        tool(
+            "open_app",
+            "Bring an application forward or launch it by name",
+            {"name": {"type": "string"}},
         )
+    )
     TOOLS_PROMPT = DESKTOP_PROMPT
 TOOLS.extend(
     tool(name, description, {"text": {"type": "string"}})

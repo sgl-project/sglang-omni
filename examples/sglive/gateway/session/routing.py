@@ -21,6 +21,7 @@ from gateway.router import (
     ENGLISH_SELECT_ALL,
     ENGLISH_UNDO,
     KEYS,
+    app_icon_request,
     instant,
     route_request,
     shortcut_key,
@@ -620,12 +621,24 @@ class Routing:
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
+            taskbar_button = None
+            app_route = None
+            find_icon = getattr(page, "app_icon", None) if DESKTOP else None
+            if find_icon is not None and (icon_request := app_icon_request(text)):
+                icon_name, should_open = icon_request
+                if button := await find_icon(icon_name):
+                    if should_open:
+                        app_route = {"action": "open_app", "name": icon_name}
+                    else:
+                        app_route = {"action": "click", "element": button["name"]}
+                        taskbar_button = button
             executor = run = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
             if (
                 SPECULATE
                 and not CLIENT
+                and app_route is None
                 and instant(text) is None
                 and not (self.task and not self.task.done())
             ):
@@ -646,22 +659,25 @@ class Routing:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 run = asyncio.create_task(executor.run(self.look_task(text)))
             try:
-                routing = route_request(
-                    self.http,
-                    EXECUTOR_URL,
-                    EXECUTOR_MODEL,
-                    text,
-                    self.memory.recent_lines(),
-                    await self.tabs.describe(),
-                    VOCABULARY,
-                    EXECUTOR_REASONING,
-                    is_same_window,
-                )
                 draft = None
-                if self.listen_ahead:
-                    draft, route = await self.listen_ahead.route(text, routing)
+                if app_route is not None:
+                    route = app_route
                 else:
-                    route = await routing
+                    routing = route_request(
+                        self.http,
+                        EXECUTOR_URL,
+                        EXECUTOR_MODEL,
+                        text,
+                        self.memory.recent_lines(),
+                        await self.tabs.describe(),
+                        VOCABULARY,
+                        EXECUTOR_REASONING,
+                        is_same_window,
+                    )
+                    if self.listen_ahead:
+                        draft, route = await self.listen_ahead.route(text, routing)
+                    else:
+                        route = await routing
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
@@ -753,7 +769,10 @@ class Routing:
                             {"type": "ignored", "text": text, "terminal": True}
                         )
                 else:
-                    await self.fast(route, route_ms)
+                    if taskbar_button is None:
+                        await self.fast(route, route_ms)
+                    else:
+                        await self.fast(route, route_ms, taskbar_button=taskbar_button)
             finally:
                 if run:
                     if not run.done():
@@ -922,7 +941,9 @@ class Routing:
             # The window is unknown when a client types the words.
             return typed is not None and typed == current
 
-    async def fast(self, action: dict, route_ms: float) -> None:
+    async def fast(
+        self, action: dict, route_ms: float, *, taskbar_button: dict | None = None
+    ) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
@@ -979,6 +1000,11 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
+            elif taskbar_button is not None:
+                result["desktop_point"] = await page.click_taskbar(
+                    taskbar_button, target
+                )
+                result["execution_method"] = "taskbar_button"
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(

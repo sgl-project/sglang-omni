@@ -279,6 +279,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
+        pressed_taskbar_buttons: set[tuple[int, str]] = set()
         history: list[str] = []
         screen_action_history_indices: list[int] = []
         # Actions after which the control list changed.
@@ -927,6 +928,24 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 }
                             )
                             break
+                        taskbar_button = None
+                        if (
+                            DESKTOP
+                            and not MACOS
+                            and not CLIENT
+                            and action["action"] == "click"
+                            and "modifiers" not in action
+                        ):
+                            if entry is not None and "taskbar_id" in entry:
+                                taskbar_button = entry
+                            elif entry is None and (
+                                button_at := getattr(
+                                    self.page, "taskbar_button_at", None
+                                )
+                            ):
+                                taskbar_button = button_at(
+                                    self.table, action["x"], action["y"]
+                                )
                         if action["action"] == "note":
                             self.noted.add(noted_page)
                             self.unnoted.pop(noted_page, None)
@@ -1296,6 +1315,29 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     await asyncio.sleep(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
                                 focus = self.page.focus(fence)
+                            elif taskbar_button is not None:
+                                needs_settle = False
+                                button_key = (
+                                    fence,
+                                    taskbar_button["taskbar_id"]
+                                    or taskbar_button["name"],
+                                )
+                                if (
+                                    button_key in pressed_taskbar_buttons
+                                    and self.click_count is None
+                                ):
+                                    raise PlaywrightError(
+                                        "Taskbar button already clicked; choose a window preview or ask which window to open"
+                                    )
+                                desktop_point = await self.page.click_taskbar(
+                                    taskbar_button, fence
+                                )
+                                pressed_taskbar_buttons.add(button_key)
+                                # The thumbnail picker can take the foreground after the click.
+                                pressed_taskbar_buttons.add(
+                                    (self.page.foreground(), button_key[1])
+                                )
+                                execution_method = "taskbar_button"
                             else:
                                 async with released_on_cancel(self.page):
                                     if (
@@ -1463,9 +1505,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
-                        if action["action"] in ENDS_STEP or any(
-                            history_parts(history[-1])[1].startswith(word)
-                            for word in ("FAILED:", "UNSURE:")
+                        if (
+                            execution_method == "taskbar_button"
+                            or action["action"] in ENDS_STEP
+                            or any(
+                                history_parts(history[-1])[1].startswith(word)
+                                for word in ("FAILED:", "UNSURE:")
+                            )
                         ):
                             break
                 if self.lost_reply is None:

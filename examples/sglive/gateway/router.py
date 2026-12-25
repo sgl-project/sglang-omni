@@ -19,7 +19,9 @@ from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
 # dropped the rest of the request.
 OPEN_APP_RULE = (
-    "open_app: only when opening one application or game is the whole request. When the words also ask for something to "
+    "open_app: only when opening one application or game is the whole request. It brings an existing application "
+    "forward when possible. Use look for a click on an app icon, for switching to an existing window, or for opening "
+    "a new window in an app that is already open. When the words also ask for something to "
     "be done in it (search, type, calculate, play, go to a page), as in 打开记事本，写一句你好, call look: open_app would "
     "drop the rest. A game named with its launcher (在 Steam 打开 X) is opened by its own name.\n"
 )
@@ -221,14 +223,14 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
             0,
             tool(
                 "open_app",
-                "Open an application",
+                "Bring an application forward or launch it",
                 {
                     "name": {
                         "type": "string",
                         "description": (
                             "Mac application name, for example TextEdit, Notes, Calculator, Finder, Safari, or Slay the Spire 2 for 杀戮尖塔2"
                             if macos
-                            else "What to type into Start search; the English program name for built-in apps, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
+                            else "Application name, for example notepad, calc, mspaint, chrome, or Slay the Spire 2 for 杀戮尖塔2"
                         ),
                     },
                     "rest": {
@@ -327,6 +329,16 @@ INSTRUCTION_WORDS = re.compile(
 OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12})$")
 ENGLISH_OPEN = re.compile(
     r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
+)
+APP_ICON_CLICK = re.compile(
+    r"^(?:你好[，,]\s*)?"
+    + POLITE.removeprefix("^")
+    + r"\s*(?:(?P<click_open>点开)|点击|点一下|点下|单击|点|(?:please\s+)?click(?:\s+on)?\s+(?:the\s+)?)\s*"
+    r"(?P<open_before>打开\s*)?(?:任务栏(?:上|里)(?:的)?\s*)?"
+    r"(?P<name>[^，,。、；;！？!?\r\n]{1,48}?)"
+    r"(?:\s*(?:的)?图标|\s+icon)?(?:\s+on\s+the\s+taskbar)?"
+    r"(?P<open_after>\s*打开)?$",
+    re.IGNORECASE,
 )
 MACOS_APPS: dict[str, str] = {
     "文本编辑": "TextEdit",
@@ -489,6 +501,15 @@ def instant(text: str) -> dict[str, str | int] | None:
         return {"action": "type_text", "text": match.group(1)}
     else:
         return None
+
+
+def app_icon_request(text: str) -> tuple[str, bool] | None:
+    match = APP_ICON_CLICK.fullmatch(text.strip().rstrip("。.!！ "))
+    if match:
+        return match["name"].strip(), any(
+            match[group] for group in ("click_open", "open_before", "open_after")
+        )
+    return None
 
 
 def is_dictating(log: list[str]) -> bool:

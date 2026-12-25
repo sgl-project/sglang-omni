@@ -260,6 +260,71 @@ def test_fast_route_cannot_type_after_a_change(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "点一下chrome",
+        "你好，点一下chrome",
+        "点击任务栏上的 Chrome 图标",
+        "Click Chrome on the taskbar",
+    ],
+)
+def test_named_app_icon_uses_one_native_click(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+        route = AsyncMock(return_value={"action": "ignore"})
+        click = AsyncMock(return_value=(220, 680))
+        control = {"name": "Taskbar: Google Chrome", "taskbar_id": "Appid: Chrome"}
+        find_icon = AsyncMock(return_value=control)
+        monkeypatch.setattr(routing, "MACOS", False)
+        monkeypatch.setattr(routing, "route_request", route)
+        monkeypatch.setattr(desktop, "app_icon", find_icon, raising=False)
+        monkeypatch.setattr(desktop, "click_taskbar", click, raising=False)
+        gateway.broadcast = AsyncMock()
+        gateway.start_text(command, 0)
+        await gateway.pending
+        assert find_icon.await_args.args[0].casefold() == "chrome"
+        click.assert_awaited_once_with(control, desktop.foreground())
+        route.assert_not_awaited()
+        updates = [call.args[0] for call in gateway.broadcast.await_args_list]
+        (action,) = [event for event in updates if event["type"] == "action"]
+        assert action["desktop_point"] == (220, 680)
+        assert action["execution_method"] == "taskbar_button"
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "command", ["点一下打开chrome", "点一下chrome打开", "点开 Chrome"]
+)
+def test_click_to_open_an_app_uses_window_activation(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([desktop])
+        route = AsyncMock()
+        open_app = AsyncMock()
+        find_icon = AsyncMock(return_value={"name": "Taskbar: Google Chrome"})
+        monkeypatch.setattr(routing, "MACOS", False)
+        monkeypatch.setattr(routing, "route_request", route)
+        monkeypatch.setattr(desktop, "app_icon", find_icon, raising=False)
+        monkeypatch.setattr(desktop, "open_app", open_app, raising=False)
+        gateway.broadcast = AsyncMock()
+        gateway.start_text(command, 0)
+        await gateway.pending
+        assert find_icon.await_args.args[0].casefold() == "chrome"
+        open_app.assert_awaited_once_with(find_icon.await_args.args[0])
+        route.assert_not_awaited()
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("change", [None, "window"])
 def test_dictation_reads_the_focus_once_the_page_is_there(
     desktop: Desktop, change: str | None
@@ -2154,6 +2219,7 @@ def test_windows_elements_retries_after_transient_uia_error(
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
     page.foreground = lambda: 42
+    page.taskbar_controls = AsyncMock(return_value=[])
 
     assert asyncio.run(page.elements()) == []
     assert 42 not in page.no_controls
@@ -2174,6 +2240,7 @@ def test_windows_elements_skips_zero_foreground_handle(
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
     page.foreground = lambda: 0
+    page.taskbar_controls = AsyncMock(return_value=[])
 
     assert asyncio.run(page.elements()) == []
     assert 0 not in page.no_controls
@@ -2193,11 +2260,190 @@ def test_windows_elements_caches_empty_result_from_successful_read(
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
     page.foreground = lambda: 99
+    taskbar = [{"role": "button", "name": "Taskbar: App", "taskbar_id": "Appid: App"}]
+    page.taskbar_controls = AsyncMock(return_value=taskbar)
 
-    assert asyncio.run(page.elements()) == []
+    assert asyncio.run(page.elements()) == taskbar
     assert 99 in page.no_controls
-    assert asyncio.run(page.elements()) == []
+    assert asyncio.run(page.elements()) == taskbar
     read_controls.assert_called_once_with(99)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+@pytest.mark.parametrize("windows", [[42], [42, 43]])
+def test_windows_open_app_restores_existing_window_without_search(
+    monkeypatch: pytest.MonkeyPatch, windows: list[int]
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.keyboard = AsyncMock()
+    page.foreground = Mock(side_effect=[10, 10, 42])
+    show = Mock()
+    activate = Mock()
+    monkeypatch.setattr(windows_desktop, "matching_windows", Mock(return_value=windows))
+    monkeypatch.setattr(windows_desktop.user32, "IsIconic", Mock(return_value=True))
+    monkeypatch.setattr(windows_desktop.user32, "ShowWindowAsync", show)
+    monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
+
+    asyncio.run(page.open_app("Chrome"))
+
+    show.assert_called_once_with(42, windows_desktop.SW_RESTORE)
+    activate.assert_called_once_with(42)
+    page.keyboard.press.assert_not_awaited()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+def test_windows_open_app_does_not_search_when_activation_is_denied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.foreground = Mock(return_value=10)
+    page.keyboard = AsyncMock()
+    page.click_taskbar = AsyncMock()
+    control = {"taskbar_id": "Appid: Chrome", "taskbar_name": "Google Chrome"}
+    page.taskbar_controls = AsyncMock(return_value=[control])
+    monkeypatch.setattr(windows_desktop, "matching_windows", Mock(return_value=[42]))
+    monkeypatch.setattr(windows_desktop.user32, "IsIconic", Mock(return_value=False))
+    monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", Mock())
+
+    with pytest.raises(PlaywrightError, match="existing Chrome window"):
+        asyncio.run(page.open_app("Chrome"))
+
+    page.click_taskbar.assert_awaited_once_with(
+        control, 10, existing_window=42, cycle_group=False
+    )
+    page.keyboard.press.assert_not_awaited()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+def test_windows_open_app_can_activate_another_existing_window_in_the_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.foreground = Mock(side_effect=[10] * 11 + [43])
+    page.keyboard = AsyncMock()
+    page.click_taskbar = AsyncMock()
+    control = {"taskbar_id": "Appid: Chrome", "taskbar_name": "Google Chrome"}
+    page.taskbar_controls = AsyncMock(return_value=[control])
+    monkeypatch.setattr(
+        windows_desktop, "matching_windows", Mock(return_value=[42, 43])
+    )
+    monkeypatch.setattr(windows_desktop.user32, "IsIconic", Mock(return_value=False))
+    monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", Mock())
+
+    asyncio.run(page.open_app("Chrome"))
+
+    page.click_taskbar.assert_awaited_once_with(
+        control, 10, existing_window=42, cycle_group=True
+    )
+    page.keyboard.press.assert_not_awaited()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+def test_windows_open_app_searches_if_no_window_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.foreground = Mock(side_effect=[10, 10, 20, 42])
+    page.keyboard = AsyncMock()
+    monkeypatch.setattr(windows_desktop, "matching_windows", Mock(return_value=[]))
+
+    asyncio.run(page.open_app("Chrome"))
+
+    assert [call.args[0] for call in page.keyboard.press.await_args_list] == [
+        "win",
+        "enter",
+    ]
+    page.keyboard.type_keys.assert_awaited_once_with("Chrome")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+@pytest.mark.parametrize("hit_expected_button", [True, False])
+def test_windows_taskbar_verifies_the_current_control_at_the_point(
+    monkeypatch: pytest.MonkeyPatch, hit_expected_button: bool
+) -> None:
+    from gateway.desktop import uia
+
+    button = {
+        "taskbar_id": "Appid: Chrome",
+        "taskbar_name": "Google Chrome",
+        "taskbar_runtime_id": (42, 100),
+        "rect": (100, 200, 130, 240),
+    }
+    hit = Mock()
+    hit.GetRuntimeId.return_value = (42, 100 if hit_expected_button else 200)
+    automation = Mock()
+    automation.ElementFromPoint.return_value = hit
+    automation.RawViewWalker.GetParentElement.return_value = None
+    monkeypatch.setattr(uia, "STATE", {"automation": automation})
+    monkeypatch.setattr(uia, "read", Mock(return_value=[button]))
+
+    point = uia.taskbar_point(10, "Appid: Chrome", "Google Chrome")
+
+    assert point == ((115, 220) if hit_expected_button else None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_executor_blocks_repeated_taskbar_clicks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        for flag, value in (("DESKTOP", True), ("MACOS", False), ("STYLE", "line")):
+            patch_all(monkeypatch, "executor", flag, value)
+        page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+        page.foreground = Mock(return_value=42)
+        page.mouse = Mock(size=(1000, 1000))
+
+        async def click_taskbar(button: dict, foreground: int) -> tuple[int, int]:
+            page.foreground.return_value = 99
+            return (750, 950)
+
+        page.click_taskbar = AsyncMock(side_effect=click_taskbar)
+        page.title = AsyncMock(return_value="Editor")
+        button = {
+            "role": "button",
+            "name": "Taskbar: Google Chrome",
+            "taskbar_id": "Appid: Chrome",
+            "rect": (725, 940, 775, 970),
+        }
+        page.elements = AsyncMock(return_value=[button])
+        screenshot = io.BytesIO()
+        Image.new("RGB", (64, 40)).save(screenshot, "JPEG")
+        page.screenshot = AsyncMock(return_value=screenshot.getvalue())
+        agent = Executor("", "test", Tabs([page]), AsyncMock(), AsyncMock())
+        agent.may_act.set()
+        agent.settle = AsyncMock()
+        agent.screen_note = AsyncMock(return_value="")
+        replies = iter(
+            (
+                "click #1\n",
+                "click 750 950 Chrome taskbar icon\n",
+                "click #1\n",
+                "done The window preview is visible.\n",
+            )
+        )
+
+        async def deltas(
+            client: httpx.AsyncClient, image: str, prompt: str
+        ) -> AsyncIterator[str]:
+            yield next(replies)
+
+        monkeypatch.setattr(agent, "deltas", deltas)
+        await agent.run("Switch to the other Chrome window.")
+        page.click_taskbar.assert_awaited_once_with(button, 42)
+        page.mouse.click.assert_not_called()
+        agent.settle.assert_not_awaited()
+        actions = [
+            call.args[0]
+            for call in agent.emit.await_args_list
+            if call.args[0]["type"] == "action"
+        ]
+        assert [action["status"] for action in actions] == [
+            "succeeded",
+            "failed",
+            "failed",
+        ]
+
+    asyncio.run(run())
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows capture")
