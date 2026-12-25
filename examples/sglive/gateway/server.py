@@ -470,6 +470,13 @@ async def client_socket(socket: WebSocket) -> None:
                 if gateway.pending:
                     gateway.pending.cancel()
                     gateway.pending = None
+                    gateway.pending_asr = None
+                    gateway.checking_stop = False
+                    gateway.pending_text = None
+                    gateway.pending_request = None
+                    gateway.utterance_final = None
+                else:
+                    pass
                 gateway.release()
             else:
                 pass
