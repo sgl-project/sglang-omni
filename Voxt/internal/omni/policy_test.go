@@ -203,6 +203,8 @@ func TestPlainText(t *testing.T) {
 		{"no tags", "no tags"},
 		{"[0.00]致使大酋长\n普图阿塔[2.10]", "致使大酋长普图阿塔"},
 		{"[0.00]the same man.\n1.20]Oh, owing", "the same man. Oh, owing"},
+		{"hello there[12.40][S03][12.", "hello there"},
+		{"[0.00]the same man.[2.10][S0\n[61.20][S01]Oh, owing[63.00][", "the same man. Oh, owing"},
 	} {
 		if got := moss.plainText(c.in); got != c.want {
 			t.Errorf("plainText(%q) = %q, want %q", c.in, got, c.want)

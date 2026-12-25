@@ -229,7 +229,7 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 			Speaker: seg.Speaker, Text: stripTags(seg.Text),
 		})
 	}
-	if stripTags(mossCut.ReplaceAllString(r.text, "")) == "" {
+	if res.Text == "" {
 		// Timestamps and speaker labels alone, up to the budget or until the
 		// server stops the loop: MOSS counts them over sound that is not
 		// speech (a notification chime in an otherwise silent track).

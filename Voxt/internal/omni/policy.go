@@ -275,16 +275,19 @@ func (a *ASR) contextFor(context string, pcm []byte) string {
 	return mossDiarizePrompt + strings.TrimPrefix(context, mossPlain)
 }
 
-// stripTags is text without MOSS's tags.
-// mossCut is a tag the token budget ended before its bracket closed.
+// mossCut is a tag the token budget or the loop stop ended before its bracket
+// closed.
 var mossCut = regexp.MustCompile(`\[[S\d.,]*$`)
 
+// stripTags is text without MOSS's tags.
 func stripTags(text string) string {
 	var parts []string
 	// The server puts a line break between the chunks of a long recording,
-	// and each chunk's text can begin with a bare tail of its own.
+	// and each chunk's text can begin with a bare tail of its own and end in
+	// a tag cut off.
 	for chunk := range strings.SplitSeq(text, "\n") {
-		parts = append(parts, mossTag.Split(mossTail.ReplaceAllString(chunk, ""), -1)...)
+		chunk = mossCut.ReplaceAllString(mossTail.ReplaceAllString(chunk, ""), "")
+		parts = append(parts, mossTag.Split(chunk, -1)...)
 	}
 	return joinParts(parts)
 }
