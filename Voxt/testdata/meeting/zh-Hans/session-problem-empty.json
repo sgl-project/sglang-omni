@@ -33,7 +33,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -44,7 +43,8 @@
       "language": "zh-Hans",
       "language_label": "简体中文",
       "thinking": {},
-      "follow_tooltip": "语音追问（⌃ 右 ⌥）。先选中的文字会一起加进对话。",
+      "follow_tooltip": "就此提问 R",
+      "close_key": "Esc",
       "problem_code": "empty",
       "size_step": 0,
       "levels": [
@@ -70,7 +70,7 @@
           "key": "problem",
           "kind": "problem",
           "turn": 0,
-          "text": "语言模型没有返回任何内容。",
+          "text": "语言模型没有返回任何内容",
           "selectable": false
         },
         {
@@ -118,10 +118,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

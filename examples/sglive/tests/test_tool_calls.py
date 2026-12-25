@@ -378,6 +378,38 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("chat_template_kwargs", kept)
             self.assertIn("continuous_usage_stats", kept.get("stream_options", {}))
 
+    async def test_openai_hosted_model_renames_max_tokens(self) -> None:
+        """gpt-5 and gpt-6 reject max_tokens, requiring max_completion_tokens instead; gpt-6 further
+        rejects any non-default temperature. gpt-4o and a self-served model are unaffected.
+        """
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for model in ("gpt-5.4-mini", "gpt-6.2-sol", "gpt-4o", "test"):
+            agent = Executor(
+                "https://api.openai.com/v1",
+                model,
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+        gpt5_body, gpt6_body, gpt4o_body, other_body = bodies
+        for renamed in (gpt5_body, gpt6_body, gpt4o_body):
+            self.assertNotIn("max_tokens", renamed)
+            self.assertIn("max_completion_tokens", renamed)
+        self.assertIn("max_tokens", other_body)
+        self.assertNotIn("max_completion_tokens", other_body)
+        self.assertEqual(gpt5_body.get("temperature"), 0)
+        self.assertEqual(gpt4o_body.get("temperature"), 0)
+        self.assertNotIn("temperature", gpt6_body)
+
     async def test_router_drops_sglang_only_priority_for_openai(self) -> None:
         """The router's priority field is SGLang-specific too; OpenAI's hosted API rejects it the same way."""
         bodies = []
@@ -514,6 +546,22 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         }
         route = await self.route({"content": None, "tool_calls": [call]})
         self.assertEqual(route, {"action": "ignore"})
+
+    async def test_extra_arguments_do_not_fail_a_tool_that_takes_none(self) -> None:
+        for name in ("look", "ignore"):
+            function = {"name": name, "arguments": '{"request": "Click Ocean", "n": 1}'}
+            xml = f"<function={name}><parameter=request>Click Ocean</parameter></function>"
+            for message, finish in (
+                ({"tool_calls": [{"function": function}]}, "tool_calls"),
+                ({"content": xml}, "stop"),
+            ):
+                with self.subTest(name=name, finish=finish):
+                    self.assertEqual(
+                        await self.route(message, finish), {"action": name}
+                    )
+        function = {"name": "press_key", "arguments": '{"key": "Tab", "n": 1}'}
+        with self.assertRaises(ValueError):
+            await self.route({"tool_calls": [{"function": function}]})
 
     async def test_dictation_uses_original_transcript(self) -> None:
         """Structured dictation still removes only the requested prefix."""
@@ -1752,6 +1800,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             stopped,
             expected_hits=None,
             expected_text_focus=None,
+            accept_rebuilt_field=False,
             listed_controls=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])

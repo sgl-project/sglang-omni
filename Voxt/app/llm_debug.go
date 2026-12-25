@@ -19,17 +19,17 @@ const llmDebugPromptLines = 8
 func llmDebugView(c *ui.Context, state *llmDebugViewState, actions llmDebugActions, local *llmDebugUI) {
 	t := c.Theme()
 	colors := tok(t)
-	columnPageHeader(c, i18n.T("Language model debug"), func() {
+	topBar(c, i18n.T("Language model debug"), "", func() {
 		if iconButton(c.Key("llmdbg-close"), icons.Close, i18n.T("Close")).Clicked() || c.Shortcut(0, ui.KeyEscape) {
 			actions.openRemoteLanguageModels()
 		}
 	})
-	ui.Scroll(c.Key("llmdbg-scroll")).Grow(1).MinHeight(0).Children(func() {
+	pageScroll(c, "llmdbg-scroll").Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(t, sp4)).Children(func() {
 			caption(c, i18n.T("Try a prompt on your own text. Nothing is saved until you click Use this prompt."))
 			if !state.Ready {
 				caption(c, i18n.T("Set up a language model first."))
-				if ui.Button(c.Key("llmdbg-setup"), i18n.T("Open Language models")).AlignSelf(ui.Start).Clicked() {
+				if ui.Button(c.Key("llmdbg-setup"), i18n.T("Open AI and speech")).AlignSelf(ui.Start).Clicked() {
 					actions.openRemoteLanguageModels()
 				}
 				return

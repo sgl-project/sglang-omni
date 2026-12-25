@@ -247,8 +247,7 @@ func conflictPeers(t *testing.T, a *app) (aura, smith shortcuts.Shortcut) {
 	return aura, smith
 }
 
-// TestShortcutConflicts: the rows of Settings → Shortcuts say which app
-// uses their keys too; the prompt shows once, for the conflict VoxtNew
+// TestShortcutConflicts: the prompt shows once, for the conflict VoxtNew
 // is the later of, and is remembered whatever the answer.
 func TestShortcutConflicts(t *testing.T) {
 	a, _, tt := newTestApp(t)
@@ -275,16 +274,7 @@ func TestShortcutConflicts(t *testing.T) {
 		t.Error("prompted again")
 	}
 
-	// The rows warn, both conflicts.
-	a.navigate("/settings/shortcuts")
-	for _, s := range []string{"Also used by Auralink (Transcribe)", "Also used by AudioSmith (Dictation)"} {
-		if !has(tt, s) {
-			t.Errorf("no %q in %q", s, tt.Texts())
-		}
-	}
-	a.settingsOpen = false
-
-	// Change shortcut: the feature's page; Ignore and Escape record it too.
+	// Change shortcut: its row; Ignore and Escape record it too.
 	for _, answer := range []string{"Change shortcut", "Ignore"} {
 		a.updateSettings(func(s *settings.Settings) { s.Family.Prompted = nil })
 		a.shortcutPrompt()
@@ -292,7 +282,7 @@ func TestShortcutConflicts(t *testing.T) {
 		if has(tt, prompt) || len(a.lib.settings.Get().Family.Prompted) != 1 {
 			t.Errorf("%s: %q %q", answer, a.lib.settings.Get().Family.Prompted, tt.Texts())
 		}
-		if answer == "Change shortcut" && a.shownPath() != "/transcribe" {
+		if answer == "Change shortcut" && a.shownPath() != "/settings/shortcuts" {
 			t.Errorf("change: %s", a.shownPath())
 		}
 	}
@@ -319,39 +309,6 @@ func TestShortcutPromptWaitsForGuide(t *testing.T) {
 	click(t, tt, "Start using Voxt")
 	if !has(tt, "Change shortcut") {
 		t.Errorf("no prompt after the guide: %q", tt.Texts())
-	}
-}
-
-// TestShortcutRecorderUsedBy: keys another app uses say so under the
-// recorder once they are pressed (and saved: saving is allowed).
-func TestShortcutRecorderUsedBy(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	conflictPeers(t, a)
-	a.famStarted = true // the manifest and conflicts follow the settings (family.go)
-	a.scPrompt = nil
-	tt.SetSize(windowWidth, 900) // the keys menu's last item, Custom…, is below 520 DIPs with Linux fonts
-	a.navigate("/translate")
-	if !has(tt, "Also used by AudioSmith (Dictation)") {
-		t.Errorf("translate: %q", tt.Texts())
-	}
-	a.navigate("/rewrite")
-	if has(tt, "Also used by Auralink (Rewrite)") {
-		t.Fatal("warned before")
-	}
-	click(t, tt, "Keys of shortcut 1")
-	click(t, tt, "Custom…")
-	frames(tt)
-	click(t, tt, "Custom keys of shortcut 1")
-	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
-	frames(tt)
-	if hs := a.lib.settings.Get().Features.Rewrite.Hotkeys; len(hs) != 1 || hs[0].Keys != "Control+Option+K" || !has(tt, "Also used by Auralink (Rewrite)") {
-		t.Errorf("saved %+v: %q", hs, tt.Texts())
-	}
-	// Saved after the warning: no prompt for it later (the pending one,
-	// Transcribe's, still comes).
-	key := "rewrite|dev.hehehai.auralink|rewrite"
-	if !slices.Contains(a.prefs.Family.Prompted, key) || a.scPrompt == nil || a.scPrompt.Key() == key {
-		t.Errorf("prompted %q, prompt %+v", a.prefs.Family.Prompted, a.scPrompt)
 	}
 }
 

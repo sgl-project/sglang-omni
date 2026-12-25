@@ -146,6 +146,19 @@ func (a *ASR) Spec() Spec { return a.spec.clone() }
 // the model loads while the user speaks).
 func (a *ASR) Warm() { a.rt.Warm(a.spec, a.dir, a.draft) }
 
+// Load is Warm that waits, and says why the model does not load. Another model that
+// took its place meanwhile is no failure.
+func (a *ASR) Load(ctx context.Context) error {
+	s, err := a.rt.serverFor(a.spec, a.dir, a.draft)
+	if err != nil {
+		return err
+	}
+	if err := s.load(ctx); err != nil && !s.isRetired() {
+		return err
+	}
+	return nil
+}
+
 // Hold keeps this model's server loaded until release (meeting capture).
 func (a *ASR) Hold(ctx context.Context) (func(), error) {
 	return a.rt.Hold(ctx, HoldTarget{Spec: a.spec, Dir: a.dir, Draft: a.draft})

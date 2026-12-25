@@ -7,12 +7,11 @@
     "kind": "",
     "query": "",
     "tabs": [
+      "All",
       "Transcribe",
       "Translate",
-      "Rewrite",
-      "All"
+      "Ask"
     ],
-    "count_label": "6 entries",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
@@ -21,7 +20,7 @@
         "id": "history-inserted",
         "title": "Weekly plan",
         "failed_title": false,
-        "meta": "Transcribe · 5 minutes ago · Notes · 0:08",
+        "meta": "Transcribe in Notes, 5 min ago",
         "selected": false,
         "copy_text": "Weekly plan\nI'll send the new agenda tonight.",
         "raw_copy_text": "weekly plan\nI'll send the new agenda tonight",
@@ -33,16 +32,14 @@
           "label": "Transcribe again",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": "Recognise the recording again. Nothing is inserted."
-        },
-        "marks": null
+          "stage_text": ""
+        }
       },
       {
         "id": "history-translated",
         "title": "晚上好",
         "failed_title": false,
-        "meta": "Translate · 5 minutes ago · Notes · → Simplified Chinese · 0:08",
+        "meta": "Translate in Notes, 5 min ago · Not typed",
         "selected": false,
         "copy_text": "晚上好",
         "raw_copy_text": "good evening",
@@ -54,22 +51,14 @@
           "label": "Transcribe again",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": "Recognise the recording again. Nothing is inserted."
-        },
-        "marks": [
-          {
-            "label": "Not inserted",
-            "tooltip": "Shown in the answer card, not inserted",
-            "tone": ""
-          }
-        ]
+          "stage_text": ""
+        }
       },
       {
         "id": "history-rewritten",
         "title": "A formal answer",
         "failed_title": false,
-        "meta": "Rewrite · 5 minutes ago · Notes · Selection · 0:08",
+        "meta": "Ask in Notes, 5 min ago",
         "selected": false,
         "copy_text": "A formal answer",
         "raw_copy_text": "Rewrite formally",
@@ -81,22 +70,14 @@
           "label": "Transcribe again",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": "Recognise the recording again. Nothing is inserted."
-        },
-        "marks": [
-          {
-            "label": "Copied",
-            "tooltip": "Copied from the answer card",
-            "tone": ""
-          }
-        ]
+          "stage_text": ""
+        }
       },
       {
         "id": "history-failed",
-        "title": "speech service failed",
+        "title": "Nothing came through",
         "failed_title": true,
-        "meta": "Transcribe · 5 minutes ago · Notes · 0:08",
+        "meta": "Transcribe in Notes, 5 min ago",
         "selected": false,
         "copy_text": "",
         "raw_copy_text": "",
@@ -108,22 +89,14 @@
           "label": "Retry",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": ""
-        },
-        "marks": [
-          {
-            "label": "Failed",
-            "tooltip": "No recording was kept, so it cannot be retried",
-            "tone": "danger"
-          }
-        ]
+          "stage_text": ""
+        }
       },
       {
         "id": "history-cancelled",
-        "title": "No text",
+        "title": "Nothing came through",
         "failed_title": true,
-        "meta": "Transcribe · 5 minutes ago · Notes · 0:08",
+        "meta": "Transcribe in Notes, 5 min ago · Can retry",
         "selected": false,
         "copy_text": "",
         "raw_copy_text": "",
@@ -135,16 +108,14 @@
           "label": "Retry",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": ""
-        },
-        "marks": null
+          "stage_text": ""
+        }
       },
       {
         "id": "history-degraded",
         "title": "晚上好",
         "failed_title": false,
-        "meta": "Translate · 5 minutes ago · Notes · → Simplified Chinese · 0:08",
+        "meta": "Translate in Notes, 5 min ago · Not typed",
         "selected": false,
         "copy_text": "晚上好",
         "raw_copy_text": "good evening",
@@ -156,16 +127,8 @@
           "label": "Transcribe again",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": "Recognise the recording again. Nothing is inserted."
-        },
-        "marks": [
-          {
-            "label": "Not inserted",
-            "tooltip": "Shown in the answer card, not inserted",
-            "tone": ""
-          }
-        ]
+          "stage_text": ""
+        }
       }
     ]
   }

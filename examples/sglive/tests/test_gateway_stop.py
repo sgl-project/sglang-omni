@@ -16,6 +16,7 @@ from gateway.session import front as session_front
 from gateway.session import phrases, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
+from gateway.session.progress import TaskProgress
 from patching import patch_all, patched
 
 
@@ -46,6 +47,29 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         self.gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.addAsyncCleanup(self.gateway.http.aclose)
+
+    async def test_transcription_labels_only_nonempty_qwen_vocabulary(self) -> None:
+        for model, vocabulary, expected in (
+            ("Qwen3-ASR-0.6B", "Chrome, Safari", "Keywords: Chrome, Safari"),
+            ("Qwen3-ASR-0.6B", "", None),
+            ("whisper-1", "Chrome, Safari", None),
+        ):
+            with (
+                self.subTest(model=model, vocabulary=vocabulary),
+                patch.object(speech, "ASR_MODEL", model),
+                patch.object(speech, "VOCABULARY", vocabulary),
+                patch.object(self.gateway.http, "post") as post,
+            ):
+                post.return_value = httpx.Response(
+                    200,
+                    json={"text": "打开 Chrome"},
+                    request=httpx.Request("POST", "http://asr"),
+                )
+                self.assertEqual(
+                    await self.gateway.transcribe(bytes(3200)), "打开 Chrome"
+                )
+                post.assert_awaited_once()
+                self.assertEqual(post.await_args.kwargs["data"].get("prompt"), expected)
 
     async def send(self, event: dict[str, str | int | bool]) -> None:
         socket = AsyncMock()
@@ -164,6 +188,130 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(pending, return_exceptions=True)
         self.assertTrue(pending.cancelled())
         stop_loading.assert_not_awaited()
+
+    async def test_disconnect_clears_typed_correction_waiting_on_stop_check(
+        self,
+    ) -> None:
+        """A typed correction waiting on a stop check must not leak to the next browser client after disconnect."""
+        gateway = self.gateway
+        task_done = asyncio.Event()
+
+        async def connect_client() -> tuple[asyncio.Event, asyncio.Task[None]]:
+            disconnect = asyncio.Event()
+            socket = AsyncMock(headers={})
+
+            async def receive() -> dict[str, str]:
+                await disconnect.wait()
+                return {"type": "websocket.disconnect"}
+
+            socket.receive.side_effect = receive
+            client_task = asyncio.create_task(server.client_socket(socket))
+            while socket not in gateway.clients:
+                await asyncio.sleep(0)
+            return disconnect, client_task
+
+        with (
+            patch.object(server, "gateway", gateway),
+            patched("session", "DESKTOP", False),
+            patched("session", "FRONT_WS", ""),
+            patch.object(
+                speech,
+                "settings",
+                speech.settings.model_copy(update={"task_progress": True}),
+            ),
+        ):
+            first_disconnect, first_client = await connect_client()
+            gateway.task = asyncio.create_task(task_done.wait())
+            gateway.task_progress = TaskProgress()
+            await self.start_partial_utterance()
+            for _ in range(5):
+                await gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(self.started.wait(), timeout=2)
+            self.assertTrue(gateway.checking_stop)
+
+            pending = gateway.pending
+            gateway.start_text("private typed correction", 0.0)
+            self.assertEqual(gateway.pending_text, "private typed correction")
+            self.assertTrue(gateway.checking_stop)
+
+            task_done.set()
+            await gateway.task
+            first_disconnect.set()
+            await asyncio.wait_for(first_client, timeout=2)
+
+            self.assertIsNone(gateway.pending)
+            self.assertIsNone(gateway.pending_asr)
+            self.assertFalse(gateway.checking_stop)
+            self.assertIsNone(gateway.pending_text)
+            self.assertIsNone(gateway.pending_request)
+            self.assertIsNone(gateway.utterance_final)
+            await asyncio.gather(pending, return_exceptions=True)
+            self.assertTrue(pending.cancelled())
+
+            gateway.broadcast.reset_mock()
+            second_disconnect, second_client = await connect_client()
+            try:
+                await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+                events = [call.args[0] for call in gateway.broadcast.await_args_list]
+                self.assertEqual(events, [{"type": "speech_started"}])
+            finally:
+                second_disconnect.set()
+                await asyncio.wait_for(second_client, timeout=2)
+
+    async def test_disconnect_mid_sentence_clears_early_stop_check_state(
+        self,
+    ) -> None:
+        """Disconnecting mid-sentence after early ASR begins must clear stop-check state while releasing the task."""
+        gateway = self.gateway
+        task_done = asyncio.Event()
+        disconnect = asyncio.Event()
+        socket = AsyncMock(headers={})
+
+        async def receive() -> dict[str, str]:
+            await disconnect.wait()
+            return {"type": "websocket.disconnect"}
+
+        socket.receive.side_effect = receive
+
+        with (
+            patch.object(server, "gateway", gateway),
+            patched("session", "DESKTOP", False),
+            patched("session", "FRONT_WS", ""),
+            patch.object(
+                speech,
+                "settings",
+                speech.settings.model_copy(update={"task_progress": True}),
+            ),
+        ):
+            client_task = asyncio.create_task(server.client_socket(socket))
+            while socket not in gateway.clients:
+                await asyncio.sleep(0)
+            gateway.executor = AsyncMock(may_act=asyncio.Event())
+            gateway.task = asyncio.create_task(task_done.wait())
+            gateway.task_progress = TaskProgress()
+            try:
+                await self.start_partial_utterance()
+                await asyncio.wait_for(self.started.wait(), timeout=2)
+                self.assertTrue(gateway.speech)
+                self.assertTrue(gateway.checking_stop)
+                pending = gateway.pending
+
+                disconnect.set()
+                await asyncio.wait_for(client_task, timeout=2)
+
+                self.assertFalse(gateway.task.done())
+                self.assertTrue(gateway.executor.may_act.is_set())
+                self.assertIsNone(gateway.pending)
+                self.assertIsNone(gateway.pending_asr)
+                self.assertFalse(gateway.checking_stop)
+                self.assertIsNone(gateway.pending_text)
+                self.assertIsNone(gateway.pending_request)
+                self.assertIsNone(gateway.utterance_final)
+                await asyncio.gather(pending, return_exceptions=True)
+                self.assertTrue(pending.cancelled())
+            finally:
+                task_done.set()
+                await gateway.task
 
     async def test_stop_marks_the_old_request_before_browser_cleanup(self) -> None:
         """A request that finished during stop_loading was remembered as interrupted."""
@@ -775,6 +923,14 @@ def test_vocabulary_read_back_is_dropped(monkeypatch) -> None:
     assert not phrases.only_vocabulary("打开 Safari，搜索 SGLang，然后点第一个结果")
 
 
+def test_labeled_vocabulary_echo(monkeypatch) -> None:
+    patch_all(monkeypatch, "session", "VOCABULARY", "SGLang, SGLive, vLLM")
+    assert phrases.only_vocabulary("Keywords: SGLang, SGLive, vLLM")
+    assert phrases.only_vocabulary("keywords：SGLang、SGLive、vLLM。")
+    assert not phrases.only_vocabulary("Keywords: SGLang, SGLive, vLLM，停。")
+    assert not phrases.only_vocabulary("SGLang")
+
+
 def test_stop_phrases_stop_the_agent() -> None:
     for text in (
         "Okay, stop playing for me.",
@@ -797,6 +953,9 @@ def test_stop_phrases_stop_the_agent() -> None:
         "Stop，please.",
         "Stop playing, please.",
         "好，停",
+        "好的，停",
+        "好的，停下",
+        "好的，停止",
         "停住",
         "停住！",
         "对，停下",
@@ -821,6 +980,15 @@ def test_stop_phrases_stop_the_agent() -> None:
         "好了，停下",
         "行了，别玩了",
         "够了，停",
+        "停下來",
+        "別動",
+        "馬上停",
+        "趕快停",
+        "別點了",
+        "別玩了",
+        "聽。",
+        "聽一下。",
+        "不對，停",
         "哎，停一下",
         "No, stop.",
     ):
@@ -843,6 +1011,8 @@ def test_stop_phrases_stop_the_agent() -> None:
         "等一下。先打开设置。",
         "Stop. Open Safari instead.",
         "对，继续",
+        "好的，别停",
+        "好的，继续",
         "让音乐停下",
         "别停住",
         "不要都停下",
@@ -855,6 +1025,8 @@ def test_stop_phrases_stop_the_agent() -> None:
         "别点了保存以后再点",
         "别点第一个，点第二个",
         "写住手两个字",
+        "聽歌",
+        "別點第一個，點第二個",
         "停手以后告诉我",
         "No, stop the music",
     ):

@@ -13,21 +13,15 @@ import (
 // display name. Transcript text stays neutral; labels remain readable without
 // color; larger meetings extend the categorical palette with extra hues.
 func speakerColor(id string, dark bool) ui.Color {
-	// Index 0 is the local microphone; the eight remote voices the model
-	// tells apart come next, most distinct first (a ~8+ OKLab ΔE apart).
-	// blue, deep green, orange, orchid, teal, wine, leaf green, purple,
-	// bronze, then rose, navy, violet for any further label.
-	light := []string{"#3463a6", "#0e653f", "#a95e25", "#9e5598", "#1a8279", "#84253e", "#43792f", "#623482", "#744c0e", "#a64355", "#374a7e", "#6f53a6"}
-	// sky, green, coral, lilac, gold, lake blue, pink, light green, apricot,
-	// then pale pink, aquamarine, pale cyan; readable on the overlay's grey.
-	night := []string{"#96c0fe", "#70c696", "#fd9e84", "#d79df0", "#d0b74a", "#4fc8d8", "#fd9ac8", "#b0eb9c", "#fdce95", "#fcc2f1", "#57e3c1", "#a9e6f7"}
+	// Index 0 is the local microphone, in the brand's green, then Lab's purple
+	// and the prototype's blue; the other voices the model tells apart follow,
+	// and more for any further label. None is orange: that is for problems.
+	light := []string{"", "#5A3FC4", "#2F6FD0", "#9e5598", "#84253e", "#0f6d8c", "#6e600b", "#374a7e", "#a64355", "#234e02", "#7f0189", "#057300"}
+	night := []string{"", "#C7B9FF", "#7FB2FF", "#e58fe0", "#ffb3bd", "#4fc8d8", "#eee6aa", "#a9e6f7", "#a7a87a", "#d1f245", "#6fb604", "#fcc2f1"}
 	index := 0
 	if id != "me" {
 		if id == "" {
-			if dark {
-				return ui.Hex("#b8b8b8")
-			}
-			return ui.Hex("#626262")
+			return paletteTokens("", dark).Text70
 		}
 		if n, err := strconv.Atoi(strings.TrimLeft(id, "sp~")); err == nil && n > 0 {
 			if n >= len(light) {
@@ -37,10 +31,13 @@ func speakerColor(id string, dark bool) ui.Color {
 		} else {
 			h := fnv.New32a()
 			_, _ = h.Write([]byte(id))
-			index = int(h.Sum32() % uint32(len(light)))
+			index = 1 + int(h.Sum32()%uint32(len(light)-1))
 		}
 	}
-	if dark {
+	switch {
+	case index == 0:
+		return paletteTokens("", dark).AccentInk
+	case dark:
 		return ui.Hex(night[index])
 	}
 	return ui.Hex(light[index])
@@ -48,7 +45,11 @@ func speakerColor(id string, dark bool) ui.Color {
 
 // Extend the categorical palette without cycling back onto an existing slot.
 func speakerHueColor(degrees float64, dark bool) ui.Color {
-	h := math.Mod(degrees, 360) / 60
+	hue := math.Mod(degrees, 360)
+	if hue > 10 && hue < 60 { // orange is for problems
+		hue += 180
+	}
+	h := hue / 60
 	x := 1 - math.Abs(math.Mod(h, 2)-1)
 	var r, g, b float64
 	switch int(h) {

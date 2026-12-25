@@ -126,6 +126,7 @@ class AgentSubtitleOverlay:
         self.background.addSubview_(self.guidance)
         self.text = ""
         self.hint = ""
+        self.overflow_hint = ""
         self.is_shown = False
         self.ordered_visible = False
         self.content: tuple[str, str, float, float, float] | None = None
@@ -142,8 +143,10 @@ class AgentSubtitleOverlay:
         guidance: str,
         point: tuple[float, float] | None,
         *,
+        overflow_hint: str,
         avoid_frame: Rectangle | None = None,
     ) -> None:
+        self.overflow_hint = overflow_hint
         text = text.encode("utf-8", "ignore").decode()
         guidance = guidance.encode("utf-8", "ignore").decode()
         if (text, guidance) != (self.text, self.hint):
@@ -284,7 +287,7 @@ class AgentSubtitleOverlay:
             )
         frame = subtitle_frame(anchor, self.size_points, screen_frame, avoid_frame)
         self.overflowing = self.required_height_points > frame[1][1]
-        hint = "悬停输入条可查看全文" if self.overflowing else self.hint
+        hint = self.overflow_hint if self.overflowing else self.hint
         if (
             content_changed
             or self.placed_frame is None

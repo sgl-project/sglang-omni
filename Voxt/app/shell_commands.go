@@ -51,8 +51,8 @@ func commandIcon(id string) *icons.Icon {
 func kbd(c *ui.Context, keys string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
-	return ui.Text(c, keys).FontSize(px(t, fsMicro)).TextColor(k.Text2).Padding(px(t, 1), px(t, 5)).Radius(px(t, 4)).
-		Background(k.Subtle).Border(1, k.Line).SingleLine().Shrink(0)
+	return ui.Text(c, keys).FontSize(px(t, fsMicro)).TextColor(k.Text70).Padding(px(t, 1), px(t, 5)).Radius(px(t, 4)).
+		Background(k.Ink(.10)).SingleLine().Shrink(0)
 }
 
 // paletteView is the ⌘K command palette.
@@ -63,8 +63,8 @@ func paletteView(c *ui.Context, state *paletteViewState, actions paletteActions,
 	ui.DialogBase(c, local.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.2)).Justify(ui.Start).Padding(min(px(t, 90), h*0.12), px(t, sp6), 0)
 		pw := min(px(t, 560), w-2*px(t, sp6))
-		panel.Width(pw).MaxWidth(pw).Radius(px(t, radiusCard)).Background(k.Bg).Border(1, k.Line).Clip().
-			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.22)).Label(i18n.T("Command palette"))
+		panel.Width(pw).MaxWidth(pw).Radius(px(t, radiusCard)).Background(k.PopWindow).Border(hairline, k.PopLine).Clip().
+			Shadow(0, 14, 40, 0, k.Shade(.5)).Label(i18n.T("Command palette"))
 		items := state.Items
 		*local.sel = max(0, min(*local.sel, len(items)-1))
 		ui.Row(c).Padding(px(t, 10), px(t, 14)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
@@ -101,9 +101,9 @@ func paletteView(c *ui.Context, state *paletteViewState, actions paletteActions,
 					}
 					row := ui.ButtonBase(c.Key("cmd-"+cmd.ID)).Padding(px(t, 7), px(t, 10)).Radius(px(t, radiusControl)).Label(cmd.Title)
 					if i == *local.sel {
-						row.Background(k.Pressed)
+						row.Background(k.AccentSoft)
 					} else if row.Hovered() {
-						row.Background(k.Hover)
+						row.Background(k.RowHover)
 					}
 					row.Children(func() {
 						ui.Row(c).Grow(1).Gap(px(t, 10)).AlignItems(ui.Center).Children(func() {
@@ -111,7 +111,7 @@ func paletteView(c *ui.Context, state *paletteViewState, actions paletteActions,
 							if p := commandIcon(cmd.ID); p != nil {
 								ic = *p
 							}
-							ui.Icon(c, ic.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Text2)
+							ui.Icon(c, ic.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Text70)
 							ui.Text(c, cmd.Title).Grow(1).SingleLine().Ellipsis("…").MinWidth(0)
 							if cmd.Keys != "" {
 								kbd(c, cmd.Keys)
@@ -132,7 +132,7 @@ func paletteView(c *ui.Context, state *paletteViewState, actions paletteActions,
 func shortcutSheetView(c *ui.Context, state *sheetViewState, open *bool) {
 	t := c.Theme()
 	k := tok(t)
-	ui.Modal(c, open, func() {
+	modal(c, open, func() {
 		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, icons.Keyboard.Linear).Size(px(t, 18), px(t, 18)).TextColor(k.Text2)
 			sectionHeading(c, i18n.T("Keyboard shortcuts")).Grow(1)

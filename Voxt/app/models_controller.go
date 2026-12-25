@@ -1,7 +1,6 @@
 package main
 
 import (
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -18,21 +17,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
-
-type modelsLocalUI struct {
-	modelAsk        string
-	modelAskFree    int64
-	modelShared     *sharedDelete
-	netOpen         bool
-	netForm         networkForm
-	netWas          networkForm
-	modelAdvanced   bool
-	modelKeepSel    string
-	modelKeepFor    string
-	modelHiddenOpen bool
-	speechContext   speechContextState
-	assign          modelAssignmentLocalUI
-}
 
 // modelsState is the local models and the state of Settings → Speech models.
 type modelsState struct {
@@ -51,10 +35,8 @@ type modelsState struct {
 	// modelDeciding is the model whose deletion is being weighed (the
 	// family's files read off the main thread).
 	modelDeciding string
-	// The Language models section's wait widgets (llm_wait.go).
-	llmWaitLocalUI
-	modelView    modelsViewState
-	modelViewKey string
+	modelView     modelsViewState
+	modelViewKey  string
 }
 
 // openModels reads the models on disk and sets up the local models,
@@ -95,7 +77,7 @@ func (a *app) modelsChanged() {
 	speech := false
 	for _, id := range a.readModelStatus() {
 		m, _ := models.Lookup(id)
-		if m.Kind == models.ASR || m.Kind == models.LLM {
+		if id != a.speakersWanted && (m.Kind == models.ASR || m.Kind == models.LLM) {
 			a.toast(i18n.T("%s is installed.", uitext.ModelName(id)))
 		}
 		speech = speech || m.Kind == models.ASR || m.Kind == models.Draft || m.Kind == models.VAD
@@ -106,18 +88,14 @@ func (a *app) modelsChanged() {
 		// model of a meeting or session going on.
 		a.warmSpeech()
 	}
-	if status := a.modelStatus[models.SpeakerDiarization]; a.enableSpeakersOnInstall && !status.Downloading {
-		a.enableSpeakersOnInstall = false
-		if status.Installed && status.Err == nil {
-			a.applyMeetingLiveSpeakers(true)
-		}
-	}
+	a.meetingSpeakersInstalled()
 	for id, s := range a.modelStatus {
 		if before[id].Installed != s.Installed {
 			a.storageInvalidated() // Settings → Storage measures again
 		}
 	}
 	a.checkModels()
+	a.speechMayBeReady()    // sglive_run.go
 	a.meetingANEInstalled() // meeting_ane.go: load the chosen model once installed
 	if a.shownPath() == modelsPath {
 		a.readModelMemory() // models_memory.go: a deleted model was unloaded
@@ -272,27 +250,6 @@ func (a *app) modelShown(model models.Model) bool {
 	return modelShown(model, a.modelStatus[model.ID])
 }
 
-func (a *app) setModelHidden(id string, hidden bool) {
-	a.updateSettings(func(s *settings.Settings) {
-		if hidden {
-			s.Models.Hidden = append(slices.Clone(s.Models.Hidden), id)
-			return
-		}
-		s.Models.Hidden = slices.DeleteFunc(slices.Clone(s.Models.Hidden), func(existing string) bool { return existing == id })
-	})
-}
-
-func (a *app) setModelFaster(id string, on bool) {
-	a.updateSettings(func(s *settings.Settings) {
-		faster := maps.Clone(s.Models.Faster)
-		if faster == nil {
-			faster = map[string]bool{}
-		}
-		faster[id] = on
-		s.Models.Faster = faster
-	})
-}
-
 // keepIdle is the idle time of the speech models' servers that m sets.
 func keepIdle(m settings.Models) time.Duration {
 	if d, auto := m.KeepFor(); !auto {
@@ -338,20 +295,13 @@ func (a *app) modelsPageModel() modelsViewState {
 }
 
 func (a *app) modelsViewStateInput() modelsViewStateInput {
-	readOnly := false
-	familyOthers := false
-	if a.fam != nil {
-		readOnly = a.fam.ReadOnly()
-		familyOthers = a.familyOthers()
-	}
 	return modelsViewStateInput{
 		Catalog: models.Catalog(), Status: a.modelStatus, Memory: a.modelMem,
 		Settings: a.prefs, InstalledASR: a.installed(local.ASR), InstalledLLM: a.installed(local.LLM),
 		ModelAsk: a.modelAsk, ModelAskFree: a.modelAskFree, ModelShared: a.modelShared, ModelDeciding: a.modelDeciding,
-		NetworkOpen: a.netOpen, NetworkForm: a.netForm, FamilyOthers: familyOthers, FamilyReadOnly: readOnly,
-		AdvancedOpen: a.modelAdvanced, HiddenOpen: a.modelHiddenOpen,
+		NetworkOpen: a.netOpen, NetworkForm: a.netForm,
 		Assignment: a.assignmentStateInput(), SpeechContextUnused: a.speechContextUnused(),
-		NoRuntime: a.runtimeKnown && !a.runtimeOK,
+		NoRuntime: a.runtimeKnown && !a.runtimeOK, NeuralEngine: a.aneBinFound(),
 	}
 }
 
@@ -390,37 +340,4 @@ type speechContextState struct {
 	text, seen string
 	dirty      bool
 	seq        int
-}
-
-// saveSpeechContext saves the field as typed.
-func (a *app) saveSpeechContext() {
-	sc := &a.speechContext
-	sc.dirty = false
-	v := strings.TrimSpace(sc.text)
-	sc.seen = v
-	if v != a.prefs.Dictionary.SpeechContext {
-		a.updateSettings(func(s *settings.Settings) { s.Dictionary.SpeechContext = v })
-	}
-}
-
-func (a *app) autosaveState(changed, focused bool, st *speechContextState, save func()) {
-	if changed {
-		st.dirty = true
-		st.seq++
-		if seq := st.seq; a.win != nil {
-			time.AfterFunc(promptSaveDelay, func() {
-				a.post(func() {
-					if st.dirty && st.seq == seq {
-						save()
-					}
-				})
-			})
-		}
-	} else if st.dirty && !focused {
-		save() // it lost the focus
-	}
-}
-
-func (a *app) autosaveSpeechContext(changed, focused bool) {
-	a.autosaveState(changed, focused, &a.speechContext, a.saveSpeechContext)
 }

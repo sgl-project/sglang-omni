@@ -16,7 +16,6 @@ import (
 func TestModelsFixtureCoverage(t *testing.T) {
 	scenarios := modelsFixtureScenarios()
 	kinds, runtimes, keepValues, errorCodes := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
-	proxyModes, sourceValues := map[string]bool{}, map[string]bool{}
 	hasPathError := false
 	for _, scenario := range scenarios {
 		for _, model := range scenario.models.Catalog {
@@ -34,16 +33,10 @@ func TestModelsFixtureCoverage(t *testing.T) {
 				}
 			}
 		}
-		if scenario.models.NetworkOpen {
-			proxyModes[modelsProxyConstantName(scenario.models.NetworkForm.proxyMode)] = true
-			sourceValues[modelsNetworkSourceName(scenario.models.NetworkForm.source)] = true
-		}
 	}
 	assertMeetingFixtureSet(t, "models kinds", meetingTypedConstants(t, "internal/models/catalog.go", "Kind"), kinds)
 	assertMeetingFixtureSet(t, "models runtimes", meetingTypedConstants(t, "internal/models/catalog.go", "Runtime"), runtimes)
 	assertMeetingFixtureSet(t, "models keep choices", meetingNamedConstants(t, "internal/settings/models.go", "Keep"), keepValues)
-	assertMeetingFixtureSet(t, "models proxy modes", modelsConstantNames(t, "app/models_network.go", "proxy"), proxyModes)
-	assertMeetingFixtureSet(t, "models network sources", map[string]bool{"automatic": true, "official": true, "mirror": true, "custom": true}, sourceValues)
 	assertMeetingFixtureSet(t, "models download problem codes", modelsDownloadProblemCodes(t), errorCodes)
 	if !hasPathError {
 		t.Error("models: no fs.PathError download fixture")
@@ -61,7 +54,7 @@ func TestModelsFixtureCoverage(t *testing.T) {
 				t.Errorf("%s: missing required models fixture %s", locale, name)
 			}
 		}
-		actions, familyKinds := map[string]bool{}, map[string]bool{}
+		actions := map[string]bool{}
 		assignments := map[string]bool{}
 		for name, fixture := range fixtures {
 			state := fixture.Models
@@ -93,8 +86,8 @@ func TestModelsFixtureCoverage(t *testing.T) {
 				}
 			}
 			if name == "models-hidden-retired-legacy" {
-				if len(state.LLM) != 0 {
-					t.Errorf("%s: legacy hidden retired model is visible", locale)
+				if len(state.LLM) != 1 { // shown, to be deleted: nothing else lists it now
+					t.Errorf("%s: %d legacy hidden retired models", locale, len(state.LLM))
 				}
 				if !state.ShowLLM {
 					t.Errorf("%s: retired model section heading is hidden", locale)
@@ -116,16 +109,12 @@ func TestModelsFixtureCoverage(t *testing.T) {
 					}
 				}
 			}
-			if state.Network.Open {
-				familyKinds[state.Network.ProxyFamily.Kind], familyKinds[state.Network.SourceFamily.Kind] = true, true
-			}
 		}
 		assertMeetingFixtureSet(t, locale+" models actions", map[string]bool{
-			string(modelActionHide): true, string(modelActionShow): true, string(modelActionCancel): true,
+			string(modelActionCancel): true,
 			string(modelActionDelete): true, string(modelActionDiscard): true, string(modelActionUse): true, string(modelActionDownload): true,
 			string(modelActionAssign): true,
 		}, actions)
-		assertMeetingFixtureSet(t, locale+" models network family states", map[string]bool{"": true, "conflict": true, "readonly": true, "follows": true, "own": true}, familyKinds)
 		assertMeetingFixtureSet(t, locale+" models assignment states", map[string]bool{"can apply": true, "cannot apply": true, "notice": true, "disabled row": true}, assignments)
 	}
 }
@@ -176,57 +165,4 @@ func modelsDownloadProblemCodes(t *testing.T) map[string]bool {
 		}
 	}
 	return required
-}
-
-func modelsConstantNames(t *testing.T, path, prefix string) map[string]bool {
-	t.Helper()
-	syntax, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	values := map[string]bool{}
-	for _, declaration := range syntax.Decls {
-		general, ok := declaration.(*ast.GenDecl)
-		if !ok || general.Tok != token.CONST {
-			continue
-		}
-		for _, rawSpec := range general.Specs {
-			spec := rawSpec.(*ast.ValueSpec)
-			for _, name := range spec.Names {
-				if strings.HasPrefix(name.Name, prefix) {
-					values[name.Name] = true
-				}
-			}
-		}
-	}
-	if len(values) == 0 {
-		t.Fatalf("%s: no constants with prefix %s", path, prefix)
-	}
-	return values
-}
-
-func modelsProxyConstantName(mode int) string {
-	switch mode {
-	case proxyAuto:
-		return "proxyAuto"
-	case proxyNone:
-		return "proxyNone"
-	case proxyCustom:
-		return "proxyCustom"
-	default:
-		return "unknown"
-	}
-}
-
-func modelsNetworkSourceName(source int) string {
-	switch source {
-	case 0:
-		return "automatic"
-	case 1:
-		return "official"
-	case 2:
-		return "mirror"
-	default:
-		return "custom"
-	}
 }
