@@ -12,7 +12,7 @@ import httpx
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
-from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
+from gateway.executor.executor import IGNORED, Confirm, Emit, Executor, Ignored
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prefill import server_busy
 from gateway.executor.requests import executor_headers, is_own_server
@@ -799,8 +799,8 @@ class Routing:
                 ):
                     owner = asyncio.current_task()
 
-                    async def start_unless_queued() -> None:
-                        nonlocal run
+                    async def start_unless_queued() -> str | Ignored | None:
+                        nonlocal run, load_check
                         try:
                             # Note (1WanSicheng): the router itself may be running on the same server.
                             queued = await server_busy(
@@ -811,18 +811,23 @@ class Routing:
                             )
                         except httpx.HTTPError:
                             queued = False
+                        # Note (1WanSicheng): let a ready stop or router reply run first, then check the window in the task that takes the screenshot.
+                        await asyncio.sleep(0)
                         if (
                             queued
                             or executor is None
                             or self.pending is not owner
                             or owner.cancelling()
+                            or (
+                                self.forgotten_route is not None
+                                and self.forgotten_route() is owner
+                            )
                             or (DESKTOP and self.tabs.page.foreground() != planned_on)
                         ):
-                            return
+                            return None
                         else:
-                            run = asyncio.create_task(
-                                executor.run(self.look_task(text))
-                            )
+                            run, load_check = asyncio.current_task(), None
+                            return await executor.run(self.look_task(text))
 
                     load_check = asyncio.create_task(start_unless_queued())
                 else:

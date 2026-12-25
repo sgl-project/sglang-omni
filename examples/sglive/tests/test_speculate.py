@@ -412,6 +412,50 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.events("error"), [])
         self.assert_no_leak()
 
+    async def test_ready_events_take_precedence_over_an_idle_queue(self) -> None:
+        self.enable_adaptive()
+        self.route = {"action": "ignore"}
+        desktop = Desktop()
+        self.gateway.tabs = Tabs([desktop])
+        loop = asyncio.get_running_loop()
+        for event in ("stop", "switch", "disconnect", "routed"):
+            with self.subTest(event=event):
+                self.routing.clear()
+                self.route_gate.clear()
+                desktop.window = 1
+                checked = asyncio.Event()
+                stopped = None
+
+                async def idle(*args: object, **kwargs: object) -> bool:
+                    nonlocal stopped
+                    await self.routing.wait()
+                    if event == "stop":
+                        stopped = asyncio.create_task(self.gateway.stop("button"))
+                    elif event == "switch":
+                        loop.call_soon(setattr, desktop, "window", 2)
+                    elif event == "disconnect":
+                        loop.call_soon(self.gateway.forget_conversations)
+                    else:
+                        self.route_gate.set()
+                    loop.call_soon(self.route_gate.set)
+                    checked.set()
+                    return False
+
+                with (
+                    patch.object(routing, "server_busy", idle),
+                    patch.object(Executor, "run", return_value="done") as run,
+                    patched("session", "DESKTOP", True),
+                ):
+                    self.gateway.start_text("保存草稿", time.perf_counter())
+                    await asyncio.wait_for(checked.wait(), timeout=2)
+                    if stopped is not None:
+                        await asyncio.wait_for(stopped, timeout=2)
+                    else:
+                        await self.finish()
+                run.assert_not_called()
+                self.assertEqual(self.events("error"), [])
+                self.assert_no_leak()
+
     async def test_invalid_route_blocks_a_late_load_reply(self) -> None:
         self.enable_adaptive()
         checking = asyncio.Event()
