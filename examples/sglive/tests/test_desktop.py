@@ -1361,6 +1361,85 @@ def test_windows_process_at_uses_top_level_owner_for_webview2_child_windows(
     user32.GetAncestor.assert_called_once_with(child_hwnd, windows_desktop.GA_ROOT)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+def test_input_on_the_windows_bar_is_not_a_takeover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar's own process counts, not the launcher that a virtual environment starts first. Escape stops everywhere."""
+    monkeypatch.setattr(windows_desktop, "process_at", lambda x, y: x)
+    monkeypatch.setattr(windows_desktop, "window_process_id", lambda window: 42)
+    monkeypatch.setattr(windows_desktop, "user32", Mock())
+    events: list[tuple[bool, ...]] = []
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener") as keyboard_listener,
+        patch("gateway.desktop.windows.mouse.Listener") as mouse_listener,
+    ):
+        listeners = on_physical_input(lambda *event: events.append(event))
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.mouse, page.monitor = Mock(), listeners
+    page.pointer_bar = Mock(process=Mock(pid=41), window_process_id=42)
+    click = mouse_listener.call_args.kwargs["win32_event_filter"]
+    press = keyboard_listener.call_args.kwargs["win32_event_filter"]
+    for process_id in (42, 41):
+        click(0x201, Mock(flags=0, dwExtraInfo=None, pt=Mock(x=process_id, y=0)))
+    for virtual_key in (0x41, 0x1B):
+        press(windows_desktop.WM_KEYDOWN, Mock(flags=0, vkCode=virtual_key))
+    assert events == [(False, True), (False, False), (False, True), (True, False)]
+    page.pointer_bar = None
+    click(0x201, Mock(flags=0, dwExtraInfo=None, pt=Mock(x=42, y=0)))
+    assert events[-1] == (False,)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
+@pytest.mark.parametrize("is_over_bar", [False, True])
+def test_windows_actions_wait_until_the_bar_lets_them_through(
+    monkeypatch: pytest.MonkeyPatch, is_over_bar: bool
+) -> None:
+    async def run() -> None:
+        order: list[str] = []
+        controller = Mock(position=(0, 0))
+        controller.click.side_effect = lambda *arguments: order.append("click")
+        controller.press.side_effect = lambda button: order.append("press")
+        controller.scroll.side_effect = lambda dx, dy: order.append("scroll")
+        monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+        monkeypatch.setattr(
+            windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+        )
+        monkeypatch.setattr(windows_desktop.asyncio, "sleep", AsyncMock())
+        monkeypatch.setattr(
+            windows_desktop, "process_at", lambda x, y: 42 if is_over_bar else 7
+        )
+        desktop_mouse = windows_desktop.DesktopMouse()
+        desktop_mouse.bar = Mock(
+            window_process_id=42,
+            lock_pointer=AsyncMock(side_effect=lambda: order.append("lock")),
+            unlock_pointer=Mock(side_effect=lambda pointer_id: order.append("unlock")),
+        )
+        await desktop_mouse.click(100, 100)
+        await desktop_mouse.dblclick(100, 100)
+        await desktop_mouse.wheel(0, 400)
+        expected = ["press", "click", "scroll"]
+        assert order == (
+            [step for name in expected for step in ("lock", name, "unlock")]
+            if is_over_bar
+            else expected
+        )
+        order.clear()
+        # A drag that starts elsewhere may still cross the bar.
+        await desktop_mouse.drag(100, 100, 200, 200)
+        assert order == ["lock", "press", "unlock"]
+        if is_over_bar:
+            desktop_mouse.bar.lock_pointer.side_effect = TimeoutError
+            order.clear()
+            with pytest.raises(PlaywrightError):
+                await desktop_mouse.click(100, 100)
+            assert order == []
+        else:
+            pass
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop input")
 def test_windows_click_releases_button_when_cancelled_during_hold(
     monkeypatch: pytest.MonkeyPatch,

@@ -152,6 +152,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 gateway.tabs = Tabs([page])
                 listeners = on_physical_input(notify)
                 page.monitor = listeners
+                page.pointer_bar = gateway.bar
             frames = (
                 asyncio.create_task(gateway.frame_loop())
                 if not NATIVE_CLIENT or FRONT_WS
@@ -325,8 +326,8 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.desktop_ending = False
             gateway.composing = False
             gateway.mic_active = gateway.mic_pending = False
-            gateway.native_controls_active = bool(MACOS and gateway.bar_is_available())
-            if MACOS and gateway.bar is not None and not gateway.native_controls_active:
+            gateway.native_controls_active = gateway.bar_is_available()
+            if gateway.bar is not None and not gateway.native_controls_active:
                 await gateway.close_bar()
             await gateway.broadcast(
                 {
