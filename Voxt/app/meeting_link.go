@@ -155,7 +155,7 @@ func (a *app) languageModelIsLocal(id string) bool {
 // does: the helper records one capture.start at a time.
 func (a *app) mic() *session.MicTee {
 	if a.micTee == nil {
-		a.micTee = &session.MicTee{Audio: session.HelperAudio{H: a.host.sup}}
+		a.micTee = &session.MicTee{Audio: heldAudio{session.HelperAudio{H: a.host.sup}, &a.sgliveHolds}} // sglive_run_gateway.go
 	}
 	return a.micTee
 }

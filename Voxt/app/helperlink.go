@@ -114,8 +114,9 @@ func (a *app) helperChanged(st helper.Status) {
 		a.hotkeysSent = ""     // a new helper has no shortcuts yet
 		a.syncHotkeys()        // session_hotkeys.go
 		a.treesSent = ""
-		a.syncTrees()        // appenhance.go
-		a.iconsHelperReady() // appicons.go: the icons that failed, again
+		a.syncTrees()         // appenhance.go
+		a.iconsHelperReady()  // appicons.go: the icons that failed, again
+		a.followSGLiveAgain() // sglive_run_gateway.go
 		a.loadLast()
 		a.loadDevices()      // settings_audio.go: the microphones, for Settings → Audio and the menu bar
 		if !a.speechWarmed { // once: a restarted helper loads no model again

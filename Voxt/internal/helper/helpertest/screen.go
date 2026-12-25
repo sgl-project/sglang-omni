@@ -66,7 +66,7 @@ type fakePress struct {
 	job             string // the act that hangs (screen-act=hang)
 }
 
-// screenPress answers screen.watch, screen.target and screen.act. As in the
+// screenPress answers screen.watch, screen.follow, screen.target and screen.act. As in the
 // helper, only the newest view and target count, a target works once, and
 // nothing is pressed without a watch or after the user's input.
 func (f *fake) screenPress(m proto.Message) {
@@ -79,6 +79,8 @@ func (f *fake) screenPress(m proto.Message) {
 		m.DecodeParams(&p)
 		s.watching, s.input = p.On, false
 		f.result(m.ID, nil)
+	case proto.MethodScreenFollow:
+		f.result(m.ID, proto.ScreenFollowResult{}) // nothing posts events here
 	case proto.MethodScreenTarget:
 		var p proto.ScreenTargetParams
 		m.DecodeParams(&p)

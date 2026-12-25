@@ -15,6 +15,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Optional voiceprint matching**: With your permission and a local CAM++ model, Voxt can match remote voices across parts of one meeting after transcription. This is off by default and turns off when you quit. Voxt does not save or upload voiceprints.
 - **Speaker names on retranscription**: When MOSS restarts numbering partway through a meeting, Voxt checks each part against earlier speaker turns before reusing a saved name.
 - **Power-saving meeting mode** (experimental, Settings → Experimental → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, 2.3 GB, recommended; or Nano, 0.5 GB) instead of the GPU speech model, and Nemotron 3 tells speakers apart in every mode with system audio, keeping their numbers across mode changes, without the dictionary; the switch cannot be changed during a meeting, and Reprocess with the speech model in a meeting's ••• menu recognises it again.
+- **SGLive** (Apple silicon, off by default): turn it on in Settings → SGLive, choose a model that sees pictures, and say what you want done. SGLive does it with the mouse and keyboard in your apps, in its own floating bar with a microphone, typing, Stop and confirmations. Voxt starts and stops it and recognizes what it hears, and macOS asks for the permissions in Voxt's name. The bar is in Chinese for now.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Cancel leaves Tasks off. Settings → Experimental opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
@@ -61,6 +62,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **可选的声纹匹配**：经你确认并选择本机的 CAM++ 模型后，Voxt 可以在转录完成后比对同一场会议中不同段落的远端声音。此功能默认关闭，退出后自动关闭。Voxt 不保存或上传声纹。
 - **重新转录时保留说话人姓名**：如果 MOSS 中途重新编号，Voxt 会逐段核对原来的发言时间，确认对应关系后再沿用已保存的姓名。
 - **省电会议模式**（实验功能，设置 → 实验功能 → 省电会议模式）：会议改在神经网络引擎上用 Cohere Transcribe 2 识别（推荐 2B，2.3 GB；或 Nano，0.5 GB），不再在 GPU 上运行语音识别模型，有系统音频的模式都由 Nemotron 3 区分说话人，切换模式后编号不变，不使用词典；会议进行中不能切换，会议 ••• 菜单里的“用语音识别模型重新整理”可以重新识别。
+- **SGLive**（Apple 芯片，默认关闭）：在“设置 → SGLive”里打开，选一个能看图片的模型，然后说出要做的事。SGLive 会用鼠标和键盘在你的 App 里完成，它有自己的悬浮条，可以说话、打字、停止和确认。Voxt 负责启动、关闭它并识别它听到的话，系统权限都以 Voxt 的名义申请。悬浮条目前只有中文。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「取消」则任务保持关闭。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验功能」打开对应的系统设置。
 
 #### 变更

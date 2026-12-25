@@ -443,6 +443,9 @@ func Build(f settings.Features, enabled []string) Plan {
 			add(ID(Meeting, i), h, Behavior(h.Trigger))
 		}
 	}
+	if f.SGLive.On && f.SGLive.Shortcut.Keys != "" { // last: every other feature keeps its keys
+		add(SGLive, f.SGLive.Shortcut, proto.BehaviorTap)
+	}
 	if slices.Contains(enabled, FinishID) {
 		c, _ := Parse("Return")
 		b := binding(FinishID, c, proto.BehaviorTap)

@@ -111,6 +111,7 @@ final class Server: @unchecked Sendable {
     let keyRecorder: HotkeyRecorder
     let textio: TextIO
     let acts: ScreenAct
+    let follow = InputFollow()
     let screen: ScreenLook
     let output: Output
     let mic: Mic
@@ -235,6 +236,19 @@ final class Server: @unchecked Sendable {
             do {
                 acts.watch.set(try msg.decodeParams(ScreenWatchParams.self)) { [out] error in
                     if let error { out.fail(id, error) } else { out.result(id, Empty()) }
+                }
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
+        case Method.screenFollow:
+            // Here too.
+            do {
+                follow.set(try msg.decodeParams(ScreenFollowParams.self)) { [out] result in
+                    switch result {
+                    case .success(let value): out.result(id, value)
+                    case .failure(let error): out.fail(id, error)
+                    }
                 }
             } catch {
                 out.fail(id, rpcError(error))

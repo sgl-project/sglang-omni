@@ -38,6 +38,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -63,6 +64,7 @@ func TestMain(m *testing.M) {
 	if omnitest.Enabled() {
 		omnitest.Main()
 	}
+	sglivetest.GatewayMain()
 	if dir := os.Getenv(crashDirEnv); dir != "" {
 		crashInTest(dir) // shell_crash_test.go
 	}

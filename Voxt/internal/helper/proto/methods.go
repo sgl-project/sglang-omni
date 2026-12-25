@@ -48,6 +48,7 @@ const (
 	MethodScreenWindow   = "screen.window"   // request: a JPEG of an app's front window (Screen Recording)
 	MethodScreenLook     = "screen.look"     // request: the display in front as a JPEG, and the controls of the window in front
 	MethodScreenWatch    = "screen.watch"    // request: tell the user's own input (screen.userInput) while on
+	MethodScreenFollow   = "screen.follow"   // request: note what a process that posts events holds down; ending it releases that
 	MethodScreenTarget   = "screen.target"   // request: what an action on a control of the newest look would press
 	MethodScreenAct      = "screen.act"      // request, job: press what screen.target found
 	MethodClipboardImage = "clipboard.image" // request: the picture on the clipboard as a JPEG
@@ -172,6 +173,8 @@ func ParamsFor(method string) any {
 		return new(ScreenLookParams)
 	case MethodScreenWatch:
 		return new(ScreenWatchParams)
+	case MethodScreenFollow:
+		return new(ScreenFollowParams)
 	case MethodScreenTarget:
 		return new(ScreenTargetParams)
 	case MethodScreenAct:
@@ -269,6 +272,8 @@ func ResultFor(method string) any {
 		return new(ScreenLookResult)
 	case MethodScreenTarget:
 		return new(ScreenTargetResult)
+	case MethodScreenFollow:
+		return new(ScreenFollowResult)
 	case MethodScreenAct:
 		return new(ScreenActResult)
 	case MethodClipboardImage:
@@ -301,7 +306,7 @@ var (
 		MethodHotkeyConfigure, MethodHotkeyStatus, MethodHotkeyRecord, MethodHotkeyCancelRecord,
 		MethodAppFrontmost, MethodAppList, MethodAppConfigure, MethodAppIcons,
 		MethodTextFocus, MethodTextSelection, MethodTextPaste, MethodTextWaitForRestore, MethodTextRead,
-		MethodBrowserURL, MethodScreenWindow, MethodScreenLook, MethodScreenWatch, MethodScreenTarget, MethodScreenAct, MethodClipboardImage,
+		MethodBrowserURL, MethodScreenWindow, MethodScreenLook, MethodScreenWatch, MethodScreenFollow, MethodScreenTarget, MethodScreenAct, MethodClipboardImage,
 		MethodOutputWatch, MethodOutputMute, MethodOutputRelease, MethodOutputRecover, MethodOutputPlaying,
 		MethodSpeechRecognize, MethodSpeechAudio, MethodMicWatch,
 	}

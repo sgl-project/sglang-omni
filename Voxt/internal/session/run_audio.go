@@ -62,6 +62,11 @@ func SpeechContext(s settings.Settings, locale, id string, hints []string) strin
 	return asr.BuildSpeechPrompt(strings.TrimSpace(s.Dictionary.SpeechContext), tpl, MainLanguage(s, locale), s.General.OtherLanguages, hints)
 }
 
+// fileRequest asks the speech model for the text of prepared audio (prepare).
+func (r *run) fileRequest(upload []byte) asr.FileRequest {
+	return asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off}
+}
+
 func (r *run) speechLang() string {
 	return SpeechLang(r.settings, r.m.cfg.Locale())
 }

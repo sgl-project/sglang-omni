@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -172,7 +174,7 @@ func TestSGLiveModelCheck(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ code, want string }{
-		{llm.CodeNetwork, "No connection to Anthropic, so claude-opus-5-5 was not checked"},
+		{llm.CodeNetwork, "No connection to Anthropic, so SGLive cannot use claude-opus-5-5"},
 		{llm.CodeAuth, "Anthropic refused the API key"},
 		{llm.CodeNoImages, "claude-opus-5-5 cannot see pictures"},
 		{llm.CodeBadRequest, "This does not mean that claude-opus-5-5 cannot see pictures"},
@@ -388,5 +390,29 @@ func TestSGLiveShortcutSetting(t *testing.T) {
 	}
 	if a.setSGLiveKeys(""); sgliveSaved(a).Shortcut != (settings.Hotkey{}) || a.sgliveSettingsModel().Keys != "Off" {
 		t.Fatalf("off: %+v", sgliveSaved(a).Shortcut)
+	}
+}
+
+// TestSGLiveModelIsCheckedOnItsOwnWay: a model that only the proxy set in Voxt reaches
+// is not chosen, since SGLive does not use that proxy.
+func TestSGLiveModelIsCheckedOnItsOwnWay(t *testing.T) {
+	a, tt, _, _ := newSGLiveApp(t)
+	previousProxy, previousTest := systemProxy, runPictureTest
+	t.Cleanup(func() { systemProxy, runPictureTest = previousProxy, previousTest })
+	systemProxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	a.remoteHTTP.Store(models.NewHTTPClient(models.ProxyFor("http://proxy.example:3128", nil, systemProxy)))
+	tested := false
+	runPictureTest = func(_ context.Context, _ settings.Provider, _ string, client *http.Client) providers.TestResult {
+		tested = true
+		request, _ := http.NewRequest(http.MethodPost, "https://model.example/v1", nil) // a valid address
+		if proxy, err := client.Transport.(*http.Transport).Proxy(request); proxy != nil || err != nil {
+			t.Errorf("it goes through %v, %v", proxy, err)
+		}
+		return providers.TestResult{}
+	}
+	a.setSGLiveModel("openai gpt-4.1")
+	frames(tt)
+	if !tested {
+		t.Error("it was not checked")
 	}
 }

@@ -35,3 +35,9 @@
 {"to":"app","msg":{"id":"01JB0C4000000000000000000U","error":{"code":"bad_request","message":"screen.act needs screen.watch on"}}}
 {"to":"helper","msg":{"id":"s14","method":"screen.look","params":{"hide":4100,"front":530}}}
 {"to":"app","msg":{"id":"s14","error":{"code":"internal","message":"macOS is asking the user something in a system dialog, which only the user may answer","data":{"reason":"system_prompt"}}}}
+{"to":"helper","msg":{"id":"s15","method":"screen.follow","params":{"pid":4243,"on":true}}}
+{"to":"app","msg":{"id":"s15","result":{"released":0}}}
+{"to":"helper","msg":{"id":"s16","method":"screen.follow","params":{"pid":4243,"on":false}}}
+{"to":"app","msg":{"id":"s16","result":{"released":2}}}
+{"to":"helper","msg":{"id":"s17","method":"screen.follow","params":{"pid":4243,"on":true}}}
+{"to":"app","msg":{"id":"s17","error":{"code":"permission_denied","message":"Voxt may not use Accessibility","data":{"permission":"accessibility"}}}}

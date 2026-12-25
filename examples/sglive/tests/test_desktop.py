@@ -36,7 +36,7 @@ from gateway.executor import tabs
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.server import local_client, own_page
-from gateway.session import bar_control
+from gateway.session import bar_control, failures
 from gateway.session import options as session_options
 from gateway.session import routing
 from gateway.session.gateway import Gateway
@@ -2715,7 +2715,7 @@ def test_a_failed_windows_capture_is_a_screen_error(
     )
     with pytest.raises(PlaywrightError, match="no screen") as failed:
         asyncio.run(page.screenshot())
-    assert routing.error_code(failed.value) == "screen"
+    assert failures.error_code(failed.value) == "screen"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")

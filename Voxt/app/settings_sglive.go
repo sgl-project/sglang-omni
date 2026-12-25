@@ -59,7 +59,7 @@ func sgliveModelRows(c *ui.Context, state settingsSGLiveViewState, actions setti
 		}
 	})
 	ui.Row(c).Gap(px(c.Theme(), sp2)).AlignItems(ui.Center).Children(func() {
-		text, button := i18n.T("The model must see pictures. When you choose one, Voxt sends its service one small test picture."), ghostButton
+		text, button := i18n.T("The model must see pictures. When you choose one, and each time SGLive opens, Voxt sends its service one small test picture."), ghostButton
 		if len(state.Models) == 0 {
 			text, button = i18n.T("No service is ready yet. Add one with its API key, then choose a model here."), ui.Button
 		}

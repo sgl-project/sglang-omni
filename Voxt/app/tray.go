@@ -246,6 +246,13 @@ func (a *app) trayItems() []*mygo.MenuItem {
 			}
 		})})
 	}
+	if f.SGLive.On && sgliveShipped() {
+		item := &mygo.MenuItem{Label: i18n.T("Open SGLive"), Click: act(func() { a.openSGLive(false) })}
+		if phase := a.sgliveNow().Phase; phase == sgliveStarting || phase == sgliveOpen {
+			item = &mygo.MenuItem{Label: i18n.T("Close SGLive"), Click: act(a.closeSGLive)}
+		}
+		items = append(items, item)
+	}
 	if len(a.recent) > 0 {
 		items = append(items, mygo.Separator(), &mygo.MenuItem{Label: i18n.T("Recent results"), Disabled: true})
 		for _, text := range a.recent {

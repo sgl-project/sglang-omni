@@ -109,7 +109,7 @@
         }
       ],
       "check": {
-        "text": "No connection to Anthropic, so claude-opus-5-5 was not checked. Check the network or the server.",
+        "text": "No connection to Anthropic, so SGLive cannot use claude-opus-5-5. Check the network or the server, or choose another model in Settings → SGLive.",
         "detail": "llm.network",
         "warn": true,
         "retry": true

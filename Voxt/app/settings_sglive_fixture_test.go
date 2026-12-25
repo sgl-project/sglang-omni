@@ -120,6 +120,7 @@ func sgliveFixtureScenarios() []meetingFixtureScenario {
 		{"blind", sgliveFixture{chosen: true, check: fixtureCheck(time.Second, llm.CodeNoImages)}},
 		{"no-connection", sgliveFixture{check: fixtureCheck(time.Second, llm.CodeNetwork)}},
 		{"key-refused", sgliveFixture{check: fixtureCheck(time.Second, llm.CodeAuth)}},
+		{"wrong-address", sgliveFixture{check: fixtureCheck(time.Second, llm.CodeAddress)}},
 		{"key-unread", sgliveFixture{check: &pictureCheck{model: fixtureClaude, cancel: func() {}, result: providers.TestResult{Err: errors.New("fixture: no keychain")}, detail: "fixture: no keychain"}}},
 		{"no-such-model", sgliveFixture{check: fixtureCheck(time.Second, llm.CodeModelNotFound)}},
 		{"empty-answer", sgliveFixture{check: fixtureCheck(time.Second, llm.CodeEmpty)}},
@@ -157,7 +158,7 @@ func checkSGLiveFixtures(t *testing.T, locale string, fixtures map[string]meetin
 			states[state.Status+state.Next] = scenario.name
 		}
 	}
-	if len(checks) != 12 || len(states) != 8 {
-		t.Errorf("%s: %d texts of the picture check, want 12; %d states, want 8: %v", locale, len(checks), len(states), states)
+	if len(checks) != 13 || len(states) != 8 {
+		t.Errorf("%s: %d texts of the picture check, want 13; %d states, want 8: %v", locale, len(checks), len(states), states)
 	}
 }

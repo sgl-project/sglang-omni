@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor import checks, executor
-from gateway.session import routing
+from gateway.session import failures
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
@@ -178,5 +178,5 @@ def test_the_task_ends_and_says_why(
     with pytest.raises(PlaywrightError) as error:
         asyncio.run(run.run("Save"))
     assert str(error.value) == SYSTEM_PROMPT_MESSAGE
-    assert routing.error_code(error.value) == "screen"
+    assert failures.error_code(error.value) == "screen"
     assert asked == []

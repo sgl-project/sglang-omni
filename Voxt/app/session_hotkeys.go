@@ -94,6 +94,9 @@ func (a *app) cardHotkeyGeneration() uint64 {
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
 // shortcut).
 func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
+	if e.Binding == proto.HotkeyCancel {
+		a.stopSGLiveTask() // whatever else it does here
+	}
 	// An event the helper decided under a configuration since replaced
 	// (it was on its way when the session changed) belongs to that old
 	// configuration, not to whatever runs now: drop it. Generation 0 is
@@ -106,6 +109,12 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		target = *e.Front
 	}
 	if a.pressDuringSelection(e) { // dictionary_selection.go
+		return
+	}
+	if e.Binding == hotkey.SGLive {
+		if e.Phase == proto.PhaseTrigger {
+			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
+		}
 		return
 	}
 	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {

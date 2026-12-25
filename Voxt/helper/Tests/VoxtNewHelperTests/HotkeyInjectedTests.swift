@@ -14,6 +14,7 @@ final class HotkeyInjectedTests: XCTestCase {
         tap.installTap = {}
         _ = tap.configure(HotkeyConfigureParams(bindings: [
             Binding(id: "delete", modifiers: [:], key: deleteKey, behavior: .tap),
+            Binding(id: "cancel", modifiers: [:], key: 53, behavior: .tap),
             Binding(id: "paste", modifiers: [.command: .any], key: 9, behavior: .tap),
         ], doubleTapMs: 60, longPressMs: 300, tapMaxMs: 1000, generation: 1))
         return tap
@@ -47,5 +48,18 @@ final class HotkeyInjectedTests: XCTestCase {
             XCTAssertFalse(swallows(events()), what)
             XCTAssertTrue(swallows(try pressed(events())), "\(what), pressed by the user, is a shortcut")
         }
+    }
+
+    /// Escape stops a task of SGLive, but not when SGLive itself presses it in an app.
+    func testOnlyTheUsersEscapeIsAShortcut() throws {
+        func escape(_ mark: Int64) throws -> [CGEvent] {
+            let events = try pressed(keyEvents(53, flags: []))
+            events.forEach { $0.setIntegerValueField(.eventSourceUserData, value: mark) }
+            XCTAssertTrue(events.allSatisfy { $0.getIntegerValueField(.eventSourceUserData) == mark })
+            return events
+        }
+        XCTAssertFalse(swallows(try escape(InjectedEvent.sgliveMarker)))
+        XCTAssertTrue(swallows(try pressed(keyEvents(53, flags: []))), "the user's")
+        XCTAssertTrue(swallows(try escape(InjectedEvent.auralinkMarker)), "another app's")
     }
 }

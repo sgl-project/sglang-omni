@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from gateway import child_process, native_client
+from gateway.session.failures import LOG_PREFIX
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS")
 ROOT = Path(__file__).parents[1]
@@ -24,6 +25,11 @@ KEY = "sk-test-key-of-the-user"
 TOKEN = "test-token-0123456789-0123456789"
 SECRET = "secret-of-the-address"
 KEY_UP = "11"
+
+
+def bar_errors(gateway: Gateway) -> list[str]:
+    events = [json.loads(line) for line in gateway.read("bar.events").splitlines()]
+    return [event["message"] for event in events if event["type"] == "error"]
 
 
 def wait_for(condition: Callable[[], object], seconds: float = 20) -> object:
@@ -246,7 +252,11 @@ def test_the_children_and_the_output_get_no_secret(launch, recognizer) -> None:
     wait_for(gateway.mics)
     time.sleep(0.5)
     (gateway.folder / "speaking").unlink()
-    wait_for(lambda: "answered HTTP 500" in gateway.read("bar.events"))
+    wait_for(lambda: '"type": "error"' in gateway.read("bar.events"))
+    assert bar_errors(gateway) == [
+        "语音识别失败，请到 Voxt 的“设置 → 语音识别模型”检查。"
+    ]
+    assert "Speech recognition answered HTTP 500" in gateway.read("errors")
     for name in ("bar", "microphone"):
         environment = json.loads(gateway.read(f"{name}.environment"))
         assert "PATH" in environment
@@ -263,6 +273,25 @@ def test_the_children_and_the_output_get_no_secret(launch, recognizer) -> None:
     for secret in (KEY, TOKEN, SECRET, "sk-of-the-environment"):
         assert secret not in seen
     assert "a library that prints" in gateway.read("errors")
+
+
+@pytest.mark.parametrize(
+    ("status", "words"),
+    [(401, "拒绝了 API Key"), (429, "额度已用完"), (400, "模型服务出错")],
+)
+def test_the_bar_says_in_chinese_why_the_model_failed(
+    launch, recognizer, status: int, words: str
+) -> None:
+    recognizer.status = status
+    gateway = launch("requests-are-routed")
+    gateway.begin()
+    gateway.tell("bar.pipe", '{"type": "bar_text", "text": "hello"}')
+    wait_for(lambda: '"type": "error"' in gateway.read("bar.events"))
+    (sentence,) = bar_errors(gateway)
+    assert words in sentence and "Error" not in sentence
+    assert f"{LOG_PREFIX}HTTPStatusError" in gateway.read("errors")
+    assert str(status) in gateway.read("errors")
+    assert KEY not in gateway.read("errors")
 
 
 def test_a_hold_drops_what_was_said_and_hears_nothing(launch, recognizer) -> None:

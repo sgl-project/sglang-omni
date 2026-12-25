@@ -859,6 +859,7 @@ public enum WireTypes {
         case Method.screenWindow: ScreenWindowParams.self
         case Method.screenLook: ScreenLookParams.self
         case Method.screenWatch: ScreenWatchParams.self
+        case Method.screenFollow: ScreenFollowParams.self
         case Method.screenTarget: ScreenTargetParams.self
         case Method.screenAct: ScreenActParams.self
         case Method.clipboardImage: ClipboardImageParams.self
@@ -909,6 +910,7 @@ public enum WireTypes {
         case Method.appIcons: AppIconsResult.self
         case Method.screenWindow: ScreenWindowResult.self
         case Method.screenLook: ScreenLookResult.self
+        case Method.screenFollow: ScreenFollowResult.self
         case Method.screenTarget: ScreenTargetResult.self
         case Method.screenAct: ScreenActResult.self
         case Method.clipboardImage: ClipboardImageResult.self

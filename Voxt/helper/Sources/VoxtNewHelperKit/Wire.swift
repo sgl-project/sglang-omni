@@ -46,6 +46,7 @@ public enum Method {
     public static let screenWindow = "screen.window"
     public static let screenLook = "screen.look"
     public static let screenWatch = "screen.watch"
+    public static let screenFollow = "screen.follow"
     public static let screenTarget = "screen.target"
     public static let screenAct = "screen.act"
     public static let clipboardImage = "clipboard.image"
@@ -78,7 +79,7 @@ public enum Method {
         hello, shutdown, jobCancel, permissionsStatus, permissionsRequest,
         captureDevices, captureStart, captureStop, captureSystem, hotkeyConfigure, hotkeyStatus, hotkeyRecord, hotkeyCancelRecord,
         appFrontmost, appList, appConfigure, appIcons, textFocus, textSelection, textPaste, textWaitForRestore, textRead,
-        browserURL, screenWindow, screenLook, screenWatch, screenTarget, screenAct, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
+        browserURL, screenWindow, screenLook, screenWatch, screenFollow, screenTarget, screenAct, clipboardImage, outputWatch, outputMute, outputRelease, outputRecover, outputPlaying,
         speechRecognize, speechAudio, micWatch,
     ]
     public static let notifications = [

@@ -39,6 +39,7 @@ import (
 //	updateState       updates.go      the updater, an update installed while running
 //	notesState        notes_controller.go   the Notes page
 //	tasksState        tasks_controller.go   the Tasks page: DeepSeek Harness in the background
+//	sgliveBar         sglive_run.go   the SGLive in this app: its bar and process
 //	learnState        learn_link.go   the watch that learns from the user's corrections
 //	historyAccessState history_access_controller.go  other programs reading the history
 //	transcribeSocketState transcribe_socket.go  `Voxt transcribe`'s socket
@@ -97,6 +98,7 @@ type app struct {
 	tasksState
 	answerVoice // tasks_sglive_speak.go
 	sgliveState // tasks_sglive.go
+	sgliveBar   // sglive_run.go
 	announcementsState
 	learnState
 	historyAccessState
@@ -165,6 +167,7 @@ func (a *app) quit() {
 	}
 	a.closeSessions() // session_link.go
 	a.closeTasks()    // tasks_controller.go
+	a.quitSGLive()    // sglive_run.go: before the helper, which releases what it held
 	a.silenceAnswer() // tasks_sglive_speak.go
 	a.closeOverlay()  // overlay.go
 	a.closeBoxWindow()

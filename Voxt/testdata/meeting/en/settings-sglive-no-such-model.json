@@ -109,7 +109,7 @@
         }
       ],
       "check": {
-        "text": "Anthropic does not have claude-opus-5-5. Choose another model.",
+        "text": "Anthropic does not have claude-opus-5-5. Choose another model in Settings → SGLive.",
         "detail": "llm.model_not_found",
         "warn": true,
         "retry": true

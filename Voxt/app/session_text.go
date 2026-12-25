@@ -134,6 +134,10 @@ func noticeActionLabelFor(translator *i18n.Translator, action string) string {
 		return translator.T("Retry")
 	case actionMeeting:
 		return translator.T("View meeting")
+	case actionSGLive:
+		return translator.T("SGLive settings")
+	case actionSGLiveAgain:
+		return translator.T("Start SGLive again")
 	}
 	return ""
 }

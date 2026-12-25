@@ -509,7 +509,7 @@ func (f *fake) serve(m proto.Message) {
 		}
 	case proto.MethodScreenLook:
 		f.screenLook(m)
-	case proto.MethodScreenWatch, proto.MethodScreenTarget, proto.MethodScreenAct:
+	case proto.MethodScreenWatch, proto.MethodScreenFollow, proto.MethodScreenTarget, proto.MethodScreenAct:
 		f.screenPress(m)
 	case proto.MethodClipboardImage:
 		if f.has("clipboard-error") {

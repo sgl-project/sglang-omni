@@ -109,7 +109,7 @@
         }
       ],
       "check": {
-        "text": "连不上 Anthropic，所以没有检查 claude-opus-5-5。请检查网络或服务器。",
+        "text": "连不上 Anthropic，SGLive 无法使用 claude-opus-5-5。请检查网络或服务器，或到“设置 → SGLive”换一个模型。",
         "detail": "llm.network",
         "warn": true,
         "retry": true

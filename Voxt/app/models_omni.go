@@ -60,6 +60,7 @@ func (a *app) probeOmniRuntime() {
 		a.post(func() {
 			a.runtimeKnown, a.runtimeOK = true, err == nil
 			a.modelViewKey = "" // rebuild the models page with the answer
+			a.speechMayBeReady()
 		})
 	})
 }

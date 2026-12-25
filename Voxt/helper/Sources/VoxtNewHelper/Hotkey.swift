@@ -19,8 +19,9 @@ import Foundation
 // removes the tap, and it retries again.
 //
 // Events VoxtNew posts itself (⌘V, ⌘C, Return) carry InjectedEvent.marker
-// ("VOXT") in eventSourceUserData and pass untouched; other apps' posted
-// events (Auralink's "AURA") are judged as typing.
+// ("VOXT") in eventSourceUserData and pass untouched, as do SGLive's
+// ("SGLive"); other apps' posted events (Auralink's "AURA") are judged as
+// typing.
 
 final class HotkeyTap: @unchecked Sendable {
     let out: Writer
@@ -225,7 +226,7 @@ final class HotkeyTap: @unchecked Sendable {
             log("event tap was disabled (\(type.rawValue)); enabled again")
             return false
         }
-        let injected = InjectedEvent.isOurs(event.getIntegerValueField(.eventSourceUserData))
+        let injected = InjectedEvent.skipsShortcuts(event.getIntegerValueField(.eventSourceUserData))
         guard let input = HotkeyTapEvents.input(type, event, t: start) else { return false }
         let swallow = decide(input, injected: injected)
         let micros = (monotonicMs() - start) * 1000

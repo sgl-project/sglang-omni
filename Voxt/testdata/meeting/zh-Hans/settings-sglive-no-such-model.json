@@ -109,7 +109,7 @@
         }
       ],
       "check": {
-        "text": "Anthropic 没有 claude-opus-5-5 这个模型，请换一个。",
+        "text": "Anthropic 没有 claude-opus-5-5 这个模型，请到“设置 → SGLive”换一个。",
         "detail": "llm.model_not_found",
         "warn": true,
         "retry": true

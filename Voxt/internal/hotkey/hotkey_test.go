@@ -153,6 +153,28 @@ func TestBuildDefaults(t *testing.T) {
 
 // TestBuildLeavesOutAHiddenNotes: hiding Notes in Settings → General
 // stops its shortcut, as hiding Translate stops Translate's (#4224).
+// TestBuildSGLive: its shortcut is a tap while it is on, and no other feature
+// loses its keys to it.
+func TestBuildSGLive(t *testing.T) {
+	f := settings.Defaults().Features
+	before := Build(f, Features).Bindings
+	f.SGLive.Shortcut = settings.Hotkey{Keys: "Control+Option+S"}
+	if got := Build(f, Features).Bindings; len(got) != len(before) || HotkeysOf(f, SGLive) != nil {
+		t.Errorf("off: %+v", got)
+	}
+	f.SGLive.On = true
+	got := Build(f, Features).Bindings
+	if len(got) != len(before)+1 || !slices.ContainsFunc(got, func(b proto.HotkeyBinding) bool { return b.ID == SGLive && b.Behavior == proto.BehaviorTap }) || len(HotkeysOf(f, SGLive)) != 1 {
+		t.Errorf("on: %+v", got)
+	}
+	f.SGLive.Shortcut = f.Transcribe.Hotkeys[0]
+	for _, b := range Build(f, Features).Bindings {
+		if b.ID == SGLive {
+			t.Errorf("it took the keys of Transcribe: %+v", b)
+		}
+	}
+}
+
 func TestBuildLeavesOutAHiddenNotes(t *testing.T) {
 	f := settings.Defaults().Features
 	f.Hidden = []string{settings.HideNotes}
