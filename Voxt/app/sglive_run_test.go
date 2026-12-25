@@ -202,8 +202,8 @@ func TestSGLiveBarShortcut(t *testing.T) {
 	}
 }
 
-// TestSGLiveMicStaysOff: only the shortcut opens the microphone, not a start by
-// other means, nor one after a failure.
+// TestSGLiveMicStaysOff: only the shortcut and SGLive's page open the microphone,
+// not a start by other means, nor the notice after a failure.
 func TestSGLiveMicStaysOff(t *testing.T) {
 	b := newBarApp(t, "")
 	b.openSGLive(false)

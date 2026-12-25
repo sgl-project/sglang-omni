@@ -197,6 +197,8 @@ func buildMeetingFixture(t *testing.T, scenario meetingFixtureScenario, locale s
 		fixture.Notes = &state
 	case "snippets":
 		fixture.Snippets, fixture.SnippetsUI = buildSnippetsFixture(translator, scenario.snippets)
+	case "sglive-page":
+		fixture.SGLivePage = buildSGLivePageFixture(t, scenario.sglivePage)
 	case "remote":
 		localizeRemotePageInput(&scenario.remote, translator)
 		state := buildRemotePageViewState(translator, scenario.remote)

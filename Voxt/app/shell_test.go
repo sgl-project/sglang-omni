@@ -82,7 +82,8 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if got := a.router.Path(); got != "/home" {
 		t.Fatalf("starts at %s", got)
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
+	shipSGLive(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn, s.Features.SGLive.On = true, true })
 	// Every page of the sidebar shows (no card under the list: 520 tall,
 	// the list then scrolls).
 	frames(tt)

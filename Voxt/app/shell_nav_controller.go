@@ -37,6 +37,7 @@ type navCacheKey struct {
 	settingsOpen bool
 	notices      int
 	locale       string
+	sglive       string
 }
 
 // railMode reports whether the sidebar shows icons only: the user's
@@ -73,7 +74,7 @@ func (a *app) navModel() *navViewState {
 	key := navCacheKey{
 		settings: a.settingsRevision, suggestions: len(a.suggestions),
 		current: section(a.router.Path()), nav: a.nav, settingsOpen: a.settingsOpen,
-		notices: len(a.notices), locale: i18n.Locale(),
+		notices: len(a.notices), locale: i18n.Locale(), sglive: a.navBadge(sglivePath),
 	}
 	if key != a.navViewKey {
 		badges := map[string]string{}

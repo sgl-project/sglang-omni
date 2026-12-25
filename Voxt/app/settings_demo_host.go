@@ -148,6 +148,7 @@ func (host *meetingDemoHost) retryPictureCheck()         { host.record("retryPic
 func (host *meetingDemoHost) allowSGLiveScreen()         { host.record("allowSGLiveScreen") }
 func (host *meetingDemoHost) allowSGLiveHearing()        { host.record("allowSGLiveHearing") }
 func (host *meetingDemoHost) openSGLiveBar()             { host.record("openSGLiveBar") }
+func (host *meetingDemoHost) openSGLiveToSpeak()         { host.record("openSGLiveToSpeak") }
 func (host *meetingDemoHost) closeSGLive()               { host.record("closeSGLive") }
 
 func (host *meetingDemoHost) showTaskBackups(versions bool) {

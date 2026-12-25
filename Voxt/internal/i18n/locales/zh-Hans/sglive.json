@@ -16,5 +16,15 @@
   "%s is not set up correctly, so SGLive cannot hear you. Check its address and model in Settings › AI and speech.": "%s 设置有误，SGLive 听不到你说话。请到“设置 › AI 与语音”中检查地址和模型。",
   "No connection to %s, so SGLive cannot hear you. Check the network, or its address in Settings › AI and speech.": "连不上 %s，SGLive 听不到你说话。请检查网络，或到“设置 › AI 与语音”中检查地址。",
   "%s could not be loaded, so SGLive cannot hear you. Check it in Settings › AI and speech.": "%s 无法加载，SGLive 听不到你说话。请到“设置 › AI 与语音”中检查。",
-  "%s has not answered yet. You can use SGLive, but the first answer may take long.": "%s 还没有回应。SGLive 可以继续用，但第一次回答可能会很慢。"
+  "%s has not answered yet. You can use SGLive, but the first answer may take long.": "%s 还没有回应。SGLive 可以继续用，但第一次回答可能会很慢。",
+  "Say what you want done, and SGLive does it in your apps": "说出你想做的事，SGLive 会在你的 App 里完成",
+  "Esc is the safest way to stop what SGLive is doing.": "想让 SGLive 停下来，按 Esc 最稳妥",
+  "What you can say": "可以这样说",
+  "“Open Safari and look up the weather in Paris.”": "“打开 Safari，查一下杭州的天气”",
+  "“Create a note with three ideas for dinner.”": "“新建一条备忘录，写三个晚饭的主意”",
+  "“Open the newest PDF in my Downloads folder.”": "“打开下载文件夹里最新的 PDF”",
+  "Say what you want done. The bar shows what SGLive does.": "说出你想做的事，悬浮条会显示 SGLive 在做什么",
+  "Click the microphone on the bar to speak, or type there.": "点悬浮条上的麦克风就能说话，也可以在那里打字",
+  "Opening it turns the microphone on. Speak at once, or type in the bar.": "打开后麦克风会自动开启，可以直接说话，也可以在悬浮条里打字",
+  "SGLive is open\u0004Open": "已打开"
 }

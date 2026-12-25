@@ -79,6 +79,10 @@ func (a *app) allowSGLiveHearing() {
 // sgliveSettingsChanged follows a change that SGLive's own settings do not show:
 // the services, and the recognizer of Transcribe.
 func (a *app) sgliveSettingsChanged(old, new settings.Settings) {
+	if old.Features.SGLive.On != new.Features.SGLive.On {
+		a.buildMenu() // its page is in Go
+		a.leaveSGLivePage()
+	}
 	if old.Features.SGLive != new.Features.SGLive || old.Features.Transcribe.ASR != new.Features.Transcribe.ASR || !reflect.DeepEqual(old.Providers, new.Providers) {
 		a.sgliveChanged()
 	}
