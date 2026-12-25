@@ -34,7 +34,6 @@
       "heard": true,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false,
       "cancel_tip": "取消 Esc"
     }

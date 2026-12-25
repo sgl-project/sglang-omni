@@ -159,6 +159,16 @@ func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	if s.meetSnap = s.meetMgr.Current(); s.meetSnap.Translate != "ja" || saved() != "meeting" || !lines() || s.prefs.Features.Meeting.TranslateTarget != "ja" {
 		t.Fatalf("Japanese: into %q, saved %+v", s.meetSnap.Translate, s.prefs.Features.Meeting)
 	}
+	auto, _ := s.automaticMeetingTarget()
+	s.meetingSetTargetID(meetingTargetAuto)
+	if s.meetSnap = s.meetMgr.Current(); s.meetSnap.Translate != auto || !s.meetSnap.AutomaticTarget || !lines() || s.prefs.Features.Meeting.TranslateTarget != "" {
+		t.Fatalf("Automatic: into %q, want %q, saved %+v", s.meetSnap.Translate, auto, s.prefs.Features.Meeting)
+	}
+	s.rebuildMeetingOverlay()
+	if targets := s.meetOvView.Targets; targets[0].Selected || !targets[1].Selected || targets[1].ID != meetingTargetAuto {
+		t.Fatalf("the menu: %+v", targets)
+	}
+	s.meetingSetTargetID("ja")
 	s.meetingSetModeID("recording")
 	s.pump("the microphone alone, not translated", func() bool {
 		return s.meetSnap.Mode == meeting.ModeRecording && s.meetSnap.Translate == "" && saved() == "recording"

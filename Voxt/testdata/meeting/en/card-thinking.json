@@ -32,7 +32,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -47,7 +46,7 @@
         "effort": "high"
       },
       "thinking_label": "Thinking level: High",
-      "follow_tooltip": "Ask about this ⌃ Right ⌥",
+      "follow_tooltip": "Ask about this R",
       "copy_tooltip": "Copy C",
       "main_key": "↵",
       "close_key": "Esc",

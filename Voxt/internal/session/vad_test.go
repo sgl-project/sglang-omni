@@ -17,10 +17,10 @@ func speech(n int) bool { return n >= 20 && n < 30 || n >= 50 && n < 55 }
 
 const speechFrames = 75
 
-// TestNothingHeardSaysWhy: a quiet room, an input turned down and a muted
-// one end alike, without a trace in the history, but for what they say.
+// TestNothingHeardSaysWhy: silence and a muted input end alike, without a
+// trace in the history, but for what they say.
 func TestNothingHeardSaysWhy(t *testing.T) {
-	for want, level := range map[string]float64{ProblemNoSpeech: 0.0005, ProblemMicQuiet: 0.0002, ProblemMicMuted: 0} {
+	for want, level := range map[string]float64{ProblemNoSpeech: 0.0005, ProblemMicMuted: 0} {
 		t.Run(want, func(t *testing.T) {
 			h := newHarness(t, &fakeFile{text: "never"}, &fakeLLM{text: "never"}, nil)
 			h.audio.voice, h.audio.speaks = tone(asr.BytesPerSecond/10, 220, level), func(int) bool { return true }

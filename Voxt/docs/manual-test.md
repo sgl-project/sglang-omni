@@ -1482,8 +1482,8 @@ Developer ID 签名、公证、发布和更新的测试见 [release.md](release.
 ### Dictation that hears nothing
 
 1. Tap Transcribe's key for less than 0.3 s: the bar goes without a word, and History has nothing new.
-2. Hold it for two seconds without speaking: “Didn’t hear anything” in grey for 1.5 s, nothing in History. Repeat with AirPods and in a very quiet room: neither may say that the microphone is muted.
-3. Set the input volume to 0 in System Settings, or mute the microphone, and dictate: “Your microphone is muted” or “… is very quiet” with Sound settings…, for 6 s; a click opens Sound's Input.
+2. Hold it for two seconds without speaking. In near silence: “Didn’t hear anything” in grey for 1.5 s, nothing in History. With room noise: “Nothing came through”, and History keeps the recording. Repeat with AirPods and in a very quiet room: neither may say that the microphone is muted.
+3. Set the input volume to 0 in System Settings, or mute the microphone, and dictate: “Your microphone is muted” with Sound settings…, for 6 s; a click opens Sound's Input.
 4. Make a sound the model finds no words in (hum): “Nothing came through”, and History has it, with Retry.
 
 ### Meeting detection review follow-up

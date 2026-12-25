@@ -5,7 +5,6 @@ package main
 // area.
 
 import (
-	"cmp"
 	"errors"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -67,8 +66,6 @@ func sessionProblemTextFor(translator *i18n.Translator, p *session.Problem) (tex
 		return translator.T("Didn’t hear anything"), "", actionNone
 	case session.ProblemMicMuted:
 		return translator.T("Your microphone is muted"), "", actionSound
-	case session.ProblemMicQuiet:
-		return translator.T("%s is very quiet", cmp.Or(p.Device, translator.T("Your microphone"))), "", actionSound
 	case session.ProblemNoWords:
 		return translator.T("Nothing came through"), "", actionNone
 	case session.ProblemUnsupported:

@@ -115,7 +115,12 @@ type meetingCardInput struct {
 	After, Saved bool
 	Stopped      bool // it can still go on (meetingStop)
 	Font         string
+	// AutoTarget is the language Automatic translates into now.
+	AutoTarget string
 }
+
+// meetingTargetAuto is the language list's Automatic.
+const meetingTargetAuto = "auto"
 
 // meetingCardLines is how many of the last lines the card shows.
 const meetingCardLines = 3
@@ -187,9 +192,10 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if snapshot.Translate != "" {
 		state.TargetTitle = compose.LanguageName(snapshot.Translate, translator.Locale())
 	}
-	state.Targets = append(state.Targets, meetingModeOptionState{Title: translator.T("Don’t translate"), Selected: snapshot.Translate == ""})
+	state.Targets = append(state.Targets, meetingModeOptionState{Title: translator.T("Don’t translate"), Selected: snapshot.Translate == ""},
+		meetingModeOptionState{ID: meetingTargetAuto, Title: translator.T("Automatic (now: %s)", compose.LanguageName(input.AutoTarget, translator.Locale())), Selected: snapshot.Translate != "" && snapshot.AutomaticTarget})
 	for _, code := range compose.TargetLanguages {
-		state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate})
+		state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate && !snapshot.AutomaticTarget})
 	}
 	if state.Shape == meetingShapeStrip && state.TargetTitle != "" {
 		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "only-translation", Label: translator.T("Only show the translation"), Checked: input.OnlyTranslation})

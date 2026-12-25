@@ -537,8 +537,8 @@ func oldDefault(h Hotkey, keys string) bool {
 }
 
 // migrateNoteKeys gives a document from before the note shortcut the
-// default, or right Option when another shortcut already taps those keys;
-// both taken, the note stays off, and the Notes page asks for a shortcut. Such a document has
+// default, unless another shortcut already taps those keys: the note then
+// stays off, and the Notes page asks for a shortcut. Such a document has
 // no note key; one that has it is the user's.
 func migrateNoteKeys(data []byte, f *Features) {
 	var doc struct {
@@ -551,9 +551,6 @@ func migrateNoteKeys(data []byte, f *Features) {
 	}
 	if tapsKeys(*f, DefaultNote) {
 		f.Note = Hotkey{}
-		if !tapsKeys(*f, CommandNote) {
-			f.Note = Hotkey{Keys: CommandNote, Trigger: TriggerTap}
-		}
 	}
 }
 

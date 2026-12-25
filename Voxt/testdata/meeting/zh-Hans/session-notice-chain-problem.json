@@ -33,7 +33,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -43,7 +42,7 @@
       "message": "语言模型出错了，已插入识别原文",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "就此提问 ⌃ 右 ⌥",
+      "follow_tooltip": "就此提问 R",
       "read_only": true,
       "copy_tooltip": "复制 C",
       "main_key": "C",
