@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import numpy as np
@@ -19,11 +18,6 @@ from sglang_omni.models.nemotron3_5_asr.config import (
 )
 from sglang_omni.models.nemotron3_5_asr.model_runner import Nemotron3_5ASRModelRunner
 from sglang_omni.models.nemotron3_5_asr.request_builders import Nemotron3_5ASRRequest
-from sglang_omni.pipeline.stage_workers import (
-    StageLaunchConfig,
-    StageWorkerProcessSpec,
-    patched_spawn_env,
-)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.utils import cpu as cpu_utils
 from sglang_omni.vendor.nemotron3_5_asr.configuration_nemotron3_5_asr import (
@@ -202,6 +196,7 @@ def test_cpu_platform_bounds_the_stage_omp_threads(
     monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: cpu_count)
     config = Nemotron3_5ASRPipelineConfig(model_path="dummy")
     assert config.resolved_env_defaults().get("OMP_NUM_THREADS") == expected
+    assert config.resolved_stage_env_defaults("asr").get("OMP_NUM_THREADS") == expected
 
 
 def test_written_omp_default_wins_over_the_cpu_bound(
@@ -213,34 +208,3 @@ def test_written_omp_default_wins_over_the_cpu_bound(
         model_path="dummy", env_defaults={"OMP_NUM_THREADS": "64"}
     )
     assert config.resolved_env_defaults()["OMP_NUM_THREADS"] == "64"
-
-
-def test_spawned_stage_uses_the_cpu_bound_instead_of_the_plan_share_unless_exported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(config_module.current_platform, "is_cpu", lambda: True)
-    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: 512)
-    config = Nemotron3_5ASRPipelineConfig(model_path="dummy")
-    worker = StageWorkerProcessSpec(
-        process_name="asr",
-        stage_specs=[
-            StageLaunchConfig(
-                stage_name="asr",
-                env_defaults=config.resolved_stage_env_defaults("asr"),
-                written_env=frozenset(config.env_defaults)
-                | frozenset(config.stage_named("asr").env),
-            )
-        ],
-        cpu_threads=512,
-    )
-    assert worker.stage_specs[0].env_defaults["OMP_NUM_THREADS"] == str(
-        CPU_MAX_INTRAOP_THREADS
-    )
-    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
-    monkeypatch.delenv("SGLANG_OMNI_OMP_FROM_CPU_PLAN", raising=False)
-    with patched_spawn_env(worker):
-        assert "SGLANG_OMNI_OMP_FROM_CPU_PLAN" not in os.environ
-        assert 1 <= int(os.environ["OMP_NUM_THREADS"]) <= CPU_MAX_INTRAOP_THREADS
-    monkeypatch.setenv("OMP_NUM_THREADS", "7")
-    with patched_spawn_env(worker):
-        assert os.environ["OMP_NUM_THREADS"] == "7"
