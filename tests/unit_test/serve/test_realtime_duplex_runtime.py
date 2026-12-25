@@ -56,6 +56,7 @@ from sglang_omni.serve.realtime.output import (
     InputTranscription,
     OutputEvent,
     PlaybackControl,
+    ResponseEndedBy,
     ResponseFinished,
     ResponseProgress,
     ResponseStarted,
@@ -577,6 +578,40 @@ async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_te
                 terminal_events[0]["response"]["output"][0]["content"][0]["text"]
                 == "keep this text"
             )
+
+
+@pytest.mark.parametrize("ended_by", ["model_turn_end", None])
+@pytest.mark.asyncio
+async def test_response_done_keeps_unit_metadata_and_optional_end_cause(
+    ended_by: ResponseEndedBy | None,
+) -> None:
+    """Adding unit timing on the WebSocket must preserve both the producer's end cause and its usage."""
+    adapter = GatedAdapter(
+        [
+            ResponseStarted("response_0"),
+            ResponseFinished(
+                "response_0",
+                "item_0",
+                "hello",
+                False,
+                "completed",
+                "stop",
+                usage={"output_tokens": 1},
+                ended_by=ended_by,
+            ),
+        ]
+    )
+    async with open_runtime(adapter) as runtime:
+        async with sending_session(runtime, set()) as (transport, _):
+            await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append")
+            done = await transport.wait_for_event("response.done")
+            assert done["response"]["usage"] == {"output_tokens": 1}
+            assert done["sglang"]["unit_id"] == "unit_0"
+            assert done["sglang"]["media_time"]["duration_ms"] == NATIVE_UNIT_MS
+            if ended_by is None:
+                assert "ended_by" not in done["sglang"]
+            else:
+                assert done["sglang"]["ended_by"] == ended_by
 
 
 async def receive_until(
