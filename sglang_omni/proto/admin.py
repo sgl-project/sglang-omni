@@ -11,6 +11,7 @@ from typing_extensions import TypedDict
 ADMIN_FLUSH_CACHE = "flush_cache"
 ADMIN_CACHE_STATS = "cache_stats"
 ADMIN_MODEL_INFO = "model_info"
+ADMIN_PD_KV_LAYOUT = "pd_kv_layout"
 ADMIN_PAUSE_GENERATION = "pause_generation"
 ADMIN_CONTINUE_GENERATION = "continue_generation"
 ADMIN_UPDATE_WEIGHTS_FROM_DISK = "update_weights_from_disk"
