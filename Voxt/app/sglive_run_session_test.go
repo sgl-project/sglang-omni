@@ -128,6 +128,7 @@ func TestSGLiveTypingBesideACard(t *testing.T) {
 	b := newBarApp(t, "")
 	b.openSGLive(false)
 	b.phase(sgliveOpen)
+	b.app.front = proto.App{PID: 530, BundleID: "com.apple.TextEdit"} // a chat app never gives the card C
 	b.app.answer = answerCard{open: true, id: "1", kind: store.KindRewrite, text: "an answer", replace: true, target: b.app.front}
 	b.syncHotkeys()
 	keys := func(copies, inserts bool) {
