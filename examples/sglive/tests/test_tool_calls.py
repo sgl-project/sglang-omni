@@ -34,83 +34,206 @@ def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
-    async def test_relative_volume_tool_scope_and_percentage_points(self) -> None:
-        previous = ['User: "Set system volume to 54%."', "  you: set_system_volume 54"]
-        for text, log, platform, response, expected in (
-            ("小点声，太吵了。", [], "win32", ("down", "", ""), -5),
-            ("声音再提高十二个点。", [], "win32", ("up", "12", ""), 12),
-            ("稍微大一点点。", previous, "win32", ("up", "", ""), 5),
+    async def test_system_volume_tool_routes_explicit_operations(self) -> None:
+        previous = ['User: "音量开成百分之七十五。"', "  you: set_system_volume 75"]
+        for text, log, operation, percent, rest, expected in (
             (
-                "声音调低一点，然后打开微信。",
+                "音量开成百分之七十五。",
                 [],
-                "win32",
-                ("down", "", "打开微信"),
-                None,
+                "set",
+                "75",
+                "",
+                {"action": "set_system_volume", "percent": 75},
             ),
-            ("小一点。", [], "win32", None, None),
-            ("小一点。", [*previous, 'User: "Change the font."'], "win32", None, None),
-            ("小点声。", [], "darwin", None, None),
-            ("系统音量降低一点。", [], "win32", ("down", "120", ""), None),
+            (
+                "再小一点。",
+                previous,
+                "decrease",
+                "",
+                "",
+                {"action": "adjust_system_volume", "percent": -5},
+            ),
+            (
+                "声音再提高十二个点。",
+                [],
+                "increase",
+                "12",
+                "",
+                {"action": "adjust_system_volume", "percent": 12},
+            ),
+            (
+                "音量还是太大，给我设成五十二。",
+                previous,
+                "set",
+                "52",
+                "",
+                {"action": "set_system_volume", "percent": 52},
+            ),
+            (
+                "Mute the system.",
+                [],
+                "mute",
+                "",
+                "",
+                {"action": "set_system_mute", "state": "muted"},
+            ),
+            (
+                "关掉静音。",
+                [],
+                "unmute",
+                "",
+                "",
+                {"action": "set_system_mute", "state": "unmuted"},
+            ),
+            ("Open sound settings.", [], "look", "", "", {"action": "look"}),
+            ("Turn this video down.", [], "look", "", "", {"action": "look"}),
+            (
+                "Mute, then open Steam.",
+                [],
+                "mute",
+                "",
+                "open Steam",
+                {"action": "look"},
+            ),
+            ("Set the volume.", [], "set", "", "", None),
+            ("Set the volume to 101%.", [], "set", "101", "", None),
+            ("Turn it up by 5.5 points.", previous, "increase", "5.5", "", None),
+            ("Toggle mute.", [], "toggle", "", "", None),
         ):
-            with self.subTest(text=text, platform=platform, response=response):
 
-                def reply(request: httpx.Request) -> httpx.Response:
-                    tools = json.loads(request.content)["tools"]
-                    self.assertEqual(
-                        any(
-                            t["function"]["name"] == "adjust_system_volume"
-                            for t in tools
-                        ),
-                        response is not None,
-                    )
-                    function = {"name": "look", "arguments": {}}
-                    if response is not None:
-                        direction, points, rest = response
-                        function = {
-                            "name": "adjust_system_volume",
-                            "arguments": {
-                                "direction": direction,
-                                "points": points,
-                                "rest": rest,
-                            },
-                        }
-                    else:
-                        pass
-                    message = {"tool_calls": [{"function": function}]}
-                    return httpx.Response(200, json={"choices": [{"message": message}]})
+            def respond(request: httpx.Request) -> httpx.Response:
+                names = [
+                    entry["function"]["name"]
+                    for entry in json.loads(request.content)["tools"]
+                ]
+                self.assertEqual(names.count("system_volume"), 1)
+                self.assertFalse(
+                    {
+                        "set_system_volume",
+                        "adjust_system_volume",
+                        "set_system_mute",
+                    }.intersection(names)
+                )
+                function = (
+                    {"name": "look", "arguments": {}}
+                    if operation == "look"
+                    else {
+                        "name": "system_volume",
+                        "arguments": {
+                            "operation": operation,
+                            "percent": percent,
+                            "rest": rest,
+                        },
+                    }
+                )
+                message = {"tool_calls": [{"function": function}]}
+                return httpx.Response(200, json={"choices": [{"message": message}]})
 
+            with (
+                self.subTest(text=text),
+                patch.multiple(router, DESKTOP=True, MACOS=False, CLIENT=False),
+                patch.object(router.sys, "platform", "win32"),
+            ):
                 async with httpx.AsyncClient(
-                    transport=httpx.MockTransport(reply)
+                    transport=httpx.MockTransport(respond)
                 ) as client:
-                    with (
-                        patch.multiple(
-                            router,
-                            DESKTOP=True,
-                            MACOS=platform == "darwin",
-                            CLIENT=False,
-                        ),
-                        patch.object(router.sys, "platform", platform),
-                    ):
-                        request = route_request(
-                            client, "https://example.org/v1", "test", text, log, "", ""
-                        )
-                        if response is not None and response[1] == "120":
-                            with self.assertRaisesRegex(
-                                ValueError, "between 0 and 100"
-                            ):
-                                await request
-                        else:
-                            self.assertEqual(
-                                await request,
-                                (
-                                    {
-                                        "action": "adjust_system_volume",
-                                        "percent": expected,
-                                    }
-                                    if expected is not None
-                                    else {"action": "look"}
-                                ),
-                            )
+                    request = route_request(
+                        client, "https://example.org/v1", "test", text, log, "", ""
+                    )
+                    if expected is None:
+                        with self.assertRaisesRegex(ValueError, "(?i)system volume"):
+                            await request
+                    else:
+                        self.assertEqual(await request, expected)
+
+    async def test_system_volume_tool_scope_is_independent_of_words(self) -> None:
+        for desktop, macos, remote, platform, dictation, expected in (
+            (True, False, False, "win32", False, True),
+            (False, False, False, "win32", False, False),
+            (True, True, False, "darwin", False, False),
+            (True, False, True, "win32", False, False),
+            (True, False, False, "win32", True, False),
+        ):
+
+            def respond(request: httpx.Request) -> httpx.Response:
+                names = [
+                    entry["function"]["name"]
+                    for entry in json.loads(request.content)["tools"]
+                ]
+                self.assertEqual("system_volume" in names, expected)
+                function = {
+                    "name": "type_words" if dictation else "look",
+                    "arguments": {},
+                }
+                message = {"tool_calls": [{"function": function}]}
+                return httpx.Response(200, json={"choices": [{"message": message}]})
+
+            with (
+                self.subTest(
+                    desktop=desktop, macos=macos, remote=remote, dictation=dictation
+                ),
+                patch.multiple(router, DESKTOP=desktop, MACOS=macos, CLIENT=remote),
+                patch.object(router.sys, "platform", platform),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(respond)
+                ) as client:
+                    await route_request(
+                        client,
+                        "https://example.org/v1",
+                        "test",
+                        "Do the next thing.",
+                        [],
+                        "",
+                        "",
+                        is_dictation_mode=dictation,
+                    )
+
+    async def test_system_volume_route_never_adopts_a_speculative_screen_action(
+        self,
+    ) -> None:
+        gateway = Gateway()
+        page = MagicMock()
+        page.foreground.return_value = 42
+        page.set_system_volume.return_value = 75
+        gateway.tabs = Tabs([page])
+        gateway.broadcast = AsyncMock()
+        planning = asyncio.Event()
+        screen_actions: list[str] = []
+
+        async def plan(agent: Executor, task: str) -> None:
+            planning.set()
+            await agent.may_act.wait()
+            screen_actions.append(task)
+
+        async def route(http, url, model, text, *context) -> dict:
+            await planning.wait()
+            if text == "Open sound settings.":
+                return {"action": "look"}
+            else:
+                return {"action": "set_system_volume", "percent": 75}
+
+        try:
+            with (
+                patch.multiple(
+                    routing, DESKTOP=True, MACOS=False, CLIENT=False, SPECULATE=True
+                ),
+                patch.object(routing, "route_request", route),
+                patch.object(Executor, "run", plan),
+                patch.object(Executor, "allowed", AsyncMock(return_value=True)),
+            ):
+                gateway.start_text("Open sound settings.", 0)
+                await asyncio.wait_for(gateway.pending, 3)
+                self.assertEqual(len(screen_actions), 1)
+                planning.clear()
+                gateway.start_text("音量开成百分之七十五。", 0)
+                await asyncio.wait_for(gateway.pending, 3)
+                self.assertTrue(planning.is_set())
+                self.assertEqual(len(screen_actions), 1)
+                page.set_system_volume.assert_called_once_with(75, relative=False)
+                self.assertFalse(page.mouse.mock_calls or page.keyboard.mock_calls)
+        finally:
+            await gateway.http.aclose()
 
     async def test_wait_still_reuses_decoded_frames(self) -> None:
         """Compare every capture, decoding each distinct consecutive frame once."""
@@ -168,34 +291,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
         async with httpx.AsyncClient(transport=transport) as client:
             return await route_request(
-                client, "https://example.org/v1", "test", text, [], "", ""
+                client, "https://example.org/v1", "test", "????Hello", [], "", ""
             )
-
-    async def test_absolute_volume_tool_preserves_the_requested_level_and_scope(
-        self,
-    ) -> None:
-        text = "音量并没有设置为百分之七十五，你给我设成七十五。"
-        for percent, rest, expected in (
-            ("75", "", {"action": "set_system_volume", "percent": 75}),
-            ("75", "打开 Steam", {"action": "look"}),
-            ("101", "", None),
-            ("75.5", "", None),
-        ):
-            function = {
-                "name": "set_system_volume",
-                "arguments": {"percent": percent, "rest": rest},
-            }
-            message = {"tool_calls": [{"function": function}]}
-            with (
-                self.subTest(percent=percent, rest=rest),
-                patch.multiple(router, DESKTOP=True, MACOS=False, CLIENT=False),
-                patch.object(router.sys, "platform", "win32"),
-            ):
-                if expected is None:
-                    with self.assertRaisesRegex(ValueError, "between 0 and 100"):
-                        await self.route(message, text=text)
-                else:
-                    self.assertEqual(await self.route(message, text=text), expected)
 
     async def test_repeat_click_is_bounded_and_opt_in(self) -> None:
         for total in ("7", "2", "0", "-4", "3.5", "999999"):

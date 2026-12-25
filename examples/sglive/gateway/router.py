@@ -101,63 +101,27 @@ PROGRESS_RULE = (
 PROGRESS_TOOL = tool(
     "progress", "Report progress on your current task without interrupting it", {}
 )
-ABSOLUTE_VOLUME_TOOL = tool(
-    "set_system_volume",
-    "Set the default Windows audio output to an explicit percentage from 0 to 100",
+SYSTEM_VOLUME_TOOL = tool(
+    "system_volume",
+    "Only change the default system output volume or its mute state. "
+    "Use context for follow-ups. Use look for app, tab or microphone controls, settings, or other work.",
     {
+        "operation": {
+            "type": "string",
+            "description": "set, increase, decrease, mute, or unmute",
+        },
         "percent": {
             "type": "string",
-            "description": "The requested target percentage in decimal digits. If the user corrects a level, use the final requested level.",
+            "description": "For set, the final target percent. For increase or decrease, the amount in percentage points. "
+            "Use digits, or an empty string for mute, unmute, or an unspecified change (5 points).",
         },
         "rest": {
             "type": "string",
-            "description": "Any other work requested, or an empty string for a standalone volume request",
+            "description": "Any other requested work, or an empty string",
         },
     },
 )
-RELATIVE_VOLUME_TOOL = tool(
-    "adjust_system_volume",
-    "Raise or lower Windows system output volume by a number of percentage points",
-    {
-        "direction": {"type": "string", "description": "up or down"},
-        "points": {
-            "type": "string",
-            "description": "The stated amount in decimal digits, or an empty string if no amount was stated",
-        },
-        "rest": {
-            "type": "string",
-            "description": "Any other work requested by the user, or an empty string when volume is the whole request",
-        },
-    },
-)
-SYSTEM_MUTE_TOOL = tool(
-    "set_system_mute",
-    "Mute or unmute the default Windows audio output",
-    {
-        "state": {"type": "string", "description": "muted or unmuted"},
-        "rest": {
-            "type": "string",
-            "description": "Any other work requested, or an empty string for a standalone mute request",
-        },
-    },
-)
-SYSTEM_AUDIO_RULE = (
-    "\nset_system_volume: use this for an explicit target level for Windows system output, even in a correction such as "
-    "音量没到百分之七十五，你给我设成七十五 or make it 75 after a system volume request. "
-    "A target level like 音量开到50% or raise the volume to 50% is absolute. A change by 5 points is relative. "
-    "Never guess an unstated level or use a text entry field to carry out a system audio command. "
-    "Copy any other work into rest.\n"
-    "\nset_system_mute: set an explicit mute state for Windows system output, such as 把电脑静音, 关掉静音, or bring back the sound. "
-    "Use muted to silence output and unmuted to restore it. This does not mute a mic or a specific app or tab. "
-    "Call this only for a standalone system action. Copy any other work into rest."
-    "\nadjust_system_volume: only when making Windows system output louder or quieter is the whole request. "
-    "Recognize natural requests like 小点声，太吵了, 能不能把声音往上提十个点, or turn the sound down by eight. "
-    "A follow-up like 再大一点 or a little quieter can omit the target if the preceding request adjusted system volume. "
-    "Use the stated amount as percentage points and leave points empty if the user gave no amount. "
-    "Use look for a single app, a video, microphone gain, your speaking voice, "
-    "an unrelated control, or a request with other work. If you call adjust_system_volume, copy any other work into rest. "
-    "Use ignore for a remark that does not request a change.\n"
-)
+DEFAULT_VOLUME_STEP_PERCENT = 5
 
 
 # Note (Yihao Quan): several rules of router_prompt claim the same words. For a dictated question Qwen3.8-27B followed look, and for thanks DeepSeek followed dictate. This prompt describes each tool once.
@@ -315,6 +279,10 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
+    if desktop and not macos and sys.platform == "win32":
+        tools.append(SYSTEM_VOLUME_TOOL)
+    else:
+        pass
     return tools
 
 
@@ -396,33 +364,6 @@ OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12
 ENGLISH_OPEN = re.compile(
     r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
 )
-SYSTEM_VOLUME = re.compile(
-    r"(?:(?:请|帮我)?\s*(?:把|将)?\s*(?:我的|系统|电脑|Windows)?\s*"
-    r"(?:音量|声音)\s*(?:调(?:整|高|低|大|小)?|开|设(?:置)?)(?:到|至|成|为)\s*(?:百分之)?\s*"
-    r"|(?:please\s+)?set\s+(?:(?:the|my)\s+)?(?:(?:system|windows)\s+)?volume\s+to\s+)"
-    r"(?:(-?\d{1,4})|([零〇一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?|一?百))"
-    r"\s*(?:[%％]|\s+(?:percent|per cent))?",
-    re.IGNORECASE,
-)
-VOLUME_WORDS = re.compile(
-    r"音量|声音|静音|太吵|太响|太轻|大[一]?点(?:儿)?声|小[一]?点(?:儿)?声|大小声|[大小]声[一]?点"
-    r"|\b(?:volume|sound|audio|speakers?|louder|quieter|mute|unmute|muted)\b",
-    re.IGNORECASE,
-)
-MUTE_COMMAND = re.compile(
-    r"(?:请|帮我|麻烦你?)?\s*(?:把\s*)?(?:(?:系统|电脑)\s*(?:的|设为)?\s*)?"
-    r"(?:打开|开启|设为)?静音(?:一下)?"
-    r"|(?:please\s+)?mute(?:\s+(?:the\s+)?(?:system\s+)?(?:audio|sound|speakers?|volume))?",
-    re.IGNORECASE,
-)
-UNMUTE_COMMAND = re.compile(
-    r"(?:请|帮我|麻烦你?)?\s*(?:把\s*)?(?:(?:系统|电脑)\s*(?:的)?\s*)?"
-    r"(?:(?:取消|解除|关闭|关掉)(?:\s*(?:系统|电脑)\s*的?)?静音|恢复声音)"
-    r"|(?:please\s+)?(?:unmute(?:\s+(?:the\s+)?(?:system\s+)?(?:audio|sound|speakers?|volume))?"
-    r"|turn\s+off\s+mute)",
-    re.IGNORECASE,
-)
-DEFAULT_VOLUME_STEP_PERCENT = 5
 MACOS_APPS: dict[str, str] = {
     "文本编辑": "TextEdit",
     "记事本": "TextEdit",
@@ -553,33 +494,6 @@ def instant(text: str) -> dict[str, str | int] | None:
         return {"action": "press_key", "key": ARROWS[direction.lower()]}
     elif (
         DESKTOP
-        and not MACOS
-        and not CLIENT
-        and sys.platform == "win32"
-        and (MUTE_COMMAND.fullmatch(phrase) or UNMUTE_COMMAND.fullmatch(phrase))
-    ):
-        state = "unmuted" if UNMUTE_COMMAND.fullmatch(phrase) else "muted"
-        return {"action": "set_system_mute", "state": state}
-    elif (
-        DESKTOP
-        and not MACOS
-        and not CLIENT
-        and sys.platform == "win32"
-        and (match := SYSTEM_VOLUME.fullmatch(phrase))
-    ):
-        digits = "零一二三四五六七八九"
-        if match[1] is not None:
-            percent = int(match[1])
-        elif match[2].endswith("百"):
-            percent = 100
-        elif "十" in match[2]:
-            tens, _, ones = match[2].partition("十")
-            percent = 10 * digits.index(tens or "一") + digits.index(ones or "零")
-        else:
-            percent = digits.index(match[2].replace("两", "二").replace("〇", "零"))
-        return {"action": "set_system_volume", "percent": percent}
-    elif (
-        DESKTOP
         and (match := OPEN.match(phrase))
         and match.group(1).strip() in chinese_apps
     ):
@@ -631,26 +545,6 @@ def is_dictating(log: list[str]) -> bool:
     )
 
 
-def can_route_system_audio(text: str, log: list[str]) -> bool:
-    """Offer system audio tools for audio wording or a follow-up to a system audio action."""
-    if not DESKTOP or MACOS or CLIENT or sys.platform != "win32":
-        return False
-    elif VOLUME_WORDS.search(in_simplified(text)):
-        return True
-    else:
-        for line in reversed(log):
-            if line.startswith("User") or line.startswith("  (interrupted:"):
-                break
-            elif re.fullmatch(
-                r"  you: (?:(?:set|adjust)_system_volume -?[0-9]+|set_system_mute (?:muted|unmuted))",
-                line,
-            ):
-                return True
-            else:
-                pass
-        return False
-
-
 async def route_request(
     http: httpx.AsyncClient,
     base_url: str,
@@ -683,16 +577,6 @@ async def route_request(
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
-        if can_route_system_audio(text, log):
-            prompt += SYSTEM_AUDIO_RULE
-            tools = [
-                *tools,
-                ABSOLUTE_VOLUME_TOOL,
-                RELATIVE_VOLUME_TOOL,
-                SYSTEM_MUTE_TOOL,
-            ]
-        else:
-            pass
         if allow_progress:
             prompt += PROGRESS_RULE
             tools = [*tools, PROGRESS_TOOL]
@@ -803,41 +687,32 @@ async def route_request(
             }
         else:
             return {"action": "look"}
-    if route["action"] in (
-        "set_system_volume",
-        "adjust_system_volume",
-        "set_system_mute",
-    ) and re.search(r"\w", route.get("rest", "")):
-        return {"action": "look"}
-    elif route["action"] == "set_system_volume":
-        percent = route["percent"]
-        if not re.fullmatch(r"[0-9]{1,3}", percent) or int(percent) > 100:
+    if route["action"] == "system_volume":
+        operation, percent = route["operation"], route["percent"]
+        if re.search(r"\w", route.get("rest", "")):
+            return {"action": "look"}
+        elif operation in ("mute", "unmute") and not percent:
+            return {
+                "action": "set_system_mute",
+                "state": "muted" if operation == "mute" else "unmuted",
+            }
+        elif operation not in ("set", "increase", "decrease"):
+            raise ValueError("Invalid system volume operation")
+        elif percent and re.fullmatch(r"[0-9]{1,3}", percent) and int(percent) <= 100:
+            amount_percent = int(percent)
+        elif not percent and operation != "set":
+            amount_percent = DEFAULT_VOLUME_STEP_PERCENT
+        else:
             raise ValueError("System volume must be between 0 and 100 percent")
+        if operation == "set":
+            return {"action": "set_system_volume", "percent": amount_percent}
         else:
-            return {"action": "set_system_volume", "percent": int(percent)}
-    elif route["action"] == "set_system_mute":
-        state = route["state"]
-        if state not in ("muted", "unmuted"):
-            raise ValueError("Invalid system mute state")
-        else:
-            return {"action": "set_system_mute", "state": state}
-    elif route["action"] == "adjust_system_volume":
-        direction, points = route["direction"], route["points"]
-        if direction not in ("up", "down") or (
-            points and not re.fullmatch(r"[0-9]{1,3}", points)
-        ):
-            raise ValueError("Invalid system volume adjustment")
-        else:
-            step_percent = int(points) if points else DEFAULT_VOLUME_STEP_PERCENT
-            if step_percent > 100:
-                raise ValueError(
-                    "System volume adjustment must be between 0 and 100 percentage points"
-                )
-            else:
-                return {
-                    "action": "adjust_system_volume",
-                    "percent": step_percent if direction == "up" else -step_percent,
-                }
+            return {
+                "action": "adjust_system_volume",
+                "percent": (
+                    -amount_percent if operation == "decrease" else amount_percent
+                ),
+            }
     route.pop("click_count", None)
     if route["action"] == "open_app" and re.search(r"\w", route.pop("rest", "")):
         # Small models open the app whatever OPEN_APP_RULE says, but they do name what they would drop.
