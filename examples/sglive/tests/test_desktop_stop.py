@@ -214,6 +214,7 @@ def test_a_reply_for_a_replaced_task_is_never_injected() -> None:
         ("voice", False),
         ("text", True),
         ("voice", True),
+        ("command", True),
         ("stop", False),
     ],
 )
@@ -226,18 +227,19 @@ def test_native_progress_preserves_the_task_and_respects_stop(
 
     async def scenario() -> None:
         desktop, gate, started = Desktop(), asyncio.Event(), []
-        question = "做到哪了？"
+        question = "能告诉我现在完成了哪些步骤吗？"
         panel = Bar(chinese=True)
         session = Gateway()
         session.tabs = Tabs([desktop])
-        transcript = "停" if source == "stop" else question
+        transcript = {"stop": "停", "command": "打开下一份草稿"}.get(source, question)
         session.transcribe = AsyncMock(return_value=transcript)
         session.clients.add(AsyncMock())
         session.desktop_connected = True
         session.bar = Mock()
         session.bar.send.side_effect = panel.apply
         session.bar.process.poll.return_value = None
-        route = AsyncMock(return_value={"action": "look"})
+        follow_up = "look" if source == "command" else "progress"
+        route = AsyncMock(side_effect=[{"action": "look"}, {"action": follow_up}])
         monkeypatch.setattr(routing, "route_request", route)
         line = "done Saved" if finish_during_input else "click 500 500 Save"
         patch_all(monkeypatch, "session", "Executor", scripted(line, gate, started))
@@ -281,7 +283,15 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 if call.args[0].get("requested")
             ]
             view = panel.view()
-            if finish_during_input:
+            assert not route.await_args_list[0].kwargs.get("allow_progress")
+            if source == "stop":
+                route.assert_awaited_once()
+            else:
+                assert route.await_count == 2
+                assert route.await_args.kwargs["allow_progress"] is True
+            if source == "command":
+                assert session.task_text == transcript and not replies
+            elif finish_during_input:
                 assert view.phase is Phase.IDLE and view.assistant_text == "Saved"
                 assert "Saved" in view.status
                 assert not replies and not desktop.injected
@@ -295,7 +305,6 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 gate.set()
                 await original
                 assert desktop.injected == [(1, "click")]
-            route.assert_awaited_once()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
 

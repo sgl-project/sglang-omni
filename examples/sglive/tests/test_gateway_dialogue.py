@@ -67,6 +67,18 @@ async def submit_reply(gateway: Gateway, source: str, text: str) -> None:
         await gateway.answer_question(gateway.question_id, text)
 
 
+@asynccontextmanager
+async def progress_dialogue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[Gateway, AsyncMock]]:
+    async with dialogue(monkeypatch) as gateway:
+        gateway.tabs = Mock(describe=AsyncMock(return_value="Report"))
+        gateway.task_progress = TaskProgress()
+        router = AsyncMock(return_value={"action": "progress"})
+        monkeypatch.setattr(routing, "route_request", router)
+        yield gateway, router
+
+
 @pytest.mark.parametrize(
     ("source", "words", "answer"),
     [("voice", "做到哪了？", "保存"), ("text", "How far along are you?", "Save")],
@@ -75,12 +87,7 @@ def test_asking_for_progress_keeps_the_task(
     monkeypatch: pytest.MonkeyPatch, source: str, words: str, answer: str
 ) -> None:
     async def run() -> None:
-        async with dialogue(monkeypatch) as gateway:
-            gateway.task_progress = TaskProgress()
-            router = AsyncMock(
-                side_effect=AssertionError("Progress reached the router")
-            )
-            monkeypatch.setattr(routing, "route_request", router)
+        async with progress_dialogue(monkeypatch) as (gateway, router):
             task, executor = gateway.task, gateway.executor
             await gateway.on_executor_event(
                 {
@@ -116,7 +123,9 @@ def test_asking_for_progress_keeps_the_task(
             assert gateway.task is task and not task.done()
             assert gateway.executor is executor and executor.may_act.is_set()
             assert gateway.memory.lines() == history
-            router.assert_not_awaited()
+            router.assert_awaited_once()
+            assert router.await_args.args[3] == words
+            assert router.await_args.kwargs["allow_progress"] is True
 
     asyncio.run(run())
 
@@ -126,8 +135,7 @@ def test_progress_waits_for_final_and_stays_with_the_original_task(
     monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     async def run() -> None:
-        async with dialogue(monkeypatch) as gateway:
-            gateway.task_progress = TaskProgress()
+        async with progress_dialogue(monkeypatch) as (gateway, router):
             await gateway.on_executor_event(
                 {
                     "type": "assistant_message",
@@ -144,7 +152,10 @@ def test_progress_waits_for_final_and_stays_with_the_original_task(
             gateway.pending = query
             await asyncio.sleep(0)
             assert not query.done() and not gateway.executor.may_act.is_set()
-            assert gateway.broadcast.await_count == 1
+            assert not any(
+                call.args[0].get("requested")
+                for call in gateway.broadcast.await_args_list
+            )
             if change == "confirmation":
                 gateway.pending_confirm = asyncio.get_running_loop().create_future()
             elif change == "finished":
@@ -155,6 +166,7 @@ def test_progress_waits_for_final_and_stays_with_the_original_task(
                 pass
             final.set()
             await asyncio.wait_for(query, 1)
+            router.assert_awaited_once()
             replies = [
                 call.args[0]["text"]
                 for call in gateway.broadcast.await_args_list
@@ -166,9 +178,29 @@ def test_progress_waits_for_final_and_stays_with_the_original_task(
             else:
                 pass
             if change != "none":
-                assert gateway.broadcast.await_args.args[0]["type"] == "ignored"
+                ignored = gateway.broadcast.await_args.args[0]
+                assert ignored["type"] == "ignored"
+                assert ignored["reason"] == "stale_progress"
             else:
                 pass
+
+    asyncio.run(run())
+
+
+def test_listen_ahead_does_not_plan_a_progress_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft for a partial question could arrive after the progress reply."""
+
+    async def run() -> None:
+        async with dialogue(monkeypatch) as gateway:
+            gateway.task_progress = TaskProgress()
+            gateway.hold()
+            ahead = listen_ahead.ListenAhead(gateway)
+            ahead.plan = AsyncMock()
+            await ahead.partial("还要等多久？")
+            await asyncio.sleep(0)
+            ahead.plan.assert_not_awaited()
 
     asyncio.run(run())
 
@@ -180,8 +212,7 @@ def test_progress_reply_in_flight_is_not_transcribed_again(
     """A stalled transcript could prepend the progress question to the next command."""
 
     async def run() -> None:
-        async with dialogue(monkeypatch) as gateway:
-            gateway.task_progress = TaskProgress()
+        async with progress_dialogue(monkeypatch) as (gateway, router):
             sending = asyncio.Event()
 
             async def slow_send(event: dict[str, str | bool]) -> None:
@@ -209,6 +240,7 @@ def test_progress_reply_in_flight_is_not_transcribed_again(
             query = gateway.pending
             assert query is not None
             await asyncio.wait_for(sending.wait(), 1)
+            router.assert_awaited_once()
             await gateway.on_mic(LOUD)
             await asyncio.gather(query, return_exceptions=True)
             assert query.cancelled() and not gateway.carried_bytes
@@ -222,14 +254,18 @@ def test_progress_phrase_inside_an_instruction_still_routes(
     monkeypatch: pytest.MonkeyPatch, words: str
 ) -> None:
     async def run() -> None:
-        async with dialogue(monkeypatch) as gateway:
-            gateway.task_progress = TaskProgress()
-            gateway.tabs = Mock(describe=AsyncMock(return_value="Report"))
-            router = AsyncMock(return_value={"action": "ignore"})
-            monkeypatch.setattr(routing, "route_request", router)
+        async with progress_dialogue(monkeypatch) as (gateway, router):
+            router.return_value = {"action": "look"}
+            gateway.task = original = asyncio.create_task(asyncio.Event().wait())
+            replacement = Mock(
+                may_act=asyncio.Event(), run=AsyncMock(return_value="Done")
+            )
+            gateway.make_executor = Mock(return_value=replacement)
             await submit_reply(gateway, "text", words)
             router.assert_awaited_once()
             assert router.await_args.args[3] == words
+            assert original.cancelled() and gateway.task_text == words
+            replacement.run.assert_awaited_once()
 
     asyncio.run(run())
 

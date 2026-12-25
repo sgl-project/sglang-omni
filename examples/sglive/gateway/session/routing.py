@@ -40,7 +40,6 @@ from gateway.session.options import (
 from gateway.session.phrases import (
     DICTATION_MENTION,
     DICTATION_OFF,
-    PROGRESS_QUESTION,
     QUESTION_FILLER,
     YES_WORDS,
     is_stop,
@@ -49,7 +48,7 @@ from gateway.session.phrases import (
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
 from gateway.session.speech import VAD_EARLY_S
-from gateway.session.tts import EventBroadcaster
+from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
 from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
@@ -78,7 +77,9 @@ class Routing:
     broadcast: EventBroadcaster
     listen_ahead: ListenAhead | None
     speech: list[bytes]
+    pending_audio: bytes
     pending: asyncio.Task | None
+    bar_progress: TaskProgress | None
     held_progress: TaskProgress | None
     task_progress: TaskProgress | None
     current_progress: CurrentProgress
@@ -88,9 +89,9 @@ class Routing:
         request_id = valid_request_id(request_id)
         if (
             request_id is None
-            and (self.pending or self.speech)
+            and (self.speech or (self.pending and self.pending_audio))
             and self.current_progress() is not None
-            and PROGRESS_QUESTION.fullmatch(text)
+            and not is_stop(text)
         ):
             # Note (Zihao Wang): replacing a pending transcript could discard a stop before it is recognized.
             return
@@ -98,6 +99,7 @@ class Routing:
             pass
         self.cancel_pending = False
         self.hold()
+        self.held_progress = self.bar_progress or self.held_progress
         self.carried = self.pending_audio = b""
         self.close_screen()
         self.drop_speech()
@@ -568,59 +570,24 @@ class Routing:
     ) -> None:
         stopping = is_stop(text)
         partial = not final.is_set() and not stopping
-        progress = self.held_progress
-        query = (
-            PROGRESS_QUESTION.fullmatch(text)
-            if progress is not None and question_id is None and REQUEST_ID.get() is None
+        progress = (
+            self.held_progress
+            if not stopping and question_id is None and REQUEST_ID.get() is None
             else None
         )
-        if query and self.pending is asyncio.current_task():
-            # Note (Zihao Wang): sending even the first transcript can block. Continued speech still has the full recording in self.speech.
-            self.pending_audio = b""
+        transcript = {"type": "user_text", "text": text, "partial": partial}
+        if progress is None or match_dictation_start(text):
+            await self.broadcast(transcript)
         else:
             pass
-        await self.broadcast({"type": "user_text", "text": text, "partial": partial})
         if stopping:
             if not from_text:
                 self.mark_speech_consumed("Task stopped (voice).")
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
-        if query and progress is not None:
-            if self.pending is not asyncio.current_task():
-                return
-            else:
-                pass
-            await final.wait()
-            if self.pending is not asyncio.current_task():
-                return
-            else:
-                pass
-            await self.commit_transcript(text, partial)
-            if self.pending is not asyncio.current_task():
-                return
-            elif self.listen_ahead:
-                self.listen_ahead.reset()
-            else:
-                pass
-            if progress is self.current_progress():
-                await self.broadcast(
-                    {
-                        "type": "assistant_message",
-                        "kind": "progress",
-                        "requested": True,
-                        "text": progress.answer(chinese=bool(query["chinese"])),
-                    }
-                )
-            else:
-                await self.broadcast(
-                    {"type": "ignored", "text": text, "reason": "stale_progress"}
-                )
-            return
-        else:
-            pass
         if self.pending_confirm and not self.pending_confirm.done():
-            if question_id is not None:
+            if question_id is not None or progress is not None:
                 return
             pending = self.pending_confirm
             await final.wait()
@@ -692,7 +659,10 @@ class Routing:
                 self.clear_consumed_speech()
                 await self.broadcast({"type": "ignored", "text": text})
                 return
-            await self.broadcast({"type": "phase", "phase": "routing"})
+            if progress is None:
+                await self.broadcast({"type": "phase", "phase": "routing"})
+            else:
+                pass
             started = time.perf_counter()
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
@@ -703,6 +673,7 @@ class Routing:
             if (
                 SPECULATE
                 and not CLIENT
+                and progress is None
                 and instant(text) is None
                 and not (self.task and not self.task.done())
             ):
@@ -733,9 +704,11 @@ class Routing:
                     VOCABULARY,
                     EXECUTOR_REASONING,
                     is_same_window,
+                    **({"allow_progress": True} if progress is not None else {}),
                 )
                 draft = None
-                if self.listen_ahead:
+                # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
+                if self.listen_ahead and progress is None:
                     draft, route = await self.listen_ahead.route(text, routing)
                 else:
                     route = await routing
@@ -744,6 +717,19 @@ class Routing:
                     return
                 route_ms = (time.perf_counter() - started) * 1000
                 self.record("route_ms", route_ms)
+                if progress is not None:
+                    # Note (Zihao Wang): only the router knows whether a stalled transcript belongs to a progress question or an unfinished instruction.
+                    if route["action"] == "progress":
+                        self.pending_audio = b""
+                    else:
+                        pass
+                    await self.broadcast(transcript)
+                    if self.pending is not asyncio.current_task():
+                        return
+                    else:
+                        pass
+                else:
+                    pass
                 # Nothing takes effect on a partial utterance: the user may still be talking.
                 await final.wait()
                 if self.pending is not asyncio.current_task():
@@ -751,7 +737,28 @@ class Routing:
                 await self.commit_transcript(text, partial)
                 if self.pending is not asyncio.current_task():
                     return
-                if route["action"] == "ignore":
+                if route["action"] == "progress":
+                    if progress is not None and progress is self.current_progress():
+                        await self.broadcast(
+                            {
+                                "type": "assistant_message",
+                                "kind": "progress",
+                                "requested": True,
+                                "text": progress.answer(
+                                    chinese=bool(CJK_CHARACTER.search(text))
+                                ),
+                            }
+                        )
+                    else:
+                        await self.broadcast(
+                            {
+                                "type": "ignored",
+                                "text": text,
+                                "reason": "stale_progress",
+                            }
+                        )
+                    return
+                elif route["action"] == "ignore":
                     self.pending_text = None
                     await self.broadcast({"type": "ignored", "text": text})
                     return

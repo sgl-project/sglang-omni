@@ -1,4 +1,4 @@
-"""Spoken phrases that need no model: stop, yes, progress and dictation."""
+"""Spoken phrases that need no model: stop, yes, and dictation on and off."""
 
 from __future__ import annotations
 
@@ -30,12 +30,6 @@ YES_WORD = (
 # note (Wilson Zheng): people say yes twice, as in "Yes. Go ahead."; any other word, or a comma at the end, still declines.
 YES_WORDS = re.compile(
     rf"\s*{YES_WORD}(?:[\s，,。.!！]*{YES_WORD})*[\s。.!！]*", re.IGNORECASE
-)
-PROGRESS_QUESTION = re.compile(
-    r"\s*(?:(?P<chinese>你?(?:现在)?(?:做到哪(?:里|儿|一步)?了|进度怎么样了?))"
-    r"|how far along are you|what(?:['’]s| is) (?:the )?(?:task )?progress|any progress)"
-    r"[?？.。!！\s]*",
-    re.IGNORECASE,
 )
 QUESTION_FILLER = re.compile(
     r"[\s，,。.!！？?；;:：]*(?:(?:嗯+|呃+|啊+|那个|uh+|um+|hmm+)[\s，,。.!！？?；;:：]*)+",

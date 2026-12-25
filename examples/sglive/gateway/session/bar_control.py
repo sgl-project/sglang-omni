@@ -11,7 +11,6 @@ from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import ROOT
-from gateway.session.phrases import PROGRESS_QUESTION
 from gateway.session.progress import CurrentProgress, TaskProgress
 
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
@@ -87,15 +86,7 @@ class BarControl:
 
     def submit_bar_text(self, text: str) -> None:
         if self.desktop_connected and not self.desktop_ending and self.clients:
-            # Note (Zihao Wang): the executor can finish while the user is typing in the bar.
-            if (
-                self.bar_progress is None
-                or self.bar_progress is self.current_progress()
-                or not PROGRESS_QUESTION.fullmatch(text)
-            ):
-                self.start_text(text, time.perf_counter())
-            else:
-                pass
+            self.start_text(text, time.perf_counter())
             self.set_composing(False)
 
     def submit_bar_reply(self, question_id: int, text: str) -> None:

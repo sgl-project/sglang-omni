@@ -221,19 +221,26 @@ def test_an_order_is_sent_once_across_a_reconnect(
 def test_progress_between_two_clicks(
     monkeypatch: pytest.MonkeyPatch, enabled: bool
 ) -> None:
-    """The router treats the question as a new task if it reaches the model."""
+    """Only an active screen task can offer the router a progress tool."""
     options = config.from_command_line(["--task-progress"] if enabled else [])
     patch_all(monkeypatch, "session", "settings", options)
     monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    question = "还要多久？"
 
-    async def transcribe(self, pcm: bytes) -> str:
-        return "做到哪了？"
+    def route(name: str) -> httpx.Response:
+        call = {"function": {"name": name, "arguments": "{}"}}
+        message = {"role": "assistant", "tool_calls": [call]}
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", options.executor_base_url),
+            json={"choices": [{"message": message}]},
+        )
 
     async def run() -> None:
         async with session(STEPS_PAGE) as (gateway, client, page):
 
             async def reply(prompt: str, step: int) -> str:
-                if 'now says: "做到哪了？"' in prompt:
+                if f'now says: "{question}"' in prompt:
                     return "done"
                 elif step == 2:
                     await hear(gateway)
@@ -243,8 +250,12 @@ def test_progress_between_two_clicks(
                     step, "done"
                 )
 
-            monkeypatch.setattr(Gateway, "transcribe", transcribe)
+            gateway.transcribe = AsyncMock(return_value=question)
             script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "route_request", router.route_request)
+            follow_up = route("progress" if enabled else "look")
+            post = AsyncMock(side_effect=[route("look"), follow_up, route("ignore")])
+            monkeypatch.setattr(gateway.http, "post", post)
             gateway.start_text("press first, then second", 0)
             original = gateway.pending
             await asyncio.wait([original], timeout=10)
@@ -262,6 +273,12 @@ def test_progress_between_two_clicks(
                 assert "First" in answer["text"] and not client.of("stopped")
             else:
                 assert client.of("stopped")[0]["reason"] == "superseded"
+            await ask(gateway, question)
+            tools = [
+                {tool["function"]["name"] for tool in call.kwargs["json"]["tools"]}
+                for call in post.await_args_list
+            ]
+            assert ["progress" in names for names in tools] == [False, enabled, False]
 
     asyncio.run(run())
 

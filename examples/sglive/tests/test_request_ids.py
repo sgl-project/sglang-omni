@@ -82,12 +82,17 @@ class Session:
         self.failure: Exception = ValueError("no such model")
         self.answer = "Friday"
 
-    async def route(self, http, url, model, words: str, *context) -> dict:
+    async def route(
+        self, http, url, model, words: str, *context, allow_progress: bool = False
+    ) -> dict:
         if words in ("route slowly", "work slowly"):
             await self.resume_route.wait()
         else:
             pass
-        return {"action": "ignore" if words in ("chat", "Any progress?") else "look"}
+        if words == "Any progress?":
+            return {"action": "progress" if allow_progress else "ignore"}
+        else:
+            return {"action": "ignore" if words == "chat" else "look"}
 
     async def run(self, agent: Executor, task: str) -> None:
         name = re.search(r'now says: "(\w+)', task)[1]
