@@ -19,13 +19,39 @@ if HAS_TRITON:
     UNIFORM_MANTISSA_BITS = tl.constexpr(23)
 
     @triton.jit
+    def sanitize_scores(scores: tl.tensor, is_candidate: tl.tensor) -> tl.tensor:
+        return tl.where(is_candidate & (scores == scores), scores, float("-inf"))
+
+    @triton.jit
+    def score_weights(
+        scores: tl.tensor,
+        is_candidate: tl.tensor,
+        row_maximum: tl.tensor,
+    ) -> tl.tensor:
+        is_pos_inf_row = tl.broadcast_to(row_maximum == float("inf"), scores.shape)
+        is_neg_inf_row = tl.broadcast_to(row_maximum == float("-inf"), scores.shape)
+        is_nonfinite_row = is_pos_inf_row | is_neg_inf_row
+        finite_delta = tl.where(is_nonfinite_row, 0.0, scores - row_maximum)
+        finite_weights = libdevice.exp(finite_delta)
+        nonfinite_weights = tl.where(
+            is_pos_inf_row,
+            (scores == float("inf")).to(tl.float32),
+            tl.full(scores.shape, 1.0, tl.float32),
+        )
+        weights = tl.where(is_nonfinite_row, nonfinite_weights, finite_weights)
+        return tl.where(is_candidate, weights, 0.0)
+
+    @triton.jit
     def ordered_keys(
         scores: tl.tensor,
         candidate_indices: tl.tensor,
         is_candidate: tl.tensor,
         INDEX_BITS: tl.constexpr,
     ) -> tl.tensor:
-        score_bits = tl.where(scores == 0.0, 0.0, scores).to(tl.uint32, bitcast=True)
+        clean_scores = tl.where(scores == scores, scores, float("-inf"))
+        score_bits = tl.where(clean_scores == 0.0, 0.0, clean_scores).to(
+            tl.uint32, bitcast=True
+        )
         sign_bit = tl.full(scores.shape, 1, tl.uint32) << 31
         all_bits = sign_bit | (sign_bit - 1)
         ordered_bits = score_bits ^ tl.where(
@@ -81,25 +107,23 @@ if HAS_TRITON:
         SELECTED: tl.constexpr,
         HAS_TAIL: tl.constexpr,
     ) -> tuple[tl.tensor, ...]:
-        main_scores = tl.where(
-            main_is_candidate,
+        main_scores = sanitize_scores(
             tl.math.div_rn(
                 main_logits, tl.broadcast_to(temperature, main_logits.shape)
             ),
-            float("-inf"),
+            main_is_candidate,
         )
-        tail_scores = tl.where(
-            tail_is_candidate,
+        tail_scores = sanitize_scores(
             tl.math.div_rn(
                 tail_logits, tl.broadcast_to(temperature, tail_logits.shape)
             ),
-            float("-inf"),
+            tail_is_candidate,
         )
         row_maximum = tl.maximum(
             tl.max(main_scores, axis=0), tl.max(tail_scores, axis=0)
         )
-        main_weights = libdevice.exp(main_scores - row_maximum)
-        tail_weights = libdevice.exp(tail_scores - row_maximum)
+        main_weights = score_weights(main_scores, main_is_candidate, row_maximum)
+        tail_weights = score_weights(tail_scores, tail_is_candidate, row_maximum)
         weight_sum = tl.sum(main_weights, axis=0) + tl.sum(tail_weights, axis=0)
         main_width: tl.constexpr = main_logits.shape[0]
         main_keys = ordered_keys(
@@ -144,7 +168,9 @@ if HAS_TRITON:
         selected_count: tl.constexpr = top_keys.shape[0]
         ranks = tl.arange(0, selected_count)
         selected_indices = key_indices(top_keys, INDEX_BITS)
-        selected_weights = libdevice.exp(key_scores(top_keys, INDEX_BITS) - row_maximum)
+        selected_weights = score_weights(
+            key_scores(top_keys, INDEX_BITS), top_keys > 0, row_maximum
+        )
         cumulative_probabilities = tl.cumsum(
             tl.math.div_rn(
                 selected_weights, tl.broadcast_to(weight_sum, selected_weights.shape)
@@ -178,7 +204,7 @@ if HAS_TRITON:
         SEARCH_ROUNDS: tl.constexpr,
         KEEP_TOP_P_CROSSING_TOKEN: tl.constexpr = False,
     ) -> tl.tensor:
-        lower_key = tl.full([], 0, tl.int64)
+        lower_key = tl.full([], 1, tl.int64)
         upper_key = tl.full([], 1, tl.int64) << KEY_BITS
         for _ in range(SEARCH_ROUNDS):
             middle_key = (lower_key + upper_key) >> 1
@@ -234,8 +260,12 @@ if HAS_TRITON:
         stream_id: tl.tensor,
         INDEX_BITS: tl.constexpr,
     ) -> tl.tensor:
-        main_is_kept = (main_keys >= threshold_key) | (main_keys == top_key)
-        tail_is_kept = (tail_keys >= threshold_key) | (tail_keys == top_key)
+        main_is_kept = (main_keys > 0) & (
+            (main_keys >= threshold_key) | (main_keys == top_key)
+        )
+        tail_is_kept = (tail_keys > 0) & (
+            (tail_keys >= threshold_key) | (tail_keys == top_key)
+        )
         main_race = tl.where(
             main_is_kept,
             main_weights
@@ -254,8 +284,12 @@ if HAS_TRITON:
         )
         best_race = tl.maximum(tl.max(main_race, axis=0), tl.max(tail_race, axis=0))
         chosen_key = tl.maximum(
-            tl.max(tl.where(main_race == best_race, main_keys, 0), axis=0),
-            tl.max(tl.where(tail_race == best_race, tail_keys, 0), axis=0),
+            tl.max(
+                tl.where(main_is_kept & (main_race == best_race), main_keys, 0), axis=0
+            ),
+            tl.max(
+                tl.where(tail_is_kept & (tail_race == best_race), tail_keys, 0), axis=0
+            ),
         )
         return key_indices(tl.where(chosen_key > 0, chosen_key, top_key), INDEX_BITS)
 

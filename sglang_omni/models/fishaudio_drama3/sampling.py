@@ -58,11 +58,24 @@ def sample_top_k_top_p(
     effective_temperature = torch.where(is_greedy, 1.0, temperature_rows)
     effective_top_k = torch.where(is_greedy, 1, top_k)
     scaled_logits = logits.float() / effective_temperature.unsqueeze(-1)
+    sanitized_logits = torch.where(
+        torch.isnan(scaled_logits), float("-inf"), scaled_logits
+    )
     sorted_logits, sorted_token_ids = torch.sort(
-        scaled_logits, dim=-1, descending=True, stable=True
+        sanitized_logits, dim=-1, descending=True, stable=True
+    )
+    row_maximum = sorted_logits[:, :1]
+    is_pos_inf_row = torch.isposinf(row_maximum)
+    is_neg_inf_row = torch.isneginf(row_maximum)
+    is_nonfinite_row = is_pos_inf_row | is_neg_inf_row
+    finite_delta = torch.where(is_nonfinite_row, 0.0, sorted_logits - row_maximum)
+    sorted_weights = torch.where(
+        is_pos_inf_row,
+        torch.isposinf(sorted_logits).to(sorted_logits.dtype),
+        torch.where(is_neg_inf_row, 1.0, torch.exp(finite_delta)),
     )
     cumulative_probabilities = torch.cumsum(
-        torch.softmax(sorted_logits, dim=-1), dim=-1
+        sorted_weights / sorted_weights.sum(dim=-1, keepdim=True), dim=-1
     )
     ranks = torch.arange(sorted_logits.shape[-1], device=logits.device).unsqueeze(0)
     is_dropped = cumulative_probabilities > top_p.float().unsqueeze(-1)
@@ -72,13 +85,15 @@ def sample_top_k_top_p(
         pass
     is_dropped |= ranks >= effective_top_k.unsqueeze(-1)
     is_dropped[:, 0] = False
-    probabilities = torch.softmax(
-        sorted_logits.masked_fill(is_dropped, float("-inf")), dim=-1
-    )
+    kept_weights = sorted_weights.masked_fill(is_dropped, 0.0)
+    probabilities = kept_weights / kept_weights.sum(dim=-1, keepdim=True)
     exponential_noise = torch.empty_like(probabilities).exponential_(1)
-    sorted_choice = torch.argmax(
-        probabilities / exponential_noise, dim=-1, keepdim=True
+    race = torch.where(
+        is_dropped,
+        -1.0,
+        torch.where(kept_weights > 0.0, probabilities / exponential_noise, 0.0),
     )
+    sorted_choice = torch.argmax(race, dim=-1, keepdim=True)
     return torch.gather(sorted_token_ids, -1, sorted_choice).squeeze(-1)
 
 

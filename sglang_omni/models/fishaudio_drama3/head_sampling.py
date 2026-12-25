@@ -33,7 +33,6 @@ try:
     import triton
     import triton.language as tl
     from sglang.srt.runtime_context import get_exec
-    from triton.language.extra import libdevice
 
     from sglang_omni.platforms import current_platform
 
@@ -41,7 +40,6 @@ try:
 except ImportError:
     triton = None
     tl = None
-    libdevice = None
     get_exec = None
     current_platform = None
     HAS_TRITON = False
@@ -81,6 +79,8 @@ if HAS_TRITON:
     from sglang_omni.models.fishaudio_drama3.sampling_selection import (
         ordered_keys,
         race_selected,
+        sanitize_scores,
+        score_weights,
         selected_candidates,
     )
     from sglang_omni.models.fishaudio_drama3.tower_tiles import row_tile, weight_tile
@@ -178,9 +178,13 @@ if HAS_TRITON:
                 logits,
                 mask=is_row[:, None],
             )
-            temperature = tl.maximum(
-                tl.load(temperature_pointer + row_indices, mask=is_row, other=1.0),
-                MINIMUM_TEMPERATURE,
+            raw_temperature = tl.load(
+                temperature_pointer + row_indices, mask=is_row, other=1.0
+            )
+            temperature = tl.where(
+                raw_temperature < MINIMUM_TEMPERATURE,
+                tl.full([BLOCK_M], 1.0, tl.float32),
+                raw_temperature,
             )
             scores = tl.math.div_rn(
                 logits.to(tl.float32),
@@ -232,21 +236,23 @@ if HAS_TRITON:
         logits = tl.load(
             logits_pointer + row * CODEBOOK_SIZE + columns, mask=is_column, other=0.0
         ).to(tl.float32)
-        temperature = tl.maximum(
-            tl.load(temperature_pointer + row), MINIMUM_TEMPERATURE
-        )
-        scores = tl.where(
-            is_column,
+        raw_temperature = tl.load(temperature_pointer + row)
+        is_greedy = raw_temperature < MINIMUM_TEMPERATURE
+        temperature = tl.where(is_greedy, tl.full([], 1.0, tl.float32), raw_temperature)
+        scores = sanitize_scores(
             tl.math.div_rn(logits, tl.broadcast_to(temperature, logits.shape)),
-            float("-inf"),
+            is_column,
         )
         row_maximum = tl.maximum(tl.max(scores, axis=0), float("-inf"))
-        weight_sum = tl.sum(libdevice.exp(scores - row_maximum), axis=0) + 0.0
+        weight_sum = tl.sum(score_weights(scores, is_column, row_maximum), axis=0) + 0.0
         candidate_keys = tl.load(
             keys_pointer + row * CANDIDATES + tl.arange(0, CANDIDATES)
         )
         top_keys = tl.topk(candidate_keys, SELECTED)
-        top_k = tl.minimum(tl.load(top_k_pointer + row), TOP_K_LIMIT)
+        top_k = tl.minimum(
+            tl.where(is_greedy, tl.full([], 1, tl.int64), tl.load(top_k_pointer + row)),
+            TOP_K_LIMIT,
+        )
         selected_indices, selected_weights, is_kept, _ = selected_candidates(
             top_keys,
             row_maximum,

@@ -38,11 +38,26 @@ if HAS_TRITON:
     from sglang_omni.models.fishaudio_drama3.sampling_kernels import (
         candidate_selection,
         exponential_noise,
+        ordered_keys,
         race_above_threshold,
         race_selected,
         search_threshold,
         selected_candidates,
     )
+
+    @triton.jit
+    def ordered_keys_kernel(
+        scores_pointer,
+        is_candidate_pointer,
+        keys_pointer,
+        WIDTH: tl.constexpr,
+        INDEX_BITS: tl.constexpr,
+    ):
+        columns = tl.arange(0, WIDTH)
+        scores = tl.load(scores_pointer + columns)
+        is_candidate = tl.load(is_candidate_pointer + columns).to(tl.int1)
+        keys = ordered_keys(scores, columns, is_candidate, INDEX_BITS)
+        tl.store(keys_pointer + columns, keys)
 
     @triton.jit
     def noise_kernel(
@@ -88,10 +103,12 @@ if HAS_TRITON:
         logits = tl.load(
             logits_pointer + row * CODEBOOK_SIZE + columns, mask=is_column, other=0.0
         ).to(tl.float32)
-        temperature = tl.maximum(
-            tl.load(temperature_pointer + row), MINIMUM_TEMPERATURE
+        raw_temperature = tl.load(temperature_pointer + row)
+        is_greedy = raw_temperature < MINIMUM_TEMPERATURE
+        temperature = tl.where(is_greedy, tl.full([], 1.0, tl.float32), raw_temperature)
+        top_k = tl.where(
+            is_greedy, tl.full([], 1, tl.int64), tl.load(top_k_pointer + row)
         )
-        top_k = tl.load(top_k_pointer + row)
         top_p = tl.load(top_p_pointer + row)
         step = tl.load(step_pointer)
         (
@@ -148,7 +165,9 @@ if HAS_TRITON:
                 SEARCH_ROUNDS,
             )
             top_key = tl.max(top_keys, axis=0)
-            is_kept_column = (main_keys >= threshold_key) | (main_keys == top_key)
+            is_kept_column = (main_keys > 0) & (
+                (main_keys >= threshold_key) | (main_keys == top_key)
+            )
             sampled_code = race_above_threshold(
                 main_keys,
                 main_weights,
@@ -241,17 +260,30 @@ def reference_draws(
     *,
     keep_top_p_crossing_token: bool = False,
 ) -> ReferenceDraws:
-    scores = logits.float() / temperature.float().clamp(
-        min=MINIMUM_TEMPERATURE
-    ).unsqueeze(-1)
+    temperature_rows = temperature.float()
+    is_greedy = temperature_rows < MINIMUM_TEMPERATURE
+    effective_temperature = torch.where(is_greedy, 1.0, temperature_rows)
+    effective_top_k = torch.where(is_greedy, 1, top_k)
+    scores = logits.float() / effective_temperature.unsqueeze(-1)
+    sanitized_scores = torch.where(torch.isnan(scores), float("-inf"), scores)
     sorted_scores, sorted_columns = torch.sort(
-        scores, dim=-1, descending=True, stable=True
+        sanitized_scores, dim=-1, descending=True, stable=True
+    )
+    row_maximum = sorted_scores[:, :1]
+    is_pos_inf_row = torch.isposinf(row_maximum)
+    is_neg_inf_row = torch.isneginf(row_maximum)
+    is_nonfinite_row = is_pos_inf_row | is_neg_inf_row
+    finite_delta = torch.where(is_nonfinite_row, 0.0, sorted_scores - row_maximum)
+    sorted_weights = torch.where(
+        is_pos_inf_row,
+        torch.isposinf(sorted_scores).to(sorted_scores.dtype),
+        torch.where(is_neg_inf_row, 1.0, torch.exp(finite_delta)),
     )
     cumulative_probabilities = torch.cumsum(
-        torch.softmax(sorted_scores, dim=-1), dim=-1
+        sorted_weights / sorted_weights.sum(dim=-1, keepdim=True), dim=-1
     )
     ranks = torch.arange(scores.shape[-1], device=scores.device).unsqueeze(0)
-    is_within_top_k = ranks < top_k.unsqueeze(-1)
+    is_within_top_k = ranks < effective_top_k.unsqueeze(-1)
     is_dropped = cumulative_probabilities > top_p.float().unsqueeze(-1)
     if keep_top_p_crossing_token:
         is_dropped[:, 1:] = is_dropped[:, :-1].clone()
@@ -259,10 +291,11 @@ def reference_draws(
         pass
     is_dropped |= ~is_within_top_k
     is_dropped[:, 0] = False
-    probabilities = torch.softmax(
-        sorted_scores.masked_fill(is_dropped, float("-inf")), dim=-1
+    kept_weights = sorted_weights.masked_fill(is_dropped, 0.0)
+    probabilities = kept_weights / kept_weights.sum(dim=-1, keepdim=True)
+    race = torch.where(
+        is_dropped, -1.0, probabilities / noise.gather(-1, sorted_columns)
     )
-    race = probabilities / noise.gather(-1, sorted_columns)
     top_two_races = race.topk(2, dim=-1).values
     return ReferenceDraws(
         tokens=sorted_columns.gather(-1, race.argmax(dim=-1, keepdim=True)).squeeze(-1),
@@ -338,7 +371,7 @@ def draw_problems(sampled: torch.Tensor, reference: ReferenceDraws) -> list[str]
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize("width", [64, 1024, 4096])
+@pytest.mark.parametrize("width", [32, 64, 1024, 4096])
 @pytest.mark.parametrize("rows", [1, 37, 200])
 def test_head_kernel_draws_what_the_reference_draws_with_the_same_noise(
     width: int, rows: int
@@ -834,16 +867,18 @@ def patch_cuda_platform(
     )
 
 
-@pytest.mark.parametrize(("codebook_size", "candidate_count"), [(32, 4097), (4096, 32)])
-def test_rows_of_32_columns_keep_the_pytorch_path(
+@pytest.mark.parametrize(
+    ("codebook_size", "candidate_count"), [(32, 4097), (4096, 32), (32, 32)]
+)
+def test_rows_of_32_columns_take_the_triton_kernels(
     monkeypatch: pytest.MonkeyPatch, codebook_size: int, candidate_count: int
 ) -> None:
     patch_cuda_platform(monkeypatch, (9, 0))
     cuda = torch.device("cuda")
 
-    reason = triton_sampling_unsupported_reason(cuda, codebook_size, candidate_count)
-
-    assert reason is not None and "tied logits" in reason
+    assert triton_sampling_unsupported_reason(cuda, codebook_size, candidate_count) is (
+        None
+    )
     assert triton_sampling_unsupported_reason(cuda, 33, 33) is None
 
 
@@ -896,7 +931,7 @@ def tied_columns(width: int) -> list[list[int]]:
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize("width", [33, 64, 4096])
+@pytest.mark.parametrize("width", [32, 33, 64, 4096])
 def test_head_kernel_breaks_top_k_one_ties_like_the_pytorch_sampler(
     width: int,
 ) -> None:
@@ -922,7 +957,7 @@ def test_head_kernel_breaks_top_k_one_ties_like_the_pytorch_sampler(
 
 
 @pytest.mark.accelerator
-@pytest.mark.parametrize("candidate_count", [33, 4097])
+@pytest.mark.parametrize("candidate_count", [32, 33, 4097])
 def test_semantic_kernel_breaks_top_k_one_ties_like_the_pytorch_sampler(
     candidate_count: int,
 ) -> None:
@@ -968,3 +1003,346 @@ def test_semantic_kernel_breaks_top_k_one_ties_like_the_pytorch_sampler(
 
     assert torch.equal(sampled[0], expected[0])
     assert torch.equal(sampled[1], expected[1])
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("temperature", [0.0, 0.5 * MINIMUM_TEMPERATURE])
+@pytest.mark.parametrize("width", [32, 64, 4096])
+def test_head_kernel_treats_below_minimum_temperature_as_greedy(
+    temperature: float, width: int
+) -> None:
+    """Direct Triton codebook head calls below MINIMUM_TEMPERATURE take greedy argmax
+    even on tied, close, or overflow-prone logits with wide top_k."""
+    require_validated_gpu()
+    rows_per_pattern = 32
+    tied = torch.zeros(rows_per_pattern, width, dtype=torch.float32, device="cuda")
+    tied[:, [5, 17, width - 1]] = 2.0
+    close = torch.full(
+        (rows_per_pattern, width), -1.0, dtype=torch.float32, device="cuda"
+    )
+    close[:, 5] = 1.0
+    close[:, 17] = 1.0 - 1e-6
+    overflow_prone = torch.zeros(
+        rows_per_pattern, width, dtype=torch.float32, device="cuda"
+    )
+    overflow_prone[:, 5] = 1e35
+    overflow_prone[:, 2] = 1e34
+    logits = torch.cat((tied, close, overflow_prone), dim=0)
+    row_count = logits.shape[0]
+    parameters = (
+        torch.full((row_count,), temperature, dtype=torch.float32, device="cuda"),
+        torch.full((row_count,), width, dtype=torch.int64, device="cuda"),
+        torch.ones(row_count, dtype=torch.float32, device="cuda"),
+    )
+
+    sampled = sample_top_k_top_p(
+        logits, *parameters, sampler(7), FIRST_CODEBOOK_HEAD_STREAM
+    )
+    pytorch_sampled = sample_top_k_top_p(
+        logits, *parameters, None, FIRST_CODEBOOK_HEAD_STREAM
+    )
+
+    assert set(sampled.tolist()) == {5}
+    assert torch.equal(sampled, pytorch_sampled)
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("temperature", [0.0, 0.5 * MINIMUM_TEMPERATURE])
+def test_semantic_kernel_treats_below_minimum_temperature_as_greedy(
+    temperature: float,
+) -> None:
+    """Direct Triton semantic kernel calls below MINIMUM_TEMPERATURE force greedy
+    first draws on tied and close logits."""
+    require_validated_gpu()
+    codebook_size = 4096
+    candidates = torch.cat(
+        (
+            torch.tensor([SYNTHETIC_EOS_TOKEN_ID]),
+            torch.arange(
+                SYNTHETIC_SEMANTIC_BEGIN_ID, SYNTHETIC_SEMANTIC_BEGIN_ID + codebook_size
+            ),
+        )
+    ).cuda()
+    rows_per_pattern = 32
+    tied = torch.full(
+        (rows_per_pattern, SYNTHETIC_VOCAB_SIZE),
+        -5.0,
+        dtype=torch.float32,
+        device="cuda",
+    )
+    tied[:, candidates[[5, 17, 4096]]] = 2.0
+    close = torch.full(
+        (rows_per_pattern, SYNTHETIC_VOCAB_SIZE),
+        -5.0,
+        dtype=torch.float32,
+        device="cuda",
+    )
+    close[:, candidates[5]] = 1.0
+    close[:, candidates[17]] = 1.0 - 1e-6
+    semantic_logits = torch.cat((tied, close), dim=0)
+    row_count = semantic_logits.shape[0]
+    windows = torch.full(
+        (row_count, RAS_WINDOW_FRAMES), EMPTY_RAS_SLOT, dtype=torch.int64, device="cuda"
+    )
+    parameters = (
+        torch.full((row_count,), temperature, dtype=torch.float32, device="cuda"),
+        torch.full((row_count,), candidates.shape[0], dtype=torch.int64, device="cuda"),
+        torch.ones(row_count, dtype=torch.float32, device="cuda"),
+    )
+
+    main_tokens, codebook_zero = sample_semantic_with_ras(
+        semantic_logits,
+        candidates,
+        windows,
+        *parameters,
+        SYNTHETIC_SEMANTIC_BEGIN_ID,
+        codebook_size,
+        sampler(13),
+    )
+    expected_tokens, expected_codebook_zero = sample_semantic_with_ras(
+        semantic_logits,
+        candidates,
+        windows,
+        *parameters,
+        SYNTHETIC_SEMANTIC_BEGIN_ID,
+        codebook_size,
+        None,
+    )
+
+    assert set(main_tokens.tolist()) == {int(candidates[5])}
+    assert torch.equal(main_tokens, expected_tokens)
+    assert torch.equal(codebook_zero, expected_codebook_zero)
+
+
+@pytest.mark.accelerator
+def test_ordered_keys_ranks_pos_inf_above_finite_and_nan_with_neg_inf() -> None:
+    """Both positive and negative NaN bit patterns map to -inf in ordered_keys and
+    never outrank +inf or finite scores."""
+    require_validated_gpu()
+    pos_qnan = torch.tensor([0x7FC00000], dtype=torch.uint32).view(torch.float32).item()
+    neg_qnan = torch.tensor([0xFFC00000], dtype=torch.uint32).view(torch.float32).item()
+    scores = torch.tensor(
+        [
+            float("inf"),
+            5.0,
+            0.0,
+            -0.0,
+            -5.0,
+            float("-inf"),
+            pos_qnan,
+            neg_qnan,
+            float("inf"),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ],
+        dtype=torch.float32,
+        device="cuda",
+    )
+    is_candidate = torch.tensor(
+        [True] * 8 + [False] * 8, dtype=torch.bool, device="cuda"
+    )
+    keys = torch.empty(16, dtype=torch.int64, device="cuda")
+
+    ordered_keys_kernel[(1,)](scores, is_candidate, keys, WIDTH=16, INDEX_BITS=4)
+
+    key_list = keys.tolist()
+    assert key_list[0] > key_list[1] > key_list[2] > key_list[3] > key_list[4]
+    assert key_list[4] > key_list[5] > key_list[6] > key_list[7] > 0
+    assert key_list[8:] == [0] * 8
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("force_search", [False, True])
+@pytest.mark.parametrize("width", [64, 4096])
+def test_nonfinite_rows_match_reference_and_pytorch_on_both_branches(
+    force_search: bool, width: int
+) -> None:
+    """+inf, NaN, and all -inf rows produce finite weights and valid race scores on
+    both the selected and threshold-search branches, matching reference_draws and the
+    PyTorch fallback."""
+    require_validated_gpu()
+    pos_qnan = torch.tensor([0x7FC00000], dtype=torch.uint32).view(torch.float32).item()
+    neg_qnan = torch.tensor([0xFFC00000], dtype=torch.uint32).view(torch.float32).item()
+    generator = torch.Generator().manual_seed(width + int(force_search))
+    base = torch.randn(12, width, generator=generator, dtype=torch.float32) * 0.5
+    logits = base.cuda()
+    temperature = torch.ones(12, dtype=torch.float32, device="cuda")
+    top_k = torch.full((12,), width, dtype=torch.int64, device="cuda")
+    top_p = torch.ones(12, dtype=torch.float32, device="cuda")
+
+    # Row 0: +qNaN at col 0, single +inf at col 7; must select col 7 even with wide top_k.
+    logits[0, 0] = pos_qnan
+    logits[0, 7] = float("inf")
+    # Row 1: -qNaN at col 0, two +inf with top_k=1; must select lowest-index +inf (13).
+    logits[1, 0] = neg_qnan
+    logits[1, [13, 40]] = float("inf")
+    top_k[1] = 1
+    # Row 2: multiple +inf + NaN; only +inf columns carry probability mass.
+    logits[2, 0] = pos_qnan
+    logits[2, [3, 9, 21, 41]] = float("inf")
+    # Row 3: 40 +inf columns (> SELECTED=32) with top_k=35 exercising threshold search.
+    logits[3, 0] = pos_qnan
+    logits[3, 5:45] = float("inf")
+    top_k[3] = 35
+    # Row 4: NaN at cols 0..2 with finite argmax at col 11 and top_k=1.
+    logits[4, :3] = pos_qnan
+    logits[4, 11] = 20.0
+    top_k[4] = 1
+    # Row 5: NaN at cols 0..1 with finite nucleus draw away from the cut.
+    logits[5] = -20.0
+    logits[5, 0] = pos_qnan
+    logits[5, 1] = neg_qnan
+    logits[5, 2:6] = torch.tensor([2.0, 1.5, 1.0, 0.5], device="cuda")
+    top_k[5] = 10
+    top_p[5] = 0.9
+    # Row 6 & 7: all -inf and all NaN with top_k=1; must select col 0.
+    logits[6] = float("-inf")
+    top_k[6] = 1
+    logits[7] = pos_qnan
+    top_k[7] = 1
+    # Row 8 & 9: all -inf (top_k=5) and all NaN (top_k=40, > SELECTED=32).
+    logits[8] = float("-inf")
+    top_k[8] = 5
+    logits[9] = neg_qnan
+    top_k[9] = 40
+    # Row 10: single +inf at col 7 with top_k=1, top_p=0.5 (never dropped).
+    logits[10, 7] = float("inf")
+    top_k[10] = 1
+    top_p[10] = 0.5
+    # Row 11: finite logits overflowing to +inf when divided by MINIMUM_TEMPERATURE.
+    logits[11] = 0.0
+    logits[11, [4, 20]] = 1e35
+    temperature[11] = MINIMUM_TEMPERATURE
+    top_k[11] = 1
+
+    codebook_sampler = sampler(19)
+    stream_id = FIRST_CODEBOOK_HEAD_STREAM
+    probabilities, branch_codes = kept_probabilities(
+        logits, temperature, top_k, top_p, codebook_sampler, stream_id, force_search, 0
+    )
+    production_codes = sample_top_k_top_p(
+        logits, temperature, top_k, top_p, codebook_sampler, stream_id
+    )
+    pytorch_codes = sample_top_k_top_p(
+        logits, temperature, top_k, top_p, None, stream_id
+    )
+    reference = reference_draws(
+        logits,
+        temperature,
+        top_k,
+        top_p,
+        kernel_noise(codebook_sampler, stream_id, 12, width),
+    )
+
+    assert bool(torch.isfinite(probabilities).all())
+    assert bool(((probabilities > 0) == (reference.kept_probabilities > 0)).all())
+    torch.testing.assert_close(
+        probabilities, reference.kept_probabilities.float(), rtol=1e-5, atol=1e-6
+    )
+    assert torch.equal(branch_codes, reference.tokens)
+    assert torch.equal(production_codes, reference.tokens)
+    deterministic_rows = [0, 1, 4, 6, 7, 10, 11]
+    assert torch.equal(
+        production_codes[deterministic_rows], pytorch_codes[deterministic_rows]
+    )
+    assert production_codes[deterministic_rows].tolist() == [7, 13, 11, 0, 0, 7, 4]
+
+
+@pytest.mark.accelerator
+def test_semantic_kernel_nonfinite_main_and_tail_rows_match_reference() -> None:
+    """Nonfinite logits in both the main block and the tail block (index 4096) of the
+    semantic kernel match reference_draws and the PyTorch fallback."""
+    require_validated_gpu()
+    codebook_size = 4096
+    candidates = torch.cat(
+        (
+            torch.tensor([SYNTHETIC_EOS_TOKEN_ID]),
+            torch.arange(
+                SYNTHETIC_SEMANTIC_BEGIN_ID, SYNTHETIC_SEMANTIC_BEGIN_ID + codebook_size
+            ),
+        )
+    ).cuda()
+    candidate_count = candidates.shape[0]
+    row_count = 6
+    semantic_logits = torch.zeros(
+        row_count, SYNTHETIC_VOCAB_SIZE, dtype=torch.float32, device="cuda"
+    )
+    temperature = torch.ones(row_count, dtype=torch.float32, device="cuda")
+    top_k = torch.full((row_count,), candidate_count, dtype=torch.int64, device="cuda")
+    top_p = torch.ones(row_count, dtype=torch.float32, device="cuda")
+
+    # Row 0: NaN at candidate 0, +inf in the tail block (candidate 4096).
+    semantic_logits[0, candidates[0]] = float("nan")
+    semantic_logits[0, candidates[4096]] = float("inf")
+    # Row 1: +inf in both main (candidate 5) and tail (candidate 4096), NaN at 0.
+    semantic_logits[1, candidates[0]] = float("nan")
+    semantic_logits[1, candidates[[5, 4096]]] = float("inf")
+    # Row 2: +inf in main (5) and tail (4096) with top_k=1 -> candidate 5.
+    semantic_logits[2, candidates[[5, 4096]]] = float("inf")
+    top_k[2] = 1
+    # Row 3: all -inf with top_k=1 -> candidate 0 (EOS).
+    semantic_logits[3, candidates] = float("-inf")
+    top_k[3] = 1
+    # Row 4: all NaN with top_k=1 -> candidate 0 (EOS).
+    semantic_logits[4, candidates] = float("nan")
+    top_k[4] = 1
+    # Row 5: NaN at candidate 0, finite peak in tail (candidate 4096) with top_k=1.
+    semantic_logits[5, candidates[0]] = float("nan")
+    semantic_logits[5, candidates[4096]] = 15.0
+    top_k[5] = 1
+
+    windows = torch.full(
+        (row_count, RAS_WINDOW_FRAMES), EMPTY_RAS_SLOT, dtype=torch.int64, device="cuda"
+    )
+    codebook_sampler = sampler(23)
+    main_tokens, codebook_zero = sample_semantic_with_ras(
+        semantic_logits,
+        candidates,
+        windows,
+        temperature,
+        top_k,
+        top_p,
+        SYNTHETIC_SEMANTIC_BEGIN_ID,
+        codebook_size,
+        codebook_sampler,
+    )
+    pytorch_tokens, pytorch_codebook_zero = sample_semantic_with_ras(
+        semantic_logits,
+        candidates,
+        windows,
+        temperature,
+        top_k,
+        top_p,
+        SYNTHETIC_SEMANTIC_BEGIN_ID,
+        codebook_size,
+        None,
+    )
+    first_reference = reference_draws(
+        semantic_logits[:, candidates],
+        temperature,
+        top_k,
+        top_p,
+        kernel_noise(codebook_sampler, FIRST_DRAW_STREAM, row_count, candidate_count),
+        keep_top_p_crossing_token=True,
+    )
+
+    assert torch.equal(main_tokens, candidates[first_reference.tokens])
+    deterministic_rows = [0, 2, 3, 4, 5]
+    assert torch.equal(
+        main_tokens[deterministic_rows], pytorch_tokens[deterministic_rows]
+    )
+    assert torch.equal(
+        codebook_zero[deterministic_rows], pytorch_codebook_zero[deterministic_rows]
+    )
+    assert main_tokens[deterministic_rows].tolist() == [
+        int(candidates[4096]),
+        int(candidates[5]),
+        int(candidates[0]),
+        int(candidates[0]),
+        int(candidates[4096]),
+    ]

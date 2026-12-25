@@ -110,9 +110,9 @@ if HAS_TRITON:
             mask=is_column,
             other=0.0,
         ).to(tl.float32)
-        temperature = tl.maximum(
-            tl.load(temperature_pointer + row), MINIMUM_TEMPERATURE
-        )
+        raw_temperature = tl.load(temperature_pointer + row)
+        is_greedy = raw_temperature < MINIMUM_TEMPERATURE
+        temperature = tl.where(is_greedy, tl.full([], 1.0, tl.float32), raw_temperature)
         (
             main_keys,
             main_weights,
@@ -131,7 +131,9 @@ if HAS_TRITON:
             SELECTED,
             False,
         )
-        top_k = tl.load(top_k_pointer + row)
+        top_k = tl.where(
+            is_greedy, tl.full([], 1, tl.int64), tl.load(top_k_pointer + row)
+        )
         if TOP_K_LIMIT > 0:
             top_k = tl.minimum(top_k, TOP_K_LIMIT)
         else:
@@ -208,9 +210,9 @@ if HAS_TRITON:
             mask=tail_is_candidate,
             other=0.0,
         ).to(tl.float32)
-        temperature = tl.maximum(
-            tl.load(temperature_pointer + row), MINIMUM_TEMPERATURE
-        )
+        raw_temperature = tl.load(temperature_pointer + row)
+        is_greedy = raw_temperature < MINIMUM_TEMPERATURE
+        temperature = tl.where(is_greedy, tl.full([], 1.0, tl.float32), raw_temperature)
         step = tl.load(step_pointer)
         (
             first_main_keys,
@@ -257,6 +259,9 @@ if HAS_TRITON:
                 SELECTED,
                 True,
             )
+        first_top_k = tl.where(
+            is_greedy, tl.full([], 1, tl.int64), tl.load(top_k_pointer + row)
+        )
         first_candidate = draw_candidate(
             first_main_keys,
             first_main_weights,
@@ -265,7 +270,7 @@ if HAS_TRITON:
             first_row_maximum,
             first_weight_sum,
             first_top_keys,
-            tl.load(top_k_pointer + row),
+            first_top_k,
             tl.load(top_p_pointer + row),
             seed,
             step,
@@ -359,12 +364,6 @@ def triton_sampling_unsupported_reason(
         return (
             f"{candidate_count} main-token candidates do not fit a block of "
             f"{SELECTED_CANDIDATES} to {MAX_BLOCK_WIDTH} plus {TAIL_BLOCK_WIDTH}"
-        )
-    elif SELECTED_CANDIDATES in (codebook_size, candidate_count):
-        return (
-            f"PyTorch orders tied logits in rows of {SELECTED_CANDIDATES} columns "
-            f"unlike the kernels; codebook size {codebook_size}, "
-            f"{candidate_count} main-token candidates"
         )
     else:
         return None

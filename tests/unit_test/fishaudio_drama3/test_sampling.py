@@ -146,6 +146,79 @@ def test_tied_logits_preserve_lowest_index_order_across_widths(width: int) -> No
     assert set(sampled_top2.tolist()) == {5, 17}
 
 
+@pytest.mark.parametrize("keep_top_p_crossing_token", [False, True])
+def test_nonfinite_logits_follow_defined_semantics(
+    keep_top_p_crossing_token: bool,
+) -> None:
+    """NaN scores map to -inf, +inf scores outrank all finite and NaN scores, and all
+    -inf or all NaN rows draw uniformly over the kept lowest-index prefix."""
+    torch.manual_seed(0)
+    nan_with_finite = repeated([float("nan"), 1.0, 5.0, float("-inf")], DRAW_COUNT)
+    nan_with_pos_inf = repeated(
+        [float("nan"), float("inf"), 5.0, float("-inf")], DRAW_COUNT
+    )
+    multi_pos_inf = repeated(
+        [1.0, float("inf"), float("nan"), float("inf")], DRAW_COUNT
+    )
+    all_neg_inf = repeated([float("-inf")] * 4, DRAW_COUNT)
+    all_nan = repeated([float("nan")] * 4, DRAW_COUNT)
+
+    sampled_finite = sample_top_k_top_p(
+        nan_with_finite,
+        *request_parameters(DRAW_COUNT, 1.0, 4, 1.0),
+        None,
+        FIRST_CODEBOOK_HEAD_STREAM,
+        keep_top_p_crossing_token=keep_top_p_crossing_token,
+    )
+    assert set(sampled_finite.tolist()) <= {1, 2}
+    assert 2 in sampled_finite.tolist()
+
+    sampled_single_inf = sample_top_k_top_p(
+        nan_with_pos_inf,
+        *request_parameters(DRAW_COUNT, 1.0, 4, 1.0),
+        None,
+        FIRST_CODEBOOK_HEAD_STREAM,
+        keep_top_p_crossing_token=keep_top_p_crossing_token,
+    )
+    assert set(sampled_single_inf.tolist()) == {1}
+
+    sampled_multi_inf = sample_top_k_top_p(
+        multi_pos_inf,
+        *request_parameters(DRAW_COUNT, 1.0, 4, 1.0),
+        None,
+        FIRST_CODEBOOK_HEAD_STREAM,
+        keep_top_p_crossing_token=keep_top_p_crossing_token,
+    )
+    assert set(sampled_multi_inf.tolist()) == {1, 3}
+
+    sampled_multi_inf_top1 = sample_top_k_top_p(
+        multi_pos_inf[:16],
+        *request_parameters(16, 1.0, 1, 1.0),
+        None,
+        FIRST_CODEBOOK_HEAD_STREAM,
+        keep_top_p_crossing_token=keep_top_p_crossing_token,
+    )
+    assert set(sampled_multi_inf_top1.tolist()) == {1}
+
+    for degenerate in (all_neg_inf, all_nan):
+        sampled_top1 = sample_top_k_top_p(
+            degenerate[:16],
+            *request_parameters(16, 1.0, 1, 1.0),
+            None,
+            FIRST_CODEBOOK_HEAD_STREAM,
+            keep_top_p_crossing_token=keep_top_p_crossing_token,
+        )
+        assert set(sampled_top1.tolist()) == {0}
+        sampled_top3 = sample_top_k_top_p(
+            degenerate,
+            *request_parameters(DRAW_COUNT, 1.0, 3, 1.0),
+            None,
+            FIRST_CODEBOOK_HEAD_STREAM,
+            keep_top_p_crossing_token=keep_top_p_crossing_token,
+        )
+        assert set(sampled_top3.tolist()) == {0, 1, 2}
+
+
 @pytest.mark.parametrize(("top_p", "kept_tokens"), [(0.8, {0, 1}), (0.79, {0})])
 def test_top_p_drops_the_token_that_crosses_p(
     top_p: float, kept_tokens: set[int]
