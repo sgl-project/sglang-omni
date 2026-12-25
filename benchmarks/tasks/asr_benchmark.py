@@ -223,6 +223,7 @@ class AsrTask:
             disable_tqdm=not options.progress,
             stream=options.stream,
             fallback_percentage=options.asr.fallback_percentage,
+            resample_to_16_khz=options.asr.asr_resample_to_16_khz,
             session=session,
         )
 

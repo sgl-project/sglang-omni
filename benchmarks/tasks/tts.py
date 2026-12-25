@@ -499,6 +499,7 @@ class SeedttsTranscribeConfig(Protocol):
     device: str
     asr_model_path: str
     asr_concurrency: int
+    asr_resample_to_16_khz: bool
 
 
 def build_base_url(config: ServerEndpointConfig) -> str:
@@ -542,6 +543,7 @@ def _transcribe_generated_via_runner(
     concurrency: int,
     *,
     log_per_sample: bool = False,
+    resample_to_16_khz: bool = False,
 ) -> tuple[list[SampleOutput], float]:
     done = [e for e in generated if e.get("is_success", False)]
     samples = [
@@ -561,6 +563,7 @@ def _transcribe_generated_via_runner(
             lang=lang,
             concurrency=concurrency,
             warmup=concurrency * ASR_WARMUP_MULTIPLIER,
+            resample_to_16_khz=resample_to_16_khz,
         )
     )
     result_by_id = {r.request_id: r for r in results}
@@ -626,6 +629,7 @@ def run_seedtts_transcribe(
         config.lang,
         asr_concurrency,
         log_per_sample=log_per_sample,
+        resample_to_16_khz=config.asr_resample_to_16_khz,
     )
 
     wer_metrics = calculate_wer_metrics(outputs, config.lang)

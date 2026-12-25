@@ -54,6 +54,7 @@ def score(
     asr_base_url: str | None = None,
     asr_model: str = QWEN3_ASR_MODEL_PATH,
     asr_concurrency: int = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY,
+    asr_resample_to_16_khz: bool = False,
     device: str = "cuda:0",
     similarity_checkpoint: str | None = None,
     server_timeout_s: int = 1200,
@@ -104,6 +105,7 @@ def score(
             max_samples=None,
             asr_model=asr_model,
             asr_concurrency=asr_concurrency,
+            asr_resample_to_16_khz=asr_resample_to_16_khz,
             device=device,
             similarity_checkpoint=similarity_checkpoint,
         )

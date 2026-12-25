@@ -126,6 +126,7 @@ class OmniSeedttsBenchmarkConfig:
     device: str = "cuda:0"
     asr_model_path: str = QWEN3_ASR_MODEL_PATH
     asr_concurrency: int = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
+    asr_resample_to_16_khz: bool = False
     similarity_checkpoint: str | None = None
     # note (wilsonzheng0327): None sends no system message; Ming-Omni needs one to read the text verbatim instead of chatting.
     system_prompt: str | None = None
@@ -459,6 +460,7 @@ def evaluate_generated_audio(
         "meta": config.meta,
         "max_samples": config.max_samples,
         "asr_concurrency": config.asr_concurrency,
+        "asr_resample_to_16_khz": config.asr_resample_to_16_khz,
     }
     return run_seedtts_transcribe(
         config,

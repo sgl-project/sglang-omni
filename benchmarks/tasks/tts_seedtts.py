@@ -269,6 +269,7 @@ class TtsSeedttsBenchmarkConfig:
     similarity_checkpoint: str | None = None
     asr_model_path: str = QWEN3_ASR_MODEL_PATH
     asr_concurrency: int = DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
+    asr_resample_to_16_khz: bool = False
     measure_gpu_memory: bool = False
     mixture: MixtureLoad | None = None
     mixture_duration_s: float = DEFAULT_MIXTURE_DURATION_S
@@ -717,6 +718,7 @@ def run_tts_seedtts_transcribe(
         "initial_codec_chunk_frames": config.initial_codec_chunk_frames,
         "concurrency": config.concurrency,
         "asr_concurrency": config.asr_concurrency,
+        "asr_resample_to_16_khz": config.asr_resample_to_16_khz,
         "mixture": None,
     }
     if saved_config.get("mixture") is not None:

@@ -15,10 +15,13 @@ import wave
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
+from email.parser import BytesParser
+from email.policy import default as default_email_policy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import BinaryIO
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
@@ -26,8 +29,9 @@ import requests
 from aiohttp import web
 from pydantic import JsonValue
 
+from benchmarks import __main__ as benchmarks_cli
 from benchmarks.benchmarker import speech
-from benchmarks.benchmarker.data import FinishReason
+from benchmarks.benchmarker.data import FinishReason, RequestResult
 from benchmarks.benchmarker.options import (
     RunOptions,
     add_run_arguments,
@@ -60,8 +64,15 @@ from benchmarks.metrics.wer import (
     calculate_asr_speed_metrics,
     calculate_wer_metrics,
 )
-from benchmarks.tasks import asr, tts_benchmark
+from benchmarks.tasks import (
+    asr,
+    asr_benchmark,
+    omni_seedtts_benchmark,
+    tts_benchmark,
+)
+from benchmarks.tasks import tts as tts_shared
 from benchmarks.tasks import tts_seedtts as tts
+from benchmarks.tasks.omni_seedtts import OmniSeedttsBenchmarkConfig
 from benchmarks.tasks.tts import (
     _build_tts_payload,
     make_tts_send_fn,
@@ -81,6 +92,7 @@ from benchmarks.tasks.tts_seedtts import (
     run_tts_mixture_sweep,
     run_tts_sustained_overshoot,
 )
+from benchmarks.tts_serving.stream_stress import score_wer
 from sglang_omni.admission import QueueFullError
 from tests.utils import QWEN3_ASR_WER_CONCURRENCY, assert_wer_partitioned
 
@@ -1659,3 +1671,499 @@ def test_score_exits_1_when_a_pass_transcribes_nothing(
     with pytest.raises(SystemExit) as stopped:
         cli.main()
     assert stopped.value.code == exit_code
+
+
+def write_test_wav(
+    wav_path: Path,
+    *,
+    sample_rate_hz: int,
+    channel_count: int,
+    sample_width_bytes: int = 2,
+    duration_s: float = 0.25,
+) -> bytes:
+    """Write a non-silent PCM WAV with distinct per-channel amplitudes and return its bytes."""
+    frame_count = int(round(sample_rate_hz * duration_s))
+    time_axis = np.arange(frame_count, dtype=np.float32) / float(sample_rate_hz)
+    tone = np.sin(2.0 * np.pi * 440.0 * time_axis)
+    if channel_count == 1:
+        channels = 0.5 * tone[:, None]
+    else:
+        gains = np.linspace(0.6, -0.2, channel_count, dtype=np.float32)
+        channels = tone[:, None] * gains[None, :]
+    interleaved = np.clip(channels.reshape(-1), -1.0, 1.0)
+    if sample_width_bytes == 2:
+        pcm_bytes = (interleaved * 32767.0).astype("<i2").tobytes()
+    elif sample_width_bytes == 3:
+        int32_samples = (interleaved * 8388607.0).astype("<i4")
+        pcm_bytes = int32_samples.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
+    else:
+        raise ValueError(f"Unsupported sample width: {sample_width_bytes}")
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        wav_file.setnchannels(channel_count)
+        wav_file.setsampwidth(sample_width_bytes)
+        wav_file.setframerate(sample_rate_hz)
+        wav_file.writeframes(pcm_bytes)
+    wav_bytes = buffer.getvalue()
+    wav_path.write_bytes(wav_bytes)
+    return wav_bytes
+
+
+@contextmanager
+def native_asr_server(
+    uploaded_wavs: list[bytes], *, transcript: str = "hello world"
+) -> Iterator[int]:
+    """Run a local HTTP server enforcing the native qwen3_asr_server 16 kHz mono PCM16 WAV check."""
+
+    class NativeAsrHandler(BaseHTTPRequestHandler):
+        def log_message(self, format_text: str, *args: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            if self.path != "/v1/audio/transcriptions":
+                self.send_json(404, {"detail": "Not Found"})
+                return
+            else:
+                pass
+            if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                chunks: list[bytes] = []
+                while True:
+                    size_line = self.rfile.readline().strip()
+                    chunk_size = int(size_line.split(b";", 1)[0], 16)
+                    if chunk_size == 0:
+                        self.rfile.readline()
+                        break
+                    else:
+                        chunks.append(self.rfile.read(chunk_size))
+                        self.rfile.readline()
+                body = b"".join(chunks)
+            else:
+                content_length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(content_length)
+            content_type = self.headers.get("Content-Type", "")
+            message = BytesParser(policy=default_email_policy).parsebytes(
+                f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode(
+                    "ascii"
+                )
+                + body
+            )
+            file_bytes: bytes | None = None
+            for part in message.iter_parts():
+                if part.get_param("name", header="content-disposition") == "file":
+                    file_bytes = part.get_payload(decode=True)
+                    break
+                else:
+                    pass
+            if file_bytes is None:
+                self.send_json(400, {"detail": "file is required"})
+                return
+            else:
+                pass
+            uploaded_wavs.append(file_bytes)
+            if (
+                len(file_bytes) < 12
+                or file_bytes[:4] != b"RIFF"
+                or file_bytes[8:12] != b"WAVE"
+            ):
+                self.send_json(400, {"detail": "audio must be a RIFF/WAVE file"})
+                return
+            else:
+                pass
+            try:
+                with wave.open(io.BytesIO(file_bytes), "rb") as wav_file:
+                    channels = wav_file.getnchannels()
+                    sample_rate = wav_file.getframerate()
+                    sample_width = wav_file.getsampwidth()
+                    compression = wav_file.getcomptype()
+            except (wave.Error, EOFError):
+                self.send_json(400, {"detail": "audio must be PCM16 or float32 WAV"})
+                return
+            if channels != 1 or sample_rate != 16000:
+                self.send_json(400, {"detail": "audio must be 16 kHz mono"})
+            elif sample_width != 2 or compression != "NONE":
+                self.send_json(400, {"detail": "audio must be PCM16 or float32 WAV"})
+            else:
+                self.send_json(200, {"text": transcript})
+
+        def send_json(self, status: int, payload: dict[str, str]) -> None:
+            encoded = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), NativeAsrHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield int(server.server_address[1])
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "sample_rate_hz",
+        "channel_count",
+        "sample_width_bytes",
+        "expected_raw_error",
+        "expected_peak",
+    ),
+    [
+        pytest.param(24000, 1, 2, "audio must be 16 kHz mono", 0.5, id="24khz-mono"),
+        pytest.param(8000, 1, 2, "audio must be 16 kHz mono", 0.5, id="8khz-mono"),
+        pytest.param(48000, 1, 2, "audio must be 16 kHz mono", 0.5, id="48khz-mono"),
+        pytest.param(16000, 2, 2, "audio must be 16 kHz mono", 0.2, id="16khz-stereo"),
+        pytest.param(24000, 2, 2, "audio must be 16 kHz mono", 0.2, id="24khz-stereo"),
+        pytest.param(
+            16000, 1, 3, "audio must be PCM16 or float32 WAV", 0.5, id="16khz-pcm24"
+        ),
+        pytest.param(16000, 1, 2, None, 0.5, id="16khz-mono-pcm16-passthrough"),
+    ],
+)
+async def test_asr_transcription_resamples_non_16k_and_multichannel_wavs_for_native_server(
+    tmp_path: Path,
+    sample_rate_hz: int,
+    channel_count: int,
+    sample_width_bytes: int,
+    expected_raw_error: str | None,
+    expected_peak: float,
+) -> None:
+    """Uploading 24 kHz or multi-channel WAVs to the native qwen3_asr_server failed with HTTP 400 until opt-in resampling converted them to 16 kHz mono PCM16."""
+    wav_path = tmp_path / "clip.wav"
+    original_bytes = write_test_wav(
+        wav_path,
+        sample_rate_hz=sample_rate_hz,
+        channel_count=channel_count,
+        sample_width_bytes=sample_width_bytes,
+    )
+    sample = SampleInput(
+        sample_id="sample-1",
+        ref_text="hello world",
+        ref_audio=str(wav_path),
+        target_text="hello world",
+    )
+    uploaded_wavs: list[bytes] = []
+    with native_asr_server(uploaded_wavs) as port:
+        if expected_raw_error is not None:
+            with pytest.raises(ValueError, match=re.escape(expected_raw_error)):
+                await asr.run_asr_transcription(
+                    [sample],
+                    port=port,
+                    concurrency=1,
+                    warmup=1,
+                )
+            assert uploaded_wavs[-1] == original_bytes
+        else:
+            raw_outputs, _ = await asr.run_asr_transcription(
+                [sample],
+                port=port,
+                concurrency=1,
+                warmup=1,
+            )
+            assert raw_outputs[0].is_success
+            assert uploaded_wavs[-1] == original_bytes
+
+        uploaded_wavs.clear()
+        with patch.object(
+            asr, "load_with_torchaudio", wraps=asr.load_with_torchaudio
+        ) as decode_audio:
+            resampled_outputs, _ = await asr.run_asr_transcription(
+                [sample],
+                port=port,
+                concurrency=1,
+                warmup=1,
+                resample_to_16_khz=True,
+            )
+
+    assert len(resampled_outputs) == 1
+    result = resampled_outputs[0]
+    assert result.is_success
+    assert result.http_status == 200
+    assert result.text == "hello world"
+    assert result.audio_duration_s == pytest.approx(0.25, abs=0.01)
+
+    uploaded = uploaded_wavs[-1]
+    if expected_raw_error is None:
+        assert uploaded == original_bytes
+        assert decode_audio.call_count == 0
+    else:
+        assert decode_audio.call_count >= 1
+    with wave.open(io.BytesIO(uploaded), "rb") as wav_file:
+        assert wav_file.getnchannels() == 1
+        assert wav_file.getsampwidth() == 2
+        assert wav_file.getframerate() == 16000
+        assert wav_file.getcomptype() == "NONE"
+        assert wav_file.getnframes() == pytest.approx(4000, abs=16)
+        samples = (
+            np.frombuffer(
+                wav_file.readframes(wav_file.getnframes()), dtype="<i2"
+            ).astype(np.float32)
+            / 32767.0
+        )
+    assert float(np.max(np.abs(samples))) == pytest.approx(expected_peak, abs=0.05)
+
+
+def test_score_cli_with_asr_resample_scores_24khz_tts_wav_against_native_server(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """python -m benchmarks score failed at warmup against native qwen3_asr_server on 24 kHz TTS WAVs until --asr-resample-to-16-khz was passed."""
+    point_dir = tmp_path / "c1"
+    audio_dir = point_dir / "audio"
+    audio_dir.mkdir(parents=True)
+    wav_path = audio_dir / "sample-1.wav"
+    write_test_wav(wav_path, sample_rate_hz=24000, channel_count=1)
+    saved_pass: dict[str, JsonValue] = {
+        "summary": {
+            "total_requests": 1,
+            "completed_requests": 1,
+            "failed_requests": 0,
+            "wall_clock_s": 0.5,
+        },
+        "per_request": [{"id": "sample-1", "is_success": True}],
+        "config": {"model": "tts", "meta": "unused", "concurrency": 1},
+    }
+    (point_dir / "speed_results.json").write_text(json.dumps(saved_pass))
+    (point_dir / "generated.json").write_text(
+        json.dumps(
+            [
+                {
+                    "sample_id": "sample-1",
+                    "target_text": "hello world",
+                    "wav_path": str(wav_path),
+                    "is_success": True,
+                    "latency_s": 0.5,
+                    "audio_duration_s": 0.25,
+                }
+            ]
+        )
+    )
+    generated = speech_repeat(saved_pass, repeat=1, output_dir=point_dir)[0]
+    write_results(
+        Results(
+            benchmark="tts/seedtts-en",
+            provenance={},
+            options={},
+            inputs=InputCounts(sent=1, unique=1),
+            loads=[aggregate_repeats(1, [generated])],
+        ),
+        tmp_path,
+    )
+
+    uploaded_wavs: list[bytes] = []
+    with native_asr_server(uploaded_wavs, transcript="hello world") as port:
+        with pytest.raises(ValueError, match="audio must be 16 kHz mono"):
+            score(
+                tmp_path,
+                metrics=["wer"],
+                asr_base_url=f"http://127.0.0.1:{port}",
+                asr_concurrency=1,
+            )
+
+        uploaded_wavs.clear()
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "benchmarks",
+                "score",
+                str(tmp_path),
+                "--metrics",
+                "wer",
+                "--asr-base-url",
+                f"http://127.0.0.1:{port}",
+                "--asr-concurrency",
+                "1",
+                "--asr-resample-to-16-khz",
+            ],
+        )
+        with pytest.raises(SystemExit) as stopped:
+            benchmarks_cli.main()
+
+    assert stopped.value.code == 0
+    wer_results = json.loads((point_dir / "wer_results.json").read_text())
+    assert wer_results["summary"]["evaluated"] == 1
+    assert wer_results["summary"]["wer_corpus"] == 0.0
+    assert wer_results["config"]["asr_resample_to_16_khz"] is True
+    assert read_results(tmp_path).loads[0].repeats[0].accuracy["wer"] == 0.0
+    with wave.open(io.BytesIO(uploaded_wavs[-1]), "rb") as wav_file:
+        assert (
+            wav_file.getnchannels(),
+            wav_file.getsampwidth(),
+            wav_file.getframerate(),
+        ) == (1, 2, 16000)
+
+
+def test_asr_resample_option_wiring_for_asr_omni_and_stress_benchmarks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The --asr-resample-to-16-khz flag flows through AsrTask, OmniSeedttsTask, and stream-stress scoring, and is refused on TTS generation."""
+    default_options = options_from_cli()
+    assert default_options.asr.asr_resample_to_16_khz is False
+    resample_options = options_from_cli("--asr-resample-to-16-khz")
+    assert resample_options.asr.asr_resample_to_16_khz is True
+
+    refuse_unaccepted_options(BENCHMARKS["asr/seedtts-en"], resample_options)
+    with pytest.raises(ValueError, match="takes no asr options"):
+        refuse_unaccepted_options(SEEDTTS_EN, resample_options)
+
+    asr_calls: list[bool] = []
+
+    async def fake_asr_transcription(
+        samples: list[SampleInput], **kwargs: object
+    ) -> tuple[list[RequestResult], float]:
+        asr_calls.append(bool(kwargs["resample_to_16_khz"]))
+        return (
+            [
+                RequestResult(
+                    request_id=sample.sample_id,
+                    text="hello world",
+                    is_success=True,
+                    latency_s=0.1,
+                )
+                for sample in samples
+            ],
+            0.1,
+        )
+
+    monkeypatch.setattr(asr_benchmark, "run_asr_transcription", fake_asr_transcription)
+    loaded = LoadedSamples(
+        samples=[SEEDTTS_SAMPLE],
+        unique_count=1,
+        dataset_id="seedtts",
+        revision=None,
+        language="en",
+    )
+    asyncio.run(
+        BENCHMARKS["asr/seedtts-en"].task.send(
+            loaded.samples,
+            loaded,
+            resample_options,
+            benchmark=BENCHMARKS["asr/seedtts-en"],
+            model="Qwen/Qwen3-ASR-1.7B",
+            concurrency=1,
+            warmup=0,
+            session=None,
+        )
+    )
+    assert asr_calls == [True]
+
+    omni_dir = tmp_path / "omni_pass"
+    write_saved_pass(omni_dir, config={"max_concurrency": 1, "lang": "en"}, extra={})
+    omni_configs: list[OmniSeedttsBenchmarkConfig] = []
+
+    def fake_omni_eval(
+        config: OmniSeedttsBenchmarkConfig,
+    ) -> dict[str, dict[str, float]]:
+        omni_configs.append(config)
+        return {
+            "wer_summary": {
+                "wer_corpus": 0.0,
+                "wer_per_sample_max": 0.0,
+                "wer_below_50_corpus": 0.0,
+                "n_above_50_pct_wer": 0,
+                "evaluated": 1,
+            }
+        }
+
+    monkeypatch.setattr(
+        omni_seedtts_benchmark, "evaluate_generated_audio", fake_omni_eval
+    )
+    score(
+        omni_dir,
+        metrics=["wer"],
+        asr_base_url="http://127.0.0.1:9100",
+        benchmark_id="omni/seedtts-en",
+        asr_resample_to_16_khz=True,
+    )
+    assert len(omni_configs) == 1
+    assert omni_configs[0].asr_resample_to_16_khz is True
+
+    stress_dir = tmp_path / "stress_audio"
+    stress_dir.mkdir()
+    stress_wav = stress_dir / "req-0.wav"
+    write_test_wav(stress_wav, sample_rate_hz=24000, channel_count=1)
+    (stress_dir / "generated.json").write_text(
+        json.dumps(
+            [
+                {
+                    "sample_id": "req-0",
+                    "target_text": "hello world",
+                    "language": "en",
+                    "wav_path": str(stress_wav),
+                    "is_success": True,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    stress_calls: list[bool] = []
+
+    async def fake_stress_transcription(
+        samples: list[SampleInput], **kwargs: object
+    ) -> tuple[list[RequestResult], float]:
+        stress_calls.append(bool(kwargs["resample_to_16_khz"]))
+        return (
+            [
+                RequestResult(
+                    request_id=sample.sample_id,
+                    text="hello world",
+                    is_success=True,
+                    latency_s=0.1,
+                )
+                for sample in samples
+            ],
+            0.1,
+        )
+
+    monkeypatch.setattr(tts_shared, "run_asr_transcription", fake_stress_transcription)
+    assert (
+        score_wer.main(
+            [
+                "--audio-dir",
+                str(stress_dir),
+                "--use-existing-server",
+                "--asr-resample-to-16-khz",
+            ]
+        )
+        == 0
+    )
+    assert stress_calls == [True]
+    stress_wer = json.loads(
+        (stress_dir / "wer_en" / "wer_results.json").read_text(encoding="utf-8")
+    )
+    assert stress_wer["config"]["asr_resample_to_16_khz"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_kind", ["missing", "corrupt"])
+async def test_asr_send_fn_records_error_for_unreadable_or_corrupt_wav_when_resampling(
+    tmp_path: Path,
+    failure_kind: str,
+) -> None:
+    """Missing or corrupt WAV files under resample_to_16_khz must populate RequestResult.error rather than crashing the runner."""
+    wav_path = tmp_path / "bad.wav"
+    if failure_kind == "corrupt":
+        wav_path.write_bytes(b"not a valid wav")
+    else:
+        pass
+    sample = SampleInput(
+        sample_id="bad-1",
+        ref_text="hello world",
+        ref_audio=str(wav_path),
+        target_text="hello world",
+    )
+    send_fn = asr.make_asr_send_fn(
+        "Qwen/Qwen3-ASR-1.7B",
+        "http://127.0.0.1:1/v1/audio/transcriptions",
+        resample_to_16_khz=True,
+    )
+    result = await send_fn(MagicMock(), sample)
+    assert not result.is_success
+    assert result.error

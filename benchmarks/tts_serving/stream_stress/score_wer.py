@@ -35,6 +35,7 @@ class StressTranscribeConfig:
     device: str
     asr_model_path: str
     asr_concurrency: int
+    asr_resample_to_16_khz: bool = False
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -63,6 +64,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--asr-model-path", default=QWEN3_ASR_MODEL_PATH)
     parser.add_argument(
         "--asr-concurrency", type=int, default=DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
+    )
+    parser.add_argument(
+        "--asr-resample-to-16-khz",
+        action="store_true",
+        help="resample WAVs to 16 kHz mono PCM16 before uploading to the ASR server, for native servers",
     )
     parser.add_argument(
         "--port", type=int, default=8000, help="ASR server port on this host"
@@ -138,10 +144,12 @@ def score(options: argparse.Namespace, output_dirs: dict[str, Path]) -> int:
                 device="cuda:0",
                 asr_model_path=options.asr_model_path,
                 asr_concurrency=options.asr_concurrency,
+                asr_resample_to_16_khz=options.asr_resample_to_16_khz,
             ),
             wer_config={
                 "model": options.model,
                 "asr_model": options.asr_model_path,
+                "asr_resample_to_16_khz": options.asr_resample_to_16_khz,
                 "lang": language,
                 "source": "tts_stream_stress",
             },

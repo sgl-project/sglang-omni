@@ -121,6 +121,7 @@ class OmniSeedttsTask(TtsSeedttsTask):
         max_samples: int | None,
         asr_model: str,
         asr_concurrency: int,
+        asr_resample_to_16_khz: bool = False,
         device: str,
         similarity_checkpoint: str | None,
     ) -> OmniSeedttsBenchmarkConfig:
@@ -137,6 +138,7 @@ class OmniSeedttsTask(TtsSeedttsTask):
             max_samples=max_samples,
             asr_model_path=asr_model,
             asr_concurrency=asr_concurrency,
+            asr_resample_to_16_khz=asr_resample_to_16_khz,
             device=device,
             similarity_checkpoint=similarity_checkpoint,
         )

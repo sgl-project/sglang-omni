@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import string
+import struct
 import time
 import wave
 from dataclasses import dataclass
@@ -72,6 +73,7 @@ class AsrOptions:
     """The run options only the ASR benchmarks take."""
 
     fallback_percentage: int = 0
+    asr_resample_to_16_khz: bool = False
 
 
 def add_asr_arguments(group: argparse._ArgumentGroup) -> None:
@@ -82,6 +84,11 @@ def add_asr_arguments(group: argparse._ArgumentGroup) -> None:
         default=0,
         metavar="0-100",
         help="Share of clips sent with repetition_penalty=1.2. Whether they decode plainly depends on the server: a draft that applies the penalty keeps them.",
+    )
+    group.add_argument(
+        "--asr-resample-to-16-khz",
+        action="store_true",
+        help="Resample uploaded clips to 16 kHz mono PCM16 WAV before sending, for native ASR servers.",
     )
 
 
@@ -125,13 +132,20 @@ def normalize_text(text: str, lang: str) -> str:
 
 def _load_wav_mono_16k(wav_path: str) -> torch.Tensor:
     audio, sample_rate = load_with_torchaudio(wav_path, source_name="ASR benchmark")
-    if audio.ndim == 2 and audio.shape[0] > 1:
-        audio = audio.mean(dim=0, keepdim=True)
-    audio = audio.squeeze(0).to(torch.float32)
-    if sample_rate != OMNI_WHISPER_SAMPLE_RATE:
+    audio = audio.to(torch.float32)
+    if audio.ndim == 2:
+        if audio.shape[0] > 1:
+            audio = audio.mean(dim=0)
+        else:
+            audio = audio.squeeze(0)
+    else:
+        pass
+    if sample_rate != OMNI_WHISPER_SAMPLE_RATE and audio.numel() > 0:
         audio = torchaudio.functional.resample(
             audio, sample_rate, OMNI_WHISPER_SAMPLE_RATE
         )
+    else:
+        pass
     return audio
 
 
@@ -144,6 +158,30 @@ def _wav_bytes_from_mono_16k(audio: torch.Tensor) -> bytes:
         wav_file.setframerate(OMNI_WHISPER_SAMPLE_RATE)
         wav_file.writeframes(pcm16.numpy().tobytes())
     return buffer.getvalue()
+
+
+def read_asr_audio_bytes(wav_path: str, *, resample_to_16_khz: bool) -> bytes:
+    """Read WAV bytes for /v1/audio/transcriptions, optionally converting to 16 kHz mono PCM16."""
+    if resample_to_16_khz:
+        is_native_wav = False
+        try:
+            with wave.open(wav_path, "rb") as wav_file:
+                is_native_wav = (
+                    wav_file.getnchannels() == 1
+                    and wav_file.getsampwidth() == 2
+                    and wav_file.getframerate() == OMNI_WHISPER_SAMPLE_RATE
+                    and wav_file.getcomptype() == "NONE"
+                )
+        except (wave.Error, EOFError, struct.error):
+            is_native_wav = False
+        if not is_native_wav:
+            return _wav_bytes_from_mono_16k(_load_wav_mono_16k(wav_path))
+        else:
+            pass
+    else:
+        pass
+    with open(wav_path, "rb") as audio_file:
+        return audio_file.read()
 
 
 def _post_omni_whisper_transcription(
@@ -350,6 +388,7 @@ def make_asr_send_fn(
     *,
     stream: bool = False,
     fallback_sample_ids: frozenset[str] = frozenset(),
+    resample_to_16_khz: bool = False,
 ) -> SendFn:
     """Return a send_fn(session, sample) -> RequestResult that transcribes one
     SeedTTS reference clip via the Omni /v1/audio/transcriptions endpoint.
@@ -364,9 +403,16 @@ def make_asr_send_fn(
     ) -> RequestResult:
         result = RequestResult(request_id=sample.sample_id)
         try:
-            with open(sample.ref_audio, "rb") as audio_file:
-                audio_bytes = audio_file.read()
-        except OSError as exc:
+            if resample_to_16_khz:
+                audio_bytes = await asyncio.to_thread(
+                    read_asr_audio_bytes,
+                    sample.ref_audio,
+                    resample_to_16_khz=True,
+                )
+            else:
+                with open(sample.ref_audio, "rb") as audio_file:
+                    audio_bytes = audio_file.read()
+        except (OSError, ValueError, RuntimeError) as exc:
             result.error = str(exc)
             return result
         result.audio_duration_s = get_wav_duration(audio_bytes)
@@ -479,6 +525,7 @@ async def run_asr_transcription(
     disable_tqdm: bool = True,
     stream: bool = False,
     fallback_percentage: int = 0,
+    resample_to_16_khz: bool = False,
     session: aiohttp.ClientSession | None = None,
 ) -> tuple[list[RequestResult], float]:
     """Transcribe samples against a running ASR router at one concurrency.
@@ -497,6 +544,7 @@ async def run_asr_transcription(
         lang=lang,
         stream=stream,
         fallback_sample_ids=fallback_sample_ids,
+        resample_to_16_khz=resample_to_16_khz,
     )
     runner = BenchmarkRunner(
         RunConfig(

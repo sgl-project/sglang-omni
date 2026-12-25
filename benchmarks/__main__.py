@@ -93,6 +93,11 @@ def main() -> None:
         "--asr-concurrency", type=int, default=DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
     )
     score_parser.add_argument(
+        "--asr-resample-to-16-khz",
+        action="store_true",
+        help="Resample WAVs to 16 kHz mono PCM16 before uploading to the ASR server, for native servers.",
+    )
+    score_parser.add_argument(
         "--device", default="cuda:0", help="Where similarity and utmos models load."
     )
     score_parser.add_argument("--similarity-checkpoint", default=None)
@@ -160,6 +165,7 @@ def main() -> None:
                 asr_base_url=arguments.asr_base_url,
                 asr_model=arguments.asr_model,
                 asr_concurrency=arguments.asr_concurrency,
+                asr_resample_to_16_khz=arguments.asr_resample_to_16_khz,
                 device=arguments.device,
                 similarity_checkpoint=arguments.similarity_checkpoint,
                 benchmark_id=arguments.benchmark,
