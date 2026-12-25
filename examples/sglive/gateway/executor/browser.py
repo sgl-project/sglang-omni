@@ -461,10 +461,10 @@ class BrowserActions:
             )
             if picker_open:
                 await select.press("Escape")
-                # On macOS the picker stays open after Escape, and closes when the dropdown loses focus.
-                await select.evaluate("e=>{if(e.matches(':open')){e.blur();e.focus()}}")
             else:
                 pass
+            # On macOS the picker stays open after Escape, and closes when the dropdown loses focus. A popup may close on that too, so the option is chosen first.
+            close_picker = "e=>{if(e.matches(':focus:open')){e.blur();e.focus()}}"
             wanted = action["option"].lower()
             match = next((label for label in labels if label.lower() == wanted), None)
             if match is None:
@@ -492,10 +492,18 @@ class BrowserActions:
                     None,
                 )
             if match is None:
+                if picker_open:
+                    await select.evaluate(close_picker)
+                else:
+                    pass
                 raise PlaywrightError(
                     f"no option {action['option']!r}; the options are {labels}"
                 )
             await select.select_option(label=match)
+            if picker_open:
+                await select.evaluate(close_picker)
+            else:
+                pass
         elif kind == "scroll":
             if "x" in action:
                 if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):

@@ -539,6 +539,30 @@ def test_select_closes_a_native_picker_even_on_a_misheard_option(option: str) ->
     run_on_page(f'<select style="{PLACE}"><option>A<option>B</select>', check)
 
 
+@pytest.mark.parametrize("closes", ["popup.hidden = true", "popup.remove()"])
+def test_select_in_a_popup_that_closes_when_the_focus_leaves(closes: str) -> None:
+    """Closing the picker takes the focus away for a moment, and such a popup was gone before the option was chosen."""
+
+    async def check(page) -> None:
+        if not await page.evaluate("CSS.supports('selector(:open)')"):
+            pytest.skip("Chromium cannot report an open picker")
+        else:
+            pass
+        dropdown = page.locator("select")
+        await dropdown.click()
+        assert await dropdown.evaluate("e=>e.matches(':open')")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        await runner.execute({"action": "select", "x": 40, "y": 40, "option": "B"})
+        assert await page.title() == "B"
+
+    run_on_page(
+        f'<div id=popup><select style="{PLACE}"><option>A<option>B</select></div>'
+        "<script>popup.onchange = event => document.title = event.target.value;"
+        f"popup.addEventListener('focusout', () => {{ {closes} }})</script>",
+        check,
+    )
+
+
 def test_select_leaves_a_closed_picker_alone() -> None:
     async def check(page) -> None:
         await page.focus("select")
