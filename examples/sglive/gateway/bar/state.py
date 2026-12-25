@@ -574,8 +574,9 @@ def read_views(events: BinaryIO, views: queue.Queue[BarView | None]) -> None:
         try:
             event = json.loads(line)
             if event["type"] == "language":
-                language = event["language"]
-                view = bars[language].view()
+                requested_language = event["language"]
+                view = bars[requested_language].view()
+                language = requested_language
             else:
                 view = {name: bar.apply(event) for name, bar in bars.items()}[language]
         except (ValueError, KeyError, TypeError):

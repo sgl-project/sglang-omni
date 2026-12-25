@@ -1072,6 +1072,38 @@ def test_a_change_of_the_language_reaches_the_status_that_is_already_shown() -> 
     ]
 
 
+@pytest.mark.parametrize("invalid_language", ["fr", "", None, ["zh"], {"code": "zh"}])
+def test_invalid_language_event_preserves_current_language_and_future_views(
+    invalid_language: object,
+) -> None:
+    events = [
+        {"type": "language", "language": "zh"},
+        {"type": "task", "text": "Send it", "route": "look"},
+        {"type": "language", "language": invalid_language},
+        {"type": "language"},
+        {"type": "done", "answer": "已发送"},
+        {"type": "pointer_lock", "id": 7},
+    ]
+    stream = io.BytesIO(
+        "".join(
+            json.dumps(event, ensure_ascii=False) + "\n" for event in events
+        ).encode()
+    )
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    assert [
+        view and (view.status, view.chinese, view.pointer_ack_id) for view in output
+    ] == [
+        ("Ready", False, None),
+        ("等待指令", True, None),
+        ("正在观察屏幕…", True, None),
+        ("✓ 已发送", True, None),
+        ("✓ 已发送", True, 7),
+        None,
+    ]
+
+
 def test_reading_keeps_each_press_event_and_does_not_replay_it_on_status_change() -> (
     None
 ):
