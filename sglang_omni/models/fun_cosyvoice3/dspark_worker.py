@@ -9,9 +9,10 @@ this worker feeds every verify row's history to dspark_sampling.exact_accept.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from threading import Lock
+from typing import Protocol
 
 import torch
 from sglang.kernels.ops.speculative.dspark.dspark_accept import FinalizeAcceptLens
@@ -81,6 +82,10 @@ if current_platform.is_cuda():
     from sglang.srt.layers.attention.flashattention_backend import FlashAttentionBackend
 else:
     pass
+
+
+class PublishSequenceLengths(Protocol):
+    def __call__(self, new_seq_lens: torch.Tensor) -> None: ...
 
 
 @dataclass(kw_only=True)
@@ -680,7 +685,7 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
     def forward_batch_generation(
         self,
         batch: ScheduleBatch,
-        on_publish: Callable[[torch.Tensor], None] | None = None,
+        on_publish: PublishSequenceLengths | None = None,
         grammar_barrier: None = None,
         *,
         pp_proxy_tensors: PPProxyTensors | None = None,

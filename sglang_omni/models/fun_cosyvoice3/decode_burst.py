@@ -14,7 +14,7 @@ import bisect
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import NamedTuple, Protocol, TypeVar
+from typing import NamedTuple, Protocol
 
 import numpy as np
 import torch
@@ -57,8 +57,6 @@ PADDING_SLOT = 0
 # How a row's request gets its state: from its slot, or from the staged state, its slot
 # holding either none of its output or, after a retraction, the output it had.
 LOADED, STARTED, RESTARTED = 0, 1, 2
-
-VectorT = TypeVar("VectorT", np.ndarray, torch.Tensor)
 
 
 def reserve_burst_kv() -> None:
@@ -155,8 +153,8 @@ def staged_size(rows: int) -> int:
 
 
 def split_staged(
-    staged: VectorT, rows: int
-) -> tuple[VectorT, VectorT, VectorT, VectorT, VectorT]:
+    staged: torch.Tensor, rows: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     ends = [rows * count for count in (1, 2, 6, 9)]
     return (
         staged[: ends[0]],
@@ -420,7 +418,9 @@ class DecodeBurstRunner:
         size = staged_size(rows)
         staged = self.uploads.next_host_vector()[:size]
         staged[:] = 0
-        row_slots, starts, integers, reals, recent_tokens = split_staged(staged, rows)
+        row_slots, starts, integers, reals, recent_tokens = (
+            part.numpy() for part in split_staged(torch.from_numpy(staged), rows)
+        )
         reals = reals.view(np.float64)
         # A padding row starts greedy with neutral parameters.
         starts[:] = STARTED
