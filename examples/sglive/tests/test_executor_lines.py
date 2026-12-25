@@ -4,6 +4,8 @@ import asyncio
 import html
 import io
 import json
+import subprocess
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -18,7 +20,7 @@ from gateway.executor import screen, targets
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
-from PIL import Image
+from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -1127,6 +1129,11 @@ SELECT = """<body style="margin:0"><label style="position:absolute;left:540px;to
 <select id=plan><option>Free</option><option>Pro</option></select></label></body>"""
 FIELDS = """<body style="margin:0"><input id=first autofocus><input id=second></body>"""
 SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="left = 1">Unsubscribe</button></body>"""
+SHADOW_SEARCH = """<div id=host></div><script>
+const root = host.attachShadow({mode:'open'});
+root.innerHTML = '<input><button onclick="window.pressed=1">Apply</button>';
+root.querySelector('input').focus();
+</script>"""
 
 
 @pytest.mark.parametrize(
@@ -1145,6 +1152,13 @@ SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="le
         (FIELDS, "second.focus()", "append Ada", "second.value", ""),
         (SEARCH, "leave.focus()", "enter", "window.left || 0", 0),
         (SEARCH, "leave.focus()", "key Enter", "window.left || 0", 0),
+        (
+            SHADOW_SEARCH,
+            "host.shadowRoot.querySelector('button').focus()",
+            "enter",
+            "window.pressed || 0",
+            0,
+        ),
     ],
 )
 @pytest.mark.parametrize("changed", [False, True])
@@ -2718,6 +2732,151 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
 
 
+def two_acts_on_a_mac(
+    monkeypatch, second: str, draw, controls=(), hit: str = "", replies=()
+) -> tuple[Mock, list[str], AsyncMock]:
+    """Runs a reply that clicks at 100 100 and then does second. draw(acts) is the screen after so many acts."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    page, prompts = Mock(), []
+    page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.apps_on_other_screens.return_value = []
+    page.title = AsyncMock(return_value="Mail")
+    page.act = AsyncMock(return_value=None)
+    page.page_ready = AsyncMock(return_value=False)
+    page.elements = AsyncMock(return_value=list(controls))
+    page.in_place = Mock(return_value=True)
+    page.action_hits = AsyncMock(
+        side_effect=lambda *_: (("element", hit),) if page.act.await_count else ()
+    )
+    page.security_switch.return_value = None
+    page.buttons_within.return_value = []
+    page.presses_checkout.return_value = False
+    page.same_hits.return_value = True
+
+    async def screenshot(**_) -> bytes:
+        output = io.BytesIO()
+        draw(page.act.await_count).save(output, "JPEG")
+        return output.getvalue()
+
+    page.screenshot = AsyncMock(side_effect=screenshot)
+    lines = iter([f"click 100 100 Mail\n{second}\n", *replies, "done over\n"])
+
+    async def deltas(self, *args):
+        prompts.append(str(args[-1]))
+        yield next(lines)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    confirm = AsyncMock(return_value=False)
+    actor = Executor("", "local", Tabs([page]), AsyncMock(), confirm)
+    actor.may_act.set()
+    asyncio.run(actor.run("read the mail"))
+    return page, prompts, confirm
+
+
+def acts_of(page: Mock) -> list[str]:
+    return [call.args[1]["action"] for call in page.act.await_args_list]
+
+
+LATER_ACTS = [
+    "click 700 600 Old",
+    "double 700 600 Old",
+    "drag 700 600 900 600 Old",
+    "drag 300 900 700 600 Old",
+]
+
+
+def new_page(acts: int) -> Image.Image:
+    """The first act opens another page."""
+    image = Image.new("RGB", (1280, 800), "white")
+    if acts:
+        ImageDraw.Draw(image).rectangle((860, 460, 940, 500), fill="black")
+    return image
+
+
+def new_corner(acts: int) -> Image.Image:
+    """The first act changes only what is around itself."""
+    image = Image.new("RGB", (1280, 800), "white")
+    if acts:
+        ImageDraw.Draw(image).rectangle((100, 60, 180, 100), fill="black")
+    return image
+
+
+@pytest.mark.parametrize("second", LATER_ACTS)
+def test_mac_does_no_later_act_where_the_reply_changed_the_screen(
+    monkeypatch, second: str
+) -> None:
+    """The second click of a reply opened old mails and pressed Compose on a page the model had not seen."""
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, second, new_page)
+    assert acts_of(page) == ["click"]
+    assert "SKIPPED: the screen" in prompts[1]
+
+
+@pytest.mark.parametrize("second", LATER_ACTS)
+def test_mac_does_a_later_act_where_nothing_changed(monkeypatch, second: str) -> None:
+    page, prompts, _ = two_acts_on_a_mac(monkeypatch, second, new_corner)
+    assert len(acts_of(page)) == 2
+    assert "SKIPPED" not in prompts[1]
+
+
+def test_mac_checks_a_listed_control_without_a_screenshot(monkeypatch) -> None:
+    control = {"role": "button", "name": "Old", "rect": (850, 450, 950, 510)}
+    page, *_ = two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_page, [control])
+    listed = page.screenshot.await_count
+    assert acts_of(page) == ["click", "click"]
+    page, *_ = two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
+    assert page.screenshot.await_count == listed + 1
+
+
+def test_mac_replies_that_each_get_one_act_done_do_not_end_the_request(
+    monkeypatch,
+) -> None:
+    """Each stroke of a drawing starts where the one before ended."""
+
+    def drawing(acts: int) -> Image.Image:
+        image = Image.new("RGB", (1280, 800), "white")
+        for i in range(acts):
+            ImageDraw.Draw(image).rectangle(
+                (850 + 9 * i, 440, 855 + 9 * i, 520), fill="black"
+            )
+        return image
+
+    stroke = "drag 700 600 720 600 line"
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch, stroke, drawing, replies=[f"{stroke}\n{stroke}\n"] * 5
+    )
+    assert acts_of(page) == ["click"] + ["drag"] * 5
+    assert len(prompts) == 7
+
+
+def test_mac_does_no_later_act_without_a_screenshot(monkeypatch) -> None:
+    done = []
+
+    def broken(acts: int) -> Image.Image:
+        done.append(acts)
+        if acts:
+            raise PlaywrightError("The screen could not be captured")
+        return new_page(0)
+
+    with pytest.raises(PlaywrightError, match="could not be captured"):
+        two_acts_on_a_mac(monkeypatch, "click 700 600 Old", broken)
+    assert max(done) == 1
+
+
+@pytest.mark.parametrize("name", ["Send", "Delete"])
+def test_mac_asks_before_a_later_click_on_a_risky_button(
+    monkeypatch, name: str
+) -> None:
+    """By the name of what is there now, not by the name that the model expects."""
+    page, _, confirm = two_acts_on_a_mac(
+        monkeypatch, "click 700 600 Old", new_corner, hit=name
+    )
+    assert acts_of(page) == ["click"]
+    confirm.assert_awaited_once()
+    assert confirm.await_args.args[0]["target"] == name
+
+
 def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     """The page's controls and its focused field both exist only once the browser has built the tree."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
@@ -3204,3 +3363,177 @@ def test_parse_action_scroll_rejects_invalid(line: str) -> None:
 def test_scroll_prompts_document_direction() -> None:
     assert "positive down, negative up" in executor_prompts.BROWSER_LINES
     assert "positive down, negative up" in executor_prompts.DESKTOP_LINES
+
+
+@pytest.mark.parametrize(
+    "flags, expected_commands",
+    [
+        ([], {"click", "done"}),
+        (["--desktop"], {"click", "open_app", "done"}),
+        (["--client-screen"], {"click", "done"}),
+    ],
+)
+def test_no_action_note_forbids_tool_calls_and_shows_valid_examples(
+    flags: list[str], expected_commands: set[str]
+) -> None:
+    code = (
+        "import json;"
+        "from gateway import config;"
+        f"config.settings = config.from_command_line({flags!r});"
+        "from gateway.executor import actions, prompts;"
+        "examples = [line.strip() for line in prompts.NO_ACTION_EXAMPLE.splitlines() if line.strip()];"
+        "parsed = [actions.parse_action(line)['action'] for line in examples if actions.is_command(line)];"
+        "print(json.dumps({'note': prompts.NO_ACTION_NOTE, 'examples': examples, 'parsed': parsed}))"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    result = json.loads(run.stdout)
+    assert "tool calls" in result["note"]
+    assert len(result["examples"]) == len(result["parsed"])
+    assert set(result["parsed"]) == expected_commands
+    for line in result["examples"]:
+        assert line in result["note"]
+
+
+@pytest.mark.parametrize(
+    "reply, expected_json_command",
+    [
+        ('type "Quiz\\nquestion 1 of 5"', "type_json"),
+        ('click 500 125 Body\nappend "\\neggs\\nbread"', "append_json"),
+        ('`append "\\neggs\\nbread"`', "append_json"),
+        ('type first line\nappend "\\nsecond line"', "append_json"),
+    ],
+)
+def test_final_plain_text_command_without_trailing_newline_rejects_json_string(
+    reply: str, expected_json_command: str
+) -> None:
+    """A final plain type or append line without a trailing newline used to bypass the JSON string guard."""
+
+    async def collect(stream_reply: str) -> list[tuple[dict[str, object], str]]:
+        runner = Executor(
+            "http://unused/v1", "test", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+        )
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            yield stream_reply
+
+        runner.deltas = deltas
+        runner.step_text = AsyncMock(return_value="step")
+        return [
+            parsed_action
+            async for parsed_action in runner.ask_model(
+                None, "task", [], "", b"screenshot"
+            )
+        ]
+
+    without_newline = asyncio.run(collect(reply))
+    with_newline = asyncio.run(collect(reply + "\n"))
+    assert without_newline == with_newline
+    final_action, _ = without_newline[-1]
+    assert final_action["action"] == "unreadable"
+    message = str(final_action.get("message", ""))
+    assert expected_json_command in message and "literal" in message.lower()
+
+
+@pytest.mark.parametrize(
+    "command, literal_text",
+    [
+        ("type", '"quoted" C:\\notes'),
+        ("append", '"\\\\neggs\\\\nbread"'),
+    ],
+)
+def test_final_plain_text_command_without_trailing_newline_keeps_literal_quotes(
+    command: str, literal_text: str
+) -> None:
+    """Plain literal quotes and backslashes without a trailing newline must still be typed verbatim."""
+
+    async def collect() -> list[tuple[dict[str, object], str]]:
+        runner = Executor(
+            "http://unused/v1", "test", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+        )
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            yield f"{command} {literal_text}"
+
+        runner.deltas = deltas
+        runner.step_text = AsyncMock(return_value="step")
+        return [
+            parsed_action
+            async for parsed_action in runner.ask_model(
+                None, "task", [], "", b"screenshot"
+            )
+        ]
+
+    parsed_actions = asyncio.run(collect())
+    assert parsed_actions == [
+        ({"action": command, "text": literal_text}, f"{command} {literal_text}")
+    ]
+
+
+@pytest.mark.parametrize("command", ["type", "append"])
+def test_final_spaced_text_command_without_trailing_newline_keeps_stuck_detection(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Three spaces in a final type or append line without a trailing newline used to hide NO EFFECT feedback."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 40), (120, 120, 120)).save(buffer, "JPEG")
+    unchanged_frame = buffer.getvalue()
+    prompts: list[str] = []
+    events: list[dict[str, object]] = []
+    typed_payloads: list[str] = []
+
+    async def run() -> None:
+        page = AsyncMock()
+        page.url = "http://site/editor"
+        page.title.return_value = "Editor"
+        page.is_closed = Mock(return_value=False)
+        page.screenshot.return_value = unchanged_frame
+
+        async def emit(event: dict[str, object]) -> None:
+            events.append(event)
+
+        runner = Executor(
+            "http://unused/v1",
+            "test",
+            Tabs([page]),
+            emit,
+            AsyncMock(return_value=True),
+        )
+        runner.may_act.set()
+        runner.read_focus = Mock(return_value=None)
+        runner.laid_out = AsyncMock(return_value=None)
+        runner.read_page_lines = AsyncMock(return_value=None)
+        runner.moved_on = AsyncMock(return_value=False)
+
+        async def record_execute(action: dict[str, object]) -> None:
+            typed_payloads.append(str(action["text"]))
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            yield f"{command} col1   col2"
+
+        runner.execute = record_execute
+        runner.deltas = deltas
+        await runner.run("Type into the editor")
+
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    patch_all(monkeypatch, "executor", "DESKTOP", False)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 6)
+    asyncio.run(run())
+
+    assert typed_payloads == ["col1   col2"] * 3
+    assert len(prompts) == 3
+    assert f"{command} col1 col2   NO EFFECT" in prompts[1]
+    assert events[-1]["type"] == "done" and events[-1]["status"] == "stuck"

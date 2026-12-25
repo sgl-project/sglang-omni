@@ -5,7 +5,6 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -14,6 +13,7 @@ import (
 )
 
 const (
+	sessionMenuResult       = "result"
 	sessionMenuLanguage     = "language"
 	sessionMenuCardThinking = "card-thinking"
 	sessionMenuPillThinking = "pill-thinking"
@@ -224,7 +224,26 @@ func sameThinking(first, second *llm.Thinking) bool {
 	return first == second || first != nil && second != nil && *first == *second
 }
 
+func resultMenu(card *sessionCardViewState) sessionMenuViewState {
+	options := []sessionMenuOption{{Label: i18n.T("Save as note")}, {Label: i18n.T("Add a word to Dictionary…")}}
+	if card.CanThink {
+		options = append(options, sessionMenuOption{Label: i18n.T("Thinking level")})
+	}
+	if card.CanTask {
+		options = append(options, sessionMenuOption{Label: i18n.T("Hand to DeepSeek Harness")})
+	}
+	options = append(options, sessionMenuOption{Label: i18n.T("Reset position")})
+	return sessionMenuViewState{Kind: sessionMenuResult, Label: i18n.T("More"), Options: options, SelectedIndex: -1}
+}
+func (a *app) toggleResultMenu() {
+	open := !(a.answer.ui.langOpen && a.answer.ui.resultMenu)
+	a.answer.ui.langOpen, a.answer.ui.resultMenu = open, open
+	a.answer.ui.thinkMenu, a.answer.ui.pillMenu = false, false
+	a.syncLangMenu()
+}
+
 func (a *app) toggleThinkMenu() {
+	a.answer.ui.resultMenu = false
 	a.answer.ui.langOpen = !(a.answer.ui.langOpen && a.answer.ui.thinkMenu)
 	a.answer.ui.thinkMenu, a.answer.ui.pillMenu = a.answer.ui.langOpen, false
 	a.syncLangMenu()
@@ -236,28 +255,42 @@ func (a *app) togglePillThinkMenu() {
 	a.syncLangMenu()
 }
 
+// togglePillLangMenu opens the languages at the recording's bar.
+func (a *app) togglePillLangMenu() {
+	open := !(a.answer.ui.langOpen && a.answer.ui.pillMenu)
+	a.answer.ui.langOpen, a.answer.ui.pillMenu = open, open
+	a.answer.ui.thinkMenu, a.answer.ui.resultMenu = false, false
+	a.syncLangMenu()
+}
+
 func (a *app) toggleLangMenu() {
-	a.answer.ui.langOpen = !a.answer.ui.langOpen || a.answer.ui.thinkMenu
+	if a.answer.ui.resultMenu {
+		a.answer.ui.resultMenu, a.answer.ui.langOpen = false, false
+	}
+	a.answer.ui.langOpen = !a.answer.ui.langOpen || a.answer.ui.thinkMenu || a.answer.ui.pillMenu
 	a.answer.ui.thinkMenu, a.answer.ui.pillMenu = false, false
 	a.syncLangMenu()
 }
 
 func (a *app) closeLangMenu() {
 	if a.answer.ui.langOpen {
+		a.answer.ui.resultMenu = false
 		a.answer.ui.langOpen, a.answer.ui.thinkMenu, a.answer.ui.pillMenu = false, false, false
 		a.syncLangMenu()
 	}
 }
 
-// chooseLanguage translates the card's text into code, and keeps code as
-// Translate's target, so the next translation goes between it and the
-// main language (Wall 101). The main language itself stays out: as the
-// target it would leave nothing to translate text in it into.
+// chooseLanguage translates the card's text into code; from the
+// recording's bar it is what the words being said go into. It holds for
+// this text only: the next translation starts from the settings' target.
 func (a *app) chooseLanguage(code string) {
+	pill := a.answer.ui.pillMenu
 	a.closeLangMenu()
-	main := session.MainLanguage(a.prefs, i18n.Locale())
-	if a.answer.kind == store.KindTranslate && a.prefs.Features.Translate.Target != code && lang.Canonical(code) != lang.Canonical(main) {
-		a.updateSettings(func(s *settings.Settings) { s.Features.Translate.Target = code })
+	if pill && (a.mgr == nil || !a.mgr.Retarget(a.sess.ID, code)) {
+		return // the recording ended meanwhile
+	}
+	if pill {
+		return
 	}
 	current := a.answer.lang
 	if a.answer.redo != "" {
@@ -304,6 +337,8 @@ func (a *app) sessionMenuProjectionInput() (sessionMenuProjectionInput, settings
 		return input, provider
 	}
 	switch {
+	case a.answer.ui.pillMenu && !a.answer.ui.thinkMenu:
+		input.Kind, input.CurrentLanguage = sessionMenuLanguage, a.sess.TargetLanguage
 	case a.answer.ui.pillMenu:
 		input.Kind, input.CurrentThinking = sessionMenuPillThinking, a.sess.Thinking
 		provider, _ = a.llmService(a.sess.LLM.ID)
@@ -332,6 +367,11 @@ func sessionMenuKeyFor(input sessionMenuProjectionInput, provider settings.Provi
 
 func (a *app) refreshSessionMenuProjection(projection *sessionOverlayProjection, next *sessionOverlayViewState, locale string) {
 	if !a.answer.ui.langOpen {
+		return
+	}
+	if a.answer.ui.resultMenu && next.Card != nil {
+		menu := resultMenu(next.Card)
+		next.Menu = &menu
 		return
 	}
 	input, provider := a.sessionMenuProjectionInput()

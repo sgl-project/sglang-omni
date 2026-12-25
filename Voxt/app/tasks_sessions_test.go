@@ -69,7 +69,7 @@ func TestTaskSessionRoundTrip(t *testing.T) {
 		t.Fatalf("return to task: %+v", v.Card)
 	}
 	a.panelFold()
-	a.setTasksOn(false)
+	setTasksOn(a, false)
 	if chips := a.boxViewState().Sessions; len(chips) != 1 || chips[0].Task || !chips[0].Current {
 		t.Fatalf("unexpected chips with tasks disabled: %+v", chips)
 	}
@@ -119,11 +119,14 @@ func TestSessionSwitchKeepsTheCardSize(t *testing.T) {
 	a.resizeTaskCard(cardEdgeRight|cardEdgeBottom, 80, 40)
 	a.endTaskResize()
 	a.switchSession(a.slot)
-	if boxW, boxH := a.boxFace(); boxW != w+80 || boxH != h+40 {
-		t.Fatalf("after the task card grew by 80×40 from %d×%d: the Rewrite card %d×%d", w, h, boxW, boxH)
+	// The Ask card is as high as its content: only the width carries over.
+	if boxW, _ := a.boxFace(); boxW != w+80 {
+		t.Fatalf("after the task card grew by 80 from %d wide: the Ask card is %d wide", w, boxW)
 	}
 	a.switchTaskSession(item.id)
-	same("a resized task")
+	if pw, ph := a.panelFace(); pw != w+80 || ph != h+40 {
+		t.Fatalf("the resized task card %d×%d, want %d×%d", pw, ph, w+80, h+40)
+	}
 	if got := a.prefs.Features.CardFrames["task"]; got != own {
 		t.Fatalf("the task card's own saved size %v, want %v", got, own)
 	}

@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -251,6 +252,53 @@ def test_the_rest_never_goes_into_another_field(
 
     pieces = ["click 500 125 Body\n", "type " + FIRST, REST + "\nkey Tab\n"]
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
+
+
+@pytest.mark.parametrize("move_to", [None, "inside", "outside"])
+def test_typing_stays_in_the_original_field_in_a_frame(
+    monkeypatch: pytest.MonkeyPatch, move_to: Literal["inside", "outside"] | None
+) -> None:
+    """The rest of a message went to a different field when the first was in a frame."""
+    on_input = (
+        "oninput='this.nextElementSibling.focus()'" if move_to == "inside" else ""
+    )
+    content = f"""<iframe sandbox="allow-scripts" style="width:100%;height:300px"
+srcdoc="<textarea {on_input} style='width:100%;height:200px'></textarea><input value=Keep>"></iframe>
+<input value=Keep>"""
+    prefix = ""
+
+    async def between(page: Page, runner: Executor) -> None:
+        nonlocal prefix
+        frame = page.frames[1]
+        prefix = await frame.input_value("textarea")
+        assert prefix and FIRST.startswith(prefix)
+        if move_to == "inside":
+            assert await frame.evaluate("document.activeElement.matches('input')")
+        elif move_to == "outside":
+            await page.focus("input")
+        else:
+            pass
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        frame = page.frames[1]
+        assert await frame.input_value("input") == "Keep"
+        assert await page.input_value("input") == "Keep"
+        assert await frame.input_value("textarea") == (
+            prefix if move_to else FIRST + REST
+        )
+        assert ("the rest of the text was not typed" in texts[1]) == bool(move_to)
+        assert ("key Tab" in texts[1]) == (not move_to)
+        assert any(event.get("status") == "skipped" for event in events) == bool(
+            move_to
+        )
+
+    pieces = ["click 500 125 Body\n", 'type_json "' + FIRST, REST + '"\nkey Tab\n']
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check, content)
 
 
 def test_a_stop_ends_the_typing(monkeypatch: pytest.MonkeyPatch) -> None:

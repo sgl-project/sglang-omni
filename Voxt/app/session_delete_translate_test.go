@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -15,7 +15,7 @@ func TestDeleteSessionReturnsToSavedTranslation(t *testing.T) {
 			chat := &fakeChat{texts: []string{"one", "Good morning.", "Greeting", "Greeting", "Greeting"}}
 			a, tr, path := rewriteSelecting(t, chat, chatA, "summarize")
 			sessionsOn(a)
-			a.setFeatureShowCard(hotkey.Translate, true)
+			a.updateSettings(func(s *settings.Settings) { s.Features.Translate.ShowCard = true })
 			selectNow(t, path, "")
 			startSaying(a, tr, "translate/0", textEditApp, "早上好")
 			tap(a, "translate/0", textEditApp)
@@ -28,7 +28,7 @@ func TestDeleteSessionReturnsToSavedTranslation(t *testing.T) {
 			translated := a.slot
 			rewriteSaid(t, a, tr, slackApp, "draft", "Greeting")
 			if name == "disabled_after_creation" {
-				a.setFeatureShowCard(hotkey.Translate, false)
+				a.updateSettings(func(s *settings.Settings) { s.Features.Translate.ShowCard = false })
 			}
 			if a.slot == translated || len(a.slots) != 3 || chipLine(a) == "" {
 				t.Fatalf("expected a third session with controls, got %q", chipLine(a))

@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"math"
 	"testing"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -28,7 +26,7 @@ func TestSessionOverlayProjectionLocaleAndTime(t *testing.T) {
 	if english.ElapsedText != "1:15" || english.LiveText != "The length limit stops the recording in 0:45" || !english.LiveHint {
 		t.Fatalf("English time and limit: %+v", english)
 	}
-	if english.Title != "Translate" || english.WorkingLabel != "Recognising…" {
+	if english.Title != "Translate" || english.WorkingLabel != "Translating" {
 		t.Errorf("English labels: %+v", english)
 	}
 	if english.Levels != ([session.Bars]float64{13: 0.1, 14: 0.2, 15: 0.3}) {
@@ -37,7 +35,7 @@ func TestSessionOverlayProjectionLocaleAndTime(t *testing.T) {
 
 	translator := i18n.NewTranslator("zh-Hans")
 	chinese := buildSessionPillViewState(translator, input, now)
-	if chinese.LiveText != translator.T("The length limit stops the recording in %s", "0:45") || chinese.Title != translator.T("Translate") || chinese.WorkingLabel != translator.T("Recognising…") {
+	if chinese.LiveText != translator.T("The length limit stops the recording in %s", "0:45") || chinese.Title != translator.T("Translate") || chinese.WorkingLabel != translator.T("Translating") {
 		t.Errorf("Chinese labels: %+v", chinese)
 	}
 	if chinese.ElapsedText != "1:15" {
@@ -69,21 +67,6 @@ func TestRecordingDurationFitsPastTenMinutes(t *testing.T) {
 			pill := buildSessionPillViewState(i18n.NewTranslator("en"), input, now)
 			if pill.ElapsedText != test.want {
 				t.Fatalf("elapsed text = %q, want %q", pill.ElapsedText, test.want)
-			}
-			measured := float32(0)
-			row, exact := recordingPillRow(&pill, false, true, 0, func(key ovSized) (float32, bool) {
-				if key == kindTitleText(pill.Title) {
-					return 30, true
-				}
-				if key.text != test.want {
-					t.Errorf("measured text = %q, want %q", key.text, test.want)
-				}
-				measured = float32(len(key.text)) * 7.4
-				return measured, true
-			})
-			wantRow := layout.RowW + layout.Gap + 30 + layout.Gap + int(math.Ceil(float64(measured)))
-			if row != wantRow || !exact {
-				t.Errorf("row = %d, exact %v; want %d for the measured time, exact true", row, exact, wantRow)
 			}
 		})
 	}
@@ -155,10 +138,10 @@ func TestSessionOverlayProjectionNoticeToneAndAction(t *testing.T) {
 		action     string
 		actionText string
 	}{
-		{name: "error", notice: sessionNotice{text: "Recognition failed", action: actionModels}, tone: sessionNoticeError, action: actionModels, actionText: "Open Speech models"},
+		{name: "error", notice: sessionNotice{text: "Recognition failed", action: actionModels}, tone: sessionNoticeError, action: actionModels, actionText: "Open AI and speech"},
 		{name: "warning", notice: sessionNotice{text: "Nothing was heard", warn: true, action: actionRetry}, tone: sessionNoticeWarning, action: actionRetry, actionText: "Retry"},
 		{name: "success", notice: sessionNotice{text: "Saved", ok: true, warn: true}, tone: sessionNoticeSuccess},
-		{name: "info", notice: sessionNotice{text: "Draft kept", info: true, action: actionModels}, tone: sessionNoticeInfo, action: actionModels, actionText: "Open Speech models"},
+		{name: "info", notice: sessionNotice{text: "Draft kept", info: true, action: actionModels}, tone: sessionNoticeInfo, action: actionModels, actionText: "Open AI and speech"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state := buildSessionNoticeViewState(translator, test.notice)

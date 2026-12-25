@@ -46,6 +46,7 @@ from gateway.executor.requests import (
     executor_headers,
     line_body,
     screen_upload,
+    sse_lines,
     sse_payload,
     with_reasoning,
 )
@@ -241,6 +242,13 @@ class ModelCalls:
             if self.messages[-1]["role"] == "assistant":
                 # The outcome of the previous calls, so a failed action is visible to the model.
                 self.messages.append({"role": "tool", "content": outcome or "done"})
+            elif self.messages[-1]["role"] == "user" and isinstance(
+                self.messages[-1]["content"], list
+            ):
+                # note (Yanyadua): Retrying a reply lost before its first call must not cost another turn of history.
+                self.messages.pop()
+            else:
+                pass
         self.messages[1]["content"] = task
         self.messages.append(
             {
@@ -299,7 +307,7 @@ class ModelCalls:
             ) as reply,
         ):
             reply.raise_for_status()
-            async for raw in reply.aiter_lines():
+            async for raw in sse_lines(reply):
                 payload = sse_payload(raw)
                 if not payload:
                     continue
@@ -720,7 +728,7 @@ class ModelCalls:
             ) as reply,
         ):
             reply.raise_for_status()
-            async for raw in reply.aiter_lines():
+            async for raw in sse_lines(reply):
                 for content in self.read_chunk(raw):
                     yield content
 
@@ -803,15 +811,17 @@ class ModelCalls:
         return action, "\n".join(" ".join(line.split()) for line in lines).strip()
 
     def read_line(self, line: str) -> tuple[dict, str]:
-        action = self.read_action(line)
         kind = line.strip().strip("`").strip().partition(" ")[0]
-        if kind in ("type_json", "append_json"):
+        if kind in ("type", "append"):
+            return self.read_text([line])
+        elif kind in ("type_json", "append_json"):
+            action = self.read_action(line)
             if action["action"] != "unreadable":
                 return action, text_line(kind, action["text"])
             else:
                 return action, " ".join(line.split())
         else:
-            return action, line.strip()
+            return self.read_action(line), line.strip()
 
     def read_action(self, line: str) -> dict:
         try:

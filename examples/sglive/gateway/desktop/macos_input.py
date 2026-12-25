@@ -11,6 +11,7 @@ from typing import Protocol
 
 import AppKit
 import Quartz as Q
+from gateway.config import settings
 from gateway.desktop.macos_keyboard_layout import characters_with_command
 from gateway.executor.actions import split_shortcut
 from playwright.async_api import Error as PlaywrightError
@@ -378,7 +379,13 @@ class InputMonitor:
         existing = {tap.eventTapID for tap in current}
         self.tap = Q.CGEventTapCreate(
             Q.kCGSessionEventTap,
-            Q.kCGHeadInsertEventTap,
+            # Voxt's tap swallows the shortcuts to Voxt, SGLive's own among them. At the tail they do not arrive here, so
+            # they do not count as the user taking over. Voxt passes on an Esc that it swallows.
+            (
+                Q.kCGTailAppendEventTap
+                if settings.supervised
+                else Q.kCGHeadInsertEventTap
+            ),
             Q.kCGEventTapOptionListenOnly,
             EVENT_MASK,
             self.receive,

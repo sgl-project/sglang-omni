@@ -23,10 +23,10 @@
             "key_status": "neutral",
             "test": {
               "state": "success",
-              "text": "412 ms",
-              "long_text": "Connection OK · 412 ms",
-              "tooltip": "412 ms",
-              "long_tooltip": "Connection OK · 412 ms"
+              "text": "Replied in 0.4 s",
+              "long_text": "Connected, replied in 0.4 s",
+              "tooltip": "Replied in 0.4 s",
+              "long_tooltip": "Connected, replied in 0.4 s"
             }
           }
         ]

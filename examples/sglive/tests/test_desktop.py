@@ -17,7 +17,7 @@ from array import array
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 import httpx
 
@@ -36,7 +36,7 @@ from gateway.executor import tabs
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.server import local_client, own_page
-from gateway.session import bar_control
+from gateway.session import bar_control, failures
 from gateway.session import options as session_options
 from gateway.session import routing
 from gateway.session.gateway import Gateway
@@ -72,6 +72,9 @@ class Desktop:
 
     def security_switch(self, target, action, hits, controls, entry) -> None:
         return None
+
+    def leave_system_prompts(self) -> None:
+        pass
 
     def foreground(self) -> int:
         return self.window
@@ -135,6 +138,15 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_system_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real dialog of the Mac that runs the tests must not change them; test_system_prompts.py has pretend ones."""
+    if sys.platform == "darwin":
+        monkeypatch.setattr(
+            macos.DesktopPage, "leave_system_prompts", lambda page: None
+        )
+
+
+@pytest.fixture(autouse=True)
 def us_layout(monkeypatch: pytest.MonkeyPatch) -> None:
     """A shortcut with Command depends on the keyboard layout in use, which may differ on the Mac that runs the tests."""
     if sys.platform == "darwin":
@@ -165,6 +177,9 @@ def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
         ("确认。", True),
         ("Confirm!", True),
         ("确认发送。", True),
+        ("確認。", True),
+        ("確認發送。", True),
+        ("不確認", False),
         ("好的。", True),
         ("OK.", True),
         ("Yes, send it.", True),
@@ -381,8 +396,9 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
         ("Enter+Tab", True),
         ("Command+Backspace+Tab", True),
         ("Command+Option+Escape+Tab", True),
+        # The focus of this desktop is outside a text field.
+        ("Backspace", True),
         # Ordinary editing, navigation and zoom shortcuts must not ask.
-        ("Backspace", False),
         ("Option+Backspace", False),
         ("Alt+Backspace", False),
         ("Control+Backspace", False),
@@ -1818,7 +1834,11 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
         for format_id, handle in clipboard.items():
             during_paste[format_id] = bytes(allocations[handle])
 
+    async def allow_focus() -> tuple[int, tuple[int, ...]]:
+        return 1, (42, 1)
+
     desktop_keyboard = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(desktop_keyboard, "check_focus", allow_focus)
     monkeypatch.setattr(desktop_keyboard, "press", fake_press)
 
     asyncio.run(desktop_keyboard.type("dictated"))
@@ -1953,7 +1973,11 @@ def test_windows_type_restores_only_its_own_clipboard(
             clipboard[windows_desktop.UNICODE_TEXT] = handle
             sequence += 1
 
+    async def allow_focus() -> tuple[int, tuple[int, ...]]:
+        return 1, (42, 1)
+
     desktop_keyboard = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(desktop_keyboard, "check_focus", allow_focus)
     monkeypatch.setattr(desktop_keyboard, "press", fake_press)
 
     asyncio.run(desktop_keyboard.type("dictated"))
@@ -1962,6 +1986,112 @@ def test_windows_type_restores_only_its_own_clipboard(
     assert bytes(allocations[clipboard[windows_desktop.UNICODE_TEXT]]) == expected_bytes
     assert user32.EmptyClipboard.call_count == (1 if changed else 2)
     assert user32.CloseClipboard.call_count == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize(
+    "new_copy, owned_sequence",
+    [
+        pytest.param(False, 15, id="unchanged"),
+        pytest.param(True, 15, id="changed-before-paste"),
+        pytest.param(True, 0, id="changed-from-zero-sequence"),
+    ],
+)
+def test_windows_type_keeps_clipboard_checked_before_paste(
+    monkeypatch: pytest.MonkeyPatch, new_copy: bool, owned_sequence: int
+) -> None:
+    """A copy during the final Windows focus check must not be pasted or overwritten."""
+    previous_bytes = "copied by the user".encode("utf-16-le") + b"\x00\x00"
+    external_bytes = "copied before paste".encode("utf-16-le") + b"\x00\x00"
+    allocations: dict[int, bytearray] = {1: bytearray(previous_bytes)}
+    clipboard: dict[int, int] = {windows_desktop.UNICODE_TEXT: 1}
+    next_handle = 2
+    sequence = owned_sequence
+    focus_calls = 0
+
+    def global_alloc(flags: int, size: int) -> int:
+        nonlocal next_handle
+        handle = next_handle
+        next_handle += 1
+        allocations[handle] = bytearray(size)
+        return handle
+
+    def fake_memmove(destination: int, source: bytes, size: int) -> None:
+        allocations[destination][:size] = source[:size]
+
+    def fake_wstring_at(handle: int) -> str:
+        return bytes(allocations[handle]).decode("utf-16-le").rstrip("\x00")
+
+    def empty_clipboard() -> int:
+        clipboard.clear()
+        return 1
+
+    def set_clipboard_data(format_id: int, handle: int) -> int:
+        clipboard[format_id] = handle
+        return handle
+
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.side_effect = lambda format_id: clipboard.get(format_id, 0)
+    user32.EmptyClipboard.side_effect = empty_clipboard
+    user32.SetClipboardData.side_effect = set_clipboard_data
+    user32.CloseClipboard.return_value = 1
+    user32.RegisterClipboardFormatW.return_value = 0
+    user32.GetClipboardSequenceNumber.side_effect = lambda: sequence
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.side_effect = global_alloc
+    kernel32.GlobalLock.side_effect = lambda handle: handle
+    kernel32.GlobalUnlock.return_value = 0
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", fake_memmove)
+    monkeypatch.setattr(windows_desktop.ctypes, "wstring_at", fake_wstring_at)
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    pasted: list[tuple[str, str]] = []
+
+    async def fake_check_focus() -> tuple[int, tuple[int, ...]]:
+        nonlocal focus_calls, next_handle, sequence
+        focus_calls += 1
+        if new_copy and focus_calls == 2:
+            handle = next_handle
+            next_handle += 1
+            allocations[handle] = bytearray(external_bytes)
+            clipboard.clear()
+            clipboard[windows_desktop.UNICODE_TEXT] = handle
+            sequence += 1
+        else:
+            pass
+        return 1, (42, 1)
+
+    async def fake_press(combo: str) -> None:
+        pasted.append((combo, fake_wstring_at(clipboard[windows_desktop.UNICODE_TEXT])))
+
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(desktop_keyboard, "check_focus", fake_check_focus)
+    monkeypatch.setattr(desktop_keyboard, "press", fake_press)
+
+    if new_copy:
+        with pytest.raises(PlaywrightError, match="Clipboard changed before paste"):
+            asyncio.run(desktop_keyboard.type("dictated"))
+        assert pasted == []
+        assert (
+            bytes(allocations[clipboard[windows_desktop.UNICODE_TEXT]])
+            == external_bytes
+        )
+        assert user32.EmptyClipboard.call_count == 1
+        assert user32.CloseClipboard.call_count == 1
+    else:
+        asyncio.run(desktop_keyboard.type("dictated"))
+        assert pasted == [("control+v", "dictated")]
+        assert (
+            bytes(allocations[clipboard[windows_desktop.UNICODE_TEXT]])
+            == previous_bytes
+        )
+        assert user32.EmptyClipboard.call_count == 2
+        assert user32.CloseClipboard.call_count == 2
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
@@ -1999,8 +2129,12 @@ def test_windows_type_waits_before_restoring_clipboard_on_cancel(
     )
     monkeypatch.setattr(windows_desktop.asyncio, "sleep", fake_sleep)
 
+    async def allow_focus() -> tuple[int, tuple[int, ...]]:
+        return 1, (42, 1)
+
     async def run() -> None:
         desktop_keyboard = windows_desktop.DesktopKeyboard()
+        monkeypatch.setattr(desktop_keyboard, "check_focus", allow_focus)
         task = asyncio.create_task(desktop_keyboard.type("dictated"))
         if cancelled:
             await in_settle.wait()
@@ -2128,6 +2262,466 @@ def test_windows_controls_report_cached_toggle_and_selection_states(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_focused_target_reads_cached_editability_and_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Focused UIA reads batch properties into one cache request and retry once on transient COM errors."""
+    automation = Mock()
+    cached_properties: set[int] = set()
+    automation.CreateCacheRequest.return_value.AddProperty.side_effect = (
+        cached_properties.add
+    )
+    monkeypatch.setattr(
+        uia.comtypes.client, "CreateObject", Mock(return_value=automation)
+    )
+    monkeypatch.setattr(uia, "STATE", {})
+
+    values: dict[int, bool] = {
+        uia.UIA.UIA_IsEnabledPropertyId: True,
+        uia.UIA.UIA_IsPasswordPropertyId: False,
+        uia.UIA.UIA_IsValuePatternAvailablePropertyId: True,
+        uia.UIA.UIA_ValueIsReadOnlyPropertyId: True,
+    }
+    element = Mock(CachedControlType=uia.UIA.UIA_EditControlTypeId)
+    element.GetRuntimeId.return_value = [42, 7]
+
+    def cached(property_id: int, ignore_default: bool) -> bool | Mock:
+        assert property_id in cached_properties
+        return values.get(property_id, Mock() if ignore_default else False)
+
+    element.GetCachedPropertyValueEx.side_effect = cached
+    automation.GetFocusedElementBuildCache.side_effect = [
+        OSError("transient COM timeout"),
+        element,
+    ]
+
+    target = uia.focused_target()
+    assert target == {
+        "control_type": uia.UIA.UIA_EditControlTypeId,
+        "enabled": True,
+        "password": False,
+        "has_value": True,
+        "read_only": True,
+        "has_text_edit": False,
+        "runtime_id": (42, 7),
+    }
+    assert not uia.accepts_text(target)
+    assert automation.GetFocusedElementBuildCache.call_count == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+@pytest.mark.parametrize(
+    "target, expected_error",
+    [
+        pytest.param(None, "No focused text target", id="no-focus"),
+        pytest.param(
+            {
+                "control_type": "Edit",
+                "enabled": True,
+                "password": True,
+                "has_value": True,
+                "read_only": False,
+                "has_text_edit": False,
+                "runtime_id": (42, 1),
+            },
+            "Secure input",
+            id="password-field",
+        ),
+        pytest.param(
+            {
+                "control_type": "Button",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": False,
+                "runtime_id": (42, 2),
+            },
+            "focus",
+            id="button",
+        ),
+        pytest.param(
+            {
+                "control_type": "CheckBox",
+                "enabled": True,
+                "password": False,
+                "has_value": True,
+                "read_only": False,
+                "has_text_edit": False,
+                "runtime_id": (42, 3),
+            },
+            "focus",
+            id="checkbox-with-value-pattern",
+        ),
+        pytest.param(
+            {
+                "control_type": "ListItem",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": False,
+                "runtime_id": (42, 4),
+            },
+            "focus",
+            id="select-list-item",
+        ),
+        pytest.param(
+            {
+                "control_type": "List",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": False,
+                "runtime_id": (42, 5),
+            },
+            "focus",
+            id="list",
+        ),
+        pytest.param(
+            {
+                "control_type": "Tree",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": False,
+                "runtime_id": (42, 6),
+            },
+            "focus",
+            id="tree",
+        ),
+        pytest.param(
+            {
+                "control_type": "Edit",
+                "enabled": True,
+                "password": False,
+                "has_value": True,
+                "read_only": True,
+                "has_text_edit": True,
+                "runtime_id": (42, 7),
+            },
+            "focus",
+            id="readonly-edit-with-text-edit",
+        ),
+        pytest.param(
+            {
+                "control_type": "Edit",
+                "enabled": False,
+                "password": False,
+                "has_value": True,
+                "read_only": False,
+                "has_text_edit": False,
+                "runtime_id": (42, 8),
+            },
+            "focus",
+            id="disabled-edit",
+        ),
+        pytest.param(
+            {
+                "control_type": "ComboBox",
+                "enabled": True,
+                "password": False,
+                "has_value": True,
+                "read_only": True,
+                "has_text_edit": False,
+                "runtime_id": (42, 9),
+            },
+            "focus",
+            id="readonly-combobox",
+        ),
+        pytest.param(
+            {
+                "control_type": "Document",
+                "enabled": True,
+                "password": False,
+                "has_value": True,
+                "read_only": True,
+                "has_text_edit": True,
+                "runtime_id": (42, 10),
+            },
+            "focus",
+            id="readonly-web-document",
+        ),
+        pytest.param(
+            {
+                "control_type": "Edit",
+                "enabled": True,
+                "password": False,
+                "has_value": True,
+                "read_only": False,
+                "has_text_edit": False,
+                "runtime_id": (42, 11),
+            },
+            None,
+            id="editable-edit",
+        ),
+        pytest.param(
+            {
+                "control_type": "Document",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": True,
+                "runtime_id": (42, 12),
+            },
+            None,
+            id="editable-document",
+        ),
+        pytest.param(
+            {
+                "control_type": "ComboBox",
+                "enabled": True,
+                "password": False,
+                "has_value": True,
+                "read_only": False,
+                "has_text_edit": True,
+                "runtime_id": (42, 13),
+            },
+            None,
+            id="editable-combobox",
+        ),
+        pytest.param(
+            {
+                "control_type": "Pane",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": False,
+                "runtime_id": (42, 14),
+            },
+            None,
+            id="custom-pane",
+        ),
+        pytest.param(
+            {
+                "control_type": "DataItem",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": False,
+                "runtime_id": (42, 15),
+            },
+            None,
+            id="spreadsheet-cell",
+        ),
+        pytest.param(
+            {
+                "control_type": "Image",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": False,
+                "runtime_id": (42, 16),
+            },
+            None,
+            id="html-canvas",
+        ),
+        pytest.param(
+            {
+                "control_type": "Text",
+                "enabled": True,
+                "password": False,
+                "has_value": False,
+                "read_only": None,
+                "has_text_edit": False,
+                "runtime_id": (42, 17),
+            },
+            None,
+            id="calculator-display",
+        ),
+    ],
+)
+def test_windows_type_checks_focused_control(
+    monkeypatch: pytest.MonkeyPatch,
+    target: dict | None,
+    expected_error: str | None,
+) -> None:
+    """Windows typing refuses non-editable or password controls before touching the clipboard."""
+    resolved = None
+    if target is not None:
+        resolved = {
+            **target,
+            "control_type": getattr(
+                uia.UIA, f"UIA_{target['control_type']}ControlTypeId"
+            ),
+        }
+    fake_uia = Mock(
+        THREAD=None,
+        focused_target=Mock(return_value=resolved),
+        accepts_text=uia.accepts_text,
+    )
+    monkeypatch.setitem(sys.modules, "gateway.desktop.uia", fake_uia)
+    monkeypatch.setattr(gateway.desktop, "uia", fake_uia, raising=False)
+
+    swap = Mock(return_value="previous")
+    press = Mock()
+
+    async def fake_press(combo: str) -> None:
+        press(combo)
+
+    monkeypatch.setattr(windows_desktop, "swap_clipboard", swap)
+    monkeypatch.setattr(windows_desktop.user32, "GetForegroundWindow", lambda: 100)
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetClipboardSequenceNumber", lambda: 77
+    )
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    kb = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(kb, "press", fake_press)
+
+    if expected_error is None:
+        asyncio.run(kb.type("probe"))
+        assert swap.call_count == 2
+        press.assert_called_once_with("control+v")
+    else:
+        with pytest.raises(PlaywrightError, match=expected_error):
+            asyncio.run(kb.type("probe"))
+        swap.assert_not_called()
+        press.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+@pytest.mark.parametrize(
+    "windows_seq, runtime_ids",
+    [
+        pytest.param([100, 200], [(42, 1), (42, 1)], id="foreground-window-changed"),
+        pytest.param([100, 100], [(42, 1), (42, 2)], id="focused-control-changed"),
+    ],
+)
+def test_windows_type_aborts_when_focus_changes_before_paste(
+    monkeypatch: pytest.MonkeyPatch,
+    windows_seq: list[int],
+    runtime_ids: list[tuple[int, int]],
+) -> None:
+    """If focus moves while preparing the clipboard, paste is skipped and the clipboard is restored."""
+    targets = [
+        {
+            "control_type": uia.UIA.UIA_EditControlTypeId,
+            "enabled": True,
+            "password": False,
+            "has_value": True,
+            "read_only": False,
+            "has_text_edit": False,
+            "runtime_id": rid,
+        }
+        for rid in runtime_ids
+    ]
+    fake_uia = Mock(
+        THREAD=None,
+        focused_target=Mock(side_effect=targets),
+        accepts_text=uia.accepts_text,
+    )
+    monkeypatch.setitem(sys.modules, "gateway.desktop.uia", fake_uia)
+    monkeypatch.setattr(gateway.desktop, "uia", fake_uia, raising=False)
+
+    swap = Mock(side_effect=["original", None])
+    press = Mock()
+
+    async def fake_press(combo: str) -> None:
+        press(combo)
+
+    windows_iter = iter(windows_seq)
+    monkeypatch.setattr(windows_desktop, "swap_clipboard", swap)
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetForegroundWindow", lambda: next(windows_iter)
+    )
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetClipboardSequenceNumber", lambda: 88
+    )
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    kb = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(kb, "press", fake_press)
+
+    with pytest.raises(PlaywrightError, match="Text focus changed before paste"):
+        asyncio.run(kb.type("probe"))
+
+    press.assert_not_called()
+    assert swap.call_args_list == [
+        call("probe", exclude_from_history=True),
+        call("original", expected_sequence=88),
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_type_falls_back_when_uia_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A broken UIA provider falls back to pasting rather than blocking custom apps."""
+    fake_uia = Mock(
+        THREAD=None,
+        focused_target=Mock(side_effect=OSError("UIA unavailable")),
+        accepts_text=uia.accepts_text,
+    )
+    monkeypatch.setitem(sys.modules, "gateway.desktop.uia", fake_uia)
+    monkeypatch.setattr(gateway.desktop, "uia", fake_uia, raising=False)
+
+    swap = Mock(return_value="original")
+    press = Mock()
+
+    async def fake_press(combo: str) -> None:
+        press(combo)
+
+    monkeypatch.setattr(windows_desktop, "swap_clipboard", swap)
+    monkeypatch.setattr(windows_desktop.user32, "GetForegroundWindow", lambda: 100)
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetClipboardSequenceNumber", lambda: 55
+    )
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    kb = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(kb, "press", fake_press)
+
+    asyncio.run(kb.type("probe"))
+    assert swap.call_count == 2
+    press.assert_called_once_with("control+v")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_append_checks_focus_before_control_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Appending on Windows refuses non-editable focus before sending Control+End."""
+    import gateway.executor.browser as browser_mod
+
+    monkeypatch.setattr(browser_mod, "DESKTOP", True)
+    monkeypatch.setattr(browser_mod, "CLICK_MARK", False)
+
+    press = Mock()
+    type_mock = Mock()
+
+    async def reject_focus() -> tuple[int, tuple[int, ...]]:
+        raise PlaywrightError(
+            "No editable field has focus. Check the app and click the intended field before typing."
+        )
+
+    async def fake_press(combo: str) -> None:
+        press(combo)
+
+    async def fake_type(text: str) -> None:
+        type_mock(text)
+
+    fake_page = Mock()
+    fake_page.keyboard = types.SimpleNamespace(
+        check_focus=reject_focus, press=fake_press, type=fake_type
+    )
+    actions = browser_mod.BrowserActions.__new__(browser_mod.BrowserActions)
+    actions.page = fake_page
+
+    with pytest.raises(PlaywrightError, match="No editable field has focus"):
+        asyncio.run(actions.execute({"action": "append", "text": "more"}))
+
+    press.assert_not_called()
+    type_mock.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
 def test_windows_elements_retries_after_transient_uia_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2217,6 +2811,205 @@ def test_windows_pointer_tracks_the_last_successful_capture(
     assert controller.position == (400, 300)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows window enumeration")
+def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    titles = {
+        10: "Program Manager",
+        20: "Cloaked Chrome - Google Chrome",
+        30: "SGLive - Google Chrome",
+        40: "Installed web app",
+        50: "Chrome",
+        60: "Normal tab - Google Chrome",
+        70: "Calculator",
+    }
+    binaries = {
+        10: "explorer.exe",
+        20: "chrome.exe",
+        30: "chrome.exe",
+        40: "chrome.exe",
+        50: "explorer.exe",
+        60: "chrome.exe",
+        70: "ApplicationFrameHost.exe",
+    }
+
+    def enumerate_windows(collect, context: int) -> bool:
+        for window in titles:
+            assert collect(window, context)
+        return True
+
+    def get_process_id(window: int, process_id) -> None:
+        process_id._obj.value = window
+
+    def get_executable(process_id: int, flags: int, path, size) -> bool:
+        path.value = binaries[process_id]
+        return True
+
+    def get_cloak_state(window: int, attribute: int, value, byte_count: int) -> int:
+        assert attribute == windows_desktop.DWMWA_CLOAKED
+        assert byte_count == windows_desktop.ctypes.sizeof(
+            windows_desktop.wintypes.DWORD
+        )
+        value._obj.value = 2 if window == 20 else 0
+        return 0
+
+    monkeypatch.setattr(
+        windows_desktop,
+        "user32",
+        Mock(
+            EnumWindows=enumerate_windows,
+            GetShellWindow=Mock(return_value=10),
+            GetWindowLongW=Mock(return_value=0),
+            IsWindowVisible=Mock(return_value=True),
+            GetWindow=Mock(return_value=0),
+            GetAncestor=Mock(return_value=0),
+            GetWindowThreadProcessId=get_process_id,
+        ),
+    )
+    monkeypatch.setattr(
+        windows_desktop.dwmapi, "DwmGetWindowAttribute", get_cloak_state
+    )
+    monkeypatch.setattr(windows_desktop, "window_title", titles.__getitem__)
+    monkeypatch.setattr(windows_desktop.kernel32, "OpenProcess", lambda _, __, pid: pid)
+    monkeypatch.setattr(
+        windows_desktop.kernel32, "QueryFullProcessImageNameW", get_executable
+    )
+    monkeypatch.setattr(windows_desktop.kernel32, "CloseHandle", Mock())
+    monkeypatch.setattr(
+        windows_desktop,
+        "window_app_id",
+        {40: "Chrome._crx_pwa", 60: "Chrome"}.__getitem__,
+    )
+
+    assert windows_desktop.matching_windows("Chrome") == [60]
+    assert windows_desktop.matching_windows("calc") == [70]
+    assert windows_desktop.matching_windows("File Explorer") == [50]
+    titles.pop(60)
+    assert windows_desktop.matching_windows("Chrome") == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+@pytest.mark.parametrize("minimized", [False, True], ids=["behind", "minimized"])
+def test_windows_open_app_restores_an_existing_window(
+    monkeypatch: pytest.MonkeyPatch,
+    minimized: bool,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(page, "leave_system_prompts", Mock())
+    page.keyboard = AsyncMock()
+    page.foreground = Mock(side_effect=[10, 10, 42])
+    monkeypatch.setattr(
+        windows_desktop, "matching_windows", Mock(return_value=[42, 43])
+    )
+    monkeypatch.setattr(
+        windows_desktop.user32, "IsIconic", Mock(side_effect=[minimized, False])
+    )
+    restore, activate = Mock(), Mock()
+    monkeypatch.setattr(windows_desktop.user32, "ShowWindowAsync", restore)
+    monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
+
+    asyncio.run(page.open_app("Chrome"))
+
+    if minimized:
+        restore.assert_called_once_with(42, windows_desktop.SW_RESTORE)
+    else:
+        restore.assert_not_called()
+    activate.assert_called_once_with(42)
+    page.keyboard.press.assert_not_awaited()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+@pytest.mark.parametrize(
+    "activated", [True, False], ids=["retry-succeeds", "retry-denied"]
+)
+def test_windows_open_app_retries_before_falling_back_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+    activated: bool,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(page, "leave_system_prompts", Mock())
+    page.keyboard = AsyncMock()
+    page.keyboard.controller = MagicMock()
+    foreground_windows = [10] * 11 + [42] if activated else [10] * 20 + [20, 43, 43]
+    page.foreground = Mock(side_effect=foreground_windows)
+    monkeypatch.setattr(
+        windows_desktop, "matching_windows", Mock(side_effect=[[42], [42, 43]])
+    )
+    monkeypatch.setattr(windows_desktop.user32, "IsIconic", Mock(return_value=False))
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetAsyncKeyState", Mock(return_value=0)
+    )
+    activate = Mock(return_value=False)
+    monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
+
+    asyncio.run(page.open_app("Chrome"))
+
+    assert [call.args for call in activate.call_args_list] == [(42,), (42,)]
+    page.keyboard.controller.pressed.assert_called_once_with(
+        windows_desktop.keyboard.Key.alt
+    )
+    if activated:
+        page.keyboard.press.assert_not_awaited()
+        page.keyboard.type_keys.assert_not_awaited()
+    else:
+        assert [call.args[0] for call in page.keyboard.press.await_args_list] == [
+            "win",
+            "enter",
+        ]
+        page.keyboard.type_keys.assert_awaited_once_with("Chrome")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+def test_windows_open_app_falls_back_to_start_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    monkeypatch.setattr(page, "leave_system_prompts", Mock())
+    page.keyboard = AsyncMock()
+    page.foreground = Mock(side_effect=[10, 10, 20, 41, 43, 43])
+    monkeypatch.setattr(
+        windows_desktop, "matching_windows", Mock(side_effect=[[], [], [43]])
+    )
+    activate = Mock()
+    monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
+
+    asyncio.run(page.open_app("Chrome"))
+
+    activate.assert_not_called()
+    assert [call.args[0] for call in page.keyboard.press.await_args_list] == [
+        "win",
+        "enter",
+    ]
+    page.keyboard.type_keys.assert_awaited_once_with("Chrome")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
+def test_windows_open_app_stops_when_system_dialog_appears_during_activation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
+    page.foreground = Mock(return_value=10)
+    page.keyboard = AsyncMock()
+    page.keyboard.controller = MagicMock()
+    monkeypatch.setattr(windows_desktop, "matching_windows", Mock(return_value=[42]))
+    monkeypatch.setattr(windows_desktop.user32, "IsIconic", Mock(return_value=False))
+    activate = Mock(return_value=False)
+    monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
+
+    def check_system_prompts() -> None:
+        if activate.called:
+            raise PlaywrightError(windows_desktop.WINDOWS_SYSTEM_PROMPT_MESSAGE)
+
+    monkeypatch.setattr(page, "leave_system_prompts", check_system_prompts)
+    with pytest.raises(PlaywrightError, match="system dialog"):
+        asyncio.run(page.open_app("Chrome"))
+
+    activate.assert_called_once_with(42)
+    page.keyboard.controller.pressed.assert_not_called()
+    page.keyboard.press.assert_not_awaited()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows capture")
 def test_a_failed_windows_capture_is_a_screen_error(
     monkeypatch: pytest.MonkeyPatch,
@@ -2227,7 +3020,7 @@ def test_a_failed_windows_capture_is_a_screen_error(
     )
     with pytest.raises(PlaywrightError, match="no screen") as failed:
         asyncio.run(page.screenshot())
-    assert routing.error_code(failed.value) == "screen"
+    assert failures.error_code(failed.value) == "screen"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
@@ -2249,6 +3042,33 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
 
     assert monitor.callback.call_count == stops
     assert monitor.generation == 1, "the page moved, so a planned click looks again"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize("is_supervised", [False, True])
+def test_a_shortcut_that_voxt_swallows_does_not_reach_the_monitor(
+    monkeypatch: pytest.MonkeyPatch, is_supervised: bool
+) -> None:
+    """In front of Voxt's tap, the monitor took SGLive's own shortcut for the user taking over, and the task ended."""
+    q = macos_input.Q
+    places: list[int] = []
+
+    def refuse(tap: int, place: int, *_: object) -> None:
+        places.append(place)
+
+    monkeypatch.setattr(q, "CGGetEventTapList", lambda *_: (0, [], 0))
+    monkeypatch.setattr(q, "CGEventTapCreate", refuse)
+    monkeypatch.setattr(macos_input.AppKit, "NSApplicationLoad", lambda: True)
+    monkeypatch.setattr(
+        macos_input, "settings", types.SimpleNamespace(supervised=is_supervised)
+    )
+
+    with pytest.raises(RuntimeError, match="Input Monitoring"):
+        macos_input.InputMonitor(Mock())
+
+    assert places == [
+        q.kCGTailAppendEventTap if is_supervised else q.kCGHeadInsertEventTap
+    ]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
@@ -2731,7 +3551,17 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
             client.accept = AsyncMock()
             client.close = AsyncMock()
             client.send_text = AsyncMock()
-            client.receive = AsyncMock(return_value={"type": "websocket.disconnect"})
+            client.receive = AsyncMock(
+                side_effect=[
+                    {"type": "websocket.receive", "text": json.dumps(hello)}
+                    for hello in (
+                        {"type": "hello", "language": "zh"},
+                        {"type": "hello", "language": "fr"},
+                        {"type": "hello", "frames": True},
+                    )
+                ]
+                + [{"type": "websocket.disconnect"}]
+            )
             gateway.desktop_connected = True
             await server.client_socket(client)
             # A second page is told apart from a failure, so it can say another page is in use.
@@ -2776,6 +3606,11 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
                 cwd=session_options.ROOT,
             )
             bar.wait.assert_called_once()
+            lines = bar.stdin.__enter__.return_value.write.call_args_list
+            events = [json.loads(call.args[0]) for call in lines]
+            assert [event for event in events if event["type"] == "language"] == [
+                {"type": "language", "language": "zh"}
+            ]
             assert desktop.pointer_bar is None and desktop.hidden_process_id is None
             # The capture leaves out the windows of this process, so the model does not see the bar.
             assert hidden == [4242]
@@ -3108,9 +3943,20 @@ def test_macos_plus_and_numpad_enter_settle_pacing(
             True,
         ),
         ("Command+Backspace", {}, {}, {}, False, True),
+        # Backspace deletes the selected message of a mail app or file, as Delete does.
+        (
+            "Backspace",
+            {"AXRole": "AXTextArea", "AXEnabled": True},
+            {"AXSelectedText": True},
+            {},
+            True,
+            False,
+        ),
+        ("Backspace", {"AXRole": "AXTable", "AXEnabled": True}, {}, {}, True, True),
+        ("Backspace", {}, {}, {}, False, True),
     ],
 )
-def test_macos_command_backspace_asks_only_outside_text_field(
+def test_macos_backspace_asks_only_outside_text_field(
     quartz_page,
     monkeypatch: pytest.MonkeyPatch,
     key: str,
@@ -3120,7 +3966,7 @@ def test_macos_command_backspace_asks_only_outside_text_field(
     has_focus: bool,
     asks: bool,
 ) -> None:
-    """Plain Command+Backspace must not prompt in editable macOS text fields but must fail closed outside them."""
+    """Backspace, alone or with Command, must not prompt in editable macOS text fields but must fail closed outside them."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, _ = quartz_page
@@ -7162,3 +8008,22 @@ def test_only_unselected_native_tabs_are_marked_for_notes(
     controls = ax.controls(1, (0, 0, 800, 600))
     assert len(controls) == 5
     assert [c["name"] for c in controls if c.get("inactive_tab")] == ["other"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_macos_modified_space_on_focused_risky_control_asks_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """macOS desktop confirmation checks must inspect focused controls on modified Space."""
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    monkeypatch.setattr(macos.ax, "focus", lambda pid: "focused-delete-element")
+    monkeypatch.setattr(macos.ax, "pressed_labels", lambda element: ["Delete"])
+    target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
+    assert page.hit(target, {"action": "key", "key": "Shift+Space"}) == (
+        "focused-delete-element",
+        "Delete",
+    )
+    assert page.hit(target, {"action": "press_key", "key": "Control+Space"}) == (
+        "focused-delete-element",
+        "Delete",
+    )

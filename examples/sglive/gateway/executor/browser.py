@@ -262,7 +262,7 @@ class BrowserActions:
         return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
 
     async def screenshot(self) -> bytes:
-        if MACOS:
+        if DESKTOP or MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
         for _ in range(10):
@@ -409,6 +409,8 @@ class BrowserActions:
             await self.enter_text(action["text"], action.pop("inserted", False))
         elif kind == "append":
             if DESKTOP:
+                if hasattr(self.page.keyboard, "check_focus"):
+                    await self.page.keyboard.check_focus()
                 await self.page.keyboard.press("Control+End")
             else:
                 await self.page.keyboard.press("ControlOrMeta+a")
@@ -417,7 +419,6 @@ class BrowserActions:
                 if field is None:
                     positioned = False
                 else:
-                    self.handles.append(field)
                     positioned = await self.answered(
                         field.evaluate(
                             "e=>{if(!e.matches('input,textarea')||e.selectionStart===null)return false;"

@@ -6,31 +6,10 @@
     "slogan": {
       "before": "按住 ",
       "keys": "右 ⌘",
-      "after": " 说话",
-      "model": "fixture-speech"
+      "after": " 说话"
     },
     "missing": null,
     "ready": [
-      {
-        "key": "home-asr",
-        "title": "语音识别",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture speech model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
-      {
-        "key": "home-llm",
-        "title": "语言模型",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture language model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
       {
         "key": "home-mic",
         "title": "麦克风",
@@ -63,32 +42,20 @@
       }
     ],
     "activity": {
+      "any": true,
       "stats": [
         {
-          "value": "120",
-          "label": "今天"
+          "value": "100",
+          "label": "个字（说出）"
         },
         {
-          "value": "150",
-          "label": "30 天"
+          "value": "2 分钟",
+          "label": "比打字省下"
         },
         {
           "value": "200",
           "label": "字/分钟"
-        },
-        {
-          "value": "2.0 秒",
-          "label": "识别耗时"
         }
-      ],
-      "weekdays": [
-        "日",
-        "一",
-        "二",
-        "三",
-        "四",
-        "五",
-        "六"
       ],
       "weeks": [
         [
@@ -908,236 +875,57 @@
             "future": true
           }
         ]
-      ],
-      "months": [
-        {
-          "week": 4,
-          "label": "9月"
-        },
-        {
-          "week": 8,
-          "label": "10月"
-        },
-        {
-          "week": 12,
-          "label": "11月"
-        },
-        {
-          "week": 17,
-          "label": "12月"
-        },
-        {
-          "week": 21,
-          "label": "1月"
-        }
-      ],
-      "levels": 4,
-      "can_back": true,
-      "can_forward": false
-    },
-    "insights": {
-      "stats": [
-        {
-          "parts": [
-            {
-              "value": "151",
-              "unit": "字"
-            }
-          ],
-          "label": "口述字数"
-        },
-        {
-          "parts": [
-            {
-              "value": "2",
-              "unit": "分钟"
-            }
-          ],
-          "label": "节省时间"
-        },
-        {
-          "parts": [
-            {
-              "value": "200",
-              "unit": "字/分钟"
-            }
-          ],
-          "label": "平均口述速度"
-        },
-        {
-          "parts": [
-            {
-              "value": "1",
-              "unit": "分钟"
-            }
-          ],
-          "label": "总口述时间"
-        }
-      ],
-      "days": [
-        {
-          "parts": [
-            {
-              "value": "3",
-              "unit": "天"
-            }
-          ],
-          "label": "活跃天数"
-        },
-        {
-          "parts": [
-            {
-              "value": "1",
-              "unit": "天"
-            }
-          ],
-          "label": "当前连续天数"
-        },
-        {
-          "parts": [
-            {
-              "value": "1",
-              "unit": "天"
-            }
-          ],
-          "label": "最长连续天数"
-        }
-      ],
-      "weeks": [
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          0,
-          0,
-          1,
-          -1
-        ]
-      ],
-      "months": [
-        "",
-        "",
-        "",
-        "",
-        "11月",
-        "",
-        "",
-        "",
-        "",
-        "12月",
-        "",
-        "",
-        ""
       ]
     },
-    "outfit": "new-year"
+    "models": [
+      {
+        "id": "home-asr",
+        "role": "听懂你说的话",
+        "name": "Fixture speech model",
+        "state": "就绪",
+        "status": "success"
+      },
+      {
+        "id": "home-llm",
+        "role": "整理、翻译和写作",
+        "name": "Fixture language model",
+        "state": "就绪",
+        "status": "success"
+      }
+    ],
+    "steps": [
+      {
+        "id": "ai",
+        "title": "设置 AI 整理",
+        "text": "去掉语气词和重复，翻译和提问也需要它",
+        "action": "设置…",
+        "done": true
+      },
+      {
+        "id": "translate",
+        "title": "试一试翻译",
+        "text": "说话或选中文字，得到另一种语言",
+        "action": "试试"
+      },
+      {
+        "id": "dictionary",
+        "title": "添加你常用的名字",
+        "text": "人名、产品名和术语就能写对",
+        "action": "打开词典页"
+      },
+      {
+        "id": "meetings",
+        "title": "录下你的下一次通话",
+        "text": "双方说的话实时转成文字，结束后写总结",
+        "action": "打开会议"
+      },
+      {
+        "id": "login",
+        "title": "登录时打开 Voxt",
+        "text": "这样快捷键始终可用",
+        "action": "打开"
+      }
+    ],
+    "steps_done": "已完成 1/5"
   }
 }

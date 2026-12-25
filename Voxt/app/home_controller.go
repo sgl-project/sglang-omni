@@ -12,8 +12,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 type homeState struct {
@@ -24,7 +24,6 @@ type homeState struct {
 		read, loading, stale bool
 		seq                  int
 		usage                homeUsage
-		usageDay             string
 		err                  string
 		// gen numbers the landed reads; view is the last built state,
 		// viewKey its inputs (homePageModel).
@@ -39,17 +38,17 @@ type homeState struct {
 // last build's, homePageModel reuses the state instead of rebuilding it
 // every frame.
 type homeViewCacheKey struct {
-	settings      uint64
-	gen           int
-	err           string
-	readiness     homeReadinessKey
-	minute        int64
-	location      string
-	zoneOffset    int
-	locale        string
-	lastModelName string
-	activityGen   int
-	activityPage  int
+	settings    uint64
+	gen         int
+	err         string
+	readiness   homeReadinessKey
+	minute      int64
+	location    string
+	zoneOffset  int
+	locale      string
+	activityGen int
+	loading     bool
+	language    homeModelViewState
 }
 
 // homeReadinessKey is the comparable part of homeReadinessInput: the
@@ -85,12 +84,20 @@ func homeReadinessKeyFor(input homeReadinessInput) homeReadinessKey {
 	}
 }
 
-// readHomeUsage reads the newest speech model and the recognition times of
-// the last 26 weeks. Entries arrive newest first; typed results have no model.
-func readHomeUsage(ctx context.Context, h store.History, now time.Time) (homeUsage, error) {
-	y, m, d := now.Date()
-	since := time.Date(y, m, d, 0, 0, 0, 0, now.Location()).AddDate(0, 0, -7*26)
-	var usage homeUsage
+// Each source is newest first. Keep only the four entries shown on Home.
+func (u *homeUsage) addRecent(item recentItem) {
+	for i, old := range u.recent {
+		if old.id == "" || item.at.After(old.at) {
+			copy(u.recent[i+1:], u.recent[i:])
+			u.recent[i] = item
+			return
+		}
+	}
+}
+
+// readHomeUsage reads the newest results, the features among them, and how many there are, up to homeNewResults.
+func readHomeUsage(ctx context.Context, h store.History) (homeUsage, error) {
+	usage := homeUsage{used: map[string]bool{}}
 	const page = 500
 	for off := 0; ; off += page {
 		entries, err := h.List(ctx, store.HistoryQuery{Limit: page, Offset: off})
@@ -98,21 +105,16 @@ func readHomeUsage(ctx context.Context, h store.History, now time.Time) (homeUsa
 			return usage, err
 		}
 		for _, entry := range entries {
-			if (usage.lastModel != "" || usage.lastProvider != "") && entry.CreatedAt.Before(since) {
-				return usage, nil
-			}
 			if entry.Status != store.StatusDone || strings.TrimSpace(entry.Result) == "" {
 				continue
 			}
-			if usage.lastModel == "" && usage.lastProvider == "" {
-				usage.lastProvider, usage.lastModel = entry.ASRProvider, entry.ASRModel
+			if usage.recent[3].id == "" {
+				usage.addRecent(recentItem{id: entry.ID, kind: string(entry.Kind), title: entry.Result, source: entry.AppName, at: entry.CreatedAt})
 			}
-			if !entry.CreatedAt.Before(since) && entry.ASRMS > 0 {
-				usage.asrMS += entry.ASRMS
-				usage.asrCount++
-			}
+			usage.count++
+			usage.used[string(entry.Kind)] = true
 		}
-		if len(entries) < page {
+		if len(entries) < page || usage.count >= homeNewResults {
 			return usage, nil
 		}
 	}
@@ -125,12 +127,37 @@ func (a *app) loadHome() {
 	hm.loading, hm.stale = true, false
 	seq := hm.seq
 	h := a.lib.store.History()
-	now := time.Now()
-	hm.usageDay = now.Format("2006-01-02")
+	notes, meetings := a.lib.store.Notes(), a.lib.store.Meetings()
+	dictionary, docs := a.lib.store.Dictionary(), a.lib.store.Documents()
+	keep := a.prefs.Privacy.KeepHistory
+	showNotes := keep && !a.prefs.Features.IsHidden("notes")
+	showMeetings := keep && !a.prefs.Features.IsHidden("meetings")
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		usage, err := readHomeUsage(ctx, h, now)
+		usage, err := readHomeUsage(ctx, h)
+		if err == nil && showNotes {
+			if list, e := notes.List(ctx); e == nil {
+				usage.used["notes"] = len(list) > 0
+				for _, note := range list[:min(4, len(list))] {
+					usage.addRecent(recentItem{id: note.ID, kind: "notes", title: note.Text, source: note.AppName, at: note.CreatedAt})
+				}
+			}
+		}
+		if err == nil && showMeetings {
+			if list, e := meetings.ListMeetings(ctx, store.MeetingQuery{Limit: 4}); e == nil {
+				usage.used["meetings"] = len(list) > 0
+				for _, meeting := range list {
+					usage.addRecent(recentItem{id: meeting.ID, kind: "meetings", title: meeting.Title, at: meeting.CreatedAt, length: time.Duration(meeting.DurationMS) * time.Millisecond})
+				}
+			}
+		}
+		if err == nil {
+			terms, e := dictionary.List(ctx, "")
+			usage.used["dictionary"] = e == nil && len(terms) > 0
+			list, e := readSnippets(ctx, docs)
+			usage.used["snippets"] = e == nil && len(list.Snippets) > 0
+		}
 		a.post(func() {
 			if seq != a.hm.seq {
 				return
@@ -158,9 +185,6 @@ func (a *app) homeChanged() {
 }
 
 func (a *app) prepareHomePage() {
-	if a.hm.read && a.hm.usageDay != time.Now().Format("2006-01-02") {
-		a.hm.stale = true // the latency's rolling window moved at local midnight
-	}
 	if !a.hm.loading && (!a.hm.read || a.hm.stale) {
 		a.loadHome()
 	}
@@ -171,34 +195,52 @@ func (a *app) prepareHomePage() {
 }
 
 func (a *app) homePageModel(now time.Time) homeViewState {
-	usage := a.hm.usage
-	if usage.lastProvider != "" {
-		usage.lastModelName = a.entryModel(local.ASR, usage.lastProvider, usage.lastModel)
-		if suffix := " · " + usage.lastModel; strings.HasSuffix(usage.lastModelName, suffix+suffix) {
-			usage.lastModelName = strings.TrimSuffix(usage.lastModelName, suffix)
-		}
-	} else {
-		usage.lastModelName = uitext.ModelNameFor(i18n.CurrentTranslator(), usage.lastModel)
-	}
 	readiness := a.homeReadinessInput()
 	_, zoneOffset := now.Zone()
 	key := homeViewCacheKey{
 		settings: a.settingsRevision, gen: a.hm.gen, err: a.hm.err,
 		readiness: homeReadinessKeyFor(readiness),
 		minute:    now.Unix() / 60, location: now.Location().String(), zoneOffset: zoneOffset, locale: i18n.Locale(),
-		lastModelName: usage.lastModelName,
-		activityGen:   a.act.gen, activityPage: a.act.page,
+		activityGen: a.act.gen, loading: !a.hm.read, language: a.homeLanguageStatus(),
 	}
 	if key != a.hm.viewKey {
 		a.hm.view = buildHomeViewState(i18n.CurrentTranslator(), homeViewStateInput{
 			KeepHistory: a.prefs.Privacy.KeepHistory, Error: a.hm.err, Features: a.prefs.Features,
 			Readiness: buildHomeReadinessList(i18n.CurrentTranslator(), a.prefs.Features, readiness), Now: now,
-			Activity: a.act.log, ActivityRead: a.act.loaded, ActivityPage: a.act.page, Usage: usage,
-			InsightsClosed: a.prefs.Appearance.LookingBackClosed,
+			Activity: a.act.log, ActivityRead: a.act.loaded, Usage: a.hm.usage,
+			Loading: key.loading, Language: key.language, OpenAtLogin: a.prefs.General.LaunchAtLogin, Hidden: a.prefs.Appearance.HomeHidden,
 		})
 		a.hm.viewKey = key
 	}
 	return a.hm.view
+}
+
+// homeLanguageStatus is how the AI service Transcribe uses is, empty without one.
+func (a *app) homeLanguageStatus() (state homeModelViewState) {
+	if status := a.featureModelStatus(local.LLM, hotkey.Transcribe, featureOf(a.prefs, hotkey.Transcribe).LLM); status.Service != nil {
+		card := buildRemoteProviderCardState(i18n.CurrentTranslator(), *status.Service)
+		state.State, state.Status = card.StatusText, card.Status
+	}
+	return state
+}
+
+// startHomeStep does a first step, or opens the page it is done on.
+func (a *app) startHomeStep(id string) {
+	switch id {
+	case "ai":
+		a.navigate(remotePath)
+	case "login":
+		a.setOpenAtLogin(true)
+	case "translate", "rewrite":
+		a.navigate("/lab-" + id) // where it can be tried
+	default:
+		a.navigate("/" + id)
+	}
+}
+
+// hideHomeNext stops suggesting a feature.
+func (a *app) hideHomeNext(id string) {
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.HomeHidden = append(s.Appearance.HomeHidden, id) })
 }
 
 func (a *app) homeReadinessInput() homeReadinessInput {
@@ -227,7 +269,7 @@ func (a *app) fixHomeReadiness(fix string) {
 	case homeFixPermissions:
 		a.navigate("/settings/permissions")
 	case homeFixTranscribe:
-		a.navigate("/transcribe")
+		a.navigate("/settings/transcribe")
 	case homeFixRestartHelper:
 		a.restartHelper()
 	case homeFixRelaunch:
@@ -235,7 +277,6 @@ func (a *app) fixHomeReadiness(fix string) {
 	}
 }
 
-func (a *app) openHomeGuide() { a.openOnboarding() }
 func (a *app) addHomeShortcut() {
-	a.navigate("/transcribe")
+	a.openShortcutFeature("/settings/shortcuts")
 }

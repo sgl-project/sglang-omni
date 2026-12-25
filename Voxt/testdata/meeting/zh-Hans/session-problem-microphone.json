@@ -33,11 +33,10 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "notice": {
-      "text": "Voxt 没有麦克风权限。",
+      "text": "Voxt 没有麦克风权限",
       "action": "permissions",
       "action_label": "打开权限页",
       "tone": "error"
@@ -45,10 +44,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

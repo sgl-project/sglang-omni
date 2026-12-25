@@ -2,6 +2,21 @@
   "name": "nav-badge-sections",
   "kind": "shell-nav",
   "shell_nav": {
+    "footer": [
+      {
+        "path": "/lab",
+        "title": "Lab",
+        "keys": "⌘6",
+        "changed": true,
+        "selected": false
+      },
+      {
+        "path": "/settings",
+        "title": "Settings",
+        "keys": "⌘,",
+        "selected": false
+      }
+    ],
     "groups": [
       {
         "id": "",
@@ -11,79 +26,41 @@
             "title": "Home",
             "keys": "⌘1",
             "selected": true
-          },
+          }
+        ]
+      },
+      {
+        "id": "Saved",
+        "title": "Saved",
+        "pages": [
           {
             "path": "/history",
             "title": "History",
             "keys": "⌘2",
             "selected": false
-          }
-        ]
-      },
-      {
-        "id": "Features",
-        "title": "Features",
-        "pages": [
-          {
-            "path": "/transcribe",
-            "title": "Transcribe",
-            "keys": "⌘3",
-            "selected": false
-          },
-          {
-            "path": "/translate",
-            "title": "Translate",
-            "keys": "⌘4",
-            "selected": false
-          },
-          {
-            "path": "/rewrite",
-            "title": "Rewrite",
-            "keys": "⌘5",
-            "selected": false
           },
           {
             "path": "/meetings",
             "title": "Meetings",
-            "selected": false
-          },
-          {
-            "path": "/app-enhancement",
-            "title": "App enhancement",
-            "keys": "⌘6",
+            "keys": "⌘4",
             "selected": false
           }
         ]
       },
       {
         "id": "Resources",
-        "title": "Resources",
+        "title": "Yours",
         "pages": [
           {
             "path": "/dictionary",
             "title": "Dictionary",
+            "keys": "⌘5",
             "badge": "2",
             "selected": false
           },
           {
             "path": "/snippets",
             "title": "Snippets",
-            "selected": false
-          }
-        ]
-      },
-      {
-        "id": "System",
-        "title": "System",
-        "pages": [
-          {
-            "path": "/logs",
-            "title": "Logs",
-            "selected": false
-          },
-          {
-            "path": "/settings",
-            "title": "Settings",
             "selected": false
           }
         ]
@@ -100,19 +77,15 @@
         "num": 2
       },
       {
-        "path": "/transcribe",
-        "num": 3
-      },
-      {
-        "path": "/translate",
+        "path": "/meetings",
         "num": 4
       },
       {
-        "path": "/rewrite",
+        "path": "/dictionary",
         "num": 5
       },
       {
-        "path": "/app-enhancement",
+        "path": "/lab",
         "num": 6
       }
     ],
@@ -124,9 +97,6 @@
     },
     "settings_selected": false,
     "notices_count": 0,
-    "closed_sections": [
-      "Resources"
-    ],
     "rail_chosen": false,
     "rail": false,
     "sidebar_width": 240,
