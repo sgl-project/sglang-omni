@@ -61,7 +61,7 @@ func (a *app) sgliveNow() sgliveView { return a.bar.view }
 // sgliveSetupNow is what a bar would run with now, or what is missing for it.
 func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	s := a.prefs.Features.SGLive
-	id, _, cloud, ready := a.sgliveRecognizer()
+	id, _, cloud, ready := sgliveHears(a)
 	screen, hearing := a.sgliveAgreed()
 	setup := sgliveSetup{model: s.Model, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
 	if cloud {
@@ -236,7 +236,7 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 		a.showSGLive(sgliveView{})
 		return
 	}
-	view := sgliveView{Problem: trouble.text, Missing: trouble.missing}
+	view := sgliveView{Problem: trouble.text, Action: trouble.action, Missing: trouble.missing}
 	if trouble.failed {
 		view.Phase = sgliveFailed
 	}

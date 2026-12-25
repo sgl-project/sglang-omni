@@ -56,11 +56,17 @@ If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The s
 - **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
 - **Language.** The bar is in Chinese for now. You can still speak English to it, and say "confirm" or "cancel" when it asks.
 
+## The page of the SGLive in Voxt
+
+While SGLive is on, it has a page in the sidebar, under Home (`TestSGLivePageShows`). It is there and not under Saved, because nothing of SGLive is saved. The page has no number shortcut, and those of the other pages stay as they were.
+
+The page has one main button. It opens SGLive with the microphone on, or closes it (`TestSGLivePageOpens`). The microphone also turns on if SGLive first has to wait for a permission, or if you open it again there after a failure. If a model, a speech model or a consent is missing, the page says so and the button leads to where you solve it (`TestSGLivePageSetup`). After a failure you can open SGLive again, and a second button leads to the service or the permission that was the reason (`TestSGLivePageAfterAFailure`). Below are the shortcut, Esc, the model, a link to the settings and three examples. The sidebar says **Open** while SGLive is open. If you turn SGLive off, the page goes away and Home takes its place.
+
 ## The SGLive in Voxt
 
 Voxt for Mac can contain the gateway with a Python of its own, in `Contents/Resources/sglive` (Apple silicon only). If `features.sglive.on` is set, Voxt opens it with its own bar: the microphone, typing, Stop and the confirmations are the gateway's. Voxt adds the shortcut, the permissions, the key of the model, and the recognizer. Tasks have nothing to do with it. With `VOXTNEW_SGLIVE`, Voxt starts none of its own (`TestSGLiveIsOff`). The process is `internal/sglive/gateway.go` and `process.go`, its transcription address is `ears.go`, and the app's part is `app/sglive_run.go`, `sglive_run_gateway.go`, `sglive_run_speech.go` and `sglive_run_check.go`.
 
-**The bar.** The shortcut opens the bar with the microphone on, and then turns the microphone off and on (`TestSGLiveBarShortcut`). The menu bar opens it with the microphone off. Its x, or **Close SGLive** in the menu bar, closes it. Nothing else opens the microphone: not a start after a failure, not the end of a dictation (`TestSGLiveMicStaysOff`).
+**The bar.** The shortcut opens the bar with the microphone on, and then turns the microphone off and on (`TestSGLiveBarShortcut`). [Its page](#the-page-of-the-sglive-in-voxt) opens it with the microphone on too. The menu bar and the settings open it with the microphone off. Its x, or **Close SGLive** in the menu bar or on the page, closes it. Nothing else opens the microphone: not the button of the notice after a failure, not the end of a dictation (`TestSGLiveMicStaysOff`).
 
 | What happens | What Voxt does |
 |---|---|
@@ -77,7 +83,7 @@ Voxt for Mac can contain the gateway with a Python of its own, in `Contents/Reso
 
 To end the process, Voxt closes its standard input, sends SIGTERM after 5 seconds, and SIGKILL 2 seconds later (`TestGatewayIsKilled`). A new bar waits for the end of the old process.
 
-**The notices.** What Voxt has to say about SGLive shows in the one voice panel: in a card or in Ask if one is open, and never in place of a recording (`TestSGLiveInTheVoicePanel`). Settings → SGLive keeps it in sight.
+**The notices.** What Voxt has to say about SGLive shows in the one voice panel: in a card or in Ask if one is open, and never in place of a recording (`TestSGLiveInTheVoicePanel`). Settings → SGLive and the page keep it in sight.
 
 **The check of the model and the recognizer.** Each time the bar opens, Voxt sends the model one small test picture, as the settings do when you choose a model. A hosted model charges for it. It goes out once the permissions and the key are there, and the bar does not wait for the answer. It goes through the proxy of the Mac, as SGLive's own requests do. An online recognizer gets the connection test of its settings, which sends silence. A recognizer on this Mac is loaded, which the first utterance needs anyway. Voxt closes the bar only for what stays wrong: no connection, a refused key, a model that is not there, a wrong address, or a speech model that does not load. If an answer is slow, a notice says so and the bar stays open. It also stays open if the service is busy or fails, or it refuses the test request: the first request then says what is wrong. A result for a bar that is closed does nothing (`TestSGLiveCheckComesLate`).
 

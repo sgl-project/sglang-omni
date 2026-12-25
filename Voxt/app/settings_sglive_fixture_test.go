@@ -28,7 +28,7 @@ type sgliveFixture struct {
 }
 
 // shipSGLive makes this Voxt contain SGLive, which is not started.
-func shipSGLive(t *testing.T) {
+func shipSGLive(t testing.TB) {
 	t.Helper()
 	previous := sgliveShipped
 	sgliveShipped = func() bool { return true }

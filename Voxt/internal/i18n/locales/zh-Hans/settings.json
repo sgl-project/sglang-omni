@@ -357,7 +357,6 @@
   "This data goes to a server on this Mac.": "这些数据会发给这台 Mac 上的服务器",
   "SGLive can click and type in your apps. It asks before it sends, submits, deletes or pays, but it can miss one.": "SGLive 可以在你的 App 里点击和输入。发送、提交、删除或付款之前它会先问你，但也可能漏问。",
   "While the microphone is on, everything it hears is sent to this service, also when you do not speak to SGLive and when other people talk.": "麦克风打开时，它听到的所有声音都会发给这个服务，包括你不是在对 SGLive 说的话和旁人说的话",
-  "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并打开麦克风。SGLive 已打开时，用来开关麦克风。",
   "SGLive is closed.": "SGLive 未打开",
   "SGLive stopped.": "SGLive 已停止",
   "Open. The microphone is off.": "已打开，麦克风已关闭",

@@ -20,6 +20,8 @@ type sgliveView struct {
 	// Problem is what the user can do about a failure, or about what is
 	// missing before a start; empty: nothing is wrong.
 	Problem string
+	// Action leads to where Problem is solved, as the button of a notice.
+	Action string
 	// Missing is the permission of macOS that a start waits for or ended
 	// without, as the helper calls it (proto.Permission*).
 	Missing string
