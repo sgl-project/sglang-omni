@@ -18,6 +18,9 @@ from sglang.kernels.ops.speculative.dspark.dspark_accept import FinalizeAcceptLe
 from sglang.kernels.ops.speculative.dspark.dspark_verify_window import BuildOutTokens
 from sglang.srt.environ import envs
 from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.metrics_reporter import (
+    SchedulerMetricsReporter,
+)
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
@@ -523,7 +526,7 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
         )
 
     @DynamicGradMode()
-    def capture_decode_bursts(self) -> None:
+    def capture_decode_bursts(self, metrics_reporter: SchedulerMetricsReporter) -> None:
         """Capture the graphs that chain a round's draft, verify and commit. Without
         static FA3 graphs for every batch size a round keeps its host steps."""
         backend = current_platform.get_device_graph_backend(torch.device(self.device))
@@ -575,6 +578,7 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
             write_draft_kv=write_draft_kv,
             req_to_token=self.model_runner.req_to_token_pool.req_to_token,
             backend=backend,
+            metrics_reporter=metrics_reporter,
         )
         self.decode_burst.capture()
 

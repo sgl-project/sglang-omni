@@ -437,6 +437,6 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
     ) -> None:
         model_runner.set_stream_outbox(scheduler.outbox)
         if self.has_draft_model:
-            scheduler.draft_worker.capture_decode_bursts()
+            scheduler.draft_worker.capture_decode_bursts(scheduler.metrics_reporter)
         else:
             pass
