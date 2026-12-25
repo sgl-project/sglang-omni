@@ -1989,6 +1989,112 @@ def test_windows_type_restores_only_its_own_clipboard(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+@pytest.mark.parametrize(
+    "new_copy, owned_sequence",
+    [
+        pytest.param(False, 15, id="unchanged"),
+        pytest.param(True, 15, id="changed-before-paste"),
+        pytest.param(True, 0, id="changed-from-zero-sequence"),
+    ],
+)
+def test_windows_type_keeps_clipboard_checked_before_paste(
+    monkeypatch: pytest.MonkeyPatch, new_copy: bool, owned_sequence: int
+) -> None:
+    """A copy during the final Windows focus check must not be pasted or overwritten."""
+    previous_bytes = "copied by the user".encode("utf-16-le") + b"\x00\x00"
+    external_bytes = "copied before paste".encode("utf-16-le") + b"\x00\x00"
+    allocations: dict[int, bytearray] = {1: bytearray(previous_bytes)}
+    clipboard: dict[int, int] = {windows_desktop.UNICODE_TEXT: 1}
+    next_handle = 2
+    sequence = owned_sequence
+    focus_calls = 0
+
+    def global_alloc(flags: int, size: int) -> int:
+        nonlocal next_handle
+        handle = next_handle
+        next_handle += 1
+        allocations[handle] = bytearray(size)
+        return handle
+
+    def fake_memmove(destination: int, source: bytes, size: int) -> None:
+        allocations[destination][:size] = source[:size]
+
+    def fake_wstring_at(handle: int) -> str:
+        return bytes(allocations[handle]).decode("utf-16-le").rstrip("\x00")
+
+    def empty_clipboard() -> int:
+        clipboard.clear()
+        return 1
+
+    def set_clipboard_data(format_id: int, handle: int) -> int:
+        clipboard[format_id] = handle
+        return handle
+
+    user32 = Mock()
+    user32.OpenClipboard.return_value = 1
+    user32.GetClipboardData.side_effect = lambda format_id: clipboard.get(format_id, 0)
+    user32.EmptyClipboard.side_effect = empty_clipboard
+    user32.SetClipboardData.side_effect = set_clipboard_data
+    user32.CloseClipboard.return_value = 1
+    user32.RegisterClipboardFormatW.return_value = 0
+    user32.GetClipboardSequenceNumber.side_effect = lambda: sequence
+
+    kernel32 = Mock()
+    kernel32.GlobalAlloc.side_effect = global_alloc
+    kernel32.GlobalLock.side_effect = lambda handle: handle
+    kernel32.GlobalUnlock.return_value = 0
+
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
+    monkeypatch.setattr(windows_desktop.ctypes, "memmove", fake_memmove)
+    monkeypatch.setattr(windows_desktop.ctypes, "wstring_at", fake_wstring_at)
+    monkeypatch.setattr(windows_desktop.keyboard, "Controller", Mock)
+
+    pasted: list[tuple[str, str]] = []
+
+    async def fake_check_focus() -> tuple[int, tuple[int, ...]]:
+        nonlocal focus_calls, next_handle, sequence
+        focus_calls += 1
+        if new_copy and focus_calls == 2:
+            handle = next_handle
+            next_handle += 1
+            allocations[handle] = bytearray(external_bytes)
+            clipboard.clear()
+            clipboard[windows_desktop.UNICODE_TEXT] = handle
+            sequence += 1
+        else:
+            pass
+        return 1, (42, 1)
+
+    async def fake_press(combo: str) -> None:
+        pasted.append((combo, fake_wstring_at(clipboard[windows_desktop.UNICODE_TEXT])))
+
+    desktop_keyboard = windows_desktop.DesktopKeyboard()
+    monkeypatch.setattr(desktop_keyboard, "check_focus", fake_check_focus)
+    monkeypatch.setattr(desktop_keyboard, "press", fake_press)
+
+    if new_copy:
+        with pytest.raises(PlaywrightError, match="Clipboard changed before paste"):
+            asyncio.run(desktop_keyboard.type("dictated"))
+        assert pasted == []
+        assert (
+            bytes(allocations[clipboard[windows_desktop.UNICODE_TEXT]])
+            == external_bytes
+        )
+        assert user32.EmptyClipboard.call_count == 1
+        assert user32.CloseClipboard.call_count == 1
+    else:
+        asyncio.run(desktop_keyboard.type("dictated"))
+        assert pasted == [("control+v", "dictated")]
+        assert (
+            bytes(allocations[clipboard[windows_desktop.UNICODE_TEXT]])
+            == previous_bytes
+        )
+        assert user32.EmptyClipboard.call_count == 2
+        assert user32.CloseClipboard.call_count == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize("cancelled", [False, True], ids=["completed", "cancelled"])
 def test_windows_type_waits_before_restoring_clipboard_on_cancel(
     monkeypatch: pytest.MonkeyPatch, cancelled: bool

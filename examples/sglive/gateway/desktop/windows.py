@@ -747,6 +747,7 @@ class DesktopKeyboard:
         previous = swap_clipboard(text, exclude_from_history=True)
         # CloseClipboard synthesizes legacy text formats and bumps the sequence number, so read it after swap_clipboard.
         owned_sequence = user32.GetClipboardSequenceNumber()
+        clipboard_changed = False
         try:
             self.check_guard()
             after_window, after_runtime_id = await self.check_focus()
@@ -756,13 +757,20 @@ class DesktopKeyboard:
                 and after_runtime_id != before_runtime_id
             ):
                 raise PlaywrightError("Text focus changed before paste")
-            await self.press("control+v")
+            elif user32.GetClipboardSequenceNumber() != owned_sequence:
+                clipboard_changed = True
+                raise PlaywrightError("Clipboard changed before paste")
+            else:
+                await self.press("control+v")
         except asyncio.CancelledError:
             # The posted Control+V can still be queued in a busy app; restoring at once can paste the user's own clipboard.
             await asyncio.sleep(PASTE_GRACE_S)
             raise
         finally:
-            swap_clipboard(previous, expected_sequence=owned_sequence or None)
+            if not clipboard_changed:
+                swap_clipboard(previous, expected_sequence=owned_sequence or None)
+            else:
+                pass
 
     async def type_keys(self, text: str) -> None:
         self.check_guard()
