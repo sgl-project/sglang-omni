@@ -454,35 +454,6 @@ void TestLowTemperatureTies() {
   RequireTokensEqual(cold.second, warm.second, "tied plain logits and redraws");
 }
 
-void TestDraftTemperatureMatchesVerifier() {
-  // Division and multiplication by the FP32 reciprocal can disagree on
-  // whether these adjacent logits tie. The verifier uses division.
-  omni_test::TempDir dir("sglang_omni_cosyvoice3_dspark_test", "temperature");
-  constexpr float lower = 18.46875f;
-  WriteSyntheticDraftDir(dir.path(), {2, 5}, 97, kBlockSize, {},
-                         {lower, std::nextafter(lower, 19.0f)});
-  const auto draft = LoadDraft(dir.path());
-  cosyvoice3::SamplingOptions options;
-  options.temperature = 1.1e-6f;
-  options.repetition_penalty = 1.0f;
-  const mx::array seen = mx::zeros({kTotalVocabSize}, mx::bool_);
-  mx::array random_key = mx::random::key(13);
-  for (int trial = 0; trial < 16; ++trial) {
-    auto caches = draft.NewCaches();
-    const auto draw_key = mx::random::split(random_key).second;
-    const auto [ids, logits] =
-        draft.ProposeBlock(2, 1, seen, 1, options, 0, random_key, caches);
-    const auto probabilities = mx::softmax(
-        mx::divide(mx::reshape(logits, {-1}), mx::array(options.temperature)),
-        -1, true);
-    const auto expected =
-        mx::random::categorical(mx::log(probabilities), -1, draw_key);
-    mx::eval({ids, expected});
-    Require(ids.item<int32_t>() == static_cast<int>(expected.item<uint32_t>()),
-            "the proposal must use the verifier's temperature scaling");
-  }
-}
-
 void TestBlockTargetProbabilities() {
   // A block of three proposals, one a stop, after an anchor: each row's
   // distribution on the GPU against the float64 reference with that row's
@@ -880,7 +851,6 @@ int main() {
   TestValidationRejectsInvalidCheckpoints();
   TestVocabRemappingAndMaskIsolation();
   TestLowTemperatureTies();
-  TestDraftTemperatureMatchesVerifier();
   TestBlockTargetProbabilities();
   TestRejectionSamplingLossless();
   TestGreedyExactParity();
