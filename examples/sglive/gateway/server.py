@@ -20,7 +20,8 @@ from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
-from gateway.session.gateway import HTTP_LIMITS, Gateway, ModelClient
+from gateway.session.front import valid_request_id
+from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
@@ -99,11 +100,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "Native audio playback is unsupported; use --front-ws off with --native-client."
         )
     elif gateway.http.is_closed:
-        gateway.http = ModelClient(timeout=60, limits=HTTP_LIMITS)
+        gateway.http = ModelClient()
         gateway.tts = gateway.build_tts()
     else:
         pass
-    gateway.ready_models = ()
+    gateway.ready_models = gateway.loading_models = ()
     warming: asyncio.Task[None] | None = None
     listeners: tuple[Listener, ...] = ()
     frames: asyncio.Task[None] | None = None
@@ -223,6 +224,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 cleanup.push_async_callback(gateway.stop, "shutdown")
             cleanup.push_async_callback(cancel_task, native_client)
             cleanup.callback(setattr, gateway, "ready_models", ())
+            cleanup.callback(setattr, gateway, "loading_models", ())
             cleanup.push_async_callback(cancel_task, warming)
             for listener in reversed(listeners):
                 cleanup.callback(listener.stop)
@@ -292,12 +294,10 @@ async def client_socket(socket: WebSocket) -> None:
         screen = "client" if CLIENT else "desktop" if DESKTOP else "browser"
         ready = {"type": "ready", "screen": screen}
         await socket.send_text(json.dumps(ready))
-        sent_models: tuple[str, ...] = ()
-        while gateway.ready_models and gateway.ready_models != sent_models:
-            sent_models = gateway.ready_models
-            await socket.send_text(
-                json.dumps({"type": "models_ready", "models": list(sent_models)})
-            )
+        sent_models: tuple[tuple[str, ...], ...] = ((), ())
+        while (models := (gateway.ready_models, gateway.loading_models)) != sent_models:
+            sent_models = models
+            await socket.send_text(json.dumps(gateway.models_event()))
         gateway.clients.add(socket)
         if not DESKTOP:
             sender = BrowserSender(socket)
@@ -357,6 +357,9 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
+                    await gateway.open_conversation(
+                        valid_request_id(event.get("conversation"))
+                    )
                     gateway.start_text(event["text"], received, event.get("id"))
                 elif event["type"] == "composing":
                     if event.get("on") is True:
@@ -402,11 +405,14 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.set_composing(bool(gateway.composing_clients))
         if not gateway.clients:
             gateway.client_process_id = None
+            # Note (Zihao Wang): a route can finish and another client can arrive while TTS shuts down.
+            gateway.track_progress = False
+            gateway.task_progress = None
         else:
             pass
         if DESKTOP:
             await gateway.stop("disconnect")
-            gateway.memory.reset()
+            gateway.forget_conversations()
             await gateway.close_front()
             gateway.mic_active = gateway.mic_pending = False
             gateway.native_controls_active = False
@@ -421,7 +427,9 @@ async def client_socket(socket: WebSocket) -> None:
         elif not gateway.clients:
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
             unresolved_speech = (
-                gateway.pending and gateway.pending_text is None and not gateway.speech
+                gateway.pending
+                and (gateway.pending_text is None or gateway.checking_stop)
+                and not gateway.speech
             )
             if (
                 gateway.dictating
@@ -446,7 +454,7 @@ async def client_socket(socket: WebSocket) -> None:
             else:
                 pass
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
-            gateway.memory.reset()
+            gateway.forget_conversations()
             # Nor may its speech still being transcribed be carried into the next client's first utterance.
             gateway.carried = gateway.pending_audio = b""
         if sender is not None:
