@@ -42,6 +42,8 @@ var (
 func TestInsert(t *testing.T) {
 	textArea := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true}
 	elsewhere := proto.FocusResult{PID: 530, App: &textEdit, Role: "AXTextArea", Editable: true}
+	selected := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true, Selection: &proto.TextRange{Location: 4, Length: 5}}
+	caret := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true, Selection: &proto.TextRange{Location: 9}}
 	posted := proto.PasteResult{Posted: true, Restored: true}
 	for _, tc := range []struct {
 		name     string
@@ -73,6 +75,10 @@ func TestInsert(t *testing.T) {
 		{name: "a web area may be an editor", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXWebArea"}}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a selection needs an editable element", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXWebArea"}}}, reason: ReasonNotEditable},
 		{name: "an editable selection", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{textArea}, paste: posted}, inserted: true, pastes: 1},
+		{name: "the selection still there", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 4, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{selected}, paste: posted}, inserted: true, pastes: 1},
+		{name: "the selection gone", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 4, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{caret}}, reason: ReasonSelectionChanged},
+		{name: "another selection", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 0, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{selected}}, reason: ReasonSelectionChanged},
+		{name: "where it was unknown: trusted", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{caret}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a selection, another app in front", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{elsewhere}}, reason: ReasonNotFront},
 		{name: "a selection, start app unknown", req: Request{Text: "hi", Replace: true}, io: fakeIO{focus: []proto.FocusResult{elsewhere}}, reason: ReasonNoTarget},
 		{name: "AX could not tell", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Error: "-25212"}}, paste: posted}, inserted: true, pastes: 1},

@@ -36,6 +36,29 @@ func pillBesideCard(t *testing.T, a *sessionApp, when string) {
 	}
 }
 
+// streamingCard is a Rewrite answer streaming in its card that a new
+// session leaves open, as the only card beside a recording; top
+// anchors the overlay to the top.
+func streamingCard(t *testing.T, top bool) (*sessionApp, *fakeTranscriptions) {
+	t.Helper()
+	full := "先订会议室 then email Ann。"
+	chat := &fakeChat{texts: []string{`{"title":"Plan","content":"` + full + `"}`, "unused"}, stall: true, chunkDelay: 50 * time.Millisecond}
+	set, keys, tr := fileSetup(t, "plan the offsite", chat)
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	a := newSessionApp(t, ev, func(s *settings.Settings) {
+		set(s)
+		s.Features.Rewrite.ShowCard = true
+		s.Features.Transcribe.Enhance = false
+		if top {
+			s.Overlay.Position = "top"
+		}
+	}, keys)
+	a.pump("the whole answer in the card", func() bool {
+		return a.sess.CanStop() && a.ov.mode == ovAnswer && a.sess.Draft == full
+	})
+	return a, tr
+}
+
 // TestTranscribeWhileRewriteStreams: Option+Space mid-stream. The answer
 // keeps streaming in the background, the streaming card never leaves,
 // moves or changes, the pill records beside it; when the transcription
@@ -302,17 +325,10 @@ func TestConversationSurvivesATranscribeCard(t *testing.T) {
 }
 
 // TestPillWindowBesideTheCardTop: with the overlay anchored to the top,
-// the pill window goes below the card instead of covering it.
+// the pill window of a dictation beside a streaming card goes below the
+// card instead of covering it.
 func TestPillWindowBesideTheCardTop(t *testing.T) {
-	chat := &fakeChat{texts: []string{"one"}}
-	set, keys, tr := fileSetup(t, "summarize", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
-	a := newSessionApp(t, ev, func(s *settings.Settings) {
-		set(s)
-		s.Features.Rewrite.ShowCard = true
-		s.Overlay.Position = "top"
-	}, keys)
-	a.pump("the first answer's card", func() bool { return a.sess.State.Ended() && a.answer.open })
+	a, tr := streamingCard(t, true)
 	frame := a.ov.frame
 	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
 	pillBesideCard(t, a, "recording beside the open card (top)")
@@ -321,8 +337,8 @@ func TestPillWindowBesideTheCardTop(t *testing.T) {
 	}
 	tap(a, "transcribe/0", textEditApp)
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	if !a.answer.open || a.answer.text != "one" || a.ov.frame != frame || a.pill.shown {
-		t.Fatalf("after the transcription: card %+v frame %v (was %v), pill %s", a.answer, a.ov.frame, frame, a.pill.mode)
+	if a.bgID == "" || a.ov.mode != ovAnswer || a.ov.frame != frame || a.pill.shown {
+		t.Fatalf("after the transcription: bg=%q mode=%s frame %v (was %v), pill %s", a.bgID, a.ov.mode, a.ov.frame, frame, a.pill.mode)
 	}
 }
 

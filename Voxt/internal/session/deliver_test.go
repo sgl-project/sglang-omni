@@ -22,7 +22,7 @@ var textEdit = proto.App{PID: 531, BundleID: "com.apple.TextEdit", Name: "TextEd
 // keeps Slack and its rule and names the app it went into apart), or
 // nowhere when nothing there takes text or a password field has the
 // focus (the app copies it), or the card when a selection made in Slack
-// is to be replaced elsewhere.
+// is to be replaced: elsewhere, or there once confirmed (Replace).
 func TestDeliverWhereTyping(t *testing.T) {
 	inSlack := proto.FocusResult{PID: slack.PID, App: &slack, Role: "AXTextArea", Editable: true}
 	inTextEdit := proto.FocusResult{PID: textEdit.PID, App: &textEdit, Role: "AXTextArea", Editable: true}
@@ -42,7 +42,7 @@ func TestDeliverWhereTyping(t *testing.T) {
 		{name: "VoxtNew's own window", kind: store.KindTranscribe, focus: proto.FocusResult{PID: 77, Role: "AXTextField", Editable: true}, reason: deliver.ReasonNotFront},
 		{name: "translated speech into another app", kind: store.KindTranslate, focus: inTextEdit, into: textEdit},
 		{name: "a selection, another app in front", kind: store.KindTranslate, selection: "Good morning", focus: inTextEdit, reason: deliver.ReasonNotFront},
-		{name: "a selection in the same app", kind: store.KindTranslate, selection: "Good morning", focus: inSlack, into: slack},
+		{name: "a selection in the same app waits for Replace", kind: store.KindTranslate, selection: "Good morning", focus: inSlack, reason: deliver.ReasonReplace},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			answer := "Hello."

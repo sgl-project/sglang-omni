@@ -84,7 +84,8 @@ func mockOpenAI(t *testing.T, answer string) (*httptest.Server, func() []string)
 // TestRemoteModelEndToEnd: with no local language model, Translate's
 // remote model (its key in the keyring) translates the selection: one
 // streamed request to /v1/chat/completions with the key and the model,
-// its answer pasted and kept in the history.
+// its answer replacing the selection from the card and kept in the
+// history.
 func TestRemoteModelEndToEnd(t *testing.T) {
 	srv, requests := mockOpenAI(t, "早上好，团队。")
 	useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})
@@ -95,9 +96,11 @@ func TestRemoteModelEndToEnd(t *testing.T) {
 		s.Providers.LLM = []settings.Provider{{ID: llm.Custom, Endpoint: srv.URL + "/v1", Model: "mock-model"}}
 	}, local.NotInstalled{})
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	if end := a.sess; end.State != session.Done || end.Result != "早上好，团队。" || !end.Inserted {
+	if end := a.sess; end.State != session.Done || end.Result != "早上好，团队。" || !a.answer.replace {
 		t.Fatalf("end %+v", end)
 	}
+	a.insertAnswer()
+	a.pump("the replace", func() bool { return !a.answer.open })
 	if p := a.pasted(); len(p) != 1 || p[0].Text != "早上好，团队。" {
 		t.Errorf("pasted %+v", p)
 	}

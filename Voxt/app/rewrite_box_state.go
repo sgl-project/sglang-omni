@@ -87,7 +87,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	state := rewriteBoxViewState{
 		Sessions:  a.taskSessionChips(false),
 		Selection: selection, Conversation: a.boxConversing(), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
-		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: i18n.T("Or type here"), Subtitle: a.boxSubtitle(selection), SubtitleError: box.err != "",
+		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: boxPlaceholder(box.quiet, selection), Subtitle: a.boxSubtitle(selection), SubtitleError: box.err != "",
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
 		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
@@ -381,4 +381,16 @@ func (a *app) boxSendNow() {
 		a.box.instruction, a.box.text, a.box.textSegments = typed, "", nil
 	}
 	a.boxSend()
+}
+
+// boxPlaceholder is the box's text box's: beside the voice, "Or type
+// here"; once the voice heard nothing (quiet), what to type.
+func boxPlaceholder(quiet bool, selection string) string {
+	switch {
+	case !quiet:
+		return i18n.T("Or type here")
+	case selection != "":
+		return i18n.T("Type what to do with the selected text")
+	}
+	return i18n.T("Type what to do")
 }

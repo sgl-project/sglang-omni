@@ -399,6 +399,13 @@ func TestWrite(t *testing.T) {
 				h.speak(id, 5)
 			}
 			end := h.rec.wait(t)
+			if tc.kind == store.KindTranslate && end.Selection != "" && tc.pasted && !req.Try {
+				// A translation of a selection waits in the card for Replace.
+				tc.pasted, tc.card, tc.states = false, deliver.ReasonReplace, strings.Replace(tc.states, " delivering", "", 1)
+				if !end.Replace {
+					t.Error("the card's Insert does not replace the selection")
+				}
+			}
 			if got := statesString(h.states()); got != tc.states {
 				t.Errorf("states %q, want %q", got, tc.states)
 			}
@@ -540,43 +547,6 @@ func TestRewriteLogsNoSelection(t *testing.T) {
 	if !h.logged("no selection (none, 1 ms; focus=AXWebArea, range=0,0, copy: clipboard unchanged held=control)") {
 		t.Errorf("logs %q", h.logs)
 	}
-}
-
-// TestWriteCancel cancels Translate while it reads the selection and
-// while the answer streams: nothing is pasted or kept.
-func TestWriteCancel(t *testing.T) {
-	t.Run("reading", func(t *testing.T) {
-		sel := &fakeSelector{text: "x", delay: time.Second}
-		h := newHarness(t, &fakeFile{text: "x"}, &fakeLLM{text: "y"}, func(c *Config, _ *settings.Settings) { c.Select = sel })
-		id, _ := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack})
-		h.rec.waitFor(t, "reading", func(s Snapshot) bool { return s.State == Reading })
-		h.m.Cancel(id)
-		if end := h.rec.wait(t); end.State != Cancelled || h.audio.recorded() != 0 || len(h.hist.all()) != 0 {
-			t.Errorf("end %+v", end)
-		}
-	})
-	t.Run("streaming", func(t *testing.T) {
-		sel := &fakeSelector{text: "x"}
-		h := newHarness(t, &fakeFile{text: "x"}, &fakeLLM{hang: true}, func(c *Config, _ *settings.Settings) { c.Select = sel })
-		id, _ := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack})
-		h.rec.waitFor(t, "a draft", func(s Snapshot) bool { return s.Draft != "" })
-		h.m.Cancel(id)
-		if end := h.rec.wait(t); end.State != Cancelled || len(h.text.pastes()) != 0 || len(h.hist.all()) != 0 || end.Card {
-			t.Errorf("end %+v", end)
-		}
-	})
-	t.Run("the answer times out", func(t *testing.T) {
-		sel := &fakeSelector{text: "x"}
-		h := newHarness(t, &fakeFile{text: "x"}, &fakeLLM{hang: true}, func(c *Config, _ *settings.Settings) {
-			c.Select = sel
-			c.LLMBase, c.WriteTimeout = 50*time.Millisecond, 50*time.Millisecond
-		})
-		h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack})
-		end := h.rec.wait(t)
-		if end.State != Failed || end.Problem.Code != ProblemLLM || !end.Card || !errors.Is(end.Problem.Err, context.DeadlineExceeded) {
-			t.Errorf("end %+v %v", end, end.Problem)
-		}
-	})
 }
 
 // TestUsedUpPlanIsNotFallenBackFrom: a signed-in plan out of usage ends

@@ -71,6 +71,16 @@ Overlay colours: light by default, dark on Settings → Overlay style → Colour
 Shortcuts	L	TestStrictShortcuts	Real key events run only in the Mac script
 Shortcuts	L	TestTranscribeMouseButton	none
 Shortcuts	M	scripts/mac-hotkey-coexist.sh	none
+Switching the feature while recording: another feature's shortcut, or Tab	L	TestSessionOtherHotkeySwitchesMode	Real Tab and shortcut events while a long press is held are seen on a Mac only
+Switching the feature while recording: the session's own work	L	TestSwitchWhileRecording	none
+Switching to Ask opens the Rewrite card's input box with the selection	L	TestSwitchToAskOpensTheBox	Reading a real app's selection and the box over it are seen on a Mac only
+Dictation over text selected in a field waits in the card, whose Replace pastes over it	E	TestDictateOverASelection	none
+Dictation over a selection: the card says Replace and pastes into the start app	L	TestDictateOverASelectionReplaces	Whether a real app's selection is still there when Replace is pressed is seen on a Mac only
+A translated selection waits in the card for Replace	L	TestTranslateSelectionEndToEnd	Pasting over a real app's selection is checked by hand only
+Switched to Translate with a selection: nothing said translates the selection, words said go over it	E	TestSwitchToTranslateWithASelection	Reading a real app's selection is seen on a Mac only
+A read-only selection: the card's main action is Copy	E	TestDictateOverAReadOnlySelection	Which real pages Accessibility calls read-only is seen on a Mac only
+Replace after the selection changed copies instead and says so	L	TestReplaceAfterTheSelectionChanged	A real field's selection range is seen on a Mac only
+A long press still stops after a recording adds bindings (Tab, Return)	M	testLongPressReleaseAfterBindingsChange	none
 End word and long press	L	TestTranscribeEndWord	none
 End word and long press	L	TestSessionLongPress	none
 App enhancement	L	TestSessionAppEnhancement	Each real target app is exercised by hand only

@@ -105,9 +105,6 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if a.pressDuringSelection(e) { // dictionary_selection.go
-		return
-	}
 	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
 		a.panelFold()
 		return
@@ -148,6 +145,12 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			return
 		}
 	}
+	if generation, ok := hotkey.ModeAction(e.Binding); ok {
+		if generation == a.modeHotkeyGeneration() {
+			a.switchNext() // Tab while a session records: the next feature (session_switch.go)
+		}
+		return
+	}
 	if action, generation, ok := hotkey.CardAction(e.Binding); ok {
 		if generation != a.cardHotkeyGeneration() {
 			return
@@ -161,8 +164,12 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			if a.answer.open && a.answer.text != "" && !sessionCardRedoWriting(a.sessionCardProjectionInput()) {
 				a.copyAnswer()
 			}
-		case hotkey.CardInsert: // the card's r: what its Insert does
+		case hotkey.CardInsert: // the card's r: what its Insert does; Copy over a read-only selection
 			if a.answer.open && a.answer.problem == nil && a.answer.text != "" && !a.cardSessionLive() {
+				if a.answer.readOnly {
+					a.copyAnswer()
+					break
+				}
 				a.insertAnswer()
 			}
 		}
@@ -175,8 +182,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		finish = err == nil && chord.Equal(returnChord)
 	}
 	phase := a.hotkeyPhase()
-	d := hotkey.Route(e, phase, a.sess.HoldBinding, a.strictFeature(), finish)
+	d := hotkey.Route(e, phase, a.sess.HoldBinding, a.strictFeature(), a.switching(), finish)
 	switch d.Action {
+	case hotkey.Switch:
+		a.switchFeatureTo(d.Feature) // session_switch.go
 	case hotkey.Start:
 		if n, ok := hotkey.SessionSlot(d.Feature); ok {
 			// Session 1, 2 or 3 of the list, or the next one, around (#4005).
@@ -243,10 +252,6 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			req.Try = true
 			id, n := a.startSessionID(req)
 			a.tryStarted(place, kind, id, n)
-			return
-		}
-		if kind == store.KindTranscribe {
-			a.transcribeOrAddSelection(req) // dictionary_selection.go: a few words selected go to the dictionary
 			return
 		}
 		if kind == store.KindRewrite {
@@ -320,6 +325,7 @@ func (a *app) syncHotkeys() {
 		plan = hotkey.Plan{} // the keys go to the field that records them
 	}
 	cardGeneration := a.cardHotkeyGeneration()
+	modeGeneration := a.modeHotkeyGeneration()
 	a.syncCarbon(plan)
 	if !a.helperReady() {
 		a.hotkeysSent = ""
@@ -329,6 +335,10 @@ func (a *app) syncHotkeys() {
 	if cardGeneration != 0 && !paused {
 		// The card's single-letter keys (#4127) bind only while it shows.
 		params.Bindings = append(slices.Clone(params.Bindings), hotkey.CardBindings(cardGeneration, plan.Cancel)...)
+	}
+	if modeGeneration != 0 && !paused {
+		// Tab switches a recording's feature; bound only then (session_switch.go).
+		params.Bindings = append(slices.Clone(params.Bindings), hotkey.ModeBindings(modeGeneration, plan.Cancel)...)
 	}
 	// The JSON, not %+v: that prints the address of Cancel (a new one from
 	// each plan), so every call looked changed, counted the generation up

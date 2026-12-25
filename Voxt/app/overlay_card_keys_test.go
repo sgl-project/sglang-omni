@@ -5,11 +5,13 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
@@ -412,5 +414,35 @@ func TestCoveredCardLeavesItsKeysUnbound(t *testing.T) {
 	asNative(a, func() { a.cardHovered(false) })
 	if copyID, _ := configuredCardKeys(fs); copyID == "" {
 		t.Error("unbound with the card on top under the pointer")
+	}
+}
+
+// TestAnswerCardKeysReadOnlySelection: over text selected where none can
+// be typed (a page), the card's main action is Copy: r copies, nothing is
+// pasted, and the card stays.
+func TestAnswerCardKeysReadOnlySelection(t *testing.T) {
+	a, fs, copied, pasted := newAnswerKeyTest(t)
+	snap(a, session.Snapshot{ID: "ro", State: session.Recording})
+	snap(a, session.Snapshot{ID: "ro", State: session.Done, Result: "早上好", Card: true, Delivery: deliver.ReasonNotEditable, ReadOnly: true, Over: "Good morning"})
+	_, insertID := configuredCardKeys(fs)
+	fireAnswerKey(a, insertID)
+	if len(*copied) != 1 || (*copied)[0] != "早上好" || len(*pasted) != 0 || !a.answer.open {
+		t.Errorf("r over a read-only selection: copied %v, pasted %v, card open %v", *copied, *pasted, a.answer.open)
+	}
+	// The card offers Copy only: no Insert to press.
+	a.refreshSessionOverlay(time.Now())
+	if c := a.ov.projection.view.Card; c == nil || !c.ReadOnly || !c.CanCopy {
+		t.Errorf("the read-only card: %+v", c)
+	}
+	// Drawn: Copy (Copied, after r), and no Insert or Replace.
+	tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+	frames(tt)
+	if _, ok := tt.Find(i18n.T("Copied")); !ok {
+		t.Errorf("the read-only card shows no Copy: %q", firstTexts(tt))
+	}
+	for _, label := range []string{i18n.T("Insert"), i18n.T("Replace")} {
+		if _, ok := tt.Find(label); ok {
+			t.Errorf("the read-only card shows %s", label)
+		}
 	}
 }
