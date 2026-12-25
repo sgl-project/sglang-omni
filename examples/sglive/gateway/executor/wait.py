@@ -14,6 +14,7 @@ from gateway.executor.screen import (
     VisualChange,
     action_visual_effect,
     classify_wait_change,
+    localized_visual_change,
     spatial_visual_change,
 )
 
@@ -124,7 +125,7 @@ class WaitPace:
                     is VisualChange.STRONG
                 ):
                     self.action_effect_sample = sample
-                    self.effect_needs_spatial_change = not spatial_visual_change(
+                    self.effect_needs_spatial_change = not localized_visual_change(
                         before, sample
                     )
                 else:

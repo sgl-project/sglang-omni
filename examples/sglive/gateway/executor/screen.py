@@ -12,7 +12,7 @@ from functools import cached_property
 from math import ceil, floor
 
 from gateway.executor.options import STYLE
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 REPEATED_BATCHES = 3
 MOUSE_HOLD_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\d+)(?:\s*ms\b)?(?:\s+(.*))?$")
@@ -142,53 +142,51 @@ def action_visual_effect(
         return rgb_mean_difference(local) >= minimum
 
 
-def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
-    """Detect spatial evidence beyond a common luminance shift."""
+def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     if before.data == after.data:
         return False
     else:
         pass
 
-    a = before.pacing_thumbnail
-    b = after.pacing_thumbnail
-    difference = ImageChops.difference(a, b)
+    difference = ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
     bounds = difference.getbbox()
-    if bounds is not None and rgb_mean_difference(difference.crop(bounds)) >= max(
-        MIN_ACTION_CHANGE,
-        ACTION_TO_BACKGROUND_RATIO * rgb_mean_difference(difference),
-    ):
+    if bounds is None:
+        return False
+    else:
+        pass
+
+    mean = rgb_mean_difference(difference)
+    return rgb_mean_difference(difference.crop(bounds)) >= max(
+        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
+    )
+
+
+def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
+    """Detect structural change beyond locally coherent luminance shifts."""
+    if before.data == after.data:
+        return False
+    elif localized_visual_change(before, after):
         return True
     else:
         pass
 
     x = before.thumbnail
     y = after.thumbnail
-    positive = ImageChops.subtract(y, x)
-    negative = ImageChops.subtract(x, y)
-    positive_histogram = positive.histogram()
-    negative_histogram = negative.histogram()
-    pixels = x.width * x.height
-    histogram = (
-        negative_histogram[:0:-1]
-        + [positive_histogram[0] + negative_histogram[0] - pixels]
-        + positive_histogram[1:]
+    signed = ImageChops.subtract(y, x, scale=2.0, offset=128)
+    local_median = signed.filter(ImageFilter.MedianFilter(size=3))
+    residual = ImageChops.difference(signed, local_median)
+    residual = residual.point(lambda level: min(255, 2 * level))
+    residual = ImageChops.darker(residual, ImageChops.difference(x, y))
+    mean = ImageStat.Stat(residual).mean[0]
+    if mean >= MIN_ACTION_CHANGE:
+        return True
+    else:
+        pass
+
+    bounds = residual.getbbox()
+    return bounds is not None and ImageStat.Stat(residual.crop(bounds)).mean[0] >= max(
+        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
     )
-    target = (pixels + 1) // 2
-    shift = 0
-    for index, count in enumerate(histogram):
-        target -= count
-        if target <= 0:
-            shift = index - 255
-            break
-        else:
-            pass
-    actual = ImageChops.lighter(positive, negative)
-    shifted = ImageChops.lighter(
-        ImageChops.subtract(y, x, offset=-shift),
-        ImageChops.subtract(x, y, offset=shift),
-    )
-    residual = ImageChops.darker(actual, shifted)
-    return ImageStat.Stat(residual).mean[0] >= MIN_ACTION_CHANGE
 
 
 def sequence_feedback(

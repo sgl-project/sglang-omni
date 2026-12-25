@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import random
 
 import pytest
 from gateway.executor import screen, wait
@@ -65,6 +66,23 @@ def loading_frame(shade: int) -> ScreenSample:
     draw.rectangle((24, 20, 103, 59), fill=(30, 30, 30))
     draw.text((34, 26), "Loading", fill=(230, 230, 230))
     draw.rectangle((34, 45, 92, 48), fill=(110, 110, 110))
+    return jpeg_frame(image)
+
+
+def structured_loading_frame(phase: int, *, nonrepeating: bool) -> ScreenSample:
+    image = Image.new("RGB", (128, 80), (20,) * 3)
+    draw = ImageDraw.Draw(image)
+    random_phase = random.Random(phase)
+    for x in range(0, 128, 16):
+        for y in range(0, 80, 16):
+            if nonrepeating:
+                shade = random_phase.randrange(4)
+            else:
+                shade = (x // 16 + y // 16 + phase) % 4
+            draw.rectangle((x, y, x + 15, y + 15), fill=(25 + 40 * shade,) * 3)
+    draw.rectangle((35, 22, 92, 57), fill=(30,) * 3)
+    draw.text((42, 26), "Loading", fill="white")
+    draw.rectangle((47, 42, 82, 52), fill=(90,) * 3)
     return jpeg_frame(image)
 
 
@@ -412,6 +430,8 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
         (1, 0.3, 26.5, "local-mixed"),
         (1, 0.3, 26.5, "local-separate"),
         (1, 0.3, 26.5, "background-separate"),
+        (0.3, 0.3, 26.5, "structured-periodic"),
+        (1.0, 0.3, 26.5, "structured-random"),
     ],
     ids=[
         "continuous-68s",
@@ -423,6 +443,8 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
         "local-feedback-mixed",
         "local-feedback-separate",
         "background-animation-separate",
+        "structured-periodic",
+        "structured-random",
     ],
 )
 @pytest.mark.parametrize("adaptive", [False, True], ids=["fixed", "adaptive"])
@@ -437,6 +459,7 @@ def test_long_wait_task_finishes_within_25_steps(
     probe_times = []
     local_feedback = refresh_reply in ("local-mixed", "local-separate")
     background_animation = refresh_reply == "background-separate"
+    structured_animation = refresh_reply in ("structured-periodic", "structured-random")
     loading = [loading_frame(shade) for shade in (20, 65, 110, 155)]
     assert all(
         not spatial_visual_change(loading[index - 1], frame)
@@ -461,6 +484,12 @@ def test_long_wait_task_finishes_within_25_steps(
             return local_frames[refreshes % 2][int(now() / update_s) % 2]
         elif background_animation:
             return loading[int(now() / update_s) % len(loading)]
+        elif structured_animation:
+            phase = int(now() / update_s)
+            if refresh_reply == "structured-periodic":
+                return structured_loading_frame(phase % 4, nonrepeating=False)
+            else:
+                return structured_loading_frame(phase, nonrepeating=True)
         else:
             pass
         frames = refreshed_progress if refreshes % 2 else progress
@@ -501,7 +530,12 @@ def test_long_wait_task_finishes_within_25_steps(
             if refresh_reply and not awaiting_wait_reply:
                 refreshes += 1
                 if adaptive:
-                    pacing.action_succeeded(CENTER_REGION, origin=frame, surface="tab")
+                    if refresh_reply == "structured-random":
+                        pacing.action_succeeded(origin=None, surface="tab")
+                    else:
+                        pacing.action_succeeded(
+                            CENTER_REGION, origin=frame, surface="tab"
+                        )
                 if not mixed_reply:
                     await advance(0.4)
                     frame = current_frame()
@@ -518,7 +552,14 @@ def test_long_wait_task_finishes_within_25_steps(
                 assert (
                     pacing.episode_saved_wait_s <= max(previous_debt_s, limit_s) + 1e-9
                 )
-                if (local_feedback or background_animation) and released is actionable:
+                if structured_animation and released is actionable:
+                    assert pacing.episode_saved_wait_s == 0 or (
+                        pacing.episode_saved_wait_s
+                        == pytest.approx(max(0, previous_debt_s + 1.5 - elapsed))
+                    )
+                elif (
+                    local_feedback or background_animation
+                ) and released is actionable:
                     assert pacing.episode_saved_wait_s == 0
                 else:
                     assert pacing.episode_saved_wait_s == pytest.approx(
@@ -537,6 +578,7 @@ def test_long_wait_task_finishes_within_25_steps(
                     released is not None
                     and elapsed < 1.5
                     and not (local_feedback and released is actionable)
+                    and not (structured_animation and released is actionable)
                 ):
                     fast_waits += 1
                     if local_feedback:
@@ -546,6 +588,7 @@ def test_long_wait_task_finishes_within_25_steps(
                 if (
                     change_probes
                     and not (local_feedback and released is actionable)
+                    and not (structured_animation and released is actionable)
                     and previous_debt_s + 1.5 - (change_probes[0] - entered)
                     > (max(0, limit_s - 1.5) if local_feedback else limit_s) + 1e-9
                 ):
@@ -906,7 +949,9 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
                 )
                 pacing.decision("tab", anchor, remaining_steps=23 - 2 * turn)
                 assert pacing.action_effect_sample is anchor
-                assert not pacing.effect_needs_spatial_change
+                assert pacing.effect_needs_spatial_change == (
+                    action_kind != "remote-no-origin"
+                )
                 entered = now()
                 captures = []
 
