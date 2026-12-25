@@ -17,6 +17,7 @@ from gateway.executor.actions import (
     presses_enter,
     presses_focused,
 )
+from gateway.executor.browser import LEAVE_ASKS, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -115,6 +116,20 @@ class PageChecks:
                 y=round(centre[1] / self.image_size[1] * 1000),
             )
 
+    async def leaving_loses(self, key: str) -> bool:
+        """Whether key leaves or reloads a page that asks before it is left, or reloads the answer to a sent form: the browser would ask, and Playwright does not."""
+        try:
+            move = await page_move(self.page, key)
+            if move is None:
+                return False
+            elif move == "reload" and self.page in self.tabs.posted:
+                return True
+            else:
+                return await self.page.evaluate(LEAVE_ASKS)
+        except PlaywrightError:
+            # A page in the middle of a navigation cannot be read; asking is the safe answer.
+            return True
+
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
         key = str(action.get("key") or "")
         key_risky = is_risky_key(key)
@@ -127,6 +142,8 @@ class PageChecks:
             key_risky = False
         elif is_backspace(key):
             key_risky = await self.deletes_an_item(focus)
+        elif key and not key_risky:
+            key_risky = await self.leaving_loses(key)
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
             action.get("ask")
