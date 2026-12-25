@@ -61,6 +61,8 @@ CONNECT_TIMEOUT_S = 5
 TYPED_STOP_WAIT_SECONDS = 2
 # After this long, words said in dictation mode are typed without the router's answer.
 DICTATION_ROUTE_TIMEOUT_S = 3
+# note (XXXXRT): a page that is loading or hangs answers late or never, and the router works without its title.
+TITLE_TIMEOUT_S = 0.2
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
@@ -792,7 +794,7 @@ class Routing:
                     EXECUTOR_MODEL,
                     text,
                     self.memory.recent_lines(),
-                    await self.tabs.describe(),
+                    await self.screen_for_router(),
                     VOCABULARY,
                     EXECUTOR_REASONING,
                     is_same_window,
@@ -1083,6 +1085,17 @@ class Routing:
             else:
                 pass
         return True
+
+    async def screen_for_router(self) -> str:
+        """The tabs, or the page of a single one: the router gets no screenshot and dropped requests that fit the page."""
+        if tabs := await self.tabs.describe():
+            return tabs
+        try:
+            async with asyncio.timeout(TITLE_TIMEOUT_S):
+                title = await self.tabs.page.title()
+        except (PlaywrightError, TimeoutError):
+            return ""
+        return f"Open page: {title}" if title else ""
 
     async def before_dictation_end(self, text: str) -> str | None:
         """The words to type before a command that ends dictation mode; None when there is no such command."""
