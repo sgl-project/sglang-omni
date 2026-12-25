@@ -65,6 +65,8 @@ PAGE_KEYS = {
     **dict.fromkeys(("alt+arrowright", "meta+]", "browserforward"), "go_forward"),
     **dict.fromkeys(("f5", "meta+r", "control+r", "browserrefresh"), "reload"),
 }
+# Whether the page asks before it is left, as one with unsaved text does.
+LEAVE_ASKS = "(()=>{const e=document.createEvent('BeforeUnloadEvent');e.initEvent('beforeunload',false,true);dispatchEvent(e);return e.defaultPrevented||!!e.returnValue})()"
 EDITS_TEXT = "(e=>!!e&&(e.isContentEditable||e.matches('textarea,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=range])')))(document.activeElement)"
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
@@ -146,15 +148,47 @@ def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
         return "+".join((*held, key))
 
 
-async def press_shortcut(page: Page, shortcut: str) -> None:
-    """Release keys Playwright pressed before it rejected an unknown key."""
+async def page_move(page: Page, shortcut: str) -> str | None:
+    """Which of go_back, go_forward and reload the browser does on shortcut, or None: on the desktop, for any other key, and for Alt with an arrow key in a field, which moves the caret by a word on a Mac."""
+    if DESKTOP:
+        return None
+    else:
+        name = normalize_shortcut(shortcut, desktop=False).lower()
+    move = PAGE_KEYS.get(name.replace("controlormeta", "meta"))
+    if move and "arrow" in name and await page.evaluate(EDITS_TEXT):
+        return None
+    else:
+        return move
+
+
+async def has_page(page: Page, move: str) -> bool:
+    """Whether the history of the tab has a page for go_back or go_forward. Playwright returns nothing both for none and for a step inside a page."""
+    session = await page.context.new_cdp_session(page)
+    try:
+        history = await session.send("Page.getNavigationHistory")
+    finally:
+        await session.detach()
+    entries, index = history["entries"], history["currentIndex"]
+    if move == "go_back":
+        # The empty page a tab starts with is not one the user was on.
+        return index > 0 and entries[index - 1]["url"] != "about:blank"
+    else:
+        return index < len(entries) - 1
+
+
+async def press_shortcut(page: Page, shortcut: str) -> str | None:
+    """Release keys Playwright pressed before it rejected an unknown key. Returns go_back, go_forward or reload when the key did that."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
-    name = shortcut.lower().replace("controlormeta", "meta")
-    move = None if DESKTOP else PAGE_KEYS.get(name)
-    # In a field, Alt and an arrow key move the caret by a word on a Mac.
-    if move and not ("arrow" in name and await page.evaluate(EDITS_TEXT)):
-        await getattr(page, move)(wait_until="domcontentloaded", timeout=15000)
-        return
+    move = await page_move(page, shortcut)
+    if move:
+        if move != "reload" and not await has_page(page, move):
+            # As a failed step the model sees that the page stayed.
+            raise PlaywrightError(
+                f"there is no page to go {move.removeprefix('go_')} to"
+            )
+        else:
+            await getattr(page, move)(wait_until="domcontentloaded", timeout=15000)
+            return move
     else:
         pass
     try:
@@ -530,7 +564,7 @@ class BrowserActions:
                 self.page.mouse.move(*self.pixel(action))
             await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
-            await press_shortcut(self.page, action["key"])
+            self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
             shortcut = normalize_shortcut(action["key"], desktop=DESKTOP)
             await self.hold(shortcut.split("+"), action["ms"])

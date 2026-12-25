@@ -8,10 +8,12 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import wave
 from array import array
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -604,6 +606,8 @@ def test_browser_editing_shortcuts_with_control_work_on_a_mac(
         ("Alt+ArrowRight", "third"),
         ("cmd+]", "third"),
         ("F5", "second again"),
+        # A step inside a page, as an app in one page takes.
+        ("Alt+ArrowLeft after a step in the page", "second"),
         ("Control+r", "second again"),
         ("Command+R", "second again"),
         # In a field the arrow keys belong to the text.
@@ -620,28 +624,197 @@ def test_browser_keys_for_back_forward_and_reload(
 ) -> None:
     """The page never sees these keys of the browser, so the press was reported as done and the page stayed."""
     shortcut, in_field, _ = shortcut.partition(" in a field")
+    shortcut, in_page, _ = shortcut.partition(" after a step in the page")
     script_shortcut(monkeypatch, fast, shortcut)
     for name in ("first", "second", "third"):
         page_text = f"<title>{name}</title><textarea>one two</textarea>"
         (tmp_path / f"{name}.html").write_text(page_text)
 
     async def run() -> None:
-        async with session("") as (gateway, _, page):
+        async with session("") as (gateway, client, page):
             for name in ("first", "second", "third"):
                 await page.goto((tmp_path / f"{name}.html").as_uri())
             await page.go_back()
             await page.evaluate("window.kept = true")
             if in_field:
                 await page.focus("textarea")
+            elif in_page:
+                step = "history.pushState(null, '', '#step'); document.title = 'step'"
+                await page.evaluate(
+                    step + "; onpopstate = () => document.title = 'second'"
+                )
             else:
                 pass
             await ask(gateway, f"Press {shortcut}")
+            assert client.of("action")[0]["status"] == "succeeded"
             title = await page.title()
             if title == "second" and not await page.evaluate("window.kept === true"):
                 title += " again"
             else:
                 pass
             assert title == shown
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "state", "agreed", "asked", "left"),
+    [
+        # The browser asks before it sends a form again, and before it leaves a page that asks to stay.
+        ("F5", "ordered", False, True, "ordered once"),
+        ("F5", "ordered", True, True, "ordered twice"),
+        ("Alt+ArrowLeft", "ordered", False, False, "form"),
+        ("F5", "typed", False, True, "typed"),
+        ("Alt+ArrowLeft", "typed", False, True, "typed"),
+        ("Alt+ArrowLeft", "typed", True, True, "first"),
+        ("F5", "empty", False, False, "empty again"),
+        ("F5", "ordered, then empty", False, False, "empty again"),
+        ("Alt+ArrowLeft", "empty", False, False, "first"),
+    ],
+)
+def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about(
+    monkeypatch: pytest.MonkeyPatch,
+    fast: bool,
+    shortcut: str,
+    state: str,
+    agreed: bool,
+    asked: bool,
+    left: str,
+) -> None:
+    """F5 placed an order a second time, and dropped the text of a page that asks before it is left."""
+    script_shortcut(monkeypatch, fast, shortcut)
+    orders: list[str] = []
+    note = (
+        "<title>note</title><textarea></textarea><script>addEventListener("
+        "'beforeunload',e=>{if(document.querySelector('textarea').value)e.preventDefault()})</script>"
+    )
+    pages = {
+        "/first": "<title>first</title>",
+        "/form": "<title>form</title><form method=post action=/order><button>Order</button></form>",
+        "/note": note,
+    }
+
+    class Shop(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def show(self, body: str) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def do_GET(self) -> None:
+            self.show(pages[self.path])
+
+        def do_POST(self) -> None:
+            orders.append(self.path)
+            self.show("<title>ordered</title>")
+
+    async def run(address: str) -> None:
+        async with session("", [agreed]) as (gateway, client, page):
+            gateway.tabs.watch(page.context)
+            await page.goto(address + "/first")
+            if state.startswith("ordered"):
+                await page.goto(address + "/form")
+                await page.click("button")
+                await page.wait_for_load_state()
+            else:
+                pass
+            if state != "ordered":
+                await page.goto(address + "/note")
+                await page.fill("textarea", "typed" if state == "typed" else "")
+                await page.evaluate("document.activeElement.blur()")
+            await page.evaluate("window.kept = true")
+            await ask(gateway, f"Press {shortcut}")
+            assert bool(client.of("confirm_request")) == asked
+            shown = await page.title()
+            if shown == "ordered":
+                shown += {1: " once", 2: " twice"}[len(orders)]
+            elif shown == "note":
+                shown = await page.input_value("textarea") or "empty"
+                if not await page.evaluate("window.kept === true"):
+                    shown += " again"
+                else:
+                    pass
+            else:
+                pass
+            assert shown == left
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Shop) as web:
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        try:
+            asyncio.run(run(f"http://127.0.0.1:{web.server_port}"))
+        finally:
+            web.shutdown()
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "where"), [("Alt+ArrowLeft", "back"), ("Alt+ArrowRight", "forward")]
+)
+def test_browser_says_when_there_is_no_page_to_go_back_or_forward_to(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fast: bool,
+    shortcut: str,
+    where: str,
+) -> None:
+    """The key was reported as done. The empty page that a tab starts with does not count."""
+    script_shortcut(monkeypatch, fast, shortcut)
+    (tmp_path / "only.html").write_text("<title>only</title>")
+
+    async def run() -> None:
+        async with session("") as (gateway, client, page):
+            await page.goto((tmp_path / "only.html").as_uri())
+            await ask(gateway, f"Press {shortcut}")
+            (action, *_) = client.of("action")
+            assert action["status"] == "failed"
+            assert action["message"] == f"there is no page to go {where} to"
+            assert await page.title() == "only"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("shortcut", "note"),
+    [
+        ("Alt+ArrowLeft", "key Alt+ArrowLeft   (the browser went back one page)"),
+        ("Alt+ArrowRight", "key Alt+ArrowRight   (the browser went forward one page)"),
+        ("F5", "key F5   (the page was loaded again)"),
+        ("ArrowLeft", ""),
+    ],
+)
+def test_the_model_is_told_that_the_browser_went_back_forward_or_reloaded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shortcut: str, note: str
+) -> None:
+    """The screenshot cannot show it, and gemma4 pressed F5 three times."""
+    told: list[str] = []
+
+    async def reply(prompt: str, step: int) -> str:
+        told.append(prompt)
+        return {1: f"key {shortcut}", 2: "scroll 10"}.get(step, "done")
+
+    script_models(monkeypatch, reply)
+    for name in ("first", "second", "third"):
+        (tmp_path / f"{name}.html").write_text(f"<title>{name}</title>")
+
+    async def run() -> None:
+        async with session("") as (gateway, _, page):
+            for name in ("first", "second", "third"):
+                await page.goto((tmp_path / f"{name}.html").as_uri())
+            await page.go_back()
+            await ask(gateway, f"Press {shortcut}")
+            lines = [line.split("   NEW ON")[0] for line in told[1].splitlines()]
+            if note:
+                assert note in lines
+            else:
+                assert "the browser went" not in told[1]
+                assert "loaded again" not in told[1]
+            # The note is for that key only, not for what follows it.
+            (scrolled,) = [line for line in told[2].splitlines() if "scroll 10" in line]
+            assert "(the " not in scrolled
 
     asyncio.run(run())
 
