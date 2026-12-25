@@ -2103,7 +2103,10 @@ def test_hift_step_final_equals_its_own_call_beside_finals_of_other_widths(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not current_platform.is_cuda(),
+    reason="requires NVIDIA CUDA HiFT kernels",
+)
 def test_vocoder_hift_snake_epilogue_is_bit_identical_to_the_eager_chain() -> None:
     snake_class = pytest.importorskip("cosyvoice.transformer.activation").Snake
     hift = make_causal_hift(10.0)
@@ -2176,7 +2179,10 @@ def test_vocoder_leaves_hift_unpatched_off_nvidia(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not current_platform.is_cuda(),
+    reason="requires NVIDIA CUDA HiFT kernels",
+)
 def test_vocoder_spectra_match_cosyvoice_without_a_host_wait(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
@@ -2210,7 +2216,10 @@ def test_vocoder_spectra_match_cosyvoice_without_a_host_wait(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not current_platform.is_cuda(),
+    reason="requires NVIDIA CUDA HiFT kernels",
+)
 def test_hift_step_queues_its_samples_without_a_host_wait() -> None:
     hift = make_causal_hift(10.0)
     stages.patch_sine_harmonics(hift, "cuda")
@@ -2279,7 +2288,10 @@ def test_patched_sine_source_matches_cosyvoice_without_a_host_wait() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not current_platform.is_cuda(),
+    reason="requires NVIDIA CUDA HiFT kernels",
+)
 @pytest.mark.parametrize("finalize", [False, True])
 def test_channels_last_decode_matches_cosyvoice_decode(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter, finalize: bool
@@ -2302,7 +2314,10 @@ def test_channels_last_decode_matches_cosyvoice_decode(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not current_platform.is_cuda(),
+    reason="requires NVIDIA CUDA HiFT kernels",
+)
 def test_hift_decode_replay_equals_each_rows_own_decode(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:
@@ -2339,7 +2354,10 @@ def test_hift_decode_replay_equals_each_rows_own_decode(
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or not current_platform.is_cuda(),
+    reason="requires NVIDIA CUDA HiFT kernels",
+)
 def test_hift_step_through_the_decode_graphs_equals_the_eager_step(
     monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
 ) -> None:

@@ -9,6 +9,8 @@ from typing import Callable
 import numpy as np
 import torch
 
+from sglang_omni.platforms import current_platform
+
 # note (ratish): the longest reference the speech tokenizer takes, 30 s at its 16 kHz.
 MAX_REFERENCE_SECONDS = 30
 MAX_REFERENCE_SAMPLES = MAX_REFERENCE_SECONDS * 16000
@@ -62,14 +64,19 @@ class SpeechTokenizerV3:
 
         # note (db-ol): the cuDNN conv plan is rebuilt whenever the input shape differs
         # from the previous call, and the default search setting makes rebuilds slow.
-        providers = (
-            [
+        if not device.startswith("cuda"):
+            providers: list[str | tuple[str, dict[str, str]]] = ["CPUExecutionProvider"]
+        elif current_platform.is_rocm():
+            providers = (
+                ["ROCMExecutionProvider", "CPUExecutionProvider"]
+                if "ROCMExecutionProvider" in onnxruntime.get_available_providers()
+                else ["CPUExecutionProvider"]
+            )
+        else:
+            providers = [
                 ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC"}),
                 "CPUExecutionProvider",
             ]
-            if device.startswith("cuda")
-            else ["CPUExecutionProvider"]
-        )
         self.session = onnxruntime.InferenceSession(
             model_path, sess_options=option, providers=providers
         )

@@ -112,7 +112,7 @@ class FunCosyVoice3SGLangModel(Qwen2ForCausalLM):
         else:
             pass
 
-        if current_platform.is_cuda():
+        if current_platform.is_cuda() or current_platform.is_rocm():
             # note (ratish): the sampler applies the temperature and the softmax in place
             # in the logits' dtype, so the head writes float32 logits.
             logits = torch.mm(

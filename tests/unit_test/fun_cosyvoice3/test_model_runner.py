@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from flashinfer.sampling import get_sampling_module
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
 from sglang.srt.utils import DynamicGradMode
@@ -27,9 +26,15 @@ from sglang_omni.models.fun_cosyvoice3.sglang_model import (
     VOCAB_SIZE,
     FunCosyVoice3SGLangModel,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.sampling.seed import SAMPLING_SEED_MASK
 from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fun_cosyvoice3.prefill_graph_engine import PrefillRecord
+
+try:
+    from flashinfer.sampling import get_sampling_module
+except ModuleNotFoundError:
+    get_sampling_module = None
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ENGINE_TIMEOUT_SECONDS = 900
@@ -458,7 +463,12 @@ def test_cosyvoice3_precompile_leaves_the_first_penalized_samples_nothing_to_com
     model.capture_aux_hidden_states = False
     torch.compiler.reset()
 
-    with get_context().override_server_args(sampling_backend="flashinfer"):
+    sampling_backend = (
+        "flashinfer"
+        if current_platform.is_cuda() and get_sampling_module is not None
+        else "pytorch"
+    )
+    with get_context().override_server_args(sampling_backend=sampling_backend):
         model.precompile_kernels_after_loading()
     compiled_graphs = counters["stats"]["unique_graphs"]
 
@@ -486,7 +496,10 @@ def test_cosyvoice3_precompile_leaves_the_first_penalized_samples_nothing_to_com
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or get_sampling_module is None,
+    reason="requires CUDA and flashinfer",
+)
 @pytest.mark.parametrize("sampling_backend", ["pytorch", "flashinfer"])
 def test_cosyvoice3_load_hook_loads_flashinfer_sampling_only_for_its_backend(
     sampling_backend: str,
@@ -532,6 +545,8 @@ def test_cuda_prefill_graphs_replay_the_composed_rows_as_the_eager_forward(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     require_cuda()
+    if not current_platform.is_cuda():
+        pytest.skip("requires NVIDIA CUDA prefill graphs")
     output_path = tmp_path / "prefills.pt"
     parent_store = torch.distributed.TCPStore("127.0.0.1", 0, 1, True)
     monkeypatch.setenv("MASTER_PORT", str(parent_store.port))

@@ -1297,7 +1297,6 @@ def patch_chunk_mask() -> None:
     try:
         from cosyvoice.flow.DiT import dit as cosyvoice_dit
         from cosyvoice.utils.mask import add_optional_chunk_mask as cosyvoice_chunk_mask
-        from cosyvoice.utils.mask import subsequent_chunk_mask
     except ImportError as exc:
         raise RuntimeError(COSYVOICE_INSTALL_HINT) from exc
 
@@ -1325,9 +1324,12 @@ def patch_chunk_mask() -> None:
         else:
             pass
         if static_chunk_size > 0:
-            chunk = subsequent_chunk_mask(
-                xs.size(1), static_chunk_size, num_decoding_left_chunks, xs.device
-            )
+            # note (WEIXILIN0307): integer floor division avoids PyTorch 2.10 Inductor's float-truncation infinity overflow on dynamic shapes.
+            frame_indices = torch.arange(xs.size(1), device=xs.device)
+            chunk_ceilings = (
+                frame_indices // static_chunk_size + 1
+            ) * static_chunk_size
+            chunk = frame_indices.unsqueeze(0) < chunk_ceilings.unsqueeze(1)
             masks = masks & chunk.unsqueeze(0)
         else:
             pass

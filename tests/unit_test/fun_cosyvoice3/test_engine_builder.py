@@ -14,7 +14,9 @@ from sglang.srt.runtime_context import override_platform
 from sglang.srt.server_args import ServerArgs
 
 import sglang_omni.models.fun_cosyvoice3.engine_builder as engine_builder_module
+import sglang_omni.platforms as platforms
 from sglang_omni.models.fun_cosyvoice3.engine_builder import FunCosyVoice3EngineBuilder
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.scheduling.generation_batch_policy import (
     FULL_PREFILL_ATTENTION_BACKENDS,
     CudaGraphBackend,
@@ -28,6 +30,7 @@ from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
 )
+from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
 
@@ -216,3 +219,35 @@ def test_an_eager_npu_decode_graph_needs_no_queue_settings(
     monkeypatch.delenv("PER_STREAM_QUEUE", raising=False)
 
     FunCosyVoice3EngineBuilder().validate_before_infrastructure(server_args)
+
+
+def test_fun_cosyvoice3_applies_platform_attention_defaults_on_consumer_rdna(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Consumer RDNA stages inherit Triton attention with Lean decode disabled while preserving explicit overrides."""
+    rocm_platform = ROCMOmniPlatform()
+    monkeypatch.setattr(platforms, "current_platform", rocm_platform)
+    monkeypatch.setattr(engine_builder_module, "current_platform", rocm_platform)
+    queried_gpu_ids = fake_gcn_arch_name(monkeypatch, "gfx1100")
+    builder = FunCosyVoice3EngineBuilder()
+    builder.device = "cuda:1"
+    builder.gpu_id = 1
+
+    overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16")
+    )
+    explicit_overrides = build_generation_batch_overrides(
+        **builder.generation_defaults(dtype="bfloat16"),
+        server_args_overrides={
+            "attention_backend": "aiter",
+            "enable_lean_attention": True,
+        },
+    )
+
+    assert overrides["attention_backend"] == "triton"
+    assert overrides["enable_lean_attention"] is False
+    assert overrides["sampling_backend"] == "pytorch"
+    assert overrides["cuda_graph_backend_prefill"] == CudaGraphBackend.DISABLED
+    assert explicit_overrides["attention_backend"] == "aiter"
+    assert explicit_overrides["enable_lean_attention"] is True
+    assert queried_gpu_ids == [1, 1]

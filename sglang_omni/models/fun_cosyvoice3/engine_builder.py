@@ -130,7 +130,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             }
         else:
             pass
-        return {
+        defaults: GenerationDefaults = {
             "max_running_requests": 32,
             "cuda_graph_max_bs": 32,
             "torch_compile_max_bs": 32,
@@ -152,6 +152,8 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             ),
             "trust_remote_code": True,
         }
+        self.apply_platform_attention_defaults(defaults)
+        return defaults
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         resolved = resolved_view(server_args)
