@@ -46,6 +46,31 @@ func TestSessionOverlayProjectionLocaleAndTime(t *testing.T) {
 	}
 }
 
+func TestSessionOverlayLimitUsesCapturedElapsed(t *testing.T) {
+	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	input := sessionOverlayProjectionInput{
+		Snapshot: session.Snapshot{
+			Rev: 8, ID: "s2", Kind: store.KindTranscribe, State: session.Recording,
+			CapturedAt: now.Add(-55 * time.Second),
+			HeardAt:    now.Add(-53 * time.Second),
+			MaxLen:     time.Minute,
+			UploadLen:  time.Minute,
+		},
+		Mode: ovRecording, ShowTime: true,
+	}
+	pill := buildSessionPillViewState(i18n.NewTranslator("en"), input, now)
+	if pill.ElapsedText != "0:53" {
+		t.Errorf("ElapsedText = %q, want 0:53 (from HeardAt)", pill.ElapsedText)
+	}
+	if pill.LiveText != "The length limit stops the recording in 0:05" || !pill.LiveHint {
+		t.Errorf("LiveText = %q (hint=%v), want 0:05 remaining (from CapturedAt)", pill.LiveText, pill.LiveHint)
+	}
+	key := sessionPillKeyFor(input, "en", now)
+	if key.elapsedSecond != 53 || !key.lengthNear || key.lengthSecond != 5 || !key.uploadNear || key.uploadOver {
+		t.Errorf("unexpected projection key: %+v", key)
+	}
+}
+
 func TestRecordingDurationFitsPastTenMinutes(t *testing.T) {
 	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	for _, test := range []struct {

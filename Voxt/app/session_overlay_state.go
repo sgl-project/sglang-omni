@@ -284,13 +284,13 @@ func limitNoteFor(translator *i18n.Translator, snapshot session.Snapshot, now ti
 	if snapshot.State != session.Recording {
 		return ""
 	}
-	elapsed := snapshot.Elapsed(now)
+	captured := snapshot.CapturedElapsed(now)
 	switch {
-	case snapshot.MaxLen > 0 && snapshot.MaxLen-elapsed <= time.Minute:
-		return translator.T("The length limit stops the recording in %s", clock(max(0, snapshot.MaxLen-elapsed)))
-	case snapshot.UploadLen > 0 && elapsed >= snapshot.UploadLen:
+	case snapshot.MaxLen > 0 && snapshot.MaxLen-captured <= time.Minute:
+		return translator.T("The length limit stops the recording in %s", clock(max(0, snapshot.MaxLen-captured)))
+	case snapshot.UploadLen > 0 && captured >= snapshot.UploadLen:
 		return translator.T("Over the upload size limit: Voxt sends the recording in pieces")
-	case snapshot.UploadLen > 0 && snapshot.UploadLen-elapsed <= 30*time.Second:
+	case snapshot.UploadLen > 0 && snapshot.UploadLen-captured <= 30*time.Second:
 		return translator.T("Near the upload size limit: Voxt will send the recording in pieces")
 	}
 	return ""
@@ -443,6 +443,7 @@ type sessionOverlayStillKey struct {
 func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now time.Time) sessionPillProjectionKey {
 	snapshot := input.Snapshot
 	elapsed := snapshot.Elapsed(now)
+	captured := snapshot.CapturedElapsed(now)
 	key := sessionPillProjectionKey{
 		sessionID: snapshot.ID, kind: string(snapshot.Kind), state: string(snapshot.State),
 		partial: snapshot.Partial, spoken: snapshot.Spoken, selection: snapshot.Selection, waiting: string(snapshot.Waiting),
@@ -458,13 +459,13 @@ func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now t
 	if input.ShowTime {
 		key.elapsedSecond = int(elapsed.Seconds())
 	}
-	if snapshot.MaxLen > 0 && snapshot.MaxLen-elapsed <= time.Minute {
+	if snapshot.MaxLen > 0 && snapshot.MaxLen-captured <= time.Minute {
 		key.lengthNear = true
-		key.lengthSecond = int(max(0, snapshot.MaxLen-elapsed).Seconds())
+		key.lengthSecond = int(max(0, snapshot.MaxLen-captured).Seconds())
 	}
 	if snapshot.UploadLen > 0 {
-		key.uploadOver = elapsed >= snapshot.UploadLen
-		key.uploadNear = snapshot.UploadLen-elapsed <= 30*time.Second
+		key.uploadOver = captured >= snapshot.UploadLen
+		key.uploadNear = snapshot.UploadLen-captured <= 30*time.Second
 	}
 	return key
 }
