@@ -371,6 +371,31 @@ func waitForPermissions(t *testing.T, wait time.Duration) {
 	t.Cleanup(func() { permissionWait, permissionPause = before, pause })
 }
 
+// needs sets which permissions a start asks for, instead of those of this system.
+func needs(t *testing.T, permissions ...string) {
+	before := sglivePermissions
+	sglivePermissions = permissions
+	t.Cleanup(func() { sglivePermissions = before })
+}
+
+func needsAllOfMacOS(t *testing.T) {
+	needs(t, proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionScreenRecording, proto.PermissionInputMonitoring)
+}
+
+// TestSGLiveNeedsOnlyTheMicrophone: a start on Windows does not read what only macOS has.
+func TestSGLiveNeedsOnlyTheMicrophone(t *testing.T) {
+	needs(t, proto.PermissionMicrophone)
+	b := newBarApp(t, "")
+	b.gateway.Allow(t, "--permissions requires macOS")
+	b.press()
+	b.phase(sgliveOpen)
+	if asked := b.helper.requested(); len(asked) > 0 {
+		t.Errorf("asked for %q", asked)
+	}
+	b.quit()
+	b.noneLeft()
+}
+
 // allowed is what the gateway reads of its permissions.
 func allowed(accessibility, screen, input bool) string {
 	return fmt.Sprintf(`{"accessibility": %t, "screen_recording": %t, "input_monitoring": %t}`, accessibility, screen, input)
@@ -380,6 +405,7 @@ func allowed(accessibility, screen, input bool) string {
 // allowed the one before, nothing asks for one that Voxt has or gets with
 // another, and then the bar opens by itself.
 func TestSGLiveAsksForOnePermission(t *testing.T) {
+	needsAllOfMacOS(t)
 	b := newBarApp(t, "")
 	waitForPermissions(t, time.Minute)
 	b.gateway.Allow(t, allowed(false, false, false))
@@ -453,6 +479,7 @@ func TestSGLivePermissionNotice(t *testing.T) {
 // TestSGLiveNeedsPermissions: without an answer the start ends and names the one
 // that is missing.
 func TestSGLiveNeedsPermissions(t *testing.T) {
+	needsAllOfMacOS(t)
 	b := newBarApp(t, "")
 	waitForPermissions(t, 300*time.Millisecond)
 	b.gateway.Allow(t, allowed(true, true, false))
