@@ -79,10 +79,11 @@ SYSTEM = """你是一个手机 GUI-Agent，看着实时的手机屏幕完成任�
 
 决定一给出，动作就立即执行，备忘不会耽误它。坐标以左上角为原点，x 向右、y 向下，取值 0-1000（归一化）。该动手时立刻动手，没到时机就 WAIT。"""
 
-# note (luojiaxuan): the decision ends at </ANSWER>, or at the line break or memo tag after it when the
-# policy leaves the closing tag out (about a tenth of its requests on long event logs); the end of a finished output
-# ends it too (search text + "\n"). A memo ends at its line.
-ANSWER_RE = re.compile(r"<ANSWER>\s*(\S.*?)\s*(?:</ANSWER>|\n|</?MEMO>)", re.S | re.I)
+# note (luojiaxuan): the decision ends at </ANSWER>, or at the memo tag after it when the policy leaves the closing tag
+# out (about a tenth of its requests on long event logs); the end of a finished output ends it too (search text +
+# "</ANSWER>"). A line break does not: the policy sometimes writes SWIPE on a line of its own above the action. A memo ends
+# at its line.
+ANSWER_RE = re.compile(r"<ANSWER>\s*(\S.*?)\s*(?:</ANSWER>|</?MEMO>)", re.S | re.I)
 MEMO_RE = re.compile(r"<MEMO>(.*?)(?:</MEMO>|\n|$)", re.S | re.I)
 
 # note (luojiaxuan): the policy's action names, aliases included, with the fields each one keeps in the order the event
@@ -654,7 +655,7 @@ class TickEpisode:
                 text += chunk["choices"][0].get("delta", {}).get("content") or ""
                 if kind is None and (match := ANSWER_RE.search(text)):
                     kind = found(match.group(1))
-        if kind is None and (match := ANSWER_RE.search(text + "\n")):
+        if kind is None and (match := ANSWER_RE.search(text + "</ANSWER>")):
             kind = found(match.group(1))
         rec["latency"] = time.monotonic() - sent
         rec["output"] = text

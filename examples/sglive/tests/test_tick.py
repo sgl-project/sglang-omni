@@ -179,6 +179,16 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(done)
         phone.run.assert_not_awaited()
 
+    async def test_an_action_after_its_name_on_a_line_of_its_own(self):
+        _, _, phone = await self.play(
+            stream(
+                '<ANSWER>SWIPE\n{"action": "SWIPE", "point1": [500, 700], "point2": [500, 200]}\n</ANSWER>'
+            )
+        )
+        phone.run.assert_awaited_once_with(
+            {"action": "SWIPE", "point1": [500, 700], "point2": [500, 200]}
+        )
+
     async def test_gate_holds_the_action(self):
         _, episode, phone = await self.play(
             stream('<ANSWER>{"action": "CLICK", "point": [1, 2]}</ANSWER>'),
