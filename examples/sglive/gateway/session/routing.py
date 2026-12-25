@@ -56,6 +56,8 @@ DICTATION_ROUTE_TIMEOUT_S = 3
 SPECULATE = settings.speculate
 # The words of Playwright and of the two desktop backends for a key they do not have.
 UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
+# The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
+REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 
 def error_code(error: Exception) -> str:
@@ -365,7 +367,8 @@ class Routing:
         separate = vision and VISION_URL != EXECUTOR_URL
 
         async def owned_emit(event: dict) -> None:
-            if vision and event["type"] == "action":
+            # A reply can end the task, be declined or only say something, without an action.
+            if vision and event["type"] in REPLY_EVENTS:
                 await self.model_answered("executor")
             else:
                 pass
@@ -384,6 +387,10 @@ class Routing:
             await emit(event)
 
         async def ask(question: str) -> str:
+            if vision:
+                await self.model_answered("executor")
+            else:
+                pass
             return await self.ask_user(question, executor)
 
         executor = Executor(

@@ -129,8 +129,9 @@ def test_the_gateway_still_does_what_voxt_is_tested_with(
     asyncio.run(play())
 
 
+@pytest.mark.parametrize("replies", [("click #3", "done Sent."), ("done Sent.",)])
 def test_a_real_gateway_names_the_models_that_are_still_loading(
-    tmp_path: Path,
+    tmp_path: Path, replies: tuple[str, ...]
 ) -> None:
     """The first request waited for the model to load, and no event said so."""
     loaded = threading.Event()
@@ -171,7 +172,7 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
             return events
 
     with (
-        scripted_model("click #3", "done Sent.", loaded=loaded) as model,
+        scripted_model(*replies, loaded=loaded) as model,
         running_gateway(tmp_path, model) as url,
     ):
         events = asyncio.run(play(url))
@@ -185,7 +186,10 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
     ]
     # Each model stops loading before the first event that its reply brings.
     assert events.index(reports[-2]) < kinds.index("task")
-    assert events.index(reports[-1]) < kinds.index("action")
+    # A reply that only ends the task counts as well.
+    first = "action" if len(replies) == 2 else "done"
+    assert events.index(reports[-1]) < kinds.index(first)
+    assert ("action" in kinds) == (len(replies) == 2)
     assert [event["answer"] for event in events if event["type"] == "done"] == ["Sent."]
 
 

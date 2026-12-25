@@ -343,6 +343,42 @@ def test_speech_recognised_for_the_user_takes_asr_out_of_loading(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("kind", "is_reply"),
+    [
+        ("action", True),
+        ("declined", True),
+        ("assistant_message", True),
+        ("done", True),
+        ("question", True),
+        ("action_started", False),
+        ("phase", False),
+        ("screen_upload", False),
+    ],
+)
+def test_any_reply_of_the_vision_model_takes_the_executor_out_of_loading(
+    monkeypatch: pytest.MonkeyPatch, kind: str, is_reply: bool
+) -> None:
+    """A task that ended without an action left the executor loading."""
+
+    async def run() -> None:
+        gateway = await make_gateway(monkeypatch, ModelServer())
+        for vision in (False, True):
+            gateway.loading_models = ("executor",)
+            executor = gateway.make_executor(vision, AsyncMock())
+            if kind == "question":
+                with pytest.raises(asyncio.CancelledError):
+                    await executor.ask("Which one?")
+            else:
+                await executor.emit({"type": kind})
+            assert gateway.loading_models == (
+                () if vision and is_reply else ("executor",)
+            )
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 def test_the_warm_up_ends_before_listening_ahead_sends_a_partial(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
