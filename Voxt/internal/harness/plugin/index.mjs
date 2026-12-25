@@ -10,7 +10,7 @@
 //
 // It uses the runtime's inside (ctx.agents, ctx.jobs, ctx.permissionPresets), validated per desktop release.
 import { readFileSync, realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -31,18 +31,41 @@ export function protect(ctx, roots) {
     const file = path.normalize().toLowerCase() + '/';
     if (denied.some(root => file.startsWith(root))) throw Error('Private files are unavailable to tasks. Stop and ask the user to complete this step.');
   };
-  const fs = ctx.fs;
-  for (const name of ['readText', 'readBytes', 'readByteRange', 'streamText', 'listDir', 'stat', 'lstat']) {
-    const read = fs[name].bind(fs);
-    fs[name] = (target, ...args) => {
-      const path = fs.processPath(target);
-      check(resolve(path));
+  // A new file may not exist yet. Resolve its nearest existing parent
+  // as well so an alias to a private directory cannot hide the target.
+  const checkPath = path => {
+    const full = resolve(path);
+    check(full);
+    let base = full;
+    for (;;) {
       try {
-        check(realpathSync.native(path));
+        check(resolve(realpathSync.native(base), relative(base, full)));
+        return;
       } catch (error) {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        const parent = dirname(base);
+        if (parent === base) throw error;
+        base = parent;
       }
-      return read(target, ...args);
+    }
+  };
+  const fs = ctx.fs;
+  // lstat takes an unresolved path and optional working directory.
+  // The other SDK methods take resolved FsTargets.
+  const lstat = fs.lstat.bind(fs);
+  fs.lstat = (path, options, ...args) => {
+    checkPath(resolve(options?.cwd ?? '.', path));
+    return lstat(path, options, ...args);
+  };
+  for (const name of [
+    'readText', 'readBytes', 'readByteRange', 'streamText', 'listDir', 'stat',
+    'writeText', 'writeBytes', 'editText', 'patchText', 'deleteFile', 'moveFile',
+  ]) {
+    const run = fs[name].bind(fs);
+    fs[name] = (target, ...args) => {
+      checkPath(fs.processPath(target));
+      if (name === 'moveFile') checkPath(fs.processPath(args[0]));
+      return run(target, ...args);
     };
   }
 
