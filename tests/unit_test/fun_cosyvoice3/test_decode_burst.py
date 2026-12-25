@@ -14,7 +14,7 @@ from sglang.srt.managers.scheduler_components.metrics_reporter import (
 from sglang.srt.model_executor.runner.shape_key import ShapeKey
 from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.models.fun_cosyvoice3.decode_burst import DecodeBurstRunner
+from sglang_omni.models.fun_cosyvoice3.decode_burst import DecodeBurstRunner, IntegerRow
 from sglang_omni.models.fun_cosyvoice3.dspark_draft import fill_draft_block_noise
 from sglang_omni.models.fun_cosyvoice3.dspark_sampling import (
     DraftSamplingState,
@@ -408,7 +408,9 @@ def test_unseeded_bursts_leave_the_state_their_tokens_imply(top_k: int) -> None:
         assert set(burst.slots.presence[slot].nonzero().view(-1).tolist()) == set(
             request.output_ids
         )
-        assert burst.slots.integers[2, slot] == len(request.output_ids)
+        assert burst.slots.integers[IntegerRow.OUTPUT_LENGTH, slot] == len(
+            request.output_ids
+        )
 
 
 @torch.no_grad()
