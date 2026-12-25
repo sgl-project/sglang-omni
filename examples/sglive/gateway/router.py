@@ -101,6 +101,20 @@ PROGRESS_RULE = (
 PROGRESS_TOOL = tool(
     "progress", "Report progress on your current task without interrupting it", {}
 )
+ABSOLUTE_VOLUME_TOOL = tool(
+    "set_system_volume",
+    "Set the default Windows audio output to an explicit percentage from 0 to 100",
+    {
+        "percent": {
+            "type": "string",
+            "description": "The requested target percentage in decimal digits. If the user corrects a level, use the final requested level.",
+        },
+        "rest": {
+            "type": "string",
+            "description": "Any other work requested, or an empty string for a standalone volume request",
+        },
+    },
+)
 RELATIVE_VOLUME_TOOL = tool(
     "adjust_system_volume",
     "Raise or lower Windows system output volume by a number of percentage points",
@@ -128,6 +142,11 @@ SYSTEM_MUTE_TOOL = tool(
     },
 )
 SYSTEM_AUDIO_RULE = (
+    "\nset_system_volume: use this for an explicit target level for Windows system output, even in a correction such as "
+    "音量没到百分之七十五，你给我设成七十五 or make it 75 after a system volume request. "
+    "A target level like 音量开到50% or raise the volume to 50% is absolute. A change by 5 points is relative. "
+    "Never guess an unstated level or use a text entry field to carry out a system audio command. "
+    "Copy any other work into rest.\n"
     "\nset_system_mute: set an explicit mute state for Windows system output, such as 把电脑静音, 关掉静音, or bring back the sound. "
     "Use muted to silence output and unmuted to restore it. This does not mute a mic or a specific app or tab. "
     "Call this only for a standalone system action. Copy any other work into rest."
@@ -135,7 +154,7 @@ SYSTEM_AUDIO_RULE = (
     "Recognize natural requests like 小点声，太吵了, 能不能把声音往上提十个点, or turn the sound down by eight. "
     "A follow-up like 再大一点 or a little quieter can omit the target if the preceding request adjusted system volume. "
     "Use the stated amount as percentage points and leave points empty if the user gave no amount. "
-    "Use look for a target level, a single app, a video, microphone gain, your speaking voice, "
+    "Use look for a single app, a video, microphone gain, your speaking voice, "
     "an unrelated control, or a request with other work. If you call adjust_system_volume, copy any other work into rest. "
     "Use ignore for a remark that does not request a change.\n"
 )
@@ -379,7 +398,7 @@ ENGLISH_OPEN = re.compile(
 )
 SYSTEM_VOLUME = re.compile(
     r"(?:(?:请|帮我)?\s*(?:把|将)?\s*(?:我的|系统|电脑|Windows)?\s*"
-    r"音量\s*(?:调(?:整)?(?:到|至|成)|设置为|设为)\s*(?:百分之)?\s*"
+    r"(?:音量|声音)\s*(?:调(?:整|高|低|大|小)?|开|设(?:置)?)(?:到|至|成|为)\s*(?:百分之)?\s*"
     r"|(?:please\s+)?set\s+(?:(?:the|my)\s+)?(?:(?:system|windows)\s+)?volume\s+to\s+)"
     r"(?:(-?\d{1,4})|([零〇一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?|一?百))"
     r"\s*(?:[%％]|\s+(?:percent|per cent))?",
@@ -666,7 +685,12 @@ async def route_request(
         prompt = router_prompt(DESKTOP, MACOS or CLIENT)
         if can_route_system_audio(text, log):
             prompt += SYSTEM_AUDIO_RULE
-            tools = [*tools, RELATIVE_VOLUME_TOOL, SYSTEM_MUTE_TOOL]
+            tools = [
+                *tools,
+                ABSOLUTE_VOLUME_TOOL,
+                RELATIVE_VOLUME_TOOL,
+                SYSTEM_MUTE_TOOL,
+            ]
         else:
             pass
         if allow_progress:
@@ -779,10 +803,18 @@ async def route_request(
             }
         else:
             return {"action": "look"}
-    if route["action"] in ("adjust_system_volume", "set_system_mute") and re.search(
-        r"\w", route.get("rest", "")
-    ):
+    if route["action"] in (
+        "set_system_volume",
+        "adjust_system_volume",
+        "set_system_mute",
+    ) and re.search(r"\w", route.get("rest", "")):
         return {"action": "look"}
+    elif route["action"] == "set_system_volume":
+        percent = route["percent"]
+        if not re.fullmatch(r"[0-9]{1,3}", percent) or int(percent) > 100:
+            raise ValueError("System volume must be between 0 and 100 percent")
+        else:
+            return {"action": "set_system_volume", "percent": int(percent)}
     elif route["action"] == "set_system_mute":
         state = route["state"]
         if state not in ("muted", "unmuted"):

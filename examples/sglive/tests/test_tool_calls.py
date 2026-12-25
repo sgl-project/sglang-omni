@@ -158,14 +158,44 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ]
 
     async def route(
-        self, message: dict[str, JsonValue], finish: str = "tool_calls"
+        self,
+        message: dict[str, JsonValue],
+        finish: str = "tool_calls",
+        *,
+        text: str = "帮我写，Hello",
     ) -> dict[str, str | int]:
         reply = {"choices": [{"message": message, "finish_reason": finish}]}
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
         async with httpx.AsyncClient(transport=transport) as client:
             return await route_request(
-                client, "https://example.org/v1", "test", "帮我写，Hello", [], "", ""
+                client, "https://example.org/v1", "test", text, [], "", ""
             )
+
+    async def test_absolute_volume_tool_preserves_the_requested_level_and_scope(
+        self,
+    ) -> None:
+        text = "音量并没有设置为百分之七十五，你给我设成七十五。"
+        for percent, rest, expected in (
+            ("75", "", {"action": "set_system_volume", "percent": 75}),
+            ("75", "打开 Steam", {"action": "look"}),
+            ("101", "", None),
+            ("75.5", "", None),
+        ):
+            function = {
+                "name": "set_system_volume",
+                "arguments": {"percent": percent, "rest": rest},
+            }
+            message = {"tool_calls": [{"function": function}]}
+            with (
+                self.subTest(percent=percent, rest=rest),
+                patch.multiple(router, DESKTOP=True, MACOS=False, CLIENT=False),
+                patch.object(router.sys, "platform", "win32"),
+            ):
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "between 0 and 100"):
+                        await self.route(message, text=text)
+                else:
+                    self.assertEqual(await self.route(message, text=text), expected)
 
     async def test_repeat_click_is_bounded_and_opt_in(self) -> None:
         for total in ("7", "2", "0", "-4", "3.5", "999999"):
