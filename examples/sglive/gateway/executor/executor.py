@@ -41,7 +41,7 @@ from gateway.executor.options import (
 )
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import NOTE_PLACE
-from gateway.executor.requests import data_url, line_body
+from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
@@ -214,7 +214,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
 
     def __post_init__(self) -> None:
         if self.model.startswith("claude-"):
-            self.claude = anthropic.AsyncAnthropic()
+            self.claude = anthropic.AsyncAnthropic(
+                http_client=anthropic.DefaultAsyncHttpxClient(mounts=DIRECT_LOOPBACK)
+            )
 
     @property
     def page(self) -> Page:
@@ -306,7 +308,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         if self.http is not None:
             client_context = nullcontext(self.http)
         else:
-            client_context = httpx.AsyncClient(timeout=60)
+            client_context = httpx.AsyncClient(timeout=60, mounts=DIRECT_LOOPBACK)
         async with (
             client_context as client,
             self.prefilling(client),

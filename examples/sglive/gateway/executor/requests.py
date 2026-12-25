@@ -19,6 +19,13 @@ from gateway.executor.prompts import SYSTEM_PROMPT
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
 UPLOAD_IDS = itertools.count(1)
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+# Note (Jiaxin Deng): the mounts of every HTTP client. Python also reads the proxy from the settings of macOS, but not that
+# loopback goes around it, so the proxy got the speech and the screen meant for a server on this machine.
+DIRECT_LOOPBACK: dict[str, None] = {
+    f"all://[{host}]" if ":" in host else f"all://{host}": None
+    for host in LOOPBACK_HOSTS
+}
 
 
 @asynccontextmanager
