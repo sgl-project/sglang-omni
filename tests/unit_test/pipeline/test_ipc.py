@@ -1628,6 +1628,133 @@ def test_start_profile_torch_mode_still_requires_trace_template() -> None:
     assert "trace_path_template is required" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    "invalid_template",
+    [
+        "/tmp/t_{pid}",
+        "/tmp/t_{",
+        "/tmp/t_}",
+        "/tmp/t_{}",
+        "/tmp/t_{0}",
+        "/tmp/t_{run_id.__class__}",
+        "/tmp/t_{run_id:d}",
+        "/tmp/t_{run_id:{pid}}",
+    ],
+)
+def test_start_profile_rejects_invalid_trace_path_template(
+    invalid_template: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /start_profile rejects malformed trace_path_template values with HTTP 400 before starting the recorder or broadcasting to stages."""
+
+    class FakeRecorder:
+        def __init__(self) -> None:
+            self.starts = 0
+
+        def start(
+            self,
+            run_id: str,
+            event_dir: str,
+            stage: str,
+            *,
+            event_buffer_capacity: int | None = None,
+        ) -> str:
+            self.starts += 1
+            return "/tmp/events.jsonl"
+
+    recorder = FakeRecorder()
+    control = RecordingProfilerControl()
+    monkeypatch.delenv("SGLANG_OMNI_ADMIN_KEY", raising=False)
+    monkeypatch.setattr(launcher, "_get_event_recorder", lambda: recorder)
+    app = FastAPI()
+    launcher.mount_profiler_routes(app, control, profiler_dir=str(tmp_path))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/start_profile",
+            json={
+                "run_id": "run-1",
+                "trace_path_template": invalid_template,
+                "enable_torch": True,
+            },
+        )
+
+    assert response.status_code == 400
+    assert "trace_path_template" in response.json()["detail"]
+    assert recorder.starts == 0
+    assert control.calls == []
+
+
+@pytest.mark.parametrize(
+    "valid_template",
+    [
+        "/tmp/profiles/trace",
+        "/tmp/profiles/{run_id}/{stage}/trace",
+        "/tmp/profiles/{{literal}}/{stage}/trace",
+    ],
+)
+def test_start_profile_accepts_valid_trace_path_templates(
+    valid_template: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /start_profile accepts literal paths, allowed placeholders, and escaped braces."""
+
+    class FakeRecorder:
+        def __init__(self) -> None:
+            self.starts = 0
+
+        def start(
+            self,
+            run_id: str,
+            event_dir: str,
+            stage: str,
+            *,
+            event_buffer_capacity: int | None = None,
+        ) -> str:
+            self.starts += 1
+            return "/tmp/events.jsonl"
+
+    class CapturingProfilerControl:
+        def __init__(self) -> None:
+            self.trace_path_templates: list[str] = []
+
+        async def broadcast_start(
+            self,
+            run_id: str,
+            trace_path_template: str,
+            config: dict[str, object] | None = None,
+            stages: list[str] | None = None,
+            event_dir: str | None = None,
+            enable_torch: bool = True,
+            event_buffer_capacity: int | None = None,
+        ) -> None:
+            self.trace_path_templates.append(trace_path_template)
+
+    recorder = FakeRecorder()
+    control = CapturingProfilerControl()
+    monkeypatch.delenv("SGLANG_OMNI_ADMIN_KEY", raising=False)
+    monkeypatch.setattr(launcher, "_get_event_recorder", lambda: recorder)
+    app = FastAPI()
+    launcher.mount_profiler_routes(app, control, profiler_dir=str(tmp_path))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/start_profile",
+            json={
+                "run_id": "run-1",
+                "trace_path_template": valid_template,
+                "enable_torch": True,
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["trace_path_template"] == valid_template
+    assert recorder.starts == 1
+    assert control.trace_path_templates == [valid_template]
+
+
 @pytest.mark.asyncio
 async def test_launcher_stops_runner_when_server_raises(
     tmp_path: Path,

@@ -59,7 +59,10 @@ from sglang_omni.preprocessing.resource_connector import export_media_policy
 from sglang_omni.profiler.event_recorder import DEFAULT_FINALIZATION_TIMEOUT_SECONDS
 from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
 from sglang_omni.profiler.event_recorder_types import DEFAULT_MAX_EVENT_FILE_BYTES
-from sglang_omni.profiler.profiler_control import ProfilerControlClient
+from sglang_omni.profiler.profiler_control import (
+    ProfilerControlClient,
+    format_trace_path_template,
+)
 from sglang_omni.proto.messages import StreamMessage
 from sglang_omni.serve.audio_metrics import OmniMetrics, create_omni_metrics
 from sglang_omni.serve.openai_api import ServerStatus, create_app
@@ -456,6 +459,10 @@ def mount_profiler_routes(
             else:
                 pass
             tpl = req.trace_path_template or ""
+        try:
+            format_trace_path_template(tpl, run_id=run_id, stage="stage")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if event_dir is not None:
             try:
                 _get_event_recorder().start(

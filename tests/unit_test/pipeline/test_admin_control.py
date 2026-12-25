@@ -1029,6 +1029,124 @@ def test_profiler_control_failure_does_not_kill_the_stage(
     ]
 
 
+@pytest.mark.parametrize(
+    "invalid_template",
+    [
+        "/tmp/t_{pid}",
+        "/tmp/t_{",
+        "/tmp/t_{}",
+        "/tmp/t_{run_id.__class__}",
+    ],
+)
+@pytest.mark.parametrize(
+    ("scheduler_thread", "owner", "process_has_owner"),
+    [(False, False, False), (True, True, True)],
+)
+def test_invalid_trace_path_template_does_not_kill_the_stage(
+    invalid_template: str,
+    scheduler_thread: bool,
+    owner: bool,
+    process_has_owner: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A malformed trace_path_template must skip torch profiling with a warning instead of crashing the stage process, while still starting the event recorder."""
+    monkeypatch.setenv(
+        "SGLANG_TORCH_PROFILER_SCHEDULER_THREAD", "1" if scheduler_thread else "0"
+    )
+    direct_calls: list[tuple] = []
+    patch_direct_torch_profiler(monkeypatch, direct_calls)
+    recorder = mock.Mock()
+    monkeypatch.setattr(runtime_mod, "_get_recorder", lambda: recorder)
+
+    scheduler = ProfilerControlScheduler()
+    stage = profiler_stage(
+        scheduler, name="tts_engine", owner=owner, process_has_owner=process_has_owner
+    )
+
+    with caplog.at_level("WARNING", logger=runtime_mod.__name__):
+        profile_start(
+            stage,
+            ProfilerStartMessage(
+                run_id="run-1",
+                trace_path_template=invalid_template,
+                event_dir="/tmp/events",
+                enable_torch=True,
+            ),
+        )
+
+    assert direct_calls == []
+    assert scheduler.profiler_calls == []
+    recorder.start.assert_called_once_with(
+        run_id="run-1",
+        event_dir="/tmp/events",
+        stage="tts_engine",
+        event_buffer_capacity=None,
+        mode="performance",
+        sampling_unit=None,
+        sample_rate=None,
+        max_event_file_bytes=None,
+    )
+    assert any(
+        "Stage tts_engine failed to start torch profiler" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_direct_torch_profiler_start_failure_does_not_kill_the_stage(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A direct TorchProfiler.start exception must log and skip instead of crashing the stage process, matching the event-recorder branch."""
+    monkeypatch.delenv("SGLANG_TORCH_PROFILER_SCHEDULER_THREAD", raising=False)
+
+    def failing_start(
+        cls: type[runtime_mod.TorchProfiler],
+        template: str,
+        run_id: str | None = None,
+    ) -> str:
+        raise RuntimeError("kineto unavailable")
+
+    monkeypatch.setattr(
+        runtime_mod.TorchProfiler,
+        "start",
+        classmethod(failing_start),
+    )
+    recorder = mock.Mock()
+    monkeypatch.setattr(runtime_mod, "_get_recorder", lambda: recorder)
+
+    scheduler = ProfilerControlScheduler()
+    stage = profiler_stage(
+        scheduler, name="vocoder", owner=False, process_has_owner=False
+    )
+
+    with caplog.at_level("WARNING", logger=runtime_mod.__name__):
+        profile_start(
+            stage,
+            ProfilerStartMessage(
+                run_id="run-1",
+                trace_path_template="/tmp/{stage}/trace",
+                event_dir="/tmp/events",
+                enable_torch=True,
+            ),
+        )
+
+    recorder.start.assert_called_once_with(
+        run_id="run-1",
+        event_dir="/tmp/events",
+        stage="vocoder",
+        event_buffer_capacity=None,
+        mode="performance",
+        sampling_unit=None,
+        sample_rate=None,
+        max_event_file_bytes=None,
+    )
+    assert any(
+        "Stage vocoder failed to start torch profiler" in record.getMessage()
+        for record in caplog.records
+    )
+
+
 def test_scheduler_thread_mode_off_keeps_legacy_behavior(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

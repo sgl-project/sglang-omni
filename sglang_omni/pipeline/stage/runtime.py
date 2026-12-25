@@ -53,6 +53,7 @@ from sglang_omni.profiler.comm_trace import emit as _comm_trace
 from sglang_omni.profiler.event_recorder import emit as _emit_event
 from sglang_omni.profiler.event_recorder import get_recorder as _get_recorder
 from sglang_omni.profiler.event_recorder import set_active_stage as _set_active_stage
+from sglang_omni.profiler.profiler_control import format_trace_path_template
 from sglang_omni.proto import (
     AdminMessage,
     AdminOperation,
@@ -3729,19 +3730,31 @@ class Stage:
         route_to_scheduler = mode == "scheduler_owner"
         skip_torch = mode == "scheduler_sibling"
         if msg.enable_torch and msg.mode != "runtime" and not skip_torch:
-            base_tpl = msg.trace_path_template.format(run_id=run_id, stage=self.name)
-            template = f"{base_tpl}_pid{os.getpid()}"
-            prof_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
-            if prof_dir and not os.path.isabs(template):
-                template = os.path.join(prof_dir, template)
-            else:
-                pass
-            if route_to_scheduler:
-                self.submit_profiler_operation(
-                    partial(self.start_torch_profiler_on_scheduler, template, run_id)
+            try:
+                base_tpl = format_trace_path_template(
+                    msg.trace_path_template,
+                    run_id=run_id,
+                    stage=self.name,
                 )
-            else:
-                TorchProfiler.start(template, run_id=run_id)
+                template = f"{base_tpl}_pid{os.getpid()}"
+                prof_dir = os.environ.get("SGLANG_TORCH_PROFILER_DIR")
+                if prof_dir and not os.path.isabs(template):
+                    template = os.path.join(prof_dir, template)
+                else:
+                    pass
+                if route_to_scheduler:
+                    self.submit_profiler_operation(
+                        partial(
+                            self.start_torch_profiler_on_scheduler, template, run_id
+                        )
+                    )
+                else:
+                    TorchProfiler.start(template, run_id=run_id)
+            except Exception:
+                logger.warning(
+                    f"Stage {self.name} failed to start torch profiler",
+                    exc_info=True,
+                )
         else:
             pass
         if msg.event_dir is not None:

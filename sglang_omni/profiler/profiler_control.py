@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import string
 from dataclasses import dataclass
 from typing import Literal, Mapping
 
@@ -8,6 +9,65 @@ from sglang_omni.pipeline.control_plane import PushSocket
 from sglang_omni.proto import ProfilerStartMessage, ProfilerStopMessage
 
 logger = logging.getLogger(__name__)
+
+ALLOWED_TRACE_PATH_PLACEHOLDERS: frozenset[str] = frozenset({"run_id", "stage"})
+
+
+def format_trace_path_template(
+    trace_path_template: str,
+    *,
+    run_id: str,
+    stage: str,
+) -> str:
+    """Validate placeholders and format a torch trace path template."""
+    formatter = string.Formatter()
+    try:
+        parsed_fields = list(formatter.parse(trace_path_template))
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid trace_path_template {trace_path_template!r}: {exc}"
+        ) from exc
+
+    allowed_placeholders = ", ".join(
+        f"{{{name}}}" for name in sorted(ALLOWED_TRACE_PATH_PLACEHOLDERS)
+    )
+    for _, field_name, format_spec, _ in parsed_fields:
+        if field_name is None:
+            continue
+        elif field_name not in ALLOWED_TRACE_PATH_PLACEHOLDERS:
+            raise ValueError(
+                f"Invalid trace_path_template {trace_path_template!r}: "
+                f"unsupported placeholder {{{field_name}}}; "
+                f"allowed placeholders are {allowed_placeholders}"
+            )
+        else:
+            pass
+        if format_spec:
+            try:
+                nested_fields = list(formatter.parse(format_spec))
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid trace_path_template {trace_path_template!r}: {exc}"
+                ) from exc
+            for _, nested_field_name, _, _ in nested_fields:
+                if nested_field_name is not None:
+                    raise ValueError(
+                        f"Invalid trace_path_template {trace_path_template!r}: "
+                        f"unsupported placeholder {{{nested_field_name}}} "
+                        "in format spec; "
+                        f"allowed placeholders are {allowed_placeholders}"
+                    )
+                else:
+                    pass
+        else:
+            pass
+
+    try:
+        return trace_path_template.format(run_id=run_id, stage=stage)
+    except (AttributeError, IndexError, KeyError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid trace_path_template {trace_path_template!r}: {exc}"
+        ) from exc
 
 
 @dataclass
