@@ -24,7 +24,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -87,7 +86,6 @@ func (a *app) switchSlot(id int) {
 	if id == a.slot || n < 0 || a.answer.inserting {
 		return // an insert pastes: its callback must find its card in place
 	}
-	pin, pinned := a.cardWindowFrame()
 	wasBox, boxTarget := a.box.open, a.box.target
 	if a.box.open && a.sess.State.Live() && a.sess.ID == a.boxSessionID() && !a.answerBackgroundable() {
 		a.closeBox() // which cancels its session
@@ -107,9 +105,6 @@ func (a *app) switchSlot(id int) {
 	}
 	if a.box.open {
 		a.closeBox()
-	}
-	if pinned {
-		a.slotPin = &pin
 	}
 	from := &a.slots[a.slotIndex(a.slot)]
 	if from.answer.open && a.answer.open && !a.under.open {
@@ -411,18 +406,8 @@ func (a *app) boxForAnswer() {
 // boxIn opens the Rewrite card for target with nothing running: an
 // answer restored in it, or a new session's first instruction to come.
 func (a *app) boxIn(target proto.App) {
-	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, dragged: a.ov.cardDragged}
+	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true}
+	a.restoreAskDraft()
 	a.boxShare.reset()
 	a.boxSync()
-}
-
-// cardWindowFrame is the frame of the card window on screen, if any.
-func (a *app) cardWindowFrame() (mygo.Rectangle, bool) {
-	switch {
-	case a.box.open && a.box.winShown:
-		return a.box.frame, true
-	case a.ov.shown && a.ov.mode == ovAnswer:
-		return a.ov.frame, true
-	}
-	return mygo.Rectangle{}, false
 }

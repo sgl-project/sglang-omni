@@ -46,16 +46,16 @@ func TestSessionCardBuilderLocaleRedoAndActions(t *testing.T) {
 	if !english.CanInsert || !english.CanLanguage || !english.CanFollowUp || !english.CanThink || english.Busy {
 		t.Errorf("settled actions: %+v", english)
 	}
-	if english.InsertTooltip != "Insert into Arc" || !strings.Contains(english.FollowTooltip, "Follow up by voice") {
+	if english.CopyTooltip != "Copy" || english.FollowTooltip != "Ask about this" {
 		t.Errorf("action labels: %+v", english)
 	}
-	input.CopyKey, input.InsertKey = true, true
+	input.CopyKey, input.InsertKey, input.FollowKeys = true, true, "R"
 	english = buildSessionCardViewState(i18n.NewTranslator("en"), input)
-	if english.InsertTooltip != "Insert into Arc (R)" || english.CopyTooltip != "Copy (C)" {
+	if english.MainKey != "↵" || english.CopyTooltip != withKeys("Copy", "C") || english.FollowTooltip != withKeys("Ask about this", "R") {
 		t.Errorf("card key labels: %+v", english)
 	}
 	chinese = buildSessionCardViewState(i18n.NewTranslator("zh-Hans"), input)
-	if chinese.InsertTooltip != "插入到 Arc（R）" || chinese.CopyTooltip != "复制（C）" {
+	if chinese.CopyTooltip != withKeys("复制", "C") {
 		t.Errorf("Chinese card key labels: %+v", chinese)
 	}
 }
@@ -83,7 +83,7 @@ func TestSessionCardRedoStreamsOnlyNewAnswerAndTitle(t *testing.T) {
 	projection.translator = i18n.NewTranslator("en")
 	var next sessionOverlayViewState
 	a.refreshSessionCardProjection(projection, &next)
-	if projection.card.Title != "Rewrite" {
+	if projection.card.Title != "Ask" {
 		t.Fatalf("initial redo title %q", projection.card.Title)
 	}
 	a.sess.Title = "Streamed title"
@@ -206,7 +206,7 @@ func TestSessionOverlayProjectionUpdatesWritingTitle(t *testing.T) {
 	projection.translator = i18n.NewTranslator("en")
 	var next sessionOverlayViewState
 	a.refreshSessionCardProjection(projection, &next)
-	if projection.card.Title != "Rewrite" {
+	if projection.card.Title != "Ask" {
 		t.Fatalf("initial writing title: %q", projection.card.Title)
 	}
 	a.sess.Title = "Streamed title"
@@ -230,18 +230,5 @@ func TestSessionCardBuilderUsesTranslatorForModelErrors(t *testing.T) {
 	want := translator.T("The language model failed: %s", translator.T("The model is not installed."))
 	if first.Blocks[0].Text != want || second.Blocks[0].Text != want {
 		t.Fatalf("failure text used the global locale: %q, %q; want %q", first.Blocks[0].Text, second.Blocks[0].Text, want)
-	}
-}
-
-func TestSessionOverlayCopyBubbleUsesDisplayedBytes(t *testing.T) {
-	var copied string
-	a := &app{copyText: func(text string) error { copied = text; return nil }}
-	a.copyBubble(sessionCardBlock{Title: "Answer", Text: "…"})
-	if copied != "Answer\n\n…" || a.ov.ui.bubbleCopied != "…" {
-		t.Fatalf("empty displayed block copy: %q, mark %q", copied, a.ov.ui.bubbleCopied)
-	}
-	a.copyBubble(sessionCardBlock{Text: "trimmed display text"})
-	if copied != "trimmed display text" {
-		t.Errorf("displayed block copy: %q", copied)
 	}
 }

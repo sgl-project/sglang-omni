@@ -28,6 +28,7 @@ func (w *fakeWindow) OnClose(fn func(*mygo.CloseEvent)) func() {
 }
 
 func (w *fakeWindow) OnClosed(func()) func() { return func() {} }
+func (w *fakeWindow) OnBlur(func()) func()   { return func() {} }
 
 func (w *fakeWindow) Close() {
 	e := &mygo.CloseEvent{}
@@ -90,17 +91,17 @@ func TestHiddenMeetingsLeaveStartMenus(t *testing.T) {
 	if !appHasStart() || !trayHas("Start meeting") {
 		t.Fatal("a visible Meetings feature has no start action")
 	}
-	a.setFeatureShown(settings.HideMeetings, false)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Hidden = []string{settings.HideMeetings} })
 	if appHasStart() || trayHas("Start meeting") {
 		t.Fatal("hidden Meetings still offers a start action")
 	}
 
 	a.meetSnap.ID, a.meetSnap.State = "m1", meeting.StateRecording
-	if !trayHas("End meeting") {
+	if !trayHas("Stop and save    0:00") {
 		t.Fatal("hiding Meetings removes the active meeting's stop action")
 	}
 	a.meetSnap.State = meeting.StateIdle
-	a.setFeatureShown(settings.HideMeetings, true)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Hidden = nil })
 	if !appHasStart() || !trayHas("Start meeting") {
 		t.Fatal("showing Meetings does not restore its start actions")
 	}
@@ -116,26 +117,26 @@ func TestGoMenuLeavesOutHiddenPages(t *testing.T) {
 		return findMenuItem(mygo.App.Menu().Items(), "Go").Submenu
 	}
 	a.buildMenu()
-	if findMenuItem(goMenu(), "Translate") == nil {
-		t.Fatal("Translate is shown and not in the Go menu")
+	if findMenuItem(goMenu(), "Meetings") == nil {
+		t.Fatal("Meetings is shown and not in the Go menu")
 	}
 	oldPreferences := a.prefs
 	newPreferences := oldPreferences
-	newPreferences.Features.Hidden = []string{settings.HideTranslate}
+	newPreferences.Features.Hidden = []string{settings.HideMeetings}
 	a.settingsChanged(oldPreferences, newPreferences)
 	items := goMenu()
-	if findMenuItem(items, "Translate") != nil {
-		t.Error("the Go menu lists the hidden Translate")
+	if findMenuItem(items, "Meetings") != nil {
+		t.Error("the Go menu lists the hidden Meetings")
 	}
-	if findMenuItem(items, "Transcribe") == nil {
-		t.Error("the Go menu lost Transcribe")
+	if findMenuItem(items, "Notes") == nil {
+		t.Error("the Go menu lost Notes")
 	}
 	oldPreferences = newPreferences
 	newPreferences = oldPreferences
 	newPreferences.Features.Hidden = nil
 	a.settingsChanged(oldPreferences, newPreferences)
-	if findMenuItem(goMenu(), "Translate") == nil {
-		t.Error("the Go menu did not restore Translate")
+	if findMenuItem(goMenu(), "Meetings") == nil {
+		t.Error("the Go menu did not restore Meetings")
 	}
 }
 

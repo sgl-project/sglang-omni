@@ -28,11 +28,6 @@ func PatternErrorTextFor(translator *i18n.Translator, err error) string {
 	return translator.T("Start with a site, as in github.com or *.notion.so. * matches anything.")
 }
 
-// AutoKeyLabel is the select's label of keys.
-func AutoKeyLabel(keys string) string {
-	return AutoKeyLabelFor(i18n.CurrentTranslator(), keys)
-}
-
 func AutoKeyLabelFor(translator *i18n.Translator, keys string) string {
 	switch c := appctx.CanonicalAutoKey(keys); c {
 	case "":
@@ -97,7 +92,7 @@ func LogSourceLabelFor(translator *i18n.Translator, s string) string {
 }
 
 // LangLabel names a language in the UI's language, with its own name
-// when that differs: "Japanese · 日本語", "日语 · 日本語".
+// when that differs: "Japanese (日本語)", "日语（日本語）".
 func LangLabel(code string) string {
 	l, ok := lang.Lookup(code)
 	if !ok {
@@ -105,7 +100,7 @@ func LangLabel(code string) string {
 	}
 	name := l.NameIn(i18n.Locale())
 	if l.Native != "" && l.Native != name {
-		return name + " · " + l.Native
+		return i18n.T("%s (%s)", name, l.Native)
 	}
 	return name
 }

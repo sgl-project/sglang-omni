@@ -11,7 +11,7 @@ func TestVoiceMatchingRequiresConsent(t *testing.T) {
 	var a app
 	a.prefs.Features.Meeting.LiveSpeakers = true
 	a.prefs.Features.Meeting.Speakers = true
-	if a.voiceModel.Load() != nil || a.meetingSettingsModel().VoiceMatching {
+	if a.voiceModel.Load() != nil {
 		t.Fatal("other speaker options must not grant consent")
 	}
 	dialog := voiceConsent(nil)

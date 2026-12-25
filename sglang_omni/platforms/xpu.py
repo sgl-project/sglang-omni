@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 
 XPU_JOINT_ROTARY_DIMENSIONS = (64, 80, 96, 128, 256, 512)
 XPU_DEFAULT_STREAM_PRIORITY = 0
+# Measured on Arc Pro B60 with oneMKL DFT 2026.1.0: FFTs up to 16 points capture at any
+# batch; larger ones can fail capture with UR error 44.
+XPU_GRAPH_CAPTURED_FFT_MAX_POINTS = 16
 # note (siju): opt-in; no shipped XPU pipeline sends payloads of 1 MiB or more yet.
 LEVEL_ZERO_IPC_ENV = "SGLANG_OMNI_XPU_LEVEL_ZERO_IPC"
 
@@ -126,8 +129,8 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
 
         return Backend.FULL
 
-    def supports_graph_captured_fft(self) -> bool:
-        return False
+    def supports_graph_captured_fft(self, n_fft: int | None = None) -> bool:
+        return n_fft is not None and n_fft <= XPU_GRAPH_CAPTURED_FFT_MAX_POINTS
 
     def supports_graph_captured_gdn_extend(self) -> bool:
         # Level Zero loses the device in chunk_gated_delta_rule_fwd_h on Drama 3's
@@ -142,6 +145,10 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def get_stream_priority(self, requested_priority: int) -> int:
         # oneDNN ops segfault on a priority -1 stream and raise on a priority 1 stream.
         return XPU_DEFAULT_STREAM_PRIORITY
+
+    def supports_graph_replay_after_memory_remap(self) -> bool:
+        # Note (siju): Level Zero faults appending a graph whose pages were remapped.
+        return False
 
     def apply_model_worker_backend_policy(
         self,

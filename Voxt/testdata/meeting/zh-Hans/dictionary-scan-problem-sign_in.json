@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "ChatGPT 的登录已失效，请在“设置 → 语言模型”里重新登录。",
+      "warning": "ChatGPT 的登录已失效，请在“设置 › AI 与语音”里重新登录",
       "error_code": "llm.sign_in",
       "can_start": false,
       "stop_disabled": false

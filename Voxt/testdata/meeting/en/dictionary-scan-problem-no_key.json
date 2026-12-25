@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "Found 0 suggestions",
-      "warning": "No API key is saved for the remote model. Add one in Settings → Language models.",
+      "warning": "No API key is saved for the remote model. Add one in Settings › AI and speech.",
       "error_code": "llm.no_key",
       "can_start": false,
       "stop_disabled": false

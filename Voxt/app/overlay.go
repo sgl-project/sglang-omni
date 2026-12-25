@@ -34,14 +34,12 @@ type sessionOverlayLocalUI struct {
 	lines         linesScroll
 	cardScroll    ui.ScrollState
 	cardScrollKey string
-	// cardThumbKey is the body and text that asked for a frame to place its thumb in.
-	cardThumbKey string
-	cardThumbs   []*ui.Bitmap
-	cardPreviews []answerInputPreview
-	bubbleCopied string
-	cardResizing bool // a resize handle of the answer card is held
-	bubbleSeq    int
-	langScroll   ui.ScrollState
+	sourceScroll  ui.ScrollState
+	face          sheetFace // the card's, on its way to its size
+	cardThumbs    []*ui.Bitmap
+	cardPreviews  []answerInputPreview
+	cardResizing  bool // a resize handle of the answer card is held
+	langScroll    ui.ScrollState
 	// mdCard and mdBubble are how the card's and its bubbles' Markdown
 	// renders (overlay_card_markdown.go).
 	mdCard, mdBubble markdown.Options
@@ -72,6 +70,8 @@ type sessionOverlayLayout struct {
 	// screen's room lets it be: below that the card grows to its text,
 	// and the body does not scroll.
 	CardScrolls bool
+	// Moving: the face is on its way to Width; Height is where it is.
+	Moving bool
 }
 
 // sessionOverlayAnimation is what moves in a frame: Phase seconds in, and
@@ -112,7 +112,9 @@ func sessionOverlayView(
 	onMeasured func([]sessionOverlayMeasurement),
 	onReveal func(),
 ) {
-	context.SetTheme(overlayTheme(layoutState.Palette, layoutState.DarkFace))
+	theme := overlayTheme(layoutState.Palette, layoutState.DarkFace)
+	theme.Scrollbar = ui.Transparent // a text that goes on fades at its foot (cardFade)
+	context.SetTheme(theme)
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
 	if layoutState.Reveal && onReveal != nil {
@@ -124,43 +126,41 @@ func sessionOverlayView(
 	switch {
 	case animation.Motion && (state.Mode == ovRecording || state.Mode == ovWorking || state.Mode == ovAnswer && state.Card != nil && (state.Card.Recording || state.Card.Busy && !state.Card.Conversation)):
 		context.After(layout.Tick)
-	case state.Mode == ovRecording && layoutState.ShowTime:
-		context.After(250 * time.Millisecond)
+	case state.Mode == ovWorking && !state.Pill.Slow:
+		context.After(250 * time.Millisecond) // × shows after pillSlowAfter, with less motion too
 	}
-	look := pillLook{time: layoutState.ShowTime, lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
+	look := pillLook{lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
 		switch state.Mode {
 		case ovAnswer:
-			face := faceStyle(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).Children(func() {
-				overlayCard(context, state, layoutState, actions, local, animation, onMeasured)
+			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha)
+			hover := face.Hovered()
+			drawn := layoutState
+			drawn.Height, drawn.Moving = paperFace(context, face, &local.Overlay.face, state.SessionID, layoutState.Width, layoutState.Height,
+				state.Card != nil && state.Card.Long, local.Overlay.cardResizing, animation.Motion)
+			face.Children(func() {
+				overlayCard(context, state, drawn, actions, local, animation, hover, onMeasured)
 			})
-			actions.cardHovered(face.Hovered())
+			actions.cardHovered(hover)
 		case ovNotice:
 			overlayNotice(context, state.Notice, layoutState.Radius, layoutState.Alpha, actions)
 		default:
-			faceStyle(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().Children(func() {
+			local.Overlay.face.pillFor = state.SessionID // the card that comes next rises from here (sheetFace)
+			voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace)).Children(func() {
 				overlayPill(context, state, look, actions)
 			})
 		}
 	})
 }
 
-// note (luojiaxuan): overlayTheme is the HUD's theme: the light one in Voxt's blue
-// (overlayBlue, as it is: a palette's accent is toned down for text on
-// white), or with dark (settings.Overlay.Dark) the dark variant of palette.
+// overlayTheme is the overlays' theme, whatever the window's: the same
+// colours (ui_tokens.go), in the appearance dark says (settings.Overlay.Dark).
 func overlayTheme(palette string, dark bool) *ui.Theme {
-	if !dark {
-		theme := *ui.LightTheme()
-		styleThemeTokens(&theme, overlayLightTokens)
-		return &theme
+	theme := *ui.LightTheme()
+	if dark {
+		theme = *ui.DarkTheme()
 	}
-	theme := *ui.DarkTheme()
 	styleTheme(&theme, palette)
 	return &theme
 }
-
-// note (luojiaxuan): overlayBlue is the light face's accent.
-const overlayBlue = "#0a78f2"
-
-var overlayLightTokens = makeTokens(false, paletteColors{accent: ui.Hex(overlayBlue), background: lightGreys[0]})

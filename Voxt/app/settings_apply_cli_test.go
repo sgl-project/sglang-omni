@@ -39,7 +39,7 @@ func TestSettingsCLIReviewedWrite(t *testing.T) {
 		}
 		return st
 	}
-	const local, incoming, pw = "我写的提示词", "A new Rewrite prompt", "synthetic-secret"
+	const local, incoming, pw = "我写的提示词", "A new Ask prompt", "synthetic-secret"
 	src, dst := newLibrary(incoming), newLibrary(local)
 	f := filepath.Join(t.TempDir(), "rewrite.voxtsettings")
 	blocked := false

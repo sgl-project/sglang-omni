@@ -3,15 +3,19 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 func newAnswerKeyTest(t *testing.T) (*app, *fakeSupervisor, *[]string, *[]proto.PasteParams) {
@@ -35,7 +39,7 @@ func newAnswerKeyTest(t *testing.T) (*app, *fakeSupervisor, *[]string, *[]proto.
 
 func openAnswerKeyCard(a *app, id, text string) {
 	snap(a, session.Snapshot{ID: id, State: session.Recording})
-	snap(a, session.Snapshot{ID: id, State: session.Done, Result: text, Card: true, Delivery: deliver.ReasonNotEditable})
+	snap(a, session.Snapshot{ID: id, State: session.Done, Result: text, Card: true, Delivery: deliver.ReasonCard})
 }
 
 func configuredCardKeys(fs *fakeSupervisor) (copyID, insertID string) {
@@ -65,8 +69,8 @@ func fireAnswerKey(a *app, binding string) {
 }
 
 // TestAnswerCardKeys: while the answer card shows, its single-letter
-// keys are bound (#4127): c copies the answer (the card stays, its mark
-// shows) and r inserts it where the user types (the card closes); with
+// keys are bound (#4127): c copies the answer (an Ask card stays, its mark
+// shows) and Return inserts it where the user types (the card closes); with
 // no card the letters are not bound and a late event does nothing, and
 // a key does no more than its button (a failure's card has no copy).
 func TestAnswerCardKeys(t *testing.T) {
@@ -81,7 +85,8 @@ func TestAnswerCardKeys(t *testing.T) {
 		t.Errorf("a failure's copy: %v", *copied)
 	}
 
-	openAnswerKeyCard(a, "k1", "Answer k1")
+	snap(a, session.Snapshot{ID: "k1", Kind: store.KindRewrite, State: session.Recording})
+	snap(a, session.Snapshot{ID: "k1", Kind: store.KindRewrite, State: session.Done, Result: "Answer k1", Card: true, Delivery: deliver.ReasonCard})
 	if !a.answer.open || a.answer.text != "Answer k1" {
 		t.Fatalf("card %+v", a.answer)
 	}
@@ -145,7 +150,6 @@ func TestAnswerCardKeysOnlyWhenVisible(t *testing.T) {
 		name   string
 		notice bool
 	}{
-		{"notice covers the card", true},
 		{"insert hides the card", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -226,11 +230,11 @@ func TestHotkeyConfigureHiddenCardUnbindsImmediately(t *testing.T) {
 func TestAnswerCardCancelInsertKeyKeepsPriority(t *testing.T) {
 	a, fs, copied, _ := newAnswerKeyTest(t)
 	openAnswerKeyCard(a, "cancel-r", "Answer")
-	a.prefs.Features.Cancel.Keys = "R"
+	a.prefs.Features.Cancel.Keys = "Return"
 	a.syncHotkeys()
 	copyID, insertID := configuredCardKeys(fs)
 	if copyID == "" || insertID != "" {
-		t.Errorf("cancel R conflicts with the card: copy %q, insert %q", copyID, insertID)
+		t.Errorf("cancel Return conflicts with the card: copy %q, insert %q", copyID, insertID)
 	}
 	fireAnswerKey(a, proto.HotkeyCancel)
 	if a.answer.open {
@@ -238,7 +242,7 @@ func TestAnswerCardCancelInsertKeyKeepsPriority(t *testing.T) {
 	}
 	openAnswerKeyCard(a, "cancel-r-again", "Answer again")
 	a.cardHovered(true) // closing the card ended the hover
-	a.prefs.Features.Cancel.Keys = "R"
+	a.prefs.Features.Cancel.Keys = "Return"
 	a.syncHotkeys()
 	copyID, _ = configuredCardKeys(fs)
 	fireAnswerKey(a, copyID)
@@ -290,6 +294,102 @@ func TestAnswerCardKeysOnlyUnderThePointer(t *testing.T) {
 	a.syncHotkeys()
 	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
 		t.Errorf("bound after the pointer left: copy %q, insert %q", copyID, insertID)
+	}
+}
+
+// TestReturnReplacesWithThePointerElsewhere: a result waiting to replace a
+// selection has Return, and only Return, wherever the pointer is: in the
+// app it would put a line break over the text still selected there. Once
+// the card has said why it could not, Return is the app's again.
+func TestReturnReplacesWithThePointerElsewhere(t *testing.T) {
+	a, fs, _, _ := newAnswerKeyTest(t)
+	a.ov.cardHover = false
+	snap(a, session.Snapshot{ID: "over", State: session.Recording})
+	snap(a, session.Snapshot{ID: "over", State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonCard})
+	a.syncHotkeys()
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID == "" {
+		t.Fatalf("a replacement waits: copy %q, insert %q", copyID, insertID)
+	}
+	// Return and C typed in another app are that app's (a chat's message).
+	a.answer.target = proto.App{PID: 812, BundleID: "com.apple.Notes"}
+	activate := func(front proto.App) {
+		a.helperNotified(appActivated(front))
+	}
+	activate(proto.App{PID: 530, BundleID: "com.tinyspeck.slackmacgap"})
+	if copyID, insertID := configuredCardKeys(fs); copyID != "" || insertID != "" {
+		t.Fatalf("another app in front: copy %q, insert %q", copyID, insertID)
+	}
+	activate(a.answer.target)
+	if _, insertID := configuredCardKeys(fs); insertID == "" {
+		t.Fatal("back in its app, Return is not the card's")
+	}
+	a.answer.msg = "The selection changed, so it was copied."
+	a.syncHotkeys()
+	if _, insertID := configuredCardKeys(fs); insertID != "" {
+		t.Errorf("Return still the card's after its try: %q", insertID)
+	}
+}
+
+// TestCopyClosesTheCard: Copy ends a Transcribe or Translate card, wherever
+// it was going: it closes and only Copied shows. An Ask card stays. Off the
+// card C is the app's.
+func TestCopyClosesTheCard(t *testing.T) {
+	for _, tc := range []struct {
+		kind   session.Kind
+		closes bool
+	}{{store.KindTranscribe, true}, {store.KindTranslate, true}, {store.KindRewrite, false}} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			a, fs, copied, pasted := newAnswerKeyTest(t)
+			snap(a, session.Snapshot{ID: "c", Kind: tc.kind, State: session.Recording})
+			snap(a, session.Snapshot{ID: "c", Kind: tc.kind, State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonReplace})
+			copyID, _ := configuredCardKeys(fs)
+			fireAnswerKey(a, copyID)
+			if len(*copied) != 1 || (*copied)[0] != "New text" || len(*pasted) != 0 {
+				t.Fatalf("copied %v, pasted %v", *copied, *pasted)
+			}
+			if a.answer.open == tc.closes {
+				t.Errorf("card open %v after Copy", a.answer.open)
+			}
+			if said := a.notice != nil && a.notice.text == i18n.T("Copied"); said != tc.closes {
+				t.Errorf("notice %+v", a.notice)
+			}
+			a.ov.cardHover = false
+			a.syncHotkeys()
+			if copyID, _ := configuredCardKeys(fs); copyID != "" {
+				t.Errorf("C is still the card's: %q", copyID)
+			}
+		})
+	}
+}
+
+// TestInsertedSaysNothing: a result that went where it was asked for shows
+// no notice; one that went into another app names it, and a session that
+// went on with a problem still says so.
+func TestInsertedSaysNothing(t *testing.T) {
+	notes, slack := proto.App{PID: 812, Name: "Notes"}, proto.App{PID: 530, Name: "Slack"}
+	for _, tc := range []struct {
+		name    string
+		into    proto.App
+		problem *session.Problem
+		says    string
+	}{
+		{"where it began", notes, nil, ""},
+		{"another app", slack, nil, i18n.T("Inserted into %s", "Slack")},
+		{"another app, no name", proto.App{PID: 530}, nil, i18n.T("Inserted into %s", i18n.T("another app"))},
+		{"the model failed", notes, &session.Problem{Code: session.ProblemLLM, Err: errors.New("boom"), Degraded: true}, degradedLLMText(&session.Problem{Code: session.ProblemLLM, Err: errors.New("boom"), Degraded: true}, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			snap(a, session.Snapshot{ID: "i", Target: notes, State: session.Recording})
+			snap(a, session.Snapshot{ID: "i", Target: notes, State: session.Done, Result: "Hi", Inserted: true, Landing: &deliver.Landing{App: tc.into, At: -1}, Problem: tc.problem})
+			got := ""
+			if a.notice != nil {
+				got = a.notice.text
+			}
+			if got != tc.says {
+				t.Errorf("says %q, want %q", got, tc.says)
+			}
+		})
 	}
 }
 
@@ -350,7 +450,8 @@ func TestCardUnderAStillPointerBindsItsKeys(t *testing.T) {
 	a.ov.cardHover = false
 	stillPointer(t, func(*app, mygo.Point) bool { return true })
 	overlayCursor = func() mygo.Point { return mygo.Point{X: -10000, Y: -10000} }
-	openAnswerKeyCard(a, "still", "Answer still")
+	snap(a, session.Snapshot{ID: "still", Kind: store.KindRewrite, State: session.Recording}) // an Ask card: Copy leaves it open
+	snap(a, session.Snapshot{ID: "still", Kind: store.KindRewrite, State: session.Done, Result: "Answer still", Card: true, Delivery: deliver.ReasonCard})
 	if copyID, _ := configuredCardKeys(fs); copyID != "" {
 		t.Fatalf("bound with the pointer elsewhere: copy %q", copyID)
 	}
@@ -412,5 +513,60 @@ func TestCoveredCardLeavesItsKeysUnbound(t *testing.T) {
 	asNative(a, func() { a.cardHovered(false) })
 	if copyID, _ := configuredCardKeys(fs); copyID == "" {
 		t.Error("unbound with the card on top under the pointer")
+	}
+}
+
+// TestAnswerCardKeysReadOnlySelection: over text selected where none can
+// be typed (a page), the card's main action is Copy: r copies, nothing is
+// pasted, and an Ask card stays.
+func TestAnswerCardKeysReadOnlySelection(t *testing.T) {
+	a, fs, copied, pasted := newAnswerKeyTest(t)
+	snap(a, session.Snapshot{ID: "ro", Kind: store.KindRewrite, State: session.Recording})
+	snap(a, session.Snapshot{ID: "ro", Kind: store.KindRewrite, State: session.Done, Result: "早上好", Card: true, Delivery: deliver.ReasonNotEditable, ReadOnly: true, Over: "Good morning"})
+	_, insertID := configuredCardKeys(fs)
+	fireAnswerKey(a, insertID)
+	if len(*copied) != 1 || (*copied)[0] != "早上好" || len(*pasted) != 0 || !a.answer.open {
+		t.Errorf("r over a read-only selection: copied %v, pasted %v, card open %v", *copied, *pasted, a.answer.open)
+	}
+	// The card offers Copy only: no Insert to press.
+	a.refreshSessionOverlay(time.Now())
+	if c := a.ov.projection.view.Card; c == nil || !c.ReadOnly || !c.CanCopy {
+		t.Errorf("the read-only card: %+v", c)
+	}
+	// Drawn: Copy (Copied, after r), and no Insert or Replace.
+	tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+	frames(tt)
+	if _, ok := tt.Find(i18n.T("Copied")); !ok {
+		t.Errorf("the read-only card shows no Copy: %q", firstTexts(tt))
+	}
+	for _, label := range []string{i18n.T("Insert"), i18n.T("Replace")} {
+		if _, ok := tt.Find(label); ok {
+			t.Errorf("the read-only card shows %s", label)
+		}
+	}
+}
+
+// TestReturnGoesToAFieldClickedLater: a replacement over Voxt's own text has
+// Return until the user clicks into a text field of Voxt.
+func TestReturnGoesToAFieldClickedLater(t *testing.T) {
+	a, fs, tt := newTestApp(t)
+	a.navigate("/lab-transcribe")
+	frames(tt)
+	snap(a, session.Snapshot{ID: "over", State: session.Recording})
+	snap(a, session.Snapshot{ID: "over", State: session.Done, Result: "New text", Card: true, Replace: true, Delivery: deliver.ReasonCard})
+	a.answer.target = proto.App{PID: os.Getpid(), BundleID: selfBundleID}
+	a.front = a.answer.target
+	a.syncHotkeys()
+	if _, insertID := configuredCardKeys(fs); insertID == "" {
+		t.Fatal("Return is not the card's")
+	}
+	a.navigate("/dictionary")
+	a.openDictionaryTerm("") // its first field takes the focus
+	frames(tt)
+	if !a.textFocused() {
+		t.Fatalf("no field has the focus: %q", tt.Texts())
+	}
+	if _, insertID := configuredCardKeys(fs); insertID != "" {
+		t.Error("Return is still the card's")
 	}
 }

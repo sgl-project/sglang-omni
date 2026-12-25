@@ -30,8 +30,6 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 	}
 	host.sessionState.Card.Blocks[0].Text = storedText
 	host.sessionState.Card.Copied = true
-	host.sessionUI.bubbleCopied = "stale"
-	host.sessionUI.bubbleSeq = 9
 	host.sessionUI.cardScrollKey = "stale"
 	host.sessionUI.langScroll.Y = 42
 	host.sessionUI.lines.id = "stale"
@@ -84,6 +82,8 @@ func TestSessionDemoSwitchesFixtures(t *testing.T) {
 }
 
 func TestSessionDemoHiddenFixtures(t *testing.T) {
+	previousLocale := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
 		t.Fatal(err)

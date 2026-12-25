@@ -25,11 +25,11 @@ func pageTester(t *testing.T, path string) (*app, *ui.Tester) {
 }
 
 func TestTranslatePage(t *testing.T) {
-	a, tt := pageTester(t, "/translate")
+	a, tt := pageTester(t, "/settings/translate")
 	for _, s := range []string{
-		"Translate", "Shortcuts", "Right ⌥ ⇧", "Models", "No speech model is installed, so only selected text can be translated.",
-		"No language model is set up. Set one up to translate.", "Translation", "Target language", "Automatic (now: Simplified Chinese)",
-		"Basic clean-up", "Show the result in a card", "Your rules", "Try it",
+		"Translate", "Translate can’t hear you yet",
+		"Translate needs an AI service", "Translate into", "Automatic (now: Simplified Chinese)",
+		"Instructions, words and app rules",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
@@ -38,60 +38,45 @@ func TestTranslatePage(t *testing.T) {
 	if has(tt, "Paste the last result") {
 		t.Error("paste-last belongs to Transcribe")
 	}
-	clickSwitch(t, tt, "Show the result in a card")
-	if !a.lib.settings.Get().Features.Translate.ShowCard {
-		t.Error("show card not saved")
+	if has(tt, "After you speak") {
+		t.Error("where the text goes is no setting")
 	}
-	clickSwitch(t, tt, "Basic clean-up")
-	if a.lib.settings.Get().Features.Translate.Cleanup {
-		t.Error("clean-up not saved")
+	if has(tt, "Basic clean-up") {
+		t.Error("legacy controls visible")
 	}
-	click(t, tt, "Target language for Translate")
-	click(t, tt, "Japanese")
+	chooseOption(t, tt, "Translate into", "Japanese")
 	if got := a.lib.settings.Get().Features.Translate.Target; got != "ja" {
 		t.Errorf("target %q", got)
 	}
-	click(t, tt, "Target language for Translate")
-	click(t, tt, "Automatic (now: Simplified Chinese)")
+	chooseOption(t, tt, "Translate into", "Automatic (now: Simplified Chinese)")
 	if got := a.lib.settings.Get().Features.Translate.Target; got != "" {
 		t.Errorf("target %q", got)
 	}
-	// Its own shortcuts and rules; the one added skips the keys Notes uses (Right ⌘).
-	click(t, tt, "Add a shortcut")
-	if hs := a.lib.settings.Get().Features.Translate.Hotkeys; len(hs) != 2 || hs[1].Keys != "RightShift" {
-		t.Errorf("shortcuts %+v", hs)
-	}
-	click(t, tt, "Your rules")
-	click(t, tt, "System prompt for Translate")
-	a.fui(hotkey.Translate).prompt = "Use British spelling."
-	a.fui(hotkey.Translate).promptDirty = true
-	a.savePrompt(hotkey.Translate)
-	click(t, tt, "What the language model receives")
+	a.savePrompt(hotkey.Translate, "Use British spelling.")
 	if p := a.lib.settings.Get().Features.Translate.Prompt; p != "Use British spelling." || a.lib.settings.Get().Features.Transcribe.Prompt != "" {
 		t.Errorf("rules %q", p)
 	}
 	// Ready services: no notices.
+	a.navigate("/settings/translate")
 	readyModels(a)
 	frames(tt)
-	if has(tt, "No language model is set up. Set one up to translate.") {
+	if has(tt, "Translate needs an AI service") {
 		t.Error("notice with a ready model")
 	}
 }
 
 func TestRewritePage(t *testing.T) {
-	a, tt := pageTester(t, "/rewrite")
+	a, tt := pageTester(t, "/settings/rewrite")
 	for _, s := range []string{
-		"Rewrite", "⌃ Right ⌥", "No speech model is installed. Install one to rewrite.", "No language model is set up. Set one up to rewrite.",
-		"Rewriting", "Clean up the instruction",
-		"With an answer in the card, the shortcut asks a follow-up and adds the text you select first.",
+		"Ask", "Ask needs a speech model", "Ask needs an AI service",
+		"Instructions, words and app rules",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
 		}
 	}
-	clickSwitch(t, tt, "Clean up the instruction")
-	if a.lib.settings.Get().Features.Rewrite.Cleanup {
-		t.Error("clean-up not saved")
+	if has(tt, "Clean up the instruction") {
+		t.Error("legacy controls visible")
 	}
 	if has(tt, "Input box") {
 		t.Error("the input box switch is back: the box is the only Rewrite")
@@ -99,26 +84,20 @@ func TestRewritePage(t *testing.T) {
 	if has(tt, "Long answers in the card") {
 		t.Error("0.1.0's card length setting is back")
 	}
-	click(t, tt, "Your rules")
-	click(t, tt, "What the language model receives")
-	// A try that is blocked says why, here.
-	click(t, tt, "Start a test")
-	if a.sess.State.Live() || !has(tt, "No speech model is installed.") {
-		t.Errorf("try %+v", a.sess)
-	}
+	openInstructions(t, a, tt)
 }
 
-// TestOverlayWriting: the overlay through Translate and Rewrite: reading
-// shows the working pill, a draft shows under it, the card streams, a failure
+// TestOverlayWriting: the overlay through Translate and Rewrite: reading a
+// selection shows the bar as it starts, translating the working capsule (spec 4.2), the card streams, a failure
 // waits in the card with Try again, a follow-up records over the card.
 func TestOverlayWriting(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Reading})
-	if a.ov.mode != ovWorking || a.hotkeyPhase() != hotkey.Busy {
+	if a.ov.mode != ovRecording || !a.ov.projection.view.Pill.Starting || a.hotkeyPhase() != hotkey.Busy {
 		t.Errorf("reading %s", a.ov.mode)
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Selection: "Hi", Draft: "你"})
-	if a.ov.mode != ovWorking || a.ov.h != layout.LiveH || liveLineText(a.sess) != "Hi" {
+	if a.ov.mode != ovWorking || a.ov.h != layout.WorkH || liveLineText(a.sess) != "Hi" {
 		t.Errorf("selection %s %d text %q", a.ov.mode, a.ov.w, liveLineText(a.sess))
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Selection: "Hi", Draft: "你好", Card: true, TargetLanguage: "zh-Hans"})
@@ -127,12 +106,9 @@ func TestOverlayWriting(t *testing.T) {
 	if v := a.cardNow(); a.ov.mode != ovAnswer || a.answer.open || !v.writing || v.text != "你好" || v.lang != "zh-Hans" || liveLineText(a.sess) != "Hi" {
 		t.Errorf("the draft of a card's answer: %s %+v text %q", a.ov.mode, v, liveLineText(a.sess))
 	}
-	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Done, Selection: "Hi", Result: "你好", Card: true, Delivery: deliver.ReasonNotEditable, TargetLanguage: "zh-Hans"})
+	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Done, Selection: "Hi", Result: "你好", Card: true, Delivery: deliver.ReasonCard, TargetLanguage: "zh-Hans"})
 	if !a.answer.open || a.answer.input.Selection != "Hi" || a.answer.lang != "zh-Hans" {
 		t.Fatalf("card %+v", a.answer)
-	}
-	if got := a.answer.why; got != "The selection in Slack cannot be edited. Copy the result, or click where it should go and insert." {
-		t.Errorf("why %q", got)
 	}
 	// Another language: nothing is set up, so the card says why.
 	a.retryAnswer("ja")
@@ -150,7 +126,7 @@ func TestOverlayWriting(t *testing.T) {
 	}
 	tt := cardTester(t, a)
 	frames(tt)
-	for _, s := range []string{"Rewrite", "Try again", "shorter", "a long text"} {
+	for _, s := range []string{"Close", "Try again", "shorter", "a long text"} {
 		if !has(tt, s) {
 			t.Errorf("failure card: no %q in %q", s, firstTexts(tt))
 		}
@@ -168,7 +144,7 @@ func TestOverlayWriting(t *testing.T) {
 		t.Fatalf("turns %+v", a.answer.turns)
 	}
 	frames(tt)
-	for _, s := range []string{"A note", "Long note.", "Continue", "Insert", "Copy", "Close"} {
+	for _, s := range []string{"Long note.", "Ask about this", "Insert", "Copy", "Close"} {
 		if !has(tt, s) {
 			t.Errorf("answer card: no %q in %q", s, firstTexts(tt))
 		}
@@ -213,41 +189,13 @@ func TestSessionBlocker(t *testing.T) {
 	}
 }
 
-// TestCardSwitchPerFeature: Transcribe, Translate and Rewrite each have
-// their own answer-card switch (11-09: one switch for the three turned
-// Transcribe's card back on from Rewrite's page); Rewrite's is on by
-// default.
-func TestCardSwitchPerFeature(t *testing.T) {
-	a, tt := pageTester(t, "/translate")
-	cards := func() [3]bool {
-		f := a.lib.settings.Get().Features
-		return [3]bool{f.Transcribe.ShowCard, f.Translate.ShowCard, f.Rewrite.ShowCard}
-	}
-	if got := cards(); got != [3]bool{false, false, true} {
-		t.Fatalf("defaults %v, want Rewrite's card only", got)
-	}
-	want := cards()
-	for i, page := range []string{"/transcribe", "/translate", "/rewrite"} {
-		a.navigate(page)
-		frames(tt)
-		n := 0
-		for _, s := range tt.AccessLabels() {
-			if s == "Show the result in a card" {
-				n++
-			}
+// Lab's Tasks page has the switch for asking, on by default.
+func TestTasksAskSwitch(t *testing.T) {
+	a, tt := pageTester(t, labTasksPath)
+	for _, on := range []bool{false, true} {
+		clickControl(t, tt, "Ask before changing other files")
+		if a.prefs.Features.TaskAsk != on {
+			t.Fatalf("the switch is not %v", on)
 		}
-		if n != 2 { // one row: its title and its switch
-			t.Fatalf("%s: %d elements named for the card switch", page, n)
-		}
-		clickSwitch(t, tt, "Show the result in a card")
-		want[i] = !want[i]
-		if got := cards(); got != want {
-			t.Errorf("%s: cards %v after a click, want %v", page, got, want)
-		}
-	}
-	a.navigate("/transcribe") // still its own value
-	frames(tt)
-	if got := cards(); got != want {
-		t.Errorf("back on /transcribe: cards %v, want %v", got, want)
 	}
 }

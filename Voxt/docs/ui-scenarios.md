@@ -85,10 +85,10 @@
 ## S11. 语言模型太慢时直接用识别原文
 
 - **起点**：录了一段长话，语言模型半天没整理完。
-- **操作**：转录或语音翻译停止录音后，浮窗显示“整理中”时点“用识别原文”，或按取消键（默认 Esc）。另试：语言模型页 → “等待语言模型”选 5 分钟。
+- **操作**：转录或语音翻译停止录音后，浮窗显示“整理中”时按取消键（默认 Esc）；整理写进卡片时，也可以点卡片上的“用识别原文”。另试：设置文件里 `models.llmWait` 改成 `5m`（界面上没有这一项）。
 - **应看到**：马上插入识别原文，没有警告；历史记一条成功的记录。选了等待时长后，模型慢也会等到这个时长；语音翻译超时后插入识别原文并提示“语言模型没有及时响应”。
-- **边界**：改写在处理时没有这个按钮，回答还没开始写进卡片时按取消键仍然取消整段（写进卡片后见 S12）；选区翻译也没有；没有按钮时浮窗照旧让鼠标穿过。
-- **覆盖**：`TestSkipLLMPill`、`TestSkipLLMEndToEnd`、`TestLLMWaitRow`、`TestLLMWaitSavedCustom`、`TestLLMWaitNoLimit`；`internal/session` 的 `TestSkipLLM`、`TestLLMWaitSetting`、`TestLLMWaitNoLimit`、`TestTranslateTimeoutKeepsSpeech`。
+- **边界**：改写不适用，回答还没开始写进卡片时按取消键仍然取消整段（写进卡片后见 S12）；选区翻译也不适用；整理超过 10 秒，浮窗只多出 ×，点它是取消。
+- **覆盖**：`TestSkipLLMEndToEnd`、`TestLLMWaitSavedCustom`；`internal/session` 的 `TestSkipLLM`、`TestLLMWaitSetting`、`TestLLMWaitNoLimit`、`TestTranslateTimeoutKeepsSpeech`。
 
 ## S11b. 听写整理时换思考强度
 
@@ -96,7 +96,15 @@
 - **操作**：说一段话，停止录音，浮窗显示“整理中”时点“用识别原文”后面的“思考”，在浮窗里选“关闭”。
 - **应看到**：按钮上写着当前强度；选完后浮窗关上，模型用这个强度把同样的话重新整理，只插入一次结果；语言模型页里这个服务的“思考”设置不变。
 - **边界**：浮窗开着时按取消键先关浮窗，再按才是用识别原文；重选后仍可点“用识别原文”；翻译、改写处理中也有同一个按钮（#3957），改写的小窗能点；不支持思考设置的服务没有这个按钮；菜单第一行写服务设置的强度（如“高（默认）”），不写“按设置”，语言模型页改了设置菜单跟着变；中英文界面按钮都在浮窗内。
-- **覆盖**：`TestPillThinkingLevel`、`TestPillThinkingLevelEndToEnd`、`TestThinkingDefaultNamed`；`internal/session` 的 `TestRethink`；截图 `overlay-composing-think*`。
+- **覆盖**（12-22 起收音条不显示思考胶囊，spec 4.2）：`TestPillThinkingLevelEndToEnd`、`TestThinkingDefaultNamed`；`internal/session` 的 `TestRethink`；截图 `overlay-composing-think*`。
+
+## S11c. 设置 SGLive
+
+- **起点**：这个 Voxt 自带 SGLive，还没有打开过。
+- **操作**：设置 → SGLive，打开“使用 SGLive”（关着时只有这个开关和一句说明） → 没有服务时点“添加 AI 服务…”，保存 key 后回来 → 选模型，等检查结束 → 看两段说明，分别点“允许” → 选快捷键 → 点“打开”。
+- **应看到**：每一步没做完时，“打开”是灰的，旁边写着先做什么。模型菜单列出每个 SGLive 能用的服务的所有预设模型；选择后先显示“正在检查…”，通过后才换成这个模型。用在线语音识别服务时才有第二段说明，写明麦克风打开时听到的所有声音都会发给它。点“打开”后悬浮条出现，麦克风是关闭的。
+- **边界**：打开开关不会打开悬浮条或麦克风；连不上、key 被拒、不能看图片、请求被拒、超时各有不同的提示，原来的模型不变；检查时换一个模型会取消前一次检查；换模型、换语音识别服务或它们的地址后要重新允许；整理文字和任务用的模型不变；快捷键和别的功能冲突时有提示；缺系统权限时只列出缺的那一项和“打开系统设置”；语音识别模型可用时不显示它，不可用时有一行说明和“打开 AI 与语音”；检查通过时不提示；不带 SGLive 的 Voxt 没有这一栏。
+- **覆盖**：`TestSGLiveSwitch`、`TestSGLiveModelList`、`TestSGLiveNoUsableService`、`TestSGLiveModelCheck`、`TestSGLiveConsents`、`TestSGLiveOpenButton`、`TestSGLiveShortcutSetting`；`internal/llm` 的 `TestSight`；截图 `settings-sglive-*`。
 
 ## S12. 回答写到一半停下来
 
