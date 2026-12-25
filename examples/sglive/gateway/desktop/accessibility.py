@@ -651,6 +651,13 @@ def check_input(element: AXUIElementRef | None, *, for_typing: bool = False) -> 
         pass
 
 
+def is_in_page(element: AXUIElementRef) -> bool:
+    """Whether a web page has the element, in any app; the address bar and native fields have no such attribute."""
+    return (
+        optional_attribute(element, "AXDOMIdentifier", for_typing=True)[1] is not None
+    )
+
+
 def insert(element: AXUIElementRef, text: str) -> bool:
     error, writable = AX.AXUIElementIsAttributeSettable(element, "AXSelectedText", None)
     if error or not writable:

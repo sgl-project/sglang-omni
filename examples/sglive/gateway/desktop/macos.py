@@ -813,7 +813,8 @@ class DesktopPage:
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
-        elif not chromium:
+        elif not chromium and not ax.is_in_page(element):
+            # Note (Jiaxin Deng): a field of a page in Safari answers that it inserted the text and drops it.
             state = ax.text_state(element)
             if ax.insert(element, text):
                 await ax.wait_for_insert(element, state)
