@@ -1182,6 +1182,45 @@ def test_instant_matches_exact_chinese_and_english_editing_commands(
 
 
 @pytest.mark.parametrize(
+    ("text", "percent"),
+    [
+        ("把我的音量调到七十二。", 72),
+        ("把我的音量调到五十二。", 52),
+        ("请把系统音量调整到百分之九十。", 90),
+        ("音量设为十。", 10),
+        ("音量调成一百。", 100),
+        ("音量调到零。", 0),
+        ("Set the system volume to 72 percent.", 72),
+        ("Set volume to 101%.", 101),
+        ("Set volume to -1%.", -1),
+        ("把微信的音量调到五十二。", None),
+        ("把我的音量调低五格。", None),
+        ("把我的音量调到五十二，然后打开 Steam。", None),
+    ],
+)
+def test_windows_system_volume_shortcut_matches_only_an_absolute_level(
+    monkeypatch: pytest.MonkeyPatch, text: str, percent: int | None
+) -> None:
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "CLIENT", False)
+    monkeypatch.setattr(router, "MACOS", False)
+    monkeypatch.setattr(router.sys, "platform", "win32")
+    assert router.instant(text) == (
+        {"action": "set_system_volume", "percent": percent}
+        if percent is not None
+        else None
+    )
+    monkeypatch.setattr(router, "DESKTOP", False)
+    assert router.instant(text) is None
+    monkeypatch.setattr(router, "DESKTOP", True)
+    monkeypatch.setattr(router, "MACOS", True)
+    assert router.instant(text) is None
+    monkeypatch.setattr(router, "MACOS", False)
+    monkeypatch.setattr(router, "CLIENT", True)
+    assert router.instant(text) is None
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("下", "ArrowDown"),

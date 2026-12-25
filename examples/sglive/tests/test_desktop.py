@@ -53,6 +53,7 @@ if sys.platform == "darwin":
 elif sys.platform == "win32":
     from gateway.desktop import uia
     from gateway.desktop import windows as windows_desktop
+    from gateway.desktop import windows_volume
     from gateway.desktop.windows import on_physical_input
 
 
@@ -2887,6 +2888,32 @@ def test_windows_app_lookup_uses_executable_and_skips_non_browser_windows(
     assert windows_desktop.matching_windows("File Explorer") == [50]
     titles.pop(60)
     assert windows_desktop.matching_windows("Chrome") == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows audio endpoint")
+@pytest.mark.parametrize("percent", [-1, 0, 52, 100, 101])
+def test_windows_volume_checks_the_range_and_reads_back_the_endpoint(
+    monkeypatch: pytest.MonkeyPatch, percent: int
+) -> None:
+    endpoint = Mock()
+    endpoint.GetMasterVolumeLevelScalar.return_value = 0.53
+    device = Mock(Activate=Mock(return_value=endpoint))
+    create = Mock(return_value=Mock(GetDefaultAudioEndpoint=Mock(return_value=device)))
+    monkeypatch.setattr(windows_volume.comtypes, "CoCreateInstance", create)
+
+    if 0 <= percent <= 100:
+        assert windows_volume.set_volume(percent) == 53
+        create.return_value.GetDefaultAudioEndpoint.assert_called_once_with(
+            windows_volume.RENDER, windows_volume.CONSOLE
+        )
+        assert endpoint.method_calls == [
+            call.SetMasterVolumeLevelScalar(percent / 100, None),
+            call.GetMasterVolumeLevelScalar(),
+        ]
+    else:
+        with pytest.raises(ValueError, match="between 0 and 100"):
+            windows_volume.set_volume(percent)
+        create.assert_not_called()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")

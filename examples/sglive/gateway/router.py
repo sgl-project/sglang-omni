@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import string
+import sys
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
@@ -338,6 +339,14 @@ OPEN = re.compile(POLITE + r"打开(?:一下)?([^，,。、的里并再和]{1,12
 ENGLISH_OPEN = re.compile(
     r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
 )
+SYSTEM_VOLUME = re.compile(
+    r"(?:(?:请|帮我)?\s*(?:把|将)?\s*(?:我的|系统|电脑|Windows)?\s*"
+    r"音量\s*(?:调(?:整)?(?:到|至|成)|设置为|设为)\s*(?:百分之)?\s*"
+    r"|(?:please\s+)?set\s+(?:(?:the|my)\s+)?(?:(?:system|windows)\s+)?volume\s+to\s+)"
+    r"(?:(-?\d{1,4})|([零〇一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?|一百))"
+    r"\s*(?:[%％]|\s+(?:percent|per cent))?",
+    re.IGNORECASE,
+)
 MACOS_APPS: dict[str, str] = {
     "文本编辑": "TextEdit",
     "记事本": "TextEdit",
@@ -466,6 +475,24 @@ def instant(text: str) -> dict[str, str | int] | None:
     elif match := ENGLISH_ARROW.match(phrase):
         direction = match.group(1) or match.group(2)
         return {"action": "press_key", "key": ARROWS[direction.lower()]}
+    elif (
+        DESKTOP
+        and not MACOS
+        and not CLIENT
+        and sys.platform == "win32"
+        and (match := SYSTEM_VOLUME.fullmatch(phrase))
+    ):
+        digits = "零一二三四五六七八九"
+        if match[1] is not None:
+            percent = int(match[1])
+        elif match[2] == "一百":
+            percent = 100
+        elif "十" in match[2]:
+            tens, _, ones = match[2].partition("十")
+            percent = 10 * digits.index(tens or "一") + digits.index(ones or "零")
+        else:
+            percent = digits.index(match[2].replace("两", "二").replace("〇", "零"))
+        return {"action": "set_system_volume", "percent": percent}
     elif (
         DESKTOP
         and (match := OPEN.match(phrase))

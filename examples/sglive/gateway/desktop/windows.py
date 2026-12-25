@@ -16,6 +16,7 @@ from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
 )
+from gateway.desktop.windows_volume import set_volume
 from gateway.executor.actions import split_shortcut
 from gateway.executor.options import VIEWPORT, dump
 from PIL import ImageGrab
@@ -869,6 +870,15 @@ class DesktopPage:
             )
         except Exception:
             return ""
+
+    def set_system_volume(self, percent: int) -> int:
+        self.leave_system_prompts()
+        try:
+            return set_volume(percent)
+        except comtypes.COMError as error:
+            raise PlaywrightError(
+                "Could not set the default Windows output volume"
+            ) from error
 
     async def open_app(self, name: str) -> None:
         if not name.strip():

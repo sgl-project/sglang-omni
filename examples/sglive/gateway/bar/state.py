@@ -153,6 +153,13 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
         description = (
             f"{'打开' if chinese else 'open'} {action.get('name', 'application')}"
         )
+    elif kind == "set_system_volume":
+        volume_percent = action["percent"]
+        description = (
+            f"将系统音量调到 {volume_percent}%"
+            if chinese
+            else f"set system volume to {volume_percent}%"
+        )
     elif kind in ("tab", "switch_tab"):
         description = f"{'切换到标签页' if chinese else 'switch to tab'} {action.get('index', '')}"
     elif kind == "scroll":
