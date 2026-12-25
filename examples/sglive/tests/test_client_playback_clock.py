@@ -1,4 +1,4 @@
-"""Regression tests for SGLive client playback, task status, microphone cleanup and the choice of devices."""
+"""Regression tests for SGLive client playback, task status, languages, microphone cleanup and the choice of devices."""
 
 import json
 import re
@@ -161,9 +161,16 @@ class FakeAudioWorkletNode {
 
 const sandbox = {
   document: {
+    documentElement: {},
     getElementById: getElement,
-    createElement: (tag) => makeElement(tag),
+    createElement: (tag) => {
+      const element = makeElement(tag);
+      elements.set(element, element);
+      return element;
+    },
+    querySelectorAll: (selector) => selector === "*" ? elements.values() : [],
   },
+  navigator: { language: "zh-CN" },
   location: { host: "localhost:8000" },
   localStorage: {},
   WebSocket: FakeWebSocket,
@@ -739,6 +746,75 @@ console.log(JSON.stringify({ passed: true }));
 """
 
 
+TEXTS_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const tables = vm.runInContext("TEXTS", sandbox);
+const names = (table) => Object.entries(table).flatMap(([name, text]) =>
+  typeof text === "object" ? names(text).map(inner => `${name}.${inner}`) : `${name}: ${typeof text}`);
+assert.deepEqual(names(tables.en), names(tables.zh));
+const used = [...html.matchAll(/\btexts\.(\w+)/g), ...html.matchAll(/ data-(?:text|title|alt|aria-label)="(\w+)"/g)];
+assert.deepEqual([...new Set(used.map(match => match[1]))].sort(), Object.keys(tables.en).sort());
+// Words outside the tables, or set without showText, would stay in one language.
+const code = html.slice(html.indexOf("let texts;"));
+assert.doesNotMatch(code, /[\u4e00-\u9fff]/);
+assert.doesNotMatch(code, /\.textContent = [^;]*(?:texts\.|describe\()/);
+console.log(JSON.stringify({ passed: true }));
+"""
+
+
+LANGUAGE_SCENARIO_JS = r"""
+const assert = require("assert").strict;
+const emitAt = (seconds, event) => {
+  frameTime = seconds * 1000;
+  activeWs.onmessage({ data: JSON.stringify(event) });
+};
+const choose = (lang) => getElement("languages").onclick({ target: { lang } });
+const shown = (id) => getElement(id).textContent;
+const row = () => getElement("activity").children[0].children.map(part => part.textContent);
+const click = { action: "click", element: "Open" };
+activeWs.onopen();
+emitAt(1, { type: "user_text", text: "打开文档", partial: false });
+emitAt(1.5, { type: "task", text: "打开文档", route: "look" });
+emitAt(2, { type: "action_started", action_id: 1, action: click });
+emitAt(3, { type: "confirm_request", id: 7, action: click });
+const sentBefore = sent.length;
+choose("en");
+assert.deepEqual([shown("taskState"), shown("confirmText"), shown("mic")], ["Waiting for your confirmation", "Allow this action: Click “Open”?", "🎤 Start talking"]);
+assert.deepEqual(row().slice(0, 2), ["Click “Open”", "Waiting for confirmation"]);
+assert.deepEqual([shown("task"), shown("heard"), getElement("captions").children.at(-1).textContent], ["打开文档", "打开文档", "You: 打开文档"]);
+assert.deepEqual([sent.length, activeWs.readyState, sandbox.localStorage.language], [sentBefore, 1, "en"]);
+
+// The task that was running before the change goes on, and its earlier texts can change back.
+getElement("yes").onclick();
+assert.deepEqual(sent.at(-1), { type: "confirm", id: 7, ok: true });
+emitAt(4, { type: "action", action_id: 1, action: click, status: "succeeded" });
+emitAt(9, { type: "done", status: "completed", answer: "" });
+assert.equal(shown("taskState"), "Done · 1 step · 8.0 s");
+choose("zh");
+assert.equal(shown("taskState"), "任务完成 · 1 步 · 8.0 秒");
+assert.deepEqual(row().slice(0, 2), ["点击「Open」", "已执行"]);
+
+// The draft of an answer stays when the language changes.
+emitAt(20, { type: "task", text: "发邮件", route: "look" });
+emitAt(21, { type: "assistant_message", kind: "question", id: 1, text: "发给谁？" });
+getElement("text").value = "张三";
+getElement("text").oninput();
+choose("en");
+assert.deepEqual([getElement("text").placeholder, getElement("text").value, shown("subtitleText")], ["Type your answer", "张三", "发给谁？"]);
+assert.equal(shown("subtitleLabel"), "Waiting for your answer · Speak or type");
+
+// The gateway sends the page's own microphone message back to the header of the desktop mode.
+emitAt(30, { type: "session_state", connected: true, native_controls: true });
+getElement("mic").onclick().then(() => {
+  emitAt(31, sent.filter(event => event.type === "mic_state").at(-1));
+  assert.match(shown("desktopSummary"), /could not be opened/);
+  choose("zh");
+  assert.match(shown("desktopSummary"), /无法打开麦克风/);
+  console.log(JSON.stringify({ passed: true }));
+}).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
 DUPLICATE_PAGE_SCENARIO_JS = r"""
 const assert = require("assert").strict;
 const track = { stopped: 0, stop() { this.stopped++; }, addEventListener() {}, getSettings: () => ({}) };
@@ -1241,6 +1317,15 @@ class ClientPlaybackClockTest(unittest.TestCase):
         self.assertEqual(
             self.run_client_harness(LATE_JOIN_ERROR_CONFIRM_SCENARIO_JS),
             {"passed": True},
+        )
+
+    def test_both_languages_have_every_text_the_page_uses(self) -> None:
+        self.assertEqual(self.run_client_harness(TEXTS_SCENARIO_JS), {"passed": True})
+
+    def test_the_language_changes_in_the_middle_of_a_task(self) -> None:
+        """Reloading the page for another language would end the session, so shown texts change in place."""
+        self.assertEqual(
+            self.run_client_harness(LANGUAGE_SCENARIO_JS), {"passed": True}
         )
 
     def test_model_subtitles_and_question_bound_replies(self) -> None:
