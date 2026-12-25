@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -12,11 +13,13 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
+var errFinalTimeout = errors.New("muse final timeout")
+
 type stream struct {
 	client   *Client
 	conn     *websocket.Conn
 	ctx      context.Context
-	cancel   context.CancelFunc
+	cancel   context.CancelCauseFunc
 	events   chan asr.Event
 	done     chan struct{}
 	closed   atomic.Bool
@@ -58,7 +61,7 @@ func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, e
 		_ = conn.CloseNow() // rejected or timed out
 		return nil, asr.HideKey(socketError(ctx, err), c.key)
 	}
-	streamCtx, stop := context.WithCancel(ctx)
+	streamCtx, stop := context.WithCancelCause(ctx)
 	s := &stream{client: c, conn: conn, ctx: streamCtx, cancel: stop, events: make(chan asr.Event, 16), done: make(chan struct{})}
 	go s.read()
 	return s, nil
@@ -117,7 +120,7 @@ func socketError(ctx context.Context, err error) error {
 func (s *stream) read() {
 	defer close(s.done)
 	defer close(s.events)
-	defer s.cancel()
+	defer s.cancel(nil)
 	defer s.conn.CloseNow()
 	var final asr.Result
 	for {
@@ -128,6 +131,8 @@ func (s *stream) read() {
 			}
 			if websocket.CloseStatus(err) == websocket.StatusNormalClosure && final.Model != "" {
 				s.events <- asr.Event{Kind: asr.EventFinal, Text: final.Text, Result: final}
+			} else if context.Cause(s.ctx) == errFinalTimeout {
+				s.events <- asr.Event{Kind: asr.EventError, Err: &asr.Error{Kind: asr.KindNetwork, Provider: ID, Detail: "no final result in time", Retryable: true}}
 			} else {
 				s.events <- asr.Event{Kind: asr.EventError, Err: asr.HideKey(socketError(s.ctx, err), s.client.key)}
 			}
@@ -176,13 +181,20 @@ func (s *stream) Send(pcm []byte) error {
 }
 
 func (s *stream) Finish() error {
-	return s.write(websocket.MessageText, []byte(`{"type":"endStream"}`))
+	if err := s.write(websocket.MessageText, []byte(`{"type":"endStream"}`)); err != nil {
+		return err
+	}
+	// Meetings consume Events directly. Bound the wait for a normal close
+	// even when a relay has already forwarded the last transcript.
+	timer := time.AfterFunc(s.client.finalTimeout, func() { s.cancel(errFinalTimeout) })
+	context.AfterFunc(s.ctx, func() { timer.Stop() })
+	return nil
 }
 
 func (s *stream) Events() <-chan asr.Event { return s.events }
 
 func (s *stream) Close() {
 	s.closed.Store(true)
-	s.cancel()
+	s.cancel(nil)
 	<-s.done
 }

@@ -93,6 +93,7 @@ var sharedHTTPClient = &http.Client{
 }
 
 type activeStream struct {
+	provider string
 	stream   asr.Stream
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -216,9 +217,10 @@ func (c *Calls) streamStart(ctx context.Context, req StreamStartRequest) (Stream
 	}
 	id := "s" + strconv.FormatUint(nextStreamSeq.Add(1), 10)
 	as := &activeStream{
-		stream: s,
-		cancel: streamCancel,
-		done:   make(chan struct{}),
+		provider: cmp.Or(strings.TrimSpace(req.Preset), openai.ID),
+		stream:   s,
+		cancel:   streamCancel,
+		done:     make(chan struct{}),
 	}
 	go as.readLoop()
 
@@ -250,6 +252,12 @@ func (c *Calls) streamPush(req StreamPushRequest) (StreamPushResult, error) {
 	return StreamPushResult{BytesSent: len(pcm), Partial: as.latestPartial()}, nil
 }
 
+func (a *activeStream) close() {
+	a.cancel()
+	a.stream.Close()
+	<-a.done
+}
+
 func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (SpeechResult, error) {
 	c.mu.Lock()
 	as := c.streams[req.StreamID]
@@ -258,17 +266,23 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	if as == nil {
 		return SpeechResult{}, &Error{Code: CodeSpeech, Message: fmt.Sprintf("unknown stream %q", req.StreamID)}
 	}
-	defer func() {
-		as.stream.Close()
-		as.cancel()
-	}()
+	defer as.close()
 	start := time.Now()
 	finishErr := as.stream.Finish()
+	wait := asr.FinalTimeout
+	if finishErr != nil {
+		// Give the reader a chance to report a more specific provider error.
+		wait = 500 * time.Millisecond
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	select {
 	case <-as.done:
+	case <-timer.C:
+		if finishErr == nil {
+			finishErr = &asr.Error{Kind: asr.KindNetwork, Provider: as.provider, Detail: "no final result in time", Retryable: true}
+		}
 	case <-ctx.Done():
-		as.stream.Close()
-		as.cancel()
 		return SpeechResult{}, ctx.Err()
 	}
 
@@ -306,8 +320,6 @@ func (c *Calls) streamCancel(req StreamCancelRequest) StreamCancelResult {
 	if as == nil {
 		return StreamCancelResult{Closed: false}
 	}
-	as.stream.Close()
-	as.cancel()
-	<-as.done
+	as.close()
 	return StreamCancelResult{Closed: true}
 }

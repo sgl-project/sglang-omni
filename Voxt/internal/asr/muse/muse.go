@@ -31,6 +31,9 @@ const (
 type Client struct {
 	realtime, upload, model, key string
 	http, ws                     *http.Client
+	// finalTimeout bounds the wait for a normal close after Finish
+	// (asr.FinalTimeout); tests shorten it.
+	finalTimeout time.Duration
 }
 
 // New accepts the realtime URL. Both routes must use the configured host,
@@ -55,7 +58,7 @@ func New(cfg asr.Config) (*Client, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ws.CheckRedirect = client.CheckRedirect
 	return &Client{realtime: realtime, upload: u.String(), model: cmp.Or(strings.TrimSpace(cfg.Model), DefaultModel),
-		key: key, http: &client, ws: ws}, nil
+		key: key, http: &client, ws: ws, finalTimeout: asr.FinalTimeout}, nil
 }
 
 func (c *Client) Caps() asr.Caps {
