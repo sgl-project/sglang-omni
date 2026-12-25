@@ -6,6 +6,7 @@ import os
 import re
 import string
 import sys
+from collections.abc import Sequence
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
@@ -340,11 +341,16 @@ ENGLISH_OPEN = re.compile(
     r"^(?:please\s+)?open\s+([a-zA-Z\s]{1,24})$", re.IGNORECASE | re.ASCII
 )
 TASKBAR_CLICK = re.compile(
-    r"(?:(?:请|帮我)?(?:点击|点一下|点到|点)\s*任务栏(?:里的|上的|中的|的)?\s*"
+    r"(?:(?:(?:(?:哈喽|你好){1,2}|好)[，,]\s*)?(?:请|帮我)?\s*"
+    r"(?:点击|点一下|点开|点到|点)\s*任务栏(?:里面的|里的|上的|中的|的)?\s*"
     r"([^\W_][\w .+&-]{0,39}?)(?:\s*(?:的)?图标)?"
     r"|(?:please\s+)?click\s+(?:the\s+)?"
     r"([^\W_][\w .+&-]{0,39}?)(?:\s+icon)?\s+on\s+the\s+taskbar)",
     re.IGNORECASE,
+)
+TASKBAR_RETRY = re.compile(
+    r"(?:点(?:击|一下|开|到)?\s*([^\W_][\w .+&-]{0,39})"
+    r"|([^\W_][\w .+&-]{0,39}?)[，,]\s*(?:你)?(?:点错了|搞错了))"
 )
 MACOS_APPS: dict[str, str] = {
     "文本编辑": "TextEdit",
@@ -457,7 +463,44 @@ TAB_NUMBERS: dict[str, int] = {
 }
 
 
-def instant(text: str) -> dict[str, str | int] | None:
+def taskbar_request_name(match: re.Match[str]) -> str:
+    name = " ".join((match[1] or match[2]).split())
+    browser = re.fullmatch(r"(Edge|Chrome)\s*浏览器", name, re.IGNORECASE)
+    return browser[1] if browser else name
+
+
+def taskbar_click_name(phrase: str, recent_lines: Sequence[str]) -> str | None:
+    if match := TASKBAR_CLICK.fullmatch(phrase):
+        return taskbar_request_name(match)
+    elif retry := TASKBAR_RETRY.fullmatch(phrase):
+        name = taskbar_request_name(retry)
+    else:
+        return None
+    # Note (CruxZhou): Only an explicit taskbar request in the current same-app retry chain establishes the scope.
+    for line in reversed(recent_lines):
+        if line.startswith("User dictated"):
+            break
+        elif line.startswith('User: "') and line.endswith('"'):
+            previous = line[len('User: "') : -1].strip().rstrip("。.!！ ")
+            if explicit := TASKBAR_CLICK.fullmatch(previous):
+                previous_name = taskbar_request_name(explicit)
+                return (
+                    previous_name
+                    if previous_name.casefold() == name.casefold()
+                    else None
+                )
+            elif not (prior_retry := TASKBAR_RETRY.fullmatch(previous)) or (
+                taskbar_request_name(prior_retry).casefold() != name.casefold()
+            ):
+                break
+            else:
+                pass
+        else:
+            pass
+    return None
+
+
+def instant(text: str, recent_lines: Sequence[str] = ()) -> dict[str, str | int] | None:
     phrase = text.strip().rstrip("。.!！ ")
     chinese_apps = MACOS_APPS if MACOS or CLIENT else WINDOWS_APPS
     english_apps = ENGLISH_MACOS_APPS if MACOS or CLIENT else ENGLISH_WINDOWS_APPS
@@ -479,9 +522,9 @@ def instant(text: str) -> dict[str, str | int] | None:
         and not CLIENT
         and not MACOS
         and sys.platform == "win32"
-        and (match := TASKBAR_CLICK.fullmatch(phrase))
+        and (target_name := taskbar_click_name(phrase, recent_lines))
     ):
-        return {"action": "click_taskbar_app", "name": (match[1] or match[2]).strip()}
+        return {"action": "click_taskbar_app", "name": target_name}
     elif (
         DESKTOP
         and (match := OPEN.match(phrase))
@@ -549,7 +592,7 @@ async def route_request(
     *,
     allow_progress: bool = False,
 ) -> dict:
-    if not is_dictation_mode and (route := instant(text)) is not None:
+    if not is_dictation_mode and (route := instant(text, log)) is not None:
         return route
     tools = (
         STOP_DICTATION_TOOLS
