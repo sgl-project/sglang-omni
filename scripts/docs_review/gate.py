@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Experimental: decide whether a reviewer change beats run-to-run noise on the same cases.
 
-Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when its recall rises by more than that and its false positives do not however the undecided matches are counted: all left false positives, all credited, or credited for the current version only or for the candidate only.
+Repeated runs of the current version (an A/A test) measure how much the counts move when nothing changed; a candidate passes only when nothing on the cases every run scored still waits for a person and its recall rises by more than that noise while its false positives do not. While anything waits, the result goes to a person: neither a pass nor a failure. The counts with the undecided matches all left false positives, all credited, or credited for one side only are reported beside the verdict.
 
 The formal gate reads the model_only view that views writes; the legacy view, read from a rescored run's cases.json, gives earlier gate reports again, except where a run has undecided matches or the runs are of a kind now refused.
 """
@@ -85,6 +85,13 @@ class ScoredCase(BaseModel):
     extra_if_credited_count: int
     findings_sha256: str | None
     excluded_reason: str = ""
+    # The findings that still wait for a person, as views counts them in model_only; None in a rescored run's cases.json, which records only the undecided matches.
+    pending_adjudication_count: int | None = None
+
+    @property
+    def pending_count(self) -> int:
+        """The findings of the case that still wait for a person, never fewer than its undecided matches."""
+        return max(self.undecided_count, self.pending_adjudication_count or 0)
 
 
 class DatasetRecord(BaseModel):
@@ -206,6 +213,8 @@ class GateReport(BaseModel):
     paired_pull_request_count: int
     labeled_defect_count: int
     undecided_count: int
+    # Findings on the paired cases that still wait for a person, in the baseline runs and in the candidate runs; any one leaves the result to a person.
+    pending_adjudication: dict[Literal["baseline", "candidate"], int]
     caught_defects: MetricChange
     false_positives: MetricChange
     excluded_cases: list[str]
@@ -220,7 +229,7 @@ class GateReport(BaseModel):
     paired_coverage: float | Literal["not_computable"] | None = None
     dataset_split_case_count: int | None = None
     config: dict[str, object] = Field(default_factory=dict)
-    # The counts under every way of counting the undecided matches (SCENARIO_CREDIT); a pass needs every one.
+    # The counts under every way of counting the undecided matches (SCENARIO_CREDIT): what each bound gives, not the verdict.
     scenarios: dict[ScenarioName, GateScenario] = Field(default_factory=dict)
     # Per run, the cases of the split its view excluded, with the reason.
     excluded_by_view: dict[str, dict[str, str]] = Field(default_factory=dict)
@@ -323,6 +332,12 @@ def load_view_run(directory: Path) -> ScoredRun:
                     "matched_if_credited_count": scored["matched_if_credited_count"],
                     "extra_if_credited_count": scored["extra_if_credited_count"],
                     "findings_sha256": scored["findings_sha256"],
+                    # views leaves the record out of a case with nothing waiting.
+                    "pending_adjudication_count": (
+                        sum(scored["pending_adjudication"].values())
+                        if "pending_adjudication" in scored
+                        else None
+                    ),
                 }
             # A case the view did not score has no counts; the gate never reads them.
             rows.append(
@@ -506,7 +521,7 @@ def decide_gate(
 ) -> GateReport:
     """The verdict on the cases every run completed, under the configuration's noise multiplier and fixed limits.
 
-    Every scenario of SCENARIO_CREDIT must pass the noise test and the limits: the strict one, every undecided match credited, and the two that credit one side only, the least and the most favourable counts for the candidate. When some pass and others do not, deciding the undecided matches could change the verdict, so it goes to a person. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
+    While any of those cases still has a finding that waits for a person, in any run, the result goes to a person: deciding it can move the counts, and with them the noise, beyond any scenario. With nothing waiting, every scenario of SCENARIO_CREDIT counts the same, and the strict one must pass the noise test and the limits. The scenarios are reported either way, as what each way of counting the undecided matches gives. split_case_count is the number of the dataset's cases in the split, the denominator of the coverage; without it the coverage is not measured.
     """
     settings = config if config is not None else GateConfig()
     if settings.minimum_paired_coverage is not None and split_case_count is None:
@@ -640,21 +655,33 @@ def decide_gate(
     scenarios = {name: scenario(*credit) for name, credit in SCENARIO_CREDIT.items()}
     strict = scenarios["strict"]
     _, smallest_passing_gain = measure("caught", False, False)
-    reasons = list(strict.noise_failures)
+    undecided_count = sum(run.cases[i].undecided_count for run in runs for i in paired)
+    pending: dict[Literal["baseline", "candidate"], int] = {
+        "baseline": sum(run.cases[i].pending_count for run in baseline for i in paired),
+        "candidate": sum(
+            run.cases[i].pending_count for run in candidate for i in paired
+        ),
+    }
+    waiting = pending["baseline"] + pending["candidate"]
+    if waiting:
+        again = (
+            "run views on every run again with the decisions"
+            if runs[0].view == "model_only"
+            else "rescore every run with the decisions"
+        )
+        reasons = [
+            f"{waiting} findings on the cases every run scored still wait for a "
+            f"person, {pending['baseline']} in the current version's runs and "
+            f"{pending['candidate']} in the candidate's, so the gate neither passes "
+            f"nor fails the candidate; decide them and {again}."
+        ]
+    else:
+        # With nothing left to decide every scenario counts the same, so the strict one is the verdict.
+        reasons = list(strict.noise_failures)
     if lost:
         reasons.append(
             f"The candidate did not complete {len(lost)} cases that the current "
             f"version completes: {', '.join(lost)}."
-        )
-    else:
-        pass
-    undecided_count = sum(run.cases[i].undecided_count for run in runs for i in paired)
-    passed = [s.passed for s in scenarios.values()]
-    # Either way round: some way of deciding the undecided matches passes and another does not.
-    if not lost and any(passed) and not all(passed):
-        reasons.append(
-            f"The result depends on {undecided_count} undecided matches; decide them "
-            "and rescore the runs."
         )
     else:
         pass
@@ -683,7 +710,10 @@ def decide_gate(
         )
     else:
         pass
-    reasons.extend(strict.limit_failures)
+    if not waiting:
+        reasons.extend(strict.limit_failures)
+    else:
+        pass
     notes = [
         f"The {role} runs record different reviewer commits; check that only tooling "
         "changed between them."
@@ -727,6 +757,7 @@ def decide_gate(
         paired_pull_request_count=len({c.pull_request_number for c in reference}),
         labeled_defect_count=labeled_defect_count,
         undecided_count=undecided_count,
+        pending_adjudication=pending,
         caught_defects=strict.caught_defects,
         false_positives=strict.false_positives,
         excluded_cases=excluded,
@@ -762,10 +793,8 @@ def render_gate(report: GateReport) -> str:
         verdict = "**Incomplete.** " + " ".join(report.reasons)
     elif report.verdict == "pass":
         verdict = (
-            "**Pass.** Recall rose by more than the noise and false positives did "
-            "not, however the undecided matches are decided: with every one left a "
-            "false positive, with every one credited, and with only the current "
-            "version's or only the candidate's credited."
+            "**Pass.** Nothing on the cases every run scored waits for a person, "
+            "and recall rose by more than the noise while false positives did not."
         )
     else:
         verdict = "**Needs a person.** " + " ".join(report.reasons)
@@ -787,6 +816,9 @@ def render_gate(report: GateReport) -> str:
         f"{report.paired_case_count} cases from {report.paired_pull_request_count} "
         f"pull requests that every run completed, {report.labeled_defect_count} "
         f"labeled defects, {report.undecided_count} undecided matches over all runs; "
+        f"{report.pending_adjudication['baseline']} findings still wait for a person "
+        f"in the current version's runs and {report.pending_adjudication['candidate']} "
+        "in the candidate's; "
         f"view `{report.evaluation_view}`, scoring `{report.scoring_protocol}`. "
         "Current version: "
         + ", ".join(f"`{name}`" for name in report.baseline_runs)
@@ -821,6 +853,11 @@ def render_gate(report: GateReport) -> str:
             report.false_positives,
             report.paired_case_count,
         ),
+        "",
+        "Each scenario counts the undecided matches one way, to show what that "
+        "bound gives; none of them is the verdict. While anything waits for a "
+        "person the gate neither passes nor fails, and with nothing waiting they "
+        "all count the same.",
         "",
         "| Scenario | Caught, change (noise) | False positives, change (noise) "
         "| Recall gain | False positives per case | Result |",

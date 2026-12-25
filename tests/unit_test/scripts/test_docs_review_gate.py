@@ -24,7 +24,7 @@ from scripts.docs_review.gate import (
     load_view_run,
     render_gate,
 )
-from scripts.docs_review.matching import ReplayDefect
+from scripts.docs_review.matching import ReplayDefect, finding_key
 from scripts.docs_review.mine import write_cases
 from scripts.docs_review.models import Finding, Report
 from scripts.docs_review.replay import (
@@ -718,7 +718,19 @@ VIEW_DATASET = {
     "labels_sha256": "labels-a",
 }
 EXCLUSION = "unknown source: 1 findings could not be attributed"
-DEPENDS = "The result depends on"
+WAITING = "still wait for a person"
+AGAIN_WITH_VIEWS = "run views on every run again with the decisions"
+AGAIN_WITH_RESCORE = "rescore every run with the decisions"
+
+
+def waiting_reason(baseline: int, candidate: int, again: str = AGAIN_WITH_VIEWS) -> str:
+    """The reason the gate gives while findings on the paired cases wait for a person."""
+    return (
+        f"{baseline + candidate} findings on the cases every run scored still wait for "
+        f"a person, {baseline} in the current version's runs and {candidate} in the "
+        "candidate's, so the gate neither passes nor fails the candidate; decide them "
+        f"and {again}."
+    )
 
 
 def write_view_run(
@@ -1155,9 +1167,7 @@ def test_a_fixed_limit_applies_with_every_undecided_match_credited_too(
     )
 
     assert report.verdict == "needs_human"
-    assert report.reasons == [
-        "The result depends on 4 undecided matches; decide them and rescore the runs."
-    ]
+    assert report.reasons == [waiting_reason(4, 0, AGAIN_WITH_RESCORE)]
     strict, credited = (
         report.scenarios["strict"],
         report.scenarios["all_undecided_credited"],
@@ -1185,9 +1195,9 @@ def test_a_strict_failure_that_credit_would_lift_is_left_to_a_person(
     assert not report.scenarios["strict"].passed
     assert report.scenarios["all_undecided_credited"].passed
     assert report.verdict == "needs_human"
-    assert report.reasons[-1] == (
-        "The result depends on 3 undecided matches; decide them and rescore the runs."
-    )
+    # The strict failure is not reported as the result while the candidate's matches wait.
+    assert report.reasons == [waiting_reason(0, 3)]
+    assert report.pending_adjudication == {"baseline": 0, "candidate": 3}
     assert "every undecided match credited | +5.0" in render_gate(report)
 
 
@@ -1247,9 +1257,7 @@ def test_a_pass_never_rests_on_matches_nobody_decided(
 
     assert (undecided.verdict, undecided.reasons) == (
         "needs_human",
-        [
-            "The result depends on 6 undecided matches; decide them and rescore the runs."
-        ],
+        [waiting_reason(4, 2)],
     )
     assert undecided.scenarios["strict"].passed
     assert undecided.scenarios["all_undecided_credited"].passed
@@ -1258,7 +1266,8 @@ def test_a_pass_never_rests_on_matches_nobody_decided(
     assert not least.passed
     # Decided that way, the runs fail outright, with the counts of the least favourable scenario.
     assert decided.verdict == "needs_human"
-    assert not any(reason.startswith(DEPENDS) for reason in decided.reasons)
+    assert decided.pending_adjudication == {"baseline": 0, "candidate": 0}
+    assert not any(WAITING in reason for reason in decided.reasons)
     assert decided.scenarios["strict"] == least
 
 
@@ -1271,10 +1280,10 @@ SCENARIO_CREDITS = {
 }
 
 
-def test_a_pass_holds_however_the_undecided_matches_are_decided_on_every_small_case(
+def test_no_pass_or_failure_while_a_match_waits_for_a_person_on_every_small_case(
     tmp_path: Path,
 ) -> None:
-    """Exhaustive over small runs, against counts worked out from the states: a pass needs the least favourable count for the candidate (its undecided matches left false positives, the current version's credited) to clear the noise and the limits, and a result only the most favourable count clears is left to a person."""
+    """Exhaustive over small runs, against counts worked out from the states: any undecided match on a paired case of any run leaves the result to a person, with the counts per side and no scenario's failure as a reason; with none, every scenario counts the same and the strict one is the verdict. The scenarios are reported either way."""
     # baseline_pair moves 4 cases between its runs: a run's variance is 2 in every scenario, a false positive's 0.
     caught_noise = 1.645 * (2 / 2 + 2 / 1) ** 0.5
     false_positive_noise = 1.0
@@ -1285,6 +1294,10 @@ def test_a_pass_holds_however_the_undecided_matches_are_decided_on_every_small_c
         (False, True),  # the candidate's run excludes case 0
         (None, (0.15, 0.05)),  # fixed limits: recall gain, false positive rise
     )
+    lost = [
+        "The candidate did not complete 1 cases that the current version completes: "
+        "case-00."
+    ]
     mismatches: list[tuple[int, str]] = []
     outcomes = set()
     for index, (caught, undecided, baseline_undecided, excluded, limits) in enumerate(
@@ -1349,14 +1362,31 @@ def test_a_pass_holds_however_the_undecided_matches_are_decided_on_every_small_c
                 ),
             )
 
-        least, most = clears(True, False)[2], clears(False, True)[2]
-        expected_verdict = "pass" if least and not excluded else "needs_human"
-        depends = any(r.startswith(DEPENDS) for r in report.reasons)
+        # Both baseline runs leave their undecided matches on paired cases, the candidate its own.
+        waiting = {"baseline": 2 * baseline_undecided, "candidate": undecided}
+        strict_clears = clears(False, False)[2]
+        strict = report.scenarios["strict"]
+        if any(waiting.values()):
+            expected_verdict = "needs_human"
+            expected_reasons = [
+                waiting_reason(waiting["baseline"], waiting["candidate"]),
+                *(lost if excluded else []),
+            ]
+        else:
+            expected_verdict = (
+                "pass" if strict_clears and not excluded else "needs_human"
+            )
+            expected_reasons = [
+                *strict.noise_failures,
+                *(lost if excluded else []),
+                *strict.limit_failures,
+            ]
         mismatches += [
             (index, what)
             for what, matches in (
                 ("verdict", report.verdict == expected_verdict),
-                ("depends", depends == (most and not least and not excluded)),
+                ("reasons", report.reasons == expected_reasons),
+                ("pending", report.pending_adjudication == waiting),
                 *(
                     (
                         f"scenario {name}",
@@ -1376,10 +1406,11 @@ def test_a_pass_holds_however_the_undecided_matches_are_decided_on_every_small_c
                     )
                     for name, scenario in report.scenarios.items()
                 ),
+                # With nothing waiting, crediting the undecided matches changes nothing.
                 (
-                    "strict failures first",
-                    report.reasons[: len(report.scenarios["strict"].noise_failures)]
-                    == report.scenarios["strict"].noise_failures,
+                    "scenarios coincide",
+                    any(waiting.values())
+                    or all(s == strict for s in report.scenarios.values()),
                 ),
                 # Without confirmed thresholds no verdict binds, a pass included.
                 ("binding", (report.mode, report.binding) == ("dry_run", False)),
@@ -1387,18 +1418,15 @@ def test_a_pass_holds_however_the_undecided_matches_are_decided_on_every_small_c
             if not matches
         ]
         outcomes.add(
-            (
-                tuple(sorted(report.scenarios)),
-                clears(False, False)[2] and clears(True, True)[2] and not least,
-                not clears(False, False)[2] and not clears(True, True)[2] and most,
-            )
+            (tuple(sorted(report.scenarios)), any(waiting.values()), strict_clears)
         )
 
     assert not mismatches, f"{len(mismatches)} mismatches (state, check): {mismatches}"
-    # Every report has the four scenarios, and the domain holds both ways a result can depend on undecided matches: the strict and the all-credited counts pass while the least favourable fails, and both fail while the most favourable passes.
+    # Every report has the four scenarios, and the domain holds a strict pass and a strict failure both with and without matches that wait.
     names = tuple(sorted(SCENARIO_CREDITS))
-    assert {outcome[0] for outcome in outcomes} == {names}
-    assert {(names, True, False), (names, False, True)} <= outcomes
+    assert outcomes == {
+        (names, waits, clears) for waits in (False, True) for clears in (False, True)
+    }
 
 
 def test_without_thresholds_the_gate_is_an_advisory_noise_check(tmp_path: Path) -> None:
@@ -1624,10 +1652,11 @@ def test_the_legacy_gate_reproduces_an_earlier_report(tmp_path: Path) -> None:
     )
 
     saved = json.loads((tmp_path / "gate" / "gate.json").read_text(encoding="utf-8"))
-    added = {"scenarios", "excluded_by_view", "fingerprints"}
+    added = {"scenarios", "excluded_by_view", "fingerprints", "pending_adjudication"}
     assert {name: value for name, value in saved.items() if name not in added} == (
         EARLIER_LEGACY_REPORT
     )
+    assert saved["pending_adjudication"] == {"baseline": 0, "candidate": 0}
 
 
 # From saved runs through rescore and views to the gate.
@@ -1715,12 +1744,9 @@ def write_replay_run(
 
     An undecided finding sits on the port label's line but describes something else; a false positive sits on no label.
     """
-    cases_path = root / "replay_cases"
-    run = root / name
-    rows = []
-    for case in load_cases(cases_path):
-        i = int(case.sample_id.removeprefix("case-"))
-        findings = [
+    findings_by_case: dict[int, list[Finding]] = {}
+    for i in range(len(load_cases(root / "replay_cases"))):
+        findings_by_case[i] = [
             *(
                 [
                     review_finding(
@@ -1790,6 +1816,17 @@ def write_replay_run(
                 else []
             ),
         ]
+    return write_findings_run(root, name, prompt, findings_by_case)
+
+
+def write_findings_run(
+    root: Path, name: str, prompt: str, findings_by_case: dict[int, list[Finding]]
+) -> Path:
+    """A saved replay run over the cases in root/replay_cases; findings_by_case gives the findings of the case of each index."""
+    run = root / name
+    rows = []
+    for case in load_cases(root / "replay_cases"):
+        findings = findings_by_case.get(int(case.sample_id.removeprefix("case-")), [])
         report = Report(
             advisory=True,
             execution="complete",
@@ -2144,6 +2181,9 @@ def test_the_gate_reads_the_labels_and_credited_counts_views_writes(
     }
     assert saved["scenarios"]["strict"]["recall_gain"] == 0.2  # type: ignore[index]
     assert (saved["verdict"], saved["undecided_count"]) == ("needs_human", 5)
+    # The gate reads what views counts as waiting for a person, per side.
+    assert saved["pending_adjudication"] == {"baseline": 4, "candidate": 1}
+    assert saved["reasons"] == [waiting_reason(4, 1)]
 
 
 def test_groups_nobody_confirmed_leave_the_runs_comparable(tmp_path: Path) -> None:
@@ -2212,3 +2252,362 @@ def test_runs_that_list_other_labels_for_a_case_are_refused(tmp_path: Path) -> N
 
     with pytest.raises(ValueError, match="case-03: a1 and relabeled pin different"):
         decide_gate(baseline, [load_view_run(directory)], "held_out")
+
+
+# Runs whose findings still wait for a person, through views and the gate.
+
+FLAG_LABEL = PORT_LABEL.model_copy(
+    update={
+        "defect_id": "flag",
+        "line_start": 12,
+        "line_end": 12,
+        "note": "The --stage-arg flag does not exist in the command line parser.",
+    }
+)
+PORT_CLAIM = "The guide says port 8000, the server uses 8080"
+FLAG_CLAIM = "No --stage-arg flag exists; the command line parser rejects it"
+UNLIKE_ANY_LABEL = "This paragraph repeats the previous one word for word"
+RUNS = ("a1", "a2", "c1")
+
+
+def question(
+    case_index: int, finding: Finding, decision: str, labels: list[ReplayDefect]
+) -> dict[str, object]:
+    """A filled-in undecided.json entry on the case of this index."""
+    return {
+        "sample_id": f"case-{case_index:02d}",
+        "head_commit_sha": "b" * 40,
+        "finding_id": finding_key(finding),
+        "rule_id": finding.rule_id,
+        "file_path": finding.file_path,
+        "line_start": finding.line_start,
+        "line_end": finding.line_end,
+        "quote": finding.quote,
+        "claim": finding.claim,
+        "ambiguity": "lines_only",
+        "labels": [label.model_dump(mode="json") for label in labels],
+        "decision": decision,
+        "decided_by": "annotator-a",
+    }
+
+
+def members_in_id_order(name: str, index: int) -> tuple[Finding, Finding]:
+    """Two findings on the port and the flag lines, worded unlike either label; the one on the flag line has the larger id, so a confirmed group of the two merges it away."""
+    for suffix in range(100):
+        on_port, on_flag = (
+            review_finding(
+                "DOCS_MATCH_CODE",
+                line,
+                f"{UNLIKE_ANY_LABEL} ({name} {index} {suffix}).",
+            )
+            for line in (5, 12)
+        )
+        if finding_key(on_port) < finding_key(on_flag):
+            return on_port, on_flag
+        else:
+            pass
+    raise AssertionError("no suffix puts the pair in that order")
+
+
+def test_a_member_a_confirmed_group_merged_away_leaves_the_gate_to_a_person(
+    tmp_path: Path,
+) -> None:
+    """A confirmed group merged an undecided finding away before views took the credited counts, so the gate passed a candidate that the same runs fail once a person places that finding on the label it lies on."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL])
+    groups, decisions = [], []
+    for name in ("a1", "a2"):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            findings[i] = [
+                review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            ]
+            if i < 2:
+                on_port, on_flag = members_in_id_order(name, i)
+                findings[i] += [on_port, on_flag]
+                groups.append(
+                    {
+                        "group_id": f"{name}-{i}",
+                        "sample_id": f"case-{i:02d}",
+                        "head_commit_sha": "b" * 40,
+                        "finding_ids": [finding_key(on_port), finding_key(on_flag)],
+                        "status": "confirmed",
+                        "decided_by": "maintainer",
+                    }
+                )
+                decisions += [
+                    question(i, on_flag, "flag", [FLAG_LABEL]),
+                    question(i, on_port, "flag", [PORT_LABEL]),
+                ]
+            else:
+                pass
+        write_findings_run(tmp_path, name, "p-a", findings)
+    write_findings_run(
+        tmp_path,
+        "c1",
+        "p-b",
+        {
+            i: [
+                review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} (c1 {i})."),
+                *(
+                    [review_finding("DOCS_MATCH_CODE", 12, f"{FLAG_CLAIM} (c1 {i}).")]
+                    if i < 2
+                    else []
+                ),
+            ]
+            for i in range(CASE_COUNT)
+        },
+    )
+    groups_file, decisions_file = tmp_path / "groups.json", tmp_path / "decided.json"
+    groups_file.write_text(json.dumps(groups), encoding="utf-8")
+    decisions_file.write_text(json.dumps(decisions), encoding="utf-8")
+    grouped = ("--duplicates", str(groups_file))
+
+    undecided = gate_of(
+        tmp_path,
+        [views_of(tmp_path, name, f"{name}-undecided", *grouped) for name in RUNS],
+    )
+    decided = gate_of(
+        tmp_path,
+        [
+            views_of(
+                tmp_path,
+                name,
+                f"{name}-decided",
+                *grouped,
+                "--match-decisions",
+                str(decisions_file),
+            )
+            for name in RUNS
+        ],
+    )
+
+    # Each current run leaves two cases with one undecided match scored and one merged away.
+    assert (undecided["verdict"], undecided["reasons"]) == (
+        "needs_human",
+        [waiting_reason(8, 0)],
+    )
+    assert undecided["pending_adjudication"] == {"baseline": 8, "candidate": 0}
+    least = undecided["scenarios"]["only_baseline_credited"]  # type: ignore[index]
+    assert least["caught_defects"]["baseline_counts"] == [22, 22]
+    assert (decided["verdict"], decided["reasons"]) == (
+        "needs_human",
+        ["Recall did not rise by more than the noise."],
+    )
+    assert decided["pending_adjudication"] == {"baseline": 0, "candidate": 0}
+
+
+def test_a_stale_decision_on_a_replaced_label_leaves_the_gate_to_a_person(
+    tmp_path: Path,
+) -> None:
+    """A finding whose person's decision named a label that a new label replaced is asked again with the new label in view, but the credited counts never offered that label, so the gate passed a candidate that the same runs fail once the person picks it."""
+    flag_new = PORT_LABEL.model_copy(
+        update={
+            "defect_id": "flag-new",
+            "line_start": 30,
+            "line_end": 30,
+            "note": "Readers are told to pass an option that the program does not offer.",
+            "replaces": ["flag-old"],
+        }
+    )
+    flag_old = flag_new.model_copy(
+        update={
+            "defect_id": "flag-old",
+            "line_start": 20,
+            "line_end": 20,
+            "replaces": [],
+        }
+    )
+    replay_cases(tmp_path, labels=[PORT_LABEL, flag_new])
+    earlier, later = [], []
+    for name in ("a1", "a2"):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            findings[i] = [
+                review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            ]
+            if i < 2:
+                stale = review_finding(
+                    "DOCS_MATCH_CODE", 20, f"{FLAG_CLAIM} ({name} {i})."
+                )
+                findings[i].append(stale)
+                earlier.append(question(i, stale, "flag-old", [flag_old]))
+                later.append(question(i, stale, "flag-new", [flag_new]))
+            else:
+                pass
+        write_findings_run(tmp_path, name, "p-a", findings)
+    write_findings_run(
+        tmp_path,
+        "c1",
+        "p-b",
+        {
+            i: [
+                review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} (c1 {i})."),
+                *(
+                    [
+                        review_finding(
+                            "DOCS_MATCH_CODE",
+                            30,
+                            "Readers must pass an option the program does not offer "
+                            f"(c1 {i}).",
+                        )
+                    ]
+                    if i < 2
+                    else []
+                ),
+            ]
+            for i in range(CASE_COUNT)
+        },
+    )
+    earlier_file, later_file = tmp_path / "earlier.json", tmp_path / "later.json"
+    earlier_file.write_text(json.dumps(earlier), encoding="utf-8")
+    later_file.write_text(json.dumps(later), encoding="utf-8")
+    stale_decisions = ("--match-decisions", str(earlier_file))
+
+    stale = gate_of(
+        tmp_path,
+        [views_of(tmp_path, name, f"{name}-stale", *stale_decisions) for name in RUNS],
+    )
+    decided = gate_of(
+        tmp_path,
+        [
+            views_of(
+                tmp_path,
+                name,
+                f"{name}-decided",
+                *stale_decisions,
+                "--match-decisions",
+                str(later_file),
+            )
+            for name in RUNS
+        ],
+    )
+
+    assert (stale["verdict"], stale["reasons"]) == (
+        "needs_human",
+        [waiting_reason(4, 0)],
+    )
+    least = stale["scenarios"]["only_baseline_credited"]  # type: ignore[index]
+    assert least["caught_defects"]["baseline_counts"] == [22, 22]
+    assert (decided["verdict"], decided["reasons"]) == (
+        "needs_human",
+        ["Recall did not rise by more than the noise."],
+    )
+
+
+# Four labels on four lines of every case, each with a claim that catches it.
+GRID_LABELS = [
+    PORT_LABEL,
+    FLAG_LABEL.model_copy(update={"line_start": 10, "line_end": 10}),
+    PORT_LABEL.model_copy(
+        update={
+            "defect_id": "table",
+            "line_start": 15,
+            "line_end": 15,
+            "note": "The table header row lists a column that the API removed.",
+        }
+    ),
+    PORT_LABEL.model_copy(
+        update={
+            "defect_id": "option",
+            "line_start": 20,
+            "line_end": 20,
+            "note": "Readers are told to pass an option that the program does not offer.",
+        }
+    ),
+]
+GRID_CLAIMS = [
+    PORT_CLAIM,
+    FLAG_CLAIM,
+    "The table header lists a column the API removed",
+    "Readers must pass an option the program does not offer",
+]
+
+
+def grid_findings(name: str, index: int, caught: int, undecided: int) -> list[Finding]:
+    """The first caught labels of GRID_LABELS caught, and each of the next undecided ones with a finding on its line worded unlike it."""
+    return [
+        *(
+            review_finding(
+                "DOCS_MATCH_CODE",
+                GRID_LABELS[j].line_start,
+                f"{GRID_CLAIMS[j]} ({name} {index}).",
+            )
+            for j in range(caught)
+        ),
+        *(
+            review_finding(
+                "DOCS_MATCH_CODE",
+                GRID_LABELS[j].line_start,
+                f"{UNLIKE_ANY_LABEL} ({name} {index} {j}).",
+            )
+            for j in range(caught, caught + undecided)
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("count", "states", "waiting"),
+    [
+        pytest.param(
+            CASE_COUNT,
+            {
+                "a1": {0: (0, 2), 1: (1, 0)},
+                "a2": {0: (0, 2), 1: (0, 0)},
+                "c1": {0: (3, 0), 1: (1, 0)},
+            },
+            4,
+            id="a pass that a split of the decisions overturns",
+        ),
+        pytest.param(
+            CASE_COUNT,
+            {
+                "a1": {0: (0, 0), 1: (0, 1)},
+                "a2": {0: (1, 0), 1: (1, 1)},
+                "c1": {0: (0, 0), 1: (3, 0)},
+            },
+            2,
+            id="a failure that a split of the decisions overturns",
+        ),
+        pytest.param(
+            3,
+            {
+                "a1": {0: (1, 0), 1: (0, 0), 2: (0, 0)},
+                "a2": {0: (0, 1), 1: (0, 0), 2: (0, 1)},
+                "c1": {0: (1, 0), 1: (1, 0), 2: (1, 0)},
+            },
+            2,
+            id="a pass that some of the decisions overturn",
+        ),
+    ],
+)
+def test_no_verdict_rests_on_how_a_person_will_split_the_decisions(
+    tmp_path: Path,
+    count: int,
+    states: dict[str, dict[int, tuple[int, int]]],
+    waiting: int,
+) -> None:
+    """Deciding some undecided matches of a side for the reviewer and others against it moves the noise beyond every scenario, so the gate passed, or reported a definite failure for, runs whose result a person's decisions then reversed.
+
+    states gives, per run and case, the labels caught and the undecided matches; every other case catches the first label in every run.
+    """
+    replay_cases(tmp_path, count, labels=GRID_LABELS)
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        write_findings_run(
+            tmp_path,
+            name,
+            prompt,
+            {
+                i: grid_findings(name, i, *states[name].get(i, (1, 0)))
+                for i in range(count)
+            },
+        )
+
+    saved = gate_of(
+        tmp_path, [views_of(tmp_path, name, f"{name}-views") for name in RUNS]
+    )
+
+    assert (saved["verdict"], saved["reasons"]) == (
+        "needs_human",
+        [waiting_reason(waiting, 0)],
+    )
+    assert saved["pending_adjudication"] == {"baseline": waiting, "candidate": 0}
