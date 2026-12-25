@@ -214,13 +214,14 @@ def test_a_reply_for_a_replaced_task_is_never_injected() -> None:
         ("transcribing", ""),
         ("transcribing", "Thanks for watching"),
         ("transcribing", None),
+        ("stalled", "停"),
         ("failed", None),
     ],
 )
 def test_native_typed_correction_wins_over_background_audio(
     monkeypatch: pytest.MonkeyPatch, stage: str, transcript: str | None
 ) -> None:
-    """A video playing near the microphone could silently discard a typed correction."""
+    """Background audio or a stalled recognizer could block a typed correction."""
     settings = Settings(desktop=True, native_client=True, task_progress=True)
     patch_all(monkeypatch, "session", "settings", settings)
 
@@ -231,7 +232,13 @@ def test_native_typed_correction_wins_over_background_audio(
 
         async def transcribe(audio: bytes) -> str:
             recognizing.set()
-            if stage != "failed":
+            if stage == "stalled":
+                try:
+                    await recognized.wait()
+                except asyncio.CancelledError:
+                    # Note (Zihao Wang): a transport can finish a pending read even after cancellation.
+                    pass
+            elif stage != "failed":
                 await recognized.wait()
             else:
                 pass
@@ -254,7 +261,7 @@ def test_native_typed_correction_wins_over_background_audio(
             while not started and not original.done():
                 await asyncio.sleep(0)
             await session.on_mic(LOUD)
-            if stage == "transcribing":
+            if stage in ("transcribing", "stalled"):
                 await end_speech(session)
                 await recognizing.wait()
             elif stage == "failed":
@@ -265,14 +272,25 @@ def test_native_typed_correction_wins_over_background_audio(
                 pass
             correction = "no, book the 11am one"
             session.schedule_bar_command("compose")
+            if stage == "stalled":
+                monkeypatch.setattr(routing, "TYPED_STOP_WAIT_SECONDS", 0)
+                session.submit_bar_text("make that 10:30")
+            else:
+                pass
             session.submit_bar_text(correction)
             if stage == "recording":
                 await end_speech(session)
             else:
                 pass
-            recognized.set()
             assert session.pending is not None
-            await session.pending
+            if stage == "stalled":
+                await session.pending
+            else:
+                recognized.set()
+            if session.pending is not None:
+                await session.pending
+            else:
+                pass
             assert [call.args[3] for call in route.await_args_list] == [
                 "book the 10am one",
                 correction,
@@ -293,6 +311,7 @@ def test_native_typed_correction_wins_over_background_audio(
         ("voice", True),
         ("command", True),
         ("stop", False),
+        ("stop_after_pause", False),
     ],
 )
 def test_native_progress_preserves_the_task_and_respects_stop(
@@ -308,7 +327,10 @@ def test_native_progress_preserves_the_task_and_respects_stop(
         panel = Bar(chinese=True)
         session = Gateway()
         session.tabs = Tabs([desktop])
-        transcript = {"stop": "停", "command": "打开下一份草稿"}.get(source, question)
+        stopping = source in ("stop", "stop_after_pause")
+        transcript = (
+            "停" if stopping else {"command": "打开下一份草稿"}.get(source, question)
+        )
         session.transcribe = AsyncMock(return_value=transcript)
         session.clients.add(AsyncMock())
         session.desktop_connected = True
@@ -331,6 +353,13 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 session.schedule_bar_command("compose")
             else:
                 await session.on_mic(LOUD)
+            if source == "stop_after_pause":
+                # Note (Zihao Wang): the stop in the new segment must beat cleanup of the combined transcript.
+                await end_speech(session)
+                await session.on_mic(LOUD)
+                monkeypatch.setattr(routing, "TYPED_STOP_WAIT_SECONDS", 0)
+            else:
+                pass
             assert not session.executor.may_act.is_set()
             if finish_during_input:
                 gate.set()
@@ -344,7 +373,7 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 session.submit_bar_text(question)
             else:
                 await end_speech(session)
-            if source == "stop":
+            if stopping:
                 # The microphone has finished a stop, but ASR has not returned yet.
                 pending_stop = session.pending
                 session.schedule_bar_command("compose")
@@ -364,7 +393,7 @@ def test_native_progress_preserves_the_task_and_respects_stop(
             ]
             view = panel.view()
             assert not route.await_args_list[0].kwargs.get("allow_progress")
-            if source == "stop":
+            if stopping:
                 route.assert_awaited_once()
             else:
                 assert route.await_count == 2
@@ -375,7 +404,7 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 assert view.phase is Phase.IDLE and view.assistant_text == "Saved"
                 assert "Saved" in view.status
                 assert not replies and not desktop.injected
-            elif source == "stop":
+            elif stopping:
                 assert view.phase is Phase.STOPPED
                 assert original.cancelled() and not replies and not desktop.injected
             else:
