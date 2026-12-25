@@ -208,9 +208,9 @@ final class CaptureRun: @unchecked Sendable {
     private let lock = NSLock()
 
     private var engine: AVAudioEngine?
-    /// A held input read through its own IOProc, instead of an engine.
+    /// An input read through its own IOProc.
     private var directTap: DirectInputTap?
-    /// Whether directTap reads a held input (InputHold.claim) rather than one taken over after a change.
+    /// Whether directTap reads a held input (InputHold.claim).
     private var directHeld = false
     private var tap: SystemTap?
     private var deviceID: AudioObjectID = 0
@@ -330,7 +330,7 @@ final class CaptureRun: @unchecked Sendable {
     }
 
     /// Builds and starts an engine on uid (nil: the default input), or reads
-    /// it directly: a held input, or any input right after one was let go.
+    /// it directly for a split Bluetooth route, a hold or a device change.
     /// directNext: a direct read was just stopped by a change of input.
     private func startEngine(uid: String?, directNext: Bool = false) throws {
         guard !isEnded else {
@@ -364,6 +364,10 @@ final class CaptureRun: @unchecked Sendable {
         if leaving {
             if startDirect(device, onDefault: uid == nil, bind: bind, held: false) { return }
             log("capture: input \(device) cannot be read directly after a change: recording through an engine")
+        } else if trySplitBluetoothInput(device, chosenUID: uid, defaultInput: def,
+                                         restarting: lock.withLock { restarts > 0 },
+                                         start: { startDirect(device, onDefault: false, bind: false, held: false) }) {
+            return
         }
         let reused = warm?.take(device: device, bound: bind)
         let engine = reused ?? AVAudioEngine()
@@ -411,12 +415,9 @@ final class CaptureRun: @unchecked Sendable {
         armWatchdog(generation: gen)
     }
 
-    /// Records device through an IOProc of its own: a held input (held,
-    /// InputHold), or one taken over right after an input was let go. False
-    /// when it cannot be read that way, and an engine records.
+    /// Try an input-only IOProc. If it cannot start, the engine takes over.
     private func startDirect(_ device: AudioObjectID, onDefault: Bool, bind: Bool, held: Bool) -> Bool {
-        // A held input must run at InputHold.minimumRate (the hold keeps it there); a recording that
-        // takes an input over after a change needs only a rate the resampler converts from.
+        // Only a held input needs to stay at the hold rate.
         guard let dt = DirectInputTap(deviceID: device, followsDefault: onDefault, minimumRate: held ? InputHold.minimumRate : 8000, changed: { [weak self] tap in
             self?.directConfigurationChanged(tap)
         }), let res = MonoResampler(inputRate: dt.format.sampleRate, rate: rate) else { return false }
