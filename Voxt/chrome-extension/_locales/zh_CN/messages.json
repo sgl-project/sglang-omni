@@ -6,7 +6,7 @@
   "setup": {"message": "设置 Voxt 本地桥接程序后连接。固定 Voxt 扩展，便于查看任务请求。"},
   "failure": {"message": "请检查 Voxt 本地桥接程序和扩展 ID，然后重新连接。"},
   "idle": {"message": "已连接。Voxt 图标出现问号时，请在此批准任务。"},
-  "pending": {"message": "允许使用当前 Chrome 的登录状态打开这个地址吗？"},
+  "pending": {"message": "允许使用当前 Chrome 的登录状态打开此页并将该页文字分享给任务模型吗？"},
   "opening": {"message": "正在打开专用的任务标签页…"},
   "ready": {"message": "Voxt 可读取此页。操作任务标签页会暂停读取。"},
   "paused": {"message": "Voxt · 已暂停"},

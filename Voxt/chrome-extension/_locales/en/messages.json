@@ -6,7 +6,7 @@
   "setup": {"message": "Set up the Voxt native host, then connect. Pin Voxt to see task requests."},
   "failure": {"message": "Check the Voxt native host installation and extension ID, then reconnect."},
   "idle": {"message": "Connected. A question mark on Voxt means a task needs your approval."},
-  "pending": {"message": "Open this address using your signed-in Chrome profile?"},
+  "pending": {"message": "Open this page in your signed-in Chrome profile and share its text with the task model?"},
   "opening": {"message": "Opening a dedicated task tab…"},
   "ready": {"message": "Voxt may read this page. Interact with the task tab to pause."},
   "paused": {"message": "Voxt · Paused"},

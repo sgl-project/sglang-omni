@@ -36,7 +36,7 @@ Mac user. Run the following from the Voxt folder without elevated privileges.
    stop and existing tabs remain intact. A missing bridge must not silently
    switch to the isolated browser.
 
-The website permission in Chrome and the task approval are separate. Review
+One popup decision covers opening the displayed URL and reading text from that document for this task. Voxt does not ask again for each read. Chrome may separately request website access. Review
 or remove site access in the extension's details in Chrome. If an unexpected
 request appears, decline it and disconnect. When a login is needed, sign in
 yourself in an ordinary tab before starting a new task. Never supply passwords
