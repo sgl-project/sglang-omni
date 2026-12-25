@@ -12,6 +12,7 @@ on:
       # The gateway plays these recordings too.
       - "Voxt/internal/sglive/testdata/**"
       - "Voxt/scripts/sglive/requirements.in"
+      - "Voxt/scripts/sglive/requirements-windows.in"
   workflow_dispatch:
 
 concurrency:

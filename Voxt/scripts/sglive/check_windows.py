@@ -1,0 +1,112 @@
+"""Checks that an SGLive runtime for Windows works where it is. scripts/build-sglive-windows.sh runs it with its Python.
+
+Everything that --desktop needs loads, and the gateway starts, says so, and ends with its input. It opens no window
+and no microphone, reads no screen and hooks no key: stand-ins take the place of what does.
+"""
+
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import tkinter
+from pathlib import Path
+
+UNUSED = "http://127.0.0.1:9/v1"
+START_SECONDS = 60
+END_SECONDS = 15
+# Only these variables: the release build has secrets in others.
+NEEDED = ("SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
+LOAD = """
+from gateway import config
+config.settings = config.from_command_line(["--desktop", "--no-status-bar"])
+import gateway.server, gateway.desktop.windows, gateway.desktop.uia, gateway.bar.windows
+"""
+DESKTOP = """
+import sys
+from gateway import config, supervised
+config.settings = config.from_command_line()
+from gateway import server
+class Monitor:
+    def __init__(self, callback): pass
+    def stop(self): pass
+class Page:
+    def __init__(self, *arguments): pass
+    def initial_pointer(self): return {}
+server.InputMonitor, server.DesktopPage = Monitor, Page
+sys.exit(supervised.run())
+"""
+
+
+def command(*arguments: str) -> list[str]:
+    return [sys.executable, "-I", "-B", *arguments]
+
+
+def environment() -> dict[str, str]:
+    values = {name: os.environ[name] for name in NEEDED if name in os.environ}
+    return {**values, "PATH": os.path.join(os.environ["SYSTEMROOT"], "System32")}
+
+
+def start_and_end(*arguments: str) -> None:
+    services = ["--executor-base-url", UNUSED, "--asr-base-url", UNUSED]
+    with tempfile.TemporaryFile() as errors:
+        gateway = subprocess.Popen(
+            command(*arguments, "--supervised", *services),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=errors,
+            env=environment(),
+        )
+        first = json.dumps({"token": secrets.token_hex(16)}) + "\n"
+        gateway.stdin.write(first.encode())
+        gateway.stdin.flush()
+        try:
+            ready = read_line(gateway)
+            output, _ = gateway.communicate(timeout=END_SECONDS)
+        finally:
+            gateway.kill()
+        errors.seek(0)
+        said = errors.read().decode("utf-8", "replace")
+    if (
+        gateway.returncode
+        or output
+        or not re.fullmatch(r'\{"event": "ready", "port": [1-9]\d*\}', ready)
+    ):
+        sys.exit(
+            f"{said}\nthe gateway {arguments[2:]} did not start and end as it should: "
+            f"exit {gateway.returncode}, output: {ready}{output!r}"
+        )
+
+
+def read_line(gateway: subprocess.Popen[bytes]) -> str:
+    timer = threading.Timer(START_SECONDS, gateway.kill)
+    timer.start()
+    try:
+        return gateway.stdout.readline().decode().strip()
+    finally:
+        timer.cancel()
+
+
+def main() -> None:
+    subprocess.run(command("-c", LOAD), env=environment(), check=True)
+    # Opening a window is what loads these scripts, so a missing one shows only here.
+    interpreter = tkinter.Tcl()
+    scripts = Path(interpreter.eval("info library")).with_name(f"tk{tkinter.TkVersion}")
+    if not (scripts / "tk.tcl").is_file():
+        sys.exit(f"the bar has no Tk scripts in {scripts}")
+    for package in Path(sys.prefix, "Lib/site-packages").glob("*.dist-info"):
+        if not any(
+            re.search(r"licen[cs]e|copying", path.name, re.IGNORECASE)
+            for path in package.rglob("*")
+            if path.is_file()
+        ):
+            sys.exit(f"{package.name} has no licence")
+    start_and_end("-m", "gateway", "--client-screen")
+    start_and_end("-c", DESKTOP, "--desktop", "--no-status-bar")
+
+
+if __name__ == "__main__":
+    main()
