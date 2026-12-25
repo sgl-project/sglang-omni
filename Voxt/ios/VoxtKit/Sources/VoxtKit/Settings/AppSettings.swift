@@ -623,9 +623,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         return s
     }
 
-    /// Self-heals Aliyun speech configs corrupted by Build 141's `/v1/models` auto-enable dump
+    /// One-time migration for Build 141's `/v1/models` auto-enable corruption bug
     /// (e.g. voice-chat `qwen-audio-3.1-realtime-flash` or file-only `fun-asr-flash-2026-06-15`
-    /// overwriting the user's working ASR model).
+    /// written over the user's working model). Not a general runtime fallback.
     @discardableResult
     public mutating func repairCorruptedAliyunSpeechSelection() -> Bool {
         var changed = false

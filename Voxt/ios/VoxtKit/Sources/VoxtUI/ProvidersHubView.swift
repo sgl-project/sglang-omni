@@ -1533,7 +1533,8 @@ struct ProviderAccountDetailView: View {
                     baseURL: cleanLLMURL.isEmpty ? nil : cleanLLMURL,
                     model: testModel.isEmpty ? nil : testModel,
                     key: key.isEmpty ? nil : key,
-                    accountID: account.id
+                    accountID: account.id,
+                    allowAutoSwitch: false
                 )
                 model.persistRotatedLanguageModelKey(outcome.result.rotatedKey, preset: llmSlot)
                 if let switched = outcome.switchedModel, isCustom {
@@ -1557,7 +1558,8 @@ struct ProviderAccountDetailView: View {
                     model: testModel.isEmpty ? nil : testModel,
                     key: key.isEmpty ? nil : key,
                     appID: cleanAppID.isEmpty ? nil : cleanAppID,
-                    accountID: account.id
+                    accountID: account.id,
+                    allowAutoSwitch: false
                 )
                 speechOutcome = .success(outcome)
             } catch {

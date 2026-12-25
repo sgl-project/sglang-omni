@@ -520,7 +520,7 @@ struct SingleSourceOfTruthEvalTests {
     }
 
     @Test @MainActor
-    func testSpeechProviderWithModelFallbackRecoversFromUnsupportedAliyunModelToDefault() async throws {
+    func configuredProviderTestFailsLoudWithActionableFixInsteadOfSilentModelSwitch() async throws {
         let dir = scratchDirectory()
         let suite = "voxt.leb.unsupported.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -533,7 +533,7 @@ struct SingleSourceOfTruthEvalTests {
             .failure(CoreError(code: "speech", message: "asr aliyun: config: model fun-asr-flash-2026-06-15 is a batch/file model and does not support realtime streaming")),
             .success(TestResult(latencyMillis: 280)),
         ]
-        // Cache contains another file-only model that must NOT be chosen.
+        // Cache contains another file-only model that must NOT be recommended.
         ProviderModelDiscovery.saveCachedModels(
             ["fun-asr-flash-2026-07-01", "qwen-max"],
             for: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -545,18 +545,77 @@ struct SingleSourceOfTruthEvalTests {
         let entry = try #require(AIProviderCatalog.entry(id: "aliyun"))
         let (acct, err) = app.createProviderAccount(for: entry, apiKey: "sk-test")
         #expect(err == nil)
+        app.activateSpeechModel(account: acct, model: "fun-asr-flash-2026-06-15")
 
-        let outcome = try await app.testSpeechProviderWithModelFallback(
-            preset: "aliyun",
-            endpoint: nil,
-            model: "fun-asr-flash-2026-06-15",
-            key: "sk-test",
-            appID: nil,
-            accountID: acct.id
-        )
-        #expect(outcome.switchedModel == "fun-asr-realtime")
-        #expect(outcome.result.latencyMillis == 280)
-        #expect(core.testedSpeechModels == ["fun-asr-flash-2026-06-15", "fun-asr-realtime"])
+        do {
+            _ = try await app.testSpeechProviderWithModelFallback(
+                preset: "aliyun",
+                endpoint: nil,
+                model: "fun-asr-flash-2026-06-15",
+                key: "sk-test",
+                appID: nil,
+                accountID: acct.id,
+                allowAutoSwitch: false
+            )
+            Issue.record("Expected explicit error instead of silent speech model switch")
+        } catch {
+            let msg = VoxtErrorDisplay.message(for: error)
+            #expect(msg.contains("fun-asr-flash-2026-06-15"), "Error must name the failing model: \(msg)")
+            #expect(msg.contains("fun-asr-realtime"), "Error must suggest the concrete working replacement: \(msg)")
+        }
+        #expect(core.testedSpeechModels == ["fun-asr-flash-2026-06-15"], "Must not silently retry/switch on configured provider test")
+        #expect(app.settings.speech.model == "fun-asr-flash-2026-06-15", "Must not silently mutate user's selected model")
+    }
+
+    @Test @MainActor
+    func configuredLanguageProviderTestFailsLoudWithoutSilentSwitch() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.lang.noswitch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let core = DualTestCore()
+        core.providerResult = .failure(CoreError(
+            code: CoreError.languageModel,
+            message: #"llm.model_not_found detail="This model models/gemini-2.5-flash is deprecated. Please update your code to use models/gemini-3.5-flash-lite." model="gemini-2.5-flash" provider="gemini" status="404""#
+        ))
+        let app = AppModel(core: core, keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+        app.settings.languageModel = .init(preset: "gemini", model: "gemini-2.5-flash")
+
+        do {
+            _ = try await app.testLanguageProviderWithModelFallback(
+                preset: "gemini",
+                baseURL: nil,
+                model: "gemini-2.5-flash",
+                key: "g-key",
+                allowAutoSwitch: false
+            )
+            Issue.record("Expected explicit error instead of silent language model switch")
+        } catch {
+            let msg = VoxtErrorDisplay.message(for: error)
+            #expect(msg.contains("gemini-2.5-flash"), "Error must name failing model: \(msg)")
+            #expect(msg.contains("gemini-3.5-flash-lite"), "Error must suggest replacement: \(msg)")
+        }
+        #expect(core.providerCalls == 1)
+        #expect(app.settings.languageModel.model == "gemini-2.5-flash")
+    }
+
+    @Test func providersHubViewNeverSilentlyAutoSwitchesModels() throws {
+        let iosURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // VoxtKitTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // VoxtKit
+            .deletingLastPathComponent() // ios
+        let hubText = try String(contentsOf: iosURL.appendingPathComponent("VoxtKit/Sources/VoxtUI/ProvidersHubView.swift"), encoding: .utf8)
+        let allowFalseCount = hubText.components(separatedBy: "allowAutoSwitch: false").count - 1
+        #expect(allowFalseCount >= 2, "ProvidersHubView must pass allowAutoSwitch: false for both Language and Speech tests")
+        #expect(!hubText.contains("allowAutoSwitch: true"))
+
+        let agentsText = try String(contentsOf: iosURL.appendingPathComponent("AGENTS.md"), encoding: .utf8)
+        #expect(agentsText.contains("No silent fallback on abnormal errors"))
     }
 
     @Test @MainActor

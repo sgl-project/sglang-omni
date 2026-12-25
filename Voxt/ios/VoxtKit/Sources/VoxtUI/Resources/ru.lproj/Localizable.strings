@@ -1139,3 +1139,7 @@
 "Language OK (%d ms), Speech failed: %@" = "Языковая модель ОК (%d мс), ошибка распознавания речи: %@";
 "Speech OK (%d ms), Language failed: %@" = "Распознавание речи ОК (%d мс), ошибка языковой модели: %@";
 "Speech and Language both failed: %@" = "Ошибка распознавания речи и языковой модели: %@";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "Модель «%@» недоступна или не поддерживается. Переключитесь на «%@» в разделе «Модели речи».";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "Модель «%@» недоступна или не поддерживается. Выберите другую модель в разделе «Модели речи».";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "Модель «%@» недоступна или не поддерживается. Переключитесь на «%@» в разделе «Языковые модели».";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "Модель «%@» недоступна или не поддерживается. Выберите другую модель в разделе «Языковые модели».";

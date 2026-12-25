@@ -1139,3 +1139,7 @@
 "Language OK (%d ms), Speech failed: %@" = "언어 모델 정상(%d ms), 음성 인식 실패: %@";
 "Speech OK (%d ms), Language failed: %@" = "음성 인식 정상(%d ms), 언어 모델 실패: %@";
 "Speech and Language both failed: %@" = "음성 인식과 언어 모델 모두 실패: %@";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 음성 모델에서 \"%@\"(으)로 전환하세요.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 음성 모델에서 다른 모델을 선택하세요.";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 언어 모델에서 \"%@\"(으)로 전환하세요.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "모델 \"%@\"을(를) 사용할 수 없거나 지원되지 않습니다. 언어 모델에서 다른 모델을 선택하세요.";

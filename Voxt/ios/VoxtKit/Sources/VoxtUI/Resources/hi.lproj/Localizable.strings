@@ -1139,3 +1139,7 @@
 "Language OK (%d ms), Speech failed: %@" = "भाषा मॉडल ठीक है (%d ms), वॉइस पहचान विफल: %@";
 "Speech OK (%d ms), Language failed: %@" = "वॉइस पहचान ठीक है (%d ms), भाषा मॉडल विफल: %@";
 "Speech and Language both failed: %@" = "वॉइस और भाषा मॉडल दोनों विफल: %@";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। वॉइस मॉडल में \"%@\" पर स्विच करें।";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। वॉइस मॉडल में कोई दूसरा मॉडल चुनें।";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। भाषा मॉडल में \"%@\" पर स्विच करें।";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "मॉडल \"%@\" उपलब्ध नहीं है या समर्थित नहीं है। भाषा मॉडल में कोई दूसरा मॉडल चुनें।";

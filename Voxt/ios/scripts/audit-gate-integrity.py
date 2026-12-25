@@ -53,6 +53,7 @@ REQUIRED_AGENTS_ANCHORS = [
     "## Non-Negotiable iOS Product & Architecture Invariants",
     "Single source of truth",
     "No lazy user-choice offloading",
+    "No silent fallback on abnormal errors",
 ]
 
 REQUIRED_EXECUTABLES = [

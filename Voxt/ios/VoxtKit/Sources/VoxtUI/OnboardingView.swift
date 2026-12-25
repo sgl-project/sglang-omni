@@ -982,7 +982,8 @@ private struct ConnectAIStep: View {
                 preset: presetID,
                 baseURL: baseURL.isEmpty ? nil : baseURL,
                 model: currentModel.isEmpty ? nil : currentModel,
-                key: key
+                key: key,
+                allowAutoSwitch: true
             )
             model.persistRotatedLanguageModelKey(outcome.result.rotatedKey, preset: presetID)
             guard !Task.isCancelled else { return }

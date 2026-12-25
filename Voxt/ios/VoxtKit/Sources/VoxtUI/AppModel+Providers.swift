@@ -756,6 +756,25 @@ extension AppModel {
     ) -> ProviderConnectionTestOutcome {
         switch (languageResult, speechResult) {
         case let (.success(lang)?, .success(speech)?):
+            if lang.switchedModel != nil || speech.switchedModel != nil {
+                var parts: [String] = []
+                if let lm = lang.switchedModel {
+                    parts.append(L("Connected with %@ (%d ms).", lm, lang.result.latencyMillis))
+                } else {
+                    parts.append(L("Connected (%d ms)", lang.result.latencyMillis))
+                }
+                if let sm = speech.switchedModel {
+                    parts.append(L("Connected with %@ (%d ms).", sm, speech.result.latencyMillis))
+                } else {
+                    parts.append(L("Connected (%d ms)", speech.result.latencyMillis))
+                }
+                return ProviderConnectionTestOutcome(
+                    isError: false,
+                    message: parts.joined(separator: " "),
+                    switchedLanguageModel: lang.switchedModel,
+                    switchedSpeechModel: speech.switchedModel
+                )
+            }
             return ProviderConnectionTestOutcome(
                 isError: false,
                 message: L("Connected (Language %d ms, Speech %d ms)", lang.result.latencyMillis, speech.result.latencyMillis),
@@ -1060,15 +1079,18 @@ extension AppModel {
         }
     }
 
-    /// Tests a language model connection; if the vendor returns `llm.model_not_found`, tries once
-    /// with the vendor-suggested replacement model or a live/cached model from `GET /models`,
-    /// persisting the working model and any rotated OAuth key automatically.
+    /// Tests a language model connection.
+    /// - When `allowAutoSwitch == false` (default for configured providers), fails loudly with the
+    ///   exact failing model and a recommended replacement instead of silently rewriting settings.
+    /// - When `allowAutoSwitch == true` (first-time onboarding where the UI explicitly announces the switch),
+    ///   tries once with the recommended replacement and returns `switchedModel`.
     public func testLanguageProviderWithModelFallback(
         preset: String,
         baseURL: String?,
         model modelID: String?,
         key: String?,
         accountID: String? = nil,
+        allowAutoSwitch: Bool = false,
         session: URLSession = .shared
     ) async throws -> (result: TestResult, switchedModel: String?) {
         let canonical = SavedProviderProfile.canonicalPreset(for: preset)
@@ -1125,6 +1147,19 @@ extension AppModel {
                     candidate = ProviderModelDiscovery.pickDefaultLanguageModel(from: filtered)
                 }
             }
+            if !allowAutoSwitch {
+                let modelLabel = failedModel.isEmpty ? canonical : failedModel
+                if let replacement = candidate, !replacement.isEmpty, replacement != failedModel {
+                    throw CoreError(
+                        code: CoreError.languageModel,
+                        message: L("Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models.", modelLabel, replacement)
+                    )
+                }
+                throw CoreError(
+                    code: CoreError.languageModel,
+                    message: L("Model \"%@\" is unavailable or unsupported. Choose another model in Language models.", modelLabel)
+                )
+            }
             guard let replacement = candidate, !replacement.isEmpty, replacement != failedModel else {
                 throw error
             }
@@ -1158,9 +1193,11 @@ extension AppModel {
         }
     }
 
-    /// Tests a speech model connection; if the vendor returns `model_not_found` / 404, tries once
-    /// with the vendor-suggested replacement model or a live/cached speech model from `GET /models`,
-    /// persisting the working model automatically on success.
+    /// Tests a speech model connection.
+    /// - When `allowAutoSwitch == false` (default for configured providers), fails loudly with the
+    ///   exact failing model and a recommended replacement instead of silently rewriting settings.
+    /// - When `allowAutoSwitch == true` (first-time onboarding where the UI explicitly announces the switch),
+    ///   tries once with the recommended replacement and returns `switchedModel`.
     public func testSpeechProviderWithModelFallback(
         preset: String,
         endpoint: String?,
@@ -1168,6 +1205,7 @@ extension AppModel {
         key: String?,
         appID: String?,
         accountID: String? = nil,
+        allowAutoSwitch: Bool = false,
         session: URLSession = .shared
     ) async throws -> (result: TestResult, switchedModel: String?) {
         let canonical = SavedProviderProfile.canonicalPreset(for: preset)
@@ -1251,6 +1289,19 @@ extension AppModel {
                     let isSpeechOnly = acct.map { !$0.supportsLanguage } ?? (presets.first(where: { $0.id == canonical }) == nil)
                     candidate = ProviderModelDiscovery.pickDefaultSpeechModel(from: filtered, providerID: canonical, allowAnyFallback: isSpeechOnly)
                 }
+            }
+            if !allowAutoSwitch {
+                let modelLabel = failedModel.isEmpty ? canonical : failedModel
+                if let replacement = candidate, !replacement.isEmpty, replacement != failedModel {
+                    throw CoreError(
+                        code: CoreError.speech,
+                        message: L("Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models.", modelLabel, replacement)
+                    )
+                }
+                throw CoreError(
+                    code: CoreError.speech,
+                    message: L("Model \"%@\" is unavailable or unsupported. Choose another model in Speech models.", modelLabel)
+                )
             }
             guard let replacement = candidate, !replacement.isEmpty, replacement != failedModel else {
                 throw error

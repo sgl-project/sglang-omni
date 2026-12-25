@@ -1139,3 +1139,7 @@
 "Language OK (%d ms), Speech failed: %@" = "语言模型正常（%d 毫秒），语音识别失败：%@";
 "Speech OK (%d ms), Language failed: %@" = "语音识别正常（%d 毫秒），语言模型失败：%@";
 "Speech and Language both failed: %@" = "语音识别和语言模型均失败：%@";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "模型“%@”不可用或不支持。请在语音识别模型中切换到“%@”。";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "模型“%@”不可用或不支持。请在语音识别模型中改选其他模型。";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "模型“%@”不可用或不支持。请在语言模型中切换到“%@”。";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "模型“%@”不可用或不支持。请在语言模型中改选其他模型。";

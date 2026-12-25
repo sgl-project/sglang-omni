@@ -1139,3 +1139,7 @@
 "Language OK (%d ms), Speech failed: %@" = "Language OK (%d ms), Speech failed: %@";
 "Speech OK (%d ms), Language failed: %@" = "Speech OK (%d ms), Language failed: %@";
 "Speech and Language both failed: %@" = "Speech and Language both failed: %@";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "Model \"%@\" is unavailable or unsupported. Choose another model in Speech models.";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "Model \"%@\" is unavailable or unsupported. Choose another model in Language models.";

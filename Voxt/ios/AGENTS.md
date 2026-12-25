@@ -51,6 +51,10 @@ If any link is missing, **do not build it** and **do not leave legacy UI behind*
    - Never add a user-facing button, toggle, mode switch, or extra prompt to dodge a product or engineering decision.
    - Exposing a choice is justified ONLY when (a) it is inherently user-owned intent, or (b) all automatic engineering paths are exhausted for a critical capability.
    - On high-frequency surfaces like the keyboard, prefer direct manipulation or automatic handling over adding extra buttons.
+12. **No silent fallback on abnormal errors (fail loud with actionable fix)**:
+   - Never silently switch a user's chosen model, speech engine, provider, or mode when an abnormal error occurs (deprecated/404 model, unsupported model, network/EOF failure, missing permission, uncompiled model).
+   - Unless the UI explicitly shows the switch (or the user explicitly triggers/confirms it), fail loudly with (a) what went wrong (exact model/service and cause) and (b) the concrete action to fix it (e.g., which model to switch to and where).
+   - Silent fallback is only acceptable for transparent transport recovery of the *exact same* user-chosen model (e.g., live stream drop -> batch retry of the same recording/model) or one-time migration of prior-build data corruption.
 
 ## Mandatory 4-Step Feature Workflow
 

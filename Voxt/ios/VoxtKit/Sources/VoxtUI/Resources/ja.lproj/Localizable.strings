@@ -1139,3 +1139,7 @@
 "Language OK (%d ms), Speech failed: %@" = "言語モデルは正常（%d ms）、音声認識に失敗：%@";
 "Speech OK (%d ms), Language failed: %@" = "音声認識は正常（%d ms）、言語モデルに失敗：%@";
 "Speech and Language both failed: %@" = "音声認識と言語モデルの両方が失敗：%@";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "モデル「%@」は利用できないか非対応です。音声モデルで「%@」に切り替えてください。";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "モデル「%@」は利用できないか非対応です。音声モデルで別のモデルを選んでください。";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "モデル「%@」は利用できないか非対応です。言語モデルで「%@」に切り替えてください。";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "モデル「%@」は利用できないか非対応です。言語モデルで別のモデルを選んでください。";

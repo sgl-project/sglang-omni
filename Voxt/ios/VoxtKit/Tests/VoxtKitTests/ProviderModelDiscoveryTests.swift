@@ -343,6 +343,7 @@ import Testing
             baseURL: nil,
             model: "gemini-2.5-flash",
             key: "g-key",
+            allowAutoSwitch: true,
             session: mockSession()
         )
         #expect(res1.switchedModel == "gemini-3.5-flash-lite")
@@ -371,6 +372,7 @@ import Testing
             baseURL: nil,
             model: "gemini-2.5-flash",
             key: "g-key",
+            allowAutoSwitch: true,
             session: mockSession()
         )
         #expect(res2.switchedModel == "gemini-3.6-flash")
@@ -552,6 +554,7 @@ import Testing
             model: "voxtral-mini-latest",
             key: "m-key",
             appID: nil,
+            allowAutoSwitch: true,
             session: mockSession()
         )
         #expect(fb.switchedModel == "voxtral-mini-transcribe-3-0")

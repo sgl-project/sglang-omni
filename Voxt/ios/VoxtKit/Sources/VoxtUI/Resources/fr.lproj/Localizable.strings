@@ -1139,3 +1139,7 @@
 "Language OK (%d ms), Speech failed: %@" = "Modèle de langue OK (%d ms), échec de la reconnaissance vocale : %@";
 "Speech OK (%d ms), Language failed: %@" = "Reconnaissance vocale OK (%d ms), échec du modèle de langue : %@";
 "Speech and Language both failed: %@" = "Échec de la parole et du modèle de langue : %@";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Speech models." = "Le modèle « %@ » est indisponible ou non pris en charge. Passez à « %@ » dans Modèles vocaux.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Speech models." = "Le modèle « %@ » est indisponible ou non pris en charge. Choisissez un autre modèle dans Modèles vocaux.";
+"Model \"%@\" is unavailable or unsupported. Switch to \"%@\" in Language models." = "Le modèle « %@ » est indisponible ou non pris en charge. Passez à « %@ » dans Modèles de langue.";
+"Model \"%@\" is unavailable or unsupported. Choose another model in Language models." = "Le modèle « %@ » est indisponible ou non pris en charge. Choisissez un autre modèle dans Modèles de langue.";
