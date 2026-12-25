@@ -42,6 +42,8 @@ var (
 func TestInsert(t *testing.T) {
 	textArea := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true}
 	elsewhere := proto.FocusResult{PID: 530, App: &textEdit, Role: "AXTextArea", Editable: true}
+	selected := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true, Selection: &proto.TextRange{Location: 4, Length: 5}}
+	caret := proto.FocusResult{PID: 812, Role: "AXTextArea", Editable: true, Selection: &proto.TextRange{Location: 9}}
 	posted := proto.PasteResult{Posted: true, Restored: true}
 	for _, tc := range []struct {
 		name     string
@@ -73,6 +75,10 @@ func TestInsert(t *testing.T) {
 		{name: "a web area may be an editor", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXWebArea"}}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a selection needs an editable element", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Role: "AXWebArea"}}}, reason: ReasonNotEditable},
 		{name: "an editable selection", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{textArea}, paste: posted}, inserted: true, pastes: 1},
+		{name: "the selection still there", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 4, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{selected}, paste: posted}, inserted: true, pastes: 1},
+		{name: "the selection gone", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 4, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{caret}}, reason: ReasonSelectionChanged},
+		{name: "another selection", req: Request{Text: "hi", Target: slack, Replace: true, Over: &proto.TextRange{Location: 0, Length: 5}}, io: fakeIO{focus: []proto.FocusResult{selected}}, reason: ReasonSelectionChanged},
+		{name: "where it was unknown: trusted", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{caret}, paste: posted}, inserted: true, pastes: 1},
 		{name: "a selection, another app in front", req: Request{Text: "hi", Target: slack, Replace: true}, io: fakeIO{focus: []proto.FocusResult{elsewhere}}, reason: ReasonNotFront},
 		{name: "a selection, start app unknown", req: Request{Text: "hi", Replace: true}, io: fakeIO{focus: []proto.FocusResult{elsewhere}}, reason: ReasonNoTarget},
 		{name: "AX could not tell", req: Request{Text: "hi", Target: slack}, io: fakeIO{focus: []proto.FocusResult{{PID: 812, Error: "-25212"}}, paste: posted}, inserted: true, pastes: 1},
@@ -235,6 +241,8 @@ func TestInsertChecked(t *testing.T) {
 			reason: ReasonUnconfirmed, diag: "check unchanged after 1000 ms (AXTextArea: value 12 → value 12), the clipboard keeps the text, auto key skipped"},
 		{name: "unchanged, secure input on", paste: proto.PasteResult{Posted: true, Check: proto.CheckUnchanged, CheckMS: 1000, Field: field, Kept: true, SecureInput: terminal},
 			reason: ReasonSecureInput, diag: "secure input on (Terminal, pid 1702)"},
+		{name: "a web area whose app never took the text", paste: proto.PasteResult{Posted: true, Check: proto.CheckUnchanged, CheckMS: 1000, Kept: true, Field: &proto.PasteField{Role: "AXWebArea"}},
+			reason: ReasonUnconfirmed, diag: "the clipboard keeps the text"},
 		{name: "unchanged web area", paste: proto.PasteResult{Posted: true, Restored: true, Check: proto.CheckUnchanged, CheckMS: 1000,
 			Field: &proto.PasteField{Role: "AXWebArea", Before: &proto.FieldState{Length: 0, Marker: true}, After: &proto.FieldState{Length: 0, Marker: true}}},
 			inserted: true, diag: "check unchanged after 1000 ms (AXWebArea: value 0, marker → value 0, marker), clipboard restored"},

@@ -165,3 +165,33 @@ func boxImageCaption(bitmap *boxBitmap, source string) boxImageInfo {
 	}
 	return info
 }
+
+// insertBoxDictation inserts into the Ask editor that currently has focus.
+func (a *app) insertBoxDictation(text string) {
+	if a.boxSent() && !a.box.typedFollowUp {
+		// The field still holds what was sent, hidden until the answer ends
+		// and clears it: what is said now is the next instruction, and stays.
+		a.box.text, a.box.textSegments, a.box.typedFollowUp = "", nil, true
+	}
+	index, start, end := boxClipboardEditor(rewriteBoxViewState{TextSegments: a.box.textSegments}, &a.box.ui)
+	editor := &a.box.text
+	editorID := -1
+	if index >= 0 {
+		editor = &a.box.textSegments[index].Text
+		editorID = a.box.textSegments[index].ID
+	}
+	runes := []rune(*editor)
+	start, end = min(max(start, 0), len(runes)), min(max(end, 0), len(runes))
+	if start > end {
+		start, end = end, start
+	}
+	*editor = string(runes[:start]) + text + string(runes[end:])
+	if index >= 0 {
+		if cached := a.box.ui.segmentText[editorID]; cached != nil {
+			*cached = *editor
+		}
+	}
+	a.box.textSegmentsDirty = true
+	a.box.ui.pasteFocusID, a.box.ui.pasteCaret = editorID, start+len([]rune(text))
+	a.boxSync()
+}

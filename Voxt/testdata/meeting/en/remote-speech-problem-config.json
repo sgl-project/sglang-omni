@@ -7,12 +7,12 @@
     "id": "fixture",
     "account": "asr.fixture",
     "name": "Fixture service",
-    "subtitle": "Remote speech recognition · the recording, once you stop",
+    "subtitle": "Online speech recognition once you stop",
     "what": "Your recordings are sent to Fixture service to be recognised.",
     "has_key_url": true,
     "key": {
       "info": "Optional for a server on this Mac. Saved in this Mac's Keychain.",
-      "placeholder": "Saved: •••• · paste a new one to replace it",
+      "placeholder": "Saved: ••••. Paste a new one to replace it",
       "has_saved": true
     },
     "endpoint": {
@@ -25,15 +25,14 @@
       "Other model…"
     ],
     "other_model": "Other model…",
-    "recognition_prompt": true,
     "can_test": true,
     "test": {
       "state": "failure",
       "code": "config",
       "text": "Failed",
-      "long_text": "The speech model is not set up correctly. Check it in Settings → Speech models.",
-      "tooltip": "The speech model is not set up correctly. Check it in Settings → Speech models.\n\nredacted fixture detail",
-      "long_tooltip": "The speech model is not set up correctly. Check it in Settings → Speech models.\n\nredacted fixture detail"
+      "long_text": "The speech model is not set up correctly. Check it in Settings › AI and speech.",
+      "tooltip": "The speech model is not set up correctly. Check it in Settings › AI and speech.\n\nredacted fixture detail",
+      "long_tooltip": "The speech model is not set up correctly. Check it in Settings › AI and speech.\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,
@@ -45,7 +44,6 @@
         "format": "Plain text",
         "verbosity": "Default",
         "usage": true,
-        "advanced": true,
         "api": "Chat Completions"
       }
     }

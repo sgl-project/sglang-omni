@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A balcony garden through summer</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  body { background: #fff; }
+  .page { display: grid; grid-template-columns: 240px 640px 240px; gap: 48px; justify-content: center; padding: 28px 24px 200px; }
+  nav, aside { position: sticky; top: 88px; align-self: start; font-size: 15px; }
+  nav h2, aside h2 { margin: 0 0 10px; font-size: 14px; color: #667085; }
+  nav button.link { display: block; width: 100%; padding: 6px 0 6px 12px; border-left: 2px solid #e2e5ea; border-radius: 0; color: #344054; }
+  nav button.read::after { content: " ✓"; color: #1a7f4b; }
+  h1 { margin: 0 0 8px; font-size: 34px; }
+  article p { font: 18px/1.7 Georgia, "Times New Roman", serif; margin: 0 0 20px; }
+  .byline { color: #667085; margin: 0 0 28px; }
+  section { scroll-margin-top: 80px; padding-top: 14px; }
+  .heading { display: flex; justify-content: space-between; align-items: center; }
+  .heading h2 { margin: 10px 0; font-size: 25px; }
+  aside li { margin-bottom: 14px; }
+  aside ul { list-style: none; margin: 0; padding: 0; }
+  aside .link { font-size: 14px; }
+</style>
+</head>
+<body>
+<header><b>Slow Garden Journal</b><span class="right">June 21</span></header>
+<div class="page">
+  <nav><h2>In this article</h2><div id="contents"></div></nav>
+  <article>
+    <h1>A balcony garden through summer</h1>
+    <p class="byline">By Hanna Vell, 14 minute read</p>
+    <div id="sections"></div>
+  </article>
+  <aside><h2>My lists</h2><ul id="saved"></ul></aside>
+</div>
+<dialog id="save">
+  <h2>Save to a list</h2>
+  <p id="chosen"></p>
+  <label class="field"><span>List</span><select id="list"><option>Someday</option><option>Weekend</option><option>For Grandpa</option></select></label>
+  <label class="field"><span>Note</span><textarea id="note" rows="3"></textarea></label>
+  <div class="actions"><button type="button" class="quiet" id="cancel">Cancel</button><button type="button" id="keep">Save</button></div>
+</dialog>
+<script src="kit.js"></script>
+<script>
+const SECTIONS = [
+  ["Why a balcony runs hot", [
+    "A balcony is not a small garden. It is a shelf on the side of a building, and the building stores heat all day and hands it back all night. The first summer I kept a thermometer among the pots, it read six degrees more than the one in the park across the street.",
+    "Concrete warms the pots from below, glass doors throw light back at the leaves, and the railing lets the wind pull water out of everything. A plant that would shrug off a hot week in the ground can be finished by Wednesday up here.",
+    "So most of what follows is about slowing things down: slower drying, slower heating, slower growth. None of it is difficult, and almost all of it can be done before breakfast."]],
+  ["Choosing pots", [
+    "Buy fewer and bigger. A large pot forgives you for a day, a small one does not forgive you for a morning. For a tomato I would not go below 35 litres of soil, for a pepper 15 litres is enough, and herbs can share a long box.",
+    "Glazed clay keeps its temperature well but weighs as much as a small child when wet. Plastic is light and gets hot on the sunny side. My favourite is plain wood with a liner, which stays cool and can be repaired.",
+    "Whatever you choose, look at the holes. One hole in the middle clogs. Four small holes near the edge do not, and a pot on little feet drains twice as fast as one standing flat on the tiles."]],
+  ["Soil that holds water", [
+    "Most bags of potting soil are peat with a little fertiliser, and dry peat pushes water away. You pour a can on top, it runs down the inside of the pot and out of the bottom, and the roots stay dry.",
+    "I mix two parts of compost with one part of coarse bark and a handful of clay granules. It is heavier, but it takes in water like a sponge and keeps its shape until autumn.",
+    "Cover the surface. Straw, dry leaves, even the cardboard from a parcel: anything that keeps the sun off the soil saves you a watering every second day."]],
+  ["Potting up seedlings", [
+    "Seedlings move when the roots show at the bottom of the tray, not when the calendar says so. Hold them by a leaf, never by the stem, and set tomatoes deeper than they stood before. Everything else goes in at the same height.",
+    "Give them two days in the shade after the move. They will look offended and then get on with it."]],
+  ["Watering in hot weather", [
+    "Water early, water slowly, and water the soil rather than the leaves. If the first can runs straight through, wait ten minutes and pour the second one; by then the top has softened enough to let it in.",
+    "How much depends on the plant. Peppers and basil are happy with 2 litres a day all summer. A tomato pot is thirstier: 1.5 litres will do on a mild day, but on a hot day, anything above 30 degrees, it needs 4.5 litres, half of it in the morning and half in the evening.",
+    "Push a finger into the soil before you pour. If it is damp to the second knuckle, put the can down. More plants on my balcony have drowned in kindness than have died of thirst."]],
+  ["Feeding", [
+    "Every can of water washes a little food out of the pot, so summer plants need topping up. I use a liquid tomato feed at half the strength on the label, once every 10 days, and I never feed a plant that is dry or wilting.",
+    "Yellow leaves at the bottom of a tomato are normal in August. Yellow leaves at the top are a request."]],
+  ["Shade and wind", [
+    "From noon to four the sun does more harm than good. A bed sheet clipped to the railing is ugly and works. A sail of pale cloth on two hooks is less ugly and works as well.",
+    "Wind is the quieter problem. Put the tall plants in the corner where the walls meet, tie them in two places, and let the herbs on the outside take the breeze. They come from hillsides and do not mind.",
+    "If a pot falls over twice, it is in the wrong place. Do not weigh it down, move it."]],
+  ["Repotting in July", [
+    "Every book tells you not to repot in the middle of summer, and every July there is one plant that cannot wait. You can tell by the water: it runs through in seconds and the pot is light again by noon.",
+    "Do it in the evening. Soak the plant an hour before, have the new pot ready with a hand of damp soil at the bottom, and move the whole root ball without shaking it. Fill the sides, press gently, and water until it drips.",
+    "Then leave it in full shade for four days. No feed for two weeks. If it drops a few leaves, that is the price and not a failure."]],
+  ["Pests without sprays", [
+    "Aphids arrive in the first warm week. Rub them off with a wet thumb every morning for five days and they usually give up. A strong jet of water does the same for spider mites, which hate damp.",
+    "Leave the ladybirds alone, and leave some of the aphids for them. A balcony without a single insect is not healthy, it is empty.",
+    "Little black flies over the soil mean that you water too often. Let the surface dry, and they are gone in two weeks."]],
+  ["Going away for a week", [
+    "A neighbour with a key is better than any device. Put the pots together in the shade, write down one line for each plant, and promise a jar of something.",
+    "If there is no neighbour, a tank with a drip line does the job. Set it a week early and check it every day, because the first setting is always wrong. Mine was at 6 litres a day for the tomatoes, and the tiles were wet for a week."]],
+  ["What I would do differently", [
+    "I would start with five pots instead of nineteen. I would buy the good watering can first and not third. And I would sit down out there more often, with nothing in my hands, because that is what the whole thing was for."]],
+];
+const state = {
+  saved: [{section: "Choosing pots", list: "Someday", note: ""}],
+  read: [],
+  copied: "",
+};
+let saving = null;
+
+function appState() {
+  return {...state, dialog: saving && {section: saving, list: find("list").value, note: find("note").value}};
+}
+
+function startSaving(section) {
+  const before = state.saved.find(one => one.section === section);
+  saving = section;
+  find("chosen").textContent = section;
+  find("list").value = before ? before.list : "Someday";
+  find("note").value = before ? before.note : "";
+  find("save").showModal();
+}
+
+function draw() {
+  find("contents").replaceChildren(...SECTIONS.map(([title], i) => make("button", {
+    type: "button", className: `link${state.read.includes(title) ? " read" : ""}`, textContent: title,
+    onclick: () => find(`section${i}`).scrollIntoView(),
+  })));
+  find("saved").replaceChildren(...state.saved.map(one => {
+    const row = make("li", {}, make("b", {textContent: one.section}), make("div", {className: "hint", textContent: one.list}));
+    if (one.note) row.append(make("div", {textContent: one.note}));
+    row.append(make("button", {type: "button", className: "link", textContent: "Take off the list",
+      onclick: () => { state.saved.splice(state.saved.indexOf(one), 1); draw(); }}));
+    return row;
+  }));
+}
+
+find("sections").append(...SECTIONS.map(([title, paragraphs], i) => make("section", {id: `section${i}`},
+  make("div", {className: "heading"}, make("h2", {textContent: title}), moreMenu(`More about ${title}`, [
+    ["Copy link", () => { state.copied = title; }],
+    ["Save to a list", () => startSaving(title)],
+    [() => state.read.includes(title) ? "Mark as unread" : "Mark as read", () => {
+      state.read = state.read.includes(title) ? state.read.filter(one => one !== title) : [...state.read, title];
+      draw();
+    }],
+  ])),
+  ...paragraphs.map(text => make("p", {textContent: text})))));
+find("cancel").onclick = () => find("save").close();
+find("save").onclose = () => { saving = null; };
+find("keep").onclick = () => {
+  const entry = {section: saving, list: find("list").value, note: find("note").value.trim()};
+  state.saved = [...state.saved.filter(one => one.section !== saving), entry];
+  find("save").close();
+  draw();
+};
+draw();
+</script>
+</body>
+</html>

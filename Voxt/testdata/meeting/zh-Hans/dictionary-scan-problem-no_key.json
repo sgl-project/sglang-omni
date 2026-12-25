@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "远程模型还没有保存 API Key，请在“设置 → 语言模型”里添加。",
+      "warning": "远程模型还没有保存 API Key，请在“设置 › AI 与语音”里添加",
       "error_code": "llm.no_key",
       "can_start": false,
       "stop_disabled": false

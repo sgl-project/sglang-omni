@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>家庭用电</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  main { width: 1160px; margin: 20px auto; }
+  .numbers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 16px; }
+  .numbers .card { padding: 12px 20px; }
+  .numbers b { display: block; font-size: 24px; }
+  .chart { padding: 16px 24px 20px; }
+  .bar { display: flex; align-items: center; gap: 12px; min-height: 44px; margin-bottom: 12px; }
+  .bar h2 { margin: 0 auto 0 0; font-size: 18px; }
+  .bar select { width: 120px; }
+  .switch { display: flex; }
+  .switch button { background: #fff; color: #475067; border-color: #c9ced8; border-radius: 0; }
+  .switch button:first-child { border-radius: 8px 0 0 8px; }
+  .switch button:last-child { border-radius: 0 8px 8px 0; margin-left: -1px; }
+  .switch button[aria-pressed=true] { background: #e8effe; color: #2459c9; border-color: #2f6fed; }
+  .plot { position: relative; height: 340px; margin-left: 44px; border-bottom: 1px solid #98a1b2; }
+  .grid { position: absolute; left: 0; right: 0; border-top: 1px solid #eceff3; }
+  .grid span { position: absolute; left: -44px; top: -11px; width: 36px; text-align: right; font-size: 13px; color: #667085; }
+  .columns { position: absolute; inset: 0; display: flex; }
+  .column { position: relative; flex: 1; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; }
+  .column i { position: absolute; left: 16%; right: 16%; bottom: 0; border-radius: 4px 4px 0 0; }
+  .days .column i { background: #7ba5f5; }
+  .days .column.on i { background: #1f4fb8; }
+  .months .column { transition: none; cursor: default; }
+  .months .column.out { opacity: .15; }
+  .labels { display: flex; margin-left: 44px; }
+  .labels span { flex: 1; text-align: center; font-size: 13px; color: #667085; user-select: none; }
+  .tip { position: absolute; z-index: 2; padding: 6px 12px; border-radius: 8px; background: #1f2430; color: #fff; font-size: 14px; white-space: nowrap; transform: translate(-50%, -100%); }
+  .legend { display: flex; gap: 10px; margin: 0 0 14px 44px; }
+  .legend button { display: flex; align-items: center; gap: 8px; padding: 5px 14px; border-radius: 20px; background: #fff; color: #98a1b2; border-color: #dfe3ea; text-decoration: line-through; }
+  .legend button[aria-pressed=true] { color: #1f2430; border-color: #98a1b2; text-decoration: none; }
+  .legend i { width: 12px; height: 12px; border-radius: 3px; }
+  .legend button[aria-pressed=false] i { opacity: .25; }
+  .slider { position: relative; height: 34px; margin: 6px 0 0 44px; touch-action: none; }
+  .slider .line { position: absolute; left: 0; right: 0; top: 15px; height: 4px; border-radius: 2px; background: #dfe3ea; }
+  .slider .part { position: absolute; top: 15px; height: 4px; background: #2f6fed; }
+  .handle { position: absolute; top: 5px; width: 24px; height: 24px; margin-left: -12px; border-radius: 50%; background: #fff; border: 3px solid #2f6fed; cursor: ew-resize; user-select: none; }
+  .views { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+  .views button { padding: 5px 14px; }
+  .views .drop { padding: 5px 9px; margin-left: -8px; color: #667085; }
+</style>
+</head>
+<body>
+<header><b>家庭用电</b><span>青竹里 6 栋</span><span class="right">2025 年全年</span></header>
+<main>
+  <div class="numbers">
+    <div class="card"><span class="hint">全年用电</span><b id="total"></b></div>
+    <div class="card"><span class="hint">平均每天</span><b id="mean"></b></div>
+    <div class="card"><span class="hint">峰谷比</span><b>2.4 : 1</b></div>
+  </div>
+  <div class="card chart">
+    <div class="bar">
+      <h2 id="heading"></h2>
+      <select id="month" aria-label="月份"></select>
+      <div class="switch"><button type="button" id="byDay">按日</button><button type="button" id="byMonth">按月</button></div>
+      <div id="more"></div>
+    </div>
+    <div id="days">
+      <div class="plot days" id="dayPlot"></div>
+      <div class="labels" id="dayLabels"></div>
+      <div class="hint" style="margin:10px 0 0 44px">点一下柱子，看当天的用电</div>
+    </div>
+    <div id="months">
+      <div class="legend" id="legend"></div>
+      <div class="plot months" id="monthPlot" style="height:250px"></div>
+      <div class="labels" id="monthLabels"></div>
+      <div class="slider" id="slider"><div class="line"></div><div class="part" id="part"></div>
+        <div class="handle" id="from" role="slider" aria-label="开始月份"></div><div class="handle" id="to" role="slider" aria-label="结束月份"></div></div>
+      <div class="views"><span class="hint">已存的视图</span><span id="views" class="views" style="margin:0"></span></div>
+    </div>
+  </div>
+</main>
+<dialog id="save">
+  <h2>保存视图</h2>
+  <p class="hint" id="summary"></p>
+  <label class="field"><span>名称</span><input type="text" id="name" autocomplete="off"></label>
+  <div class="actions"><button type="button" class="quiet" id="cancel">取消</button><button type="button" id="keep">保存</button></div>
+</dialog>
+<script src="kit.js"></script>
+<script>
+const LENGTHS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const USUAL = [8.4, 7.6, 5.9, 5.1, 5.6, 7.4, 8.2, 9.1, 6.8, 5.2, 5.8, 8.0];
+const SPECIAL = {"7-18": 17.3, "7-19": 11.8, "7-23": 15.2, "7-5": 13.1, "8-6": 16.1, "8-14": 14.4, "12-21": 13.7};
+const DAILY = LENGTHS.map((days, m) => Array.from({length: days}, (_, d) =>
+  SPECIAL[`${m + 1}-${d + 1}`] ?? Math.round((USUAL[m] + (d * 7 + m * 5) % 11 * .27) * 10) / 10));
+const APPLIANCES = ["空调", "冰箱", "洗衣机", "照明", "其他"];
+const COLORS = ["#2f6fed", "#12a594", "#e8a200", "#d6409f", "#98a1b2"];
+const COOLING = [.34, .3, .12, .05, .14, .33, .43, .45, .27, .06, .16, .35];
+const sum = list => list.reduce((a, b) => a + b, 0);
+const MONTHLY = DAILY.map((days, m) => [COOLING[m], ...[.36, .2, .19, .25].map(part => part * (1 - COOLING[m]))].map(part => part * sum(days)));
+const state = {
+  page: "day", month: 12, day: null, from: 1, to: 12, shown: [...APPLIANCES],
+  views: [{name: "全年总览", from: 1, to: 12, shown: [...APPLIANCES]}],
+};
+
+function appState() {
+  return {...state, dialog: find("save").open ? {name: find("name").value} : null};
+}
+
+function drawGrid(plot, top, step) {
+  const lines = [];
+  for (let value = step; value <= top; value += step) {
+    const line = make("div", {className: "grid"}, make("span", {textContent: value}));
+    line.style.bottom = `${value / top * 100}%`;
+    lines.push(line);
+  }
+  plot.replaceChildren(...lines);
+}
+
+function drawDays() {
+  const values = DAILY[state.month - 1];
+  const plot = find("dayPlot");
+  drawGrid(plot, 20, 5);
+  plot.append(make("div", {className: "columns"}, ...values.map((value, i) => {
+    const bar = make("i");
+    bar.style.height = `${value / 20 * 100}%`;
+    return make("button", {type: "button", className: `column${state.day === i + 1 ? " on" : ""}`,
+      onclick: () => { state.day = i + 1; drawDays(); }}, bar);
+  })));
+  if (state.day) {
+    const value = values[state.day - 1];
+    const tip = make("div", {className: "tip", textContent: `${state.month}月${state.day}日　${value.toFixed(1)} 度`});
+    tip.style.left = `${(state.day - .5) / values.length * 100}%`;
+    tip.style.top = `${340 * (1 - value / 20) - 8}px`;
+    plot.append(tip);
+  }
+  find("dayLabels").replaceChildren(...values.map((_, i) => make("span", {textContent: i === 0 || (i + 1) % 5 === 0 ? i + 1 : ""})));
+}
+
+function drawMonths() {
+  const plot = find("monthPlot");
+  drawGrid(plot, 350, 100);
+  plot.append(make("div", {className: "columns"}, ...MONTHLY.map((parts, m) => {
+    const column = make("div", {className: `column${m + 1 < state.from || m + 1 > state.to ? " out" : ""}`});
+    let base = 0;
+    parts.forEach((value, i) => {
+      if (!state.shown.includes(APPLIANCES[i])) return;
+      const bar = make("i");
+      Object.assign(bar.style, {height: `${value / 350 * 100}%`, bottom: `${base / 350 * 100}%`, background: COLORS[i], borderRadius: 0});
+      base += value;
+      column.append(bar);
+    });
+    return column;
+  })));
+  find("legend").replaceChildren(...APPLIANCES.map((name, i) => {
+    const dot = make("i");
+    dot.style.background = COLORS[i];
+    return make("button", {type: "button", ariaPressed: state.shown.includes(name), onclick: () => {
+      state.shown = APPLIANCES.filter(one => state.shown.includes(one) !== (one === name));
+      draw();
+    }}, dot, name);
+  }));
+  find("from").style.left = `${(state.from - .5) / 12 * 100}%`;
+  find("to").style.left = `${(state.to - .5) / 12 * 100}%`;
+  find("part").style.left = find("from").style.left;
+  find("part").style.width = `${(state.to - state.from) / 12 * 100}%`;
+  find("views").replaceChildren(...state.views.flatMap(view => [
+    make("button", {type: "button", className: "quiet", textContent: view.name, onclick: () => {
+      Object.assign(state, {from: view.from, to: view.to, shown: [...view.shown]});
+      draw();
+    }}),
+    make("button", {type: "button", className: "quiet drop", textContent: "×", ariaLabel: `不要${view.name}`, onclick: () => {
+      state.views = state.views.filter(one => one !== view);
+      draw();
+    }}),
+  ]));
+}
+
+const rangeText = () => state.from === state.to ? `${state.from}月` : `${state.from}月至${state.to}月`;
+
+function draw() {
+  const daily = state.page === "day";
+  find("days").hidden = find("month").hidden = !daily;
+  find("months").hidden = find("more").hidden = daily;
+  find("byDay").ariaPressed = daily;
+  find("byMonth").ariaPressed = !daily;
+  find("heading").textContent = daily ? "每日用电（度）" : `每月用电（度），${rangeText()}`;
+  daily ? drawDays() : drawMonths();
+}
+
+for (const end of ["from", "to"]) {
+  const handle = find(end);
+  handle.onpointerdown = event => { event.preventDefault(); handle.setPointerCapture(event.pointerId); };
+  handle.onpointermove = event => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    const box = find("slider").getBoundingClientRect();
+    const month = Math.max(1, Math.min(12, Math.ceil((event.clientX - box.left) / box.width * 12)));
+    state[end] = end === "from" ? Math.min(month, state.to) : Math.max(month, state.from);
+    draw();
+  };
+}
+
+const total = sum(DAILY.map(sum));
+find("total").textContent = `${Math.round(total)} 度`;
+find("mean").textContent = `${(total / 365).toFixed(1)} 度`;
+find("month").append(...LENGTHS.map((_, i) => new Option(`${i + 1}月`, i + 1)));
+find("month").value = state.month;
+find("month").onchange = () => { state.month = Number(find("month").value); state.day = null; draw(); };
+find("byDay").onclick = () => { state.page = "day"; draw(); };
+find("byMonth").onclick = () => { state.page = "month"; draw(); };
+find("monthLabels").append(...LENGTHS.map((_, i) => make("span", {textContent: `${i + 1}月`})));
+find("more").append(moreMenu("更多", [
+  ["保存视图", () => {
+    find("name").value = "";
+    find("summary").textContent = `${rangeText()}，${state.shown.join("、") || "没有电器"}`;
+    find("save").showModal();
+  }],
+  ["恢复默认", () => { Object.assign(state, {from: 1, to: 12, shown: [...APPLIANCES]}); draw(); }],
+]));
+find("cancel").onclick = () => find("save").close();
+find("keep").onclick = () => {
+  const name = find("name").value.trim();
+  if (!name) return find("name").focus();
+  state.views = [...state.views.filter(one => one.name !== name), {name, from: state.from, to: state.to, shown: [...state.shown]}];
+  find("save").close();
+  draw();
+};
+find("name").onkeydown = event => { if (event.key === "Enter") find("keep").click(); };
+draw();
+</script>
+</body>
+</html>

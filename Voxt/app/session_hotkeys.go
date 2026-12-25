@@ -18,16 +18,17 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // ---- shortcuts ----
 
 // hotkeyPhase is the session's phase for routing. An answer streaming
-// into its card is Composing: the transcribe shortcut can start beside
-// it (wall 116); the other busy states wait.
+// into its card is Composing: another feature can start while the answer
+// finishes in the background; the other busy states wait.
 func (a *app) hotkeyPhase() hotkey.Phase {
-	if a.bgID != "" && a.bgSess.State.Live() && !a.sess.State.Live() {
+	if a.bgVisible() && a.bgSess.State.Live() && !a.sess.State.Live() {
 		return hotkey.Composing
 	}
 	switch a.sess.State {
@@ -71,7 +72,7 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	mode := a.overlayModeNow()
 	// The pointer over the card: bound whenever it showed, c and r were
 	// taken from the app the user types in (wall 146).
-	if mode == ovAnswer && a.ov.cardHover && !a.renaming && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
+	if mode == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn()) && !a.renaming && !a.answer.ui.editing && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
 		identity = a.sess.ID + "/draft"
 		if a.answer.open {
 			identity = a.answer.id + "/open"
@@ -80,7 +81,7 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	if identity == "" && a.panelLetterKeys() { // tasks_panel_window.go: the task panel's r and c
 		identity = "task/" + a.panel.current
 	}
-	if identity == "" {
+	if identity == "" || a.bar.view.Typing { // SGLive's bar has a field too
 		a.hotkeyCardIdentity = ""
 		return 0
 	}
@@ -91,9 +92,25 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	return a.hotkeyCardGeneration
 }
 
+// cardAwaitsReturn says a finished result waits to replace a selection.
+// Return is the card's then wherever the pointer is, while the app it goes
+// into is in front: there it would put a line break over the text still
+// selected. In any other app, and in Voxt's own fields, Return stays theirs.
+func (a *app) cardAwaitsReturn() bool {
+	return a.answer.open && a.answer.replace && !a.answer.readOnly && !a.answer.inserting && a.answer.msg == "" &&
+		a.answer.problem == nil && a.answer.text != "" && !a.cardSessionLive() &&
+		a.inCardApp(a.front) && !(isSelf(a.front) && a.textFocused())
+}
+
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
 // shortcut).
 func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
+	if e.Binding == proto.HotkeyCancel {
+		a.stopSGLiveTask() // whatever else it does here
+	}
+	if a.keyRec.ID != "" {
+		return // sent before the helper heard of the pause
+	}
 	// An event the helper decided under a configuration since replaced
 	// (it was on its way when the session changed) belongs to that old
 	// configuration, not to whatever runs now: drop it. Generation 0 is
@@ -105,7 +122,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if a.pressDuringSelection(e) { // dictionary_selection.go
+	if e.Binding == hotkey.SGLive {
+		if e.Phase == proto.PhaseTrigger {
+			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
+		}
 		return
 	}
 	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
@@ -114,6 +134,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	}
 	if e.Binding == proto.HotkeyCancel && a.renaming {
 		a.endRename() // the cancel shortcut ends the typing first, then closes the card
+		return
+	}
+	if e.Binding == proto.HotkeyCancel && a.answer.ui.editing {
+		a.editAnswer(a.answer.ui.draft, false) // the same for the answer's field
 		return
 	}
 	if e.Binding == proto.HotkeyCancel && a.answer.ui.langOpen {
@@ -148,11 +172,17 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			return
 		}
 	}
+	if generation, ok := hotkey.ModeAction(e.Binding); ok {
+		if generation == a.modeHotkeyGeneration() {
+			a.switchNext() // Tab while a session records: the next feature (session_switch.go)
+		}
+		return
+	}
 	if action, generation, ok := hotkey.CardAction(e.Binding); ok {
 		if generation != a.cardHotkeyGeneration() {
 			return
 		}
-		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && a.ov.cardHover) {
+		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn())) {
 			a.panelLetter(action)
 			return
 		}
@@ -161,10 +191,26 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			if a.answer.open && a.answer.text != "" && !sessionCardRedoWriting(a.sessionCardProjectionInput()) {
 				a.copyAnswer()
 			}
-		case hotkey.CardInsert: // the card's r: what its Insert does
+		case hotkey.CardRewrite:
+			a.followUpAnswer("")
+		case hotkey.CardMore:
+			if a.answer.open && !a.cardSessionLive() {
+				a.toggleResultMenu()
+			}
+		case hotkey.CardInsert: // Return copies a read-only selection.
 			if a.answer.open && a.answer.problem == nil && a.answer.text != "" && !a.cardSessionLive() {
+				if a.answer.readOnly {
+					a.copyAnswer()
+					break
+				}
 				a.insertAnswer()
 			}
+		}
+		return
+	}
+	if feature, _, ok := hotkey.ParseID(e.Binding); ok && feature == hotkey.Meeting {
+		if e.Phase == proto.PhaseTrigger || e.Phase == proto.PhaseDown {
+			a.meetingShortcut()
 		}
 		return
 	}
@@ -175,29 +221,22 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		finish = err == nil && chord.Equal(returnChord)
 	}
 	phase := a.hotkeyPhase()
-	d := hotkey.Route(e, phase, a.sess.HoldBinding, a.strictFeature(), finish)
+	d := hotkey.Route(e, phase, a.sess.HoldBinding, a.strictFeature(), a.switching(), finish)
 	switch d.Action {
+	case hotkey.Switch:
+		a.switchFeatureTo(d.Feature) // session_switch.go
 	case hotkey.Start:
 		if n, ok := hotkey.SessionSlot(d.Feature); ok {
 			// Session 1, 2 or 3 of the list, or the next one, around (#4005).
 			a.sessionShortcut(n, d.Feature == hotkey.SessionNext)
 			return
 		}
-		if phase == hotkey.Composing && d.Feature != hotkey.Transcribe && (d.Feature != hotkey.Translate || !a.leavesCard(store.KindTranslate, false)) {
-			return // only a run without a card starts beside a streaming answer (wall 116, wall 177)
-		}
 		hold := ""
 		if d.Hold {
 			hold = e.Binding
 		}
-		// In the Rewrite card holding an answer, the dictation shortcuts
-		// speak the next instruction too, as the Rewrite shortcut does:
-		// they used to dictate into its input, which then waited for Enter.
 		if d.Feature == hotkey.Rewrite || d.Feature == hotkey.Translate && !a.leavesCard(store.KindTranslate, false) {
 			a.panel.selected = false
-		}
-		if !a.taskInFront() && (d.Feature == hotkey.Transcribe || d.Feature == hotkey.Note) && isSelf(target) && a.boxAnswered() && a.followUpWith(hold, "", target) {
-			return
 		}
 		// In another app than the card's, the Rewrite shortcut begins a new
 		// conversation (the card waits under it, setAside); the card's
@@ -206,7 +245,11 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// 157), one in another app is a new session that reads that app's
 		// selection (wall 163), and with no card on screen it is a new
 		// session (wall 144).
-		if d.Feature == hotkey.Rewrite && a.inCardApp(target) && a.followUpWith(hold, "", target) {
+		// A card that quotes what was selected meanwhile goes on with it.
+		// A translation on screen is not asked about unless some of it is
+		// selected: its Ask button does that.
+		asks := a.answer.kind == store.KindRewrite || a.boxAnswered() || a.answer.ui.selection != ""
+		if d.Feature == hotkey.Rewrite && asks && (a.inCardApp(target) || a.boxAnswered() && a.boxSelection() != "") && a.followUpWith(hold, "", target) {
 			return
 		}
 		kind := store.KindTranscribe
@@ -242,11 +285,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		default:
 			req.Try = true
 			id, n := a.startSessionID(req)
-			a.tryStarted(place, kind, id, n)
-			return
-		}
-		if kind == store.KindTranscribe {
-			a.transcribeOrAddSelection(req) // dictionary_selection.go: a few words selected go to the dictionary
+			a.tryStarted(place, id, n)
 			return
 		}
 		if kind == store.KindRewrite {
@@ -275,7 +314,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		a.startSession(req)
 	case hotkey.Stop:
 		if a.box.open && a.box.session != "" && a.box.session == a.sess.ID {
-			a.boxShortcutSend()
+			a.boxShortcutSend(target)
 		} else {
 			a.stopSession()
 		}
@@ -304,6 +343,9 @@ func (a *app) returnFinishes() bool {
 // hotkeyPlan is what the settings' shortcuts become.
 func (a *app) hotkeyPlan() hotkey.Plan {
 	shown := slices.DeleteFunc(slices.Clone(liveFeatures), a.prefs.Features.IsHidden)
+	if !a.prefs.Features.IsHidden(settings.HideMeetings) {
+		shown = append(shown, hotkey.Meeting)
+	}
 	if a.returnFinishes() {
 		shown = append(shown, hotkey.FinishID)
 	}
@@ -315,20 +357,35 @@ func (a *app) hotkeyPlan() hotkey.Plan {
 // fallback in step with the event tap.
 func (a *app) syncHotkeys() {
 	plan := a.hotkeyPlan()
-	paused := a.keysListening
-	if paused {
-		plan = hotkey.Plan{} // the keys go to the field that records them
-	}
 	cardGeneration := a.cardHotkeyGeneration()
+	modeGeneration := a.modeHotkeyGeneration()
 	a.syncCarbon(plan)
 	if !a.helperReady() {
 		a.hotkeysSent = ""
 		return
 	}
 	params := plan.Configure(a.sess.State.Live() || a.answer.open || a.bgID != "")
-	if cardGeneration != 0 && !paused {
+	if cardGeneration != 0 {
 		// The card's single-letter keys (#4127) bind only while it shows.
-		params.Bindings = append(slices.Clone(params.Bindings), hotkey.CardBindings(cardGeneration, plan.Cancel)...)
+		bindings := hotkey.CardBindings(cardGeneration, plan.Cancel)
+		if a.overlayModeNow() == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn()) {
+			actions := []string{hotkey.CardInsert}
+			if a.ov.cardHover {
+				actions = append(actions, hotkey.CardCopy)
+				if a.canFollowUp() {
+					actions = append(actions, hotkey.CardRewrite)
+				}
+				if a.answer.open && a.answer.problem == nil && !a.cardSessionLive() {
+					actions = append(actions, hotkey.CardMore)
+				}
+			}
+			bindings = hotkey.ResultBindings(cardGeneration, plan.Cancel, actions...)
+		}
+		params.Bindings = append(slices.Clone(params.Bindings), bindings...)
+	}
+	if modeGeneration != 0 {
+		// Tab switches a recording's feature; bound only then (session_switch.go).
+		params.Bindings = append(slices.Clone(params.Bindings), hotkey.ModeBindings(modeGeneration, plan.Cancel)...)
 	}
 	// The JSON, not %+v: that prints the address of Cancel (a new one from
 	// each plan), so every call looked changed, counted the generation up
@@ -360,15 +417,6 @@ func (a *app) syncHotkeys() {
 			return
 		}
 		was := a.hotkeys.Installed
-		if paused {
-			// With no bindings the helper removes its tap: off on purpose
-			// while a shortcut field records keys, not for want of
-			// Accessibility. Read as missing, it put up the "Without
-			// Accessibility" notice beside the field (whose Open Permissions
-			// went with the notice once the field lost the focus) and
-			// registered the Carbon fallback, which took the keys.
-			st.Installed = was
-		}
 		a.hotkeys = st
 		if st.Installed != was {
 			a.syncCarbon(a.hotkeyPlan())
@@ -380,6 +428,9 @@ func (a *app) syncHotkeys() {
 // helper's event tap is not installed (no Accessibility), and removes
 // them once it is. Only the real app (it needs mygo.App).
 func (a *app) syncCarbon(plan hotkey.Plan) {
+	if a.keyRec.ID != "" {
+		plan = hotkey.Plan{} // the keys go to the button that records them
+	}
 	if !a.hasMenu {
 		return
 	}

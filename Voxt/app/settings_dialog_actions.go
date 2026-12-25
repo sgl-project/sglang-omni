@@ -2,6 +2,7 @@ package main
 
 type settingsDialogActions interface {
 	settingsGeneralActions
+	settingsTasksActions
 	modelsActions
 	remoteActions
 	onboardingActions
@@ -9,13 +10,14 @@ type settingsDialogActions interface {
 	settingsAudioActions
 	settingsOverlayActions
 	settingsShortcutsActions
-	settingsExperimentalActions
-	settingsTasksActions
+	featureActions
+	notesActions
+	settingsMeetingActions
+	settingsSGLiveActions
 	settingsAppearanceActions
 	settingsPrivacyActions
 	settingsStorageActions
 	settingsAboutActions
 	updatesActions
 	navigate(path string)
-	answerSGLive(on bool)
 }

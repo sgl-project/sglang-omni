@@ -125,6 +125,22 @@ func (a *app) addDevice(id string) {
 	})
 }
 
+// chooseDevice puts an input first in the list ("": empties it, for the system's own).
+func (a *app) chooseDevice(id string) {
+	if id == "" {
+		a.updateSettings(func(s *settings.Settings) { s.Audio.Devices = nil })
+		return
+	}
+	if index := slices.IndexFunc(a.audio.devices, func(device proto.CaptureDevice) bool { return device.ID == id }); index >= 0 {
+		a.useDevice(a.audio.devices[index])
+		return
+	}
+	a.updateSettings(func(s *settings.Settings) { // in the list, not connected
+		rest := slices.DeleteFunc(slices.Clone(s.Audio.Devices), func(device string) bool { return device == id })
+		s.Audio.Devices = append([]string{id}, rest...)
+	})
+}
+
 // useDevice puts a connected input first in the list, so the next
 // recording uses it (the menu bar's Microphone submenu).
 func (a *app) useDevice(d proto.CaptureDevice) {
@@ -165,22 +181,6 @@ func (a *app) removeDevice(id string) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Audio.Devices = slices.DeleteFunc(slices.Clone(s.Audio.Devices), func(x string) bool { return x == id })
 	})
-}
-
-func (a *app) setSkipSilence(on bool) {
-	a.updateSettings(func(s *settings.Settings) { s.Audio.VAD.Off = !on })
-}
-
-func (a *app) setCleanSound(on bool) {
-	a.updateSettings(func(s *settings.Settings) { s.Audio.Clean.Off = !on })
-}
-
-func (a *app) setLiveResult(on bool) {
-	a.updateSettings(func(s *settings.Settings) { s.Audio.LiveResult = on })
-}
-
-func (a *app) setUploadMB(megabytes float64) {
-	a.updateSettings(func(s *settings.Settings) { s.Audio.UploadMB = int(megabytes) })
 }
 
 func (a *app) setMaxMinutes(minutes float64) {

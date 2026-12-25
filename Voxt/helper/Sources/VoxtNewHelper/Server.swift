@@ -111,12 +111,17 @@ final class Server: @unchecked Sendable {
     let keyRecorder: HotkeyRecorder
     let textio: TextIO
     let acts: ScreenAct
+    let follow = InputFollow()
     let screen: ScreenLook
     let output: Output
     let mic: Mic
     let speech: SpeechJobs
     private let lock = NSLock()
-    private var ready = false
+    /// hello was answered. Under lock; a test sets it before its first line.
+    var ready = false
+
+    /// Where receive tells of lines that it drops; tests replace it.
+    var note: (String) -> Void = log
 
     /// Requests slower than this are logged on stderr with where they waited.
     static let slowMs = 250.0
@@ -140,21 +145,7 @@ final class Server: @unchecked Sendable {
     func serve() {
         let thread = Thread { [self] in
             while let line = readLine(strippingNewline: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
-                let clock = RequestClock()
-                let msg: Incoming
-                do {
-                    msg = try Incoming.decode(Data(trimmed.utf8))
-                } catch {
-                    log("bad line: \(trimmed.prefix(200))")
-                    continue
-                }
-                guard msg.kind == .request, let id = msg.id, let method = msg.method else {
-                    log("ignored a message that is not a request")
-                    continue
-                }
-                handle(id: id, method: method, msg, clock: clock)
+                receive(line)
             }
             log("stdin closed, exiting")
             exiting("the app went away")
@@ -162,6 +153,21 @@ final class Server: @unchecked Sendable {
         }
         thread.name = "voxtnew.stdin"
         thread.start()
+    }
+
+    /// Handles one line, on the reader thread.
+    func receive(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return }
+        let clock = RequestClock()
+        // Note (Jiaxin Deng): a bad line can hold what the user types, so only its size is told.
+        guard let msg = try? Incoming.decode(Data(trimmed.utf8)) else {
+            return note("bad line of \(trimmed.utf8.count) bytes")
+        }
+        guard msg.kind == .request, let id = msg.id, let method = msg.method else {
+            return note("ignored a line of \(trimmed.utf8.count) bytes that is not a request")
+        }
+        handle(id: id, method: method, msg, clock: clock)
     }
 
     /// Before any exit: the mouse button that a press holds, a paste's
@@ -235,6 +241,19 @@ final class Server: @unchecked Sendable {
                 out.fail(id, rpcError(error))
             }
             return
+        case Method.screenFollow:
+            // Here too.
+            do {
+                follow.set(try msg.decodeParams(ScreenFollowParams.self)) { [out] result in
+                    switch result {
+                    case .success(let value): out.result(id, value)
+                    case .failure(let error): out.fail(id, error)
+                    }
+                }
+            } catch {
+                out.fail(id, rpcError(error))
+            }
+            return
         case Method.screenAct:
             // Here, so that a job.cancel on the next line finds the job.
             do {
@@ -287,6 +306,9 @@ final class Server: @unchecked Sendable {
             return hotkeys.configure(try msg.decodeParams(HotkeyConfigureParams.self))
         case Method.hotkeyStatus:
             return hotkeys.status()
+        case Method.hotkeyPause:
+            hotkeys.pause(try msg.decodeParams(HotkeyPauseParams.self))
+            return Empty()
         case Method.hotkeyRecord:
             let p = try msg.decodeParams(HotkeyRecordParams.self)
             return try await keyRecorder.record(timeoutSeconds: p.timeoutSeconds ?? 15)

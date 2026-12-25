@@ -5,8 +5,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
-- **Tasks with DeepSeek Harness**: Turn on Tasks in Settings → Experimental to start a task by voice, check progress in the floating panel and insert the result in the original text field. Tasks are off by default.
+- **Tasks with DeepSeek Harness**: Open Tasks in the sidebar to start a task by voice or by typing, check progress in the floating panel and insert the result in the original text field. No task is sent before you read what it may do and press Got it.
 - **Clear all sessions** from the session row, menu bar or Dock. Voxt asks for confirmation before discarding drafts and keeps your saved history.
 - **Settings transfer and sync**. Export encrypted settings, review conflicts, apply selected changes or sync through a shared folder with `voxt-sync`. Undo preserves later edits. The Voxt command line also supports moving a single Rewrite prompt.
 - **Live speaker labels**: In Meetings, download or reuse the local model to see numbered voices as people speak. The MOSS setting still controls labels after the meeting.
@@ -14,10 +15,22 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Meeting summaries**: If a speaker's number or name changes after Voxt has summarized part of a meeting, Voxt uses the final transcript to write a fresh summary.
 - **Optional voiceprint matching**: With your permission and a local CAM++ model, Voxt can match remote voices across parts of one meeting after transcription. This is off by default and turns off when you quit. Voxt does not save or upload voiceprints.
 - **Speaker names on retranscription**: When MOSS restarts numbering partway through a meeting, Voxt checks each part against earlier speaker turns before reusing a saved name.
-- **Power-saving meeting mode** (experimental, Settings → Experimental → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, 2.3 GB, recommended; or Nano, 0.5 GB) instead of the GPU speech model, and Nemotron 3 tells speakers apart in every mode with system audio, keeping their numbers across mode changes, without the dictionary; the switch cannot be changed during a meeting, and Reprocess with the speech model in a meeting's ••• menu recognises it again.
-- **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Cancel leaves Tasks off. Settings → Experimental opens the Screen Recording and Accessibility settings that the app running the gateway needs.
+- **Power-saving meeting mode** (experimental, Lab → Experiments → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, 2.3 GB, recommended; or Nano, 0.5 GB) instead of the GPU speech model, and Nemotron 3 tells speakers apart in every mode with system audio, keeping their numbers across mode changes, without the dictionary; the switch cannot be changed during a meeting, and Reprocess with the speech model in a meeting's ••• menu recognises it again.
+- **SGLive** (Apple silicon, off by default): turn it on in Settings → SGLive, choose a model that sees pictures, open it from its page in the sidebar, and say what you want done. SGLive does it with the mouse and keyboard in your apps, in its own floating bar with a microphone, typing, Stop and confirmations. Voxt starts and stops it and recognizes what it hears, and macOS asks for the permissions in Voxt's name. The bar is in Chinese or English, like your Mac.
+- **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Lab → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
+- **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
+- **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
+- **Transcribe with a word selected** (#5577) starts recording. It no longer adds the word to the dictionary.
+- **One voice panel** (#5577): the recording's bar, the result card and Ask share one place and one shows at a time. Starting another feature closes the card, and an answer still being written finishes into History. What you typed in Ask and did not send is there when you open it again. With the cursor in Ask, Transcribe writes into its field. With history off, the last result stays in memory until you quit: Paste the last result brings it back.
+- **A new main window** (#5577): Home, Saved, History, Notes, Meetings, Tasks, Dictionary, Snippets, Lab and Settings in one sidebar. Settings holds what most people change. Lab holds the instructions, models and experiments, and tries your saved instructions on your own text. History shows one line per entry. The whole app uses one set of colours.
+- **Fewer settings** (#5577): Words as you speak is on or off. The sidebar's layout, After you speak, Return finishes recording, and when and how long a meeting's summary is written are no longer in Settings; the settings file still has them, and [docs/settings.md](docs/settings.md#settings-without-a-control) lists every one.
+- **A long result unfolds** (#5577) from the recording bar like a sheet of paper. Nothing is shown after a normal insert. A result that had no text field to go to is copied and stays in the card.
+- **A language picked on the bar or the card** (#5577) holds for that one translation. The next goes back to the one in Settings.
+- **Silence is explained** (#5577): near silence says “Didn’t hear anything” and leaves nothing in History; a muted microphone says so. When there was sound but no words were found, History keeps the recording, and Retry sends all of it to the speech model.
+- **One key, one feature** (#5577): a shortcut that another feature, macOS or an ActNow app has is refused while you record it, with its name. If two features had the same keys, the first of Transcribe, Translate, Ask, Notes and Meetings keeps them and the other has none; its page asks for one.
+- **Meeting card** (#5577): a meeting, subtitles and a voice memo each have a card of their own shape. Subtitles show a line as it is heard and add its translation when it is ready. Ending a meeting saves it at once, and for a moment you can keep recording. Fold and move are in the ⋯ menu. A video that plays no longer brings up an offer of captions; start them from the meeting card.
 - **Storage** warns about unencrypted history and meetings before a library export. On desktops with settings transfer, a separate panel shows what will change before you import, sync or undo settings.
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
 
@@ -51,8 +64,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。
 - **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
-- **使用 DeepSeek Harness 执行任务**。在「设置 → 实验功能」中开启后，你可以用语音交代任务，在浮窗里查看进度，再把结果插回原来的输入框。此功能默认关闭。
+- **使用 DeepSeek Harness 执行任务**。在侧边栏打开「任务」，用语音或打字交代任务，在浮窗里查看进度，再把结果插回原来的输入框。看过任务能做什么并点「知道了」之前，不会发送任何任务。
 - **清空所有会话**。在会话栏、菜单栏或程序坞菜单中清空会话。确认后会丢弃未发送的草稿，保留已保存的历史记录。
 - **配置迁移与同步**。用 `voxt-sync` 导出加密配置，核对冲突后应用所选更改，或通过共享文件夹同步。撤销时保留后续编辑。Voxt 命令行也可单独迁移改写提示词。
 - **实时说话人编号**：在会议设置里下载或复用本机模型，开会时就能看到不同人的编号。会后是否用 MOSS 分人仍由原来的设置控制。
@@ -60,10 +74,22 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **会议摘要**：如果已生成分段摘要的发言换了编号，或你给发言人改了名，Voxt 会根据最终转录稿重新生成摘要。
 - **可选的声纹匹配**：经你确认并选择本机的 CAM++ 模型后，Voxt 可以在转录完成后比对同一场会议中不同段落的远端声音。此功能默认关闭，退出后自动关闭。Voxt 不保存或上传声纹。
 - **重新转录时保留说话人姓名**：如果 MOSS 中途重新编号，Voxt 会逐段核对原来的发言时间，确认对应关系后再沿用已保存的姓名。
-- **省电会议模式**（实验功能，设置 → 实验功能 → 省电会议模式）：会议改在神经网络引擎上用 Cohere Transcribe 2 识别（推荐 2B，2.3 GB；或 Nano，0.5 GB），不再在 GPU 上运行语音识别模型，有系统音频的模式都由 Nemotron 3 区分说话人，切换模式后编号不变，不使用词典；会议进行中不能切换，会议 ••• 菜单里的“用语音识别模型重新整理”可以重新识别。
-- **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「取消」则任务保持关闭。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验功能」打开对应的系统设置。
+- **省电会议模式**（实验功能，实验室 → 实验 → 省电会议模式）：会议改在神经网络引擎上用 Cohere Transcribe 2 识别（推荐 2B，2.3 GB；或 Nano，0.5 GB），不再在 GPU 上运行语音识别模型，有系统音频的模式都由 Nemotron 3 区分说话人，切换模式后编号不变，不使用词典；会议进行中不能切换，会议 ••• 菜单里的“用语音识别模型重新整理”可以重新识别。
+- **SGLive**（Apple 芯片，默认关闭）：在“设置 → SGLive”里打开，选一个能看图片的模型，再从侧边栏的 SGLive 页面打开它，说出要做的事。SGLive 会用鼠标和键盘在你的 App 里完成，它有自己的悬浮条，可以说话、打字、停止和确认。Voxt 负责启动、关闭它并识别它听到的话，系统权限都以 Voxt 的名义申请。悬浮条跟随系统语言，显示中文或英文。
+- **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「实验室 → 实验」打开对应的系统设置。
 
 #### 变更
+- **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
+- **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。
+- **选中一个词后按转录快捷键**（#5577）会直接开始录音，不再把这个词加进词典。
+- **只有一个语音面板**（#5577）：录音条、结果卡片和提问共用一个位置，同一时间只显示一个。启动别的功能会关闭卡片，还在生成的回答在后台写完并存入历史。提问里没发送的内容，下次打开时还在。光标在提问里时，转录会写进它的输入框。历史关闭时，最后一条结果只留在内存里，退出前可以用“粘贴上次结果”找回。
+- **新的主窗口**（#5577）：侧边栏里是首页、已保存、历史、笔记、会议、任务、词典、片段、实验室和设置。设置只放大多数人会改的项目；实验室放提示词、模型和实验功能，还可以用自己的文字试用保存的提示词。历史每条占一行。整个 App 使用同一套颜色。
+- **设置更少**（#5577）：「边说边出字」只有开和关。侧边栏布局、说完之后、按 Return 键结束录音，以及会议总结的时机和长度不再出现在设置里，设置文件里仍可更改，完整清单见 [docs/settings.md](docs/settings.md#settings-without-a-control)。
+- **长结果会展开**（#5577）：从录音条像纸一样展开。正常插入后不再提示。没有输入框可放的结果会复制，并留在卡片里。
+- **在录音条或卡片上选的语言**（#5577）只对这一次翻译有效，下一次回到设置里的语言。
+- **没听到声音时说明原因**（#5577）：几乎无声时提示“没听到声音”，历史里不留记录；麦克风静音时会直接说明。有声音但没识别出文字时，历史会保留录音，点“重试”会把整段录音重新识别。
+- **一个快捷键只属于一个功能**（#5577）：录制快捷键时，已被其他功能、macOS 或 ActNow 系列应用占用的会被拒绝，并说明被谁占用。如果升级前两个功能用了同一个键，按转录、翻译、提问、笔记、会议的顺序，由前面的保留，后面的变为未设置，在它的页面里可以重新选。
+- **会议卡片**（#5577）：会议、字幕和语音备忘各有自己的卡片形状。字幕先显示听到的原文，译好后加上译文。结束会议会立即保存，短时间内还可以继续录。收起和移动放进 ⋯ 菜单。播放视频不再弹出字幕提示，需要时从会议卡片开启。
 - **存储**页会在导出资料库前提示文件包含未加密的历史记录和会议内容。支持配置迁移的桌面端可在单独的面板中预览导入、同步或撤销将产生的改动。
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
 

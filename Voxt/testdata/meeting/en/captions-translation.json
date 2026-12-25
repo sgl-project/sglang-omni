@@ -1,0 +1,212 @@
+{
+  "name": "captions-translation",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "strip",
+    "at_edge": true,
+    "id": "fixture-live",
+    "state": "recording",
+    "mode": "captions",
+    "dot": "live",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": true,
+    "time_stays": false,
+    "mode_title": "Subtitles",
+    "modes": [
+      {
+        "id": "meeting",
+        "title": "Meeting",
+        "hint": "A call on Zoom, Meet or Teams",
+        "selected": false
+      },
+      {
+        "id": "captions",
+        "title": "Subtitles",
+        "hint": "Captions for a talk, a video or your own slides",
+        "selected": true
+      },
+      {
+        "id": "recording",
+        "title": "Voice memo",
+        "hint": "Thinking out loud, or a talk in the room",
+        "selected": false
+      }
+    ],
+    "translates": true,
+    "target_title": "Simplified Chinese",
+    "targets": [
+      {
+        "id": "",
+        "title": "Don’t translate",
+        "selected": false
+      },
+      {
+        "id": "auto",
+        "title": "Automatic (now: )",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "English",
+        "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "Simplified Chinese",
+        "selected": true
+      },
+      {
+        "id": "zh-Hant",
+        "title": "Traditional Chinese",
+        "selected": false
+      },
+      {
+        "id": "ja",
+        "title": "Japanese",
+        "selected": false
+      },
+      {
+        "id": "ko",
+        "title": "Korean",
+        "selected": false
+      },
+      {
+        "id": "es",
+        "title": "Spanish",
+        "selected": false
+      },
+      {
+        "id": "fr",
+        "title": "French",
+        "selected": false
+      },
+      {
+        "id": "de",
+        "title": "German",
+        "selected": false
+      },
+      {
+        "id": "it",
+        "title": "Italian",
+        "selected": false
+      },
+      {
+        "id": "pt",
+        "title": "Portuguese",
+        "selected": false
+      },
+      {
+        "id": "ru",
+        "title": "Russian",
+        "selected": false
+      },
+      {
+        "id": "nl",
+        "title": "Dutch",
+        "selected": false
+      },
+      {
+        "id": "tr",
+        "title": "Turkish",
+        "selected": false
+      },
+      {
+        "id": "pl",
+        "title": "Polish",
+        "selected": false
+      },
+      {
+        "id": "uk",
+        "title": "Ukrainian",
+        "selected": false
+      },
+      {
+        "id": "ar",
+        "title": "Arabic",
+        "selected": false
+      },
+      {
+        "id": "he",
+        "title": "Hebrew",
+        "selected": false
+      },
+      {
+        "id": "hi",
+        "title": "Hindi",
+        "selected": false
+      },
+      {
+        "id": "th",
+        "title": "Thai",
+        "selected": false
+      },
+      {
+        "id": "vi",
+        "title": "Vietnamese",
+        "selected": false
+      },
+      {
+        "id": "id",
+        "title": "Indonesian",
+        "selected": false
+      },
+      {
+        "id": "ms",
+        "title": "Malay",
+        "selected": false
+      }
+    ],
+    "more_items": [
+      {
+        "checked": true,
+        "id": "only-translation",
+        "label": "Only show the translation"
+      },
+      {
+        "id": "move",
+        "label": "Move to the top"
+      },
+      {
+        "id": "fold",
+        "label": "Fold into a pill"
+      },
+      {
+        "id": "copy",
+        "label": "Copy transcript",
+        "rule": true
+      },
+      {
+        "id": "context",
+        "label": "Context for this meeting…",
+        "rule": true
+      },
+      {
+        "id": "dictionary",
+        "label": "Dictionary…"
+      },
+      {
+        "id": "discard",
+        "label": "Discard meeting…",
+        "danger": true,
+        "rule": true
+      }
+    ],
+    "only_translation": true,
+    "rows": [
+      {
+        "key": "c1",
+        "who": "",
+        "speaker_id": "",
+        "text": "感谢各位今天到场。",
+        "me": false,
+        "live": false,
+        "first": true,
+        "source": ""
+      }
+    ]
+  }
+}

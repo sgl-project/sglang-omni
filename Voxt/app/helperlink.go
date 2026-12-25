@@ -99,6 +99,9 @@ func (a *app) helperStatus() helper.Status { return a.hstatus }
 func (a *app) helperChanged(st helper.Status) {
 	was, couldHear := a.hstatus.State, a.hstatus.Has(proto.MethodSpeechRecognize)
 	a.hstatus = st
+	if st.State != helper.Ready || was != helper.Ready {
+		a.stopKeys() // a new helper neither records nor is paused
+	}
 	if canHear := st.Has(proto.MethodSpeechRecognize); canHear != couldHear {
 		var h dictation.Caller
 		if canHear {
@@ -114,8 +117,9 @@ func (a *app) helperChanged(st helper.Status) {
 		a.hotkeysSent = ""     // a new helper has no shortcuts yet
 		a.syncHotkeys()        // session_hotkeys.go
 		a.treesSent = ""
-		a.syncTrees()        // appenhance.go
-		a.iconsHelperReady() // appicons.go: the icons that failed, again
+		a.syncTrees()         // appenhance.go
+		a.iconsHelperReady()  // appicons.go: the icons that failed, again
+		a.followSGLiveAgain() // sglive_run_gateway.go
 		a.loadLast()
 		a.loadDevices()      // settings_audio.go: the microphones, for Settings → Audio and the menu bar
 		if !a.speechWarmed { // once: a restarted helper loads no model again
@@ -180,6 +184,7 @@ func (a *app) helperNotified(m proto.Message) {
 			a.frontChanged(front) // appenhance.go
 			a.closeLangMenu()     // overlay_lang.go: the user went elsewhere
 			a.syncTaskPanel()     // tasks_panel.go: none while the Tasks page is in front
+			a.syncHotkeys()       // cardAwaitsReturn: Return is the card's only in its app
 		}
 	}
 }
