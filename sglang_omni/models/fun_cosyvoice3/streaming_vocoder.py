@@ -65,6 +65,9 @@ STEP_FRAME_LIMIT = 1400
 # note (zhaochenyang20): margin past the next whole-utterance batch for one stream step; 0.8 s cost 1-3% of mixed-load throughput on H100 with no playback gain.
 STREAM_STEP_HEADROOM_SECONDS = 0.4
 
+# note (XXXXRT666): every Euler step has the same shapes, so live memory peaks by the second. Fragmentation can still map more later, but on H100 these passes map the same bytes as a full solve over 1 to 32 rows.
+PEAK_MEMORY_EULER_STEPS = 2
+
 NextDecode = Literal["causal_window", "leftover", "fallback", "wait"]
 
 
@@ -379,7 +382,7 @@ class FunCosyVoice3StreamingVocoderScheduler(
             (self.vocoder.hop_batch, False),
             (self.vocoder.leftover_batch, True),
         ):
-            mels = decode(items)
+            mels = decode(items, eager_euler_steps=PEAK_MEMORY_EULER_STEPS)
             self.vocoder.hift_step(
                 [
                     HiftStepRow(
@@ -398,7 +401,9 @@ class FunCosyVoice3StreamingVocoderScheduler(
         # note (ratish): a non-streaming request runs the final's Flow, then HiFT over
         # its whole mel. Batched requests fit the admission budget, and a HiFT group
         # pads to its longest row within the Flow merge budget and HiFT's padding cap.
-        mels = self.vocoder.leftover_batch(items[:1])
+        mels = self.vocoder.leftover_batch(
+            items[:1], eager_euler_steps=PEAK_MEMORY_EULER_STEPS
+        )
         self.vocoder.mel2wav_batch(mels)
         if self.max_batch_size > 1:
             row_frames = (
