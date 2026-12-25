@@ -147,6 +147,20 @@ def native_source(raw_finding: dict[str, object]) -> FindingSource | None:
     return None
 
 
+def native_sources(
+    raw_report: dict[str, object], report_path: Path
+) -> list[FindingSource | None]:
+    """Each finding's own source field in the saved report, None for a finding without one."""
+    raw_findings = raw_report.get("findings")
+    if not isinstance(raw_findings, list):
+        raise ValueError(f"{report_path}: the report has no findings list")
+    else:
+        return [
+            native_source(item) if isinstance(item, dict) else None
+            for item in raw_findings
+        ]
+
+
 def recover_by_marker(findings: list[Finding]) -> list[FindingSourceRecord]:
     """The leading audit-rule findings marked introduced are the audit's; the rest must be the model's."""
     return recover_sources(findings, [None] * len(findings))
@@ -217,14 +231,7 @@ def recover_case_sources(
         raise ValueError(f"{report_path}: not a report")
     else:
         report = Report.model_validate(raw)
-    raw_findings = raw.get("findings")
-    if not isinstance(raw_findings, list):
-        raise ValueError(f"{report_path}: the report has no findings list")
-    else:
-        pass
-    natives = [
-        native_source(item) if isinstance(item, dict) else None for item in raw_findings
-    ]
+    natives = native_sources(raw, report_path)
     case = CaseSources(
         sample_id=sample_id,
         head_commit_sha=report.head_commit_sha,
@@ -322,10 +329,14 @@ def sources_for_report(
     sample_id: str,
     report_path: Path,
     report: Report,
+    natives: list[FindingSource | None],
 ) -> list[FindingSourceRecord]:
-    """The source of each finding of this report: from the records when they match its bytes, else by the marker."""
+    """The source of each finding of this report: from the records when they match its bytes.
+
+    Without records, each finding's own source field (natives) and the marker for the rest, as sources records them without an audit re-run, so a native field counts the same with or without records.
+    """
     if records is None:
-        return recover_by_marker(report.findings)
+        return recover_sources(report.findings, natives)
     else:
         case = records.by_case().get((sample_id, report.head_commit_sha))
     if case is None:

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from scripts.docs_review.experiments import (
     UNAVAILABLE,
+    AblationComparison,
     ExperimentManifest,
     ReviewerComponents,
     compare_arms,
@@ -31,6 +32,7 @@ from scripts.docs_review.matching import (
     finding_key,
 )
 from scripts.docs_review.replay import ReplayCase, dataset_fingerprint, dataset_version
+from scripts.docs_review.sources import SourceRecords, recover_run_sources
 from scripts.docs_review.views import DuplicateGroup
 from scripts.review_docs import main
 from tests.unit_test.scripts.test_docs_review_views import (
@@ -940,6 +942,41 @@ def test_a_case_excluded_in_the_candidate_only_is_left_out_of_both_arms(
         for note in comparison.notes
     )
     assert "| excluded_case_count | 0 | 1 |" in render_comparison(comparison)
+
+
+def test_an_arm_reads_a_finding_source_field_with_or_without_its_source_records(
+    tmp_path: Path,
+) -> None:
+    """Without source records the ablation placed every finding by the marker and ignored the finding's own source field, so a case of the candidate was excluded or scored depending on whether --candidate-sources was given."""
+    cases = [make_case("a"), make_case("b")]
+    base_run = arm_run(tmp_path / "base", cases, {"a"}, {})
+    cand_run = arm_run(tmp_path / "cand", cases, {"a", "b"}, {})
+    # The marker cannot place this finding, but the finding names its own source.
+    mark_unknown(cand_run, "b")
+    path = cand_run / "b" / "report.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["findings"][-1]["finding_source"] = "model_reviewer"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    def compare(candidate_sources: SourceRecords | None) -> AblationComparison:
+        return compare_arms(
+            cases,
+            base_run,
+            cand_run,
+            manifest(base_run, cases, "base"),
+            manifest(cand_run, cases, "cand"),
+            "held_out",
+            THRESHOLDS,
+            candidate_sources=candidate_sources,
+        )
+
+    without = compare(None)
+    recorded = compare(recover_run_sources(cand_run, ["a", "b"]))
+
+    assert without.candidate == recorded.candidate
+    assert without.excluded_cases == recorded.excluded_cases
+    assert without.excluded_cases == {"baseline": {}, "candidate": {}}
+    assert without.candidate.paired_case_count == 2
 
 
 def test_a_case_excluded_in_both_arms_or_absent_from_both_runs_is_not_paired(

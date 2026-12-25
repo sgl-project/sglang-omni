@@ -82,6 +82,7 @@ from scripts.docs_review.sources import (
     FindingSource,
     FindingSourceRecord,
     SourceRecords,
+    native_sources,
     sources_for_report,
 )
 
@@ -857,6 +858,7 @@ def score_views(
     observations: dict[tuple[str, str], AuditObservation] = {}
     dataset_cases = {c.sample_id: (c.head_commit_sha, c.split) for c in cases}
     reports_present = Counter[str]()
+    native_field_count = 0
     for case in cases:
         key = (case.sample_id, case.head_commit_sha)
         report_path = run_directory / case.sample_id / "report.json"
@@ -899,8 +901,10 @@ def score_views(
             unverified_inputs.append(case.sample_id)
         else:
             pass
+        natives = native_sources(raw_report, report_path)
+        native_field_count += sum(native is not None for native in natives)
         sources = sources_for_report(
-            source_records, case.sample_id, report_path, report
+            source_records, case.sample_id, report_path, report, natives
         )
         evidence = case_records.get(key)
         recorded_execution = raw_report.get("audit_execution")
@@ -1123,7 +1127,14 @@ def score_views(
                 "counts": source_records.counts(),
             }
             if source_records is not None
-            else {"provided": False, "method": "marker, recovered while scoring"}
+            else {
+                "provided": False,
+                "method": (
+                    "native source fields, else the marker, recovered while scoring"
+                    if native_field_count
+                    else "marker, recovered while scoring"
+                ),
+            }
         ),
         duplicate_groups={
             status: sum(1 for g in groups if g.status == status)

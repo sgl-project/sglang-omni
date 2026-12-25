@@ -1664,6 +1664,130 @@ def test_a_case_leaves_model_only_exactly_when_a_finding_has_no_known_source(
         pass
 
 
+@pytest.mark.parametrize(
+    "findings, natives",
+    [
+        (
+            [
+                model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
+                model("OTHER", 40, UNRELATED_CLAIM),
+            ],
+            [None, "someone"],
+        ),
+        (
+            [audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            ["model_reviewer", None],
+        ),
+        (
+            [model("DOCS_MATCH_CODE", 5, PORT_CLAIM), audit_pe()],
+            ["model_reviewer", "deterministic_audit"],
+        ),
+        (
+            [finding("DOCS_MATCH_CODE", 5, PORT_CLAIM, relation="pre_existing")],
+            ["model_reviewer"],
+        ),
+        (
+            [audit_pe(), model("DOCS_MATCH_CODE", 5, PORT_CLAIM)],
+            ["deterministic_audit", None],
+        ),
+    ],
+    ids=[
+        "an unrecognized native source",
+        "an audit-shaped finding that is the model's",
+        "an audit finding after the model's",
+        "a model finding with another marker",
+        "native fields that agree with the marker",
+    ],
+)
+def test_views_read_a_finding_source_field_with_or_without_source_records(
+    tmp_path: Path, findings: list[Finding], natives: list[str | None]
+) -> None:
+    """Without source records views placed every finding by the marker and ignored the finding's own source field, so model_only excluded a case or scored a model finding as the audit's depending on whether --sources was given."""
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, raw_report(findings, natives))])
+
+    without = score_views([case], run, THRESHOLDS, EVIDENCE_V2)
+    recorded = score_views(
+        [case],
+        run,
+        THRESHOLDS,
+        EVIDENCE_V2,
+        source_records=recover_run_sources(run, ["s"]),
+    )
+
+    assert without.figures == recorded.figures
+    assert without.cases == recorded.cases
+    assert without.source_records["method"] == (
+        "native source fields, else the marker, recovered while scoring"
+    )
+
+
+def test_the_views_command_scores_native_sources_alike_with_and_without_sources(
+    tmp_path: Path,
+) -> None:
+    """views without --sources excluded a case whose model finding names its own source and counted a model false positive of the audit's shape as the audit's; with --sources the same run scored both cases."""
+    first, second = make_case("case-a"), make_case("case-b")
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(
+        json.dumps([c.model_dump(mode="json") for c in (first, second)]),
+        encoding="utf-8",
+    )
+    run = write_run(
+        tmp_path / "run",
+        [
+            (
+                first,
+                raw_report(
+                    [
+                        finding(
+                            "DOCS_MATCH_CODE", 5, PORT_CLAIM, relation="pre_existing"
+                        )
+                    ],
+                    ["model_reviewer"],
+                ),
+            ),
+            (
+                second,
+                raw_report(
+                    [
+                        finding(
+                            "PERFORMANCE_EVIDENCE",
+                            30,
+                            "The page promises a 3x speedup that no benchmark supports.",
+                            relation="introduced",
+                        ),
+                        model("DOCS_MATCH_CODE", 5, PORT_CLAIM),
+                    ],
+                    ["model_reviewer", "model_reviewer"],
+                ),
+            ),
+        ],
+    )
+    sources = tmp_path / "sources.json"
+    command = ["--cases", str(cases_file), "--run", str(run)]
+    assert main(["sources", *command, "--output", str(sources)]) == 0
+    saved = {}
+    for name, extra in (("without", []), ("with", ["--sources", str(sources)])):
+        output = tmp_path / f"views-{name}"
+        arguments = [*command, "--scoring", "evidence-v2", "--output-directory"]
+        assert main(["views", *arguments, str(output), *extra]) == 0
+        saved[name] = json.loads((output / "views.json").read_text(encoding="utf-8"))
+
+    for views in saved.values():
+        total = next(
+            f
+            for f in views["figures"]
+            if (f["view"], f["split"]) == ("model_only", "total")
+        )
+        assert (
+            total["true_positive_count"],
+            total["false_positive_count"],
+            total["false_negative_count"],
+            total["effective_case_count"],
+        ) == (2, 1, 0, 2)
+    assert saved["without"]["cases"] == saved["with"]["cases"]
+
+
 def test_no_effective_case_leaves_model_only_not_computable_over_the_whole_split(
     tmp_path: Path,
 ) -> None:
