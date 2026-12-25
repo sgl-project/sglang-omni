@@ -908,9 +908,16 @@ class DesktopPage:
                     else:
                         await asyncio.sleep(0.05)
             self.leave_system_prompts()
-            raise PlaywrightError(
-                f"Could not bring the existing {name} window to the front"
-            )
+            active = self.foreground()
+            if active in windows and not user32.IsIconic(active):
+                dump(f"  open app: activated existing window {active}")
+                return
+            elif active != before:
+                raise PlaywrightError(
+                    "Foreground window changed while switching applications"
+                )
+            else:
+                pass
         # Note (Jiaxin Deng): through Start search, as a person would. A direct launch from this background process is
         # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
         dump(f"  open app: searching Start for {name}")

@@ -2817,7 +2817,7 @@ def test_windows_open_app_restores_an_existing_window(
 @pytest.mark.parametrize(
     "activated", [True, False], ids=["retry-succeeds", "retry-denied"]
 )
-def test_windows_open_app_retries_without_start_search(
+def test_windows_open_app_retries_before_falling_back_to_start(
     monkeypatch: pytest.MonkeyPatch,
     activated: bool,
 ) -> None:
@@ -2825,8 +2825,11 @@ def test_windows_open_app_retries_without_start_search(
     monkeypatch.setattr(page, "leave_system_prompts", Mock())
     page.keyboard = AsyncMock()
     page.keyboard.controller = MagicMock()
-    page.foreground = Mock(side_effect=[10] * 11 + [42 if activated else 10] * 8)
-    monkeypatch.setattr(windows_desktop, "matching_windows", Mock(return_value=[42]))
+    foreground_windows = [10] * 11 + [42] if activated else [10] * 20 + [20, 43, 43]
+    page.foreground = Mock(side_effect=foreground_windows)
+    monkeypatch.setattr(
+        windows_desktop, "matching_windows", Mock(side_effect=[[42], [42, 43]])
+    )
     monkeypatch.setattr(windows_desktop.user32, "IsIconic", Mock(return_value=False))
     monkeypatch.setattr(
         windows_desktop.user32, "GetAsyncKeyState", Mock(return_value=0)
@@ -2834,17 +2837,21 @@ def test_windows_open_app_retries_without_start_search(
     activate = Mock(return_value=False)
     monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
 
-    if activated:
-        asyncio.run(page.open_app("Chrome"))
-    else:
-        with pytest.raises(PlaywrightError, match="existing Chrome window"):
-            asyncio.run(page.open_app("Chrome"))
+    asyncio.run(page.open_app("Chrome"))
 
     assert [call.args for call in activate.call_args_list] == [(42,), (42,)]
     page.keyboard.controller.pressed.assert_called_once_with(
         windows_desktop.keyboard.Key.alt
     )
-    page.keyboard.press.assert_not_awaited()
+    if activated:
+        page.keyboard.press.assert_not_awaited()
+        page.keyboard.type_keys.assert_not_awaited()
+    else:
+        assert [call.args[0] for call in page.keyboard.press.await_args_list] == [
+            "win",
+            "enter",
+        ]
+        page.keyboard.type_keys.assert_awaited_once_with("Chrome")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
