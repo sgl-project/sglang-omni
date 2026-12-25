@@ -366,6 +366,12 @@ class PageChecks:
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
+        # A person takes seconds to confirm, and the field can belong to another conversation by then.
+        accept_rebuilt_field = not sensitive and action["action"] in (
+            "type",
+            "type_text",
+            "enter",
+        )
         if (
             MACOS
             and (
@@ -374,7 +380,13 @@ class PageChecks:
                 in ("type", "type_text", "key", "press_key", "enter", "hold")
             )
             and (
-                self.page.focus(target) != focus
+                (
+                    (current_focus := self.page.focus(target)) != focus
+                    and not (
+                        accept_rebuilt_field
+                        and self.page.is_rebuilt_focus(focus, current_focus)
+                    )
+                )
                 or (deletes_text and not self.page.is_text_field(focus))
             )
         ):
@@ -382,6 +394,7 @@ class PageChecks:
         self.approved_desktop_hits = hits if MACOS else None
         is_typing = MACOS and action["action"] in ("type", "type_text")
         self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
+        self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
         if sensitive and not checkout and not switch and not action.get("disabled"):
             self.irreversible.append(action)

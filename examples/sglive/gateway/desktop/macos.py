@@ -6,6 +6,7 @@ import asyncio
 import re
 import time
 import unicodedata
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
@@ -85,6 +86,8 @@ CHROMIUM_PREFIXES = (
 PAGE_WAIT_S = 3
 # Long enough for the gateway to read a stop that is already in its socket.
 READ_STOP_S = 0.001
+# The fields that had the focus lately; an approval reads the focus again before the text is typed.
+FOCUSED_FIELDS = 8
 
 
 TARGET_ROLE_MAP = {
@@ -453,6 +456,7 @@ class DesktopPage:
         self.hidden_process_id = hidden_process_id
         self.asked: set[int] = set()
         self.building: set[int] = set()
+        self.focused_fields: deque[ax.TextFieldPlace] = deque(maxlen=FOCUSED_FIELDS)
         if not AX.AXIsProcessTrusted():
             raise RuntimeError("Allow Accessibility for the launching app and restart")
         if not Q.CGPreflightScreenCaptureAccess():
@@ -590,7 +594,28 @@ class DesktopPage:
         return ax.in_place(control, *target.point(action["x"], action["y"]))
 
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
-        return ax.focus(target.pid)
+        element = ax.focus(target.pid)
+        place = ax.text_field_place(element) if element is not None else None
+        if place is not None:
+            self.focused_fields.append(place)
+        else:
+            pass
+        return element
+
+    def is_rebuilt_focus(
+        self, before: AX.AXUIElementRef | None, now: AX.AXUIElementRef | None
+    ) -> bool:
+        """Whether the focus is another element only because the page rebuilt the text field that focus() found."""
+        # The latest read of the field has the text that was in it before the page replaced it.
+        place = next(
+            (
+                place
+                for place in reversed(self.focused_fields)
+                if place.element == before
+            ),
+            None,
+        )
+        return now is not None and place is not None and ax.is_rebuilt_field(place, now)
 
     def is_text_field(self, element: AX.AXUIElementRef | None) -> bool:
         return ax.is_text_field(element)
@@ -788,10 +813,18 @@ class DesktopPage:
         target: Target,
         text: str,
         expected_text_focus: AX.AXUIElementRef | None = None,
-    ) -> None:
+        accept_rebuilt_field: bool = False,
+    ) -> bool:
+        """Whether the text went into a field that the page rebuilt after the approval."""
         element = ax.focus(target.pid)
         ax.check_input(element, for_typing=True)
-        if expected_text_focus is not None and element != expected_text_focus:
+        if expected_text_focus is None:
+            approved_focus = element
+        else:
+            approved_focus = expected_text_focus
+        if element != approved_focus and not (
+            accept_rebuilt_field and self.is_rebuilt_focus(approved_focus, element)
+        ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         elif element is None or not target.window:
             raise PlaywrightError("No focused text target")
@@ -818,7 +851,7 @@ class DesktopPage:
             state = ax.text_state(element)
             if ax.insert(element, text):
                 await ax.wait_for_insert(element, state)
-                return
+                return element != approved_focus
             else:
                 pass
         else:
@@ -828,15 +861,19 @@ class DesktopPage:
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
             self.check(target)
             type_characters(text)
-            return
+            return element != approved_focus
         with ax.Paste(text) as paste:
             self.check(target)
+            element = ax.focus(target.pid)
             ax.check_input(element, for_typing=True)
-            if ax.focus(target.pid) != element:
+            if element != approved_focus and not (
+                accept_rebuilt_field and self.is_rebuilt_focus(approved_focus, element)
+            ):
                 raise PlaywrightError("Text focus changed before paste")
             elif not paste.owns_clipboard():
                 raise PlaywrightError("Clipboard changed before paste")
             else:
+                before = ax.selection(element)
                 keypress("Command+v")
             try:
                 await ax.wait_for_paste(element, before)
@@ -845,6 +882,7 @@ class DesktopPage:
                 # once would have it paste the user's own clipboard into the page.
                 await asyncio.sleep(PASTE_GRACE_S)
                 raise
+        return element != approved_focus
 
     async def press_listed(
         self,
@@ -1025,7 +1063,8 @@ class DesktopPage:
         stopped: asyncio.Event | None = None,
         expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
         expected_text_focus: AX.AXUIElementRef | None | EllipsisType = ...,
-    ) -> dict[str, str | tuple[float, float] | None] | None:
+        accept_rebuilt_field: bool = False,
+    ) -> dict[str, str | bool | tuple[float, float] | None] | None:
         kind = action["action"]
         is_typing = kind in ("type", "type_text")
         if expected_text_focus is ...:
@@ -1075,8 +1114,11 @@ class DesktopPage:
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
             elif is_typing:
-                await self.type_text(target, action["text"], expected_text_focus)
+                was_rebuilt = await self.type_text(
+                    target, action["text"], expected_text_focus, accept_rebuilt_field
+                )
                 await asyncio.sleep(KEY_SETTLE_S)
+                return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
                 current_focus = ax.focus(target.pid)
                 ax.check_input(current_focus)

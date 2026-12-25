@@ -178,6 +178,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     irreversible: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
+    approved_rebuilt_field: bool = False
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     screen: ScreenPrefill | None = None
@@ -1271,6 +1272,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         status = "succeeded"
                         message = ""
                         execution_method = None
+                        typed_in_rebuilt_field = False
                         observed_wait = False
                         try:
                             clicked = action["action"] in (
@@ -1304,8 +1306,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     stopped=self.stopped,
                                     expected_hits=self.approved_desktop_hits,
                                     expected_text_focus=self.approved_desktop_text_focus,
+                                    accept_rebuilt_field=self.approved_rebuilt_field,
                                 )
                                 if isinstance(observation, dict):
+                                    typed_in_rebuilt_field = observation.get(
+                                        "typed_in_rebuilt_field", False
+                                    )
                                     execution_method = observation.get(
                                         "execution_method"
                                     )
@@ -1508,9 +1514,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
+                        # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
                         if (
                             execution_method == "taskbar_button"
                             or action["action"] in ENDS_STEP
+                            or typed_in_rebuilt_field
                             or any(
                                 history_parts(history[-1])[1].startswith(word)
                                 for word in ("FAILED:", "UNSURE:")
