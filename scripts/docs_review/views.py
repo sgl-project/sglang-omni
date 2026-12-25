@@ -115,13 +115,14 @@ INCOMPLETE_REVIEW = "incomplete review"
 # A complete case model_only leaves out: a finding it cannot attribute could be
 # the model's, so neither its labels nor its findings can be scored fairly.
 UNKNOWN_SOURCE = "unknown source"
-# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), and a judge verdict on a label the case no longer scores that no person has decided over. Only under evidence-v2: lines-v1 has no undecided match, takes no decision, and a verdict changes only its judged figures, which the gate never reads.
+# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), a judge verdict on a label the case no longer scores that no person has decided over, and a finding the rule credits here that the scoring of every finding leaves undecided, so that rescore asks about it. Only under evidence-v2: lines-v1 has no undecided match, takes no decision, and a verdict changes only its judged figures, which the gate never reads.
 PendingKind = Literal[
     "undecided",
     "merged_undecided",
     "stale_decision",
     "retired_label",
     "stale_judgement",
+    "legacy_undecided",
 ]
 PENDING_KINDS: tuple[PendingKind, ...] = (
     "undecided",
@@ -129,6 +130,7 @@ PENDING_KINDS: tuple[PendingKind, ...] = (
     "stale_decision",
     "retired_label",
     "stale_judgement",
+    "legacy_undecided",
 )
 # Written beside views.json while anything waits: one question per waiting finding of model_only, as undecided.json asks them.
 MODEL_ONLY_QUESTIONS = "model_only_undecided.json"
@@ -493,7 +495,13 @@ def score_view_case(
     view_case.merged = dropped
     if view == "model_only" and scoring == EVIDENCE_V2:
         view_case.waiting = pending_adjudication(
-            case, kept, unmerged, result, dropped, judgements or {}
+            case,
+            kept,
+            unmerged,
+            result,
+            dropped,
+            judgements or {},
+            score_report(case, report, scoring, require_rule, decisions),
         )
     else:
         pass
@@ -507,10 +515,11 @@ def pending_adjudication(
     result: CaseResult,
     dropped: dict[str, str],
     judgements: dict[str, Judgement],
+    every_finding: CaseResult,
 ) -> list[PendingQuestion]:
     """A question for each of the view's findings on this case that still waits for a person, each finding once and in report order; empty when nothing does.
 
-    result scores the findings a confirmed group left (dropped holds the others), unmerged every finding of the view, with the run's saved verdicts.
+    result scores the findings a confirmed group left (dropped holds the others), unmerged every finding of the view, with the run's saved verdicts. every_finding scores every finding of the report, the audit's included, as rescore does: a finding it leaves undecided is asked in rescore's undecided.json, and an answer there decides the finding in this view too.
     """
     retired = case.retired_label_ids
     finding_by_id = {finding_key(finding): finding for finding in findings}
@@ -555,6 +564,20 @@ def pending_adjudication(
                 stale_reason=str(entry["stale_reason"]),
             )
             wait(record, "stale_judgement", question)
+        else:
+            pass
+    for record in every_finding.match_records:
+        if (
+            record.ambiguity is not None
+            and record.finding_id in finding_by_id
+            and record.finding_id not in waiting
+        ):
+            # The rule credits it here, the audit's finding having taken its label there, so a person may answer it either way.
+            wait(
+                record,
+                "legacy_undecided",
+                question_about(case, finding_by_id, record),
+            )
         else:
             pass
     return [waiting[key] for key in dict.fromkeys(finding_by_id) if key in waiting]
@@ -1477,6 +1500,7 @@ def render_views(result: ViewsResult) -> str:
             "stale_decision": "stale decisions",
             "retired_label": "decisions on a retired label",
             "stale_judgement": "stale verdicts",
+            "legacy_undecided": "matches the rule credits that rescore asks about",
         }
         lines.append(
             f"{sum(pending.values())} findings of model_only still wait for a person ("

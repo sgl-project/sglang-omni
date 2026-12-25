@@ -3087,3 +3087,104 @@ def test_a_stale_verdict_waits_only_where_a_decision_can_settle_it(
         [],
         {"baseline": 0, "candidate": 0},
     )
+
+
+@pytest.mark.parametrize(
+    ("asked_runs", "waiting", "answered"),
+    [
+        pytest.param(
+            ("c1",),
+            (0, 2),
+            (
+                "needs_human",
+                [
+                    "Recall did not rise by more than the noise.",
+                    "False positives rose by more than the noise.",
+                ],
+            ),
+            id="a pass the answers turn into a failure",
+        ),
+        pytest.param(
+            ("a1", "a2"),
+            (4, 0),
+            ("pass", []),
+            id="a failure the answers turn into a pass",
+        ),
+    ],
+)
+def test_a_question_rescore_asks_about_a_model_finding_waits_in_model_only(
+    tmp_path: Path,
+    asked_runs: tuple[str, ...],
+    waiting: tuple[int, int],
+    answered: tuple[str, list[str]],
+) -> None:
+    """rescore asks its questions from the scoring of every finding, so where the audit's finding took a label, it asked about a model finding that model_only credits to that label by the rule; model_only counted nothing waiting and the gate gave a definite verdict that answering those questions reversed."""
+    replay_cases(tmp_path, labels=[PORT_LABEL, FLAG_LABEL])
+    for name, prompt in (("a1", "p-a"), ("a2", "p-a"), ("c1", "p-b")):
+        findings: dict[int, list[Finding]] = {}
+        for i in range(CASE_COUNT):
+            port = review_finding("DOCS_MATCH_CODE", 5, f"{PORT_CLAIM} ({name} {i}).")
+            # On the port and the flag lines, worded like port less strongly than the audit's finding.
+            spanning = review_finding(
+                "DOCS_MATCH_CODE",
+                5,
+                f"The launch command shows port 8000 for the server ({name} {i}).",
+            ).model_copy(update={"line_end": 12})
+            if i >= 2:
+                findings[i] = [port]
+            elif name in asked_runs:
+                findings[i] = [AUDIT_ON_PORT, spanning]
+            elif "c1" in asked_runs:
+                findings[i] = [AUDIT_ON_PORT]
+            else:
+                # A repeat of the audit's finding on line 5 alone, never asked.
+                findings[i] = [AUDIT_ON_PORT, port]
+        write_findings_run(tmp_path, name, prompt, findings)
+
+    scored = [views_of(tmp_path, name, f"{name}-views") for name in RUNS]
+    saved = gate_of(tmp_path, scored)
+    questions = [question for directory in scored for question in asked(directory)]
+    rescored = []
+    for name in RUNS:
+        assert (
+            main(
+                [
+                    "rescore",
+                    "--cases",
+                    str(tmp_path / "replay_cases"),
+                    "--run",
+                    str(tmp_path / name),
+                    "--scoring",
+                    "evidence-v2",
+                    "--output-directory",
+                    str(tmp_path / f"{name}-rescored"),
+                ]
+            )
+            == 0
+        )
+        rescored += json.loads(
+            (tmp_path / f"{name}-rescored" / "undecided.json").read_text("utf-8")
+        )
+
+    assert (saved["verdict"], saved["reasons"]) == (
+        "needs_human",
+        [waiting_reason(*waiting)],
+    )
+    # model_only asks the questions rescore asks about these model findings, nothing else.
+    assert [
+        {key: value for key, value in q.items() if key != "pending_kind"}
+        for q in questions
+    ] == rescored
+    assert {q["pending_kind"] for q in questions} == {"legacy_undecided"}
+    answers = answer_all(questions, "none", tmp_path / "answers.json")
+    decided = gate_of(
+        tmp_path,
+        [
+            views_of(
+                tmp_path, name, f"{name}-decided", "--match-decisions", str(answers)
+            )
+            for name in RUNS
+        ],
+    )
+    assert (decided["verdict"], decided["reasons"]) == answered
+    assert decided["pending_adjudication"] == {"baseline": 0, "candidate": 0}
