@@ -48,6 +48,7 @@ type Features struct {
 	TaskAsk    bool      `json:"taskAsk"`
 	TaskBackup bool      `json:"taskBackup,omitempty"`
 	TaskModel  TaskModel `json:"taskModel,omitzero"`
+	SGLive     SGLive    `json:"sglive,omitzero"`
 	// TaskTold: the user was told what a task may do, and that what it
 	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
 	// existing consent field independent of the approval preference.
