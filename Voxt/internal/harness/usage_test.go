@@ -168,3 +168,21 @@ func TestUnchangedBrowserSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectRetries(t *testing.T) {
+	s := New(Config{})
+	step := Step{sessionID: "main", Tool: "cordis_inspect", Failed: true}
+	for i := range 6 {
+		step.Input = fmt.Sprintf(`{"name":"guess%d"}`, i)
+		step.Failed = i != 2
+		child := step
+		child.sessionID = "child"
+		child.Failed = !step.Failed
+		if s.repeatedRead(child, "other agent") {
+			t.Fatal("combined independent agents")
+		}
+		if s.repeatedRead(step, fmt.Sprintf("result %d", i)) != (i == 5) {
+			t.Fatalf("unexpected stop decision at step %d", i)
+		}
+	}
+}

@@ -81,6 +81,11 @@ type observation struct {
 // Ignore changing descriptions. Only a read or an explicit failure provides
 // evidence of no progress. A successful click by itself proves neither.
 func (s *Session) repeatedRead(step Step, text string) bool {
+	// An inspector guessing parameters produces a different error each
+	// time. Count failed attempts together until a tool makes progress.
+	if step.Tool == "cordis_inspect" && step.Failed {
+		return s.observe(step.sessionID, observation{failed: true}, false)
+	}
 	var args struct{ Action, URL, App, Element, Label, Value string }
 	if (step.Tool != "voxt_browser" && step.Tool != "voxt_computer") ||
 		json.Unmarshal([]byte(step.Input), &args) != nil || args.Action == "" ||
@@ -90,13 +95,18 @@ func (s *Session) repeatedRead(step Step, text string) bool {
 	}
 	input, _ := json.Marshal([]string{step.Tool, args.Action, args.URL, args.App, args.Element, args.Label, args.Value}) // strings only
 	current := observation{input: sha256.Sum256(input), result: sha256.Sum256([]byte(text)), read: args.Action == "read", failed: step.Failed}
+	unchanged := step.Tool == "voxt_browser" && current.read && !current.failed && text == "Page unchanged. Use the previous snapshot or stop."
+	return s.observe(step.sessionID, current, unchanged)
+}
+
+func (s *Session) observe(sessionID string, current observation, unchanged bool) bool {
 	if s.reads == nil {
 		s.reads = make(map[string][]observation)
 	}
-	history := s.reads[step.sessionID]
+	history := s.reads[sessionID]
 	// The browser can omit the body for consecutive identical snapshots.
 	// Treat that response as identical to the immediately preceding read.
-	if step.Tool == "voxt_browser" && current.read && !current.failed && text == "Page unchanged. Use the previous snapshot or stop." && len(history) > 0 {
+	if unchanged && len(history) > 0 {
 		prev := history[len(history)-1]
 		if prev.input == current.input && !prev.failed {
 			current.result = prev.result
@@ -106,7 +116,7 @@ func (s *Session) repeatedRead(step Step, text string) bool {
 		history = history[1:]
 	}
 	history = append(history, current)
-	s.reads[step.sessionID] = history
+	s.reads[sessionID] = history
 	n := len(history)
 	if n >= 3 && (current.read || current.failed) && current == history[n-2] && current == history[n-3] {
 		return true

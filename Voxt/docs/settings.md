@@ -265,7 +265,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 
 ### Task permissions
 
-Harness keeps its workspace sandbox and limited environment in every mode. It can read files, use the network and change files in the task and temporary folders without asking. The preset controls additional file requests from the main task. It does not answer questions or approve screen actions, commands, patches, plugins or requests from subagents. An approved command runs in full.
+Harness keeps its workspace sandbox and limited environment in every mode. It can read files in the task folder, use the network and change files in the task and temporary folders without asking. On Mac, the built-in read tool needs separate one-time permission for an ordinary file outside the task folder. Protected locations such as standard Chrome profiles, browser caches and Keychains are blocked in every preset. The preset controls additional file requests from the main task. It does not answer questions or approve screen actions, commands, patches, plugins or requests from subagents. On Mac, command reads of other user folders, temporary folders and external volumes are restricted even after approval.
 
 - **Ask before changes** asks for each change outside those folders. **Allow once** covers a single call. **This file for this turn** allows the same operation on this exact document until the turn ends. **This folder for this turn** also covers other eligible text documents directly in that folder, including overwrites. This choice is unavailable at the root of your home folder. It never covers subfolders or commands.
 - **Ask before overwrites** also permits creating eligible documents. Overwrites and edits still need approval.
@@ -281,9 +281,9 @@ Voxt saves previous versions for built-in edits and writes in the backed-up fold
 
 **Task usage** in Details shows the current turn and the conversation total reported by DeepSeek Harness. Subagent tokens are already included. Voxt requests a stop at 100,000 reported tokens in a turn, or earlier on a tool call if another response the size of the last one would exceed that amount. If usage is missing, 25 unmetered responses also trigger a stop. Requests already underway can exceed the threshold. This is not a billing limit. Continuing a stopped task starts a fresh turn with a new budget. Additional instructions while the task is running share the same budget.
 
-Voxt also stops a turn after three identical browser or Mac reads with unchanged results, or three repeats of a two-step cycle that contains an unchanged read. Check the page or give new instructions before continuing.
+Voxt also stops a turn after three identical browser or Mac reads with unchanged results, or three repeats of a two-step cycle that contains an unchanged read. Three consecutive failed cordis_inspect calls by the same agent also stop the turn, even when the arguments change.
 
-**Run file** is available for executable UTF-8 scripts up to 256 KiB with a shebang. Review the first six lines (up to 400 characters) and inspect the full script in Finder before confirming. Voxt runs a temporary copy with your account permissions and the original working directory. Scripts that locate files relative to their own path may behave differently. Use **Stop program** to cancel. Voxt stops the process group after five minutes, on the next turn, on task deletion or on quit. A process that deliberately detaches may survive. Binary executables can only be revealed in Finder.
+The changed files list offers **Show in Finder** for executables, .command scripts and links. Voxt does not launch these files from the list.
 
 Use **Show previous versions** on the task card to find copies in `harness/home/Versions/<session>`. Copy a version to a new name to keep later edits. Versions survive task deletion. Find them in **Settings → Tasks → Show backups → File versions**. Each file is limited to 256 MiB and all versions together to 1 GiB, separate from the ZIP limit. Move older copies out to free space.
 

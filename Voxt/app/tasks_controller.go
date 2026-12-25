@@ -90,15 +90,12 @@ type taskItem struct {
 	pathChecks  map[string]*taskPathCheck
 	// before is the folder as the last turn began, nil when it was not
 	// looked at, and files what that turn changed there (tasks_files.go).
-	noDiff       bool // a completed comparison found no changes for this turn
-	before       *taskFolderScan
-	files        []foldersnap.Change
-	executables  map[string]*taskExecutable
-	launching    *taskExecutable
-	cancelLaunch context.CancelFunc
-	launchDone   chan struct{}
-	undo         taskUndo
-	services     *taskServices
+	noDiff     bool // a completed comparison found no changes for this turn
+	before     *taskFolderScan
+	files      []foldersnap.Change
+	finderOnly map[string]bool
+	undo       taskUndo
+	services   *taskServices
 }
 
 // taskTurn is an earlier turn: what the user said, and the answer.
@@ -518,7 +515,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, Executables: item.executables, Launching: item.launching, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
+	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, FinderOnly: item.finderOnly, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
@@ -554,13 +551,6 @@ func (a *app) closeTasks() {
 	}
 	save := a.savingTasks()
 	var ending sync.WaitGroup
-	for _, item := range a.tasks.items {
-		if item.cancelLaunch != nil {
-			item.cancelLaunch()
-			done := item.launchDone
-			ending.Go(func() { <-done })
-		}
-	}
 	if setup := a.tasks.setup; setup.cancel != nil {
 		setup.cancel()
 		if setup.finished != nil {

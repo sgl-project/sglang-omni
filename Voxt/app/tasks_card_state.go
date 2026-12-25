@@ -81,8 +81,7 @@ type taskViewState struct {
 	UndoMessage    string              `json:"undoMessage,omitempty"`
 	SavedFile      string              `json:"savedFile,omitempty"`
 	HasVersions    bool                `json:"hasVersions,omitempty"`
-	executables    map[string]*taskExecutable
-	launching      *taskExecutable
+	finderOnly     map[string]bool
 	Files          []foldersnap.Change    `json:"files"`
 	Services       []taskServiceViewState `json:"services"`
 	StoppingPID    int                    `json:"stopping_pid"`
@@ -122,8 +121,7 @@ type taskStateInput struct {
 	Paused               bool // it waits while the user speaks or writes (tasks_sglive.go)
 	NoRepeat             bool // its words must not go out again by themselves (tasks_sglive_screen.go)
 	Reports              bool // the answer only says what it did to files
-	Executables          map[string]*taskExecutable
-	Launching            *taskExecutable
+	FinderOnly           map[string]bool
 	Files                []foldersnap.Change
 	Undo                 taskUndo
 	Services             *taskServices
@@ -176,7 +174,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 		case harness.ReasonBudget:
 			task.Note = translator.T("Stopped to limit model usage. Continue to start a new token budget for this task.")
 		case harness.ReasonRepeated:
-			task.Note = translator.T("Stopped after repeated tool results showed no change. Check the page or give new instructions before continuing.")
+			task.Note = translator.T("Stopped after repeated attempts made no progress. Check the last step before continuing.")
 		}
 	}
 	if s.State == taskInterrupted {
@@ -218,7 +216,7 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 				task.documents[path] = true
 			}
 		}
-		task.executables, task.launching = in.Executables, in.Launching
+		task.finderOnly = in.FinderOnly
 		task.Undo, task.UndoMessage, task.SavedFile = in.Undo.files, in.Undo.message, in.Undo.saved
 		task.HasVersions = s.HasVersions
 		if services := in.Services; services != nil {

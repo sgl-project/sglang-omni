@@ -13,8 +13,6 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 	k := tok(c.Theme())
 	if len(task.Files) > 0 {
 		group := ui.Column(c.Key("files")).Gap(2)
-		pending := ui.Local(group, "run", func() *taskExecutable { return nil })
-		reveal := ui.Local(group, "reveal", func() bool { return false })
 		group.Children(func() {
 			n := len(task.Files)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -37,9 +35,9 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 					row.Background(k.Text3.Alpha(0.14))
 				}
 				path := cmp.Or(file.To, file.Path)
-				target := task.executables[path]
+				canOpen := file.Kind != "deleted" && !task.finderOnly[path]
 
-				video := file.Kind != "deleted" && target == nil && task.videos[path] != ""
+				video := canOpen && task.videos[path] != ""
 				if video {
 					row.Radius(12).Padding(9).Border(1, k.Line).Background(k.Subtle).Gap(10).AlignItems(ui.Center)
 				}
@@ -76,37 +74,22 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 							name += " → " + file.To
 						}
 						ui.Text(c, name).FontSize(12.5).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-						if target != nil && task.launching == target {
-							ui.Text(c, i18n.T("Program running…")).FontSize(11)
-							if ui.Button(c.Key("stop-program"), i18n.T("Stop program")).Clicked() {
-								actions.stopTaskFile(task.ID)
-							}
-						}
-						if target != nil && target.script != "" && task.launching == nil && iconButtonSized(c.Key("play"), icons.Play, i18n.T("Run file"), 26, 15).Clicked() {
-							*pending = target
-							*reveal = true
-						}
 						ui.Text(c, taskFileKind(file.Kind)).FontSize(11).TextColor(k.Text2).Padding(1, 6).Radius(5).Background(k.Text3.Alpha(0.14)).Shrink(0)
 					})
 				})
 				deleted := file.Kind == "deleted"
-				if !deleted && target == nil && !task.documents[path] {
+				if canOpen && !task.documents[path] {
 					row.Tooltip(i18n.T("Double-click to open"))
 					if row.DoubleClicked() || row.Shortcut(ui.Cmd, ui.KeyO) {
 						actions.openTaskFile(task.ID, path)
 					}
 				}
-				if task.documents[path] && target == nil && (row.Clicked() || row.Shortcut(ui.Cmd, ui.KeyO)) {
+				if canOpen && task.documents[path] && (row.Clicked() || row.Shortcut(ui.Cmd, ui.KeyO)) {
 					actions.openTaskFile(task.ID, path)
 				}
 				row.ContextMenu(func(m *ui.Menu) {
 					if !deleted {
-						if target != nil {
-							if target.script != "" && task.launching == nil && m.Item(i18n.T("Run file")).Chosen() {
-								*pending = target
-								*reveal = true
-							}
-						} else if m.Item(i18n.T("Open")).Chosen() {
+						if canOpen && m.Item(i18n.T("Open")).Chosen() {
 							actions.openTaskFile(task.ID, path)
 						}
 						if m.Item(i18n.T("Show in Finder")).Chosen() {
@@ -121,25 +104,6 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 						actions.copyTaskFilePath(task.ID, path, true)
 					}
 				})
-				if target != nil && *pending == target && task.launching != target {
-					ui.Text(c, i18n.T("Run %s with your account’s permissions?", target.display)).FontSize(13)
-					ui.Text(c, i18n.T("The task changed this script. It can access files outside the task folder. Stops after 5 minutes.")).FontSize(12)
-					ui.Text(c, target.script).FontSize(12)
-					buttons := ui.Row(c.Key(path)).Gap(8)
-					if *reveal {
-						buttons.ScrollIntoView()
-						*reveal = false
-					}
-					buttons.Children(func() {
-						if ui.Button(c.Key("cancel"), i18n.T("Cancel")).Clicked() {
-							*pending = nil
-						}
-						if primaryButton(c.Key("run"), i18n.T("Run now")).Clicked() {
-							*pending = nil
-							actions.runTaskFile(task.ID, path, target)
-						}
-					})
-				}
 			}
 		})
 	}

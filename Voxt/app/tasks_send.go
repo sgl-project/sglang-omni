@@ -131,7 +131,6 @@ func (a *app) sendTask() {
 // conversation first, with the key and the settings of now. own: Voxt wrote
 // the words, not the user.
 func (a *app) sayToTask(item *taskItem, words, context string, own bool) {
-	a.stopTaskFile(item.id)
 	if a.quitting || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
