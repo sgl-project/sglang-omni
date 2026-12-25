@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 
@@ -85,15 +86,19 @@ func TestTopBarWayBack(t *testing.T) {
 	back("Meetings", "/meetings")
 	none("/meetings")
 	// The keys go both ways, and read the meeting again.
-	tt.Key(ui.Cmd, ui.KeyBracketRight)
+	mods, backKey, forwardKey := ui.Alt, ui.KeyLeft, ui.KeyRight
+	if runtime.GOOS == "darwin" {
+		mods, backKey, forwardKey = ui.Cmd, ui.KeyBracketLeft, ui.KeyBracketRight
+	}
+	tt.Key(mods, forwardKey)
 	frames(tt)
 	if a.router.Path() != "/meetings/m2" || a.mv.detail == nil || a.mv.detail.id != "m2" {
-		t.Fatalf("⌘]: %s, %+v", a.router.Path(), a.mv.detail)
+		t.Fatalf("forward: %s, %+v", a.router.Path(), a.mv.detail)
 	}
-	tt.Key(ui.Cmd, ui.KeyBracketLeft)
+	tt.Key(mods, backKey)
 	frames(tt)
 	if a.router.Path() != "/meetings" || a.mv.detail != nil {
-		t.Fatalf("⌘[: %s, %+v", a.router.Path(), a.mv.detail)
+		t.Fatalf("back: %s, %+v", a.router.Path(), a.mv.detail)
 	}
 	a.navigate("/logs")
 	back("Meetings", "/meetings")
