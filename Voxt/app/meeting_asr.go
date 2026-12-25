@@ -171,7 +171,7 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 	prompt := session.SpeechContext(a.prefs, i18n.Locale(), info.ID, hints)
 	// The pieces dictation cuts a long recording into, with the same rows.
 	pieces := session.PieceTuning(a.prefs.Tuning.ASR)
-	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, Spoken: meetingSpoken(terms), StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, PieceTuning: pieces}}
+	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, Spoken: meetingSpoken(terms), StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, NoPauseFinal: true, PieceTuning: pieces}}
 	if pc, ok := p.(asr.PieceCutter); ok {
 		if policy, ok := pc.Pieces(pieces); ok {
 			ta.Pieces = policy

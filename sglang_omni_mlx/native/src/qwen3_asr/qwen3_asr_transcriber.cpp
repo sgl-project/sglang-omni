@@ -165,14 +165,8 @@ void Qwen3ASRTranscriber::WarmKernels() const {
   // Note (Jiaxin Deng): the draft is quantized on load, often to other bits
   // than the model (0.6B: 4 vs 8): its matmuls and gathers compile apart.
   if (draft_bits_ != 0) {
-    const int group = omni_common::kDraftQuantizationGroupSize;
-    const std::vector<mx::array> weight = mx::quantize(
-        mx::zeros({256, 4 * group}, mx::bfloat16), group, draft_bits_);
-    for (int rows : {12, 24, 48}) {
-      mx::eval(mx::quantized_matmul(mx::zeros({rows, 4 * group}, mx::bfloat16),
-                                    weight[0], weight[1], weight[2], true,
-                                    group, draft_bits_));
-    }
+    omni_common::WarmQuantizedMatmul(omni_common::kDraftQuantizationGroupSize,
+                                     draft_bits_);
     const mx::array index = mx::array({0, 1}, mx::uint32);
     for (mx::Dtype dtype : {mx::bfloat16, mx::int64, mx::uint32}) {
       mx::eval(mx::take(mx::zeros({2, 4}, dtype), index, 0));

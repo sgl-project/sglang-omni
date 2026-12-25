@@ -338,7 +338,36 @@ func TestMossDiarize(t *testing.T) {
 		t.Fatalf("segments %+v", res.Segments)
 	}
 	finals := f.records("final")
-	if len(finals) != 1 || finals[0].Samples != 65*16000 || finals[0].Fields["prompt"] != "the instruction Hotwords: Zephyria" || finals[0].Fields["language"] != "en" {
+	if len(finals) != 1 || finals[0].Samples != 65*16000 || finals[0].Fields["prompt"] != "the instruction Hotwords: Zephyria" || finals[0].Fields["independent_chunks"] != "" || finals[0].Fields["language"] != "en" {
+		t.Errorf("finals %+v", finals)
+	}
+}
+
+// TestMossFinalIsOneRequest: MOSS's Final sends a long recording whole,
+// for the server to cut at its pauses and decode the chunks together.
+func TestMossFinalIsOneRequest(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, withServers(t, "moss_transcribe_diarize_server"))
+	a := f.asr(t, ASRMoss)
+	if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(150*time.Second, 0.3), Format: "pcm"}); err != nil {
+		t.Fatal(err)
+	}
+	if finals := f.records("final"); len(finals) != 1 || finals[0].Samples != 150*16000 || finals[0].Fields["independent_chunks"] != "true" {
+		t.Errorf("finals %+v", finals)
+	}
+}
+
+// TestMossLongAudioPrompt: past the 30 s MOSS encodes at once, where it
+// translates when asked for plain text, a Final has its default prompt.
+func TestMossLongAudioPrompt(t *testing.T) {
+	f := newFake(t, omnitest.Opts{}, withServers(t, "moss_transcribe_diarize_server"))
+	a := f.asr(t, ASRMoss)
+	for _, audio := range []time.Duration{30 * time.Second, 30*time.Second + 20*time.Millisecond} {
+		if _, err := a.Transcribe(context.Background(), asr.FileRequest{Audio: tone(audio, 0.3), Format: "pcm", Hints: []string{"Zephyria"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finals := f.records("final")
+	if len(finals) != 2 || finals[0].Fields["prompt"] != mossPlain+" Hotwords: Zephyria" || finals[1].Fields["prompt"] != mossDiarizePrompt+" Hotwords: Zephyria" {
 		t.Errorf("finals %+v", finals)
 	}
 }

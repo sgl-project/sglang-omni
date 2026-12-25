@@ -279,20 +279,18 @@ mx::array LogMel(const std::vector<float> &samples,
 }
 
 mx::array WhisperWindowFeatures(const float *samples, int sample_count,
-                                int mel_bin_count) {
+                                int mel_bin_count, int window_sample_count) {
   // Note (Dayuxiaoshui): the reference pads before the floor, so the floor
   // covers the padded tail too.
-  std::vector<float> window_samples(kWhisperWindowSampleCount, 0.0f);
-  std::copy(samples,
-            samples + std::min(sample_count, kWhisperWindowSampleCount),
+  std::vector<float> window_samples(window_sample_count, 0.0f);
+  std::copy(samples, samples + std::min(sample_count, window_sample_count),
             window_samples.begin());
-  const mx::array audio(window_samples.data(), {kWhisperWindowSampleCount},
+  const mx::array audio(window_samples.data(), {window_sample_count},
                         mx::float32);
   constexpr int padding = kFftSize / 2;
   const mx::array head = mx::slice(audio, {padding}, {0}, {-1});
-  const mx::array tail =
-      mx::slice(audio, {kWhisperWindowSampleCount - 2},
-                {kWhisperWindowSampleCount - padding - 2}, {-1});
+  const mx::array tail = mx::slice(audio, {window_sample_count - 2},
+                                   {window_sample_count - padding - 2}, {-1});
   const mx::array padded = mx::concatenate({head, audio, tail});
   const int frame_count = 1 + (padded.shape(0) - kFftSize) / kHopLength;
   const mx::array frames =

@@ -3,7 +3,8 @@
 // prints one JSON line each, for parity checks against Voxt's Swift backend.
 //
 //   moss_transcribe --model-path DIR [--prompt TEXT] [--max-new-tokens N]
-//     [--stop-at-end-of-text] [--stop-on-token-loop] a.wav...
+//     [--stop-at-end-of-text] [--stop-on-token-loop] [--independent-chunks]
+//     a.wav...
 //
 // --full-precision loads the weights as stored, without load-time
 // quantization.
@@ -54,6 +55,8 @@ int main(int argc, char **argv) {
       options.stop_at_end_of_text = true;
     } else if (argument == "--stop-on-token-loop") {
       options.stop_on_token_loop = true;
+    } else if (argument == "--independent-chunks") {
+      options.independent_chunks = true;
     } else if (argument.rfind("--", 0) == 0) {
       std::cerr << argv[0] << ": unknown option " << argument << "\n";
       return 2;

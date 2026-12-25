@@ -77,8 +77,9 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	args = append(args, spec.launchArgs(cacheLimit)...)
 	if draft != "" {
 		args = append(args, "--draft-model-path", shortPath(draft))
-		if spec.Kind == kindQwen3ASR {
-			// Qwen3-ASR's 8-bit drafts matched bf16 on the eval set (#3874).
+		if spec.Kind == kindQwen3ASR || spec.Kind == kindMoss {
+			// Qwen3-ASR's 8-bit drafts matched bf16 on the eval set (#3874);
+			// MOSS's gives the same text on it and on long recordings.
 			args = append(args, "--draft-bits", "8")
 		}
 	}
