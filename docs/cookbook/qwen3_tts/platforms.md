@@ -30,6 +30,8 @@ The 0.6B and 1.7B files intentionally have separate `mem_fraction_static` starti
 
 ## Apple Silicon (Native MLX)
 
+The Python pipeline does not run Qwen3-TTS on Apple Silicon (Torch/MPS) and rejects it at startup. On a Mac, use the native MLX `qwen3_tts_server` described below.
+
 `qwen3_tts_server` from the native MLX runtime (`sglang_omni_mlx/native`) serves the CustomVoice `/v1/audio/speech` API on an Apple Silicon Mac, from the bf16 [`mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16`](https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16) checkpoint, as one C++ process without CUDA, PyTorch or Python.
 
 ```bash
