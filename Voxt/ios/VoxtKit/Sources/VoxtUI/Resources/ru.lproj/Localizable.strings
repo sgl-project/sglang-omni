@@ -1073,6 +1073,7 @@
 "Unsupported language model API: %@" = "Неподдерживаемый API языковой модели: %@";
 "Up to date" = "Установлена последняя версия";
 "Update available" = "Доступно обновление";
+"Update required" = "Требуется обновление";
 "Update cloud doc" = "Обновить облачный документ";
 "Update in TestFlight" = "Обновить в TestFlight";
 "Update now" = "Обновить сейчас";

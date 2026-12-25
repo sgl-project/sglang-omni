@@ -54,6 +54,9 @@ public struct RootView: View {
     }
 
     private var activeRootSheet: RootModalSheet? {
+        if model.isAppUpdateMandatory, let release = model.availableAppUpdate {
+            return .appUpdate(release)
+        }
         if let library = model.pendingLibrary {
             return .libraryImport(library, model.pendingLibraryFilename)
         }
@@ -75,7 +78,9 @@ public struct RootView: View {
                 case .libraryImport:
                     model.cancelLibrary()
                 case .appUpdate:
-                    model.showAppUpdateSheet = false
+                    if !model.isAppUpdateMandatory {
+                        model.showAppUpdateSheet = false
+                    }
                 case .featureOnboarding:
                     model.dismissFeatureOnboarding(markShownAsSeen: true)
                 case nil:

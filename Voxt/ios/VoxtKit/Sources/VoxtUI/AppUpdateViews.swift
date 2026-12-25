@@ -38,21 +38,23 @@ struct AppUpdateHomeCard: View {
 
                         Spacer(minLength: 0)
 
-                        Button {
-                            VoxtHaptics.lightImpact()
-                            withAnimation(VoxtMotion.snappy) {
-                                model.dismissAppUpdateBanner()
+                        if !model.isAppUpdateMandatory {
+                            Button {
+                                VoxtHaptics.lightImpact()
+                                withAnimation(VoxtMotion.snappy) {
+                                    model.dismissAppUpdateBanner()
+                                }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(theme.colors.textSecondary.color)
+                                    .frame(width: 26, height: 26)
+                                    .contentShape(Circle())
                             }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                                .frame(width: 26, height: 26)
-                                .contentShape(Circle())
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L("Dismiss"))
+                            .accessibilityIdentifier("update.banner.dismiss")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(L("Dismiss"))
-                        .accessibilityIdentifier("update.banner.dismiss")
                     }
 
                     if !summary.isEmpty {
@@ -107,7 +109,7 @@ struct AppUpdateDetailsSheet: View {
         VStack(alignment: .leading, spacing: VoxtSpacing.sp4) {
             HStack(alignment: .top, spacing: VoxtSpacing.sp2) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(L("Update available"))
+                    Text(model.isAppUpdateMandatory ? L("Update required") : L("Update available"))
                         .font(.system(size: 21, weight: .bold))
                         .foregroundStyle(theme.colors.textPrimary.color)
                     Text(verbatim: release.versionDisplay)
@@ -188,14 +190,16 @@ struct AppUpdateDetailsSheet: View {
                 .buttonStyle(.voxt(.primary, size: .large))
                 .accessibilityIdentifier("update.sheet.open")
 
-                Button(L("Later")) {
-                    VoxtHaptics.lightImpact()
-                    model.dismissAppUpdateBanner()
-                    dismiss()
+                if !model.isAppUpdateMandatory {
+                    Button(L("Later")) {
+                        VoxtHaptics.lightImpact()
+                        model.dismissAppUpdateBanner()
+                        dismiss()
+                    }
+                    .buttonStyle(.voxt(.ghost, size: .regular))
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("update.sheet.later")
                 }
-                .buttonStyle(.voxt(.ghost, size: .regular))
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("update.sheet.later")
             }
         }
         .padding(.horizontal, VoxtSpacing.sp5)
@@ -203,7 +207,8 @@ struct AppUpdateDetailsSheet: View {
         .padding(.bottom, VoxtSpacing.sp4)
         .background(theme.colors.canvas.color.ignoresSafeArea())
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .presentationDragIndicator(model.isAppUpdateMandatory ? .hidden : .visible)
+        .interactiveDismissDisabled(model.isAppUpdateMandatory)
     }
 }
 

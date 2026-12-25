@@ -469,7 +469,13 @@ public final class AppModel: ObservableObject {
         self.syncProvider = syncProvider
         self.defaults = defaults
         let persistedCheckedAt = defaults.object(forKey: AppUpdateChecker.lastCheckedDefaultsKey) as? Date
-        self.updateChecker = updateChecker ?? AppUpdateChecker(lastCheckedAt: persistedCheckedAt)
+        let persistedFailures = defaults.integer(forKey: AppUpdateChecker.failureCountDefaultsKey)
+        let persistedNextRetry = defaults.object(forKey: AppUpdateChecker.nextAutoRetryDefaultsKey) as? Date
+        self.updateChecker = updateChecker ?? AppUpdateChecker(
+            lastCheckedAt: persistedCheckedAt,
+            consecutiveFailures: persistedFailures,
+            nextAllowedAutoAttemptAt: persistedNextRetry
+        )
         self.updateHintStore = channel.map(AppUpdateHintStore.forChannel) ?? AppUpdateHintStore.shared()
         self.syncStatus = syncProvider == nil ? .localOnly : .idle(lastSynced: nil)
         let mdmProfile = VoxtProvisioningProfile.fromManagedDefaults(defaults)
@@ -3856,24 +3862,49 @@ public final class AppModel: ObservableObject {
         appUpdateState.availability?.channel
     }
 
+    /// True when the remote update feed requires updating past `minSupportedBuild`.
+    public var isAppUpdateMandatory: Bool {
+        appUpdateState.availability?.isMandatory == true
+    }
+
     /// True when the non-intrusive Voice home update card should be shown.
     /// Never interrupts active recording or transcribing.
     public var shouldShowUpdateBanner: Bool {
         session.state == .idle && (appUpdateState.availability?.shouldShowBanner == true)
     }
 
+    private func persistUpdateBackoff() async {
+        let snapshot = await updateChecker.backoffSnapshot()
+        if snapshot.consecutiveFailures > 0 {
+            defaults.set(snapshot.consecutiveFailures, forKey: AppUpdateChecker.failureCountDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: AppUpdateChecker.failureCountDefaultsKey)
+        }
+        if let nextRetry = snapshot.nextAllowedAutoAttemptAt {
+            defaults.set(nextRetry, forKey: AppUpdateChecker.nextAutoRetryDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: AppUpdateChecker.nextAutoRetryDefaultsKey)
+        }
+    }
+
     /// Throttled silent update check triggered when the Main App enters foreground.
-    /// Offline or transient network failures are ignored silently.
+    /// Offline or transient network failures are ignored silently with exponential backoff.
     public func checkForAppUpdatesIfNeeded(now: Date = Date()) async {
-        guard AppReleasePolicy.allowsExternalUpdateFeed else { return }
+        guard AppReleasePolicy.allowsExternalUpdateFeed, session.state == .idle else { return }
         let dismissed = defaults.object(forKey: AppUpdateChecker.dismissedBuildDefaultsKey) as? Int
         let result = await updateChecker.check(manual: false, now: now, dismissedBuild: dismissed)
         switch result {
         case .checked(let availability, let checkedAt):
             defaults.set(checkedAt, forKey: AppUpdateChecker.lastCheckedDefaultsKey)
+            await persistUpdateBackoff()
             syncUpdateHintStore(availability: availability, checkedAt: checkedAt)
             appUpdateState = result
-        case .idle, .checking, .failed:
+            if availability.isMandatory {
+                showAppUpdateSheet = true
+            }
+        case .failed:
+            await persistUpdateBackoff()
+        case .idle, .checking:
             break
         }
     }
@@ -3887,6 +3918,7 @@ public final class AppModel: ObservableObject {
         appUpdateState = result
         if case .checked(let availability, let checkedAt) = result {
             defaults.set(checkedAt, forKey: AppUpdateChecker.lastCheckedDefaultsKey)
+            await persistUpdateBackoff()
             syncUpdateHintStore(availability: availability, checkedAt: checkedAt)
             if presentSheetIfAvailable && availability.availableRelease != nil {
                 showAppUpdateSheet = true
@@ -3896,6 +3928,10 @@ public final class AppModel: ObservableObject {
 
     /// Snoozes the Home update card for the currently offered build number until a newer build ships.
     public func dismissAppUpdateBanner() {
+        guard !isAppUpdateMandatory else {
+            showAppUpdateSheet = true
+            return
+        }
         guard let build = availableAppUpdate?.latestBuild else {
             showAppUpdateSheet = false
             return

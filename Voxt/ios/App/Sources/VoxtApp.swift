@@ -71,7 +71,7 @@ struct VoxtApp: App {
             if phase == .active {
                 model.noteScenePhaseActive()
                 Task { await model.cameToForeground() } // the keyboard then works in other apps
-                Task { await model.checkForAppUpdatesIfNeeded() }
+                Task(priority: .utility) { await model.checkForAppUpdatesIfNeeded() }
                 if model.pendingForegroundRecordFeature != nil {
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(80))

@@ -1073,6 +1073,7 @@
 "Unsupported language model API: %@" = "Nicht unterstützte Sprachmodell-API: %@";
 "Up to date" = "Auf dem neuesten Stand";
 "Update available" = "Update verfügbar";
+"Update required" = "Update erforderlich";
 "Update cloud doc" = "Cloud-Dokument aktualisieren";
 "Update in TestFlight" = "In TestFlight aktualisieren";
 "Update now" = "Jetzt aktualisieren";

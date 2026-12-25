@@ -1073,6 +1073,7 @@
 "Unsupported language model API: %@" = "未対応の言語モデル API：%@";
 "Up to date" = "最新です";
 "Update available" = "アップデートがあります";
+"Update required" = "アップデートが必要です";
 "Update cloud doc" = "クラウド文書を更新";
 "Update in TestFlight" = "TestFlight でアップデート";
 "Update now" = "今すぐアップデート";

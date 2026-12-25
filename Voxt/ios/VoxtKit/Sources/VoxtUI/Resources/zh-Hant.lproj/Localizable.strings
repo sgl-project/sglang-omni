@@ -1073,6 +1073,7 @@
 "Unsupported language model API: %@" = "暫不支援的語言模型介面：%@";
 "Up to date" = "已是最新版本";
 "Update available" = "有可用更新";
+"Update required" = "需要更新";
 "Update cloud doc" = "更新雲端文件";
 "Update in TestFlight" = "前往 TestFlight 更新";
 "Update now" = "立即更新";
