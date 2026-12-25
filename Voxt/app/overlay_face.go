@@ -146,8 +146,10 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 				thinkClicked = cardCapsule(c.Key("ov-think"), pill.ThinkingLabel, "", true)
 			}
 			if showTime {
-				ui.Box(c).Height(layout.RowH).Shrink(0).Center().Children(func() {
-					ui.Text(c, pill.ElapsedText).FontSize(12).Font("monospace").TextColor(ovText2(c)).SingleLine().Shrink(0)
+				timer := durationText(pill.ElapsedText)
+				width, _ := c.MeasureText(0, timer.span())
+				ui.Box(c).Size(width, layout.RowH).Shrink(0).Center().Children(func() {
+					ui.Text(c, pill.ElapsedText).FontSize(timer.size).Font(timer.font).TextColor(ovText2(c)).SingleLine().Shrink(0)
 				})
 			}
 			if pill.SceneText != "" {

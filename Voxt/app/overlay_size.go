@@ -42,7 +42,13 @@ func kindTitleText(title string) ovSized { return ovSized{title, 12, 500, 0, ""}
 
 func capsuleText(text string) ovSized { return ovSized{text, 11, 600, 0, ""} }
 
-func durationText(text string) ovSized { return ovSized{text: text, size: 12, font: "monospace"} }
+// A new measurement key falls back to an estimated width for one frame.
+// Reuse the monospaced clock's width across ticks, including 9:59 to 10:00.
+func durationText(text string) ovSized {
+	minutes, _, _ := strings.Cut(text, ":")
+	sample := strings.Repeat("0", max(2, len(minutes))) + ":00"
+	return ovSized{text: sample, size: 12, font: "monospace"}
+}
 
 // recordingPillRow is the width of the pill's row (working: the working
 // pill's): the icon, the feature's name, the waveform's or loader's slot,

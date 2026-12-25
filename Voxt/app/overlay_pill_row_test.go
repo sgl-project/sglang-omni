@@ -12,6 +12,22 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
+// A clock tick must not resize the window while the view measures new text.
+func TestRecordingPillKeepsWidthAcrossTicks(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines = true, false
+	start := time.Now()
+	snap(a, session.Snapshot{Kind: store.KindTranscribe, State: session.Recording, StartedAt: start, HeardAt: start})
+	renderOverlay(t, a)
+	for _, seconds := range []int{9, 10, 59, 60, 599, 600} {
+		a.refreshSessionOverlay(start.Add(time.Duration(seconds) * time.Second))
+		width, _, exact := a.overlaySize(ovRecording)
+		if width != a.ov.w || !exact {
+			t.Errorf("at %s: width %d, exact %v; want measured width %d", a.ov.projection.view.Pill.ElapsedText, width, exact, a.ov.w)
+		}
+	}
+}
+
 // TestPillRowKeepsItsWidthWhenWorking: when the recording turns to work,
 // the pill's row stays as wide as it was and centred, so its icon keeps
 // its place on the screen (the window is centred there) and the skip
