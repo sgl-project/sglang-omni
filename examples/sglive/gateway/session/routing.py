@@ -59,6 +59,8 @@ DICTATION_ROUTE_TIMEOUT_S = 3
 SPECULATE = settings.speculate
 # The words of Playwright and of the two desktop backends for a key they do not have.
 UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
+# The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
+REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 
 def error_code(error: Exception) -> str:
@@ -390,6 +392,11 @@ class Routing:
         separate = vision and VISION_URL != EXECUTOR_URL
 
         async def owned_emit(event: dict) -> None:
+            # A reply can end the task, be declined or only say something, without an action.
+            if vision and event["type"] in REPLY_EVENTS:
+                await self.model_answered("executor")
+            else:
+                pass
             if event["type"] == "assistant_message":
                 if executor.stopped.is_set() or not self.clients:
                     return
@@ -405,6 +412,10 @@ class Routing:
             await emit(event)
 
         async def ask(question: str) -> str:
+            if vision:
+                await self.model_answered("executor")
+            else:
+                pass
             return await self.ask_user(question, executor)
 
         executor = Executor(
@@ -507,6 +518,10 @@ class Routing:
                 text = await self.transcribe(utterance)
             else:
                 text = utterance
+            if isinstance(utterance, bytes):
+                await self.model_answered("asr")
+            else:
+                pass
             if text and self.pending is asyncio.current_task():
                 await self.route_utterance(
                     text,
@@ -707,22 +722,32 @@ class Routing:
                     **({"allow_progress": True} if progress is not None else {}),
                 )
                 draft = None
-                # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                if self.listen_ahead and progress is None:
-                    draft, route = await self.listen_ahead.route(text, routing)
+                try:
+                    # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
+                    if self.listen_ahead and progress is None:
+                        draft, route = await self.listen_ahead.route(text, routing)
+                    else:
+                        route = await routing
+                except ValueError:
+                    # A reply that cannot be read is a reply too.
+                    await self.model_answered("router")
+                    raise
+                # Note (Zihao Wang): sending models_ready or a transcript may block until the next utterance starts.
+                if (
+                    route["action"] == "progress"
+                    and self.pending is asyncio.current_task()
+                ):
+                    self.pending_audio = b""
                 else:
-                    route = await routing
+                    pass
+                # A request that came before warm-up ended is the first that the router answers.
+                await self.model_answered("router")
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
                 route_ms = (time.perf_counter() - started) * 1000
                 self.record("route_ms", route_ms)
                 if progress is not None:
-                    # Note (Zihao Wang): only the router knows whether a stalled transcript belongs to a progress question or an unfinished instruction.
-                    if route["action"] == "progress":
-                        self.pending_audio = b""
-                    else:
-                        pass
                     await self.broadcast(transcript)
                     if self.pending is not asyncio.current_task():
                         return
@@ -996,9 +1021,14 @@ class Routing:
                     EXECUTOR_REASONING,
                     is_dictation_mode=True,
                 )
-        except (httpx.HTTPError, ValueError, TimeoutError):
+        except (httpx.HTTPError, TimeoutError):
             # Without an answer the words are typed, as if they only mentioned dictation.
             return None
+        except ValueError:
+            # So are they after a reply that cannot be read, which is a reply too.
+            await self.model_answered("router")
+            return None
+        await self.model_answered("router")
         self.record("route_ms", (time.perf_counter() - started) * 1000)
         return route["text"] if route["action"] == "stop_dictation_mode" else None
 

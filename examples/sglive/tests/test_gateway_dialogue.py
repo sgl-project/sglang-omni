@@ -205,7 +205,7 @@ def test_listen_ahead_does_not_plan_a_progress_question(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("blocked", ["partial", "final", "reply"])
+@pytest.mark.parametrize("blocked", ["models_ready", "partial", "final", "reply"])
 def test_progress_reply_in_flight_is_not_transcribed_again(
     monkeypatch: pytest.MonkeyPatch, blocked: str
 ) -> None:
@@ -214,9 +214,12 @@ def test_progress_reply_in_flight_is_not_transcribed_again(
     async def run() -> None:
         async with progress_dialogue(monkeypatch) as (gateway, router):
             sending = asyncio.Event()
+            gateway.loading_models = ("router",)
 
             async def slow_send(event: dict[str, str | bool]) -> None:
-                if event["type"] == "user_text":
+                if event["type"] == "models_ready":
+                    stage = "models_ready"
+                elif event["type"] == "user_text":
                     stage = "partial" if event["partial"] else "final"
                 elif event.get("requested"):
                     stage = "reply"

@@ -46,6 +46,7 @@ from gateway.executor.requests import (
     executor_headers,
     line_body,
     screen_upload,
+    sse_lines,
     sse_payload,
     with_reasoning,
 )
@@ -299,7 +300,7 @@ class ModelCalls:
             ) as reply,
         ):
             reply.raise_for_status()
-            async for raw in reply.aiter_lines():
+            async for raw in sse_lines(reply):
                 payload = sse_payload(raw)
                 if not payload:
                     continue
@@ -720,7 +721,7 @@ class ModelCalls:
             ) as reply,
         ):
             reply.raise_for_status()
-            async for raw in reply.aiter_lines():
+            async for raw in sse_lines(reply):
                 for content in self.read_chunk(raw):
                     yield content
 
