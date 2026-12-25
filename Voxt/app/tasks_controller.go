@@ -401,23 +401,6 @@ func (a *app) stopTask(id string) {
 	}
 }
 
-// replyTask answers the request ask of task id, once. An error is a
-// request gone, which its snapshot tells.
-func (a *app) replyTask(id, ask string, allow bool) {
-	if item := a.task(id); item != nil && item.run != nil && (!allow || item.needsTaskReply(ask)) && item.run.Allow(ask, allow) == nil {
-		if !allow {
-			item.permissions.browser = ""
-		}
-		if check := item.pathChecks[ask]; check != nil {
-			check.answered = true
-			if !allow {
-				item.permissions.deny(check.step)
-			}
-		}
-		a.panelAnswered()
-	}
-}
-
 // taskAnswers are the answers so far to the request ask of task id, by
 // question: what was typed, or else the option that was chosen.
 func (a *app) taskAnswers(id, ask string, questions []harness.Question) map[string]string {

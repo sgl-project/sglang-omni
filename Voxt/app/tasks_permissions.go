@@ -1,6 +1,8 @@
 package main
 
 import (
+	"path/filepath"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -11,12 +13,30 @@ type taskPermissions struct {
 	mode            string
 	browser         string
 	browserAnswered string
-	grants          map[harness.FilePermission]bool
+	grants          map[documentGrant]bool
 	denied          map[string]bool
 }
 
+// Explicitly distinguish a grant for a file from one for its immediate
+// siblings. A directory named notes.txt must never match a file grant.
+type documentGrant struct {
+	file   harness.FilePermission
+	folder bool
+}
+
+func grantFor(file harness.FilePermission, folder bool) documentGrant {
+	if folder {
+		file.Path = filepath.Dir(file.Path)
+	}
+	return documentGrant{file, folder}
+}
+
 func (p taskPermissions) allows(file harness.FilePermission, create bool) bool {
-	return file.Path != "" && !p.denied[file.Path] && (p.grants[file] || p.mode == settings.TaskAll || p.mode == settings.TaskCritical && create)
+	if file.Path == "" || p.denied[file.Path] {
+		return false
+	}
+	return p.grants[grantFor(file, false)] || p.grants[grantFor(file, true)] ||
+		p.mode == settings.TaskAll || p.mode == settings.TaskCritical && create
 }
 
 func (p *taskPermissions) deny(step harness.Step) {
@@ -26,22 +46,33 @@ func (p *taskPermissions) deny(step harness.Step) {
 	p.denied[stepArgs(step).FilePath] = true
 }
 
-func (a *app) allowTaskFile(id, ask string) {
+func (a *app) allowTaskFile(id, ask string, folder bool) {
 	item := a.task(id)
 	if item == nil || item.run == nil || item.sglive || item.snap.State != harness.Asking {
 		return
 	}
 	check := item.pathChecks[ask]
-	if check == nil || check.answered || check.file.Path == "" || item.run.Allow(ask, true) != nil {
+	if check == nil || check.answered || check.file.Path == "" || folder && filepath.Dir(check.file.Path) == a.homeDir {
+		return
+	}
+	if item.run.Allow(ask, true) != nil {
 		return
 	}
 	check.answered = true
 	p := &item.permissions
 	if p.grants == nil {
-		p.grants = make(map[harness.FilePermission]bool)
+		p.grants = make(map[documentGrant]bool)
 	}
 	delete(p.denied, check.file.Path)
-	p.grants[check.file] = true
+	p.grants[grantFor(check.file, folder)] = true
+	// Parallel calls may have finished checking their paths before this
+	// decision. Recheck their targets before applying the new grant.
+	for id, pending := range item.pathChecks {
+		if !pending.answered && pending.ready && p.allows(pending.file, false) {
+			delete(item.pathChecks, id)
+		}
+	}
+	a.checkTaskPaths(item)
 	a.panelAnswered()
 }
 
@@ -82,4 +113,21 @@ func (a *app) allowTaskReads(id, ask string) {
 	item.permissions.browser = pending.BrowserOrigin
 	item.permissions.browserAnswered = ask
 	a.panelAnswered()
+}
+
+// replyTask answers the request ask of task id, once. An error is a
+// request gone, which its snapshot tells.
+func (a *app) replyTask(id, ask string, allow bool) {
+	if item := a.task(id); item != nil && item.run != nil && (!allow || item.needsTaskReply(ask)) && item.run.Allow(ask, allow) == nil {
+		if !allow {
+			item.permissions.browser = ""
+		}
+		if check := item.pathChecks[ask]; check != nil {
+			check.answered = true
+			if !allow {
+				item.permissions.deny(check.step)
+			}
+		}
+		a.panelAnswered()
+	}
 }

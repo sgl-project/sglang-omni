@@ -45,9 +45,9 @@ func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Feature
 		Problems: uitext.HotkeyProblemsFor(translator, f, hotkey.Task)[0], Folder: folder, Computer: f.TaskComputer, Backup: f.TaskBackup, Capsule: f.TaskCapsule,
 	}
 	state.Permissions = []settingsLanguageViewState{
-		{Code: settings.TaskAutomatic, Label: translator.T("Automatic")},
-		{Code: settings.TaskCritical, Label: translator.T("Ask only for critical actions")},
-		{Code: settings.TaskAll, Label: translator.T("Allow all")},
+		{Code: settings.TaskAutomatic, Label: translator.T("Ask before changes")},
+		{Code: settings.TaskCritical, Label: translator.T("Ask before overwrites")},
+		{Code: settings.TaskAll, Label: translator.T("Allow document changes")},
 	}
 	mode := settings.TaskMode(f.TaskPermission)
 	for _, option := range state.Permissions {

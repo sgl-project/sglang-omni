@@ -145,19 +145,19 @@
       ],
       "problems": null,
       "folder": "~/Voxt Tasks",
-      "permission": "Automatic",
+      "permission": "Ask before changes",
       "permissions": [
         {
           "code": "automatic",
-          "label": "Automatic"
+          "label": "Ask before changes"
         },
         {
           "code": "critical",
-          "label": "Ask only for critical actions"
+          "label": "Ask before overwrites"
         },
         {
           "code": "all",
-          "label": "Allow all"
+          "label": "Allow document changes"
         }
       ],
       "permission_note": "Ask before changes outside the task and temporary folders."

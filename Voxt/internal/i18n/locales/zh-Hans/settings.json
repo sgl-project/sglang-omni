@@ -1,9 +1,10 @@
 {
   "Change…": "更改…",
   "Set up DeepSeek Harness in Tasks. Choose a model in Settings → Tasks.": "在「任务」中安装 DeepSeek Harness，在「设置 → 任务」中选择模型。",
+  "Ask before changes": "每次更改前询问",
   "Task permissions": "任务权限",
-  "Ask only for critical actions": "仅关键操作询问",
-  "Allow all": "全部允许",
+  "Ask before overwrites": "覆盖已有文档前询问",
+  "Allow document changes": "允许更改文档",
   "Ask before overwriting existing documents.": "新建文档不询问，修改已有文档前先问。",
   "Create and overwrite ordinary documents without asking.": "新建和覆盖普通文档都不询问。",
   "Ask before changes outside the task and temporary folders.": "修改任务文件夹和临时文件夹以外的文件前先问。",

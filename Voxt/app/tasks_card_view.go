@@ -6,7 +6,6 @@ package main
 // theme's: the page's, or the panel's dark one.
 
 import (
-	"cmp"
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
@@ -456,44 +455,6 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 			if ask.Reason != "" && ask.Reason != ask.Sentence {
 				ui.Text(c.Key("reason"), ask.Reason).FontSize(12).TextColor(k.Text3).MaxLines(4).Ellipsis("…").Selectable()
 			}
-		}
-	})
-}
-
-// taskPermissionButtons are a request's Don't allow and Allow once. With
-// the keyboard ⌘⏎ allows and Esc refuses; Enter alone does nothing, so a
-// slip of the hand allows nothing.
-func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
-	ui.Row(c.Key("buttons-" + ask.ID)).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		if ask.Mail != nil {
-			ui.Text(c, i18n.T("Allowing sends immediately.")).FontSize(12).TextColor(tok(c.Theme()).Danger).MinWidth(0).Grow(1)
-		} else {
-			ui.Spacer(c)
-		}
-		strong := primaryButton
-		if ask.Warning != "" && ask.Mail == nil {
-			strong = recordButton // with no limits: the colour of what cannot be undone
-		}
-		if ask.ReadOrigin != "" && ui.Button(c.Key("allow-reads"), i18n.T("Allow reads for this turn")).Clicked() {
-			actions.allowTaskReads(task, ask.ID)
-		}
-		if ask.Reusable && ui.Button(c.Key("allow-file"), i18n.T("Allow for this turn")).Clicked() {
-			actions.allowTaskFile(task, ask.ID)
-		}
-		label := cmp.Or(ask.Confirm, i18n.T("Allow once"))
-		allow := strong(c.Key("allow"), "").Label(label).Disabled(ask.Checking)
-		allow.Children(func() { keyedLabel(c, label, "⌘⏎", keys && ask.Confirm == "") })
-		no := i18n.T("Don't allow")
-		if ask.MailLogin {
-			no = i18n.T("Cancel")
-		}
-		deny := ui.Button(c.Key("deny"), "").Label(no)
-		deny.Children(func() { keyedLabel(c, no, "Esc", keys) })
-		switch {
-		case deny.Clicked() || keys && c.Shortcut(0, ui.KeyEscape):
-			actions.replyTask(task, ask.ID, false)
-		case !ask.Checking && (allow.Clicked() || ask.Confirm == "" && keys && c.Shortcut(ui.Cmd, ui.KeyEnter)):
-			actions.replyTask(task, ask.ID, true)
 		}
 	})
 }

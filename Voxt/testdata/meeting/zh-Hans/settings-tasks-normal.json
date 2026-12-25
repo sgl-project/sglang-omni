@@ -145,19 +145,19 @@
       ],
       "problems": null,
       "folder": "~/Voxt Tasks",
-      "permission": "自动",
+      "permission": "每次更改前询问",
       "permissions": [
         {
           "code": "automatic",
-          "label": "自动"
+          "label": "每次更改前询问"
         },
         {
           "code": "critical",
-          "label": "仅关键操作询问"
+          "label": "覆盖已有文档前询问"
         },
         {
           "code": "all",
-          "label": "全部允许"
+          "label": "允许更改文档"
         }
       ],
       "permission_note": "修改任务文件夹和临时文件夹以外的文件前先问。"

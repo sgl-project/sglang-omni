@@ -252,7 +252,7 @@ func (v *taskAskViewState) describeFile(translator *i18n.Translator, step harnes
 	if step.Tool == "edit" {
 		content = args.NewString
 		label = translator.T("Replacement text")
-		v.Impact = translator.T("This changes text in the named file. Each new request needs a separate decision.")
+		v.Impact = translator.T("This changes text in the named file.")
 		if args.ReplaceAll {
 			v.Impact = translator.T("This changes every matching occurrence in this file.")
 		}
@@ -359,9 +359,10 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 		v.MailLogin = true
 		v.Sentence = translator.T("Sign in to %s", ask.MailProvider)
 		v.Where = translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
-		v.Impact = ""
+		v.Impact = translator.T("If “Remember mailbox sign-in” is on, Voxt saves the sign-in on this Mac.")
 		v.Confirm = translator.T("Sign in")
 		if ask.MailResume {
+			v.Impact = ""
 			v.Where = translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
 			v.Confirm = translator.T("I’ve signed in")
 		}

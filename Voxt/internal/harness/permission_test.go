@@ -132,6 +132,12 @@ func TestRequestedBrowserOpen(t *testing.T) {
 				if len(s.snap.Asks) != 0 || !strings.Contains(out.String(), "allowed-once") {
 					t.Fatalf("not opened: %s %+v", out.String(), s.snap.Asks)
 				}
+				out.Reset()
+				s.used("main", "again", "voxt_browser", string(input), true)
+				s.askPermission(p, incoming{ID: json.RawMessage("2"), Params: json.RawMessage(`{"sessionId":"main","callId":"again","toolName":"voxt_browser","reason":"voxt-browser-action"}`)})
+				if len(s.snap.Asks) != 1 || out.Len() != 0 {
+					t.Fatal("repeated navigation skipped approval")
+				}
 			} else if len(s.snap.Asks) != 1 || out.Len() != 0 {
 				t.Fatalf("expected confirmation: %s", out.String())
 			}
