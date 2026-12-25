@@ -262,7 +262,7 @@ class BrowserActions:
         return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
 
     async def screenshot(self) -> bytes:
-        if MACOS:
+        if DESKTOP or MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
         for _ in range(10):

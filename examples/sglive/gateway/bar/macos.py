@@ -16,7 +16,14 @@ import Quartz
 from gateway.bar.confirmation import ConfirmationContent
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar.pointer import AgentPointerOverlay
-from gateway.bar.state import BarView, Phase, panel_anchor, panel_origin, start_reading
+from gateway.bar.state import (
+    READY,
+    BarView,
+    Phase,
+    panel_anchor,
+    panel_origin,
+    start_reading,
+)
 from gateway.bar.subtitle import AgentSubtitleOverlay
 
 MARGIN = 12
@@ -40,6 +47,7 @@ STATUS_TINTS = {
 CARD_HEIGHT = 54
 GAP = 8
 WIDTH = 220
+ENGLISH_WIDTH = 240
 EDITING_WIDTH = 340
 BAR_HEIGHT = 44
 ACTION_SIZE = 28
@@ -51,7 +59,12 @@ Frame = tuple[tuple[float, float], tuple[float, float]]
 
 
 def capsule_width(view: BarView, editing: bool) -> int:
-    return EDITING_WIDTH if editing or view.confirming else WIDTH
+    if editing or view.confirming:
+        return EDITING_WIDTH
+    elif view.chinese:
+        return WIDTH
+    else:
+        return ENGLISH_WIDTH
 
 
 def confirmation_panel_frame(
@@ -471,7 +484,7 @@ def main() -> None:
     if start_screen is None:
         print("No display available for status bar", file=sys.stderr)
         return
-    views = start_reading(chinese=has_controls)
+    views = start_reading()
     _, _, _, screen_height = visible_frame(start_screen)
     panel_width = width + CLOSE_OVERHANG if has_controls else width
     panel_height = (
@@ -544,17 +557,15 @@ def main() -> None:
         ((12, 8), (width - ACTION_SIZE - 34, 28)),
         controls,
         "beginEditing:",
-        "等待指令",
+        "",
         PANEL_GLASS,
         control_class=StatusButton,
     )
     status_button.setAlignment_(AppKit.NSTextAlignmentLeft)
-    status_button.setToolTip_("点击输入指令；拖动背景移动")
     command_field = AppKit.NSTextField.alloc().initWithFrame_(
         ((16, 10), (width - ACTION_SIZE - 38, 24))
     )
     command_field.setFont_(body)
-    command_field.setPlaceholderString_("输入指令…")
     command_field.setBezeled_(False)
     command_field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
     command_field.setDrawsBackground_(False)
@@ -587,8 +598,6 @@ def main() -> None:
         CONTROL_BACKGROUND,
     )
     end_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
-    end_button.setToolTip_("结束会话")
-    end_button.setAccessibilityLabel_("结束会话并关闭麦克风")
     end_button.setHidden_(True)
     for part in (status, status_button, command_field, action_button):
         bar.addSubview_(part)
@@ -600,9 +609,7 @@ def main() -> None:
     status.setHidden_(has_controls)
     card.setHidden_(True)
     panel.setDelegate_(controls)
-    current_view = BarView(
-        voice="", status="等待指令", phase=Phase.IDLE, connected=False
-    )
+    current_view = BarView(voice="", status=READY, phase=Phase.IDLE, connected=False)
 
     progress_until = 0.0
     assistant_revision = 0
@@ -642,6 +649,11 @@ def main() -> None:
                 current_view.confirmation_action,
                 width,
                 max(1, screen_frame[3] - BAR_HEIGHT - GAP),
+                (
+                    "请说“确认”或“取消”"
+                    if current_view.chinese
+                    else 'Say "confirm" or "cancel"'
+                ),
             )
             card.setFrameOrigin_((0, BAR_HEIGHT + GAP))
             card_outline.setFrameSize_((width, card_height))
@@ -678,6 +690,7 @@ def main() -> None:
         )
 
     def refresh_action() -> None:
+        chinese = current_view.chinese
         active = current_view.question_id is not None or current_view.phase in (
             Phase.WORKING,
             Phase.CONFIRMING,
@@ -685,23 +698,29 @@ def main() -> None:
             Phase.DICTATING,
         )
         if panel.editing:
-            symbol, description = "arrow.up", "发送指令"
+            symbol, description = "arrow.up", "发送指令" if chinese else "Send"
             controls.primary_action = controls.finish_editing
             enabled = current_view.connected
         elif active:
-            symbol, description = "stop.fill", "停止当前任务（Esc）"
+            symbol = "stop.fill"
+            description = (
+                "停止当前任务（Esc）" if chinese else "Stop the current task (Esc)"
+            )
             controls.primary_action = lambda: send_command("stop")
             enabled = current_view.connected
         elif current_view.mic_pending:
-            symbol, description = "ellipsis", "正在切换麦克风"
+            symbol = "ellipsis"
+            description = "正在切换麦克风" if chinese else "Switching the microphone…"
             controls.primary_action = lambda: send_command("toggle_mic")
             enabled = False
         elif current_view.mic_active:
-            symbol, description = "stop.fill", "停止监听"
+            symbol = "stop.fill"
+            description = "停止监听" if chinese else "Stop listening"
             controls.primary_action = lambda: send_command("toggle_mic")
             enabled = current_view.connected
         else:
-            symbol, description = "mic.fill", "开启麦克风"
+            symbol = "mic.fill"
+            description = "开启麦克风" if chinese else "Turn on the microphone"
             controls.primary_action = lambda: send_command("toggle_mic")
             enabled = current_view.connected
         image = AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
@@ -747,9 +766,11 @@ def main() -> None:
         editing_question_id = (
             None if current_view.confirming else current_view.question_id
         )
-        command_field.setPlaceholderString_(
-            "输入回复…" if editing_question_id is not None else "输入指令…"
-        )
+        if editing_question_id is not None:
+            placeholder = "输入回复…" if current_view.chinese else "Type your reply…"
+        else:
+            placeholder = "输入指令…" if current_view.chinese else "Type a command…"
+        command_field.setPlaceholderString_(placeholder)
         send_command("compose")
         panel.editing = True
         resize_capsule(current_width())
@@ -886,18 +907,22 @@ def main() -> None:
                 hidden_for_pointer_lock = False
             ack_gate.set_visible(panel_visible)
             schedule_ack_flush()
+            chinese = current_view.chinese
             end_button.setEnabled_(current_view.connected)
-            task_status = (
-                "等待确认"
-                if current_view.confirming
-                else (
-                    "等待回复"
-                    if current_view.question_id is not None
-                    else current_view.status
-                )
+            end_button.setToolTip_("结束会话" if chinese else "End session")
+            end_button.setAccessibilityLabel_(
+                "结束会话并关闭麦克风"
+                if chinese
+                else "End the session and turn off the microphone"
             )
+            if current_view.confirming:
+                task_status = "等待确认" if chinese else "Waiting for your confirmation"
+            elif current_view.question_id is not None:
+                task_status = "等待回复" if chinese else "Waiting for your reply"
+            else:
+                task_status = current_view.status
             if current_view.phase is Phase.HEARING and not current_view.confirming:
-                task_status = "正在听取指令…"
+                task_status = "正在听取指令…" if chinese else "Listening to you…"
             elif (
                 current_view.phase is Phase.IDLE
                 and current_view.mic_message
@@ -907,14 +932,22 @@ def main() -> None:
             if (
                 current_view.phase is Phase.IDLE
                 and current_view.mic_active
-                and task_status == "等待指令"
+                and task_status == ("等待指令" if chinese else READY)
             ):
-                task_status = "正在监听"
+                task_status = "正在监听" if chinese else "Listening"
             style_button(status_button, task_status, PANEL_GLASS)
-            status_button.setToolTip_(
-                f"{current_view.confirmation_action or current_view.assistant_text or task_status} · 点击输入指令，拖动背景移动"
+            usage = (
+                "点击输入指令，拖动背景移动"
+                if chinese
+                else "Click to type a command, drag the background to move"
             )
-            status_button.setAccessibilityLabel_(task_status + "，点击输入指令")
+            status_button.setToolTip_(
+                f"{current_view.confirmation_action or current_view.assistant_text or task_status} · {usage}"
+            )
+            status_button.setAccessibilityLabel_(
+                task_status
+                + ("，点击输入指令" if chinese else ", click to type a command")
+            )
             bar_outline.layer().setBorderColor_(
                 layer_color(
                     STATUS_TINTS.get(
@@ -931,14 +964,20 @@ def main() -> None:
             pointer.refresh()
         if subtitle is not None:
             message, guidance = "", ""
+            chinese = current_view.chinese
             if current_view.connected and not current_view.confirming:
                 if current_view.assistant_kind == "question":
                     message = current_view.assistant_text
-                    guidance = (
-                        "直接说出答案，或点击输入条回复"
-                        if current_view.mic_active
-                        else "点击输入条回复"
-                    )
+                    if current_view.mic_active:
+                        guidance = (
+                            "直接说出答案，或点击输入条回复"
+                            if chinese
+                            else "Say your answer, or click the bar to type it"
+                        )
+                    else:
+                        guidance = (
+                            "点击输入条回复" if chinese else "Click the bar to reply"
+                        )
                 elif current_view.assistant_kind == "progress" and now < progress_until:
                     message = current_view.assistant_text
             if message:
@@ -950,6 +989,11 @@ def main() -> None:
                         pointer.shown_cursor_point
                         if pointer is not None
                         else current_view.cursor_point
+                    ),
+                    overflow_hint=(
+                        "悬停输入条可查看全文"
+                        if chinese
+                        else "Hover over the bar to read all of it"
                     ),
                     avoid_frame=(
                         frame.origin.x,
