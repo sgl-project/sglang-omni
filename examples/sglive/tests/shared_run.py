@@ -255,7 +255,7 @@ async def main() -> None:
     parser.add_argument(
         "--modes",
         nargs="+",
-        choices=["off", "speculate", "draft", "both"],
+        choices=["off", "speculate", "adaptive", "draft", "both"],
         default=["off", "speculate", "draft"],
     )
     parser.add_argument("--rounds", type=int, default=1)
@@ -303,7 +303,12 @@ async def main() -> None:
                     load = ServerLoad() if args.collect_loads else None
                     with (
                         patch.object(
-                            routing, "SPECULATE", mode in ("speculate", "both")
+                            routing,
+                            "SPECULATE",
+                            mode in ("speculate", "adaptive", "both"),
+                        ),
+                        patch.object(
+                            routing, "ADAPTIVE_SPECULATION", mode == "adaptive"
                         ),
                         patch.object(executor_browser, "DRAFT_STEPS", draft),
                     ):

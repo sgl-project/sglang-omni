@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -95,6 +96,7 @@ class SessionMemory:
         self.folded: list[FoldedRequest] = []
         self.events: list[Event] = []
         self.request_number = 0
+        self.nonvisual_openings: deque[str] = deque(maxlen=2)
 
     def retains(self, kind: EventKind) -> bool:
         """Whether the current instruction or its pending question still fits in memory."""
@@ -239,6 +241,7 @@ class SessionMemory:
             newest.interruption = event.text
 
     def reset(self) -> None:
+        self.nonvisual_openings.clear()
         self.folded.clear()
         self.events.clear()
         self.request_number = 0

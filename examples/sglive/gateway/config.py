@@ -139,6 +139,11 @@ class Settings(BaseModel):
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
+    adaptive_speculation: bool = option(
+        False,
+        "executor",
+        "skip early screenshot steps based on recent routes and the vision queue",
+    )
     draft_steps: bool = option(
         True,
         "executor",

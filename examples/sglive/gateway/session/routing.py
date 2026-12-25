@@ -12,9 +12,10 @@ import httpx
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
-from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
+from gateway.executor.executor import IGNORED, Confirm, Emit, Executor, Ignored
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
-from gateway.executor.requests import executor_headers
+from gateway.executor.prefill import server_busy
+from gateway.executor.requests import executor_headers, is_own_server
 from gateway.remote import client_result
 from gateway.router import (
     ENGLISH_NEWLINE,
@@ -42,6 +43,7 @@ from gateway.session.phrases import (
     DICTATION_MENTION,
     DICTATION_OFF,
     QUESTION_FILLER,
+    REQUEST_OPENING,
     YES_WORDS,
     in_simplified,
     is_stop,
@@ -51,7 +53,6 @@ from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
 from gateway.session.speech import VAD_EARLY_S
 from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
-from gateway.warmup import is_own_server
 from playwright.async_api import Error as PlaywrightError
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,7 @@ TYPED_STOP_WAIT_SECONDS = 2
 DICTATION_ROUTE_TIMEOUT_S = 3
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
+ADAPTIVE_SPECULATION = settings.adaptive_speculation
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
@@ -751,16 +753,30 @@ class Routing:
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
             is_same_window = self.is_typed_window()
-            executor = run = None
+            executor = run = early_start = router_task = None
+            enabled = SPECULATE and not CLIENT
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
-            if (
-                SPECULATE
-                and not CLIENT
+            eligible = (
+                enabled
                 and progress is None
                 and instant(text) is None
                 and not (self.task and not self.task.done())
-            ):
+            )
+            adaptive = enabled and ADAPTIVE_SPECULATION
+            if adaptive and eligible:
+                match = REQUEST_OPENING.match(in_simplified(text).strip().casefold())
+                opening = match[1] if match else ""
+                recent = self.memory.nonvisual_openings
+                pause = len(recent) == recent.maxlen and (
+                    partial
+                    or question_id is not None
+                    or not opening
+                    or opening in recent
+                )
+            else:
+                pause = False
+            if eligible and not pause:
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
                 # adoption too, so a discarded run leaves no trace in the memory or the client.
                 adopted = asyncio.Event()
@@ -776,7 +792,57 @@ class Routing:
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
-                run = asyncio.create_task(executor.run(self.look_task(text)))
+                if adaptive:
+                    owner = asyncio.current_task()
+
+                    async def start_early() -> str | Ignored | None:
+                        nonlocal run, early_start
+                        if not executor.claude and is_own_server(executor.base_url):
+                            try:
+                                # Note (1WanSicheng): the router itself may be running on the same server.
+                                if await server_busy(
+                                    self.http,
+                                    executor.base_url,
+                                    executor.key_variable,
+                                    waiting_only=True,
+                                ):
+                                    return None
+                            except httpx.HTTPError:
+                                pass
+                        else:
+                            pass
+                        # Note (1WanSicheng): let a ready stop or router reply run first, then check the window in the task that takes the screenshot.
+                        await asyncio.sleep(0)
+                        if (
+                            executor is None
+                            or self.pending is not owner
+                            or owner.cancelling()
+                            or (
+                                self.forgotten_route is not None
+                                and self.forgotten_route() is owner
+                            )
+                            or (DESKTOP and self.tabs.page.foreground() != planned_on)
+                        ):
+                            return None
+                        # Note (1WanSicheng): listen-ahead can still be checking a draft after the router answered.
+                        if (
+                            router_task is not None
+                            and router_task.done()
+                            and (
+                                router_task.cancelled()
+                                or router_task.exception() is not None
+                                or router_task.result()["action"] != "look"
+                            )
+                        ):
+                            return None
+                        run, early_start = asyncio.current_task(), None
+                        return await executor.run(self.look_task(text))
+
+                    early_start = asyncio.create_task(start_early())
+                else:
+                    run = asyncio.create_task(executor.run(self.look_task(text)))
+            else:
+                pass
             try:
                 routing = route_request(
                     self.http,
@@ -792,11 +858,22 @@ class Routing:
                 )
                 draft = None
                 try:
-                    # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if self.listen_ahead and progress is None:
-                        draft, route = await self.listen_ahead.route(text, routing)
-                    else:
-                        route = await routing
+                    try:
+                        # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
+                        if self.listen_ahead and progress is None:
+                            router_task = asyncio.ensure_future(routing)
+                            draft, route = await self.listen_ahead.route(
+                                text, router_task
+                            )
+                        else:
+                            route = await routing
+                    finally:
+                        # Note (1WanSicheng): cancel an unstarted step before the readiness broadcast, even on an invalid route.
+                        if early_start is not None and run is None:
+                            executor = None
+                            early_start.cancel()
+                        else:
+                            pass
                 except ValueError:
                     # A reply that cannot be read is a reply too.
                     await self.model_answered("router")
@@ -831,6 +908,22 @@ class Routing:
                 await self.commit_transcript(text, partial)
                 if self.pending is not asyncio.current_task():
                     return
+                if (
+                    adaptive
+                    and draft is None
+                    and (
+                        self.forgotten_route is None
+                        or self.forgotten_route() is not self.pending
+                    )
+                ):
+                    if route["action"] == "look":
+                        self.memory.nonvisual_openings.clear()
+                    elif eligible:
+                        recent.append(opening)
+                    else:
+                        pass
+                else:
+                    pass
                 if route["action"] == "progress":
                     if progress is not None and progress is self.current_progress():
                         await self.broadcast(
@@ -944,6 +1037,14 @@ class Routing:
                         executor.stopped.set()
                         run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
+                else:
+                    # Note (1WanSicheng): a pending step must not start after routing failed or was cancelled.
+                    executor = None
+                if early_start is not None:
+                    early_start.cancel()
+                    await asyncio.gather(early_start, return_exceptions=True)
+                else:
+                    pass
 
     def look_task(self, text: str) -> str:
         # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.

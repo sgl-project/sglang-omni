@@ -33,6 +33,33 @@ LOAD_COUNTS = (
 )
 
 
+async def server_busy(
+    client: httpx.AsyncClient,
+    base_url: str,
+    key_variable: str,
+    *,
+    waiting_only: bool = False,
+) -> bool:
+    """Whether any rank reports a nonzero count. Missing load reports count as idle."""
+    reply = await client.get(
+        f"{base_url}/loads",
+        headers=executor_headers(key_variable),
+        timeout=LOADS_TIMEOUT_S,
+        extensions={"skip_retries": waiting_only},
+    )
+    try:
+        loads = reply.json()["loads"] if reply.is_success else []
+        counts = ("num_waiting_reqs",) if waiting_only else LOAD_COUNTS
+        return any(
+            load.get(count)
+            for load in loads
+            if isinstance(load, dict)
+            for count in counts
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def finished(lines: list[str]) -> bool:
     payloads = [sse_payload(line) for line in lines]
     if "[DONE]" not in payloads:
@@ -76,17 +103,7 @@ class FramePrefill:
         self.inflight[key] = asyncio.create_task(self.send(key, body))
 
     async def busy(self) -> bool:
-        """Whether an SGLang server has other requests; a server that does not report its load counts as idle."""
-        reply = await self.client.get(
-            f"{self.base_url}/loads",
-            headers=executor_headers(self.key_variable),
-            timeout=LOADS_TIMEOUT_S,
-        )
-        try:
-            loads = reply.json()["loads"] if reply.is_success else []
-            return any(load.get(count) for load in loads for count in LOAD_COUNTS)
-        except (ValueError, KeyError, TypeError, AttributeError):
-            return False
+        return await server_busy(self.client, self.base_url, self.key_variable)
 
     async def send(self, key: bytes, body: dict) -> None:
         lines = []

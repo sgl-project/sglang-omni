@@ -1,4 +1,4 @@
-"""Spoken phrases that need no model: stop, yes, and dictation on and off."""
+"""Spoken phrases the gateway can recognize without a model."""
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ def in_simplified(text: str) -> str:
     return text.translate(TO_SIMPLIFIED)
 
 
+# Note (1WanSicheng): a new opening can start a screenshot early. Only the router can authorize an action.
+REQUEST_OPENING = re.compile(
+    r"(?:(?:please\b|请)[\s,，]*)?(?:帮我[\s,，]*)?([\u3400-\u9fff]{1,2}|\w{1,24})"
+)
 STOP_WORDS = re.compile(
     r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
     re.IGNORECASE,
