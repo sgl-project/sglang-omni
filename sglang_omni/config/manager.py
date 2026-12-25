@@ -1,8 +1,6 @@
 import os
 from collections.abc import Iterable, Mapping
 
-# note (panxyz123): SGLang registers its HF config classes with AutoConfig when sglang.srt.configs is imported. The model registry used to import it through the model packages before the architecture was read; import it here so AutoConfig still knows those model types.
-import sglang.srt.configs  # noqa: F401
 from transformers import AutoConfig
 
 from sglang_omni.config.patch import ConfigPatchSet
@@ -45,6 +43,11 @@ def resolve_config_cls_for_model_path(model_path: str):
         pass
     hf_kwargs = {"revision": revision} if revision else {}
     hf_config = None
+    try:
+        # note (panxyz123): SGLang registers its HF config classes with AutoConfig when this module is imported. Import it only here: SGLang is not installed on every platform, and a config file launch never reads the architecture.
+        import sglang.srt.configs  # noqa: F401
+    except ImportError:
+        pass
     try:
         # Checkpoints with custom code fall through to the config.json readers below, so transformers never prompts.
         hf_config = AutoConfig.from_pretrained(

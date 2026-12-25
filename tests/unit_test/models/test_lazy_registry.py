@@ -243,3 +243,37 @@ def test_a_checkpoint_of_a_model_type_registered_at_package_import_still_resolve
         "imported_before": False,
         "config_cls": f"{config_cls.__module__}:{config_cls.__name__}",
     }
+
+
+@pytest.mark.parametrize("sglang_installed", [True, False])
+def test_a_model_path_resolves_with_and_without_sglang(
+    sglang_installed: bool, tmp_path: Path
+) -> None:
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "dots_tts",
+                "architectures": ["DotsTTSForConditionalGeneration"],
+            }
+        )
+    )
+    resolved = run_python(
+        f"""
+        import json, sys
+        if not {sglang_installed}:
+            sys.modules["sglang"] = None  # makes "import sglang" raise ImportError
+        from sglang_omni.config.manager import resolve_config_cls_for_model_path
+        imported_with_manager = "sglang.srt.configs" in sys.modules
+        config_cls = resolve_config_cls_for_model_path({str(tmp_path)!r})
+        print(json.dumps({{
+            "module": config_cls.__module__,
+            "imported_with_manager": imported_with_manager,
+            "imported_to_resolve": "sglang.srt.configs" in sys.modules,
+        }}))
+        """
+    )
+    assert resolved == {
+        "module": "sglang_omni.models.dots_tts.config",
+        "imported_with_manager": False,
+        "imported_to_resolve": sglang_installed,
+    }
