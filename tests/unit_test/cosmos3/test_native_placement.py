@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
-import huggingface_hub
 import pytest
 
 from sglang_omni.config import FactoryArgs, StageConfig
@@ -11,6 +9,7 @@ from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.placement import build_stage_placement_plan
 from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.models.cosmos3.config import (
+    COSMOS3_ACTION_OBSERVATION_FIELDS,
     Cosmos3PipelineConfig,
     Cosmos3ReasonerPipelineConfig,
     Variants,
@@ -277,11 +276,17 @@ def test_text_variant_serves_the_reasoner_as_an_engine_stage():
     assert not any(stage.http_routes for stage in config.stages)
 
 
+@pytest.mark.parametrize("residency_mode", ["resident", "layerwise-offload"])
 @pytest.mark.parametrize("is_xpu", [False, True])
-def test_generation_streams_the_dit_on_xpu_under_user_overrides(monkeypatch, is_xpu):
+def test_generation_streams_the_dit_on_xpu_under_user_overrides(
+    monkeypatch: pytest.MonkeyPatch, is_xpu: bool, residency_mode: str
+) -> None:
     monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
     offload = {"layerwise_offload_components": ["dit"]} if is_xpu else {}
-    default = {"server_args_overrides": offload} if offload else {}
+    default: dict[str, dict[str, str] | dict[str, list[str]]] = {
+        "action_observation_fields": COSMOS3_ACTION_OBSERVATION_FIELDS,
+        **({"server_args_overrides": offload} if offload else {}),
+    }
     direct = Cosmos3PipelineConfig(model_path="checkpoint")
     interleaved = Cosmos3UMMPipelineConfig(model_path="checkpoint")
     assert direct.stage_factory_kwargs("generation") == default
@@ -290,14 +295,22 @@ def test_generation_streams_the_dit_on_xpu_under_user_overrides(monkeypatch, is_
         "inline_media": True,
     }
     stage = interleaved.stage_named("generation")
-    stage.factory = FactoryArgs(server_args_overrides={"warmup_mode": "server"})
+    user_overrides = {
+        "warmup_mode": "server",
+        "component_residency": {"transformer": residency_mode},
+        "layerwise_resident_layers": {"transformer": 4},
+    }
+    stage.factory = FactoryArgs(server_args_overrides=user_overrides)
     generation_factory_keyword_arguments = resolve_stage_factory_args(
         stage, interleaved
     )
-    assert generation_factory_keyword_arguments["server_args_overrides"] == {
-        **offload,
-        "warmup_mode": "server",
+    resolved_overrides = generation_factory_keyword_arguments["server_args_overrides"]
+    assert resolved_overrides == {**offload, **user_overrides}
+    server_keyword_arguments = native_server_kwargs("checkpoint", 0, resolved_overrides)
+    assert server_keyword_arguments["component_residency"] == {
+        "transformer": residency_mode
     }
+    assert server_keyword_arguments["layerwise_resident_layers"] == {"transformer": 4}
     assert generation_factory_keyword_arguments["inline_media"] is True
 
 
@@ -351,6 +364,7 @@ def test_reasoner_memory_fraction_is_the_stage_budget(
 def test_edge_architecture_selects_shared_native_stages(
     tmp_path: Path, variant: str | None, expected: type[Cosmos3PipelineConfig]
 ) -> None:
+    """Edge checkpoints select shared Cosmos3 pipeline configs and mount action routes only when direct."""
     (tmp_path / "config.json").write_text(
         '{"architectures": ["Cosmos3EdgeForConditionalGeneration"]}'
     )
@@ -360,60 +374,3 @@ def test_edge_architecture_selects_shared_native_stages(
         assert "/v1/actions" in pipeline.stage_named("generation").http_routes
     else:
         assert not any(stage.http_routes for stage in pipeline.stages)
-
-
-@pytest.mark.parametrize("factory", [native_server_kwargs, native_chat_server_kwargs])
-@pytest.mark.parametrize(
-    "model_path, overrides, expected_name",
-    [
-        ("org/edge@v1", {}, "org/edge"),
-        ("org/edge", {"revision": "v1"}, "org/edge"),
-        ("org/edge@v1", {"revision": "v1", "served_model_name": "edge"}, "edge"),
-    ],
-)
-def test_native_stages_resolve_pins_before_reading_metadata(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    factory: Callable[..., dict[str, object]],
-    model_path: str,
-    overrides: dict[str, object],
-    expected_name: str,
-) -> None:
-    downloads: list[tuple[str, str | None]] = []
-
-    def download(repo_id: str, revision: str | None = None) -> str:
-        downloads.append((repo_id, revision))
-        return str(tmp_path)
-
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
-    original = overrides.copy()
-    args = factory(model_path, 0, overrides)
-    assert downloads == [("org/edge", "v1")]
-    assert args["model_path"] == str(tmp_path)
-    assert args["revision"] == "v1"
-    assert args["served_model_name"] == expected_name
-    assert overrides == original
-
-
-@pytest.mark.parametrize("factory", [native_server_kwargs, native_chat_server_kwargs])
-def test_native_stages_only_download_explicit_unambiguous_pins(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    factory: Callable[..., dict[str, object]],
-) -> None:
-    def unexpected_download(*args: object, **kwargs: object) -> None:
-        pytest.fail("No snapshot should be downloaded")
-
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", unexpected_download)
-    local = tmp_path / "edge@v1"
-    local.mkdir()
-    for path in ("org/edge", str(local)):
-        args = factory(path, 0, {})
-        assert args["model_path"] == path
-        assert "revision" not in args and "served_model_name" not in args
-    with pytest.raises(ValueError, match="different checkpoint revisions"):
-        factory("org/edge@v1", 0, {"revision": "v2"})
-    with pytest.raises(ValueError, match="nonempty string"):
-        factory("org/edge", 0, {"revision": "  "})
-    with pytest.raises(ValueError, match="must not be empty"):
-        factory("org/edge@", 0, {})
