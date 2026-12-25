@@ -922,7 +922,12 @@ class DesktopPage:
         return point
 
     async def open_app(self, name: str) -> None:
-        if not name.strip():
+        name = name.strip()
+        if len(name) >= 2 and name[0] == name[-1] == '"':
+            name = name[1:-1].strip()
+        else:
+            pass
+        if not name:
             raise PlaywrightError("No application name was supplied")
         self.leave_system_prompts()
         before = self.foreground()

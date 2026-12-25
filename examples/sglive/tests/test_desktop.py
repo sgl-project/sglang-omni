@@ -3048,18 +3048,26 @@ def test_windows_open_app_retries_before_falling_back_to_start(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
-@pytest.mark.parametrize("name", ["Chrome", "OBS", "Steam", "VS Code"])
+@pytest.mark.parametrize(
+    ("name", "search_name"),
+    [
+        ("Chrome", "Chrome"),
+        ("OBS", "OBS"),
+        ("Steam", "Steam"),
+        ('"Visual Studio Code"', "Visual Studio Code"),
+    ],
+)
 def test_windows_open_app_falls_back_to_start_search(
     monkeypatch: pytest.MonkeyPatch,
     name: str,
+    search_name: str,
 ) -> None:
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     monkeypatch.setattr(page, "leave_system_prompts", Mock())
     page.keyboard = AsyncMock()
     page.foreground = Mock(side_effect=[10, 10, 20, 41, 43, 43])
-    monkeypatch.setattr(
-        windows_desktop, "matching_windows", Mock(side_effect=[[], [], [43]])
-    )
+    match_windows = Mock(side_effect=[[], [], [43]])
+    monkeypatch.setattr(windows_desktop, "matching_windows", match_windows)
     activate = Mock()
     monkeypatch.setattr(windows_desktop.user32, "SetForegroundWindow", activate)
 
@@ -3070,7 +3078,8 @@ def test_windows_open_app_falls_back_to_start_search(
         "win",
         "enter",
     ]
-    page.keyboard.type_keys.assert_awaited_once_with(name)
+    page.keyboard.type_keys.assert_awaited_once_with(search_name)
+    assert [call.args for call in match_windows.call_args_list] == [(search_name,)] * 3
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows application activation")
