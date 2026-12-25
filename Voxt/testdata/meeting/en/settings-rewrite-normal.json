@@ -1,0 +1,242 @@
+{
+  "name": "settings-rewrite-normal",
+  "kind": "settings",
+  "settings": {
+    "open": true,
+    "path": "/rewrite",
+    "shown_path": "/settings/rewrite",
+    "sections": [
+      {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
+        "id": "general",
+        "title": "General",
+        "english": "General language menu bar login"
+      },
+      {
+        "id": "shortcuts",
+        "title": "Shortcuts",
+        "english": "Shortcuts hotkeys keys fn"
+      },
+      {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
+        "id": "appearance",
+        "title": "Appearance",
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
+      },
+      {
+        "id": "privacy",
+        "title": "Privacy",
+        "english": "Privacy history audio logs"
+      },
+      {
+        "id": "storage",
+        "title": "History and storage",
+        "english": "Storage disk data folder reset"
+      },
+      {
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
+      },
+      {
+        "id": "about",
+        "title": "About",
+        "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
+      }
+    ],
+    "feature": {
+      "hints": true,
+      "feature": "rewrite",
+      "prefix": "rw",
+      "title": "Ask",
+      "caption": "Select text and say what to change, or ask it to write",
+      "shortcuts": {
+        "prefix": "rw",
+        "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
+        "hotkeys_installed": false
+      },
+      "models": {
+        "prefix": "rw",
+        "before": [
+          {
+            "key": "rw-no-asr",
+            "text": "Ask needs a speech model",
+            "note": "Download one, and your voice stays on this device",
+            "warning": true,
+            "action": "models",
+            "action_label": "Choose a model…"
+          },
+          {
+            "key": "rw-no-llm",
+            "text": "Ask needs an AI service",
+            "note": "Connect one, and it works here and for your dictation",
+            "warning": true,
+            "action": "language",
+            "action_label": "Set up…"
+          }
+        ],
+        "after": null,
+        "asr_label": "Speech model for Ask",
+        "llm_label": "AI service for Ask",
+        "asr": {
+          "value": "Automatic",
+          "options": [
+            {
+              "label": "Automatic",
+              "value": "",
+              "custom": false
+            }
+          ],
+          "disabled": true
+        },
+        "llm": {
+          "value": "Automatic",
+          "options": [
+            {
+              "label": "Automatic",
+              "value": "",
+              "custom": false
+            }
+          ],
+          "disabled": true
+        },
+        "cleanup": {
+          "enhance": true,
+          "cleanup": true,
+          "structure": false,
+          "when": {
+            "value": "Fastest",
+            "options": [
+              {
+                "label": "Fastest",
+                "value": "ahead",
+                "custom": false,
+                "note": "The result is ready as soon as you stop. Sends the whole text at every pause, so it makes the most requests."
+              },
+              {
+                "label": "Balanced",
+                "value": "turns",
+                "custom": false,
+                "note": "Sends each sentence once you finish it. Fewer requests; the result comes a little later."
+              },
+              {
+                "label": "After you stop",
+                "value": "stop",
+                "custom": false,
+                "note": "Sends one request after you stop. The fewest requests and the longest wait, with the best clean-up."
+              }
+            ],
+            "disabled": false
+          }
+        },
+        "asr_status": {
+          "key": "rw-asr-model",
+          "text": "Qwen3-ASR 1.7B (8bit), 3.2 GB download",
+          "model_id": "asr.accurate",
+          "actions": [
+            {
+              "kind": "download",
+              "model_id": "asr.accurate",
+              "label": "Download",
+              "accessibility_label": "Download Qwen3-ASR 1.7B (8bit)"
+            }
+          ]
+        }
+      },
+      "prompt": {
+        "target_warning": false,
+        "cleanup": true,
+        "polish_instruction": true,
+        "card": {
+          "show": true,
+          "size": 0
+        }
+      },
+      "demo": {
+        "from": "“thx will do, sorry for the delay!!” + more formal",
+        "to": "Thank you. I’ll take care of it, and apologies for the delay."
+      },
+      "lab_note": "Say what to change in the selected text, or what to write"
+    },
+    "choice": {
+      "feature": "rewrite",
+      "asr": {
+        "value": "Automatic",
+        "options": [
+          {
+            "label": "Automatic",
+            "value": "",
+            "custom": false
+          }
+        ],
+        "disabled": true
+      },
+      "llm": {
+        "value": "Automatic",
+        "options": [
+          {
+            "label": "Automatic",
+            "value": "",
+            "custom": false
+          }
+        ],
+        "disabled": true
+      },
+      "asr_label": "Speech model for Ask",
+      "llm_label": "AI service for Ask",
+      "problems": [
+        {
+          "key": "rw-asr-model",
+          "text": "Qwen3-ASR 1.7B (8bit), 3.2 GB download",
+          "model_id": "asr.accurate",
+          "actions": [
+            {
+              "kind": "download",
+              "model_id": "asr.accurate",
+              "label": "Download",
+              "accessibility_label": "Download Qwen3-ASR 1.7B (8bit)"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

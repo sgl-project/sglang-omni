@@ -111,6 +111,15 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 		sessionProblemFixture("session-problem-no-speech", session.ProblemNoSpeech, func(snapshot *session.Snapshot) {
 			snapshot.State = session.Done
 		}),
+		sessionProblemFixture("session-problem-no-words", session.ProblemNoWords, func(snapshot *session.Snapshot) {
+			snapshot.State = session.Done
+		}),
+		sessionProblemFixture("session-problem-mic-muted", session.ProblemMicMuted, func(snapshot *session.Snapshot) {
+			snapshot.State = session.Done
+		}),
+		sessionProblemFixture("session-problem-mic-quiet", session.ProblemMicQuiet, func(snapshot *session.Snapshot) {
+			snapshot.State, snapshot.Problem.Device = session.Done, "MacBook Pro Microphone"
+		}),
 		sessionProblemFixture("session-problem-too-short", session.ProblemTooShort, func(snapshot *session.Snapshot) {
 			snapshot.State = session.Cancelled
 		}),
@@ -131,7 +140,7 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 	scenarios = append(scenarios,
 		sessionFixtureScenario{name: "session-notice-over-card", source: sessionFixtureCustom, apply: func(a *app) {
 			snap(a, session.Snapshot{ID: "held-card", State: session.Recording})
-			snap(a, session.Snapshot{ID: "held-card", State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Result: "Held answer"})
+			snap(a, session.Snapshot{ID: "held-card", State: session.Done, Card: true, Delivery: deliver.ReasonCard, Result: "Held answer"})
 			a.setAside(false)
 			snap(a, session.Snapshot{ID: "notice-session", State: session.Recording})
 			snap(a, session.Snapshot{ID: "notice-session", State: session.Failed, Problem: &session.Problem{Code: session.ProblemDevice, Err: errors.New("no input")}})
@@ -148,7 +157,7 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 		}},
 		sessionFixtureScenario{name: "session-inserting-hidden", source: sessionFixtureCustom, apply: func(a *app) {
 			snap(a, session.Snapshot{ID: "session-inserting", State: session.Recording})
-			snap(a, session.Snapshot{ID: "session-inserting", State: session.Done, Card: true, Delivery: deliver.ReasonNotEditable, Result: "Insert this answer"})
+			snap(a, session.Snapshot{ID: "session-inserting", State: session.Done, Card: true, Delivery: deliver.ReasonCard, Result: "Insert this answer"})
 			a.answer.inserting = true
 			a.overlaySync()
 		}},
@@ -214,7 +223,7 @@ func sessionNoticeChainFixture(name string, advance bool) sessionFixtureScenario
 		timers := new(fakeTimers).install(a)
 		snap(a, session.Snapshot{ID: "session-notice-chain", State: session.Recording})
 		snap(a, session.Snapshot{
-			ID: "session-notice-chain", State: session.Done, Result: "Recognised text", Delivery: deliver.ReasonNotEditable,
+			ID: "session-notice-chain", State: session.Done, Result: "Recognised text", Card: true, Delivery: deliver.ReasonNotEditable,
 			Problem: &session.Problem{Code: session.ProblemLLM, Degraded: true, Err: errors.New("fixture timeout")},
 		})
 		if advance {

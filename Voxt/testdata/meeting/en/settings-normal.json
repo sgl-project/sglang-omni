@@ -7,29 +7,14 @@
     "shown_path": "/settings/general",
     "sections": [
       {
+        "id": "models",
+        "title": "AI and speech",
+        "english": "Speech models AI services download delete install recognition"
+      },
+      {
         "id": "general",
         "title": "General",
         "english": "General language menu bar login"
-      },
-      {
-        "id": "models",
-        "title": "Speech models",
-        "english": "Speech models download delete install recognition"
-      },
-      {
-        "id": "language-models",
-        "title": "Language models",
-        "english": "Language models services providers API"
-      },
-      {
-        "id": "permissions",
-        "title": "Permissions",
-        "english": "Permissions microphone accessibility privacy"
-      },
-      {
-        "id": "audio",
-        "title": "Audio",
-        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "shortcuts",
@@ -37,9 +22,19 @@
         "english": "Shortcuts hotkeys keys fn"
       },
       {
+        "id": "languages",
+        "title": "Languages",
+        "english": "Languages language Chinese English"
+      },
+      {
         "id": "appearance",
         "title": "Appearance",
         "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+      },
+      {
+        "id": "audio",
+        "title": "Microphone and sound",
+        "english": "Audio microphone input device sounds silence"
       },
       {
         "id": "privacy",
@@ -48,18 +43,43 @@
       },
       {
         "id": "storage",
-        "title": "Storage",
+        "title": "History and storage",
         "english": "Storage disk data folder reset"
       },
       {
-        "id": "experimental",
-        "title": "Experimental",
-        "english": "Experimental sessions session shortcuts history"
+        "id": "permissions",
+        "title": "Permissions",
+        "english": "Permissions microphone accessibility privacy"
       },
       {
         "id": "about",
         "title": "About",
         "english": "Diagnostics about version bug report"
+      },
+      {
+        "id": "language-models",
+        "title": "AI services",
+        "english": "Language models services providers API"
+      },
+      {
+        "id": "transcribe",
+        "title": "Transcribe",
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+      },
+      {
+        "id": "translate",
+        "title": "Translate",
+        "english": "Translate shortcut target language review before inserting"
+      },
+      {
+        "id": "rewrite",
+        "title": "Ask",
+        "english": "Ask rewrite shortcut review before inserting"
+      },
+      {
+        "id": "meetings",
+        "title": "Meetings",
+        "english": "Meetings speakers summary captions translation detect recording"
       }
     ],
     "general": {
@@ -86,7 +106,7 @@
         },
         {
           "code": "zh",
-          "label": "Chinese · 中文"
+          "label": "Chinese (中文)"
         },
         {
           "code": "en",
@@ -94,115 +114,115 @@
         },
         {
           "code": "ja",
-          "label": "Japanese · 日本語"
+          "label": "Japanese (日本語)"
         },
         {
           "code": "ko",
-          "label": "Korean · 한국어"
+          "label": "Korean (한국어)"
         },
         {
           "code": "yue",
-          "label": "Cantonese · 粵語"
+          "label": "Cantonese (粵語)"
         },
         {
           "code": "fr",
-          "label": "French · Français"
+          "label": "French (Français)"
         },
         {
           "code": "de",
-          "label": "German · Deutsch"
+          "label": "German (Deutsch)"
         },
         {
           "code": "es",
-          "label": "Spanish · Español"
+          "label": "Spanish (Español)"
         },
         {
           "code": "pt",
-          "label": "Portuguese · Português"
+          "label": "Portuguese (Português)"
         },
         {
           "code": "ru",
-          "label": "Russian · Русский"
+          "label": "Russian (Русский)"
         },
         {
           "code": "it",
-          "label": "Italian · Italiano"
+          "label": "Italian (Italiano)"
         },
         {
           "code": "vi",
-          "label": "Vietnamese · Tiếng Việt"
+          "label": "Vietnamese (Tiếng Việt)"
         },
         {
           "code": "th",
-          "label": "Thai · ไทย"
+          "label": "Thai (ไทย)"
         },
         {
           "code": "id",
-          "label": "Indonesian · Indonesia"
+          "label": "Indonesian (Indonesia)"
         },
         {
           "code": "ar",
-          "label": "Arabic · العربية"
+          "label": "Arabic (العربية)"
         }
       ],
       "other_languages": [
         {
           "code": "ja",
-          "label": "Japanese · 日本語"
+          "label": "Japanese (日本語)"
         },
         {
           "code": "fr",
-          "label": "French · Français"
+          "label": "French (Français)"
         }
       ],
       "available_languages": [
         {
           "code": "zh",
-          "label": "Chinese · 中文"
+          "label": "Chinese (中文)"
         },
         {
           "code": "ko",
-          "label": "Korean · 한국어"
+          "label": "Korean (한국어)"
         },
         {
           "code": "yue",
-          "label": "Cantonese · 粵語"
+          "label": "Cantonese (粵語)"
         },
         {
           "code": "de",
-          "label": "German · Deutsch"
+          "label": "German (Deutsch)"
         },
         {
           "code": "es",
-          "label": "Spanish · Español"
+          "label": "Spanish (Español)"
         },
         {
           "code": "pt",
-          "label": "Portuguese · Português"
+          "label": "Portuguese (Português)"
         },
         {
           "code": "ru",
-          "label": "Russian · Русский"
+          "label": "Russian (Русский)"
         },
         {
           "code": "it",
-          "label": "Italian · Italiano"
+          "label": "Italian (Italiano)"
         },
         {
           "code": "vi",
-          "label": "Vietnamese · Tiếng Việt"
+          "label": "Vietnamese (Tiếng Việt)"
         },
         {
           "code": "th",
-          "label": "Thai · ไทย"
+          "label": "Thai (ไทย)"
         },
         {
           "code": "id",
-          "label": "Indonesian · Indonesia"
+          "label": "Indonesian (Indonesia)"
         },
         {
           "code": "ar",
-          "label": "Arabic · العربية"
+          "label": "Arabic (العربية)"
         }
       ],
       "copy_result": false,
@@ -210,38 +230,17 @@
       "dock": true,
       "close_to_tray": true,
       "open_at_login": false,
-      "features": [
-        {
-          "id": "translate",
-          "title": "Translate",
-          "shown": false
-        },
-        {
-          "id": "rewrite",
-          "title": "Rewrite",
-          "shown": true
-        },
-        {
-          "id": "app-enhancement",
-          "title": "App enhancement",
-          "shown": true
-        },
-        {
-          "id": "notes",
-          "title": "Notes",
-          "shown": true
-        },
-        {
-          "id": "tasks",
-          "title": "Tasks",
-          "shown": false
-        },
-        {
-          "id": "meetings",
-          "title": "Meetings",
-          "shown": true
-        }
-      ]
+      "tasks": {
+        "model": "DeepSeek",
+        "models": [
+          {
+            "code": "",
+            "label": "DeepSeek"
+          }
+        ],
+        "folder": "~/Voxt Tasks",
+        "ask": true
+      }
     }
   }
 }

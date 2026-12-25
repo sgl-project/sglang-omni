@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "找到 0 条建议",
-      "warning": "语言模型没有及时响应。",
+      "warning": "语言模型没有及时响应",
       "error_code": "llm.timeout",
       "can_start": false,
       "stop_disabled": false

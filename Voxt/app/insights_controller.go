@@ -16,11 +16,12 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 type insightsShare struct {
 	open bool
+	// picking shows the six cards to choose from, before one is shown.
+	picking bool
 	// card is the one shown, themes each card's theme, shownAt when card
 	// came up and slide the side it came from (insightsDeckViewState).
 	card     int
@@ -74,7 +75,8 @@ var openInsightsLink = func(address string, after time.Duration) {
 	time.AfterFunc(after, func() { _ = mygo.Shell.OpenExternal(address) }) // the browser's own error is the user's to see
 }
 
-// openInsightsShare opens the cards on the first, each in its own theme.
+// openInsightsShare opens the card to share. The other five and their
+// picker (insights_picker.go) are kept, without a way to them.
 func (a *app) openInsightsShare() {
 	themes := make([]int, len(insightsCardKinds))
 	for i := range themes {
@@ -83,15 +85,19 @@ func (a *app) openInsightsShare() {
 	a.share.insights = insightsShare{open: true, themes: themes, shownAt: a.now()}
 }
 
-func (a *app) closeInsightsShare() { a.share.insights.open = false }
-
-// setInsightsClosed folds Looking back to its title row, or opens it:
-// the settings keep the choice.
-func (a *app) setInsightsClosed(closed bool) {
-	if closed != a.prefs.Appearance.LookingBackClosed {
-		a.updateSettings(func(s *settings.Settings) { s.Appearance.LookingBackClosed = closed })
+// pickInsightsShare shows the card chosen among the six.
+func (a *app) pickInsightsShare(card int) {
+	s := &a.share.insights
+	if card < 0 || card >= len(insightsCardKinds) {
+		return
 	}
+	s.picking, s.card, s.slide, s.shownAt = false, card, 0, a.now()
 }
+
+// listInsightsShare goes back to the six cards.
+func (a *app) listInsightsShare() { a.share.insights.picking = true }
+
+func (a *app) closeInsightsShare() { a.share.insights.open = false }
 
 // turnInsightsShare shows the card by cards after the one shown (-1: the
 // one before), around the ends.
@@ -124,12 +130,25 @@ func (a *app) shuffleInsightsShare() {
 
 // insightsFace is the card shown, as of now.
 func (a *app) insightsFace(now time.Time) insightsFaceViewState {
-	s := a.share.insights
+	return a.insightsFaceOf(a.share.insights.card%len(insightsCardKinds), now)
+}
+
+// insightsFaceOf is card, in its theme, as of now.
+func (a *app) insightsFaceOf(card int, now time.Time) insightsFaceViewState {
 	theme := 0
-	if s.card < len(s.themes) {
-		theme = s.themes[s.card]
+	if themes := a.share.insights.themes; card < len(themes) {
+		theme = themes[card]
 	}
-	return buildInsightsFace(i18n.CurrentTranslator(), a.act.log, now, insightsCardKinds[s.card%len(insightsCardKinds)], theme)
+	return buildInsightsFace(i18n.CurrentTranslator(), a.act.log, now, insightsCardKinds[card], theme)
+}
+
+// insightsPickerModel is the six cards to choose from, as of now.
+func (a *app) insightsPickerModel(now time.Time) insightsPickerViewState {
+	var state insightsPickerViewState
+	for card := range insightsCardKinds {
+		state.Faces = append(state.Faces, a.insightsFaceOf(card, now))
+	}
+	return state
 }
 
 // insightsModel is the cards' view state, as of now; still shows the
@@ -151,6 +170,11 @@ func (a *app) insightsModel(now time.Time, still bool) insightsDeckViewState {
 
 func (a *app) insightsDialog(c *uiContext) {
 	if !a.share.insights.open {
+		return
+	}
+	if a.share.insights.picking {
+		state := a.insightsPickerModel(a.now())
+		insightsPickerDialog(c, &state, a)
 		return
 	}
 	state := a.insightsModel(a.now(), a.prefs.Appearance.ReduceMotion || c.Preferences().ReduceMotion)

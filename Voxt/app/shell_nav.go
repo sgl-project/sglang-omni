@@ -1,7 +1,7 @@
 package main
 
 // The sidebar's layouts (M7a): the full sidebar, resizable, whose width
-// and closed sections the settings remember, and the icon rail
+// the settings remember, and the icon rail
 // (Settings → Appearance, or the ‹ button) that keeps only the icons;
 // until the user chooses, the rail shows while the window is narrow.
 
@@ -14,18 +14,18 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
+// navGroupGap is the room over a group of pages.
+const navGroupGap = 8
+
 // railWidth is the icon rail's width, DIPs at 100 %.
 const railWidth = 52
 
 // navLocalUI is the sidebar's interface-local state: the choice, the
-// rail's popover, what the view measures, the sections' open state and
-// the drag of the width.
+// rail's popover, what the view measures and the drag of the width.
 type navLocalUI struct {
 	nav         *string // the sidebar's choice (syncNav follows the router)
 	noticesOpen *bool   // the rail's popover of notifications
 	narrow      *bool   // the view writes it: the window is narrower than autoRailWidth
-
-	sections map[string]*bool // sections: open or closed (seeded from the settings)
 
 	rail       bool      // the layout this frame shows (sidebarFrame decides)
 	sideW      float32   // the sidebar's width, DIPs at the theme's scale
@@ -33,23 +33,13 @@ type navLocalUI struct {
 	sideWAt    time.Time // when the user last resized it (saved after a pause)
 }
 
-// navSectionOpen is the open state of a sidebar section, seeded from the
-// settings' closed sections on first use.
-func navSectionOpen(local *navLocalUI, state *navViewState, id string) *bool {
-	if local.sections == nil {
-		local.sections = map[string]*bool{}
-	}
-	p, ok := local.sections[id]
-	if !ok {
-		open := !slices.Contains(state.ClosedSections, id)
-		p = &open
-		local.sections[id] = p
-	}
-	return p
-}
-
 // navIcon is a page's icon in the sidebar and the rail.
 func navIcon(path string) icons.Icon {
+	for _, p := range labPages {
+		if path == p.path {
+			return p.icon
+		}
+	}
 	for _, g := range navGroups {
 		for _, p := range g.pages {
 			if p.path == path {
@@ -83,12 +73,12 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 	if rail {
 		// The window controls (the traffic lights) reach past the rail:
 		// page titles move over to keep clear of them.
-		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp6)+px(t, sp3))
+		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp4)+px(t, sp2))
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c).Width(px(t, railWidth)).Shrink(0).Background(sidebarBg).Children(func() {
 				navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
 			})
-			ui.Box(c).Width(1).Background(k.Line)
+			ui.Box(c).Width(1).BorderWidth(0, 0, 0, hairline).BorderColor(k.Line)
 			ui.Column(c).Grow(1).MinWidth(0).Background(background).Children(page)
 		})
 		return
@@ -147,14 +137,14 @@ func navRail(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	// shorter one scrolls the list, with a fade at its foot as the
 	// sidebar's.
 	ui.Column(c).AlignItems(ui.Center).Padding(px(t, 2), 0).Shrink(0).Children(func() {
-		railButton(c, "rail-search", icons.Magnifer, i18n.T("Command palette"), i18n.T("Command palette")+" (⌘K)", false, "", actions.openPalette)
+		railButton(c, "rail-search", icons.LineSearch, k.Text70, i18n.T("Command palette"), withKeys(i18n.T("Command palette"), commandKey("K")), false, "", actions.openPalette)
 	})
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).AlignItems(ui.Center).Padding(px(t, 2), 0).Children(func() {
 				for gi, g := range state.Groups {
 					if gi > 0 {
-						ui.Box(c).Height(1).Width(px(t, 20)).Background(k.Line).Margin(px(t, 3), 0)
+						ui.Box(c).Height(1).Width(px(t, 20)).BorderWidth(hairline, 0, 0, 0).BorderColor(k.Line).Margin(px(t, 3), 0)
 					}
 					for _, p := range g.Pages {
 						railItem(c, p, state, notices, actions, noticeActs, local)
@@ -163,6 +153,11 @@ func navRail(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			})
 		})
 		ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(px(t, 16)).Gradient(background.Alpha(0), background, 180).PassThrough()
+	})
+	ui.Column(c).AlignItems(ui.Center).Padding(px(t, 2), 0, px(t, sp2)).Shrink(0).Children(func() {
+		for _, p := range state.Footer {
+			railItem(c, p, state, notices, actions, noticeActs, local)
+		}
 	})
 	if update != nil {
 		ui.Column(c).AlignItems(ui.Center).Padding(px(t, sp1), 0, px(t, sp2), 0).Shrink(0).Children(func() {
@@ -181,15 +176,22 @@ func railItem(c *ui.Context, p navPageViewState, state *navViewState, notices []
 		tip += " (" + p.Keys + ")"
 	}
 	if p.Path != settingsPath {
-		railButton(c, "rail"+p.Path, ic, p.Title, tip, p.Selected, p.Badge, func() { actions.navigate(p.Path) })
+		if state.Lab && slices.ContainsFunc(state.Footer, func(back navPageViewState) bool { return back.Path == p.Path }) {
+			ic = icons.LineBack
+		}
+		badge := p.Badge
+		if p.Changed {
+			badge = "changed"
+		}
+		railButton(c, "rail"+p.Path, ic, navTint(c.Theme(), state.Lab, p.Path), p.Title, tip, p.Selected, badge, func() { actions.navigate(p.Path) })
 		return
 	}
-	tip, dot := tip+" (⌘,)", ""
+	tip, dot := withKeys(tip, commandKey(",")), ""
 	if state.NoticesCount > 0 {
-		tip = state.NoticesLabel + " · " + tip
+		tip = i18n.T("%s, %s", state.NoticesLabel, tip)
 		dot = "notices"
 	}
-	b := railButton(c, "rail"+p.Path, ic, p.Title, tip, state.SettingsSelected || *local.noticesOpen, dot, func() {
+	b := railButton(c, "rail"+p.Path, ic, navTint(c.Theme(), state.Lab, p.Path), p.Title, tip, state.SettingsSelected || *local.noticesOpen, dot, func() {
 		if state.NoticesCount > 0 {
 			*local.noticesOpen = !*local.noticesOpen
 			return
@@ -202,28 +204,28 @@ func railItem(c *ui.Context, p navPageViewState, state *navViewState, notices []
 	ui.Popover(c, b, local.noticesOpen, func() { noticePopover(c, notices, noticeActs) })
 }
 
-// railButton is a button of the rail: Bold on the pressed face while
+// railButton is a button of the rail: on the pressed face while
 // selected, a dot for a badge.
-func railButton(c *ui.Context, key string, ic icons.Icon, label, tip string, selected bool, badge string, click func()) ui.Element {
+func railButton(c *ui.Context, key string, ic icons.Icon, tint ui.Color, label, tip string, selected bool, badge string, click func()) ui.Element {
 	t := c.Theme()
 	k := tok(t)
-	b := ui.ButtonBase(c.Key(key)).Size(px(t, 36), px(t, 30)).Radius(px(t, radiusControl)).Center().Tooltip(tip).Label(label)
+	b := ui.ButtonBase(c.Key(key)).Size(px(t, 36), px(t, 30)).Radius(px(t, radiusControl)).Center().Label(label)
+	tooltip(c, b, tip)
 	switch {
 	case selected:
-		b.Background(k.NavSelected)
+		b.Background(k.Pressed)
 	case b.Hovered():
 		b.Background(k.Hover)
 	}
 	b.Children(func() {
-		col := k.Text2
-		if selected {
-			col = k.NavInk
-		}
-		ui.Icon(c, ic.Get(selected)).Size(px(t, 18), px(t, 18)).TextColor(col)
+		ui.Icon(c, ic.Linear).Size(px(t, 18), px(t, 18)).TextColor(tint)
 		if badge != "" {
-			col := k.Accent
-			if badge == "notices" {
-				col = k.Record // notifications: a red dot
+			col := k.Live
+			switch badge {
+			case "notices":
+				col = k.Danger // notifications: a red dot
+			case "changed":
+				col = labColor(t)
 			}
 			ui.Box(c).Absolute().Top(px(t, 4)).Right(px(t, 5)).Size(px(t, 7), px(t, 7)).Radius(px(t, 4)).Background(col)
 		}
@@ -245,10 +247,10 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	sidebarSearch(c, actions)
 	// MyGo draws sidebar icons with Accent and AccentText.
 	side := *t
-	side.Accent, side.AccentText = k.Text2, k.Text
-	side.SurfaceHover, side.SurfacePressed = k.G[2], k.G[3]
-	chosen := side
-	chosen.Accent, chosen.AccentText = k.NavInk, k.NavInk
+	side.Accent = navTint(t, state.Lab, "")
+	side.AccentText = side.Accent
+	side.SurfaceHover, side.SurfacePressed = k.Hover, k.Pressed
+	side.Spacing = px(t, 4)
 	// Settings' item is the chosen one while its dialog shows, over the
 	// page, and the page's again once it closes.
 	if state.SettingsSelected {
@@ -262,21 +264,19 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			for _, g := range state.Groups {
 				items := func() {
 					for _, p := range g.Pages {
-						sel := p.Path == *local.nav
-						if sel {
-							c.SetTheme(&chosen)
-						} else {
-							c.SetTheme(&side)
-						}
-						item := ui.SidebarItem(c, p.Path, navIcon(p.Path).Get(sel), p.Title).Padding(px(t, 4), px(t, sp2))
+						c.SetTheme(&side)
+						item := ui.SidebarItem(c, p.Path, navIcon(p.Path).Linear, p.Title).Padding(0, px(t, sp2)).Height(px(t, 26)).TextColor(k.Ink(.86))
 						c.SetTheme(t)
-						if sel {
-							item.Background(k.NavSelected).TextColor(k.Text).FontWeight(600)
-						} else {
-							item.TextColor(k.G[8])
+						if p.Path == *local.nav {
+							item.Background(k.Pressed)
 						}
 						if p.Badge != "" {
-							item.Children(func() { ui.Badge(c, p.Badge) })
+							item.Children(func() {
+								badge := ui.Text(c, p.Badge).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Shrink(0)
+								if state.Lab {
+									badge.FontSize(px(t, fsMicro)).TextColor(labColor(t))
+								}
+							})
 						}
 					}
 				}
@@ -284,7 +284,7 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 					items()
 					continue
 				}
-				ui.SidebarSection(c.Key("nav-"+g.ID), g.Title, navSectionOpen(local, state, g.ID), items).Margin(px(t, 2), 0, 0, 0)
+				ui.SidebarSection(c.Key("nav-"+g.ID), g.Title, nil, items).Margin(px(t, navGroupGap), 0, 0, 0)
 			}
 		}).Grow(1).MinHeight(0).Background(ui.Transparent).Padding(0, px(t, 10), px(t, sp2)).Label(i18n.T("Sections")).OnChange(func() {
 			actions.navigate(*local.nav)
@@ -296,6 +296,31 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			sidebarUpdateControl(c, update, updateActs, false)
 		})
 	}
+	ui.Column(c).Shrink(0).Padding(px(t, sp1), px(t, 10), px(t, 10)).Gap(1).Children(func() {
+		for _, p := range state.Footer {
+			ic := navIcon(p.Path)
+			if state.Lab {
+				ic = icons.LineBack
+			}
+			b := ui.ButtonBase(c.Key("footer"+p.Path)).Justify(ui.Start).Gap(px(t, sp2)).Padding(0, px(t, sp2)).Height(px(t, 26)).Radius(px(t, 6)).Label(p.Title)
+			switch {
+			case p.Path == settingsPath && state.SettingsSelected:
+				b.Background(k.Pressed)
+			case b.Hovered():
+				b.Background(k.Hover)
+			}
+			b.Children(func() {
+				ui.Icon(c, ic.Linear).Size(px(t, 16), px(t, 16)).TextColor(navTint(t, false, p.Path))
+				ui.Text(c, p.Title).TextColor(k.Ink(.86)).SingleLine().Ellipsis("…").MinWidth(0)
+				if p.Changed {
+					statusDot(c, labColor(t))
+				}
+			})
+			if b.Clicked() {
+				actions.navigate(p.Path)
+			}
+		}
+	})
 	// The notifications, at the foot (shell_notices.go).
 	if len(notices) > 0 {
 		ui.Column(c).Shrink(0).Padding(px(t, sp1), px(t, 10), px(t, sp2)).Children(func() {
@@ -304,19 +329,34 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	}
 }
 
+// navTint is a page's icon colour in the sidebar: the accent, Lab's purple, Settings' grey.
+func navTint(t *ui.Theme, lab bool, path string) ui.Color {
+	switch {
+	case lab || path == "/lab":
+		return labColor(t)
+	case path == settingsPath:
+		return tok(t).Ink(.6)
+	}
+	return tok(t).AccentInk
+}
+
+func labColor(t *ui.Theme) ui.Color {
+	return tok(t).Lab
+}
+
 // sidebarSearch is the sidebar's search field: it opens the palette.
 func sidebarSearch(c *ui.Context, actions navActions) {
 	t := c.Theme()
 	k := tok(t)
 	ui.Column(c).Shrink(0).Padding(0, px(t, 10), px(t, sp2)).Children(func() {
-		b := ui.ButtonBase(c.Key("nav-search")).Padding(px(t, 6), px(t, sp2)).Gap(px(t, sp2)).Radius(px(t, radiusControl)).
-			Background(k.Bg).Border(1, k.Line).Justify(ui.Start).Label(i18n.T("Command palette")).Tooltip(i18n.T("Command palette") + " (⌘K)")
+		b := ui.ButtonBase(c.Key("nav-search")).Height(px(t, 28)).Padding(0, px(t, sp2)).Gap(px(t, 6)).Radius(px(t, 7)).
+			Background(k.Shade(.18)).Border(hairline, k.Fill).Justify(ui.Start).Label(i18n.T("Command palette"))
 		if b.Hovered() {
-			b.Border(1, k.G[4])
+			b.Background(k.Shade(.26))
 		}
 		b.Children(func() {
-			ui.Icon(c, icons.Magnifer.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text3)
-			ui.Text(c, i18n.T("Search")).FontSize(px(t, fsCaption)).TextColor(k.Text3).SingleLine().Grow(1).MinWidth(0)
+			ui.Icon(c, icons.LineSearch.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text2)
+			ui.Text(c, i18n.T("Search")).TextColor(k.Text2).SingleLine().Grow(1).MinWidth(0)
 			ui.Text(c, "⌘K").FontSize(px(t, fsMicro)).TextColor(k.Text3)
 		})
 		if b.Clicked() {

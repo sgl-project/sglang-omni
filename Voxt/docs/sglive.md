@@ -40,7 +40,7 @@ go tool mygo build -skip-dmg      # build/darwin-arm64/Voxt SGLive.app
 git checkout mygo.json
 ```
 
-Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and Cancel leaves Tasks off (`TestSGLiveFirstTurnOn`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, or to Voxt with `--client-screen`. Voxt learns which only when a task connects, so the settings show no state. Settings → Experimental opens both in System Settings.
+Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and sends nothing before Got it (`TestTaskToldOther`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, or to Voxt with `--client-screen`. Voxt learns which only when a task connects, so the settings show no state. Lab → Experiments opens both in System Settings.
 
 Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
 

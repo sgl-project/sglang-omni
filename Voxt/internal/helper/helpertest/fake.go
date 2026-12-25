@@ -441,7 +441,7 @@ func (f *fake) serve(m proto.Message) {
 		f.result(m.ID, f.hotkeyStatus())
 	case proto.MethodHotkeyRecord:
 		f.hotkeyRecord(m)
-	case proto.MethodHotkeyCancelRecord, proto.MethodTextWaitForRestore:
+	case proto.MethodHotkeyPause, proto.MethodHotkeyCancelRecord, proto.MethodTextWaitForRestore:
 		f.result(m.ID, proto.Empty{})
 	case proto.MethodAppFrontmost:
 		f.result(m.ID, f.front())
