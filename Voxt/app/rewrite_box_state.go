@@ -136,7 +136,9 @@ func (a *app) cardVoice(recording bool) cardVoiceState {
 }
 
 func (a *app) boxActions() rewriteBoxActions {
+	slot, last := a.slot, a.box.last
 	return rewriteBoxActions{
+		current:   func() bool { return a.box.open && a.slot == slot && a.box.last == last },
 		viewState: a.boxViewState,
 		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, stop: a.boxStop, switchMode: a.switchNext, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
 		paste: a.boxPaste, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
