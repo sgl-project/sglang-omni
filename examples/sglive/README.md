@@ -27,7 +27,7 @@ model `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` that Qwen3-ASR-1.7B loads by defau
 Gateway and client, from this folder, on the machine whose screen should be operated:
 
 ```bash
-pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic
+pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" "websockets>=15" pillow anthropic
 playwright install chromium
 python -m gateway      # then open http://127.0.0.1:8900
 ```
