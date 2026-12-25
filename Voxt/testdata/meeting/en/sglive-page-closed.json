@@ -3,7 +3,7 @@
   "kind": "sglive-page",
   "sglive_page": {
     "status": "SGLive is closed.",
-    "hint": "The microphone turns on, so you can speak at once or type in the bar.",
+    "hint": "Opening it turns the microphone on. Speak at once, or type in the bar.",
     "key": {
       "id": "sglive/0",
       "label": "SGLive",
@@ -13,7 +13,7 @@
     "examples": [
       "“Open Safari and look up the weather in Paris.”",
       "“Create a note with three ideas for dinner.”",
-      "“Start dictation. The meeting is at three.”"
+      "“Open the newest PDF in my Downloads folder.”"
     ]
   }
 }
