@@ -1137,6 +1137,7 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
         "retired label": ["caught", "stale"],
         "stale verdict": ["false positive"],
         "decided verdict": ["false positive"],
+        "verdict on an undecided match": ["on the flag line"],
         "nothing pending": ["caught"],
     }
     cases = [make_case(name, labels=labels) for name in reports]
@@ -1149,15 +1150,16 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
     )
     rows = json.loads((run / "cases.json").read_text(encoding="utf-8"))
     for row in rows:
+        # A verdict saved before the anchor label was deleted.
+        verdict = {
+            "verdict": "same_defect",
+            "defect_id": "anchor",
+            "reason": "the same broken anchor",
+        }
         if row["sample_id"] in ("stale verdict", "decided verdict"):
-            # A verdict saved before the anchor label was deleted.
-            row["judgements"] = {
-                PENDING_IDS["false positive"]: {
-                    "verdict": "same_defect",
-                    "defect_id": "anchor",
-                    "reason": "the same broken anchor",
-                }
-            }
+            row["judgements"] = {PENDING_IDS["false positive"]: verdict}
+        elif row["sample_id"] == "verdict on an undecided match":
+            row["judgements"] = {PENDING_IDS["on the flag line"]: verdict}
         else:
             pass
     (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
@@ -1203,6 +1205,8 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
         "stale verdict": (nothing | {"stale_judgement": 1}, (0, 1)),
         # A person's decision on the finding sets the verdict aside: nothing is left for anyone.
         "decided verdict": (None, (0, 1)),
+        # Deciding the match settles its verdict too, so the finding counts once.
+        "verdict on an undecided match": (nothing | {"undecided": 1}, (1, 0)),
         "nothing pending": (None, (1, 0)),
     }
     assert model_only["merged"]["undecided_ids"] == []
@@ -1216,10 +1220,10 @@ def test_views_count_what_still_waits_for_a_person_on_each_case(
         for view in ("legacy", "audit_only")
     )
     held_out = figure(views.figures, "model_only", "held_out")
-    assert held_out.pending_adjudication == dict.fromkeys(nothing, 1)
+    assert held_out.pending_adjudication == dict.fromkeys(nothing, 1) | {"undecided": 2}
     assert figure(views.figures, "legacy", "held_out").pending_adjudication == {}
     assert (
-        "5 findings of model_only still wait for a person (1 undecided matches, 1 "
+        "6 findings of model_only still wait for a person (2 undecided matches, 1 "
         "undecided matches a confirmed group merged away, 1 stale decisions, 1 "
         "decisions on a retired label, 1 stale verdicts)"
     ) in render_views(views)

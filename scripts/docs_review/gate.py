@@ -48,7 +48,7 @@ ScenarioName = Literal[
     "only_baseline_credited",
     "only_candidate_credited",
 ]
-# Whether a scenario credits the undecided matches of the baseline runs, and of the candidate runs: credit to the two sides moves the verdict in opposite directions, so only_baseline_credited is the least favourable count for the candidate and only_candidate_credited the most.
+# Whether a scenario credits the undecided matches of the baseline runs, and of the candidate runs: credit to the two sides moves the candidate's change in opposite directions, so only_baseline_credited is the least favourable count for the candidate and only_candidate_credited the most. The scenarios are shown beside the verdict; none of them decides it.
 SCENARIO_CREDIT: dict[ScenarioName, tuple[bool, bool]] = {
     "strict": (False, False),
     "all_undecided_credited": (True, True),
