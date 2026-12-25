@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from gateway.executor.browser import released_on_cancel
 from gateway.executor.executor import Executor, StepMetric
 from gateway.executor.requests import executor_headers, screen_upload
 from gateway.tick import TickPolicy
@@ -75,7 +76,7 @@ class TickExecutor(Executor):
             on_action=on_action,
             client=self.http,
         )
-        async with screen_upload(self.emit):
+        async with screen_upload(self.emit), released_on_cancel(self.page):
             await episode.play()
         if self.stopped.is_set() or episode.held:
             return None

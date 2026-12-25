@@ -239,7 +239,7 @@ def tick_style(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 async def session(
     replies: list[str], label: str = ""
 ) -> AsyncIterator[tuple[Gateway, Client, AsyncMock]]:
-    """A gateway whose policy gives these replies, then WAIT, on a page where every control has this label."""
+    """A gateway whose policy gives these replies, then WAIT, on a page where every control has this label. A reply that ends with <MEMO> never finishes."""
     page = AsyncMock(
         frames=[], url="http://phone.test/", viewport_size={"width": 360, "height": 800}
     )
@@ -249,10 +249,16 @@ async def session(
     gateway = Gateway()
     await gateway.http.aclose()
 
+    async def written(reply: str) -> AsyncIterator[bytes]:
+        yield stream(reply).removesuffix("data: [DONE]\n\n").encode()
+        if reply.endswith("<MEMO>"):
+            await asyncio.Event().wait()
+        else:
+            yield b"data: [DONE]\n\n"
+
     def answer(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200, text=stream(replies.pop(0) if replies else "<ANSWER>WAIT</ANSWER>")
-        )
+        reply = replies.pop(0) if replies else "<ANSWER>WAIT</ANSWER>"
+        return httpx.Response(200, content=written(reply))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
         gateway.http, gateway.tabs = http, Tabs([page])
@@ -299,6 +305,32 @@ def test_a_declined_action_ends_the_task() -> None:
     asyncio.run(run())
 
 
+def test_a_stop_ends_the_typing_of_an_unfinished_reply() -> None:
+    """The action used to go on after a stop, and typed the rest of its text."""
+
+    async def run() -> None:
+        typed: list[str] = []
+        typing = asyncio.Event()
+
+        async def press(text: str) -> None:
+            typed.append(text)
+            typing.set()
+            await asyncio.sleep(0)
+
+        reply = f'<ANSWER>{{"action": "TYPE", "value": "{"a" * 500}"}}</ANSWER><MEMO>'
+        async with session([reply]) as (gateway, client, page):
+            page.keyboard.type = press
+            gateway.start_text("Write a letter", 0.0)
+            async with asyncio.timeout(5):
+                await typing.wait()
+                await gateway.stop("button")
+            count = len("".join(typed))
+            await asyncio.sleep(0.05)
+        assert len("".join(typed)) == count < 500
+
+    asyncio.run(run())
+
+
 class PhoneCheck(Protocol):
     async def __call__(self, phone: Phone, page: Page) -> None: ...
 
@@ -334,6 +366,26 @@ def test_a_swipe_scrolls_the_page() -> None:
         assert 350 < await page.evaluate("scrollY") < 450
 
     on_a_phone("<body style='height:9000px'>", check)
+
+
+@pytest.mark.parametrize("action", ["SWIPE", "LONGPRESS", "DRAG"])
+def test_a_cancelled_action_lets_go_of_the_page(action: str) -> None:
+    """The mouse button or the finger used to stay down after a stop."""
+
+    async def check(phone: Phone, page: Page) -> None:
+        acting = asyncio.create_task(
+            phone.run({"action": action, "point1": [500, 700], "point2": [500, 300]})
+        )
+        await page.wait_for_function("window.held === true")
+        acting.cancel()
+        await asyncio.gather(acting, return_exceptions=True)
+        await page.wait_for_function("window.held === false", timeout=1000)
+
+    on_a_phone(
+        "<body style='touch-action:none;height:800px'>"
+        "<script>ontouchstart=onmousedown=()=>held=true;ontouchcancel=ontouchend=onmouseup=()=>held=false</script>",
+        check,
+    )
 
 
 if __name__ == "__main__":

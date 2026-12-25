@@ -21,6 +21,8 @@ import math
 import re
 import time
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -227,6 +229,13 @@ def phone_context(
     }
 
 
+async def briefly(cleanup: Awaitable[None]) -> None:
+    """Waits for a step of the clean-up, but not for long: a page busy in a script must not hold up a stop."""
+    cleaning = asyncio.ensure_future(cleanup)
+    cleaning.add_done_callback(lambda done: done.cancelled() or done.exception())
+    await asyncio.wait([cleaning], timeout=0.1)
+
+
 class Screencast:
     """The latest frame Chromium pushed (one arrives whenever the screen changes) as a JPEG data URL."""
 
@@ -268,11 +277,8 @@ class Screencast:
             await asyncio.sleep(0.02)
 
     async def stop(self) -> None:
-        try:
-            await self.cdp.send("Page.stopScreencast")
-            await self.cdp.detach()
-        except PlaywrightError:
-            pass
+        await briefly(self.cdp.send("Page.stopScreencast"))
+        await briefly(self.cdp.detach())
 
 
 class Phone:
@@ -297,11 +303,20 @@ class Phone:
         except PlaywrightError:
             await self.page.mouse.click(x, y)
 
-    async def long_press(self, x: float, y: float) -> None:
+    @asynccontextmanager
+    async def button_down(self, x: float, y: float) -> AsyncIterator[None]:
         await self.page.mouse.move(x, y)
-        await self.page.mouse.down()
-        await asyncio.sleep(0.8)
+        try:
+            await self.page.mouse.down()
+            yield
+        except (asyncio.CancelledError, PlaywrightError):
+            await briefly(self.page.mouse.up())
+            raise
         await self.page.mouse.up()
+
+    async def long_press(self, x: float, y: float) -> None:
+        async with self.button_down(x, y):
+            await asyncio.sleep(0.8)
 
     async def swipe(self, start: tuple[float, float], end: tuple[float, float]) -> None:
         """Moves a finger, which scrolls the page; the mouse only selects text."""
@@ -327,15 +342,16 @@ class Phone:
                 await asyncio.sleep(SWIPE_STEP_S)
             await asyncio.sleep(SWIPE_REST_S)
             await touch("touchEnd")
+        except (asyncio.CancelledError, PlaywrightError):
+            await briefly(touch("touchCancel"))
+            raise
         finally:
-            await cdp.detach()
+            await briefly(cdp.detach())
 
     async def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
-        await self.page.mouse.move(*start)
-        await self.page.mouse.down()
-        await asyncio.sleep(0.5)
-        await self.page.mouse.move(*end, steps=10)
-        await self.page.mouse.up()
+        async with self.button_down(*start):
+            await asyncio.sleep(0.5)
+            await self.page.mouse.move(*end, steps=10)
 
     async def back(self) -> None:
         await self.page.go_back(wait_until="commit")
@@ -347,7 +363,9 @@ class Phone:
         if clear:
             await self.page.keyboard.press("ControlOrMeta+a")
             await self.page.keyboard.press("Backspace")
-        await self.page.keyboard.type(text, delay=0)
+        # note (XXXXRT666): Playwright finishes a call that is cancelled, so one call for the whole text would type on after a stop.
+        for character in text:
+            await self.page.keyboard.type(character)
 
     async def run(self, action: dict) -> None:
         name = action["action"]
@@ -460,6 +478,7 @@ class TickEpisode:
         self.lags: list[float] = []
         self.ticks = self.skipped = 0
         self.completed = self.held = False
+        self.acting: asyncio.Task[None] | None = None
         self.t0 = time.monotonic()
 
     async def elapsed(self) -> float:
@@ -505,13 +524,21 @@ class TickEpisode:
                     )
                 else:
                     self.skipped += 1
-            if inflight is not None:
+            if inflight is not None and not (self.stopped and self.stopped.is_set()):
                 self.completed = await inflight or self.completed
                 inflight = None
+            else:
+                pass
         finally:
-            if inflight is not None and not inflight.done():
-                inflight.cancel()
-                await asyncio.gather(inflight, return_exceptions=True)
+            # note (XXXXRT666): the action is a task of its own, which goes on when only its request is cancelled.
+            running = [
+                task
+                for task in (inflight, self.acting)
+                if task is not None and not task.done()
+            ]
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
             await self.cast.stop()
             if own_client:
                 await self.client.aclose()
@@ -529,15 +556,18 @@ class TickEpisode:
         }
         chat = messages(policy.system, self.task, self.log, frames, now)
         sent = time.monotonic()
-        text, kind, acted = "", None, None
+        text, kind = "", None
+        self.acting = None
 
-        def found(answer: str) -> tuple[str, asyncio.Task | None]:
+        def found(answer: str) -> str:
             rec["answer_s"] = time.monotonic() - sent
             rec["kind"], action = decision(answer)
-            if rec["kind"] != "act":
-                return rec["kind"], None
-            rec["action"] = action_line(action)
-            return rec["kind"], asyncio.create_task(self.execute(action, rec))
+            if rec["kind"] == "act":
+                rec["action"] = action_line(action)
+                self.acting = asyncio.create_task(self.execute(action, rec))
+            else:
+                pass
+            return rec["kind"]
 
         async with self.client.stream(
             "POST",
@@ -566,15 +596,15 @@ class TickEpisode:
                     rec["first_token"] = time.monotonic() - sent
                 text += chunk["choices"][0].get("delta", {}).get("content") or ""
                 if kind is None and (match := ANSWER_RE.search(text)):
-                    kind, acted = found(match.group(1))
+                    kind = found(match.group(1))
         if kind is None and (match := ANSWER_RE.search(text + "\n")):
-            kind, acted = found(match.group(1))
+            kind = found(match.group(1))
         rec["latency"] = time.monotonic() - sent
         rec["output"] = text
         if kind is None:
             rec["kind"] = kind = "invalid"
-        if acted is not None:
-            await acted
+        if self.acting is not None:
+            await self.acting
         memo = MEMO_RE.search(text)
         if memo and memo.group(1).strip():
             t = rec["t_sent_action"] if "t_sent_action" in rec else await self.clock()
