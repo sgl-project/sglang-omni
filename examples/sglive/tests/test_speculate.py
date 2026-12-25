@@ -237,38 +237,58 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         load.assert_not_awaited()
         self.assert_no_leak()
 
-    async def test_clear_click_can_resume_early_without_bypassing_routing(self) -> None:
+    async def test_late_typed_route_does_not_repopulate_forgotten_openings(
+        self,
+    ) -> None:
         self.enable_adaptive("https://vision.example.org/v1")
-        await self.adaptive_turn("press_key", early=True)
-        await self.adaptive_turn("ignore", early=True)
-        for text in (
-            "Type Click the Save button.",
-            "Don't click the Save button.",
-            "Click and hold the Save button.",
-            "Click the Save button?",
-            "不要点击保存按钮",
-            "输入点击设置按钮",
-            "Click the button",
-            "点击  按钮",
-            "点击并按住保存按钮",
-            "点击保存按钮然后点击删除按钮",
-        ):
-            with self.subTest(text=text):
-                await self.adaptive_turn("ignore", text=text, early=False)
-        await self.adaptive_turn(
-            "ignore", text="Please click on the Save button.", early=True
-        )
+        self.route = {"action": "ignore"}
+        for started in (True, False):
+            with self.subTest(started=started):
+                self.routing.clear()
+                self.route_gate.clear()
+                self.gateway.start_text("previous client", time.perf_counter())
+                if started:
+                    await asyncio.wait_for(self.routing.wait(), timeout=2)
+                else:
+                    pass
+                self.gateway.forget_conversations()
+                self.route_gate.set()
+                await self.finish()
+                self.assertEqual(self.events("error"), [])
+                self.assertFalse(self.gateway.memory.nonvisual_openings)
+                self.assert_no_leak()
+        await self.adaptive_turn("ignore", text="new client", early=True)
+        self.assertEqual(list(self.gateway.memory.nonvisual_openings), ["new"])
+
+    async def test_only_repeated_openings_pause_after_two_nonvisual_routes(
+        self,
+    ) -> None:
+        self.enable_adaptive("https://vision.example.org/v1")
+        await self.adaptive_turn("press_key", text="Press the Tab key now.", early=True)
+        await self.adaptive_turn("ignore", text="输入名字", early=True)
+        await self.adaptive_turn("ignore", text="Please PRESS Escape.", early=False)
+        await self.adaptive_turn("ignore", text="請幫我，輸入地址", early=False)
+        await self.adaptive_turn("ignore", text="Choose a file.", early=True)
         self.page.keyboard.type.assert_not_awaited()
-        await self.adaptive_turn("ignore", early=False)
-        await self.adaptive_turn("look", text="请点击下载链接。", early=True)
-        self.page.keyboard.type.assert_awaited_once_with("hello")
+        await self.adaptive_turn("look", text="Press the blue circle.", early=True)
+        await self.adaptive_turn("look", text="输入标题", early=True)
+        self.assertEqual(self.page.keyboard.type.await_count, 2)
         self.assert_no_leak()
 
-    async def test_clear_click_cannot_bypass_a_busy_queue_or_a_partial_transcript(
+    async def test_short_visual_request_resumes_early_in_both_languages(self) -> None:
+        self.enable_adaptive("https://vision.example.org/v1")
+        for text in ("Select Amber.", "请点一下蓝色。"):
+            await self.adaptive_turn("press_key", text="Press Tab.", early=True)
+            await self.adaptive_turn("press_key", text="Press End.", early=True)
+            await self.adaptive_turn("look", text=text, early=True)
+        self.assertEqual(self.page.keyboard.type.await_count, 2)
+        self.assert_no_leak()
+
+    async def test_new_opening_cannot_bypass_a_busy_queue_or_a_partial_transcript(
         self,
     ) -> None:
         self.enable_adaptive()
-        self.gateway.memory.consecutive_nonvisual_routes = 2
+        self.gateway.memory.nonvisual_openings.extend(("press", "type"))
         load = self.enterContext(
             patch.object(routing, "server_busy", return_value=True)
         )
@@ -279,7 +299,7 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         await self.finish()
         load.assert_not_awaited()
         self.assertTrue(self.calls[0][2])
-        self.gateway.memory.consecutive_nonvisual_routes = 2
+        self.gateway.memory.nonvisual_openings.extend(("press", "type"))
         await self.adaptive_turn(
             "look", text="Click the Ocean button once.", early=False
         )

@@ -42,8 +42,8 @@ from gateway.session.options import (
 from gateway.session.phrases import (
     DICTATION_MENTION,
     DICTATION_OFF,
-    DIRECT_CLICK,
     QUESTION_FILLER,
+    REQUEST_OPENING,
     YES_WORDS,
     in_simplified,
     is_stop,
@@ -64,7 +64,6 @@ DICTATION_ROUTE_TIMEOUT_S = 3
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate
 ADAPTIVE_SPECULATION = settings.adaptive_speculation
-NONVISUAL_ROUTE_LIMIT = 2
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
@@ -765,15 +764,19 @@ class Routing:
                 and not (self.task and not self.task.done())
             )
             adaptive = eligible and ADAPTIVE_SPECULATION
-            if eligible and (
-                not adaptive
-                or self.memory.consecutive_nonvisual_routes < NONVISUAL_ROUTE_LIMIT
-                or (
-                    not partial
-                    and question_id is None
-                    and DIRECT_CLICK.fullmatch(in_simplified(text).strip())
+            if adaptive:
+                match = REQUEST_OPENING.match(in_simplified(text).strip().casefold())
+                opening = match[1] if match else ""
+                recent = self.memory.nonvisual_openings
+                pause = len(recent) == recent.maxlen and (
+                    partial
+                    or question_id is not None
+                    or not opening
+                    or opening in recent
                 )
-            ):
+            else:
+                pause = False
+            if eligible and not pause:
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
                 # adoption too, so a discarded run leaves no trace in the memory or the client.
                 adopted = asyncio.Event()
@@ -799,7 +802,7 @@ class Routing:
                     async def start_unless_queued() -> None:
                         nonlocal run
                         try:
-                            # Note (Sicheng): the router itself may be running on the same server.
+                            # Note (1WanSicheng): the router itself may be running on the same server.
                             queued = await server_busy(
                                 self.http,
                                 executor.base_url,
@@ -848,7 +851,7 @@ class Routing:
                         else:
                             route = await routing
                     finally:
-                        # Note (Sicheng): stop waiting for load before the readiness broadcast, even on an invalid route.
+                        # Note (1WanSicheng): stop waiting for load before the readiness broadcast, even on an invalid route.
                         if load_check is not None and run is None:
                             executor = None
                             load_check.cancel()
@@ -888,11 +891,18 @@ class Routing:
                 await self.commit_transcript(text, partial)
                 if self.pending is not asyncio.current_task():
                     return
-                if adaptive and draft is None:
+                if (
+                    adaptive
+                    and draft is None
+                    and (
+                        self.forgotten_route is None
+                        or self.forgotten_route() is not self.pending
+                    )
+                ):
                     if route["action"] == "look":
-                        self.memory.consecutive_nonvisual_routes = 0
+                        recent.clear()
                     else:
-                        self.memory.consecutive_nonvisual_routes += 1
+                        recent.append(opening)
                 else:
                     pass
                 if route["action"] == "progress":
@@ -1009,7 +1019,7 @@ class Routing:
                         run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
                 else:
-                    # Note (Sicheng): a late load reply must not start a run after routing failed or was cancelled.
+                    # Note (1WanSicheng): a late load reply must not start a run after routing failed or was cancelled.
                     executor = None
                 if load_check is not None:
                     load_check.cancel()

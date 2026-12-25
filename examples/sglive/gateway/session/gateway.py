@@ -6,6 +6,7 @@ import asyncio
 import collections
 import json
 import time
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 
@@ -124,6 +125,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.bar_progress: TaskProgress | None = None
         self.track_progress = False
         self.pending: asyncio.Task | None = None
+        self.forgotten_route: weakref.ReferenceType[asyncio.Task] | None = None
         self.checking_stop = False
         # The language of the native bar, for what the user reads there when a request fails.
         self.chinese = False
@@ -252,6 +254,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             del self.other_memories[next(iter(self.other_memories))]
 
     def forget_conversations(self) -> None:
+        # Note (1WanSicheng): a typed request can finish after disconnect. Its opening belongs to the previous client.
+        self.forgotten_route = weakref.ref(self.pending) if self.pending else None
         self.memory.reset()
         self.other_memories.clear()
         self.conversation = None
