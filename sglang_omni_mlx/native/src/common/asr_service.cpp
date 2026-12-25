@@ -18,6 +18,12 @@
 #include "common/worker.h"
 #include "nlohmann/json.hpp"
 
+#if defined(_WIN32)
+#include <variant>
+
+#include "mlx/backend/gpu/device_info.h"
+#endif
+
 namespace asr_service {
 
 namespace {
@@ -249,13 +255,36 @@ void SocketClosed(const mg_connection *connection, void *) {
   }
 }
 
+// Fails the load on a machine MLX's CUDA backend cannot run on; MLX itself
+// would fail later with an unrelated error.
+void RequireGpu() {
+#if defined(_WIN32)
+  if (mlx::core::gpu::device_count() == 0) {
+    throw std::runtime_error("no usable NVIDIA GPU: none found, or its driver "
+                             "is missing or older than CUDA 13's");
+  }
+  const auto &info = mlx::core::gpu::device_info(0);
+  const size_t major = std::get<size_t>(info.at("compute_capability_major"));
+  const size_t minor = std::get<size_t>(info.at("compute_capability_minor"));
+  if (major * 10 + minor < 75) {
+    throw std::runtime_error(
+        "no usable NVIDIA GPU: compute capability " + std::to_string(major) +
+        "." + std::to_string(minor) + ", CUDA 13 needs 7.5 (Turing) or newer");
+  }
+#endif
+}
+
 class AsrService : public omni_server::Service {
 public:
   AsrService(const std::filesystem::path &directory, const ModelLoader &load,
              int max_batch,
              const std::optional<omni_server::BatchRunner> &batch_runner) {
     worker_ = std::make_unique<TranscriptionWorker>(
-        [&]() { model_ = load(directory); },
+        [&]() {
+          RequireGpu();
+          model_ = load(directory);
+          model_->WarmKernels();
+        },
         [this]() { model_->ReleaseIdleMemory(); }, max_batch, batch_runner);
   }
 
@@ -287,6 +316,35 @@ private:
 };
 
 } // namespace
+
+void ServedModel::WarmKernels() {
+#if defined(_WIN32)
+  if (!Transcribes()) {
+    return;
+  } else {
+  }
+  // Note (Jiaxin Deng): 8 s of a voice-like buzz: the encoders' rows reach the
+  // quantized matmul's 64-row tiles, and a pure tone ends some decoders at
+  // once.
+  std::vector<float> tone(8 * omni_common::kSampleRate);
+  for (size_t index = 0; index < tone.size(); ++index) {
+    const float time = static_cast<float>(index) / omni_common::kSampleRate;
+    float sample = 0.0f;
+    for (int harmonic = 1; harmonic <= 20; ++harmonic) {
+      sample +=
+          std::sin(2.0f * 3.14159265f * 120.0f * harmonic * time) / harmonic;
+    }
+    tone[index] =
+        0.05f * sample * (1.0f - std::cos(2.0f * 3.14159265f * 4.0f * time));
+  }
+  try {
+    const std::atomic<bool> cancel{false};
+    Prepare(std::move(tone), {})(cancel);
+  } catch (const std::exception &error) {
+    std::cerr << "kernel warm-up failed: " << error.what() << std::endl;
+  }
+#endif
+}
 
 void ServedModel::ReleaseIdleMemory() {
   // Note (khazic): a decode keeps MLX's buffer cache, since freeing every

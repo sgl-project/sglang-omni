@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """YuE2 SGLang AR stage: request phases, CFG pairing and row sampling."""
 
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+from threading import RLock, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -813,3 +816,41 @@ def test_kv_byte_budget_is_not_capped_in_tokens() -> None:
         engine_builder.adjust_overrides(overrides)
         consume_stage_kv_cache_bytes()
     assert "max_total_tokens" not in overrides
+
+
+def test_off_thread_abort_cancels_all_rows_of_public_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A public cancellation reaches every song row on the scheduler thread."""
+    monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "0")
+    monkeypatch.setenv("SGLANG_REQ_RUNNING_TIMEOUT", "0")
+    scheduler = object.__new__(Yue2Scheduler)
+    scheduler.tp_size = 1
+    scheduler.is_entry_rank = True
+    scheduler.enable_overlap = False
+    scheduler.scheduler_thread_id = get_ident()
+    scheduler.request_admission_lock = RLock()
+    scheduler.inbox = Queue()
+    scheduler.idle_wait_message = None
+    scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
+    scheduler.running_batch = None
+    cancelled: list[tuple[str, int]] = []
+
+    def record_abort(
+        scheduler: OmniScheduler, request_id: str, *, defer_running_cleanup: bool
+    ) -> None:
+        cancelled.append((request_id, get_ident()))
+
+    monkeypatch.setattr(OmniScheduler, "abort", record_abort)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        executor.submit(scheduler.abort, "song-cfg").result(timeout=10)
+
+    assert cancelled == []
+    assert scheduler.inbox.qsize() == 1
+    assert scheduler.recv_requests() == []
+    assert cancelled == [
+        ("song", get_ident()),
+        ("song-abc", get_ident()),
+        ("song-cfg", get_ident()),
+    ]
+    assert scheduler.inbox.empty()

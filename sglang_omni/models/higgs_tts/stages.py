@@ -290,6 +290,7 @@ def create_preprocessing_executor(
     reference_waveform_cache = StageOutputCache(
         max_size=_REF_WAVEFORM_CACHE_MAX_ITEMS,
         max_bytes=_REF_WAVEFORM_CACHE_MAX_BYTES,
+        name="reference_waveform",
     )
     reference_waveform_cache_lock = threading.Lock()
     speaker_cache = get_speaker_artifact_cache()

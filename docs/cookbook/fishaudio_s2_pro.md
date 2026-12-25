@@ -214,9 +214,13 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
   --port 8000
 ```
 
-Once `/health` returns HTTP 200, use the same [synthesis](#synthesize-speech), [voice cloning](#voice-cloning) and [streaming](#streaming) requests. The CPU engine uses BF16 and eager decode. By default it allows 8 running requests and sizes the KV pool to `max_running_requests × context_length`, which gives 32,768 tokens with the 4,096-token context. An explicit `max_total_tokens` or `kv_cache_bytes` takes precedence.
+Once `/health` returns HTTP 200, use the same [synthesis](#synthesize-speech), [voice cloning](#voice-cloning) and [streaming](#streaming) requests.
 
-The CPU path was exercised on an AMX-capable Intel Xeon 6980P with the stage's CPU affinity restored. The current CPU engine can restrict the stage to one core after startup, which makes synthesis slow. See the [CPU affinity fix in #5147](https://github.com/sgl-project/sglang-omni/pull/5147).
+The CPU engine uses BF16 and eager decode. By default, S2-Pro allows eight running requests and caps the KV pool at 32,768 tokens (`max_running_requests × context_length`, or 8 × 4,096). An explicit `max_total_tokens` or `kv_cache_bytes` takes precedence. The [memory available to the worker](../other_platforms/installation_cpu.md#kv-cache-memory) can reduce the pool further.
+
+By default, the launcher assigns each worker to a NUMA node. After SGLang pins the OpenMP threads, the worker restores its main thread's affinity to the assigned CPUs. See [NUMA placement](../other_platforms/installation_cpu.md#numa-placement) to choose a node for each stage.
+
+The original S2-Pro CPU run used an AMX-capable Intel Xeon 6980P with the stage's CPU affinity restored.
 
 ## Intel XPU
 

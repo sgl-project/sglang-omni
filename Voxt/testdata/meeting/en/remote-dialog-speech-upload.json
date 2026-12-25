@@ -7,13 +7,13 @@
     "id": "fixture-speech",
     "account": "asr.fixture-speech",
     "name": "Fixture speech",
-    "subtitle": "Remote speech recognition · the recording, once you stop",
+    "subtitle": "Online speech recognition once you stop",
     "what": "Your recordings are sent to Fixture speech to be recognised.",
     "has_key_url": true,
     "show_app_id": true,
     "key": {
       "info": "Optional for a server on this Mac. Saved in this Mac's Keychain.",
-      "placeholder": "Saved: •••• · paste a new one to replace it",
+      "placeholder": "Saved: ••••. Paste a new one to replace it",
       "has_saved": true
     },
     "endpoint": {
@@ -27,7 +27,6 @@
       "Other model…"
     ],
     "other_model": "Other model…",
-    "recognition_prompt": true,
     "can_test": true,
     "test": {
       "state": "empty"
@@ -43,7 +42,6 @@
         "format": "Plain text",
         "verbosity": "Default",
         "usage": true,
-        "advanced": true,
         "api": "Chat Completions"
       }
     }

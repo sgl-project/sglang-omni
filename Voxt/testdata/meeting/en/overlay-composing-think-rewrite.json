@@ -9,7 +9,7 @@
     "pill": {
       "kind": "rewrite",
       "title": "Rewrite",
-      "working_label": "Writing…",
+      "working_label": "Writing",
       "elapsed_text": "0:00",
       "thinking_label": "Thinking level: High (default)",
       "levels": [
@@ -33,16 +33,16 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
-      "can_think": true
+      "can_think": true,
+      "cancel_tip": "Cancel Esc"
     }
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     },

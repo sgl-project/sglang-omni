@@ -110,6 +110,12 @@ final class FrontApps: @unchecked Sendable {
         }
     }
 
+    /// Before an exit: a later helper would take what is still on for another app's.
+    func releaseAllAccessibility(set: (AXUIElement, CFString, CFTypeRef) -> AXError = AXUIElementSetAttributeValue) {
+        manual.configure([])
+        releaseUnusedAccessibility(set: set)
+    }
+
     private func forgetAccessibility(pid: Int) {
         accessibilityLock.withLock { _ = enhanced.removeValue(forKey: pid) }
         manual.forget(pid: pid)
@@ -165,4 +171,23 @@ final class FrontApps: @unchecked Sendable {
 
     /// The app in front as last reported, from any thread.
     var cached: App? { lock.withLock { app } }
+
+    /// Voxt brings an app back right before it asks for the screen, and the
+    /// notification can come here later than Voxt knows of it.
+    static let lateMs = 200.0
+    static let lateStep: UInt32 = 5_000
+
+    /// Whether the app in front is wanted, or such an app comes within lateMs. goOn false ends the wait. Blocks.
+    func comes(_ wanted: (Int?) -> Bool, goOn: () -> Bool = { true }) -> Bool {
+        Self.comes(wanted, now: { cached?.pid }, goOn: goOn)
+    }
+
+    static func comes(_ wanted: (Int?) -> Bool, now: () -> Int?, goOn: () -> Bool) -> Bool {
+        let deadline = monotonicMs() + lateMs
+        while !wanted(now()) {
+            guard goOn(), monotonicMs() < deadline else { return false }
+            usleep(lateStep)
+        }
+        return true
+    }
 }

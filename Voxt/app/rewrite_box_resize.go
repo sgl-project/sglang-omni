@@ -22,11 +22,7 @@ func (c rewriteCardWindow) face() (mygo.Rectangle, int, int) {
 func (rewriteCardWindow) minFace() (int, int) { return layout.AnswerW, boxResizeMinH }
 func (rewriteCardWindow) sizeKey() string     { return string(store.KindRewrite) }
 func (c rewriteCardWindow) placed(window mygo.Rectangle) {
-	w, h := c.boxFace()
-	anchor := layout.Frame(c.box.area, c.prefs.Overlay, w, h)
-	c.box.dragged.x, c.box.dragged.y = window.X-anchor.X, window.Y-anchor.Y
-	c.ov.dragged = c.box.dragged
-	c.saveCardDrag()
+	c.keepVoicePlace(window, c.box.area, !c.voiceOpensDown(c.box.area), false)
 }
 func (c rewriteCardWindow) sync() { c.boxSync() }
 

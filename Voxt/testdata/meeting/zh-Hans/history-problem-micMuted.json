@@ -1,0 +1,88 @@
+{
+  "name": "history-problem-micMuted",
+  "kind": "history",
+  "history": {
+    "read": true,
+    "error": "",
+    "kind": "transcribe",
+    "query": "",
+    "tabs": [
+      "全部",
+      "转录",
+      "翻译",
+      "提问"
+    ],
+    "keep_history": true,
+    "settings_available": true,
+    "folder_notice": "",
+    "rows": [
+      {
+        "id": "history-problem-micMuted",
+        "title": "没有收到内容",
+        "failed_title": true,
+        "meta": "转录，在 Notes，5 分钟前 · 按听到的内容输入",
+        "selected": true,
+        "copy_text": "",
+        "raw_copy_text": "",
+        "can_reveal": false,
+        "retry": {
+          "available": false,
+          "wanted": true,
+          "active": false,
+          "label": "重试",
+          "disabled": false,
+          "stage": "",
+          "stage_text": ""
+        }
+      }
+    ],
+    "detail": {
+      "id": "history-problem-micMuted",
+      "meta": "转录，在 Notes，5 分钟前",
+      "failed": "没有收到内容",
+      "reason": "麦克风已静音",
+      "text_blocks": null,
+      "can_reveal": false,
+      "retry": {
+        "available": false,
+        "wanted": true,
+        "active": false,
+        "label": "重试",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "transcript": true,
+      "facts": [
+        {
+          "label": "时间",
+          "value": "1月2日 14:59"
+        },
+        {
+          "label": "应用规则",
+          "value": "Fixture rule（App）"
+        },
+        {
+          "label": "音效",
+          "value": "已滤除低频嗡声，音量 +1.5 dB"
+        },
+        {
+          "label": "录音",
+          "value": "7.5 s，送去识别 2.5 s"
+        },
+        {
+          "label": "识别",
+          "value": "850 ms"
+        },
+        {
+          "label": "整理",
+          "value": "1.2 s"
+        },
+        {
+          "label": "总计",
+          "value": "2.4 s"
+        }
+      ]
+    }
+  }
+}

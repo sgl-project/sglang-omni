@@ -384,10 +384,26 @@ def test_talker_continuation_fuses_previous_codes_with_current_text() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graph requires GPU")
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="CUDA graph requires GPU"
+            ),
+        ),
+        pytest.param(
+            "xpu",
+            marks=pytest.mark.skipif(
+                not torch.xpu.is_available(), reason="XPU graph requires an Intel GPU"
+            ),
+        ),
+    ],
+)
 @torch.inference_mode()
 def test_sampler_replay_uses_new_hidden_states_and_randomness(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, device: str
 ) -> None:
     def sample_codes(
         hidden: torch.Tensor,
@@ -405,7 +421,7 @@ def test_sampler_replay_uses_new_hidden_states_and_randomness(
         output_processor: SGLangOutputProcessor,
     ) -> None:
         runner.model = Mock(
-            hidden_out=torch.zeros(1, 16, device="cuda"),
+            hidden_out=torch.zeros(1, 16, device=device),
             talker=Mock(num_quantizers=8, generate_codes=sample_codes),
             mog_head=Mock(),
         )
@@ -429,6 +445,7 @@ def test_sampler_replay_uses_new_hidden_states_and_randomness(
     assert torch.all(changed_codes >= 10)
     assert torch.all(changed_codes < 11)
     torch.testing.assert_close(first_codes, saved_codes, rtol=0, atol=0)
+    assert runner.sampler_graph is not None
 
 
 def test_thinker_routes_tool_call_out_and_forces_response_in(

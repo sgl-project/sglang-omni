@@ -17,18 +17,14 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 		local.clearTransferPassword()
 	}
 	if s == nil || !s.Expanded {
-		note := i18n.T("Move settings between computers. Recordings, history and keys stay on each device.")
+		note := i18n.T("Encrypted with a password. History and API keys stay on each computer")
 		if s != nil && s.Status != "" {
 			note = s.Status
 		}
-		settingRowNote(c, "xf-row", i18n.T("Settings and sync"), note, func() {
-			if ui.Button(c.Key("xf-open"), i18n.T("Manage sync…")).Clicked() {
-				actions.manageTransfer(settingsTransferIntent{Op: "open"})
-			}
-		})
+		navRow(c, "xf-row", i18n.T("Settings for another computer"), note, "", func() { actions.manageTransfer(settingsTransferIntent{Op: "open"}) })
 		return
 	}
-	sectionTitle(c, i18n.T("Cross-device settings"))
+	groupTitle(c, i18n.T("Cross-device settings"), nil)
 	send := func(op, key, value string) {
 		actions.manageTransfer(settingsTransferIntent{Op: op, Key: key, Value: value})
 	}
@@ -67,7 +63,7 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 	ui.Row(c).Gap(px(t, sp3)).Wrap().Children(func() {
 		for _, v := range s.Sections {
 			checked := v.Checked
-			if ui.Checkbox(c.Key("xf-section-"+v.Key), &checked, v.Title).Disabled(s.Busy || s.Enabled).Changed() {
+			if checkbox(c.Key("xf-section-"+v.Key), &checked, v.Title).Disabled(s.Busy || s.Enabled).Changed() {
 				send("toggle", v.Key, "")
 			}
 		}
@@ -75,71 +71,32 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 	if !s.Selected {
 		caption(c, i18n.T("Select at least one category.")).TextColor(tok(t).Warning)
 	}
-	settingRow(c, "xf-password-row", i18n.T("Transfer password"), i18n.T("Use 8 to 1024 bytes. Automatic sync saves the password in the system credential store."), func() {
-		ui.TextInput(c.Key("xf-password"), &local.transferPassword).Password().Label(i18n.T("Transfer password")).Placeholder(i18n.T("Enter a password")).Width(px(t, 210))
-	})
-	settingRowNote(c, "xf-manual", i18n.T("Settings file"), i18n.T("Enter a password to export or open an encrypted .voxtsettings file."), func() {
-		if ui.Button(c.Key("xf-export"), i18n.T("Export settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
-			withPassword("export")
-		}
-		if ui.Button(c.Key("xf-import"), i18n.T("Import settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
-			withPassword("import")
-		}
-	})
-	settingRowNote(c, "xf-unencrypted", i18n.T("Unencrypted files"), i18n.T("Leave the password blank to read an older settings file or a .voxtlibrary backup. Only open files you trust."), func() {
-		if ui.Button(c.Key("xf-unencrypted-import"), i18n.T("Import unencrypted…")).Disabled(s.Busy || !s.Selected || local.transferPassword != "").Clicked() {
-			send("import-unencrypted", "", "")
-		}
-	})
-	sectionTitle(c, i18n.T("Encrypted folder sync"))
-	caption(c, i18n.T("Choose the same cloud folder and password on both devices. Changes sync after three seconds while Voxt runs."))
-	settingRowNote(c, "xf-folder", i18n.T("Sync folder"), s.Folder, func() {
-		if ui.Button(c.Key("xf-choose"), i18n.T("Choose folder…")).Disabled(s.Enabled || s.Busy).Clicked() {
-			send("folder", "", "")
-		}
-	})
-	settingRow(c, "xf-mode-row", i18n.T("Sync direction"), i18n.T("Send only never changes this device. Receive only never publishes a file."), func() {
-		mode := s.Mode
-		if ui.Select(c.Key("xf-mode"), &mode, s.Modes).Label(i18n.T("Sync direction")).Disabled(s.Busy || s.Enabled).Width(px(t, 180)).Changed() {
-			send("mode", "", mode)
-		}
-	})
-	ui.Row(c).Wrap().Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-		if s.Enabled {
-			if ui.Button(c.Key("xf-stop"), i18n.T("Turn off sync")).Disabled(s.Busy).Clicked() {
-				send("stop", "", "")
+	settingGroup(c, "", func() {
+		settingRow(c, "xf-password-row", i18n.T("Transfer password"), i18n.T("Use 8 to 1024 bytes. Automatic sync saves the password in the system credential store."), func() {
+			ui.TextInput(c.Key("xf-password"), &local.transferPassword).Password().Label(i18n.T("Transfer password")).Placeholder(i18n.T("Enter a password")).Width(px(t, 210))
+		})
+		settingRowNote(c, "xf-manual", i18n.T("Settings file"), i18n.T("Enter a password to export or open an encrypted .voxtsettings file."), func() {
+			if ui.Button(c.Key("xf-export"), i18n.T("Export settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
+				withPassword("export")
 			}
-		} else if ui.Button(c.Key("xf-enable"), i18n.T("Set up automatic sync")).Disabled(s.Busy || s.Folder == "" || !s.Selected).Clicked() {
-			withPassword("enable")
-		}
-		if ui.Button(c.Key("xf-sync"), i18n.T("Review sync")).Disabled(s.Busy || s.Folder == "" || !s.Selected).Clicked() {
-			if s.Enabled {
-				// The active pairing already has a credential. Never send an
-				// unrelated password typed for a one-time file to the watcher.
-				local.clearTransferPassword()
-				send("sync", "", "")
-			} else {
-				withPassword("sync")
+			if ui.Button(c.Key("xf-import"), i18n.T("Import settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
+				withPassword("import")
 			}
-		}
-		if ui.Button(c.Key("xf-history"), i18n.T("Version history")).Disabled(s.Busy).Clicked() {
-			send("history", "", "")
-		}
+		})
+		settingRowNote(c, "xf-unencrypted", i18n.T("Unencrypted files"), i18n.T("Leave the password blank to read an older settings file or a .voxtlibrary backup. Only open files you trust."), func() {
+			if ui.Button(c.Key("xf-unencrypted-import"), i18n.T("Import unencrypted…")).Disabled(s.Busy || !s.Selected || local.transferPassword != "").Clicked() {
+				send("import-unencrypted", "", "")
+			}
+		})
 	})
-	if s.Device != "" {
-		caption(c, s.Device)
+	if s.Enabled {
+		transferSync(c, s, send)
 	}
-	for _, dev := range s.Devices {
-		allowed := dev.Checked
-		if ui.Checkbox(c.Key("xf-device-"+dev.Key), &allowed, dev.Title).Disabled(s.Busy).Changed() {
-			send("device", dev.Key, "")
-		}
-	}
-	if len(s.Devices) > 0 {
-		caption(c, i18n.T("Uncheck a device to ignore its file here. This does not revoke access to the shared folder."))
+	if ui.Button(c.Key("xf-history"), i18n.T("Version history")).Disabled(s.Busy).Clicked() {
+		send("history", "", "")
 	}
 	if len(s.History) > 0 {
-		caption(c, i18n.T("Local restore points · up to 10 versions"))
+		caption(c, i18n.T("Local restore points, up to 10 versions"))
 		for _, v := range s.History {
 			ui.Row(c.Key("xf-history-" + v.Key)).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, v.Title).Grow(1)
@@ -149,6 +106,17 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 			})
 		}
 	}
+}
+
+// transferSync turns off a folder sync already on, which voxt-sync cannot do.
+func transferSync(c *ui.Context, s *settingsTransferViewState, send func(op, key, value string)) {
+	settingGroup(c, "", func() {
+		settingRowNote(c, "xf-folder", i18n.T("Sync folder"), s.Folder, func() {
+			if ui.Button(c.Key("xf-stop"), i18n.T("Turn off sync")).Disabled(s.Busy).Clicked() {
+				send("stop", "", "")
+			}
+		})
+	})
 }
 
 func transferPreview(c *ui.Context, s *settingsTransferViewState, actions settingsTransferActions) {
@@ -193,10 +161,10 @@ func transferPreview(c *ui.Context, s *settingsTransferViewState, actions settin
 			ui.Text(c, change.Title).Bold()
 			caption(c, change.Status)
 			if change.Current != "" {
-				caption(c, i18n.T("On this device · %s", change.Current))
+				caption(c, i18n.T("On this device: %s", change.Current))
 			}
 			if change.Incoming != "" {
-				caption(c, i18n.T("Incoming · %s", change.Incoming))
+				caption(c, i18n.T("Incoming: %s", change.Incoming))
 			}
 			if change.Note != "" {
 				caption(c, change.Note).TextColor(tok(t).Warning)

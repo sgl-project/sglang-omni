@@ -10,6 +10,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -104,7 +105,7 @@ func TestSessionsSurviveRestart(t *testing.T) {
 		t.Fatalf("restored: current %d, %+v", a.slot, a.slots)
 	}
 	labels, items := menuLabels(a)
-	if got := strings.Join(labels, " | "); got != "Sessions | 1 Docs status* | 2 My haiku | New session | Rename session" {
+	if got := strings.Join(labels, " | "); got != "Sessions | 1 Docs status* | 2 My haiku | New session | Rename session | Clear all sessions…" {
 		t.Fatalf("menu: %q", got)
 	}
 	// The current session's card waits in it until it is asked for.
@@ -169,7 +170,7 @@ func TestCardlessTranslateCardIsNotKept(t *testing.T) {
 	a := twoSessions(t, t.TempDir())
 	own := a.answer
 	a.under = own
-	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	a.openAnswer(session.Snapshot{ID: "tr-1", Kind: store.KindTranslate, Result: "早上好", State: session.Done, Card: true})
 	a.keepSessions()
 	a.pump("the session's own card on disk", func() bool {
 		doc := savedDoc(t, a)
@@ -177,6 +178,12 @@ func TestCardlessTranslateCardIsNotKept(t *testing.T) {
 	})
 	if doc := savedDoc(t, a); strings.Contains(doc, "tr-1") {
 		t.Errorf("the Translate card was kept as the session's: %s", doc)
+	}
+	// A background answer can also put the temporary card underneath it.
+	a.answer, a.under = own, a.answer
+	a.keepSessions()
+	if strings.Contains(a.sessionsSaved, "tr-1") || !strings.Contains(a.sessionsSaved, own.conv) {
+		t.Fatalf("temporary translation persisted under the answer: %s", a.sessionsSaved)
 	}
 }
 
@@ -186,11 +193,16 @@ func TestCardlessTranslateCardIsNotKept(t *testing.T) {
 func TestCardlessTranslateCardDoesNotPark(t *testing.T) {
 	a := twoSessions(t, t.TempDir())
 	own := a.answer
-	a.under = own
-	a.answer = answerCard{open: true, id: "tr-1", conv: "tr-1", kind: store.KindTranslate, text: "早上好"}
+	for _, id := range []string{"tr-1", "tr-2"} {
+		a.sessionEnded(session.Snapshot{ID: id, Kind: store.KindTranslate, Result: "早上好", State: session.Done, Card: true})
+		a.overlaySync()
+		if strings.Contains(a.sessionsSaved, "tr-") || !strings.Contains(a.sessionsSaved, own.conv) {
+			t.Fatalf("temporary translation displaced the saved session: %s", a.sessionsSaved)
+		}
+	}
 	a.switchSession(1)
-	a.switchSession(0)
-	if !a.answer.open || a.answer.conv != own.conv || a.under.open {
+	a.deleteSession(1)
+	if !a.answer.open || a.answer.conv != own.conv || a.under.open || chipLine(a) == "" {
 		t.Errorf("back in the session it shows %s over %s, want its own card %q", cardLog(a.answer), cardLog(a.under), own.conv)
 	}
 }
@@ -276,6 +288,9 @@ func TestClearHistoryEndsSessions(t *testing.T) {
 // TestSessionPillMark: the recording bar names the session only while
 // there are two or more.
 func TestSessionPillMark(t *testing.T) {
+	previousLocale := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previousLocale) })
+	i18n.SetLocale("en")
 	if got := sessionMarked(2, "Mail"); got != "Session 2 · Mail" {
 		t.Fatalf("marked: %q", got)
 	}
@@ -296,14 +311,14 @@ func TestSessionPillMark(t *testing.T) {
 	}
 }
 
-// TestSessionHistoryHints: Experimental warns that sessions end at quit
+// TestSessionHistoryHints: Lab warns that sessions end at quit
 // while history is off, with a way to Privacy, whose Keep a history
 // row then says what it covers.
 func TestSessionHistoryHints(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	const warn = "History is off, so sessions end when Voxt quits. Turn on Keep a history in Privacy to keep them."
-	const covers = "When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too."
-	a.navigate("/settings/experimental")
+	const warn = "History is off, so sessions end when Voxt quits. Turn on Keep a history in History and storage to keep them."
+	const covers = "When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay."
+	a.navigate(labExperimentsPath)
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = true })
 	if has(tt, warn) {
 		t.Fatal("warned with history on")
@@ -312,14 +327,14 @@ func TestSessionHistoryHints(t *testing.T) {
 	if !has(tt, warn) {
 		t.Fatalf("no warning in %q", tt.Texts())
 	}
-	scrollToText(tt, "Open Privacy")
-	click(t, tt, "Open Privacy")
-	if a.shownPath() != "/settings/privacy" || !has(tt, covers) {
-		t.Fatalf("Privacy: %s %q", a.shownPath(), tt.Texts())
+	scrollToText(tt, "Open History and storage")
+	click(t, tt, "Open History and storage")
+	if a.shownPath() != "/settings/storage" || !has(tt, covers) {
+		t.Fatalf("History and storage: %s %q", a.shownPath(), tt.Texts())
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = false })
 	if has(tt, covers) {
-		t.Fatal("Privacy names sessions with the switch off")
+		t.Fatal("History names sessions with the switch off")
 	}
 }
 
@@ -340,7 +355,7 @@ func TestDeletedEntryUntitlesSession(t *testing.T) {
 		t.Fatal("the card on screen closed")
 	}
 	labels, _ := menuLabels(a)
-	if got := strings.Join(labels, " | "); got != "Sessions | 1 New session* | 2 My haiku | New session | Rename session" {
+	if got := strings.Join(labels, " | "); got != "Sessions | 1 New session* | 2 My haiku | New session | Rename session | Clear all sessions…" {
 		t.Fatalf("menu: %q", got)
 	}
 }

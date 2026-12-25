@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -28,7 +26,7 @@ type histSettingsState struct {
 func (a *app) histSearch() string { return strings.TrimSpace(a.histUI.query) }
 
 func (a *app) openHistorySettingsDialog() {
-	a.histSetUI.open, a.histSetUI.formFor, a.histSet.usageFor = true, "", ""
+	a.histSetUI.open, a.histSet.usageFor = true, ""
 	if a.histSet.busy == "" {
 		a.applyAudioDir()
 	}
@@ -41,21 +39,6 @@ func (a *app) prepareHistorySettings() {
 	if a.histSet.usageFor == "" {
 		a.loadRecordingUsage()
 	}
-	a.syncHistForm()
-}
-
-func (a *app) syncHistForm() {
-	local := &a.histSetUI
-	history := a.prefs.History
-	key := strconv.FormatBool(history.CleanupOff) + "/" + strconv.Itoa(history.Days()) + "/" + strconv.Itoa(history.Count()) + "/" + i18n.Locale()
-	if local.formFor == key || local.formFor == "asking" {
-		return
-	}
-	local.formFor, local.cleanOn = key, !history.CleanupOff
-	dayOptions := historyKeepDayOptions(i18n.CurrentTranslator())
-	local.daysSel = dayOptions[max(slices.Index(settings.KeepDaysChoices, history.Days()), 0)].Label
-	countOptions := historyKeepCountOptions(i18n.CurrentTranslator())
-	local.countSel = countOptions[max(slices.Index(settings.KeepCountChoices, history.Count()), 0)].Label
 }
 
 func (a *app) historySettingsModel() historySettingsViewState {
@@ -65,8 +48,8 @@ func (a *app) historySettingsModel() historySettingsViewState {
 		UsageFor: a.histSet.usageFor, Busy: a.histSet.busy, Done: a.histSet.done, Total: a.histSet.total,
 		CanCancel: a.histSet.cancel != nil, Kind: a.histUI.kind(), Query: a.histUI.query,
 		ExportSelection: a.histSetUI.exportSel, TextScope: a.histSetUI.textScope, TextFormat: a.histSetUI.textFormat,
-		TextBusy: a.histSet.textBusy, CleanOn: a.histSetUI.cleanOn, DaysSelection: a.histSetUI.daysSel,
-		CountSelection: a.histSetUI.countSel, PruneAsk: a.histSetUI.pruneAsk, PruneN: a.histSetUI.pruneN,
+		TextBusy: a.histSet.textBusy,
+		PruneAsk: a.histSetUI.pruneAsk, PruneN: a.histSetUI.pruneN,
 		DeleteAudioAsk: a.histSetUI.delAudioAsk,
 	})
 }
@@ -87,28 +70,14 @@ func (a *app) exportHistoryRecordings(shown bool) {
 	})
 }
 
-func (a *app) setHistoryCleanup(on bool) {
+// setHistoryKeep keeps the history for days, 0 for good.
+func (a *app) setHistoryKeep(days int) {
 	next := a.prefs.History
-	next.CleanupOff = !on
-	if !on {
+	if next.CleanupOff = days == 0; next.CleanupOff {
 		a.saveCleanup(next)
 		return
 	}
-	a.histSetUI.formFor = "asking"
-	a.askCleanup(next)
-}
-
-func (a *app) setHistoryCleanupDays(keepDays int) {
-	next := a.prefs.History
-	next.KeepDays = keepDays
-	a.histSetUI.formFor = "asking"
-	a.askCleanup(next)
-}
-
-func (a *app) setHistoryCleanupCount(keepCount int) {
-	next := a.prefs.History
-	next.KeepCount = keepCount
-	a.histSetUI.formFor = "asking"
+	next.KeepDays = days
 	a.askCleanup(next)
 }
 

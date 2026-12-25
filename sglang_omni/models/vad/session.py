@@ -63,18 +63,22 @@ class SpeechDetector(Protocol):
     samples_consumed: int
 
     def boundaries(
-        self, pcm: bytes, *, is_turn_open: bool
+        self, pcm: bytes, *, is_turn_open: bool | None
     ) -> list[tuple[str, int]]: ...
+
+    def finish_utterance(self) -> None: ...
 
     def mark_pause_complete(
         self, last_speech_offset: int, silence_duration_ms: int
     ) -> None: ...
 
-    def reset(self) -> None: ...
+    def reset(self, *, preserve_utterance: bool = False) -> None: ...
 
 
 class SileroSpeechDetector(StreamingVAD):
-    def boundaries(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[str, int]]:
+    def boundaries(
+        self, pcm: bytes, *, is_turn_open: bool | None
+    ) -> list[tuple[str, int]]:
         return [
             (SPEECH_EVENTS[emit.event_type], emit.sample_offset)
             for emit in self.process(pcm, is_turn_open=is_turn_open)
@@ -178,7 +182,7 @@ class DetectorSession:
             return []
         else:
             assert isinstance(chunk.payload, bytes)
-            return self.process_pcm(chunk.payload, is_turn_open=False)
+            return self.process_pcm(chunk.payload, is_turn_open=None)
 
     def validate_audio_chunk(
         self,
@@ -232,7 +236,9 @@ class DetectorSession:
             pass
         return sample_count
 
-    def process_pcm(self, pcm: bytes, *, is_turn_open: bool) -> list[tuple[str, float]]:
+    def process_pcm(
+        self, pcm: bytes, *, is_turn_open: bool | None
+    ) -> list[tuple[str, float]]:
         if not pcm or not self.is_enabled:
             return []
         else:
@@ -255,8 +261,8 @@ class DetectorSession:
                 silence_duration_ms,
             )
 
-    def reset(self) -> None:
-        self.detector.reset()
+    def reset(self, *, preserve_utterance: bool = False) -> None:
+        self.detector.reset(preserve_utterance=preserve_utterance)
         self.origin_ms = None
 
 

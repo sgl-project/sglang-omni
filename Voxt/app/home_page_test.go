@@ -11,12 +11,10 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/dictation"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -55,16 +53,12 @@ func allowAll(a *app) {
 func TestHomeReadiness(t *testing.T) {
 	a, tt := homeTester(t)
 	for _, s := range []string{
-		"No speech model is installed. Install one to transcribe, translate and rewrite by voice.",
-		"No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised.",
+		"No speech model yet", "No AI service yet", "2 steps to go",
 		platformText("Without Accessibility access, results are copied for you to paste, and shortcuts such as Right ⌥ do not work."),
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
 		}
-	}
-	if !hasSuffix(tt, " steps to go") {
-		t.Errorf("no steps to go: %q", tt.Texts())
 	}
 	// The Accessibility step already says the shortcut waits for it; once
 	// allowed, a shortcut whose tap is not in yet says so itself.
@@ -76,12 +70,12 @@ func TestHomeReadiness(t *testing.T) {
 		t.Errorf("no shortcut waiting for its tap: %q", tt.Texts())
 	}
 	a.perms.access = false
-	// The whole line is the way to fix it: speech models are local,
-	// language models are set up on their page.
-	if _, ok := tt.Find("Speech recognition: Download (" + a.obDownloadLeft() + ")"); !ok {
+	// The Models card has the way to each: speech models are local,
+	// AI services are set up on their page.
+	if _, ok := tt.Find("Hears your voice: Download (" + a.obDownloadLeft() + ")"); !ok {
 		t.Fatalf("no download on the speech line: %q", tt.Texts())
 	}
-	click(t, tt, "Language model: Open Language models")
+	clickControl(t, tt, "Polishes, translates and writes: Set up…")
 	if a.shownPath() != remotePath {
 		t.Fatalf("went to %s", a.shownPath())
 	}
@@ -89,14 +83,14 @@ func TestHomeReadiness(t *testing.T) {
 
 	// A speech model only: the language model is missing.
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
-	if !has(tt, "No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised.") || !has(tt, fakeASRModel.Name) {
+	if !has(tt, "No AI service yet") || !has(tt, fakeASRModel.Name) {
 		t.Errorf("no language model: %q", tt.Texts())
 	}
 
-	// All ready: no list at all, neither its title nor what is ready.
+	// All ready: no list at all; the models show in their own card.
 	readyModels(a)
 	allowAll(a)
-	for _, s := range []string{fakeASRModel.Name, fakeLLMModel.Name, "Speech recognition", "Microphone"} {
+	for _, s := range []string{"Speech recognition", "Microphone"} {
 		if hasExact(tt, s) {
 			t.Errorf("ready, still %q: %q", s, tt.Texts())
 		}
@@ -117,8 +111,8 @@ func TestHomeReadiness(t *testing.T) {
 		t.Errorf("not ready, no ready line: %q", tt.Texts())
 	}
 	click(t, tt, "Shortcut: Open Transcribe")
-	if a.router.Path() != "/transcribe" {
-		t.Errorf("went to %s", a.router.Path())
+	if a.shownPath() != "/settings/transcribe" {
+		t.Errorf("went to %s", a.shownPath())
 	}
 }
 
@@ -142,7 +136,7 @@ func TestHomeReadinessLive(t *testing.T) {
 	}
 	// The language model removed.
 	a.local.(*fakeLocal).Chat = nil
-	if !has(tt, "1 step to go") || !has(tt, "No language model is set up. Translate and Rewrite need one, and Transcribe types the text as recognised.") {
+	if !has(tt, "No AI service yet") {
 		t.Errorf("model deleted: %q", tt.Texts())
 	}
 	readyModels(a)
@@ -209,118 +203,8 @@ func TestHomeSlogan(t *testing.T) {
 		t.Errorf("no shortcut: %q", tt.Texts())
 	}
 	click(t, tt, "Add a shortcut to start")
-	if a.router.Path() != "/transcribe" {
-		t.Errorf("went to %s", a.router.Path())
-	}
-}
-
-func TestHomeLastSpeechModel(t *testing.T) {
-	a, tt := homeTester(t)
-	if err := a.lib.store.History().Put(context.Background(), store.Entry{
-		ID: "spoken", Kind: store.KindTranscribe, CreatedAt: time.Now(), Status: store.StatusDone,
-		Result: "Hello.", ASRModel: "fixture-speech-model",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	a.historyChanged()
-	if !hasExact(tt, "fixture-speech-model") {
-		t.Fatalf("the last speech model is missing: %q", tt.Texts())
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Hotkeys = nil })
-	if !hasExact(tt, "fixture-speech-model") {
-		t.Fatalf("no shortcut hid the last speech model: %q", tt.Texts())
-	}
-}
-
-type homeUsageLocal struct {
-	fakeLocal
-	remoteName string
-}
-
-func (localServices homeUsageLocal) Installed(kind local.Kind) []local.Model {
-	installed := localServices.fakeLocal.Installed(kind)
-	if kind == local.ASR {
-		name := localServices.remoteName
-		if name == "" {
-			name = "OpenAI Transcribe"
-		}
-		return append(installed, local.Model{Kind: local.ASR, ID: "openai", Name: name})
-	}
-	return installed
-}
-
-func TestHomeRemoteSpeechModel(t *testing.T) {
-	a, tester := homeTester(t)
-	a.local = &homeUsageLocal{fakeLocal: fakeLocal{ASRP: &fakeTranscriptions{}}, remoteName: "OpenAI Transcribe · gpt-4o-mini-transcribe"}
-	entry := store.Entry{ID: "remote", Kind: store.KindTranscribe, CreatedAt: time.Now(), Status: store.StatusDone, Result: "hello", ASRProvider: "openai", ASRModel: "gpt-4o-mini-transcribe"}
-	if err := a.lib.store.History().Put(context.Background(), entry); err != nil {
-		t.Fatal(err)
-	}
-	a.historyChanged()
-	if !hasExact(tester, "OpenAI Transcribe · gpt-4o-mini-transcribe") {
-		t.Fatalf("remote speech model: %q", tester.Texts())
-	}
-	a.local.(*homeUsageLocal).remoteName = "OpenAI Transcribe · gpt-new"
-	if !hasExact(tester, "OpenAI Transcribe · gpt-new · gpt-4o-mini-transcribe") {
-		t.Fatalf("updated remote speech model: %q", tester.Texts())
-	}
-}
-
-func TestHomeModelNameLocale(t *testing.T) {
-	i18n.SetLocale("en")
-	t.Cleanup(func() { i18n.SetLocale("en") })
-	a, tester := homeTester(t)
-	entry := store.Entry{ID: "dictation", Kind: store.KindTranscribe, CreatedAt: time.Now(), Status: store.StatusDone, Result: "hello", ASRModel: dictation.ModelID}
-	if err := a.lib.store.History().Put(context.Background(), entry); err != nil {
-		t.Fatal(err)
-	}
-	a.historyChanged()
-	if !has(tester, "System dictation") {
-		t.Fatalf("English model name: %q", tester.Texts())
-	}
-	i18n.SetLocale("zh-Hans")
-	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
-	if !has(tester, "系统听写") {
-		t.Fatalf("Chinese model name: %q", tester.Texts())
-	}
-}
-
-func TestReadHomeUsageModelIdentity(t *testing.T) {
-	now := time.Date(2026, 11, 20, 15, 0, 0, 0, time.Local)
-	for _, test := range []struct {
-		name         string
-		entries      []store.Entry
-		wantProvider string
-		wantModel    string
-		wantASRCount int
-	}{
-		{name: "empty new entry keeps looking", entries: []store.Entry{
-			{ID: "empty", Kind: store.KindTranscribe, CreatedAt: now, Status: store.StatusDone, Result: "new"},
-			{ID: "old", Kind: store.KindTranscribe, CreatedAt: now.AddDate(0, 0, -200), Status: store.StatusDone, Result: "old", ASRProvider: "openai", ASRModel: "gpt-old"},
-		}, wantProvider: "openai", wantModel: "gpt-old"},
-		{name: "provider-only is not overwritten", entries: []store.Entry{
-			{ID: "provider", Kind: store.KindTranscribe, CreatedAt: now, Status: store.StatusDone, Result: "new", ASRProvider: "openai"},
-			{ID: "model", Kind: store.KindTranscribe, CreatedAt: now.AddDate(0, 0, -10), Status: store.StatusDone, Result: "old", ASRModel: "local-model"},
-		}, wantProvider: "openai"},
-		{name: "provider outside the window", entries: []store.Entry{
-			{ID: "old", Kind: store.KindTranscribe, CreatedAt: now.AddDate(0, 0, -200), Status: store.StatusDone, Result: "old", ASRProvider: "openai", ASRMS: 9000},
-		}, wantProvider: "openai"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			a, _, _ := newTestApp(t)
-			for _, entry := range test.entries {
-				if err := a.lib.store.History().Put(context.Background(), entry); err != nil {
-					t.Fatal(err)
-				}
-			}
-			usage, err := readHomeUsage(context.Background(), a.lib.store.History(), now)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if usage.lastProvider != test.wantProvider || usage.lastModel != test.wantModel || usage.asrCount != test.wantASRCount {
-				t.Fatalf("usage %+v, want provider %q model %q and %d timed results", usage, test.wantProvider, test.wantModel, test.wantASRCount)
-			}
-		})
+	if a.shownPath() != "/settings/shortcuts" {
+		t.Errorf("went to %s", a.shownPath())
 	}
 }
 
@@ -334,112 +218,63 @@ func TestHomeHistoryReadError(t *testing.T) {
 	}
 }
 
+// TestReadHomeUsage: only results with text count, up to homeNewResults, and the features among them are used.
 func TestReadHomeUsage(t *testing.T) {
-	now := time.Date(2026, 11, 20, 15, 0, 0, 0, time.Local)
 	a, _, _ := newTestApp(t)
-	h := a.lib.store.History()
-	for _, entry := range []store.Entry{
-		{ID: "failed", CreatedAt: now, Status: store.StatusFailed, Result: "", ASRModel: "failed-model"},
-		{ID: "blank", CreatedAt: now.Add(-time.Hour), Status: store.StatusDone, Result: "  ", ASRModel: "blank-model"},
-		{ID: "new", CreatedAt: now.Add(-2 * time.Hour), Status: store.StatusDone, Result: "new", ASRModel: "new-model", ASRMS: 1500},
-		{ID: "older", CreatedAt: now.AddDate(0, 0, -10), Status: store.StatusDone, Result: "older", ASRMS: 2500},
-		{ID: "ancient", CreatedAt: now.AddDate(0, 0, -200), Status: store.StatusDone, Result: "ancient", ASRModel: "ancient-model", ASRMS: 9000},
-	} {
-		entry.Kind = store.KindTranscribe
-		if err := h.Put(context.Background(), entry); err != nil {
+	h, now := a.lib.store.History(), time.Now()
+	put := func(id string, kind store.Kind, status store.Status, result string) {
+		t.Helper()
+		if err := h.Put(context.Background(), store.Entry{ID: id, Kind: kind, CreatedAt: now, Status: status, Result: result}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	usage, err := readHomeUsage(context.Background(), h, now)
-	if err != nil {
-		t.Fatal(err)
+	put("failed", store.KindRewrite, store.StatusFailed, "")
+	put("blank", store.KindRewrite, store.StatusDone, "  ")
+	put("spoken", store.KindTranscribe, store.StatusDone, "Hello.")
+	put("translated", store.KindTranslate, store.StatusDone, "Bonjour.")
+	usage, err := readHomeUsage(context.Background(), h)
+	if err != nil || usage.count != 2 || !usage.used["transcribe"] || !usage.used["translate"] || usage.used["rewrite"] {
+		t.Fatalf("usage %+v, %v", usage, err)
 	}
-	if usage.lastModel != "new-model" || usage.asrMS != 4000 || usage.asrCount != 2 {
-		t.Fatalf("usage %+v, want new-model and 2 results averaging 2 seconds", usage)
+	for index := range homeNewResults {
+		put(fmt.Sprintf("more-%d", index), store.KindTranscribe, store.StatusDone, "More.")
 	}
-
-	empty, _, _ := newTestApp(t)
-	usage, err = readHomeUsage(context.Background(), empty.lib.store.History(), now)
-	if err != nil || usage != (homeUsage{}) {
-		t.Fatalf("empty history: %+v, %v", usage, err)
-	}
-
-	old, _, _ := newTestApp(t)
-	if err := old.lib.store.History().Put(context.Background(), store.Entry{
-		ID: "old", Kind: store.KindTranscribe, CreatedAt: now.AddDate(0, 0, -200), Status: store.StatusDone, Result: "old", ASRModel: "old-model", ASRMS: 9000,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	usage, err = readHomeUsage(context.Background(), old.lib.store.History(), now)
-	if err != nil || usage.lastModel != "old-model" || usage.asrCount != 0 {
-		t.Fatalf("old history: %+v, %v", usage, err)
+	if usage, err = readHomeUsage(context.Background(), h); err != nil || usage.count < homeNewResults {
+		t.Fatalf("a user with many results counts %d, %v", usage.count, err)
 	}
 	if groupDigits(1234567) != "1,234,567" || groupDigits(999) != "999" {
 		t.Errorf("groupDigits %s %s", groupDigits(1234567), groupDigits(999))
 	}
 }
 
-type countingHistory struct {
-	store.History
-	listCalls int
-}
-
-func (h *countingHistory) List(ctx context.Context, query store.HistoryQuery) ([]store.Entry, error) {
-	h.listCalls++
-	return h.History.List(ctx, query)
-}
-
-func TestReadHomeUsagePagesAndMidnight(t *testing.T) {
-	now := time.Date(2026, 11, 20, 15, 0, 0, 0, time.Local)
-	a, _, _ := newTestApp(t)
-	history := &countingHistory{History: a.lib.store.History()}
-	put := func(id, model string, at time.Time, asrMS int64) {
-		t.Helper()
-		if err := history.Put(context.Background(), store.Entry{
-			ID: id, Kind: store.KindTranscribe, CreatedAt: at, Status: store.StatusDone,
-			Result: "spoken", ASRModel: model, ASRMS: asrMS,
-		}); err != nil {
-			t.Fatal(err)
-		}
+// TestHomeSteps: a new user sees the first steps, with those done ticked; later Home suggests one untried feature until it is hidden.
+func TestHomeSteps(t *testing.T) {
+	translator := i18n.NewTranslator("en")
+	input := homeFixtureInput()
+	readiness := homeFixtureReadiness()
+	input.Readiness = buildHomeReadinessList(translator, input.Features, readiness)
+	input.Usage = homeUsage{count: 3, used: map[string]bool{"translate": true}}
+	state := buildHomeViewState(translator, input)
+	if len(state.Steps) != 5 || state.StepsDone != "2 of 5 done" || !state.Steps[0].Done || !state.Steps[1].Done || state.Next != nil {
+		t.Fatalf("a new user sees %+v (%s), next %+v", state.Steps, state.StepsDone, state.Next)
 	}
-	for index := range 500 {
-		put(fmt.Sprintf("recent-%03d", index), "new-model", now, 1000)
+	input.Features.Hidden = []string{settings.HideTranslate, "meetings"} // Translate can no longer be hidden
+	if state = buildHomeViewState(translator, input); len(state.Steps) != 4 {
+		t.Errorf("with features hidden: %+v", state.Steps)
 	}
-	for index := range 501 {
-		put(fmt.Sprintf("old-%03d", index), "old-model", now.AddDate(0, 0, -200), 9000)
+	input.Features.Hidden = nil
+	input.Usage.count = homeNewResults
+	state = buildHomeViewState(translator, input)
+	if state.Steps != nil || state.Next == nil || state.Next.ID != "meetings" {
+		t.Fatalf("a regular user sees steps %+v, next %+v", state.Steps, state.Next)
 	}
-	usage, err := readHomeUsage(context.Background(), history, now)
-	if err != nil {
-		t.Fatal(err)
+	input.Hidden, input.Usage.used["notes"] = []string{"meetings"}, true
+	if state = buildHomeViewState(translator, input); state.Next == nil || state.Next.ID != "snippets" {
+		t.Errorf("with meetings hidden and notes used, next is %+v", state.Next)
 	}
-	if history.listCalls != 2 || usage.lastModel != "new-model" || usage.asrCount != 500 {
-		t.Fatalf("paged read made %d calls and returned %+v, want 2 calls and the recent window", history.listCalls, usage)
-	}
-
-	boundary, _, tt := newTestApp(t)
-	boundaryTime := now.AddDate(0, 0, -182)
-	if err := boundary.lib.store.History().Put(context.Background(), store.Entry{
-		ID: "boundary", Kind: store.KindTranscribe, CreatedAt: boundaryTime, Status: store.StatusDone,
-		Result: "boundary", ASRModel: "boundary-model", ASRMS: 1000,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	usage, err = readHomeUsage(context.Background(), boundary.lib.store.History(), now)
-	if err != nil || usage.asrCount != 1 {
-		t.Fatalf("the window's first day is excluded: %+v, %v", usage, err)
-	}
-	usage, err = readHomeUsage(context.Background(), boundary.lib.store.History(), now.AddDate(0, 0, 1))
-	if err != nil || usage.asrCount != 0 || usage.lastModel != "boundary-model" {
-		t.Fatalf("the window did not move at midnight: %+v, %v", usage, err)
-	}
-	boundary.navigate("/home")
-	frames(tt)
-	tt.Advance(time.Second) // finish the calendar's entrance animation first
-	boundary.hm.read, boundary.hm.usageDay = true, "2000-01-01"
-	gen := boundary.hm.gen
-	tt.Advance(time.Minute)
-	if boundary.hm.gen <= gen || boundary.hm.usageDay != time.Now().Format("2006-01-02") {
-		t.Fatalf("Home did not refresh on its minute frame: gen %d -> %d, day %q", gen, boundary.hm.gen, boundary.hm.usageDay)
+	input.KeepHistory = false
+	if state = buildHomeViewState(translator, input); state.Steps != nil || state.Next != nil {
+		t.Errorf("without a history Home cannot know what was tried: %+v %+v", state.Steps, state.Next)
 	}
 }
 
@@ -460,8 +295,8 @@ func TestTryPlace(t *testing.T) {
 		{"/home", *selfFront(), store.KindTranscribe, placeNone},
 		{"/home", *selfFront(), store.KindRewrite, placeNone},
 		{"/home", other, store.KindTranscribe, placeNone},
-		{"/translate", *selfFront(), store.KindTranslate, placeFeature},
-		{"/translate", *selfFront(), store.KindTranscribe, placeNone},
+		{"/lab-translate", *selfFront(), store.KindTranslate, placeNone},
+		{"/lab-translate", *selfFront(), store.KindTranscribe, placeNone},
 		{"/dictionary", *selfFront(), store.KindTranscribe, placeNone},
 	}
 	for _, tc := range cases {
@@ -473,10 +308,6 @@ func TestTryPlace(t *testing.T) {
 	a.navigate("/settings/general")
 	if a.tryPlace(store.KindTranscribe, *selfFront()) != placeNone {
 		t.Error("a try under the settings")
-	}
-	a.navigate("/translate")
-	if got := a.tryPlace(store.KindTranslate, *selfFront()); got != placeFeature {
-		t.Errorf("Translate's page: %v, want its try", got)
 	}
 	a.openOnboarding()
 	a.ob.step = obTranslate
@@ -510,7 +341,7 @@ func TestHomeShortcutStartsNormalSession(t *testing.T) {
 			if a.sess.Try || a.sess.State != session.Done || a.sess.Result != "Hello, Voxt." {
 				t.Fatalf("end %+v", a.sess)
 			}
-			shown := a.sess.Inserted || a.answer.open || a.notice != nil && a.notice.text == copiedNotice
+			shown := a.sess.Inserted || a.answer.open
 			if !shown {
 				t.Errorf("result shown nowhere: inserted %v, card %v, notice %+v", a.sess.Inserted, a.answer.open, a.notice)
 			}
@@ -523,13 +354,12 @@ func TestHomeShortcutStartsNormalSession(t *testing.T) {
 
 // TestShortcutInOwnField (FB10): the shortcut pressed while a field of
 // the window has the focus starts a session, with the overlay, that types
-// into the field as in another app. With a button focused, a try as before.
+// into the field as in another app, and one with no field focused shows as well.
 func TestShortcutInOwnField(t *testing.T) {
-	a, tt := pageTester(t, "/transcribe")
+	a, tt := pageTester(t, "/lab-transcribe")
 	readyModels(a)
 	drain := queuePosts(a)
-	click(t, tt, "Your rules")
-	click(t, tt, "System prompt for Transcribe")
+	openInstructions(t, a, tt)
 	if got := a.tryPlace(store.KindTranscribe, *selfFront()); got != placeNone {
 		t.Fatalf("rules field focused: %v, want no try", got)
 	}
@@ -542,12 +372,13 @@ func TestShortcutInOwnField(t *testing.T) {
 	a.cancelSession()
 	drain()
 	frames(tt)
-	click(t, tt, "What the language model receives")
-	if !tt.Focused("What the language model receives") {
-		t.Fatal("the button did not take the focus")
-	}
-	if got := a.tryPlace(store.KindTranscribe, *selfFront()); got != placeFeature {
-		t.Errorf("button focused: %v, want the page's try", got)
+	// Nothing focused: still a session with the overlay, as the page shows no try.
+	a.navigate("/lab-transcribe")
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: "transcribe/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: selfFront()})
+	drain()
+	frames(tt)
+	if a.sess.ID == "" || a.sess.Try || !a.ov.shown {
+		t.Errorf("on Lab's page: %+v, overlay %v", a.sess, a.ov.shown)
 	}
 }
 
@@ -572,8 +403,7 @@ func homeShots(a *app, tt *ui.Tester, save func(string)) {
 }
 
 // TestWidePageCentered: in a window much wider than a page's column (full
-// screen), the column sits in the middle of the page and the header's
-// title and action line up with it too.
+// screen), the column sits in the middle of the page.
 func TestWidePageCentered(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	const w = 1700
@@ -584,53 +414,29 @@ func TestWidePageCentered(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory = false }) // the hint line shows without Recent
 	a.navigate("/home")
 	a.historyChanged()
 	frames(tt)
-	slogan, ok1 := tt.Find("Speak anywhere and Voxt types at your cursor")
-	guide, ok2 := tt.Find("Setup guide")
-	model, ok3 := tt.Find("fixture-speech-model")
-	if !ok1 || !ok2 || !ok3 {
-		t.Fatalf("found slogan %v, Setup guide %v, model %v", ok1, ok2, ok3)
+	title, ok1 := tt.Find("Models")
+	manage, ok2 := tt.Find("Manage")
+	if !ok1 || !ok2 {
+		t.Fatalf("found Models %v, Manage %v", ok1, ok2)
 	}
-	left := slogan.X - sidebarWidth
-	right := w - (model.X + model.W)
+	left := title.X - sidebarWidth
+	right := w - (manage.X + manage.W)
 	if math.Abs(float64(left-right)) > 20 || left < 300 {
 		t.Errorf("the column: %.0f from the sidebar, %.0f from the window's edge", left, right)
 	}
-	if math.Abs(float64(guide.X+guide.W-(model.X+model.W))) > 20 {
-		t.Errorf("Setup guide ends at %.0f, the column's model at %.0f", guide.X+guide.W, model.X+model.W)
-	}
-	// Dictionary is one column too: its views and search sit in the
-	// middle, and the header's Add term ends where the search does.
+	// Dictionary is one column too.
+	putWord(t, a)
 	a.navigate("/dictionary")
 	frames(tt)
-	views, ok1 := tt.Find("Dictionary view")
-	search, ok2 := tt.Find("Search dictionary")
-	add, ok3 := tt.Find("Add term")
-	if !ok1 || !ok2 || !ok3 {
-		t.Fatalf("Dictionary: found views %v, search %v, Add term %v", ok1, ok2, ok3)
+	name, ok1 := tt.Find("Learn from my fixes")
+	if !ok1 {
+		t.Fatal("no row on Dictionary")
 	}
-	left, right = views.X-sidebarWidth, w-(search.X+search.W)
-	if math.Abs(float64(left-right)) > 20 || left < 300 {
-		t.Errorf("Dictionary: %.0f from the sidebar to the views, %.0f from the search to the window's edge", left, right)
-	}
-	// Find gives Add term's text; the button's padding takes it on to the
-	// search's edge.
-	if gap := (search.X + search.W) - (add.X + add.W); gap < 0 || gap > 16 {
-		t.Errorf("Dictionary: Add term's text ends at %.0f, the search at %.0f", add.X+add.W, search.X+search.W)
-	}
-	// A page of lists keeps a wider body in the middle, its header lined
-	// up with it too.
-	a.navigate("/app-enhancement")
-	frames(tt)
-	groups, ok1 := tt.Find("Groups")
-	browsers, ok2 := tt.Find("Browsers")
-	if !ok1 || !ok2 {
-		t.Fatalf("App enhancement: found Groups %v, Browsers %v", ok1, ok2)
-	}
-	left, right = groups.X-sidebarWidth, w-(browsers.X+browsers.W)
-	if math.Abs(float64(left-right)) > 30 || left < 150 {
-		t.Errorf("App enhancement: %.0f from the sidebar to the groups, %.0f from Browsers to the window's edge", left, right)
+	if d := name.X - title.X; math.Abs(float64(d)) > 40 {
+		t.Errorf("Dictionary's column starts %.0f from Home's", d)
 	}
 }

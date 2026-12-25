@@ -23,10 +23,10 @@
             "key_status": "neutral",
             "test": {
               "state": "success",
-              "text": "412 毫秒",
-              "long_text": "连接正常 · 412 毫秒",
-              "tooltip": "412 毫秒",
-              "long_tooltip": "连接正常 · 412 毫秒"
+              "text": "0.4 秒回复",
+              "long_text": "已连接，0.4 秒回复",
+              "tooltip": "0.4 秒回复",
+              "long_tooltip": "已连接，0.4 秒回复"
             }
           }
         ]
@@ -34,7 +34,7 @@
       {
         "key": "remote-asr-online",
         "title": "在线服务",
-        "caption": "只有选用这个服务的功能才会把录音发给它。",
+        "caption": "只有选用这个服务的功能才会把录音发给它",
         "cards": [
           {
             "kind": "asr",

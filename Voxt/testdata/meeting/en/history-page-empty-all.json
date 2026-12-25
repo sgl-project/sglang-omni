@@ -7,12 +7,11 @@
     "kind": "",
     "query": "",
     "tabs": [
+      "All",
       "Transcribe",
       "Translate",
-      "Rewrite",
-      "All"
+      "Ask"
     ],
-    "count_label": "",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
@@ -21,8 +20,8 @@
       "search": false,
       "kind": "",
       "title": "No history yet",
-      "body": "Transcriptions, translations and rewrites show up here.",
-      "action_label": ""
+      "body": "Transcriptions, translations and answers show up here",
+      "action_label": "Set up Transcribe"
     }
   }
 }

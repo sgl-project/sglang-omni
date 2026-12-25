@@ -128,6 +128,58 @@ def test_top_k_moves_between_pool_slots_without_writing_the_shared_padding() -> 
     assert torch.equal(inline_out[seeded_mask], expected_seeded[seeded_mask])
 
 
+@pytest.mark.accelerator
+@REQUIRES_CUDA
+@pytest.mark.skipif(torch.version.hip is not None, reason="NVIDIA sampler graphs")
+def test_the_top_k_kernel_draws_any_top_p_and_top_k_like_the_sorted_sampler() -> None:
+    """Rows with a top_p below 1 or a top_k past 16 sort the whole row and draw what the sorted sampler draws."""
+    device = torch.device("cuda")
+    generator = torch.Generator(device=device).manual_seed(WIDE_LOGIT_SEED)
+    eos = SEMANTIC_VOCABULARY_SIZE - 1
+    slots = torch.tensor([3, 0, 5, 1, 4, 2], device=device)
+    pool_rows = slots.numel() + 1
+    logits = WIDE_LOGIT_SCALE * torch.randn(
+        slots.numel(), SEMANTIC_VOCABULARY_SIZE, generator=generator, device=device
+    )
+    seen = torch.zeros(
+        (pool_rows, SEMANTIC_VOCABULARY_SIZE), dtype=torch.bool, device=device
+    )
+    seen[0, :40] = True
+    knobs = torch.ones(SAMPLING_KNOB_ROWS, pool_rows, device=device)
+    knobs[REPETITION_PENALTY_ROW] = 1.35
+    knobs[TOP_P_ROW, :6] = torch.tensor([0.6, 0.9, 1.0, 0.8, 0.95, 1.0])
+    knobs[TEMPERATURE_ROW, 2] = 0.7
+    top_ks = torch.tensor([15, 1025, 40, 3, 200, 17, 1], device=device)
+    seeds = torch.arange(pool_rows, device=device) * 7919
+    seeded = torch.tensor([True, False, True, True, False, True, False], device=device)
+    steps = torch.zeros(pool_rows, dtype=torch.int64, device=device)
+    output = torch.empty_like(slots)
+    for _ in range(32):
+        races = torch.empty_like(logits).exponential_(1, generator=generator)
+        probabilities, greedy = pool_row_sorted_semantic_probabilities(
+            logits, slots, seen, knobs, top_ks
+        )
+        sampled = multinomial_with_seed(
+            probabilities.log(), seeds[slots], steps[slots]
+        ).view(-1)
+        choices = torch.where(seeded[slots], sampled, (probabilities / races).argmax(1))
+        expected = torch.where(greedy == eos, eos, choices)
+        draw_top_k(
+            logits,
+            slots,
+            seen.clone(),
+            knobs,
+            top_ks,
+            seeds,
+            seeded,
+            steps,
+            races,
+            output,
+            eos,
+        )
+        assert torch.equal(output, expected)
+
+
 def draw(
     logits_rows: list[list[float]] | torch.Tensor,
     seen_ids_rows: list[list[int]],

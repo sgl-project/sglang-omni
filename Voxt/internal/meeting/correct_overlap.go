@@ -162,6 +162,7 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 		if cfg.Context != nil {
 			tc = cfg.Context(ctx)
 		}
+		tc = tc.withContext(cfg.ownContext(ctx, o.meeting))
 		c := &corrector{chat: chat, tc: tc, style: cfg.Settings().CorrectionStyle, tuning: cfg.tuning(), clean: cfg.clean(), together: cfg.together(), log: cfg.Log, now: cfg.clock()}
 		llm.Together(len(batches), c.at(), func(i int) {
 			got, err := c.batch(ctx, batches[i])

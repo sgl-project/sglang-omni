@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -87,23 +86,35 @@ func storedRules(t *testing.T, a *app) appctx.Rules {
 
 func TestAppEnhancementEmpty(t *testing.T) {
 	a, _, tt := aeTester(t)
-	for _, s := range []string{"App enhancement", "New group", "Rules for the frontmost app or website", "Switch to another app to see which group it falls in."} {
+	for _, s := range []string{"App rules", "New rule…", "Write differently in the apps you choose", "No app rules yet"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
 		}
 	}
-	click(t, tt, "New group")
-	if len(a.aeRules.Groups) != 1 || a.aeUI.sel != a.aeRules.Groups[0].ID {
+	click(t, tt, "New rule…")
+	if !a.aeUI.editing {
+		t.Error("the new rule's editor did not open")
+	}
+	click(t, tt, "Cancel")
+	if len(a.aeRules.Groups) != 0 {
+		t.Fatalf("Cancel kept a rule: %+v", a.aeRules)
+	}
+	click(t, tt, "New rule…")
+	if !has(tt, "New app rule") {
+		t.Fatalf("no sheet: %q", firstTexts(tt))
+	}
+	click(t, tt, "Add rule")
+	if len(a.aeRules.Groups) != 1 || a.aeUI.sel != a.aeRules.Groups[0].ID || !has(tt, "Rule added") {
 		t.Fatalf("rules %+v", a.aeRules)
 	}
 	g := storedRules(t, a).Groups[0]
-	if g.Name != "Group 1" || !g.Enabled || g.Features != appctx.DefaultFeatures {
+	if g.Name != "Rule 1" || !g.Enabled || g.Features != appctx.DefaultFeatures {
 		t.Errorf("stored %+v", g)
 	}
-	// The master switch is a setting.
-	click(t, tt, "Use App enhancement")
-	if a.lib.settings.Get().AppEnhancement.Enabled || !has(tt, "App enhancement is off, so every app uses only the features' own rules.") {
-		t.Error("switch not saved")
+	// The master switch is in the settings file only.
+	a.updateSettings(func(s *settings.Settings) { s.AppEnhancement.Enabled = false })
+	if !has(tt, "App rules are off") {
+		t.Errorf("the page does not say the rules are off: %q", firstTexts(tt))
 	}
 }
 
@@ -112,29 +123,43 @@ func TestAppEnhancementEdit(t *testing.T) {
 	a.setRules(sampleRules())
 	a.aeUI.sel = "g-code"
 	frames(tt)
-	for _, s := range []string{"Team chat", "Code review", "Work browser", "2 apps", "2 websites", "Group prompt", "github.com", "gitlab.com/acme/*", "Applies to"} {
+	click(t, tt, "Edit…")
+	for _, s := range []string{"Team chat", "Code review", "Work browser", "Slack, WeChat", "Instruction", "Works when you use github.com, gitlab.com/acme/*", "Use this rule", "Added after your instructions"} {
 		if !has(tt, s) {
 			t.Errorf("no %q", s)
 		}
 	}
 	// Name and prompt: typed, kept, saved.
-	click(t, tt, "Group name")
+	click(t, tt, "Rule name")
 	tt.Type(" 2")
 	frames(tt)
-	click(t, tt, "Prompt for this group")
-	tt.Key(ui.Ctrl, ui.KeyEnd) // the prompt wraps: the click may land inside it
+	clickControl(t, tt, "Instruction")
+	if !has(tt, "Instruction for Code review 2") {
+		t.Fatalf("no text sheet: %q", firstTexts(tt))
+	}
+	tt.Key(ui.Ctrl, ui.KeyEnd)
 	tt.Type(" Thanks.")
-	frames(tt)
+	click(t, tt, "Save")
+	if g, _ := storedRules(t, a).Group("g-code"); g.Name != "Code review" {
+		t.Fatalf("stored before Done: %q", g.Name)
+	}
+	click(t, tt, "Done")
+	click(t, tt, "Edit…")
 	g, _ := storedRules(t, a).Group("g-code")
 	if g.Name != "Code review 2" || !strings.HasSuffix(g.Prompt, "backticks. Thanks.") {
 		t.Errorf("stored %q %q", g.Name, g.Prompt)
 	}
 	// Features: Translate on.
-	click(t, tt, "Use the group for Translate")
-	if g, _ := storedRules(t, a).Group("g-code"); !g.Features.Translate || !g.Features.Transcribe {
+	clickControl(t, tt, "Use for")
+	if err := tt.ChooseMenuItem("Translate"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if g := a.aeDraft.group; !g.Features.Translate || !g.Features.Transcribe {
 		t.Errorf("features %+v", g.Features)
 	}
 	// Website rules: an invalid one says why; a valid one is added.
+	click(t, tt, "Add apps and websites")
 	click(t, tt, "New website rule")
 	tt.Type("not a site")
 	click(t, tt, "Add website rule")
@@ -144,22 +169,28 @@ func TestAppEnhancementEdit(t *testing.T) {
 	a.aeUI.urlIn = "*.notion.so"
 	frames(tt)
 	click(t, tt, "Add website rule")
-	if g, _ := storedRules(t, a).Group("g-code"); len(g.URLs) != 3 || g.URLs[2] != "*.notion.so" || a.aeUI.urlIn != "" {
+	if g := a.aeDraft.group; len(g.URLs) != 3 || g.URLs[2] != "*.notion.so" || a.aeUI.urlIn != "" {
 		t.Errorf("urls %q", g.URLs)
 	}
 	a.aeUI.urlIn = "GitHub.com/"
 	frames(tt)
 	click(t, tt, "Add website rule")
-	if !has(tt, "This rule is in the group already.") {
+	if !has(tt, "This rule already has it") {
 		t.Error("duplicate rule added")
 	}
 	click(t, tt, "Remove gitlab.com/acme/*")
-	if g, _ := storedRules(t, a).Group("g-code"); len(g.URLs) != 2 {
+	if g := a.aeDraft.group; len(g.URLs) != 2 {
 		t.Errorf("urls after remove %q", g.URLs)
 	}
-	// Delete the group.
+	// Done here goes back to the sheet, whose Done saves.
+	click(t, tt, "Done")
+	click(t, tt, "Done")
+	if g, _ := storedRules(t, a).Group("g-code"); len(g.URLs) != 2 || !g.Features.Translate {
+		t.Fatalf("stored %+v", g)
+	}
+	// Delete the rule.
 	click(t, tt, "More actions")
-	if err := tt.ChooseMenuItem("Delete group…"); err != nil {
+	if err := tt.ChooseMenuItem("Delete rule…"); err != nil {
 		t.Fatal(err)
 	}
 	click(t, tt, "Delete")
@@ -173,9 +204,11 @@ func TestAppEnhancementAutoKey(t *testing.T) {
 	a.setRules(sampleRules())
 	a.aeUI.sel = "g-chat"
 	frames(tt)
-	if !has(tt, "Return ↩") {
+	if !has(tt, "Return") {
 		t.Errorf("Return not shown: %q", firstTexts(tt))
 	}
+	a.aeUI.editing = true
+	frames(tt)
 	a.aeUI.keyCustom, a.aeUI.keyText = true, "Shift+Fn"
 	frames(tt)
 	click(t, tt, "Custom key after inserting")
@@ -187,7 +220,7 @@ func TestAppEnhancementAutoKey(t *testing.T) {
 	frames(tt)
 	click(t, tt, "Custom key after inserting")
 	tt.Key(0, ui.KeyEnter)
-	frames(tt)
+	click(t, tt, "Done")
 	if g, _ := storedRules(t, a).Group("g-chat"); g.AutoKey != "Command+Return" {
 		t.Errorf("auto key %q", g.AutoKey)
 	}
@@ -200,38 +233,28 @@ func TestAppEnhancementDraftReset(t *testing.T) {
 	a.aeUI.urlIn = "draft.example.com"
 	a.aeUI.keyCustom = true
 	a.aeUI.keyText = "Command+Return"
-	a.aeUI.sel = "g-code"
+	a.aeUI.sel, a.aeUI.editing = "g-code", true
+	frames(tt)
 	frames(tt)
 	if a.aeUI.urlIn != "" || a.aeUI.keyCustom || a.aeUI.keyText != "" {
 		t.Fatalf("drafts followed the selection: %+v", a.aeUI)
 	}
-	a.aeUI.sel = "g-chat"
+	a.aeUI.editing = false
 	frames(tt)
-	click(t, tt, "Key after inserting")
+	a.aeUI.sel, a.aeUI.editing = "g-chat", true
+	frames(tt)
+	clickControl(t, tt, "Then press")
 	click(t, tt, "Custom…")
 	a.aeUI.keyText = "Command+Return"
 	frames(tt)
-	click(t, tt, "Key after inserting")
-	click(t, tt, "None")
+	clickControl(t, tt, "Then press")
+	click(t, tt, "Nothing")
 	frames(tt)
-	click(t, tt, "Key after inserting")
+	clickControl(t, tt, "Then press")
 	click(t, tt, "Custom…")
 	frames(tt)
 	if a.aeUI.keyText != "" {
 		t.Fatalf("reopened custom key with %q, want the committed empty key", a.aeUI.keyText)
-	}
-}
-
-func TestAppEnhancementVariableClipboard(t *testing.T) {
-	a, _, _ := aeTester(t)
-	copied := ""
-	a.copyText = func(text string) error {
-		copied = text
-		return errors.New("clipboard unavailable")
-	}
-	a.copyAppEnhancementVariable("{{APP_NAME}}")
-	if copied != "{{APP_NAME}}" || len(a.toasts) != 1 || a.toasts[0] != "Copied" {
-		t.Fatalf("clipboard %q, toasts %q", copied, a.toasts)
 	}
 }
 
@@ -281,42 +304,6 @@ func TestAppEnhancementModelCache(t *testing.T) {
 	}
 }
 
-func TestAppEnhancementPreview(t *testing.T) {
-	a, _, tt := aeTester(t)
-	a.setRules(sampleRules())
-	// Chrome in front: its address matches Code review by its rule.
-	a.helperNotified(appActivated(chromeApp))
-	frames(tt)
-	if !has(tt, "Frontmost: Google Chrome") || !has(tt, "github.com/hehehai/voxtnew/pulls") || !has(tt, "Matches Code review, by the website rule github.com") {
-		t.Errorf("preview %q", firstTexts(tt))
-	}
-	// VoxtNew comes to the front: the preview keeps Chrome.
-	a.helperNotified(appActivated(proto.App{PID: 77, BundleID: selfBundleID, Name: "VoxtNew"}))
-	frames(tt)
-	if !has(tt, "Frontmost: Google Chrome") {
-		t.Errorf("preview after VoxtNew %q", firstTexts(tt))
-	}
-	// Slack: its group.
-	a.helperNotified(appActivated(proto.App{PID: 812, BundleID: "com.tinyspeck.slackmacgap", Name: "Slack"}))
-	frames(tt)
-	if !has(tt, "Matches Team chat, by the app") {
-		t.Errorf("slack %q", firstTexts(tt))
-	}
-	// Safari gives no address: it says so, and nothing matches.
-	a.helperNotified(appActivated(proto.App{PID: 902, BundleID: "com.apple.Safari", Name: "Safari"}))
-	frames(tt)
-	if !has(tt, "No group matches, so only the features' own rules apply.") || !tt.HasText("does not show its address right now") {
-		t.Errorf("safari %q", firstTexts(tt))
-	}
-	// Add Safari to the group shown, from the preview.
-	a.aeUI.sel = "g-work"
-	frames(tt)
-	click(t, tt, "Add Safari to Work browser")
-	if g, _ := storedRules(t, a).Group("g-work"); !g.HasApp("com.apple.Safari") {
-		t.Errorf("apps %+v", g.Apps)
-	}
-}
-
 func appActivated(app proto.App) proto.Message {
 	m, _ := proto.NewNotification(proto.MethodAppActivated, app)
 	return m
@@ -327,8 +314,10 @@ func TestAppEnhancementApps(t *testing.T) {
 	a.setRules(sampleRules())
 	a.aeUI.sel = "g-code"
 	frames(tt)
-	click(t, tt, "Add apps…")
-	for _, s := range []string{"Add apps to Code review", "Slack", "Mail", "Running"} {
+	a.aeUI.editing = true
+	frames(tt)
+	click(t, tt, "Add apps and websites")
+	for _, s := range []string{"Apps and websites for Code review", "Slack", "Mail", "Running"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
 		}
@@ -337,13 +326,12 @@ func TestAppEnhancementApps(t *testing.T) {
 	click(t, tt, "Bundle ID")
 	tt.Type("com.example.editor")
 	click(t, tt, "Add bundle ID")
-	click(t, tt, "Done")
-	g, _ := storedRules(t, a).Group("g-code")
+	g := a.aeDraft.group
 	if !g.HasApp("com.apple.mail") || !g.HasApp("com.example.editor") {
 		t.Errorf("apps %+v", g.Apps)
 	}
 	click(t, tt, "Remove Mail")
-	if g, _ := storedRules(t, a).Group("g-code"); g.HasApp("com.apple.mail") {
+	if g := a.aeDraft.group; g.HasApp("com.apple.mail") {
 		t.Error("not removed")
 	}
 }
@@ -372,7 +360,7 @@ func TestAppEnhancementBrowsers(t *testing.T) {
 	}
 }
 
-// TestAppEnhancementBrowsersWithoutGroups: the browsers are a page setting, so the header's Browsers button opens them before any group exists.
+// TestAppEnhancementBrowsersWithoutGroups: the browsers are a page setting, so they open before any rule exists.
 func TestAppEnhancementBrowsersWithoutGroups(t *testing.T) {
 	_, _, tt := aeTester(t)
 	click(t, tt, "Browsers")
@@ -442,10 +430,12 @@ func appEnhanceShots(a *app, fs *fakeSupervisor, tt *ui.Tester, save func(string
 	a.aeUI.sel = "g-chat"
 	save("page-app-enhancement-full")
 	tt.SetSize(w, h)
+	a.aeUI.editing = true
+	save("app-enhancement-rule")
 	a.aeUI.appsOpen = true
 	a.loadApps()
 	save("app-enhancement-apps")
-	a.aeUI.appsOpen = false
+	a.aeUI.appsOpen, a.aeUI.editing = false, false
 	a.aeUI.browsersOpen = true
 	save("app-enhancement-browsers")
 	a.aeUI.browsersOpen = false
@@ -454,10 +444,8 @@ func appEnhanceShots(a *app, fs *fakeSupervisor, tt *ui.Tester, save func(string
 	a.updateSettings(func(s *settings.Settings) { s.AppEnhancement.Enabled = true })
 }
 
-// TestAppEnhancementHeader: the Browsers button is an icon in the page's
-// header, right of New group, on its centre line and inside the window,
-// at the default and the smallest size; the scene prompt's help is a ⓘ.
-func TestAppEnhancementHeader(t *testing.T) {
+// TestAppEnhancementLayout: the chosen rule is beside the list, or under it in a narrow window, inside the page in both.
+func TestAppEnhancementLayout(t *testing.T) {
 	for _, size := range [][2]int{{windowWidth, windowHeight}, {windowMinWidth, windowMinHeight}} {
 		for _, lang := range []string{"en", "zh-Hans"} {
 			a, _, tt := newTestApp(t)
@@ -468,47 +456,33 @@ func TestAppEnhancementHeader(t *testing.T) {
 			a.setRules(sampleRules())
 			a.navigate("/app-enhancement")
 			frames(tt)
-			ng, ok1 := tt.Find(i18n.T("New group"))
-			br, ok2 := tt.Find(i18n.T("Browsers"))
-			if !ok1 || !ok2 {
-				t.Fatalf("%v %s: New group %v, Browsers %v", size, lang, ok1, ok2)
+			add, ok1 := tt.Find(i18n.T("New rule…"))
+			row, ok2 := tt.Find("Code review")
+			edit, ok3 := tt.Find(i18n.T("Then press"))
+			if !ok1 || !ok2 || !ok3 {
+				t.Fatalf("%v %s: New rule %v, a rule %v, its details %v", size, lang, ok1, ok2, ok3)
 			}
-			if br.X < ng.X+ng.W || br.X+br.W > float32(size[0]) || br.W > 30 {
-				t.Errorf("%v %s: Browsers at %+v, New group %+v", size, lang, br, ng)
+			if add.X+add.W > float32(size[0]) || add.Y > float32(titleBarHeight) {
+				t.Errorf("%v %s: New rule at %+v, out of the header", size, lang, add)
 			}
-			if d := (br.Y + br.H/2) - (ng.Y + ng.H/2); d < -0.5 || d > 0.5 {
-				t.Errorf("%v %s: Browsers %.1f off New group's centre line", size, lang, d)
-			}
-			if br.Y > float32(titleBarHeight) {
-				t.Errorf("%v %s: Browsers %+v below the header", size, lang, br)
-			}
-			tip, ok := tt.Find(i18n.T("Added on top of each feature's own rules."))
-			if !ok || tip.W > 20 || tip.H > 20 {
-				t.Errorf("%v %s: the scene prompt's help %+v %v, not a ⓘ", size, lang, tip, ok)
-			}
-			click(t, tt, i18n.T("Browsers"))
-			if !a.aeUI.browsersOpen {
-				t.Errorf("%v %s: Browsers did not open", size, lang)
+			if beside := edit.X > row.X+row.W; beside != (size[0] == windowWidth) {
+				t.Errorf("%v %s: the details at %+v, the list's row at %+v", size, lang, edit, row)
 			}
 		}
 	}
 }
 
-// TestAppEnhancementWide: in a wide window the group's settings fill the
-// page, under the header's buttons, instead of stopping at a fixed width
-// with a blank band on the right.
-func TestAppEnhancementWide(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	tt.SetSize(1700, 1100)
-	a.setRules(sampleRules())
-	a.navigate("/app-enhancement")
+// TestAppRuleStartsWithLastApp: a new rule starts with the app used last.
+func TestAppRuleStartsWithLastApp(t *testing.T) {
+	a, _, tt := aeTester(t)
+	a.helperNotified(appActivated(slackApp))
 	frames(tt)
-	br, ok1 := tt.Find(i18n.T("Browsers"))
-	prompt, ok2 := tt.Find(i18n.T("Prompt for this group"))
-	if !ok1 || !ok2 {
-		t.Fatalf("Browsers %v, scene prompt %v", ok1, ok2)
+	click(t, tt, "New rule…")
+	if !has(tt, "Starts with the app you used last: Slack") {
+		t.Fatalf("sheet %q", firstTexts(tt))
 	}
-	if d := (br.X + br.W) - (prompt.X + prompt.W); d < -2 || d > 2 {
-		t.Errorf("the scene prompt ends at %.0f, the header's Browsers at %.0f", prompt.X+prompt.W, br.X+br.W)
+	click(t, tt, "Add rule")
+	if g := storedRules(t, a).Groups[0]; g.Name != "Slack" || !g.HasApp(slackApp.BundleID) {
+		t.Errorf("stored %+v", g)
 	}
 }

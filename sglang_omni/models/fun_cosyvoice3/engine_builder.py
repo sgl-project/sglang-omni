@@ -43,6 +43,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     nested_prefill_overrides,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint as _resolve_checkpoint
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -227,7 +228,10 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         # Note (Jiaxin Deng): the fraction alone sized a 62 GB pool on an
         # H100 that the running requests can never fill; the vocoder shares
         # the GPU and was left about 10 GB of dynamic-shape headroom.
-        if overrides.get("max_total_tokens") is None:
+        if (
+            overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
             overrides["max_total_tokens"] = overrides["max_running_requests"] * (
                 self.context_length + speculative_reserve_tokens
             )
@@ -243,7 +247,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        # note(ratish): the fine-tuned weights and the ONNX sessions live for
+        # note(ratish): the fine-tuned weights and the reference encoders live for
         # the whole process, so they are built before sglang reads free memory
         # for the KV pool.
         del checkpoint_dir, gpu_id, server_args
@@ -274,9 +278,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             device=device,
             intra_op_threads=self.onnx_intra_op_threads,
         )
-        # note (ratish): ONNX Runtime keeps its arena outside torch at the peak it
-        # reached, so one reference at the cap makes it resident before either pool
-        # is sized from free memory.
+        # Warm the longest reference before sizing either pool from free memory.
         speech_tokenizer.extract_speech_token(
             np.zeros((1, MAX_REFERENCE_SAMPLES), dtype=np.float32)
         )
