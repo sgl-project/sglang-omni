@@ -374,6 +374,8 @@ python -m scripts.review_docs gate --baseline-run a1-views --baseline-run a2-vie
   --output-directory gate-out
 ```
 
+Score every run, with `views` (or `rescore` for `legacy`), on a cases folder whose manifest sits beside it as in the repository (`replay_cases.manifest.json` next to `replay_cases/`), and give the gate the same folder with `--cases`: only then does a run record the frozen version (see "Versions"). A copy of the cases without its manifest is scored as `unversioned`, with the same fingerprints, and every gate on such runs goes to a person because the cases are not a frozen version. To score an archived copy of a version, copy the version's manifest beside a copy of its cases rather than adding files to the archive.
+
 ### What each view is for
 
 | view and figures | role |
@@ -382,9 +384,11 @@ python -m scripts.review_docs gate --baseline-run a1-views --baseline-run a2-vie
 | `model_only`, judged | supplementary analysis; never the gate |
 | `audit_only` | the accuracy of the deterministic audit on its own labels; never the gate |
 | end-to-end | the whole report, once the audit labels are final; not implemented |
-| `legacy` | reproduces the published figures and earlier gate reports |
+| `legacy` | reproduces the published figures; gives earlier gate reports again, with the differences below |
 
-The gate reads `model_only` by default (`--view model_only`): each run is given as the output directory of `views`, and the gate reads its `views.json`. `views.json` gives every case its identity (sample id, pull request, base and head commit, split) and labels, and, for each view, the labels the findings caught, the false positives, the undecided findings, the caught and false-positive counts if every undecided match were credited, and a hash of the findings scored; `run_configuration` records what produced the figures. A case the view excludes (a finding of unknown source) carries only its reason and no counts. `--view legacy` reads a rescored run's `cases.json` instead and gives the gate report that the gate gave before it read `model_only`, apart from the fields added since (`scenarios`, `excluded_by_view`, `fingerprints`). It differs only where the runs have undecided matches and the rule on the four scenarios below, which applies in both views, gives another reason or verdict, and where the runs are of a kind the gate now refuses (below). A configuration's `required_view` refuses runs read in another view, and `audit_only` is never a gate view.
+The gate reads `model_only` by default (`--view model_only`): each run is given as the output directory of `views`, and the gate reads its `views.json`. `views.json` gives every case its identity (sample id, pull request, base and head commit, split) and labels, and, for each view, the labels the findings caught, the false positives, the undecided findings, the caught and false-positive counts if every undecided match were credited, and a hash of the findings scored; `run_configuration` records what produced the figures. A case the view excludes (a finding of unknown source) carries only its reason and no counts. A configuration's `required_view` refuses runs read in another view, and `audit_only` is never a gate view.
+
+`--view legacy` reads a rescored run's `cases.json` instead. On the same runs and configuration it gives the report the gate gave before it read `model_only`, with the fields added since (`scenarios`, `excluded_by_view`, `fingerprints`), except in three cases. Where a run has undecided matches, the four scenarios below apply in both views while the earlier gate judged the strict counts alone, so the report can gain the reason that the result depends on undecided matches, and a `pass` can become `needs_human`. Runs the gate now refuses before any verdict get an error instead of a report: a case listed under another pull request or split than in another run, labels fingerprints that differ or that some runs record and others do not, match decisions that differ or were given to some runs only, and runs that record different versions of the same cases (the earlier gate read the version of the first baseline run only). An `enforce` configuration without every fixed threshold set is refused (see "Dry run and what is missing"). Runs without undecided matches that the gate does not refuse, under a configuration it accepts, give the earlier report exactly, apart from the added fields.
 
 ### What the runs must share
 
@@ -479,6 +483,8 @@ A version name cannot be frozen again with other cases.
 The manifest also names the annotation and scoring protocol the version
 follows, and the version it replaced with the git revision that still
 holds it. Only one version is active: `replay_cases/`.
+
+A run names the version only when the manifest sits beside the cases folder it was given: `replay`, `rescore` and `views` look for `<folder>.manifest.json` next to `--cases` and nowhere else. Without it they record the cases as `unversioned`, with their fingerprints, even when those are the fingerprints of a frozen version.
 
 **v1.2, active, frozen 2026-12-20.** 243 cases from 207 pull requests:
 dev 162 cases, holdout 81 cases, 209 defects. Fingerprint
