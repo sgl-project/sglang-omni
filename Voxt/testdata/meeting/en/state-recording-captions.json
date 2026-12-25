@@ -23,7 +23,7 @@
     "status_text": "Meeting in progress",
     "elapsed_text": "1:05:02",
     "mode_title": "Subtitles",
-    "mode_hint": "Captions with their translation, as on a screen",
+    "mode_hint": "Show the latest phrase in a subtitle band",
     "finishing_text": "Finishing the meeting…",
     "problem_key": "",
     "problem_text": "",
@@ -48,15 +48,9 @@
         "selected": false
       },
       {
-        "id": "translate",
-        "title": "Live translation",
-        "hint": "Each line with its translation",
-        "selected": false
-      },
-      {
         "id": "captions",
         "title": "Subtitles",
-        "hint": "Captions with their translation, as on a screen",
+        "hint": "Show the latest phrase in a subtitle band",
         "selected": true
       },
       {
@@ -67,19 +61,26 @@
       }
     ],
     "presenting": true,
+    "translation_on": true,
     "target_title": "→ Simplified Chinese",
     "targets": [
-      {
-        "id": "en",
-        "title": "English",
-        "hint": "",
-        "selected": false
-      },
       {
         "id": "zh-Hans",
         "title": "Simplified Chinese",
         "hint": "",
         "selected": true
+      },
+      {
+        "id": "auto",
+        "title": "Automatic",
+        "hint": "",
+        "selected": false
+      },
+      {
+        "id": "en",
+        "title": "English",
+        "hint": "",
+        "selected": false
       },
       {
         "id": "zh-Hant",

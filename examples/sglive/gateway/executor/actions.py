@@ -298,7 +298,12 @@ def parse_action(line: str) -> dict:
         return {"action": "tab", "index": int(re.sub(r"(?<=\w)[.。]$", "", rest))}
     elif kind == "key":
         # The model ends the line like a sentence ("key ArrowUp."); "." and "Control+." are keys of their own.
-        return {"action": "key", "key": re.sub(r"(?<=\w)[.。]$", "", rest)}
+        key = re.sub(r"(?<=\w)[.。]$", "", rest)
+        if key.lower() in ("enter", "return", "numpadenter"):
+            # The tools format reads key(Enter) as enter too, so the step ends and settles after it as after enter.
+            return {"action": "enter"}
+        else:
+            return {"action": "key", "key": key}
     elif kind == "hold" and (hold_match := HOLD_LINE.match(rest)):
         return {
             "action": "hold",
@@ -361,6 +366,11 @@ def is_line_delete_key(combo: str) -> bool:
         and key == "backspace"
         and set(modifiers) <= {"cmd", "command", "meta"}
     )
+
+
+def is_backspace(combo: str) -> bool:
+    """Whether combo is Backspace alone, which outside a text field deletes what is selected, as Delete does."""
+    return split_shortcut(combo) == ([], "backspace")
 
 
 def is_risky_key(combo: str) -> bool:

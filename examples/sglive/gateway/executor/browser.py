@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -15,6 +16,7 @@ from gateway.executor.page_scripts import (
     MARK_JS,
     ON_AREA_JS,
     OWN_NAMES_JS,
+    PAGE_LINES_JS,
     STROKES_JS,
 )
 from gateway.executor.prefill import DRAFT_STEPS, PREFILL_AT_S, FramePrefill
@@ -72,6 +74,46 @@ def shortcut_key_names(shortcut: str) -> list[str]:
     names = [part.strip() for part in prefix]
     names.append(key.strip() or key)
     return names
+
+
+def page_change(before: list[str] | None, now: list[str] | None) -> str:
+    """The note on which text the last actions brought up and took away, or an empty string."""
+    if before is None or now is None:
+        return ""
+    else:
+        old, new = set(before), set(now)
+        appeared = [line for line in now if line not in old]
+        gone = [line for line in before if line not in new]
+    if len(gone) * 2 > len(before):
+        # Another page or view: that all of the old one is gone says nothing.
+        gone = []
+    else:
+        pass
+    return "   ".join(
+        f"{title}: {text[:PAGE_CHANGE_CHARS]}{'...' * (len(text) > PAGE_CHANGE_CHARS)}"
+        for title, text in (
+            ("NEW ON THE PAGE", " | ".join(appeared)),
+            ("GONE FROM THE PAGE", " | ".join(gone)),
+        )
+        if text
+    )
+
+
+PAGE_CHANGE_CHARS = 300
+
+
+def without_page_change(line: str) -> str:
+    """A line of the history without the note of page_change."""
+    return re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
+
+
+def changed_line(history: list[str]) -> int:
+    """Which line of the history the page change belongs to: the last action, not a done that waits for confirmation or a progress message."""
+    # Note (Wilson Zheng): with the change on the line of the done, the model clicked again for a request that one click had finished.
+    index = -1
+    while -index < len(history) and history[index].startswith(("done   ", "progress ")):
+        index -= 1
+    return index
 
 
 def normalize_shortcut(shortcut: str, *, desktop: bool) -> str:
@@ -237,12 +279,29 @@ class BrowserActions:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
-    async def enter_text(self, text: str) -> None:
-        if DESKTOP or not any(char in text for char in ("\n", "\r")):
+    async def enter_text(self, text: str, inserted: bool = False) -> None:
+        """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
+        if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
             await self.page.keyboard.insert_text(text)
+
+    async def enter_part(self, action: dict, kept: bool) -> bool:
+        """Enters more of a long text after action["typed"]. kept: the editor has had all of it so far; returns that again."""
+        text = action["typed"] + action["text"]
+        kept = kept and await self.holds(action["typed"])
+        if kept and action["text"]:
+            await self.enter_text(action["text"], action["inserted"])
+            kept = not action["final"] or await self.holds(text)
+        else:
+            pass
+        if action["final"] and not kept:
+            # note (Haoling Pu): Lexical drops lines that are entered after others, but takes the whole text at once.
+            await self.execute({"action": "type", "text": text})
+        else:
+            pass
+        return kept
 
     async def mark(self, point: tuple[float, float] | None) -> None:
         try:
@@ -347,7 +406,7 @@ class BrowserActions:
         elif kind == "type":
             if not DESKTOP:
                 await self.page.keyboard.press("ControlOrMeta+a")
-            await self.enter_text(action["text"])
+            await self.enter_text(action["text"], action.pop("inserted", False))
         elif kind == "append":
             if DESKTOP:
                 await self.page.keyboard.press("Control+End")
@@ -369,9 +428,14 @@ class BrowserActions:
                     await self.page.keyboard.press("ArrowRight")
                 else:
                     pass
-            await self.enter_text(action["text"])
+            await self.enter_text(action["text"], action.pop("inserted", False))
         elif kind == "enter":
             await self.page.keyboard.press("Enter")
+        elif kind == "select" and DESKTOP:
+            # The desktop has no page to read a dropdown's options from; as a failed step the model sees it and rewrites the line.
+            raise PlaywrightError(
+                "there is no select on the desktop; click the dropdown and choose with the keyboard"
+            )
         elif kind == "select":
             x, y = self.pixel(action)
             element = await self.innermost(x, y)
@@ -407,8 +471,14 @@ class BrowserActions:
                 bare = wanted.rstrip(".。")
                 # Note (Jiaxin Deng): Qwen also wrote the dropdown's label before the option ("Track Training") and repeated that failed select nine times.
                 names = await select.evaluate(OWN_NAMES_JS)
+                # Note (Wilson Zheng): the name must end where a word or number ends: after a row number 1, "12" chose option 2, and after "1.", "1.5" chose 5.
                 named = [
-                    bare.removeprefix(name.lower()).lstrip(" :：") for name in names
+                    re.sub(
+                        rf"^{re.escape(name.lower())}(?:(?<![a-z0-9])|(?![a-z0-9]))(?!(?<=[-+.,/])[0-9])[ :：]*",
+                        "",
+                        bare,
+                    )
+                    for name in names
                 ]
                 match = next(
                     (
@@ -437,6 +507,11 @@ class BrowserActions:
             await self.hold(shortcut.split("+"), action["ms"])
         elif kind == "wait":
             await self.wait_still()
+        elif kind == "open_app" and not DESKTOP:
+            # A browser page has nothing to open but URLs; as a failed step the model sees it and rewrites the line.
+            raise PlaywrightError(
+                "there is no open in the browser; use goto URL or tab N"
+            )
         elif kind == "open_app":
             await self.page.open_app(action["name"])
         elif kind == "tab":
@@ -509,6 +584,16 @@ class BrowserActions:
             if self.prefill:
                 self.prefill.close()
 
+    async def read_page_lines(self) -> list[str] | None:
+        """The text the page shows, or None on the desktop and while the page cannot be read."""
+        if DESKTOP:
+            return None
+        else:
+            try:
+                return await self.answered(self.page.evaluate(PAGE_LINES_JS))
+            except PlaywrightError:
+                return None
+
     async def screen_note(
         self,
         sample: ScreenSample,
@@ -570,6 +655,15 @@ class BrowserActions:
             note = await self.screen_note(
                 sample, previous_shot, history, clicked_at, last_batch, repetitions
             )
-            seen = history[:-1] + [f"{history[-1]}   {note}"] if note else history
+            change = page_change(self.page_lines, await self.read_page_lines())
+            seen = history.copy()
+            if seen and note:
+                seen[-1] += f"   {note}"
+            else:
+                pass
+            if seen and change:
+                seen[changed_line(seen)] += f"   {change}"
+            else:
+                pass
             self.prefill.warm(await self.step_request(task, seen, shot))
         await asyncio.sleep(max(0, deadline - time.perf_counter()))

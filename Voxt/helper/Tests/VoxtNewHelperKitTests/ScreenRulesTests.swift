@@ -46,6 +46,17 @@ final class ScreenRulesTests: XCTestCase {
         ScreenRules.controls(of: "window", in: Tree(nodes: nodes), display: display ?? self.display, now: now)
     }
 
+    /// A task begins in the app that the user spoke in, and never on Voxt.
+    func testWhichAppALookRefuses() {
+        func refuses(_ pid: Int, front: Int? = nil) -> Bool { ScreenLookParams(hide: 9, front: front).refuses(pid) != nil }
+        XCTAssertFalse(refuses(5))
+        XCTAssertFalse(refuses(5, front: 0))
+        XCTAssertFalse(refuses(5, front: 5))
+        XCTAssertEqual(ScreenLookParams(hide: 9, front: 6).refuses(5)?.data, .object(["reason": .string("another_app")]), "the app tells the user why")
+        XCTAssertTrue(refuses(9), "Voxt itself")
+        XCTAssertTrue(refuses(0))
+    }
+
     /// The model sees only number, role and name, so two "Call mom" links
     /// come in the order the screen shows; a page's come before the browser's.
     func testSameNamesReadTopToBottom() {

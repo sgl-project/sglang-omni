@@ -6,7 +6,8 @@ package proto
 // works on the screen. It needs Accessibility and Screen Recording:
 // without one the request fails with permission_denied.
 type ScreenLookParams struct {
-	Hide int `json:"hide"` // Voxt's process: the picture leaves its windows out
+	Hide  int `json:"hide"`            // Voxt's process: the picture leaves its windows out
+	Front int `json:"front,omitempty"` // the process that must be in front, or nothing is looked at; 0 for any
 }
 
 // ScreenLookResult is one look. Its members but jpeg are named as SGLive's
@@ -50,11 +51,25 @@ type ScreenTargetParams struct {
 // ScreenTargetResult is what the action would press, for the app to judge
 // before it asks for screen.act. Without Target, Result says why not.
 type ScreenTargetResult struct {
-	Target  string   `json:"target,omitempty"`  // for one screen.act; the next screen.look or screen.target drops it
-	Labels  []string `json:"labels,omitempty"`  // the full names of the control and of what is around it
-	Result  string   `json:"result,omitempty"`  // ScreenViewChanged or ScreenFailed
-	Message string   `json:"message,omitempty"` // an English sentence, without a control's name
+	Target string   `json:"target,omitempty"` // for one screen.act; the next screen.look or screen.target drops it
+	Labels []string `json:"labels,omitempty"` // the full names of the control and of what is around it
+	// What a click presses in a web page. Absent outside a page, or if the page has no web address.
+	Presses []ScreenPressed `json:"presses,omitempty"`
+	Result  string          `json:"result,omitempty"`  // ScreenViewChanged or ScreenFailed
+	Message string          `json:"message,omitempty"` // an English sentence, without a control's name
 }
+
+// ScreenPressed is a button in a web page that a press lands on.
+type ScreenPressed struct {
+	Control string `json:"control"` // ScreenButton
+	Name    string `json:"name"`    // its full name, which may be empty
+	// The page's address and those around it: scheme, host, path and the route after the #, never the query.
+	// Note (Jiaxin Deng): they can still be private, so they stay in the app and out of its logs.
+	Pages []string `json:"pages"`
+}
+
+// ScreenButton is the only control of ScreenPressed so far.
+const ScreenButton = "button"
 
 // ScreenActParams does what screen.target found, once. A job: job.cancel stops
 // it, and it still answers with a ScreenActResult.
@@ -83,8 +98,14 @@ const (
 	ScreenUnsure      = "unsure"       // it may have been done
 )
 
-// Why an act was refused.
+// Why an act was refused. ScreenAnotherApp is in the data of the error of
+// screen.look: the user spoke in another app than the one in front. So is
+// ScreenSystemPrompt: macOS asks the user for a permission, a password or the
+// keychain in a dialog that only the user may answer.
 const (
+	ScreenAnotherApp   = "another_app"
+	ScreenSystemPrompt = "system_prompt"
+
 	ScreenCancelled = "cancelled"  // job.cancel came first
 	ScreenUserInput = "user_input" // the user clicked, typed or scrolled since screen.watch
 )
