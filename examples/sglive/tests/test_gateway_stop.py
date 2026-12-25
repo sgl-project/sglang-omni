@@ -798,6 +798,14 @@ def test_vocabulary_read_back_is_dropped(monkeypatch) -> None:
     assert not phrases.only_vocabulary("打开 Safari，搜索 SGLang，然后点第一个结果")
 
 
+def test_labeled_vocabulary_echo(monkeypatch) -> None:
+    patch_all(monkeypatch, "session", "VOCABULARY", "SGLang, SGLive, vLLM")
+    assert phrases.only_vocabulary("Keywords: SGLang, SGLive, vLLM")
+    assert phrases.only_vocabulary("keywords：SGLang、SGLive、vLLM。")
+    assert not phrases.only_vocabulary("Keywords: SGLang, SGLive, vLLM，停。")
+    assert not phrases.only_vocabulary("SGLang")
+
+
 def test_stop_phrases_stop_the_agent() -> None:
     for text in (
         "Okay, stop playing for me.",
