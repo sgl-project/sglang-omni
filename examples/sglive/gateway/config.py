@@ -259,6 +259,9 @@ class Settings(BaseModel):
             raise ValueError(
                 "--supervised chooses the address; leave out --host --port"
             )
+        elif self.native_client and sys.platform != "darwin":
+            # Otherwise the supervisor hears that a gateway without a microphone is ready.
+            raise ValueError("--native-client requires macOS")
         else:
             return self
 
