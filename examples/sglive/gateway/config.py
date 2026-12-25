@@ -147,6 +147,11 @@ class Settings(BaseModel):
         "executor",
         "write the next reply while a click settles, on a server of your own",
     )
+    executor_check: bool = option(
+        True,
+        "executor",
+        "compare the request with the page before a task counts as done, in line style",
+    )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"
     )

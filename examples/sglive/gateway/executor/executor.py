@@ -32,6 +32,7 @@ from gateway.executor.checks import PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls, wait_after
 from gateway.executor.options import (
+    CHECKS,
     CLIENT,
     DESKTOP,
     DUMP_DIR,
@@ -42,7 +43,7 @@ from gateway.executor.options import (
     dump,
 )
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.prompts import NOTE_PLACE
+from gateway.executor.prompts import CHECK_DONE, NOTE_PLACE
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SMALL_CHANGE_REPEATS,
@@ -64,6 +65,8 @@ MAX_STEPS = settings.max_steps
 WAIT_ACTION_RADIUS_PX = 48
 # How many steps in a row may be skipped because the screen changed under them, before the request is given up.
 SKIPS_IN_A_ROW = 3
+# How often one request is compared with the screen; the done after the last check counts as it is.
+MAX_CHECKS = 3
 DUMP_COUNTER = itertools.count(1)
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
@@ -302,6 +305,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         review = None
         review_context = None
         unconfirmed_done = False
+        checks = 0
+        # The history line of the done that this step compares with the screen.
+        checked_done: int | None = None
         review_enabled = (
             REVIEW_REPEAT and STYLE == "line" and not self.claude and MAX_STEPS >= 3
         )
@@ -913,6 +919,20 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             wait_pace.action_attempted()
                         else:
                             pass
+                        if checked_done is not None and action["action"] != "done":
+                            # Without the list the model put one part right and then wrote done for all of them.
+                            missing = "; ".join(
+                                row.strip(" -")
+                                for row in self.last_reply.splitlines()
+                                if "|" in row
+                                and row.rpartition("|")[2].strip().startswith("no")
+                            )
+                            history[checked_done] = "done   NOT YET" + (
+                                f", still missing: {missing}" if missing else ""
+                            )
+                            checked_done = None
+                        else:
+                            pass
                         entry, number = None, None
                         if "id" in action:
                             if not 1 <= action["id"] <= len(self.table):
@@ -1029,16 +1049,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and action["action"] == "ignore"
                         ):
                             return IGNORED
-                        if (
-                            action["action"] == "done"
-                            and len(results) > communication_results
+                        can_check = (
+                            CHECKS and checks < MAX_CHECKS and step + 1 < MAX_STEPS
+                        )
+                        if action["action"] == "done" and (
+                            len(results) > communication_results
+                            or (can_check and checked_done is None)
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
                             history.append(
-                                "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
+                                CHECK_DONE
+                                if can_check
+                                else "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
                                 "do it now. If this screenshot shows them all done, write done again"
                             )
+                            checked_done = len(history) - 1 if can_check else None
+                            checks += can_check
                             unconfirmed_done = True
                             guessed = action.get("answer") or guessed
                             last_screen_history_index = len(history) - 1

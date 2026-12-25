@@ -22,6 +22,8 @@ if DUMP_DIR:
 STYLE = settings.executor_style
 # Let the model write down what it reads on a page, or in a window on the desktop, before it leaves it; line style.
 NOTES = settings.executor_notes and STYLE == "line"
+# Compare every part of the request with the page before a done counts; only measured in the browser.
+CHECKS = settings.executor_check and STYLE == "line" and not DESKTOP
 
 
 def dump(text: str) -> None:

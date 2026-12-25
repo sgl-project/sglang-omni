@@ -140,6 +140,10 @@ NOTE_RULE = (
     if DESKTOP and NOTES
     else ""
 )
+# Told only to check again, the model repeats its done, right or wrong; writing down what the screen shows makes it look.
+CHECK_DONE = """done   NOT CONFIRMED YET: do not trust the actions above, a click can miss, a field can ignore the text, a setting can stay as it was. First write one short line for each name, number, choice and condition in the request, in this form:
+- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | yes or no
+Similar is no. Not visible is no, unless it was sent or submitted and the screenshot confirms that; never send anything twice. If every line says yes, end with the line done ANSWER. After a no, end with the action lines that put it right"""
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = 4
