@@ -220,8 +220,12 @@ class TextField:
         else:
             self.is_open = False
         text = self.entry.get().strip()
-        # Tk takes two seconds to hide a window that still has the keyboard.
-        user32.SetForegroundWindow(self.return_to)
+        if user32.GetForegroundWindow() == self.handle:
+            # Tk takes two seconds to hide a window that still has the keyboard.
+            user32.SetForegroundWindow(self.return_to)
+        else:
+            # The user has left for another window, which keeps the keyboard.
+            pass
         self.window.withdraw()
         if submit and text:
             self.entry.delete(0, "end")
@@ -369,6 +373,8 @@ def main() -> None:
                 return
             else:
                 drag_from = pressed_at
+                # The field is a window of its own and would stay behind.
+                field.close(submit=False)
         else:
             pass
         start_left, start_top = left, top
