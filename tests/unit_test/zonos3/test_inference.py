@@ -11,6 +11,7 @@ import torch
 import torch.nn.functional as F
 
 from sglang_omni.model_runner.model_worker import ModelWorker
+from sglang_omni.models.zonos3 import prompt
 from sglang_omni.models.zonos3.backbone_kernels import store_and_mix_values
 from sglang_omni.models.zonos3.components import codec_layers
 from sglang_omni.models.zonos3.components.codec import (
@@ -102,6 +103,22 @@ def test_a_long_clip_reads_only_the_samples_it_keeps(sample_rate: int) -> None:
     )
     assert kept.shape == (1, KEPT_SAMPLES)
     torch.testing.assert_close(kept, whole[:, :KEPT_SAMPLES])
+
+
+@pytest.mark.parametrize(
+    ("sample_rate", "resample_device"), [(64000, "meta"), (47952, "cpu")]
+)
+def test_a_rate_with_a_large_kernel_resamples_on_the_host(
+    monkeypatch: pytest.MonkeyPatch, sample_rate: int, resample_device: str
+) -> None:
+    resample = Mock(return_value=torch.zeros(1, KEPT_SAMPLES))
+    monkeypatch.setattr(prompt, "sinc_resample", resample)
+    waveform = external_waveform(
+        ReferenceAudio(torch.zeros(sample_rate), sample_rate, KEPT_SAMPLES),
+        torch.device("meta"),
+    )
+    assert resample.call_args.args[0].device.type == resample_device
+    assert waveform.device.type == "meta"
 
 
 @pytest.mark.accelerator

@@ -47,6 +47,8 @@ DEFAULT_REPETITION_PENALTY = 2.4
 MIN_REFERENCE_SECONDS = 0.5
 REFERENCE_AUDIO_FIELDS = ("audio_path", "ref_audio", "audio")
 REFERENCE_CODE_CACHE_MAX_ITEMS = 256
+# note (XXXXRT666): the usual rates need at most 290k kernel values (64 kHz), but an upload can claim one nearly coprime with 44.1 kHz, such as 10007 Hz, whose kernel holds 442M: 1.65 GiB on the device for as long as it is cached.
+MAX_DEVICE_KERNEL_VALUES = 1 << 20
 
 
 def build_prompt_rows(
@@ -158,7 +160,7 @@ class ReferenceAudio:
 
 
 def external_waveform(reference: ReferenceAudio, device: torch.device) -> torch.Tensor:
-    """The (1, samples) 44.1 kHz waveform of the clip's kept samples, resampled on device from only the input those samples read."""
+    """The (1, samples) 44.1 kHz waveform of the clip's kept samples on device, resampled there from only the input those samples read, or on the host for a rate whose kernel exceeds MAX_DEVICE_KERNEL_VALUES."""
     if reference.sample_rate == SAMPLE_RATE_HZ:
         return reference.samples[None, : reference.kept_samples].to(device)
     else:
@@ -177,13 +179,17 @@ def external_waveform(reference: ReferenceAudio, device: torch.device) -> torch.
             math.ceil(reference.kept_samples / output_ratio) * input_ratio
             + kernel_half_width
         )
+        if kernel.numel() <= MAX_DEVICE_KERNEL_VALUES:
+            samples = reference.samples[None, :read_samples].to(device)
+        else:
+            samples = reference.samples[None, :read_samples]
         waveform = sinc_resample(
-            reference.samples[None, :read_samples].to(device),
+            samples,
             kernel,
             input_ratio,
             output_ratio,
         )
-        return waveform[:, : reference.kept_samples]
+        return waveform[:, : reference.kept_samples].to(device)
 
 
 class Zonos3ReferenceHook(TensorReferenceEncodeHook[ReferenceAudio, ReferenceAudio]):
