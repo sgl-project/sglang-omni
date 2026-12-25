@@ -72,6 +72,7 @@ class BarView:
     pointer_ack_id: int | None = None
     cursor_point: tuple[float, float] | None = None
     pointer_press_count: int = 0
+    chinese: bool = False
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -466,10 +467,13 @@ class Bar:
         elif kind == "stopped":
             if self.phase not in (Phase.IDLE, Phase.STOPPED) or self.is_hearing:
                 self.is_looking = self.is_hearing = False
-                self.phase, self.status = (
-                    Phase.STOPPED,
-                    "■ 任务已停止" if chinese else f"■ Stopped ({event['reason']})",
-                )
+                self.phase = Phase.STOPPED
+                if chinese:
+                    self.status = "■ 任务已停止"
+                elif event["reason"] == "bar":
+                    self.status = "■ Stopped"
+                else:
+                    self.status = f"■ Stopped ({event['reason']})"
         elif kind == "dictation":
             self.is_dictating, self.is_looking = event["on"], False
             self.phase = Phase.IDLE
@@ -554,35 +558,41 @@ class Bar:
             pointer_ack_id=pointer_ack_id,
             cursor_point=self.cursor_point,
             pointer_press_count=pointer_press_count,
+            chinese=self.chinese,
         )
 
 
-def read_views(
-    events: BinaryIO, views: queue.Queue[BarView | None], chinese: bool = False
-) -> None:
+def read_views(events: BinaryIO, views: queue.Queue[BarView | None]) -> None:
     """Turns the gateway's event lines into views. None at the end tells the window that the gateway is gone."""
-    bar = Bar(chinese=chinese)
-    shown = bar.view()
+    # note (Haoling Pu): both bars follow every event, so that a change of the language also reaches what is already shown.
+    bars = {"en": Bar(), "zh": Bar(chinese=True)}
+    language = "en"
+    shown = bars[language].view()
     views.put(shown)
     for line in events:
         try:
-            view = bar.apply(json.loads(line))
+            event = json.loads(line)
+            if event["type"] == "language":
+                language = event["language"]
+                view = bars[language].view()
+            else:
+                view = {name: bar.apply(event) for name, bar in bars.items()}[language]
         except (ValueError, KeyError, TypeError):
             # Note (Yanchuan Tang): a line this bar cannot read must not end the thread that keeps the gateway's pipe empty.
             continue
         if view.pointer_ack_id is not None or view.pointer_press_count or view != shown:
             views.put(view)
-            shown = bar.view()
+            shown = bars[language].view()
     views.put(None)
 
 
-def start_reading(chinese: bool = False) -> queue.Queue[BarView | None]:
+def start_reading() -> queue.Queue[BarView | None]:
     """For a bar process: follows the gateway's events on standard input from a thread, so the main thread is the window's."""
     # Note (Yanchuan Tang): Ctrl+C in the gateway's terminal reaches this process too; it ends with the gateway instead.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     views: queue.Queue[BarView | None] = queue.Queue()
     threading.Thread(
-        target=read_views, args=(sys.stdin.buffer, views, chinese), daemon=True
+        target=read_views, args=(sys.stdin.buffer, views), daemon=True
     ).start()
     return views
 

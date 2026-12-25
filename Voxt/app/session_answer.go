@@ -318,6 +318,7 @@ func (a *app) closeAnswer() {
 	// The window goes before the pointer can leave it.
 	a.ov.cardHover, a.ov.resize = false, cardResize{} // nor a resize it cut short
 	if a.box.open {                                   // the card that showed it
+		a.cancelBoxDictation()
 		a.dropBox()
 		a.boxSync()
 	}

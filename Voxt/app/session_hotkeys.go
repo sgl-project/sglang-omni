@@ -93,19 +93,13 @@ func (a *app) cardHotkeyGeneration() uint64 {
 }
 
 // cardAwaitsReturn says a finished result waits to replace a selection.
-// Return is the card's then wherever the pointer is: in the app it would
-// put a line break over the text still selected there.
+// Return is the card's then wherever the pointer is, while the app it goes
+// into is in front: there it would put a line break over the text still
+// selected. In any other app, and in Voxt's own fields, Return stays theirs.
 func (a *app) cardAwaitsReturn() bool {
 	return a.answer.open && a.answer.replace && !a.answer.readOnly && !a.answer.inserting && a.answer.msg == "" &&
-		a.answer.problem == nil && a.answer.text != "" && !a.cardSessionLive()
-}
-
-// cardTakesCopy says C is the card's: with the pointer on it, and, like
-// Return, wherever the pointer is while a result waits to replace a
-// selection (in the app C would go over the selected text), until it was
-// copied once: a card that stays open then leaves C to the app.
-func (a *app) cardTakesCopy() bool {
-	return a.ov.cardHover || a.cardAwaitsReturn() && a.answer.copySeq == 0
+		a.answer.problem == nil && a.answer.text != "" && !a.cardSessionLive() &&
+		a.inCardApp(a.front) && !(isSelf(a.front) && a.textFocused())
 }
 
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
@@ -376,10 +370,8 @@ func (a *app) syncHotkeys() {
 		bindings := hotkey.CardBindings(cardGeneration, plan.Cancel)
 		if a.overlayModeNow() == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn()) {
 			actions := []string{hotkey.CardInsert}
-			if a.cardTakesCopy() {
-				actions = append(actions, hotkey.CardCopy)
-			}
 			if a.ov.cardHover {
+				actions = append(actions, hotkey.CardCopy)
 				if a.canFollowUp() {
 					actions = append(actions, hotkey.CardRewrite)
 				}

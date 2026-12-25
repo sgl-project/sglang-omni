@@ -266,9 +266,18 @@ func (a *app) closeBox() {
 	if id := a.boxSessionID(); id != "" && id != a.bgID && a.sess.State.Live() && a.sess.ID == id {
 		a.cancelSession()
 	}
+	a.cancelBoxDictation()
 	a.rememberAskDraft()
 	a.dropBox()
 	a.boxSync()
+}
+
+// cancelBoxDictation ends the dictation into the box as the box goes: with
+// nothing on screen the microphone stayed on.
+func (a *app) cancelBoxDictation() {
+	if a.boxDictationID != "" && a.sess.ID == a.boxDictationID {
+		a.cancelSession()
+	}
 }
 
 // boxCloseCard is the card's Close button (and its window's close): the

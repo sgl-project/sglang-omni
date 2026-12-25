@@ -30,7 +30,6 @@ func (a *app) copyAnswer() {
 	}
 	a.markCopied()
 	if a.answer.kind == store.KindRewrite || a.sess.State.Live() || a.bgID != "" && a.bgSess.State.Live() {
-		a.syncHotkeys() // C is the app's again, off the card (cardTakesCopy)
 		return
 	}
 	a.closeAnswer()

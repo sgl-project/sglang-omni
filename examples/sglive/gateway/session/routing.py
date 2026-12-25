@@ -610,7 +610,7 @@ class Routing:
                 await final.wait()
             if settings.supervised and settings.native_client:
                 logger.warning(failure_log_line(exc))
-                message = failure_sentence(exc, is_recognizing)
+                message = failure_sentence(exc, is_recognizing, self.chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
             await self.broadcast(

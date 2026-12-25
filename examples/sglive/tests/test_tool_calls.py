@@ -378,6 +378,38 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("chat_template_kwargs", kept)
             self.assertIn("continuous_usage_stats", kept.get("stream_options", {}))
 
+    async def test_openai_hosted_model_renames_max_tokens(self) -> None:
+        """gpt-5 and gpt-6 reject max_tokens, requiring max_completion_tokens instead; gpt-6 further
+        rejects any non-default temperature. gpt-4o and a self-served model are unaffected.
+        """
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for model in ("gpt-5.4-mini", "gpt-6.2-sol", "gpt-4o", "test"):
+            agent = Executor(
+                "https://api.openai.com/v1",
+                model,
+                Tabs([AsyncMock()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+        gpt5_body, gpt6_body, gpt4o_body, other_body = bodies
+        for renamed in (gpt5_body, gpt6_body, gpt4o_body):
+            self.assertNotIn("max_tokens", renamed)
+            self.assertIn("max_completion_tokens", renamed)
+        self.assertIn("max_tokens", other_body)
+        self.assertNotIn("max_completion_tokens", other_body)
+        self.assertEqual(gpt5_body.get("temperature"), 0)
+        self.assertEqual(gpt4o_body.get("temperature"), 0)
+        self.assertNotIn("temperature", gpt6_body)
+
     async def test_router_drops_sglang_only_priority_for_openai(self) -> None:
         """The router's priority field is SGLang-specific too; OpenAI's hosted API rejects it the same way."""
         bodies = []

@@ -5,7 +5,10 @@ from __future__ import annotations
 import anthropic
 import httpx
 import pytest
-from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE
+from gateway.desktop.system_prompts import (
+    SYSTEM_PROMPT_MESSAGE,
+    WINDOWS_SYSTEM_PROMPT_MESSAGE,
+)
 from gateway.executor.checks import Unanswered
 from gateway.session import failures
 from playwright.async_api import Error as PlaywrightError
@@ -17,8 +20,8 @@ KEY = "sk-test-key-of-the-user"
 def refusals(status_code: int) -> list[Exception]:
     response = httpx.Response(status_code, request=REQUEST)
     return [
-        httpx.HTTPStatusError("refused", request=REQUEST, response=response),
-        anthropic.APIStatusError("refused", response=response, body=None),
+        httpx.HTTPStatusError("error body", request=REQUEST, response=response),
+        anthropic.APIStatusError("error body", response=response, body=None),
     ]
 
 
@@ -52,18 +55,28 @@ def refusals(status_code: int) -> list[Exception]:
             [PlaywrightError("Lost desktop control permission or input monitoring")],
             "输入监控权限",
         ),
-        ([PlaywrightError(SYSTEM_PROMPT_MESSAGE)], "系统对话框"),
+        (
+            [
+                PlaywrightError(SYSTEM_PROMPT_MESSAGE),
+                PlaywrightError(WINDOWS_SYSTEM_PROMPT_MESSAGE),
+            ],
+            "系统对话框",
+        ),
         ([Unanswered("The app did not confirm AXPress")], "可能已经完成"),
         ([ValueError("no such route"), PlaywrightError("No display")], "再试一次"),
     ],
 )
 def test_the_bar_says_which_service_failed(errors: list[Exception], words: str) -> None:
     for error in errors:
-        sentence = failures.failure_sentence(error, is_recognizing=False)
+        sentence = failures.failure_sentence(error, is_recognizing=False, chinese=True)
         assert words in sentence and str(error) not in sentence
         assert len(sentence) <= 39, "the bar shows one line"
-        speech_sentence = failures.failure_sentence(error, is_recognizing=True)
-        assert speech_sentence.startswith("语音识别失败")
+        english = failures.failure_sentence(error, is_recognizing=False, chinese=False)
+        assert english.isascii() and str(error) not in english
+        assert len(english) <= 78, "the bar shows one line"
+        for chinese, start in ((True, "语音识别失败"), (False, "Speech recognition")):
+            speech_sentence = failures.failure_sentence(error, True, chinese)
+            assert speech_sentence.startswith(start)
 
 
 def test_the_log_line_has_no_secret(monkeypatch: pytest.MonkeyPatch) -> None:
