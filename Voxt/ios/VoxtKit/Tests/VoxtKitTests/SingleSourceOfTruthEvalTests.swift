@@ -230,4 +230,99 @@ struct SingleSourceOfTruthEvalTests {
         #expect(procSlice.contains("processingCancelButton") && procSlice.contains("processingCapsule"))
         #expect(!procSlice.contains("useRawButton"), "Keyboard must not add a third button in processingStage")
     }
+
+    // MARK: - 6. Prevent Key Refresh / Discovery From Overwriting Built-In Speech Models (leb regression)
+
+    private final class MockAliyunDiscoveryProtocol: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) static var models: [String] = []
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            let items = Self.models.map { ["id": $0] }
+            let body = (try? JSONSerialization.data(withJSONObject: ["data": items])) ?? Data()
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    private final class AliyunCatalogCore: CoreService, @unchecked Sendable {
+        func process(_ request: ProcessRequest) async throws -> ProcessResult { ProcessResult(text: request.text, latencyMillis: 1) }
+        func transcribe(_ request: SpeechRequest) async throws -> SpeechResult { SpeechResult(text: "ok") }
+        func testProvider(_ provider: CoreProvider) async throws -> TestResult { TestResult(latencyMillis: 10) }
+        func testSpeech(_ provider: SpeechProvider) async throws -> TestResult { TestResult(latencyMillis: 10) }
+        func presets() async throws -> [Preset] {
+            [Preset(id: "dashscope", name: "Aliyun", baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", models: ["qwen-plus"], defaultModel: "qwen-plus")]
+        }
+        func speechPresets() async throws -> [SpeechPreset] {
+            [SpeechPreset(id: "aliyun", name: "Aliyun Bailian ASR", endpoint: "wss://dashscope.aliyuncs.com/api-ws/v1/inference", models: ["fun-asr-realtime", "qwen3-asr-flash-realtime"], defaultModel: "fun-asr-realtime")]
+        }
+        func languages() async throws -> [Language] { [] }
+    }
+
+    @Test @MainActor
+    func discoverModelsForBuiltInAliyunNeverOverwritesWorkingSpeechModelOrBloatsEnabledModels() async throws {
+        let dir = scratchDirectory()
+        let suite = "voxt.leb.disc.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+            MockAliyunDiscoveryProtocol.models = []
+        }
+
+        let app = AppModel(core: AliyunCatalogCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, defaults: defaults, microphoneAllowed: { true })
+        await app.loadCatalogues()
+        let entry = try #require(AIProviderCatalog.entry(id: "aliyun"))
+        let (acct, err) = app.createProviderAccount(for: entry, apiKey: "sk-old")
+        #expect(err == nil)
+        app.activateSpeechModel(account: acct, model: "fun-asr-realtime")
+        #expect(app.settings.speech.model == "fun-asr-realtime")
+
+        // Simulate replacing key and running live `/models` discovery returning chat + voice-chat models.
+        MockAliyunDiscoveryProtocol.models = ["qwen-max", "qwen-audio-3.1-realtime-flash", "qwen-audio-3.1-realtime-plus"]
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockAliyunDiscoveryProtocol.self]
+        let session = URLSession(configuration: cfg)
+
+        let found = try await app.discoverModelsForAccount(accountID: acct.id, tokenOverride: "sk-new", forceRefresh: true, session: session)
+        #expect(found == MockAliyunDiscoveryProtocol.models)
+        let updated = try #require(app.configuredProviderAccounts.first(where: { $0.id == acct.id }))
+        #expect(updated.enabledModels.isEmpty, "Built-in provider enabledModels must never be bloated by raw /models dumps")
+        #expect(app.settings.speech.model == "fun-asr-realtime", "Replacing key / discovery must never overwrite active working speech model")
+
+        // Even when saved speech model was empty, built-in default must win over discovered voice-chat model.
+        app.settings.savedSpeechServices = []
+        app.settings.speech.model = ""
+        let found2 = try await app.discoverModelsForAccount(accountID: acct.id, tokenOverride: "sk-new-2", forceRefresh: true, session: session)
+        #expect(found2 == MockAliyunDiscoveryProtocol.models)
+        let savedSpeech = app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model ?? ""
+        #expect(savedSpeech == "fun-asr-realtime")
+    }
+
+    @Test @MainActor
+    func corruptedAliyunSpeechSelectionSelfHealsOnLaunch() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var bad = AppSettings()
+        bad.speech.engine = .remote
+        bad.speech.preset = "aliyun"
+        bad.speech.model = "qwen-audio-3.1-realtime-flash"
+        bad.savedSpeechServices = [
+            SavedProviderProfile(id: "aliyun", preset: "aliyun", endpoint: "", model: "qwen-audio-3.1-realtime-flash")
+        ]
+        var bloated = (0..<59).map { "qwen-model-\($0)" }
+        bloated.append("qwen-audio-3.1-realtime-flash")
+        bad.providerAccounts = [
+            ProviderAccount(id: "aliyun", providerID: "aliyun", supportsSpeech: true, supportsLanguage: true, enabledModels: bloated)
+        ]
+        try SettingsStore(directory: dir).save(bad)
+
+        let app = AppModel(core: AliyunCatalogCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir, saveDelay: .zero, microphoneAllowed: { true })
+        #expect(app.settings.speech.model == "fun-asr-realtime")
+        #expect(app.settings.savedSpeechServices.first(where: { $0.id == "aliyun" })?.model == "fun-asr-realtime")
+        #expect(app.settings.providerAccounts.first(where: { $0.id == "aliyun" })?.enabledModels.isEmpty == true)
+    }
 }

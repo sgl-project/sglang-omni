@@ -623,6 +623,45 @@ public struct AppSettings: Codable, Equatable, Sendable {
         return s
     }
 
+    /// Self-heals Aliyun speech configs corrupted by Build 141's `/v1/models` auto-enable dump
+    /// (e.g. voice-chat `qwen-audio-3.1-realtime-flash` overwriting the user's working ASR model).
+    @discardableResult
+    public mutating func repairCorruptedAliyunSpeechSelection() -> Bool {
+        var changed = false
+        let fallbackModel = "fun-asr-realtime"
+        if speech.engine == .remote,
+           SavedProviderProfile.canonicalPreset(for: speech.preset) == "aliyun" {
+            let trimmed = speech.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !ProviderModelDiscovery.isLikelySpeechModel(trimmed) {
+                speech.model = fallbackModel
+                changed = true
+            }
+        }
+        for idx in savedSpeechServices.indices {
+            guard SavedProviderProfile.canonicalPreset(for: savedSpeechServices[idx].preset) == "aliyun"
+                    || SavedProviderProfile.canonicalPreset(for: savedSpeechServices[idx].id) == "aliyun" else {
+                continue
+            }
+            let trimmed = savedSpeechServices[idx].model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !ProviderModelDiscovery.isLikelySpeechModel(trimmed) {
+                savedSpeechServices[idx].model = fallbackModel
+                changed = true
+            }
+        }
+        for idx in providerAccounts.indices where providerAccounts[idx].providerID == "aliyun" {
+            let enabled = providerAccounts[idx].enabledModels
+            let hasNonASRQwenAudio = enabled.contains { raw in
+                let lower = raw.lowercased()
+                return lower.hasPrefix("qwen-audio-") && !ProviderModelDiscovery.isLikelySpeechModel(raw)
+            }
+            if enabled.count >= 50 && hasNonASRQwenAudio && !enabled.contains(fallbackModel) {
+                providerAccounts[idx].enabledModels = []
+                changed = true
+            }
+        }
+        return changed
+    }
+
     public var speech = Speech()
     /// Saved remote language model profiles (including remembered per-preset settings & custom-N slots).
     public var savedLanguageModels: [SavedProviderProfile] = []

@@ -481,6 +481,9 @@ public final class AppModel: ObservableObject {
             _ = try? settingsStore.save(loaded)
         }
         loaded.speech.dropUnsupportedLocalModels()
+        if loaded.repairCorruptedAliyunSpeechSelection() {
+            _ = try? settingsStore.save(loaded)
+        }
         settings = loaded
         LocalEngines.keepsBoth = loaded.speech.keepsBothModels
         let snapshot = SettingsSnapshot(loaded)

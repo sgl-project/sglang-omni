@@ -290,10 +290,20 @@ extension AppModel {
                    updated.enabledModels.isEmpty || updated.enabledModels.contains(existingModel) {
                     return existingModel
                 }
-                if let firstEnabled = updated.enabledModels.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                if !defaultModel.isEmpty,
+                   updated.enabledModels.isEmpty || updated.enabledModels.contains(defaultModel) {
+                    return defaultModel
+                }
+                if let firstEnabled = updated.enabledModels.first(where: {
+                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
+                }) {
                     return firstEnabled.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                if let firstCustom = updated.customModelIDs.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                if let firstCustom = updated.customModelIDs.first(where: {
+                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelyLanguageModel(trimmed)
+                }) {
                     return firstCustom.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 return defaultModel
@@ -315,17 +325,32 @@ extension AppModel {
             let effectiveEP = updated.speechEndpoint.isEmpty && updated.providerID == "custom"
                 ? updated.llmBaseURL
                 : updated.speechEndpoint
+            let hasEnabledSpeech = updated.enabledModels.contains(where: { ProviderModelDiscovery.isLikelySpeechModel($0) })
             let resolvedModel: String = {
                 let existingModel = existing?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if !existingModel.isEmpty,
-                   updated.enabledModels.isEmpty || updated.enabledModels.contains(existingModel) {
+                   updated.enabledModels.isEmpty || updated.enabledModels.contains(existingModel) || !hasEnabledSpeech {
                     return existingModel
                 }
-                if let firstEnabled = updated.enabledModels.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                if !defaultModel.isEmpty,
+                   updated.enabledModels.isEmpty || updated.enabledModels.contains(defaultModel) || !hasEnabledSpeech {
+                    return defaultModel
+                }
+                if let firstSpeech = updated.enabledModels.first(where: {
+                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelySpeechModel(trimmed)
+                }) {
+                    return firstSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if !updated.supportsLanguage,
+                   let firstEnabled = updated.enabledModels.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                     return firstEnabled.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                if let firstCustom = updated.customModelIDs.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                    return firstCustom.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let firstCustomSpeech = updated.customModelIDs.first(where: {
+                    let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return !trimmed.isEmpty && ProviderModelDiscovery.isLikelySpeechModel(trimmed)
+                }) {
+                    return firstCustomSpeech.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 return defaultModel
             }()
@@ -826,7 +851,8 @@ extension AppModel {
         ProviderModelDiscovery.saveCachedModels(discovered, for: base, defaults: defaults)
 
         var updated = configuredProviderAccounts.first(where: { $0.id == accountID }) ?? account
-        let autoEnableAll = updated.providerID == "custom" || updated.enabledModels.isEmpty
+        // Never bloat built-in providers' `enabledModels` with raw `/v1/models` dumps (e.g. Aliyun's 100 chat/omni models).
+        let autoEnableAll = updated.providerID == "custom"
         for id in discovered {
             if !updated.customModelIDs.contains(id) && updated.customModelIDs.count < ProviderModelDiscovery.maxDiscoveredModels {
                 updated.customModelIDs.append(id)
@@ -845,15 +871,23 @@ extension AppModel {
             return settings.savedSpeechServices.first(where: { $0.id == speechSlot })?.model
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }()
+        let builtInLLMDefault = llmSlot.flatMap { slot in
+            presets.first(where: { $0.id == SavedProviderProfile.canonicalPreset(for: slot) })?.defaultModel
+        }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let builtInSpeechDefault = speechSlot.flatMap { slot in
+            speechPresets.first(where: { $0.id == SavedProviderProfile.canonicalPreset(for: slot) })?.defaultModel
+        }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         _ = saveProviderAccount(updated)
 
         if updated.supportsLanguage,
            existingSavedModel.isEmpty,
+           builtInLLMDefault.isEmpty,
            let defaultModel = ProviderModelDiscovery.pickDefaultLanguageModel(from: discovered) {
             setCustomPrimaryModelID(defaultModel, for: accountID)
         }
         if updated.supportsSpeech,
            existingSavedSpeechModel.isEmpty,
+           builtInSpeechDefault.isEmpty,
            let speechSlot,
            let defaultSpeech = ProviderModelDiscovery.pickDefaultSpeechModel(from: discovered, allowAnyFallback: !updated.supportsLanguage) {
             let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
