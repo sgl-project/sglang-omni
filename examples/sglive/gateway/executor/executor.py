@@ -48,6 +48,7 @@ from gateway.executor.screen import (
     UNCHANGED_NOTES,
     ScreenSample,
     history_parts,
+    repeat_key,
     screen_change,
     small_change,
 )
@@ -654,7 +655,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     or only_small
                     or (
                         len(recent_screen_actions) == 3
-                        and len(set(recent_screen_actions)) == 1
+                        and len(set(map(repeat_key, recent_screen_actions))) == 1
                         and (
                             STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
                             or (

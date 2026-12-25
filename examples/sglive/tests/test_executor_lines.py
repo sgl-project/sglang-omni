@@ -2749,6 +2749,7 @@ def two_acts_on_a_mac(
     replies=(),
     first_hit: str = "",
     first: str = "click 100 100 Mail",
+    task: str = "read the mail",
 ) -> tuple[Mock, list[str], AsyncMock]:
     """Run the two lines in one reply. draw(acts) is the screen after so many acts."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
@@ -2790,7 +2791,7 @@ def two_acts_on_a_mac(
     confirm = AsyncMock(return_value=False)
     actor = Executor("", "local", Tabs([page]), AsyncMock(), confirm)
     actor.may_act.set()
-    asyncio.run(actor.run("read the mail"))
+    asyncio.run(actor.run(task))
     return page, prompts, confirm
 
 
@@ -2822,6 +2823,30 @@ def new_corner(acts: int) -> Image.Image:
     return image
 
 
+@pytest.mark.parametrize("listed", [False, True])
+def test_mac_click_can_retry_when_the_requested_window_did_not_open(
+    monkeypatch, listed
+):
+    control = {"role": "button", "name": "Compose", "rect": (100, 60, 180, 100)}
+    click = "click #1" if listed else "click 100 100 Compose"
+    page, prompts, _ = two_acts_on_a_mac(
+        monkeypatch,
+        "",
+        lambda acts: new_page(acts >= 2),
+        controls=[control] if listed else [],
+        first_hit="Compose",
+        hit="Compose",
+        first=click,
+        replies=[click + "\n"],
+        task="Open the compose window",
+    )
+    assert "retry once if safe" in prompts[1]
+    assert "write done" not in prompts[1]
+    assert "Do not submit twice" in prompts[1]
+    assert acts_of(page) == ["click", "click"]
+    assert "retry once" not in prompts[2].splitlines()[-1]
+
+
 def test_unchanged_mac_click_reports_dispatch_and_still_stops_retries(monkeypatch):
     monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
     page, prompts, _ = two_acts_on_a_mac(
@@ -2832,7 +2857,9 @@ def test_unchanged_mac_click_reports_dispatch_and_still_stops_retries(monkeypatc
         hit="Mail",
         replies=["click 100 100 Mail\n"] * 4,
     )
-    assert "Click sent" in prompts[1]
+    assert "the click already counts" in prompts[1]
+    assert "Do not retry again" in prompts[2]
+    assert prompts[2].count("retry once") == 1
     assert "NO EFFECT" not in prompts[1]
     assert acts_of(page) == ["click"] * 3
 
@@ -2852,7 +2879,7 @@ def test_mac_click_batch_or_unverified_hit_keeps_screen_comparison(
     )
     assert acts_of(page) == ["click"] * (2 if second else 1)
     assert "NO EFFECT" in prompts[1]
-    assert "Click sent" not in prompts[1]
+    assert "retry once" not in prompts[1]
 
 
 def test_unchanged_mac_click_on_numbered_button(monkeypatch):
@@ -2865,7 +2892,7 @@ def test_unchanged_mac_click_on_numbered_button(monkeypatch):
         first="click #1",
     )
     assert acts_of(page) == ["click"]
-    assert "Click sent" in prompts[1]
+    assert "the click already counts" in prompts[1]
     assert "NO EFFECT" not in prompts[1]
 
 

@@ -94,8 +94,16 @@ CLICK_COUNT_HINT = (
     "If asked to click it once, do not click it again. "
     "If this completes the request, write done. Otherwise continue with what remains"
 )
-UNCHANGED_CLICK = f"{CLICK_SENT} The screen looks the same. {CLICK_COUNT_HINT}"
-UNCHANGED_NOTES = ("NO EFFECT:", UNCHANGED_CLICK)
+UNCHANGED_CLICK = (
+    f"{CLICK_SENT} The screen looks the same. "
+    "If asked to click once, the click already counts. Do not submit twice. "
+    "If asked to open a window or produce another visible result that is still missing, retry once if safe"
+)
+RETRIED_CLICK = (
+    "NO VISIBLE CHANGE after retrying. Do not retry again for the same missing result. "
+    "If the requested result is still absent, report what did not work"
+)
+UNCHANGED_NOTES = ("NO EFFECT:", UNCHANGED_CLICK, RETRIED_CLICK)
 
 WAITED_NOTE = (
     "NOTHING HAPPENED yet. What you did before this wait still counts: do not do it again while the screen "
@@ -117,6 +125,14 @@ def history_parts(line: str) -> tuple[str, str]:
         pass
     action, _, feedback = line.partition("   ")
     return action, feedback
+
+
+def repeat_key(line: str) -> str:
+    """Keep the same stuck limit when the second click gets a different hint."""
+    action, note = history_parts(line)
+    if note.startswith(RETRIED_CLICK):
+        return action + "   " + note.replace(RETRIED_CLICK, UNCHANGED_CLICK, 1)
+    return line
 
 
 def no_effect(
@@ -161,10 +177,16 @@ def no_effect(
             "Look there: if the request is finished, write done. "
             "If that area has nothing to do with your action, the action had no effect"
         )
+    elif named_click:
+        if len(history) >= 2:
+            action, note = history_parts(history[-2])
+            if action == history[-1] and note.startswith(
+                (UNCHANGED_CLICK, RETRIED_CLICK)
+            ):
+                return RETRIED_CLICK
+        return UNCHANGED_CLICK
     else:
-        return (
-            UNCHANGED_CLICK if named_click else "NO EFFECT: the screen did not change"
-        )
+        return "NO EFFECT: the screen did not change"
 
 
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
