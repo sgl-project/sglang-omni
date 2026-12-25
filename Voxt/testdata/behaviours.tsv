@@ -289,6 +289,7 @@ Check with a test picture whether a model for SGLive can see	L	TestSGLiveModelCh
 Two consents before SGLive opens, for the model and for an online speech service; another model, service or address asks again	L	TestSGLiveConsents	none
 Open button and state of SGLive in Settings, and what to do first	L	TestSGLiveOpenButton	SGLive itself is not started, and no real permission was read
 Shortcut of SGLive in Settings, with the conflict check	L	TestSGLiveShortcutSetting	The key press itself is not checked here
+Memory of SGLive: each task card has its own	L	TestSGLiveConversationOfACard	An older gateway has one memory for all cards
 Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked
 Dialogs in which macOS asks for a permission, a password or the keychain: SGLive neither looks nor acts, and the card says why	L	TestSGLiveLeavesSystemDialogsToTheUser	No real dialog of macOS was opened; its processes are known by bundle id
 Buttons of a checkout page for an SGLive gateway: each asks first, except one that leaves the page	L	TestSGLiveClicksHere	The page addresses of real browsers are not checked
