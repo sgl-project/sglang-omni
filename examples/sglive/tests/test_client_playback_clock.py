@@ -1333,6 +1333,41 @@ class ClientPlaybackClockTest(unittest.TestCase):
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_only_requested_progress_finishes_the_voice_query(self) -> None:
+        """The page kept saying it was processing the question after showing the answer."""
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const voice = () => getElement("voiceState").textContent;
+emit({ type: "task", text: "整理报告", route: "look" });
+emit({ type: "action_started", action_id: 1, action: { action: "click", element: "Open" } });
+emit({ type: "speech_started" });
+emit({ type: "assistant_message", kind: "progress", text: "正在查找报告。" });
+emit({ type: "speech_stopped" });
+assert.equal(voice(), "正在识别语音…");
+emit({ type: "user_text", text: "进度怎么样？", partial: false });
+emit({ type: "assistant_message", kind: "progress", requested: true, text: "正在打开报告。" });
+assert.equal(voice(), "等待指令");
+assert.equal(getElement("subtitleText").textContent, "正在打开报告。");
+assert.equal(getElement("task").textContent, "整理报告");
+assert.equal(getElement("taskState").dataset.state, "working");
+assert.equal(getElement("activity").children[0].children[1].dataset.status, "pending");
+emit({ type: "done", status: "completed", answer: "报告已整理。" });
+emit({ type: "user_text", text: "进度怎么样？", partial: false });
+emit({ type: "ignored", reason: "stale_progress" });
+assert.equal(getElement("taskState").dataset.state, "completed");
+assert.equal(getElement("subtitleText").textContent, "报告已整理。");
+emit({ type: "mic_state", active: false, pending: false });
+getElement("languages").onclick({ target: { lang: "en" } });
+assert.equal(voice(), "Waiting for a command");
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
     def test_tts_stereo_frames_and_front_audio_use_their_own_rates(self) -> None:
         self.assertEqual(self.run_client_harness(TTS_STEREO_JS), {"passed": True})
 

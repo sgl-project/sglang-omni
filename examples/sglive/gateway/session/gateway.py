@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import WebSocket
-from gateway.bar.state import BarProcess
+from gateway.bar.state import BarProcess, one_line
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
@@ -28,6 +28,7 @@ from gateway.session.options import (
     TTS_REF_TEXT,
     TTS_VOICE,
 )
+from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
 from gateway.session.routing import Routing
 from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech
@@ -109,7 +110,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
+        self.task_progress: TaskProgress | None = None
+        self.held_progress: TaskProgress | None = None
+        self.bar_progress: TaskProgress | None = None
+        self.track_progress = False
         self.pending: asyncio.Task | None = None
+        self.checking_stop = False
+        self.pending_text_received = 0.0
         self.pending_text: str | None = None
         self.pending_request: str | None = None
         # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
@@ -308,7 +315,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         for writable in blocked:
             await writable.wait()
         if self.tts is not None and self.clients and not self.speech:
-            spoken = speech_text_for_event(event)
+            if event.get("requested") and (
+                self.pending is not asyncio.current_task()
+                or self.held_progress is not self.current_progress()
+            ):
+                return
+            else:
+                spoken = speech_text_for_event(event)
             if spoken is not None:
                 kind, speech_text = spoken
                 await self.tts.speak(speech_text, kind)
@@ -374,7 +387,35 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.loading_models = tuple(m for m in self.loading_models if m != name)
         await self.broadcast(self.models_event())
 
+    def current_progress(self) -> TaskProgress | None:
+        if (
+            self.task_progress is not None
+            and self.task is not None
+            and not self.task.done()
+            and self.clients
+            and not self.dictating
+            and self.pending_confirm is None
+            and self.pending_question is None
+        ):
+            return self.task_progress
+        else:
+            return None
+
     async def on_executor_event(self, event: dict) -> None:
+        if event["type"] in ("done", "declined"):
+            self.task_progress = None
+        elif self.task_progress is not None and event["type"] in (
+            "action",
+            "action_feedback",
+        ):
+            self.task_progress.record_action(
+                event.get("action"),
+                action_id=event.get("action_id"),
+                status=event["status"],
+                step=event.get("step", -1),
+            )
+        else:
+            pass
         if event["type"] == "action":
             now = time.perf_counter()
             if self.speech_end is not None:
@@ -409,6 +450,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             action = event["action"]
             self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
         elif event["type"] == "assistant_message":
+            if self.task_progress is not None and event.get("kind") == "progress":
+                self.task_progress.update = one_line(event["text"])
+            else:
+                pass
             self.memory.record(EventKind.DIALOGUE, f"Assistant: {event['text']}")
         elif event["type"] == "done":
             kind = (
@@ -435,6 +480,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.stop_generation += 1
             self.dictating, self.typed_target = False, None
             pending, self.pending = self.pending, None
+            self.checking_stop = False
             self.pending_text = None
             self.utterance_final = None
             self.carried = self.pending_audio = b""
@@ -450,6 +496,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.pending_confirm.set_result(False)
         active = self.task
         self.task = self.task_text = None
+        self.task_progress = self.held_progress = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None
         self.last_action_t = None
