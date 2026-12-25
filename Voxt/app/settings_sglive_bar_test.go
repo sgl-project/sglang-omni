@@ -16,7 +16,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-const sgliveSettingsPath = "/settings/sglive"
+const sgliveSectionPath = "/settings/sglive"
 
 // countedKeys counts how often a key is read.
 type countedKeys struct {
@@ -54,7 +54,7 @@ func newSGLiveApp(t *testing.T) (*app, *ui.Tester, *countedKeys, *fakeSGLive) {
 	a.keyMasks["llm.codex"] = "someone@example.org"
 	tt.SetSize(windowWidth, 1400)
 	a.setSGLiveOn(true)
-	a.navigate(sgliveSettingsPath)
+	a.navigate(sgliveSectionPath)
 	frames(tt)
 	return a, tt, keys, fake
 }
