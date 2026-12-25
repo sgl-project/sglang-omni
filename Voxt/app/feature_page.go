@@ -54,6 +54,6 @@ func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceV
 // settingsLabLink ends a feature's section with the way to its instructions.
 func settingsLabLink(c *ui.Context, feature string, actions labNavigation) {
 	settingGroup(c, "", func() {
-		navRow(c, "open-lab", i18n.T("Instructions, words and app rules"), "", "", func() { actions.navigate("/lab-" + feature) })
+		navRow(c, "open-lab", i18n.T("Instructions, dictionary and app rules"), "", i18n.T("Edit in Lab"), func() { actions.navigate("/lab-" + feature) })
 	})
 }

@@ -18,9 +18,9 @@ func TestPageEntries(t *testing.T) {
 	}{
 		{"/dictionary", []string{"Words", "Personal dictionary"}},
 		{"/lab", []string{"Dictionary", "Personal dictionary", "About the speech"}},
-		{"/settings/transcribe", []string{"Speech model", "AI service", "Instructions, words and app rules"}},
-		{"/settings/translate", []string{"Speech model", "AI service", "Instructions, words and app rules"}},
-		{"/settings/rewrite", []string{"Speech model", "AI service", "Instructions, words and app rules"}},
+		{"/settings/transcribe", []string{"Speech model", "AI service", "Instructions, dictionary and app rules"}},
+		{"/settings/translate", []string{"Speech model", "AI service", "Instructions, dictionary and app rules"}},
+		{"/settings/rewrite", []string{"Speech model", "AI service", "Instructions, dictionary and app rules"}},
 		{"/settings/meetings", []string{"Speech model", "AI service"}},
 		{"/lab-transcribe", []string{"Rules for Transcribe", "Dictionary"}},
 		{"/lab-translate", []string{"Rules for Translate", "Dictionary"}},

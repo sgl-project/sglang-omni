@@ -33,7 +33,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Meeting card** (#5577): a meeting, subtitles and a voice memo each have a card of their own shape. Subtitles show a line as it is heard and add its translation when it is ready. Ending a meeting saves it at once, and for a moment you can keep recording. Fold and move are in the ⋯ menu. A video that plays no longer brings up an offer of captions; start them from the meeting card.
 - **Storage** warns about unencrypted history and meetings before a library export. On desktops with settings transfer, a separate panel shows what will change before you import, sync or undo settings.
 - **Transcribe with Structure on keeps short and conversational dictations natural** (#5203): the shared Transcribe Structure rules (`internal/compose/templates/{en,zh-Hans}/structure.txt`, used on macOS and iOS) now keep short 1–3 sentence thoughts as a single paragraph, break longer dictations into paragraphs at topic shifts instead of over-formatting conversational transitions ("first… second… also…") into bullet lists, and reserve lists for explicit enumerations or action items. On iOS, fresh installs also enable Structure by default and infer Simplified Chinese prompt rules automatically when the recognised text is Chinese.
-- **Clearer words in Lab and Settings**: Settings › AI and speech is now called Models. Lab’s picture names the models your features really use, and its full text leaves out layers that are off or empty. About the speech says it is context for hearing you, not a prompt for the language model.
+- **Clearer words in Lab and Settings**: Settings › AI and speech is now called Models. Lab’s picture names the models your features really use, and its full text leaves out layers that are off or empty. About the speech says it is context for hearing you, not a prompt for the language model. A feature’s settings say that its instructions, dictionary and app rules are edited in Lab.
 - **One dictionary in Lab**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
@@ -96,7 +96,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **会议卡片**（#5577）：会议、字幕和语音备忘各有自己的卡片形状。字幕先显示听到的原文，译好后加上译文。结束会议会立即保存，短时间内还可以继续录。收起和移动放进 ⋯ 菜单。播放视频不再弹出字幕提示，需要时从会议卡片开启。
 - **存储**页会在导出资料库前提示文件包含未加密的历史记录和会议内容。支持配置迁移的桌面端可在单独的面板中预览导入、同步或撤销将产生的改动。
 - **开启“自动整理结构”时，短口述与日常表达保持自然段落**（#5203）：桌面端和 iOS 共用的转录结构化模板（`internal/compose/templates/{en,zh-Hans}/structure.txt`）不再把简短的 1–3 句话强行拆段，也不再把日常口语里的“首先……其次……另外……”硬拆成列表，仅在明确列举多项或待办时使用列表，长口述按话题转换自然分段。iOS 新安装同时默认开启结构整理，并在识别文本为中文时自动选用中文整理模板。
-- **Lab 和设置的说法更清楚**：“设置 › AI 与语音”改名为“模型”。Lab 的示意图显示各功能实际使用的模型，“显示全文”不再列出已关闭或为空的层。“关于说话内容”会说明它是语音识别的上下文，不是语言模型的提示词。
+- **Lab 和设置的说法更清楚**：“设置 › AI 与语音”改名为“模型”。Lab 的示意图显示各功能实际使用的模型，“显示全文”不再列出已关闭或为空的层。“关于说话内容”会说明它是语音识别的上下文，不是语言模型的提示词。各功能的设置里写明指令、词典和应用规则在 Lab 里编辑。
 - **Lab 里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复

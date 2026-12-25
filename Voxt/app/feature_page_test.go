@@ -104,7 +104,7 @@ func TestTranscribePageRenders(t *testing.T) {
 	for _, s := range []string{
 		"Transcribe",
 		"Transcribe needs a speech model", "Choose a model…",
-		"AI polish", "Speech model", "AI service", "Instructions, words and app rules",
+		"AI polish", "Speech model", "AI service", "Instructions, dictionary and app rules", "Edit in Lab",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())

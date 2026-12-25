@@ -76,7 +76,7 @@ func TestSettingsAndLabLinks(t *testing.T) {
 			continue
 		}
 		a.navigate("/settings/" + id)
-		link := "Instructions, words and app rules"
+		link := "Instructions, dictionary and app rules"
 		if id == "meetings" {
 			link = "Change how summaries are written"
 		}
@@ -91,7 +91,7 @@ func TestSettingsAndLabLinks(t *testing.T) {
 	}
 	// With Lab hidden, nothing leads there.
 	a.updateSettings(func(s *settings.Settings) { s.Appearance.HideLab = true })
-	if a.navigate("/settings/translate"); has(tt, "Instructions, words and app rules") {
+	if a.navigate("/settings/translate"); has(tt, "Instructions, dictionary and app rules") {
 		t.Error("a link to the hidden Lab")
 	}
 }
