@@ -126,8 +126,8 @@ func sessionOverlayView(
 	switch {
 	case animation.Motion && (state.Mode == ovRecording || state.Mode == ovWorking || state.Mode == ovAnswer && state.Card != nil && (state.Card.Recording || state.Card.Busy && !state.Card.Conversation)):
 		context.After(layout.Tick)
-	case state.Mode == ovWorking && state.Pill.CanSkip && !state.Pill.SkipReady:
-		context.After(250 * time.Millisecond) // Use transcript shows after pillSkipAfter, with less motion too
+	case state.Mode == ovWorking && !state.Pill.Slow:
+		context.After(250 * time.Millisecond) // × shows after pillSlowAfter, with less motion too
 	}
 	look := pillLook{lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}

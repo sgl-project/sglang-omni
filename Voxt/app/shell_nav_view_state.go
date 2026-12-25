@@ -124,7 +124,7 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 			group.Title = groupTitleFor(translator, g.id)
 		}
 		for _, p := range g.pages {
-			if input.Features.IsHidden(p.path[1:]) {
+			if pageHiddenIn(input.Features, p.path) {
 				continue
 			}
 			group.Pages = append(group.Pages, navPageViewState{

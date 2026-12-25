@@ -378,7 +378,7 @@ func taskFailure(translator *i18n.Translator, s harness.Snapshot, custom bool) *
 	case harness.ReasonStop:
 		return fix(translator.T("Voxt could not confirm that all background processes stopped."), "", "")
 	case harness.ReasonBackup:
-		return again(translator.T("Could not back up the task folder. Check the backup limits in Lab → Experiments. The request was not sent."))
+		return again(translator.T("Could not back up the task folder. Check the backup limits in Lab › Tasks. The request was not sent."))
 	case harness.ReasonInstall:
 		return fix(translator.T("DeepSeek Harness is not on this Mac yet."), translator.T("Install"), taskFixSetup)
 	case harness.ReasonKey:

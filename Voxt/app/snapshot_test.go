@@ -76,6 +76,9 @@ func snapshotsMain(t *testing.T, out string) {
 		a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
 		// Every page of the sidebar.
 		for _, p := range pages {
+			if p.path == sglivePath {
+				continue // TestSnapshotsSGLive
+			}
 			a.navigate(p.path)
 			name := strings.TrimPrefix(p.path, "/")
 			if p.path == "/logs" {

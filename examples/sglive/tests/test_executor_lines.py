@@ -1129,6 +1129,11 @@ SELECT = """<body style="margin:0"><label style="position:absolute;left:540px;to
 <select id=plan><option>Free</option><option>Pro</option></select></label></body>"""
 FIELDS = """<body style="margin:0"><input id=first autofocus><input id=second></body>"""
 SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="left = 1">Unsubscribe</button></body>"""
+SHADOW_SEARCH = """<div id=host></div><script>
+const root = host.attachShadow({mode:'open'});
+root.innerHTML = '<input><button onclick="window.pressed=1">Apply</button>';
+root.querySelector('input').focus();
+</script>"""
 
 
 @pytest.mark.parametrize(
@@ -1147,6 +1152,13 @@ SEARCH = """<body style="margin:0"><input autofocus><button id=leave onclick="le
         (FIELDS, "second.focus()", "append Ada", "second.value", ""),
         (SEARCH, "leave.focus()", "enter", "window.left || 0", 0),
         (SEARCH, "leave.focus()", "key Enter", "window.left || 0", 0),
+        (
+            SHADOW_SEARCH,
+            "host.shadowRoot.querySelector('button').focus()",
+            "enter",
+            "window.pressed || 0",
+            0,
+        ),
     ],
 )
 @pytest.mark.parametrize("changed", [False, True])
@@ -3386,3 +3398,142 @@ def test_no_action_note_forbids_tool_calls_and_shows_valid_examples(
     assert set(result["parsed"]) == expected_commands
     for line in result["examples"]:
         assert line in result["note"]
+
+
+@pytest.mark.parametrize(
+    "reply, expected_json_command",
+    [
+        ('type "Quiz\\nquestion 1 of 5"', "type_json"),
+        ('click 500 125 Body\nappend "\\neggs\\nbread"', "append_json"),
+        ('`append "\\neggs\\nbread"`', "append_json"),
+        ('type first line\nappend "\\nsecond line"', "append_json"),
+    ],
+)
+def test_final_plain_text_command_without_trailing_newline_rejects_json_string(
+    reply: str, expected_json_command: str
+) -> None:
+    """A final plain type or append line without a trailing newline used to bypass the JSON string guard."""
+
+    async def collect(stream_reply: str) -> list[tuple[dict[str, object], str]]:
+        runner = Executor(
+            "http://unused/v1", "test", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+        )
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            yield stream_reply
+
+        runner.deltas = deltas
+        runner.step_text = AsyncMock(return_value="step")
+        return [
+            parsed_action
+            async for parsed_action in runner.ask_model(
+                None, "task", [], "", b"screenshot"
+            )
+        ]
+
+    without_newline = asyncio.run(collect(reply))
+    with_newline = asyncio.run(collect(reply + "\n"))
+    assert without_newline == with_newline
+    final_action, _ = without_newline[-1]
+    assert final_action["action"] == "unreadable"
+    message = str(final_action.get("message", ""))
+    assert expected_json_command in message and "literal" in message.lower()
+
+
+@pytest.mark.parametrize(
+    "command, literal_text",
+    [
+        ("type", '"quoted" C:\\notes'),
+        ("append", '"\\\\neggs\\\\nbread"'),
+    ],
+)
+def test_final_plain_text_command_without_trailing_newline_keeps_literal_quotes(
+    command: str, literal_text: str
+) -> None:
+    """Plain literal quotes and backslashes without a trailing newline must still be typed verbatim."""
+
+    async def collect() -> list[tuple[dict[str, object], str]]:
+        runner = Executor(
+            "http://unused/v1", "test", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+        )
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            yield f"{command} {literal_text}"
+
+        runner.deltas = deltas
+        runner.step_text = AsyncMock(return_value="step")
+        return [
+            parsed_action
+            async for parsed_action in runner.ask_model(
+                None, "task", [], "", b"screenshot"
+            )
+        ]
+
+    parsed_actions = asyncio.run(collect())
+    assert parsed_actions == [
+        ({"action": command, "text": literal_text}, f"{command} {literal_text}")
+    ]
+
+
+@pytest.mark.parametrize("command", ["type", "append"])
+def test_final_spaced_text_command_without_trailing_newline_keeps_stuck_detection(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Three spaces in a final type or append line without a trailing newline used to hide NO EFFECT feedback."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 40), (120, 120, 120)).save(buffer, "JPEG")
+    unchanged_frame = buffer.getvalue()
+    prompts: list[str] = []
+    events: list[dict[str, object]] = []
+    typed_payloads: list[str] = []
+
+    async def run() -> None:
+        page = AsyncMock()
+        page.url = "http://site/editor"
+        page.title.return_value = "Editor"
+        page.is_closed = Mock(return_value=False)
+        page.screenshot.return_value = unchanged_frame
+
+        async def emit(event: dict[str, object]) -> None:
+            events.append(event)
+
+        runner = Executor(
+            "http://unused/v1",
+            "test",
+            Tabs([page]),
+            emit,
+            AsyncMock(return_value=True),
+        )
+        runner.may_act.set()
+        runner.read_focus = Mock(return_value=None)
+        runner.laid_out = AsyncMock(return_value=None)
+        runner.read_page_lines = AsyncMock(return_value=None)
+        runner.moved_on = AsyncMock(return_value=False)
+
+        async def record_execute(action: dict[str, object]) -> None:
+            typed_payloads.append(str(action["text"]))
+
+        async def deltas(
+            client: httpx.AsyncClient | None, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            yield f"{command} col1   col2"
+
+        runner.execute = record_execute
+        runner.deltas = deltas
+        await runner.run("Type into the editor")
+
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    patch_all(monkeypatch, "executor", "DESKTOP", False)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 6)
+    asyncio.run(run())
+
+    assert typed_payloads == ["col1   col2"] * 3
+    assert len(prompts) == 3
+    assert f"{command} col1 col2   NO EFFECT" in prompts[1]
+    assert events[-1]["type"] == "done" and events[-1]["status"] == "stuck"

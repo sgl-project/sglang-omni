@@ -396,9 +396,8 @@ func TestNoteShortcut(t *testing.T) {
 }
 
 // TestNoteShortcutYieldsToTaken: a document from before the note shortcut
-// whose shortcut already taps right Command gets right Option for the note,
-// or none when that is taken too, rather than the note's keys going silently
-// to that shortcut.
+// whose shortcut already taps right Command gets no key for the note: the
+// Notes page asks for one.
 func TestNoteShortcutYieldsToTaken(t *testing.T) {
 	tapNote := Hotkey{Keys: DefaultNote, Trigger: TriggerTap}
 	for _, tc := range []struct {
@@ -406,7 +405,7 @@ func TestNoteShortcutYieldsToTaken(t *testing.T) {
 		doc  string
 		want Hotkey
 	}{
-		{"transcribe taps it", `{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightCommand","trigger":"tap"}]}}}`, Hotkey{Keys: CommandNote, Trigger: TriggerTap}},
+		{"transcribe taps it", `{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightCommand","trigger":"tap"}]}}}`, Hotkey{}},
 		{"rewrite taps it, no trigger", `{"version":4,"features":{"rewrite":{"hotkeys":[{"keys":"RightCommand"}]}}}`, Hotkey{}},
 		{"transcribe double taps it", `{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightCommand","trigger":"double"}]}}}`, tapNote},
 		{"the note has its own keys", `{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightCommand","trigger":"tap"}]},"note":{"keys":"RightCommand","trigger":"tap"}}}`, tapNote},

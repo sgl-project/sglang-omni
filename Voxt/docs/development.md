@@ -17,6 +17,7 @@ Needs Go 1.27.5 (`GOTOOLCHAIN=auto` fetches it) and, to build the app, an Apple 
 scripts/build-speaker.sh             # the independent audio speaker process (Swift 6.2+), optional models downloaded in-app
 scripts/build-helper.sh              # the Swift helper, into resources/darwin-arm64/helper/
 scripts/build-omni.sh                # the Omni runtime (speech models), into resources/darwin-arm64/omni/
+scripts/build-sglive.sh              # optional: the SGLive gateway with its Python, into resources/darwin-arm64/sglive/
 go tool mygo dev                     # run with hot reload
 go tool mygo build                   # build/darwin-arm64/Voxt.app and its disk image
 ```

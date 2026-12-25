@@ -25,6 +25,7 @@ type meetingFixtureState struct {
 	Notes                 *notesViewState             `json:"notes,omitempty"`
 	Snippets              *snippetsViewState          `json:"snippets,omitempty"`
 	SnippetsUI            *snippetsFixtureUI          `json:"snippets_ui,omitempty"`
+	SGLivePage            *sglivePageViewState        `json:"sglive_page,omitempty"`
 	Remote                *remoteViewState            `json:"remote,omitempty"`
 	RemoteCards           *remoteCardsViewState       `json:"remote_cards,omitempty"`
 	RemoteDialog          *remoteDialogViewState      `json:"remote_dialog,omitempty"`

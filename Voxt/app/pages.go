@@ -77,6 +77,8 @@ func (a *app) pageShown(path string) {
 		a.loadNotes() // notes_page.go
 	case tasksPath:
 		a.tasksShown() // tasks_runtime.go
+	case sglivePath:
+		a.leaveSGLivePage() // sglive_page_controller.go
 	case "/meetings":
 		a.dropMeetingDetail()
 		a.loadMeetings() // meetings_page.go
@@ -124,7 +126,6 @@ func (a *app) page(c *uiContext, p navPage) {
 	case "/meetings":
 		a.prepareMeetingsPage()
 		model := a.meetingsPageModel(time.Now())
-		model.KeyNotice = a.keyNotice(hotkey.Meeting)
 		meetingsPage(c, &model, a, &a.mvUI)
 		meetingDeleteDialog(c, &a.mvUI, a)
 		meetingContextSheet(c, &model, a, &a.mvUI.context)
@@ -133,6 +134,10 @@ func (a *app) page(c *uiContext, p navPage) {
 		a.prepareNotesPage()
 		model := a.notesPageModel(time.Now())
 		notesPage(c, &model, a, &a.nvUI)
+		return
+	case sglivePath:
+		model := a.sglivePageModel()
+		sglivePage(c, &model, a)
 		return
 	case tasksPath:
 		model := a.tasksPageModel(time.Now())

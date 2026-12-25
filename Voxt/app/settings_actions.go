@@ -10,6 +10,7 @@ type settingsGeneralActions interface {
 	setDock(on bool)
 	setOpenAtLogin(on bool)
 	openOnboarding()
+	saveBundle()
 }
 
 type settingsAppearanceActions interface {
@@ -83,8 +84,22 @@ type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskCapsule(on bool)
+	setTaskAsk(on bool)
 	setTaskBackup(on bool)
 	showTaskBackups(versions bool)
+}
+
+type settingsSGLiveActions interface {
+	keyActions
+	privacyActions
+	navigate(path string)
+	setSGLiveOn(on bool)
+	setSGLiveModel(code string)
+	retryPictureCheck()
+	allowSGLiveScreen()
+	allowSGLiveHearing()
+	openSGLiveBar()
+	closeSGLive()
 }
 
 type settingsExperimentalActions interface {

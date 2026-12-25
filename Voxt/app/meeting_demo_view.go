@@ -91,6 +91,8 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				notesPage(c, fixture.state.Notes, host, &host.notesUI)
 			case "snippets":
 				snippetsPage(c, fixture.state.Snippets, host, &host.snipUI)
+			case "sglive-page":
+				sglivePage(c, fixture.state.SGLivePage, host)
 			case "remote":
 				local := remoteLocalUI{dialog: &host.remoteDialogUI}
 				ui.Scroll(c.Key("demo-remote")).Grow(1).Children(func() {

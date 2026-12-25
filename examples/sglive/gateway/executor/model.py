@@ -811,15 +811,17 @@ class ModelCalls:
         return action, "\n".join(" ".join(line.split()) for line in lines).strip()
 
     def read_line(self, line: str) -> tuple[dict, str]:
-        action = self.read_action(line)
         kind = line.strip().strip("`").strip().partition(" ")[0]
-        if kind in ("type_json", "append_json"):
+        if kind in ("type", "append"):
+            return self.read_text([line])
+        elif kind in ("type_json", "append_json"):
+            action = self.read_action(line)
             if action["action"] != "unreadable":
                 return action, text_line(kind, action["text"])
             else:
                 return action, " ".join(line.split())
         else:
-            return action, line.strip()
+            return self.read_action(line), line.strip()
 
     def read_action(self, line: str) -> dict:
         try:

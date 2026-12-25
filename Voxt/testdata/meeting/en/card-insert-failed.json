@@ -32,7 +32,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -44,7 +43,7 @@
       "language": "ja",
       "language_label": "Japanese",
       "thinking": {},
-      "follow_tooltip": "Ask about this ⌃ Right ⌥",
+      "follow_tooltip": "Ask about this R",
       "copy_tooltip": "Copy C",
       "main_key": "↵",
       "close_key": "Esc",

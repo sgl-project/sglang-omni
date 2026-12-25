@@ -16,7 +16,7 @@ import (
 // capsule, layout.WorkH high, with only the glowing word: no
 // mode name, time, live text or thinking level, whatever the bar showed
 // (lines or one line, the time or not). "Use transcript" and × show only
-// once the work is slow (pillSkipAfter), inside the capsule.
+// once the work is slow (pillSlowAfter), inside the capsule.
 func TestPillWorksAsACapsule(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -66,17 +66,17 @@ func TestPillWorksAsACapsule(t *testing.T) {
 				t.Errorf("× shows while the work is not slow: %q", firstTexts(tt))
 			}
 			slow := composing
-			slow.StoppedAt = now.Add(-pillSkipAfter - time.Second)
+			slow.StoppedAt = now.Add(-pillSlowAfter - time.Second)
 			tt = draw(slow)
-			r, ok := tt.Find(i18n.T("Use transcript"))
-			if !ok {
-				t.Fatalf("slow: no Use transcript: %q", firstTexts(tt))
+			if tt.HasText(i18n.T("Use transcript")) {
+				t.Errorf("slow: time brought Use transcript: %q", firstTexts(tt))
 			}
-			if _, ok := tt.Find(i18n.T("Cancel")); !ok {
-				t.Errorf("slow: no ×: %q", firstTexts(tt))
+			r, ok := tt.Find(i18n.T("Cancel"))
+			if !ok {
+				t.Fatalf("slow: no ×: %q", firstTexts(tt))
 			}
 			if right := float32(layout.Pad + a.ov.w); r.X+r.W > right || a.ov.h != layout.WorkH {
-				t.Errorf("slow: Use transcript ends at %v, the capsule (%d high) at %v", r.X+r.W, a.ov.h, right)
+				t.Errorf("slow: × ends at %v, the capsule (%d high) at %v", r.X+r.W, a.ov.h, right)
 			}
 		})
 	}

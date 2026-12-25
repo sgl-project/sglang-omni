@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -454,7 +455,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 	case "shell-announcement":
 		return state.Announcement.Title
 	default:
-		return cmpOr(snippetsDemoSentinel(state), voicePrimitivesSentinel(state))
+		return cmp.Or(snippetsDemoSentinel(state), sglivePageDemoSentinel(state), voicePrimitivesSentinel(state))
 	}
 }
 

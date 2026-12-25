@@ -33,7 +33,6 @@
       "heard": true,
       "starting": true,
       "waiting": "model",
-      "can_skip": false,
       "can_think": false,
       "cancel_tip": "取消 Esc"
     }

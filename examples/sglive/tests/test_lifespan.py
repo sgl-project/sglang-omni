@@ -274,14 +274,22 @@ def test_browser_startup_failure_cleans_up_resources(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("supervised", [False, True])
 @pytest.mark.parametrize(
     "system_language, language",
     [("zh-Hans-US", "zh"), ("zh-Hant-TW", "zh"), ("en-GB", "en"), ("fr-FR", "en")],
 )
 def test_the_bar_follows_the_system_language_without_a_page(
-    monkeypatch: pytest.MonkeyPatch, system_language: str, language: str
+    monkeypatch: pytest.MonkeyPatch,
+    system_language: str,
+    language: str,
+    supervised: bool,
 ) -> None:
     async def run() -> None:
+        if supervised:
+            address = asyncio.get_running_loop().create_future()
+            address.set_result(("ws://127.0.0.1:1/ws", {}))
+            monkeypatch.setattr(server, "native_address", address)
         gw, _, _ = setup_gateway(monkeypatch)
         stub_desktop(monkeypatch, macos=True, native_client=True)
         server.Foundation.NSLocale.preferredLanguages.return_value = [
@@ -294,8 +302,10 @@ def test_the_bar_follows_the_system_language_without_a_page(
         send = Mock()
         monkeypatch.setattr(BarProcess, "send", send)
         async with server.lifespan(server.app):
+            await asyncio.sleep(0)
             send.assert_called_once_with({"type": "language", "language": language})
             assert client.call_args.kwargs == {"chinese": language == "zh"}
+            assert gw.chinese == (language == "zh")
 
     asyncio.run(run())
 

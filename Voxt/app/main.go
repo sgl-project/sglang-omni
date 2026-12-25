@@ -135,6 +135,8 @@ func main() {
 		}
 	}
 	a.recheckTaskTold() // settings_tasks_controller.go
+	// A microphone that opens again as the Mac wakes would surprise the user.
+	mygo.Power.OnSuspend(func() { a.post(a.closeSGLive) })
 	mygo.BindAs("TranscriptPreview", transcriptPreviewBridge{a})
 	// A release without an update feed (2.0.x) checks GitHub's releases
 	// (updates_github.go); a development build has no updater: no Check

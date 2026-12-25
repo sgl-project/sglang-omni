@@ -10,6 +10,7 @@ import (
 )
 
 type settingsTasksLocalUI struct {
+	taskAsk     bool
 	taskBackup  bool
 	taskCapsule bool
 }
@@ -18,6 +19,13 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	settingRowNoteTip(c, "tasks-folder-row", i18n.T("Task folder"), i18n.T("Where tasks work and put their files."), state.Folder, func() {
 		if ghostButton(c.Key("tasks-folder"), i18n.T("Choose…")).Clicked() {
 			actions.chooseTasksFolder()
+		}
+	})
+	ask := i18n.T("Ask before changing other files")
+	settingRow(c, "tasks-ask-row", ask, i18n.T("Files outside the task folder. Off, tasks can edit or delete any file"), func() {
+		local.taskAsk = state.Ask
+		if toggle(c.Key("tasks-ask"), &local.taskAsk).Label(ask).Changed() {
+			actions.setTaskAsk(local.taskAsk)
 		}
 	})
 	backup := i18n.T("Back up the folder before each turn")

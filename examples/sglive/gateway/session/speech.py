@@ -11,6 +11,7 @@ import wave
 from array import array
 from pathlib import Path
 
+import httpx
 from gateway.config import settings
 from gateway.executor.executor import ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
@@ -220,15 +221,72 @@ class Speech:
             # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
             # Other ASR models reject a prompt or take it as the instruction.
             data={"model": ASR_MODEL}
-            | ({"prompt": VOCABULARY} if "qwen3-asr" in ASR_MODEL.lower() else {}),
+            | (
+                {"prompt": f"Keywords: {VOCABULARY}"}
+                if VOCABULARY.strip() and "qwen3-asr" in ASR_MODEL.lower()
+                else {}
+            ),
         )
-        text = reply.raise_for_status().json().get("text", "").strip()
+        if settings.supervised and not reply.is_success:
+            # The usual message has the address, and the supervisor's has a secret in its path.
+            raise httpx.HTTPStatusError(
+                f"Speech recognition answered HTTP {reply.status_code}",
+                request=reply.request,
+                response=reply,
+            )
+        else:
+            text = reply.raise_for_status().json().get("text", "").strip()
         self.record(sample, (time.perf_counter() - started) * 1000)
         if VAD_TRACE:
             trace(f"asr {text!r}")
         return "" if only_vocabulary(text) else text
 
+    async def discard_speech(self, is_recognizing_discarded: bool) -> None:
+        """Forgets what is being said, and, if asked, a finished utterance that has not become a request yet."""
+        had_speech = bool(self.speech)
+        self.drop_speech()
+        self.preroll.clear()
+        self.carried = self.pending_audio = b""
+        self.carried_bytes = 0
+        self.silence_s = 0.0
+        if had_speech and self.listen_ahead:
+            self.listen_ahead.reset()
+        is_partial = (
+            had_speech and self.utterance_final and not self.utterance_final.is_set()
+        )
+        # Typed words have pending_text; spoken ones do not.
+        is_spoken = is_recognizing_discarded and self.pending_text is None
+        if self.pending and (is_partial or is_spoken):
+            # A submitted task goes on running.
+            task, self.pending = self.pending, None
+            self.utterance_final = None
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if is_spoken:
+                await self.broadcast(
+                    {"type": "ignored", "text": "", "reason": "no_speech"}
+                )
+        self.release()
+        if had_speech:
+            await self.broadcast({"type": "speech_stopped"})
+
+    async def hold_microphone(self, held: bool) -> None:
+        """While the supervisor records for itself, the microphone may stay open, but nothing of it is heard."""
+        self.microphone_held = held
+        if held:
+            self.close_screen()
+            for transcripts in (self.listen_ahead, self.partials):
+                if transcripts:
+                    transcripts.reset()
+                else:
+                    pass
+            await self.discard_speech(is_recognizing_discarded=True)
+        else:
+            pass
+
     async def on_mic(self, pcm: bytes) -> None:
+        if self.microphone_held:
+            return
         seconds = len(pcm) / 2 / MIC_RATE
         samples = array("h", pcm)
         rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
