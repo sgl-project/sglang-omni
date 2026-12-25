@@ -35,6 +35,7 @@ def build_scheduler(
         initial_chunk_frames=12,
         steady_chunk_frames=16,
         max_step_streams=4,
+        max_full_decode_batch=8,
     )
     slots = Mock()
     slots.schedule = CodecSlotSchedule(

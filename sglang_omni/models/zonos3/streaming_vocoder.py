@@ -13,7 +13,6 @@ from sglang_omni.models.zonos3.batched_decode import Zonos3BatchedDecode
 from sglang_omni.models.zonos3.components.codec import (
     CODEBOOK_COUNT,
     EXTERNAL_SAMPLES_PER_FRAME,
-    FULL_DECODE_BATCH_SIZES,
     SAMPLE_RATE_HZ,
     Zonos3CodecDecoder,
 )
@@ -67,6 +66,7 @@ class Zonos3StreamingVocoderScheduler(
         initial_chunk_frames: int,
         steady_chunk_frames: int,
         max_step_streams: int,
+        max_full_decode_batch: int,
     ) -> None:
         self.batched_decode = Zonos3BatchedDecode(
             decoder,
@@ -76,13 +76,17 @@ class Zonos3StreamingVocoderScheduler(
         self.initial_chunk_frames = initial_chunk_frames
         self.steady_chunk_frames = steady_chunk_frames
         self.max_step_streams = max_step_streams
-        batch_full = current_platform.is_cuda() and decoder.to_external_kernel.is_cuda
+        batch_full = (
+            max_full_decode_batch > 1
+            and current_platform.is_cuda()
+            and decoder.to_external_kernel.is_cuda
+        )
         super().__init__(
             self.decode_full,
             sample_rate=SAMPLE_RATE_HZ,
             stream_source_hint="Zonos3",
             batch_compute_fn=self.decode_full_batch if batch_full else None,
-            max_batch_size=FULL_DECODE_BATCH_SIZES[-1] if batch_full else 1,
+            max_batch_size=max_full_decode_batch if batch_full else 1,
         )
 
     def decode_full(self, payload: StagePayload) -> StagePayload:

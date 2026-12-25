@@ -238,9 +238,15 @@ def test_cuda_teacher_places_each_rows_own_padding(
     )
 
 
-@pytest.mark.parametrize(("is_cuda", "worker_count"), [(True, 8), (False, 4)])
+@pytest.mark.parametrize(
+    ("is_cuda", "max_encode_batch", "worker_count"),
+    [(True, 4, 8), (True, 1, 4), (False, 4, 4)],
+)
 def test_unset_workers_double_the_batch_only_where_references_batch(
-    monkeypatch: pytest.MonkeyPatch, is_cuda: bool, worker_count: int
+    monkeypatch: pytest.MonkeyPatch,
+    is_cuda: bool,
+    max_encode_batch: int,
+    worker_count: int,
 ) -> None:
     encoder = Mock(spec=Zonos3CodecEncoder)
     encoder.input_conv = SimpleNamespace(weight=Mock(is_cuda=is_cuda))
@@ -261,7 +267,9 @@ def test_unset_workers_double_the_batch_only_where_references_batch(
         monkeypatch.setattr(stages, name, Mock(return_value=value))
     monkeypatch.setattr(stages, "Tokenizer", Mock())
     # The launcher leaves unset arguments out.
-    factory_args = Zonos3PreprocessingFactoryArgs().model_dump(exclude_none=True)
+    factory_args = Zonos3PreprocessingFactoryArgs(
+        max_encode_batch=max_encode_batch
+    ).model_dump(exclude_none=True)
     scheduler = stages.create_preprocessing_executor(
         "", device="cpu", max_new_tokens=1, **factory_args
     )

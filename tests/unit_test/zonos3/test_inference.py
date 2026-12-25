@@ -181,9 +181,11 @@ def test_convnext_history_continues_each_stream_of_a_padded_batch() -> None:
     assert not histories[:, [1, pad_slot]].count_nonzero()
 
 
-@pytest.mark.parametrize("captures_synthesis", [True, False])
-def test_decode_graphs_hold_the_synthesis_only_where_ffts_are_captured(
-    monkeypatch: pytest.MonkeyPatch, captures_synthesis: bool
+@pytest.mark.parametrize(
+    ("is_cuda", "captures_synthesis"), [(True, True), (False, True), (False, False)]
+)
+def test_repeated_shapes_are_captured_while_serving_only_off_cuda(
+    monkeypatch: pytest.MonkeyPatch, is_cuda: bool, captures_synthesis: bool
 ) -> None:
     is_recording = False
     recorded_synthesis: list[bool] = []
@@ -205,6 +207,10 @@ def test_decode_graphs_hold_the_synthesis_only_where_ffts_are_captured(
     device_module = Mock()
     device_module.stream.return_value = contextlib.nullcontext()
     monkeypatch.setattr(torch, "get_device_module", lambda _device: device_module)
+    monkeypatch.setattr(
+        "sglang_omni.models.zonos3.components.codec.current_platform",
+        Mock(is_cuda=lambda: is_cuda),
+    )
     with torch.device("meta"):
         decoder = Zonos3CodecDecoder()
     decoder.to_external_kernel = torch.empty(0)
@@ -215,13 +221,13 @@ def test_decode_graphs_hold_the_synthesis_only_where_ffts_are_captured(
     )
     decoder.masked_waveforms = synthesize
     codes = torch.zeros(1, CODEBOOK_COUNT, 11, dtype=torch.long)
-    # The second decode of a shape captures it.
+    # Off CUDA the second decode of a shape captures it.
     for _ in range(2):
         waveforms = decoder.decode_waveforms(codes, [11])
         assert waveforms.shape == (1, 11 * EXTERNAL_SAMPLES_PER_FRAME)
-    assert list(decoder.decode_graphs) == [(1, 16)]
-    assert any(recorded_synthesis) is captures_synthesis
-    assert recorded_synthesis[-1] is captures_synthesis
+    assert list(decoder.decode_graphs) == ([] if is_cuda else [(1, 16)])
+    assert any(recorded_synthesis) is (captures_synthesis and not is_cuda)
+    assert recorded_synthesis[-1] is (captures_synthesis and not is_cuda)
 
 
 @pytest.mark.parametrize(

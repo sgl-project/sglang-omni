@@ -42,6 +42,9 @@ CHAT_TENSOR_PARALLEL_ENGINE_MEMORY_FRACTION = 0.81
 CHAT_PREPROCESSING_GPU_MEMORY_FRACTION = 0.06
 CHAT_VOCODER_GPU_MEMORY_FRACTION = 0.08
 CHAT_STREAM_SLOTS = 12
+# note (XXXXRT666): Small leaves the codec a few GiB of each H100, so it encodes and decodes whole clips one at a time; with Mini's batches the vocoder ran out of memory on a long clip at concurrency 64.
+CHAT_MAX_ENCODE_BATCH = 1
+CHAT_MAX_FULL_DECODE_BATCH = 1
 # note (zhaochenyang20): Each chat vocoder ring reserves its attention window plus the longest pass. A 96-frame cap saves 503.75 MiB across 12 live slots and scratch.
 CHAT_PASS_FRAME_BUCKETS = (16, 32, 48, 64, 96)
 # note (zhaochenyang20): The original chat stream sent 16 frames in its first pass, including one held back for the next synthesis boundary.
@@ -54,7 +57,7 @@ class Zonos3PreprocessingFactoryArgs(FactoryArgs):
     max_input_seconds: float = Field(default=600.0, gt=0)
     # Codec-silence frames that open every audio stream (0.2 s at 15 frames per second) and are not emitted.
     silence_prefill_frames: int = Field(default=3, ge=0)
-    # Requests preprocessed at once; unset, twice max_encode_batch on CUDA and 4 elsewhere.
+    # Requests preprocessed at once; unset, 4, or on CUDA twice max_encode_batch if that is more.
     max_concurrency: int | None = Field(default=None, ge=1)
     # Reference lanes encoded together, on CUDA only.
     max_encode_batch: int = Field(default=4, ge=1)
@@ -92,6 +95,8 @@ class Zonos3VocoderFactoryArgs(FactoryArgs):
     # note (zhaochenyang20): A stream's first decode carries 13 frames and its last one the rest, about 60 frames on SeedTTS EN; one H100 pass costs about 8.5 ms plus 0.04 ms per frame of each row.
     pass_frame_buckets: tuple[int, ...] = (16, 32, 48, 64, 96, 128)
     use_shared_device_graph: bool = False
+    # Whole clips of non-streaming requests decoded together, on CUDA only.
+    max_full_decode_batch: int = Field(default=8, ge=1, le=8)
 
 
 class Zonos3VocoderStageConfig(StageConfig):
@@ -158,7 +163,10 @@ class Zonos3PipelineConfig(PipelineConfig):
             preprocessing_stage = self.stage_named("preprocessing")
             engine_stage = self.stage_named("tts_engine")
             vocoder_stage = self.stage_named("vocoder")
+            assert isinstance(preprocessing_stage, Zonos3PreprocessingStageConfig)
             assert isinstance(vocoder_stage, Zonos3VocoderStageConfig)
+            preprocessing_stage.factory.max_encode_batch = CHAT_MAX_ENCODE_BATCH
+            vocoder_stage.factory.max_full_decode_batch = CHAT_MAX_FULL_DECODE_BATCH
             vocoder_stage.factory.stream_slots = CHAT_STREAM_SLOTS
             vocoder_stage.factory.pass_frame_buckets = CHAT_PASS_FRAME_BUCKETS
             vocoder_stage.factory.initial_chunk_frames = CHAT_INITIAL_CHUNK_FRAMES

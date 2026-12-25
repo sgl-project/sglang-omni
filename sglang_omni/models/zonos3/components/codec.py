@@ -43,11 +43,11 @@ CODEBOOK_COUNT = 10
 CODEBOOK_SIZE = 4096
 # note (zhaochenyang20): One codec frame covers the iSTFT half-window, FIR mixer and resampler lookahead; only the final decode may emit it.
 BOUNDARY_HOLDBACK_FRAMES = 1
-# note (zhaochenyang20): Decoder lengths up to 256 frames (17 s) are captured as CUDA graphs, 32 lengths per batch size, which leave 32 graphs for other batch shapes.
+# note (zhaochenyang20): Decoder lengths up to 256 frames (17 s) are captured as device graphs, 32 lengths per batch size. Off CUDA only the single-row ones are captured before serving, and the cap leaves 96 graphs for batched shapes.
 MAX_DECODER_GRAPH_FRAMES = 256
 # note (XXXXRT666): A batch pads to the next of these row counts. About three in four of the 4-row decodes at SeedTTS EN concurrency 64 held 3 rows, and on one H100 5.3 s clips decode in 9.9 ms for 3 rows, 11.5 for 4 and 19.8 for 8.
 FULL_DECODE_BATCH_SIZES = (1, 2, 3, 4, 6, 8)
-MAX_DECODER_GRAPHS = 224
+MAX_DECODER_GRAPHS = 128
 # note (zhaochenyang20): The trunk input is right-padded to a multiple of this many frames so 32 graphs per batch size cover every length; the trunk is causal, so padding never changes the real frames.
 DECODER_GRAPH_FRAME_MULTIPLE = 8
 # note (zhaochenyang20): On CUDA the decoder's transformer stages and iSTFT-head ConvNeXt blocks hold bfloat16 weights while quantizers, waveform convolutions, iSTFT and resamplers stay float32; 5 s of audio decodes in 16 ms instead of 30 ms on SeedTTS EN, with unchanged reconstruction error and WER. Against a float32 decoder with cuDNN TF32 off (35 dB waveform SNR apart), three SeedTTS EN runs per arm on one H100 scored WER below 50 1.21% vs 1.21% and SIM 50.8 vs 50.4, and the float32 decoder served 30% fewer requests per second.
@@ -400,13 +400,17 @@ class Zonos3CodecDecoder(nn.Module):
         return decode_graph
 
     @torch.inference_mode()
-    def capture_decode_graphs(self) -> None:
-        """Before serving, capture the decode of every graph length at each batch size.
+    def capture_decode_graphs(self, max_row_count: int) -> None:
+        """Before serving, capture the decode of every graph length at each batch size of up to max_row_count rows, or only of single rows off CUDA.
 
         Batch sizes and trunk lengths go largest first so the shared pool grows once.
         """
         device = self.to_external_kernel.device
-        batch_sizes = FULL_DECODE_BATCH_SIZES if current_platform.is_cuda() else (1,)
+        batch_sizes = [
+            batch_size
+            for batch_size in FULL_DECODE_BATCH_SIZES
+            if batch_size <= (max_row_count if current_platform.is_cuda() else 1)
+        ]
         for batch_size in reversed(batch_sizes):
             for trunk_frame_count in range(
                 MAX_DECODER_GRAPH_FRAMES, 0, -DECODER_GRAPH_FRAME_MULTIPLE
@@ -426,7 +430,7 @@ class Zonos3CodecDecoder(nn.Module):
     ) -> torch.Tensor:
         """Map (batch, 10, frames) codes, row b real for its first frame_counts[b] frames, to (batch, frames * 2940) waveforms; row b is its frames' waveform, as decode of them alone gives it, then samples that are not defined.
 
-        A shape not captured by capture_decode_graphs is captured as a graph on its second decode, so one-off shapes stay eager; replayed waveforms stay valid until the next decode.
+        Off CUDA, a shape not captured by capture_decode_graphs is captured as a graph on its second decode, so one-off shapes stay eager; replayed waveforms stay valid until the next decode.
         """
         assert codes.dim() == 3 and codes.shape[1] == CODEBOOK_COUNT, codes.shape
         device = self.to_external_kernel.device
@@ -450,9 +454,11 @@ class Zonos3CodecDecoder(nn.Module):
             and 0 < trunk_frame_count <= MAX_DECODER_GRAPH_FRAMES
         )
         decode_graph = self.decode_graphs.get(trunk_shape) if is_graph_shape else None
+        # note (XXXXRT666): On CUDA only the graphs captured before serving replay. Captures of 2 to 4 rows made while serving held 3.4 GiB more, which ZONOS3-Small has no room for.
         if (
             is_graph_shape
             and decode_graph is None
+            and not current_platform.is_cuda()
             and trunk_shape in self.eager_shapes
             and len(self.decode_graphs) < MAX_DECODER_GRAPHS
         ):
