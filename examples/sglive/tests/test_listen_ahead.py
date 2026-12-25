@@ -344,13 +344,17 @@ def test_ignore_after_a_draft_keeps_the_action_in_memory() -> None:
 def test_held_draft_keeps_the_rest_of_the_speculative_step(
     monkeypatch: pytest.MonkeyPatch, same: bool
 ) -> None:
-    """The step's own first action is not repeated; a step that starts differently is dropped and planned again."""
+    """An adopted click can wake a mixed WAIT without repeating or settling the click."""
     monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     state: dict = {"requests": []}
     released_images: list[str] = []
     request_images: list[str] = []
+    anchors: list[bytes] = []
+    regions = []
+    settles = []
 
     async def check(session: Session) -> None:
+        await session.page.evaluate("document.body.style.background = 'black'")
         x, y = await session.grid("#name")
         state["draft"] = f"click {x} {y} Name"
         state["step"] = state["draft"] if same else "scroll 200"
@@ -359,16 +363,46 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(
         request_images.clear()
 
         adaptive_wait = wait.WaitPace.wait
+        action_succeeded = wait.WaitPace.action_succeeded
+        settle = Executor.settle
 
-        async def observe(self, capture):
-            await session.page.evaluate("document.body.style.background = 'black'")
-            released = await adaptive_wait(self, capture)
+        def succeeded(self, region=None):
+            regions.append(region)
+            return action_succeeded(self, region)
+
+        async def settled(self, *args, **kwargs):
+            settles.append(self)
+            return await settle(self, *args, **kwargs)
+
+        async def observe(self, capture, *, post_action_surface=None):
+            assert self.action_pending
+            assert self.action_region is None
+            assert post_action_surface == (
+                session.page,
+                session.gateway.tabs.generation,
+            )
+
+            async def change_after_anchor(deadline):
+                sample = await capture(deadline)
+                if not anchors:
+                    assert sample is not None
+                    anchors.append(sample.data)
+                    await session.page.evaluate(
+                        "document.body.style.background = 'white'"
+                    )
+                return sample
+
+            released = await adaptive_wait(
+                self, change_after_anchor, post_action_surface=post_action_surface
+            )
             assert released is not None
             released_images.append(data_url(released.data))
             await session.page.evaluate("document.body.style.background = 'blue'")
             return released
 
+        monkeypatch.setattr(wait.WaitPace, "action_succeeded", succeeded)
         monkeypatch.setattr(wait.WaitPace, "wait", observe)
+        monkeypatch.setattr(Executor, "settle", settled)
         with patch.object(routing, "SPECULATE", True):
             await session.say_final("fill the name with Ada")
         assert await session.clicks() == ["name"]
@@ -376,24 +410,30 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(
         kinds = [
             (event["action"]["action"], event.get("from_draft")) for event in actions
         ]
-        assert kinds == [("click", True)] + ([("type", None)] if same else []) + [
-            ("wait", None)
-        ]
-        assert await session.page.input_value("#name") == ("Ada" if same else "")
-        # The next request sees the draft's action as done, and there is no other first step.
-        assert len(state["requests"]) == 3
+        assert kinds == [("click", True)] + ([("wait", None)] if same else [])
+        assert await session.page.input_value("#name") == ""
+        assert regions == [None]
+        assert len(settles) == (0 if same else 1)
+        assert len(anchors) == (1 if same else 0)
+        assert len(state["requests"]) == 2
         assert (
             "click"
             in state["requests"][1].split(
                 "Actions already done for what the user now says:"
             )[1]
         )
-        assert released_images == request_images[-1:]
+        if same:
+            assert released_images == request_images[-1:]
+            assert released_images[0] != data_url(anchors[0])
+        else:
+            assert released_images == []
 
     def script(text: str) -> str:
         state["requests"].append(text)
         if "with Ada" in text:
-            return state["step"] + "\ntype Ada"
+            return (
+                state["step"] + "\nwait\n" if same else "scroll 200\ntype Ada\nwait\n"
+            )
         return state["draft"]
 
     async def deltas(self, client, image: str, text: str):
@@ -402,7 +442,7 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(
             yield script(text)
         else:
             state["requests"].append(text)
-            yield "wait" if len(state["requests"]) == 2 else "done ok"
+            yield "done ok\n"
 
     run(check, script, deltas=deltas)
 

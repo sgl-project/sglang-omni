@@ -77,6 +77,21 @@ WAIT_INSTRUCTION = (
 logger = logging.getLogger(__name__)
 
 
+def wait_click_input(action: dict) -> dict | None:
+    if (
+        action["action"] not in ("click", "double_click")
+        or "x" not in action
+        or "y" not in action
+    ):
+        return None
+
+    return {
+        key: action[key].lower() if key == "modifiers" else action[key]
+        for key in ("action", "x", "y", "modifiers")
+        if key in action
+    }
+
+
 class Ignored:
     """A first-step ignore is distinct from a completed answer containing the word "ignored"."""
 
@@ -889,6 +904,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     await self.snap(action)
                                 needs_settle = done["action"] == "click"
                                 clicked_at = self.pixel(done) if needs_settle else None
+                                if wait_pace is not None:
+                                    wait_pace.action_succeeded()
+                                    last_successful_click = wait_click_input(done)
                                 if same_action(action, done):
                                     history.append(line)
                                     results.append(f"{line}   ok")
@@ -1230,20 +1248,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             [] if wait_pace is not None else None
                         )
                         click_input = (
-                            {
-                                key: (
-                                    action[key].lower()
-                                    if key == "modifiers"
-                                    else action[key]
-                                )
-                                for key in ("action", "x", "y", "modifiers")
-                                if key in action
-                            }
-                            if wait_pace is not None
-                            and action["action"] in ("click", "double_click")
-                            and "x" in action
-                            and "y" in action
-                            else None
+                            wait_click_input(action) if wait_pace is not None else None
                         )
                         if recheck and aimed and len(results) > communication_results:
                             # This reply's earlier actions have redrawn the page themselves.
