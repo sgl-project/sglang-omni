@@ -5,7 +5,7 @@ import io
 import json
 import os
 import unittest
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -252,6 +252,27 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(old.cancelled())
             self.assertEqual(methods, ["GET", "POST", "POST"])
             prefill.close()
+
+    async def test_a_draft_that_the_step_does_not_read_is_cancelled(self) -> None:
+        """A tab title can change between the claim and the request; the old draft would then slow the new reply down."""
+
+        class Writing(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                yield b'data: {"choices": [{"delta": {"content": "x"}}]}\n\n'
+                await asyncio.Event().wait()
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=Writing())
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            prefill = FramePrefill("https://example.org/v1", client, AsyncMock())
+            prefill.busy = AsyncMock(return_value=False)
+            prefill.warm(body(10))
+            writing = next(iter(prefill.inflight.values()))
+            self.assertTrue(await prefill.claim(body(10)))
+            self.assertIsNone(prefill.take(body(20)))
+            await asyncio.wait([writing], timeout=5)
+            self.assertTrue(writing.cancelled())
 
 
 class SettleTest(unittest.IsolatedAsyncioTestCase):

@@ -32,7 +32,7 @@ LOAD_COUNTS = (
 )
 
 
-def has_text(line: str) -> bool:
+def carries_text(line: str) -> bool:
     payload = sse_payload(line)
     if not payload.startswith("{"):
         return False
@@ -80,7 +80,7 @@ class DraftReply:
     def add(self, line: str) -> None:
         self.lines.append(line)
         self.has_news.set()
-        if not self.has_text.is_set() and has_text(line):
+        if not self.has_text.is_set() and carries_text(line):
             self.has_text.set()
         else:
             pass
@@ -213,7 +213,12 @@ class FramePrefill:
     def take(self, body: dict) -> DraftReply | None:
         """The reply to exactly this request, which may still be coming, or None; the others are dropped."""
         replies, self.replies = self.replies, {}
-        return replies.get(request_key(body))
+        reply = replies.get(request_key(body))
+        if reply is None:
+            self.close()
+        else:
+            pass
+        return reply
 
     def close(self) -> None:
         for task in self.inflight.values():
