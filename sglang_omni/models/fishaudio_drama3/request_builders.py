@@ -13,6 +13,7 @@ from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fishaudio_drama3.config import DEFAULT_REFERENCE_SAMPLING
 from sglang_omni.models.fishaudio_drama3.hf_config import FishOmniConfig
+from sglang_omni.models.fishaudio_drama3.sampling import MINIMUM_TEMPERATURE
 from sglang_omni.models.fishaudio_drama3.stream_windows import (
     frames_in_complete_windows,
 )
@@ -218,9 +219,14 @@ class Drama3RequestBuilder:
             if requested_max_new_tokens is None
             else requested_max_new_tokens
         )
+        requested_temperature = (
+            0.0
+            if generation_input.temperature < MINIMUM_TEMPERATURE
+            else generation_input.temperature
+        )
         sampling_params = SamplingParams(
             max_new_tokens=max_new_tokens,
-            temperature=generation_input.temperature,
+            temperature=requested_temperature,
             top_p=generation_input.top_p,
             top_k=generation_input.top_k,
             stop_token_ids=[self.eos_token_id],
@@ -241,9 +247,9 @@ class Drama3RequestBuilder:
             input_ids=prompt_rows[:, 0].clone(),
             stage_payload=payload,
             max_new_tokens=max_new_tokens,
-            temperature=generation_input.temperature,
-            top_k=generation_input.top_k,
-            top_p=generation_input.top_p,
+            temperature=sampling_params.temperature,
+            top_k=sampling_params.top_k,
+            top_p=sampling_params.top_p,
             frame_rows=frame_rows,
             prompt_frames=prompt_rows.to(
                 device="cpu", memory_format=torch.contiguous_format, copy=True

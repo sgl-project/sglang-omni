@@ -53,10 +53,14 @@ def sample_top_k_top_p(
         )
     else:
         pass
-    scaled_logits = logits.float() / temperature.float().clamp(
-        min=MINIMUM_TEMPERATURE
-    ).unsqueeze(-1)
-    sorted_logits, sorted_token_ids = torch.sort(scaled_logits, dim=-1, descending=True)
+    temperature_rows = temperature.float()
+    is_greedy = temperature_rows < MINIMUM_TEMPERATURE
+    effective_temperature = torch.where(is_greedy, 1.0, temperature_rows)
+    effective_top_k = torch.where(is_greedy, 1, top_k)
+    scaled_logits = logits.float() / effective_temperature.unsqueeze(-1)
+    sorted_logits, sorted_token_ids = torch.sort(
+        scaled_logits, dim=-1, descending=True, stable=True
+    )
     cumulative_probabilities = torch.cumsum(
         torch.softmax(sorted_logits, dim=-1), dim=-1
     )
@@ -66,7 +70,7 @@ def sample_top_k_top_p(
         is_dropped[:, 1:] = is_dropped[:, :-1].clone()
     else:
         pass
-    is_dropped |= ranks >= top_k.unsqueeze(-1)
+    is_dropped |= ranks >= effective_top_k.unsqueeze(-1)
     is_dropped[:, 0] = False
     probabilities = torch.softmax(
         sorted_logits.masked_fill(is_dropped, float("-inf")), dim=-1

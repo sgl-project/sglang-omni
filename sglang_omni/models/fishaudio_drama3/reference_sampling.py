@@ -45,15 +45,16 @@ def truncate_candidates(
     row_count, column_count = logits.shape
     device = logits.device
     temperature_rows = row_values(temperature, row_count, torch.float32, device)
-    top_k_limits = row_values(top_k, row_count, torch.int64, device).unsqueeze(-1)
+    is_greedy = temperature_rows < MINIMUM_TEMPERATURE
+    effective_temperature = torch.where(is_greedy, 1.0, temperature_rows)
+    top_k_rows = row_values(top_k, row_count, torch.int64, device)
+    top_k_limits = torch.where(is_greedy, 1, top_k_rows).unsqueeze(-1)
     top_p_limits = row_values(top_p, row_count, torch.float32, device).unsqueeze(-1)
     epsilon_cutoffs = row_values(
         epsilon_cutoff, row_count, torch.float32, device
     ).unsqueeze(-1)
 
-    scaled_logits = logits.float() / temperature_rows.clamp(
-        min=MINIMUM_TEMPERATURE
-    ).unsqueeze(-1)
+    scaled_logits = logits.float() / effective_temperature.unsqueeze(-1)
     sorted_logits, sorted_columns = torch.sort(
         scaled_logits, dim=-1, descending=True, stable=True
     )

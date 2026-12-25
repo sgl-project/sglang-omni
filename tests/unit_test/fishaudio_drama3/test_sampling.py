@@ -13,6 +13,7 @@ import pytest
 import torch
 
 from sglang_omni.models.fishaudio_drama3.sampling import (
+    MINIMUM_TEMPERATURE,
     RAS_TEMPERATURE,
     RAS_TOP_K,
     RAS_TOP_P,
@@ -73,6 +74,76 @@ def test_top_k_one_takes_the_argmax() -> None:
     )
 
     assert torch.equal(sampled, logits.argmax(dim=-1))
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.5 * MINIMUM_TEMPERATURE])
+@pytest.mark.parametrize("keep_top_p_crossing_token", [False, True])
+def test_below_minimum_temperature_is_greedy_on_tied_and_close_logits(
+    temperature: float, keep_top_p_crossing_token: bool
+) -> None:
+    """Temperatures below MINIMUM_TEMPERATURE force greedy argmax instead of clamping
+    and drawing stochastically across tied or nearly equal logits."""
+    torch.manual_seed(0)
+    tied_logits = repeated([0.0, 2.0, 2.0, 1.0], DRAW_COUNT)
+    close_logits = repeated([0.0, 1.0, 1.0 - 1e-6, -1.0], DRAW_COUNT)
+    parameters = request_parameters(DRAW_COUNT, temperature, 4, 1.0)
+
+    for logits in (tied_logits, close_logits):
+        sampled = sample_top_k_top_p(
+            logits,
+            *parameters,
+            None,
+            FIRST_CODEBOOK_HEAD_STREAM,
+            keep_top_p_crossing_token=keep_top_p_crossing_token,
+        )
+        assert set(sampled.tolist()) == {1}
+
+
+def test_below_minimum_temperature_affects_only_greedy_rows_in_a_mixed_batch() -> None:
+    torch.manual_seed(0)
+    logits = repeated([1.0, 1.0, -20.0, -20.0], DRAW_COUNT)
+    is_greedy = torch.arange(DRAW_COUNT) % 2 == 0
+    temperature = torch.where(is_greedy, 0.0, 1.0)
+    top_k = torch.full((DRAW_COUNT,), 4, dtype=torch.int64)
+    top_p = torch.ones(DRAW_COUNT)
+
+    sampled = sample_top_k_top_p(
+        logits, temperature, top_k, top_p, None, FIRST_CODEBOOK_HEAD_STREAM
+    )
+
+    assert set(sampled[is_greedy].tolist()) == {0}
+    assert set(sampled[~is_greedy].tolist()) == {0, 1}
+
+
+@pytest.mark.parametrize("width", [32, 33, 64])
+def test_tied_logits_preserve_lowest_index_order_across_widths(width: int) -> None:
+    """Tied logits stay in ascending column order to match argmax and ordered_keys."""
+    torch.manual_seed(0)
+    alternating = torch.tensor(
+        [0.0 if column % 2 == 0 else 1.0 for column in range(width)],
+        dtype=torch.float32,
+    )
+    all_tied = torch.ones(width, dtype=torch.float32)
+    sparse_tied = torch.zeros(width, dtype=torch.float32)
+    sparse_tied[[5, 17, width - 1]] = 1.0
+    logits = torch.stack((alternating, all_tied, sparse_tied))
+
+    sampled_top1 = sample_top_k_top_p(
+        logits,
+        *request_parameters(logits.shape[0], 1.0, 1, 1.0),
+        None,
+        FIRST_CODEBOOK_HEAD_STREAM,
+    )
+    assert torch.equal(sampled_top1, logits.argmax(dim=-1))
+    assert sampled_top1.tolist() == [1, 0, 5]
+
+    sampled_top2 = sample_top_k_top_p(
+        sparse_tied.repeat(DRAW_COUNT, 1),
+        *request_parameters(DRAW_COUNT, 1.0, 2, 1.0),
+        None,
+        FIRST_CODEBOOK_HEAD_STREAM,
+    )
+    assert set(sampled_top2.tolist()) == {5, 17}
 
 
 @pytest.mark.parametrize(("top_p", "kept_tokens"), [(0.8, {0, 1}), (0.79, {0})])
@@ -558,6 +629,14 @@ def test_sampling_imports_and_samples_on_pytorch_without_triton() -> None:
                 from sglang_omni.models.fishaudio_drama3 import sampling_kernels
 
                 assert not sampling_kernels.HAS_TRITON
+                for export_name in sampling_kernels.__all__:
+                    assert export_name in vars(sampling_kernels), export_name
+                assert (
+                    sampling_kernels.triton_sampling_unsupported_reason(
+                        torch.device("cpu"), 64, 0
+                    )
+                    == "Triton is not installed"
+                )
                 assert (
                     sampling_kernels.triton_sampling_unsupported_reason(
                         torch.device("cpu"), 64, 65

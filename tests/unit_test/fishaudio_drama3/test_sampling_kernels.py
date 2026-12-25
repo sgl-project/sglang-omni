@@ -847,6 +847,24 @@ def test_rows_of_32_columns_keep_the_pytorch_path(
     assert triton_sampling_unsupported_reason(cuda, 33, 33) is None
 
 
+@pytest.mark.parametrize("candidate_count", [0, -1, -64])
+def test_non_positive_candidate_count_returns_an_unsupported_reason(
+    monkeypatch: pytest.MonkeyPatch, candidate_count: int
+) -> None:
+    """Non-positive candidate counts return an unsupported reason rather than crashing
+    in main_block_width or passing the width check."""
+    assert triton_sampling_unsupported_reason(
+        torch.device("cpu"), 4096, candidate_count
+    )
+    patch_cuda_platform(monkeypatch, (9, 0))
+
+    reason = triton_sampling_unsupported_reason(
+        torch.device("cuda"), 4096, candidate_count
+    )
+
+    assert reason is not None and "do not fit" in reason
+
+
 @pytest.mark.parametrize("compute_capability", [(9, 0), (12, 0)])
 def test_validated_compute_capabilities_take_the_triton_kernels(
     monkeypatch: pytest.MonkeyPatch,

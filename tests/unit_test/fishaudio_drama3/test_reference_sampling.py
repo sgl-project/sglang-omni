@@ -25,6 +25,7 @@ from sglang_omni.models.fishaudio_drama3.reference_sampling import (
     truncated_sample,
 )
 from sglang_omni.models.fishaudio_drama3.sampling import (
+    MINIMUM_TEMPERATURE,
     RAS_TEMPERATURE,
     RAS_TOP_K,
     RAS_TOP_P,
@@ -148,6 +149,26 @@ def test_the_kept_set_follows_the_keep_rule(
     assert kept_columns(logits, temperature, top_k, top_p, epsilon_cutoff) == set(
         DESCENDING_COLUMNS[:kept_ranks]
     )
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.5 * MINIMUM_TEMPERATURE])
+def test_below_minimum_temperature_is_greedy_on_tied_and_close_logits(
+    temperature: float,
+) -> None:
+    """Temperatures below MINIMUM_TEMPERATURE force greedy argmax even with top_k
+    disabled and tied or nearly equal logits, respecting legal_column_count."""
+    tied_logits = torch.tensor([0.0, 2.0, 2.0, 1.0])
+    close_logits = torch.tensor([0.0, 1.0, 1.0 - 1e-6, -1.0])
+    illegal_top_logits = torch.tensor([0.0, 1.0, 1.0, 5.0])
+
+    assert kept_columns(tied_logits, temperature, -1, 1.0, 0.0) == {1}
+    assert kept_columns(close_logits, temperature, -1, 1.0, 0.0) == {1}
+    assert kept_columns(
+        illegal_top_logits, temperature, -1, 1.0, 0.0, legal_column_count=3
+    ) == {1}
+    torch.manual_seed(0)
+    draws = truncated_sample(tied_logits.repeat(2000, 1), temperature, -1, 1.0, 0.0)
+    assert set(draws.tolist()) == {1}
 
 
 def epsilon_only_logits() -> torch.Tensor:

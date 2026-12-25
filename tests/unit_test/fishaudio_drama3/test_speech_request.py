@@ -23,6 +23,7 @@ from sglang_omni.models.fishaudio_drama3.request_builders import (
     Drama3GenerationInput,
     Drama3RequestBuilder,
 )
+from sglang_omni.models.fishaudio_drama3.sampling import MINIMUM_TEMPERATURE
 from sglang_omni.models.fishaudio_drama3.speech_request import Drama3SpeechPreprocessor
 from sglang_omni.models.fishaudio_s2_pro.stages import (
     FishReferenceEncodeHook,
@@ -567,6 +568,43 @@ def test_top_k_within_int32_is_admitted(tokenizer: Tokenizer, top_k: int) -> Non
     )
 
     assert request_data.top_k == top_k
+
+
+@pytest.mark.parametrize(
+    "temperature",
+    [0.0, 1e-7, 1e-6, 0.5 * MINIMUM_TEMPERATURE],
+    ids=["zero", "below-sglang-eps", "at-sglang-eps", "below-minimum-temperature"],
+)
+def test_near_zero_temperature_is_normalized_to_greedy_request_data(
+    tokenizer: Tokenizer, temperature: float
+) -> None:
+    """Temperatures below MINIMUM_TEMPERATURE store SamplingParams's greedy values on
+    Drama3RequestData instead of raw near-zero temperature and wide top_k."""
+    request_data = engine_request_builder(tokenizer)(
+        speech_preprocessor(tokenizer)(
+            lowered({"input": "hello", "temperature": temperature})
+        )
+    )
+
+    assert request_data.req is not None
+    assert request_data.temperature == request_data.req.sampling_params.temperature
+    assert request_data.top_k == request_data.req.sampling_params.top_k
+    assert request_data.top_p == request_data.req.sampling_params.top_p
+    assert (request_data.temperature, request_data.top_k) == (1.0, 1)
+
+
+def test_minimum_temperature_boundary_stays_stochastic(tokenizer: Tokenizer) -> None:
+    request_data = engine_request_builder(tokenizer)(
+        speech_preprocessor(tokenizer)(
+            lowered({"input": "hello", "temperature": MINIMUM_TEMPERATURE})
+        )
+    )
+
+    assert request_data.req is not None
+    assert (request_data.temperature, request_data.top_k) == (
+        MINIMUM_TEMPERATURE,
+        MAXIMUM_TOP_K,
+    )
 
 
 def test_preprocessing_builds_cpu_rows_under_another_default_device(
