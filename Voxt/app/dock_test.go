@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"slices"
 	"testing"
 
@@ -86,5 +88,27 @@ func TestMainAppliesDockBeforeReady(t *testing.T) {
 	dock, ready := slices.Index(calls, "applyDock"), slices.Index(calls, "WhenReady")
 	if dock < 0 || ready < 0 || dock > ready {
 		t.Fatalf("main calls %v: want applyDock before WhenReady", calls)
+	}
+}
+
+// TestBundleLaunchesAsAccessoryAgent: the bundle itself starts as an accessory
+// app (LSUIElement), so a launch while Show in the Dock is off cannot bring up
+// a Dock icon (same as #3918). applyDock still switches to .regular when the
+// user turns Show in the Dock on.
+func TestBundleLaunchesAsAccessoryAgent(t *testing.T) {
+	data, err := os.ReadFile("mygo.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		MacOS struct {
+			InfoPlist map[string]any `json:"infoPlist"`
+		} `json:"macos"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	if config.MacOS.InfoPlist["LSUIElement"] != true {
+		t.Fatalf("mygo.json: macos.infoPlist LSUIElement = %v, want true so Voxt launches as an accessory app", config.MacOS.InfoPlist["LSUIElement"])
 	}
 }
