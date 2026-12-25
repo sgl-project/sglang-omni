@@ -341,7 +341,7 @@ func TestSGLiveOpenButton(t *testing.T) {
 	}
 }
 
-func TestSGLiveShortcut(t *testing.T) {
+func TestSGLiveShortcutSetting(t *testing.T) {
 	a, tt, _, _ := newSGLiveApp(t)
 	a.settingsForm.sgliveShortcut = keyRow{custom: true}
 	a.setSGLiveKeys("Control+Option+V")
