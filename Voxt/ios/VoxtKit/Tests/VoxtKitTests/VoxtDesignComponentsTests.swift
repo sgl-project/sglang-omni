@@ -46,6 +46,20 @@ import AppKit
         #expect(opt.symbol == "waveform")
     }
 
+    @Test func aRedrawWithTheOldValueKeepsWhatWasJustTyped() {
+        var sync = VoxtTextSync("one")
+        // The keyboard has written "one two" into the view; the page redraws before the view reports it.
+        let staleRedraw = sync.shouldWrite("one")
+        sync.typed("one two")
+        let ownText = sync.shouldWrite("one two")
+        #expect([staleRedraw, ownText] == [false, false])
+        // Paste, Clear and Undo come from the app and still replace the text.
+        let cleared = sync.shouldWrite("")
+        let again = sync.shouldWrite("")
+        let restored = sync.shouldWrite("one two")
+        #expect([cleared, again, restored] == [true, false, true])
+    }
+
     @Test func cancelGuardRequiresSecondTapWithinWindow() {
         var guardState = VoxtCancelGuard(timeout: 3.5)
         let t0 = Date(timeIntervalSince1970: 1000)
