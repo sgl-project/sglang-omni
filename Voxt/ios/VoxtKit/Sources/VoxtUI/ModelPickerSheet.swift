@@ -29,6 +29,8 @@ struct ProviderModelCatalogView: View {
     @State private var refreshingLiveModels = false
     @State private var refreshErrorMessage: String?
     @State private var didAutoRefresh = false
+    @State private var cachedSnapshot: CatalogSnapshot?
+    @State private var cachedSnapshotKey: CatalogSnapshotKey?
     @Environment(\.voxtTheme) private var theme
 
     private enum CatalogFilter: String, CaseIterable {
@@ -50,36 +52,84 @@ struct ProviderModelCatalogView: View {
             }
             return ""
         }
+
+        var capabilityLabel: String {
+            switch (supportsSpeech, supportsLanguage) {
+            case (true, true): return L("Speech & Language")
+            case (true, false): return L("Speech")
+            default: return L("Language")
+            }
+        }
+    }
+
+    private struct CatalogSnapshotKey: Equatable {
+        let accountID: String
+        let search: String
+        let filter: CatalogFilter
+        let enabledModels: [String]
+        let customModelIDs: [String]
+        let llmBaseURL: String
+        let speechEndpoint: String
+        let discoveryRevision: Int
+    }
+
+    private struct CatalogSnapshot {
+        let entries: [ModelEntry]
+        let vendors: [(name: String, items: [ModelEntry])]
+        let enabledSet: Set<String>
+        let enabledCount: Int
     }
 
     private var account: ProviderAccount? {
         model.configuredProviderAccounts.first(where: { $0.id == accountID })
     }
 
-    private func entries(for account: ProviderAccount) -> [ModelEntry] {
+    private func snapshotKey(for account: ProviderAccount) -> CatalogSnapshotKey {
+        CatalogSnapshotKey(
+            accountID: account.id,
+            search: search,
+            filter: filter,
+            enabledModels: account.enabledModels,
+            customModelIDs: account.customModelIDs,
+            llmBaseURL: account.llmBaseURL,
+            speechEndpoint: account.speechEndpoint,
+            discoveryRevision: model.modelDiscoveryRevision
+        )
+    }
+
+    private func makeSnapshot(for account: ProviderAccount) -> CatalogSnapshot {
+        let speechModels = account.supportsSpeech ? model.suggestedSpeechModels(for: account) : []
+        let languageModels = account.supportsLanguage ? model.suggestedLanguageModels(for: account) : []
+        let enabledSet = model.enabledModelIDSet(
+            for: account,
+            speechModels: speechModels,
+            languageModels: languageModels
+        )
+
         var map: [String: (speech: Bool, language: Bool)] = [:]
         var order: [String] = []
-        if account.supportsSpeech {
-            for m in model.suggestedSpeechModels(for: account) {
-                if map[m] == nil { order.append(m) }
-                let cur = map[m] ?? (false, false)
-                map[m] = (true, cur.language)
-            }
+        for m in speechModels {
+            if map[m] == nil { order.append(m) }
+            let cur = map[m] ?? (false, false)
+            map[m] = (true, cur.language)
         }
-        if account.supportsLanguage {
-            for m in model.suggestedLanguageModels(for: account) {
-                if map[m] == nil { order.append(m) }
-                let cur = map[m] ?? (false, false)
-                map[m] = (cur.speech, true)
-            }
+        for m in languageModels {
+            if map[m] == nil { order.append(m) }
+            let cur = map[m] ?? (false, false)
+            map[m] = (cur.speech, true)
         }
+
+        let enabledInCatalog = order.reduce(into: 0) { count, id in
+            if enabledSet.contains(id) { count += 1 }
+        }
+        let enabledCount = max(enabledInCatalog, (account.supportsSpeech || account.supportsLanguage) ? 1 : 0)
+
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return order.compactMap { id in
+        let filteredEntries: [ModelEntry] = order.compactMap { id in
             guard let flags = map[id] else { return nil }
-            let enabled = model.isModelEnabled(id, on: account)
             switch filter {
             case .all: break
-            case .enabled: if !enabled { return nil }
+            case .enabled: if !enabledSet.contains(id) { return nil }
             case .speech: if !flags.speech { return nil }
             case .language: if !flags.language { return nil }
             }
@@ -88,16 +138,33 @@ struct ProviderModelCatalogView: View {
             }
             return ModelEntry(modelID: id, supportsSpeech: flags.speech, supportsLanguage: flags.language)
         }
+
+        return CatalogSnapshot(
+            entries: filteredEntries,
+            vendors: groupedVendors(for: filteredEntries),
+            enabledSet: enabledSet,
+            enabledCount: enabledCount
+        )
+    }
+
+    private func refreshSnapshotIfNeeded(for account: ProviderAccount) {
+        let key = snapshotKey(for: account)
+        guard cachedSnapshotKey != key || cachedSnapshot == nil else { return }
+        cachedSnapshotKey = key
+        cachedSnapshot = makeSnapshot(for: account)
     }
 
     var body: some View {
         Group {
             if let account {
-                let items = entries(for: account)
-                let vendors = groupedVendors(for: items)
-                Form {
+                let key = snapshotKey(for: account)
+                let snapshot = (cachedSnapshotKey == key ? cachedSnapshot : nil) ?? makeSnapshot(for: account)
+                let items = snapshot.entries
+                let vendors = snapshot.vendors
+                let enabledSet = snapshot.enabledSet
+                List {
                     Section {
-                        filterBar(for: account)
+                        filterBar(for: account, enabledCount: snapshot.enabledCount)
                             .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
                             .listRowBackground(Color.clear)
                     }
@@ -136,7 +203,14 @@ struct ProviderModelCatalogView: View {
 
                                 if !isCollapsed {
                                     ForEach(group.items) { entry in
-                                        modelToggleRow(entry, account: account)
+                                        ModelCatalogToggleRow(
+                                            modelID: entry.modelID,
+                                            capabilityLabel: entry.capabilityLabel,
+                                            isEnabled: enabledSet.contains(entry.modelID)
+                                        ) { newValue in
+                                            model.setModelEnabled(newValue, modelID: entry.modelID, accountID: account.id)
+                                        }
+                                        .equatable()
                                     }
                                 }
                             }
@@ -144,7 +218,14 @@ struct ProviderModelCatalogView: View {
                     } else {
                         Section {
                             ForEach(items) { entry in
-                                modelToggleRow(entry, account: account)
+                                ModelCatalogToggleRow(
+                                    modelID: entry.modelID,
+                                    capabilityLabel: entry.capabilityLabel,
+                                    isEnabled: enabledSet.contains(entry.modelID)
+                                ) { newValue in
+                                    model.setModelEnabled(newValue, modelID: entry.modelID, accountID: account.id)
+                                }
+                                .equatable()
                             }
                         }
                     }
@@ -181,6 +262,12 @@ struct ProviderModelCatalogView: View {
                 .navigationTitle(L("Manage models"))
                 .inlineTitle()
                 .hideTabBarOnPush()
+                .onAppear {
+                    refreshSnapshotIfNeeded(for: account)
+                }
+                .onChange(of: key) { _, _ in
+                    refreshSnapshotIfNeeded(for: account)
+                }
                 .toolbar {
                     if canRefreshLiveModels(account) {
                         ToolbarItem(placement: .primaryAction) {
@@ -237,8 +324,7 @@ struct ProviderModelCatalogView: View {
         }
     }
 
-    private func filterBar(for account: ProviderAccount) -> some View {
-        let enabledCount = model.enabledModelCount(for: account)
+    private func filterBar(for account: ProviderAccount, enabledCount: Int) -> some View {
         let choices: [CatalogFilter] = {
             var arr: [CatalogFilter] = [.all, .enabled]
             if account.supportsSpeech && account.supportsLanguage {
@@ -276,33 +362,6 @@ struct ProviderModelCatalogView: View {
         }
     }
 
-    private func modelToggleRow(_ entry: ModelEntry, account: ProviderAccount) -> some View {
-        Toggle(
-            isOn: Binding(
-                get: { model.isModelEnabled(entry.modelID, on: account) },
-                set: { model.setModelEnabled($0, modelID: entry.modelID, accountID: account.id) }
-            )
-        ) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: entry.modelID)
-                    .voxtText(.body)
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                let capText: String = {
-                    switch (entry.supportsSpeech, entry.supportsLanguage) {
-                    case (true, true): return L("Speech & Language")
-                    case (true, false): return L("Speech")
-                    default: return L("Language")
-                    }
-                }()
-                Text(capText)
-                    .voxtText(.caption)
-                    .foregroundStyle(theme.colors.textSecondary.color)
-            }
-        }
-    }
-
     private func groupedVendors(for items: [ModelEntry]) -> [(name: String, items: [ModelEntry])] {
         var order: [String] = []
         var map: [String: [ModelEntry]] = [:]
@@ -312,6 +371,40 @@ struct ProviderModelCatalogView: View {
             map[key, default: []].append(item)
         }
         return order.map { ($0, map[$0] ?? []) }
+    }
+}
+
+private struct ModelCatalogToggleRow: View, Equatable {
+    let modelID: String
+    let capabilityLabel: String
+    let isEnabled: Bool
+    let onToggle: (Bool) -> Void
+
+    @Environment(\.voxtTheme) private var theme
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.modelID == rhs.modelID
+            && lhs.capabilityLabel == rhs.capabilityLabel
+            && lhs.isEnabled == rhs.isEnabled
+    }
+
+    var body: some View {
+        Toggle(
+            isOn: Binding(
+                get: { isEnabled },
+                set: { onToggle($0) }
+            )
+        ) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: modelID)
+                    .voxtText(.body)
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(2)
+                Text(capabilityLabel)
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+        }
     }
 }
 
@@ -460,9 +553,10 @@ struct ActiveSpeechPickerSheet: View {
                 if query.isEmpty {
                     let quickRefs = quickAccessRefs
                     if !quickRefs.isEmpty {
+                        let speechAccountsByID = Dictionary(uniqueKeysWithValues: model.configuredSpeechAccounts.map { ($0.id, $0) })
                         Section {
                             ForEach(quickRefs, id: \.self) { ref in
-                                quickAccessRow(ref)
+                                quickAccessRow(ref, accountsByID: speechAccountsByID)
                             }
                         } header: {
                             VoxtSectionHeader(L("Recent"))
@@ -827,7 +921,7 @@ struct ActiveSpeechPickerSheet: View {
     }
 
     @ViewBuilder
-    private func quickAccessRow(_ ref: String) -> some View {
+    private func quickAccessRow(_ ref: String, accountsByID: [String: ProviderAccount]) -> some View {
         if ref == "local::onDevice" {
             localRow(title: L("Apple Speech"), subtitle: L("Apple Speech"), icon: "waveform", engine: .onDevice, selected: isAppleActive)
         } else if ref == "local::qwen3_06B" {
@@ -840,7 +934,7 @@ struct ActiveSpeechPickerSheet: View {
             let item = installedLocalANE.first(where: { $0.recognitionChoice == model.settings.speech.localRecognition })
             localRow(title: model.settings.speech.localRecognition.name, subtitle: item.map { model.localSpeechPickerSubtitle($0) } ?? L("On-Device ANE"), icon: "cpu", item: item, engine: .local, selected: isVoxtActive)
         } else if let parsed = AppModel.parseModelRefKey(ref),
-                  let account = model.configuredSpeechAccounts.first(where: { $0.id == parsed.accountID }),
+                  let account = accountsByID[parsed.accountID],
                   let slotID = model.speechSlotID(for: account) {
             remoteSpeechRow(account: account, slotID: slotID, modelID: parsed.modelID, showAccountSubtitle: true)
         }
@@ -917,7 +1011,6 @@ struct ActiveSpeechPickerSheet: View {
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
                         .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
                     if showAccountSubtitle {
                         Text(verbatim: model.accountDisplayName(account))
                             .voxtText(.caption)
@@ -1163,13 +1256,15 @@ struct ActiveLanguagePickerSheet: View {
                     }
                 }
 
+                let accounts = model.configuredLanguageAccounts
                 if query.isEmpty {
                     let quickRefs = quickAccessRefs
                     if !quickRefs.isEmpty {
+                        let accountsByID = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
                         Section {
                             ForEach(quickRefs, id: \.self) { ref in
                                 if let parsed = AppModel.parseModelRefKey(ref),
-                                   let account = model.configuredLanguageAccounts.first(where: { $0.id == parsed.accountID }),
+                                   let account = accountsByID[parsed.accountID],
                                    let slotID = model.llmSlotID(for: account) {
                                     remoteLanguageRow(account: account, slotID: slotID, modelID: parsed.modelID, showAccountSubtitle: true)
                                 }
@@ -1181,7 +1276,6 @@ struct ActiveLanguagePickerSheet: View {
                     }
                 }
 
-                let accounts = model.configuredLanguageAccounts
                 if accounts.isEmpty {
                     Section {
                         VStack(spacing: VoxtSpacing.sp3) {
@@ -1490,7 +1584,6 @@ struct ActiveLanguagePickerSheet: View {
                         .voxtText(.body)
                         .foregroundStyle(theme.colors.textPrimary.color)
                         .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
                     if showAccountSubtitle {
                         Text(verbatim: model.accountDisplayName(account))
                             .voxtText(.caption)

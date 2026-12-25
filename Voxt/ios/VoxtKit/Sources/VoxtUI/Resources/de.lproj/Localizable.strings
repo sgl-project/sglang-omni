@@ -21,6 +21,7 @@
 "%d m %d s" = "%d Min. %d s";
 "%d min" = "%d Min.";
 "%d models" = "%d Modelle";
+"%d / %d enabled" = "%d / %d aktiviert";
 "%d new API key(s) ready to save" = "%d neue(r) API-Schlüssel zum Sichern bereit";
 "%d of %d selected have saved audio" = "%d von %d ausgewählten Einträgen haben gesichertes Audio";
 "%d providers" = "%d Anbieter";
@@ -118,6 +119,9 @@
 "API key" = "API-Schlüssel";
 "API key (optional)" = "API-Schlüssel (optional)";
 "API key was rejected. Check your key in Settings → Providers." = "Der API-Schlüssel wurde abgelehnt. Prüfe deinen Schlüssel unter Einstellungen → Anbieter.";
+"API key was rejected: %@" = "Der API-Schlüssel wurde abgelehnt: %@";
+"Show API key" = "API-Schlüssel anzeigen";
+"Hide API key" = "API-Schlüssel ausblenden";
 "API keys already saved on this iPhone" = "API-Schlüssel bereits auf diesem iPhone gesichert";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "API-Schlüssel und Auth-Tokens werden auch bei aktivierter sensibler Erfassung stets entfernt.";
 "App directory" = "App-Verzeichnis";
@@ -234,6 +238,7 @@
 "Connected successfully." = "Erfolgreich verbunden.";
 "Connected with %@ (%d ms)." = "Verbunden mit %@ (%d ms).";
 "Connecting…" = "Verbinden…";
+"Connection succeeded. Save these updated settings?" = "Verbindung erfolgreich. Diese geänderten Einstellungen speichern?";
 "Content" = "Inhalt";
 "Continue" = "Weiter";
 "Continues in background if you switch tabs" = "Läuft beim Tab-Wechsel im Hintergrund weiter";
@@ -624,6 +629,7 @@
 "Not installed" = "Nicht installiert";
 "Not loaded" = "Nicht geladen";
 "Not managed by an organization. Settings stay on this device and iCloud." = "Not managed by an organization. Settings stay on this device and iCloud.";
+"Not now" = "Jetzt nicht";
 "Not ready: %@" = "Nicht bereit: %@";
 "Not sent" = "Nicht gesendet";
 "Not signed in" = "Nicht angemeldet";
@@ -808,6 +814,7 @@
 "Same as this iPhone" = "Wie dieses iPhone";
 "Save" = "Sichern";
 "Save as" = "Speichern als";
+"Save changes?" = "Änderungen speichern?";
 "Save label" = "Bezeichnung speichern";
 "Save settings" = "Speichereinstellungen";
 "Save summaries and action items as issues or docs" = "Zusammenfassungen und Aufgaben als Issues oder Docs speichern";
@@ -1066,6 +1073,7 @@
 "Unsupported language model API: %@" = "Nicht unterstützte Sprachmodell-API: %@";
 "Up to date" = "Auf dem neuesten Stand";
 "Update available" = "Update verfügbar";
+"Update required" = "Update erforderlich";
 "Update cloud doc" = "Cloud-Dokument aktualisieren";
 "Update in TestFlight" = "In TestFlight aktualisieren";
 "Update now" = "Jetzt aktualisieren";

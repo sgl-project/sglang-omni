@@ -449,9 +449,33 @@ func TestProbe(t *testing.T) {
 		if Code(err) != tc.code {
 			t.Errorf("%d %q: %v", tc.status, tc.msg, err)
 		}
-		if e, _ := err.(*Error); tc.code == CodeBadRequest && (e == nil || e.Params["detail"] == "") {
+		if e, _ := err.(*Error); (tc.code == CodeBadRequest || tc.code == CodeAuth) && (e == nil || e.Params["detail"] == "") {
 			t.Errorf("no detail: %v", err)
 		}
+	}
+}
+
+func TestHTTPErrorAuthPreservesScrubbedDetail(t *testing.T) {
+	const secret = "sk-secret-1234567890"
+	f := newFakeServer(t, jsonReply(401, map[string]any{
+		"error": map[string]any{
+			"message": "Authentication Fails, Your api key " + secret + " is invalid",
+		},
+	}))
+	_, err := Probe(context.Background(), NewOpenAI(presetAt(t, "deepseek", f.srv.URL), secret, f.srv.Client()))
+	if Code(err) != CodeAuth {
+		t.Fatalf("expected CodeAuth, got %v", err)
+	}
+	e, _ := err.(*Error)
+	if e == nil {
+		t.Fatalf("expected *Error, got %T", err)
+	}
+	detail := e.Params["detail"]
+	if !strings.Contains(detail, "Authentication Fails") {
+		t.Fatalf("expected detail to preserve upstream reason, got %q", detail)
+	}
+	if strings.Contains(detail, secret) {
+		t.Fatalf("secret leaked in detail: %q", detail)
 	}
 }
 

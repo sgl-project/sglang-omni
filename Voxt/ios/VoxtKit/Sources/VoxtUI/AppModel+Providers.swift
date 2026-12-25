@@ -504,58 +504,196 @@ extension AppModel {
         return (String(key[..<range.lowerBound]), String(key[range.upperBound...]))
     }
 
-    /// Full Layer 2 Speech catalog for a provider account (preset models + saved + cached live models + custom).
-    public func suggestedSpeechModels(for account: ProviderAccount) -> [String] {
-        guard let speechSlot = speechSlotID(for: account) else { return [] }
-        let canonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
-        let preset = speechPresets.first(where: { $0.id == canonical })
-        var list = preset?.models ?? []
-        if let saved = settings.savedSpeechServices.first(where: { $0.id == speechSlot })?.model,
-           !saved.isEmpty,
-           ProviderModelDiscovery.isSupportedSpeechModel(saved, forProvider: canonical),
-           !list.contains(saved) {
-            list.insert(saved, at: 0)
+    /// Single memoized source of truth (`useMemo`-style) for an account's Layer 2/Layer 3 model catalog.
+    /// Eliminates repeated `URLComponents`, token filtering, and regex/sorting work across all providers.
+    func resolvedAccountCatalog(for account: ProviderAccount) -> AccountCatalogSnapshot {
+        let speechSlot = speechSlotID(for: account)
+        let llmSlot = llmSlotID(for: account)
+        let speechCanonical = speechSlot.map(SavedProviderProfile.canonicalPreset(for:))
+        let llmCanonical = llmSlot.map(SavedProviderProfile.canonicalPreset(for:))
+        let speechPreset = speechCanonical.flatMap { id in speechPresets.first(where: { $0.id == id }) }
+        let llmPreset = llmCanonical.flatMap { id in presets.first(where: { $0.id == id }) }
+        let savedSpeechModel = speechSlot.flatMap { slot in
+            settings.savedSpeechServices.first(where: { $0.id == slot })?.model
+        } ?? ""
+        let savedLanguageModel = llmSlot.flatMap { slot in
+            settings.savedLanguageModels.first(where: { $0.id == slot })?.model
+        } ?? ""
+
+        let key = AccountCatalogCacheKey(
+            accountID: account.id,
+            providerID: account.providerID,
+            supportsSpeech: account.supportsSpeech,
+            supportsLanguage: account.supportsLanguage,
+            llmBaseURL: account.llmBaseURL,
+            speechEndpoint: account.speechEndpoint,
+            customModelIDs: account.customModelIDs,
+            enabledModels: account.enabledModels,
+            savedSpeechModel: savedSpeechModel,
+            savedLanguageModel: savedLanguageModel,
+            discoveryCacheRevision: ProviderModelDiscovery.cacheRevision,
+            defaultsID: ObjectIdentifier(defaults),
+            presetSpeechDefault: speechPreset?.defaultModel ?? "",
+            presetSpeechModelsCount: speechPreset?.models?.count ?? 0,
+            presetLanguageDefault: llmPreset?.defaultModel ?? "",
+            presetLanguageModelsCount: llmPreset?.models?.count ?? 0
+        )
+
+        if let cached = accountCatalogCache[account.id], cached.key == key {
+            return cached.value
         }
+
         let cachedBase = discoveryBaseURL(for: account)
-        if !cachedBase.isEmpty, let cached = ProviderModelDiscovery.cachedModels(for: cachedBase, defaults: defaults) {
-            for m in cached where !m.isEmpty && !list.contains(m) {
-                if ProviderModelDiscovery.isSupportedSpeechModel(m, forProvider: canonical) {
-                    list.append(m)
+        let cachedModels = cachedBase.isEmpty
+            ? nil
+            : ProviderModelDiscovery.cachedModels(for: cachedBase, defaults: defaults)
+
+        let speechModels: [String] = {
+            guard let canonical = speechCanonical else { return [] }
+            let presetList = speechPreset?.models ?? []
+            let presetSpeechSet = Set(presetList)
+            let liveSpeechModels: [String] = {
+                guard let cachedModels else { return [] }
+                var seenLive = Set<String>()
+                var out: [String] = []
+                for m in cachedModels where !m.isEmpty && seenLive.insert(m).inserted {
+                    if ProviderModelDiscovery.isSupportedSpeechModel(m, forProvider: canonical) {
+                        out.append(m)
+                    }
+                }
+                return out
+            }()
+            if !liveSpeechModels.isEmpty {
+                let liveSpeechSet = Set(liveSpeechModels)
+                var list = liveSpeechModels
+                var seen = liveSpeechSet
+                if !savedSpeechModel.isEmpty,
+                   ProviderModelDiscovery.isSupportedSpeechModel(savedSpeechModel, forProvider: canonical),
+                   (!presetSpeechSet.contains(savedSpeechModel) || liveSpeechSet.contains(savedSpeechModel)),
+                   seen.insert(savedSpeechModel).inserted {
+                    list.insert(savedSpeechModel, at: 0)
+                }
+                for custom in account.customModelIDs where !custom.isEmpty && !presetSpeechSet.contains(custom) && seen.insert(custom).inserted {
+                    if ProviderModelDiscovery.isSupportedSpeechModel(custom, forProvider: canonical) {
+                        list.append(custom)
+                    }
+                }
+                let defaultModel = liveSpeechSet.contains(speechPreset?.defaultModel ?? "") ? speechPreset?.defaultModel : nil
+                return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: defaultModel)
+            }
+            var list = presetList
+            var seen = Set(list)
+            if !savedSpeechModel.isEmpty,
+               ProviderModelDiscovery.isSupportedSpeechModel(savedSpeechModel, forProvider: canonical),
+               seen.insert(savedSpeechModel).inserted {
+                list.insert(savedSpeechModel, at: 0)
+            }
+            for custom in account.customModelIDs where !custom.isEmpty && seen.insert(custom).inserted {
+                if ProviderModelDiscovery.isSupportedSpeechModel(custom, forProvider: canonical) {
+                    list.append(custom)
                 }
             }
-        }
-        for custom in account.customModelIDs where !custom.isEmpty && !list.contains(custom) {
-            if ProviderModelDiscovery.isSupportedSpeechModel(custom, forProvider: canonical) {
-                list.append(custom)
+            return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: speechPreset?.defaultModel)
+        }()
+
+        let languageModels: [String] = {
+            guard llmCanonical != nil else { return [] }
+            let presetList = llmPreset?.models ?? []
+            let presetLanguageSet = Set(presetList)
+            let liveLanguageModels: [String] = {
+                guard let cachedModels else { return [] }
+                var seenLive = Set<String>()
+                var out: [String] = []
+                for m in cachedModels where !m.isEmpty && seenLive.insert(m).inserted {
+                    if !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(m) {
+                        out.append(m)
+                    }
+                }
+                return out
+            }()
+            if !liveLanguageModels.isEmpty {
+                let liveLanguageSet = Set(liveLanguageModels)
+                var list = liveLanguageModels
+                var seen = liveLanguageSet
+                if !savedLanguageModel.isEmpty,
+                   (!presetLanguageSet.contains(savedLanguageModel) || liveLanguageSet.contains(savedLanguageModel)),
+                   seen.insert(savedLanguageModel).inserted {
+                    list.insert(savedLanguageModel, at: 0)
+                }
+                for custom in account.customModelIDs where !custom.isEmpty && !presetLanguageSet.contains(custom) && seen.insert(custom).inserted {
+                    if !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(custom) {
+                        list.append(custom)
+                    }
+                }
+                let defaultModel = liveLanguageSet.contains(llmPreset?.defaultModel ?? "") ? llmPreset?.defaultModel : nil
+                return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: defaultModel)
             }
+            var list = presetList
+            var seen = Set(list)
+            if !savedLanguageModel.isEmpty, seen.insert(savedLanguageModel).inserted {
+                list.insert(savedLanguageModel, at: 0)
+            }
+            for custom in account.customModelIDs where !custom.isEmpty && seen.insert(custom).inserted {
+                if !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(custom) {
+                    list.append(custom)
+                }
+            }
+            return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: llmPreset?.defaultModel)
+        }()
+
+        let enabledSpeech: [String]
+        let enabledLanguage: [String]
+        let enabledIDSet: Set<String>
+        if account.enabledModels.isEmpty {
+            enabledSpeech = Array(speechModels.prefix(4))
+            enabledLanguage = Array(languageModels.prefix(4))
+            var defaultsSet = Set<String>()
+            if account.supportsSpeech { defaultsSet.formUnion(enabledSpeech) }
+            if account.supportsLanguage { defaultsSet.formUnion(enabledLanguage) }
+            enabledIDSet = defaultsSet
+        } else {
+            let allowed = Set(account.enabledModels)
+            let filteredSpeech = speechModels.filter { allowed.contains($0) }
+            enabledSpeech = filteredSpeech.isEmpty ? Array(speechModels.prefix(2)) : filteredSpeech
+            let filteredLang = languageModels.filter { allowed.contains($0) }
+            enabledLanguage = filteredLang.isEmpty ? Array(languageModels.prefix(2)) : filteredLang
+            enabledIDSet = allowed
         }
-        return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: preset?.defaultModel)
+
+        var uniqueEnabled = Set<String>()
+        if account.supportsSpeech { uniqueEnabled.formUnion(enabledSpeech) }
+        if account.supportsLanguage { uniqueEnabled.formUnion(enabledLanguage) }
+        let enabledCount = max(uniqueEnabled.count, (account.supportsSpeech || account.supportsLanguage) ? 1 : 0)
+
+        var uniqueCatalog = Set<String>()
+        if account.supportsSpeech { uniqueCatalog.formUnion(speechModels) }
+        if account.supportsLanguage { uniqueCatalog.formUnion(languageModels) }
+        let totalCatalogCount = uniqueCatalog.count
+
+        let snapshot = AccountCatalogSnapshot(
+            speechModels: speechModels,
+            languageModels: languageModels,
+            enabledSpeechModels: enabledSpeech,
+            enabledLanguageModels: enabledLanguage,
+            enabledIDSet: enabledIDSet,
+            enabledCount: enabledCount,
+            totalCatalogCount: totalCatalogCount
+        )
+        if accountCatalogCache.count >= 64 {
+            accountCatalogCache.removeAll(keepingCapacity: true)
+        }
+        accountCatalogCache[account.id] = (key, snapshot)
+        return snapshot
+    }
+
+    /// Full Layer 2 Speech catalog for a provider account (preset models + saved + cached live models + custom).
+    public func suggestedSpeechModels(for account: ProviderAccount) -> [String] {
+        resolvedAccountCatalog(for: account).speechModels
     }
 
     /// Full Layer 2 Language catalog for a provider account (preset models + saved + cached live models + custom).
     public func suggestedLanguageModels(for account: ProviderAccount) -> [String] {
-        guard let llmSlot = llmSlotID(for: account) else { return [] }
-        let canonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
-        let preset = presets.first(where: { $0.id == canonical })
-        var list = preset?.models ?? []
-        if let saved = settings.savedLanguageModels.first(where: { $0.id == llmSlot })?.model,
-           !saved.isEmpty, !list.contains(saved) {
-            list.insert(saved, at: 0)
-        }
-        let cachedBase = discoveryBaseURL(for: account)
-        if !cachedBase.isEmpty, let cached = ProviderModelDiscovery.cachedModels(for: cachedBase, defaults: defaults) {
-            for m in cached where !m.isEmpty && !list.contains(m) {
-                if !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(m) {
-                    list.append(m)
-                }
-            }
-        }
-        for custom in account.customModelIDs where !custom.isEmpty && !list.contains(custom) {
-            if !account.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel(custom) {
-                list.append(custom)
-            }
-        }
-        return ProviderModelDiscovery.prioritizeCanonicalModels(list, defaultModel: preset?.defaultModel)
+        resolvedAccountCatalog(for: account).languageModels
     }
 
     /// Resolves the first HTTP(S)/loopback models-capable URL for either a Speech or Language account.
@@ -583,44 +721,50 @@ extension AppModel {
 
     /// Curated Layer 3 enabled Speech models for an account (smart defaults when user hasn't curated yet).
     public func enabledSpeechModels(for account: ProviderAccount) -> [String] {
-        let all = suggestedSpeechModels(for: account)
-        guard !account.enabledModels.isEmpty else {
-            return Array(all.prefix(4))
-        }
-        let allowed = Set(account.enabledModels)
-        let filtered = all.filter { allowed.contains($0) }
-        return filtered.isEmpty ? Array(all.prefix(2)) : filtered
+        resolvedAccountCatalog(for: account).enabledSpeechModels
     }
 
     /// Curated Layer 3 enabled Language models for an account (smart defaults when user hasn't curated yet).
     public func enabledLanguageModels(for account: ProviderAccount) -> [String] {
-        let all = suggestedLanguageModels(for: account)
-        guard !account.enabledModels.isEmpty else {
-            return Array(all.prefix(4))
-        }
-        let allowed = Set(account.enabledModels)
-        let filtered = all.filter { allowed.contains($0) }
-        return filtered.isEmpty ? Array(all.prefix(2)) : filtered
+        resolvedAccountCatalog(for: account).enabledLanguageModels
     }
 
     /// Count of enabled models shown on Layer 1 `Providers & Accounts` row.
     public func enabledModelCount(for account: ProviderAccount) -> Int {
-        var unique = Set<String>()
+        resolvedAccountCatalog(for: account).enabledCount
+    }
+
+    /// Total selectable catalog models (live discovered list when available, otherwise fallback presets).
+    public func totalCatalogModelCount(for account: ProviderAccount) -> Int {
+        resolvedAccountCatalog(for: account).totalCatalogCount
+    }
+
+    /// Precomputes the effective enabled model ID set once so large catalogs perform O(1) lookups per row.
+    public func enabledModelIDSet(
+        for account: ProviderAccount,
+        speechModels: [String]? = nil,
+        languageModels: [String]? = nil
+    ) -> Set<String> {
+        if speechModels == nil && languageModels == nil {
+            return resolvedAccountCatalog(for: account).enabledIDSet
+        }
+        if !account.enabledModels.isEmpty {
+            return Set(account.enabledModels)
+        }
+        var defaultsSet = Set<String>()
         if account.supportsSpeech {
-            for m in enabledSpeechModels(for: account) { unique.insert(m) }
+            let speech = speechModels ?? resolvedAccountCatalog(for: account).speechModels
+            defaultsSet.formUnion(speech.prefix(4))
         }
         if account.supportsLanguage {
-            for m in enabledLanguageModels(for: account) { unique.insert(m) }
+            let language = languageModels ?? resolvedAccountCatalog(for: account).languageModels
+            defaultsSet.formUnion(language.prefix(4))
         }
-        return max(unique.count, (account.supportsSpeech || account.supportsLanguage) ? 1 : 0)
+        return defaultsSet
     }
 
     public func isModelEnabled(_ modelID: String, on account: ProviderAccount) -> Bool {
-        if account.enabledModels.isEmpty {
-            let defaults = Set(Array(suggestedSpeechModels(for: account).prefix(4)) + Array(suggestedLanguageModels(for: account).prefix(4)))
-            return defaults.contains(modelID)
-        }
-        return account.enabledModels.contains(modelID)
+        resolvedAccountCatalog(for: account).enabledIDSet.contains(modelID)
     }
 
     public func setModelEnabled(_ enabled: Bool, modelID: String, accountID: String) {
@@ -959,8 +1103,34 @@ extension AppModel {
             return ProviderModelDiscovery.cachedModels(for: base, defaults: defaults) ?? []
         }
         ProviderModelDiscovery.saveCachedModels(discovered, for: base, defaults: defaults)
+        modelDiscoveryRevision &+= 1
 
         var updated = configuredProviderAccounts.first(where: { $0.id == accountID }) ?? account
+        let liveLangList: [String] = updated.supportsLanguage
+            ? discovered.filter { !updated.supportsSpeech || ProviderModelDiscovery.isLikelyLanguageModel($0) }
+            : []
+        let liveLangSet = Set(liveLangList)
+        let liveSpeechList: [String] = {
+            guard updated.supportsSpeech, let speechSlot else { return [] }
+            let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+            return discovered.filter { ProviderModelDiscovery.isSupportedSpeechModel($0, forProvider: speechCanonical) }
+        }()
+        let liveSpeechSet = Set(liveSpeechList)
+        let presetLangSet = Set(llmSlot.flatMap { slot in
+            presets.first(where: { $0.id == SavedProviderProfile.canonicalPreset(for: slot) })?.models
+        } ?? [])
+        let presetSpeechSet = Set(speechSlot.flatMap { slot in
+            speechPresets.first(where: { $0.id == SavedProviderProfile.canonicalPreset(for: slot) })?.models
+        } ?? [])
+
+        // Drop stale hardcoded presets absent from the live vendor response.
+        let isStalePreset: (String) -> Bool = { id in
+            (!liveLangSet.isEmpty && presetLangSet.contains(id) && !liveLangSet.contains(id) && !liveSpeechSet.contains(id))
+                || (!liveSpeechSet.isEmpty && presetSpeechSet.contains(id) && !liveSpeechSet.contains(id) && !liveLangSet.contains(id))
+        }
+        updated.enabledModels.removeAll(where: isStalePreset)
+        updated.customModelIDs.removeAll(where: isStalePreset)
+
         // Never bloat built-in providers' `enabledModels` with raw `/v1/models` dumps (e.g. Aliyun's 100 chat/omni models).
         let autoEnableAll = updated.providerID == "custom"
         for id in discovered {
@@ -990,12 +1160,56 @@ extension AppModel {
         _ = saveProviderAccount(updated)
 
         if updated.supportsLanguage,
+           let llmSlot,
+           !liveLangList.isEmpty,
+           !existingSavedModel.isEmpty,
+           presetLangSet.contains(existingSavedModel),
+           !liveLangSet.contains(existingSavedModel),
+           let replacement = ProviderModelDiscovery.pickDefaultLanguageModel(from: liveLangList) ?? liveLangList.first {
+            let llmCanonical = SavedProviderProfile.canonicalPreset(for: llmSlot)
+            let isActive = settings.languageModel.preset == llmSlot
+            settings.upsertSavedLanguageModel(
+                SavedProviderProfile(
+                    id: llmSlot,
+                    preset: llmCanonical,
+                    label: updated.label,
+                    endpoint: updated.llmBaseURL,
+                    model: replacement
+                ),
+                activate: isActive
+            )
+            saveNow()
+            objectWillChange.send()
+        } else if updated.supportsLanguage,
            existingSavedModel.isEmpty,
            builtInLLMDefault.isEmpty,
            let defaultModel = ProviderModelDiscovery.pickDefaultLanguageModel(from: discovered) {
             setCustomPrimaryModelID(defaultModel, for: accountID)
         }
         if updated.supportsSpeech,
+           let speechSlot,
+           !liveSpeechList.isEmpty,
+           !existingSavedSpeechModel.isEmpty,
+           presetSpeechSet.contains(existingSavedSpeechModel),
+           !liveSpeechSet.contains(existingSavedSpeechModel),
+           let replacement = ProviderModelDiscovery.pickDefaultSpeechModel(from: liveSpeechList, providerID: SavedProviderProfile.canonicalPreset(for: speechSlot)) ?? liveSpeechList.first {
+            let speechCanonical = SavedProviderProfile.canonicalPreset(for: speechSlot)
+            let isActive = settings.speech.preset == speechSlot
+            let effectiveEP = updated.speechEndpoint.isEmpty && updated.providerID == "custom" ? updated.llmBaseURL : updated.speechEndpoint
+            settings.upsertSavedSpeechService(
+                SavedProviderProfile(
+                    id: speechSlot,
+                    preset: speechCanonical,
+                    label: updated.label,
+                    endpoint: effectiveEP,
+                    model: replacement,
+                    appID: updated.appID
+                ),
+                activate: isActive
+            )
+            saveNow()
+            objectWillChange.send()
+        } else if updated.supportsSpeech,
            existingSavedSpeechModel.isEmpty,
            builtInSpeechDefault.isEmpty,
            let speechSlot,
@@ -1017,6 +1231,7 @@ extension AppModel {
             saveNow()
             objectWillChange.send()
         }
+        pruneStaleModelRefs()
         return discovered
     }
 

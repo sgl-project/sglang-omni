@@ -21,6 +21,7 @@
 "%d m %d s" = "%d मि. %d से.";
 "%d min" = "%d मि.";
 "%d models" = "%d मॉडल";
+"%d / %d enabled" = "%d / %d सक्षम";
 "%d new API key(s) ready to save" = "%d नई API कुंजियाँ सहेजने के लिए तैयार हैं";
 "%d of %d selected have saved audio" = "चुने गए में से %d/%d में सहेजा गया ऑडियो है";
 "%d providers" = "%d प्रदाता";
@@ -118,6 +119,9 @@
 "API key" = "API कुंजी";
 "API key (optional)" = "API कुंजी (वैकल्पिक)";
 "API key was rejected. Check your key in Settings → Providers." = "API कुंजी अस्वीकार कर दी गई। सेटिंग्स → प्रदाता में अपनी कुंजी जांचें।";
+"API key was rejected: %@" = "API कुंजी अस्वीकार कर दी गई: %@";
+"Show API key" = "API कुंजी दिखाएँ";
+"Hide API key" = "API कुंजी छिपाएँ";
 "API keys already saved on this iPhone" = "API कुंजियाँ इस iPhone पर पहले से सहेजी गई हैं";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "संवेदनशील कैप्चर चालू होने पर भी API कुंजियाँ और ऑथ टोकन हमेशा हटा दिए जाते हैं।";
 "App directory" = "ऐप निर्देशिका";
@@ -234,6 +238,7 @@
 "Connected successfully." = "सफलतापूर्वक कनेक्ट हो गया।";
 "Connected with %@ (%d ms)." = "%@ से कनेक्ट हुआ (%d ms)।";
 "Connecting…" = "कनेक्ट हो रहा है…";
+"Connection succeeded. Save these updated settings?" = "कनेक्शन सफल रहा। क्या इन अपडेट की गई सेटिंग्स को सहेजें?";
 "Content" = "सामग्री";
 "Continue" = "जारी रखें";
 "Continues in background if you switch tabs" = "टैब बदलने पर भी पृष्ठभूमि में जारी रहता है";
@@ -624,6 +629,7 @@
 "Not installed" = "इंस्टॉल नहीं हुआ";
 "Not loaded" = "लोड नहीं हुआ";
 "Not managed by an organization. Settings stay on this device and iCloud." = "Not managed by an organization. Settings stay on this device and iCloud.";
+"Not now" = "अभी नहीं";
 "Not ready: %@" = "तैयार नहीं: %@";
 "Not sent" = "भेजा नहीं गया";
 "Not signed in" = "साइन-इन नहीं है";
@@ -808,6 +814,7 @@
 "Same as this iPhone" = "इस iPhone के समान";
 "Save" = "सहेजें";
 "Save as" = "इस रूप में सहेजें";
+"Save changes?" = "बदलाव सहेजें?";
 "Save label" = "लेबल सहेजें";
 "Save settings" = "सहेजने की सेटिंग्स";
 "Save summaries and action items as issues or docs" = "सारांश और कार्य आइटम को इश्यू या दस्तावेज़ के रूप में सहेजें";
@@ -1066,6 +1073,7 @@
 "Unsupported language model API: %@" = "असमर्थित भाषा मॉडल API: %@";
 "Up to date" = "अप-टू-डेट";
 "Update available" = "अपडेट उपलब्ध";
+"Update required" = "अपडेट आवश्यक है";
 "Update cloud doc" = "क्लाउड डॉक अपडेट करें";
 "Update in TestFlight" = "TestFlight में अपडेट करें";
 "Update now" = "अभी अपडेट करें";

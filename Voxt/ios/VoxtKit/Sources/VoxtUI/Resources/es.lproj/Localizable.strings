@@ -21,6 +21,7 @@
 "%d m %d s" = "%d m %d s";
 "%d min" = "%d min";
 "%d models" = "%d modelos";
+"%d / %d enabled" = "%d / %d activados";
 "%d new API key(s) ready to save" = "%d clave(s) API nueva(s) lista(s) para guardar";
 "%d of %d selected have saved audio" = "%d de %d seleccionados tienen audio guardado";
 "%d providers" = "%d proveedores";
@@ -118,6 +119,9 @@
 "API key" = "Clave API";
 "API key (optional)" = "Clave API (opcional)";
 "API key was rejected. Check your key in Settings → Providers." = "La clave API fue rechazada. Revísala en Ajustes → Proveedores.";
+"API key was rejected: %@" = "La clave API fue rechazada: %@";
+"Show API key" = "Mostrar clave API";
+"Hide API key" = "Ocultar clave API";
 "API keys already saved on this iPhone" = "Claves API ya guardadas en este iPhone";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "Las claves API y los tokens de autenticación siempre se eliminan, incluso con la captura sensible activada.";
 "App directory" = "Directorio de apps";
@@ -234,6 +238,7 @@
 "Connected successfully." = "Conectado correctamente.";
 "Connected with %@ (%d ms)." = "Conectado con %@ (%d ms).";
 "Connecting…" = "Conectando…";
+"Connection succeeded. Save these updated settings?" = "Conexión correcta. ¿Guardar estos ajustes actualizados?";
 "Content" = "Contenido";
 "Continue" = "Continuar";
 "Continues in background if you switch tabs" = "Continúa en segundo plano si cambias de pestaña";
@@ -624,6 +629,7 @@
 "Not installed" = "No instalado";
 "Not loaded" = "No cargado";
 "Not managed by an organization. Settings stay on this device and iCloud." = "Not managed by an organization. Settings stay on this device and iCloud.";
+"Not now" = "Ahora no";
 "Not ready: %@" = "Aún no está listo: %@";
 "Not sent" = "No enviado";
 "Not signed in" = "Sin sesión iniciada";
@@ -808,6 +814,7 @@
 "Same as this iPhone" = "Igual que este iPhone";
 "Save" = "Guardar";
 "Save as" = "Guardar como";
+"Save changes?" = "¿Guardar cambios?";
 "Save label" = "Guardar etiqueta";
 "Save settings" = "Ajustes de guardado";
 "Save summaries and action items as issues or docs" = "Guarda resúmenes y tareas como incidencias o documentos";
@@ -1066,6 +1073,7 @@
 "Unsupported language model API: %@" = "API de modelo de idioma no compatible: %@";
 "Up to date" = "Actualizado";
 "Update available" = "Actualización disponible";
+"Update required" = "Actualización obligatoria";
 "Update cloud doc" = "Actualizar documento";
 "Update in TestFlight" = "Actualizar en TestFlight";
 "Update now" = "Actualizar ahora";

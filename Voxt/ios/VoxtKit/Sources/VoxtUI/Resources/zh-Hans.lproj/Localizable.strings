@@ -21,6 +21,7 @@
 "%d m %d s" = "%d 分 %d 秒";
 "%d min" = "%d 分钟";
 "%d models" = "%d 个模型";
+"%d / %d enabled" = "已启用 %d / %d";
 "%d new API key(s) ready to save" = "包含 %d 个新 API 密钥可保存";
 "%d of %d selected have saved audio" = "%d / %d 条包含已保存音频";
 "%d providers" = "%d 个提供方";
@@ -118,6 +119,9 @@
 "API key" = "API 密钥";
 "API key (optional)" = "API 密钥（可不填）";
 "API key was rejected. Check your key in Settings → Providers." = "API 密钥被拒绝，请在设置 → 模型提供方中检查密钥。";
+"API key was rejected: %@" = "API 密钥被拒绝：%@";
+"Show API key" = "显示 API 密钥";
+"Hide API key" = "隐藏 API 密钥";
 "API keys already saved on this iPhone" = "本机已存有对应 API 密钥";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "即使开启包含敏感内容，API 密钥和鉴权令牌也始终会自动脱敏。";
 "App directory" = "应用目录";
@@ -234,6 +238,7 @@
 "Connected successfully." = "连接成功。";
 "Connected with %@ (%d ms)." = "已通过 %@ 连接（%d ms）。";
 "Connecting…" = "正在连接…";
+"Connection succeeded. Save these updated settings?" = "连接测试通过，是否保存刚修改的配置？";
 "Content" = "导出内容";
 "Continue" = "继续";
 "Continues in background if you switch tabs" = "切换页面或切到后台仍会继续完成";
@@ -624,6 +629,7 @@
 "Not installed" = "未安装";
 "Not loaded" = "未加载";
 "Not managed by an organization. Settings stay on this device and iCloud." = "未绑定企业策略，所有设置保存在本机和 iCloud。";
+"Not now" = "暂不保存";
 "Not ready: %@" = "尚不可用：%@";
 "Not sent" = "未发送";
 "Not signed in" = "未登录";
@@ -808,6 +814,7 @@
 "Same as this iPhone" = "与这台 iPhone 相同";
 "Save" = "保存";
 "Save as" = "保存方式";
+"Save changes?" = "保存更改？";
 "Save label" = "保存备注";
 "Save settings" = "保存设置";
 "Save summaries and action items as issues or docs" = "将总结和待办保存为任务或文档";
@@ -1066,6 +1073,7 @@
 "Unsupported language model API: %@" = "暂不支持的语言模型接口：%@";
 "Up to date" = "已是最新";
 "Update available" = "发现新版本";
+"Update required" = "需要更新";
 "Update cloud doc" = "更新云文档";
 "Update in TestFlight" = "去 TestFlight 更新";
 "Update now" = "立即更新";

@@ -21,6 +21,7 @@
 "%d m %d s" = "%d分%d秒";
 "%d min" = "%d分";
 "%d models" = "%d モデル";
+"%d / %d enabled" = "%d / %d 有効";
 "%d new API key(s) ready to save" = "%d 件の新しい API キーを保存できます";
 "%d of %d selected have saved audio" = "選択中の %d / %d 件に音声が保存されています";
 "%d providers" = "%d 個のプロバイダー";
@@ -118,6 +119,9 @@
 "API key" = "API キー";
 "API key (optional)" = "API キー（任意）";
 "API key was rejected. Check your key in Settings → Providers." = "API キーが拒否されました。設定 → プロバイダーでキーを確認してください。";
+"API key was rejected: %@" = "API キーが拒否されました：%@";
+"Show API key" = "API キーを表示";
+"Hide API key" = "API キーを非表示";
 "API keys already saved on this iPhone" = "API キーはこの iPhone に保存済みです";
 "API keys and auth tokens are always stripped even when sensitive capture is enabled." = "機密データの収集がオンでも、API キーと認証トークンは常に除去されます。";
 "App directory" = "アプリディレクトリ";
@@ -234,6 +238,7 @@
 "Connected successfully." = "接続しました。";
 "Connected with %@ (%d ms)." = "%@ で接続しました（%d ms）。";
 "Connecting…" = "接続中…";
+"Connection succeeded. Save these updated settings?" = "接続テストに成功しました。変更した設定を保存しますか？";
 "Content" = "内容";
 "Continue" = "続ける";
 "Continues in background if you switch tabs" = "タブを切り替えてもバックグラウンドで続行します";
@@ -624,6 +629,7 @@
 "Not installed" = "未インストール";
 "Not loaded" = "未読み込み";
 "Not managed by an organization. Settings stay on this device and iCloud." = "組織管理なし。設定はこの端末とiCloudに保存されます。";
+"Not now" = "今は保存しない";
 "Not ready: %@" = "使用できません：%@";
 "Not sent" = "未送信";
 "Not signed in" = "未サインイン";
@@ -808,6 +814,7 @@
 "Same as this iPhone" = "この iPhone と同じ";
 "Save" = "保存";
 "Save as" = "保存方法";
+"Save changes?" = "変更を保存しますか？";
 "Save label" = "ラベルを保存";
 "Save settings" = "保存設定";
 "Save summaries and action items as issues or docs" = "まとめとアクション項目を課題やドキュメントとして保存";
@@ -1066,6 +1073,7 @@
 "Unsupported language model API: %@" = "未対応の言語モデル API：%@";
 "Up to date" = "最新です";
 "Update available" = "アップデートがあります";
+"Update required" = "アップデートが必要です";
 "Update cloud doc" = "クラウド文書を更新";
 "Update in TestFlight" = "TestFlight でアップデート";
 "Update now" = "今すぐアップデート";
