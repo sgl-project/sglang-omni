@@ -14,4 +14,6 @@ type SGLive struct {
 	// ToldRecognizer is the cloud recognizer that the user agreed to send
 	// everything to that the open microphone hears.
 	ToldRecognizer string `json:"toldRecognizer,omitempty"`
+	// ToldRecognizerAddress is the address that ToldRecognizer had then.
+	ToldRecognizerAddress string `json:"toldRecognizerAddress,omitempty"`
 }

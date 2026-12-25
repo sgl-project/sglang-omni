@@ -656,3 +656,17 @@ func TestRoutePasteLastRoute(t *testing.T) {
 		t.Errorf("busy: %+v", got)
 	}
 }
+
+// TestCheckSGLive: SGLive's shortcut clashes with the others like any tap,
+// and only while SGLive is on.
+func TestCheckSGLive(t *testing.T) {
+	f := settings.Features{Task: settings.Hotkey{Keys: "Option+J"}, TasksOn: true}
+	f.SGLive = settings.SGLive{On: true, Shortcut: settings.Hotkey{Keys: "Option+J"}}
+	if p := Check(f); len(p) != 1 || p[0].Feature != SGLive || p[0].Code != ProblemConflict || p[0].Other != Task {
+		t.Fatalf("%+v", p)
+	}
+	f.SGLive.On = false
+	if p := Check(f); len(p) != 0 {
+		t.Fatalf("SGLive is off: %+v", p)
+	}
+}

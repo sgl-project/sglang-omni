@@ -313,7 +313,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {
