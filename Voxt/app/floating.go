@@ -113,9 +113,9 @@ const (
 type cardFront struct {
 	lowered bool // at the windows' level
 	waiting bool // raised, VoxtNew not in front yet
-	// floats: a panel over another app's full screen (boxPanel), which
-	// takes the keyboard while VoxtNew stays behind: at the windows' level
-	// the app in front would cover it, so it stays above every window.
+	// floats: it stays above every window. The Ask card, which quotes what
+	// the user selects in other apps, and a panel over another app's full
+	// screen (overlayOnSpace), which the app in front would cover.
 	floats bool
 }
 
@@ -222,11 +222,24 @@ func (a *app) cardMayTake(target int) cardMay {
 	return cardLeave
 }
 
-// giveFrontBack hands the front back to target when a card closes and
-// leaves VoxtNew in front with no window of its own open, as closing a
-// launcher's window does. Main thread.
-func (a *app) giveFrontBack(target int) {
-	if !a.overlayNative() || target == 0 || target == os.Getpid() || frontmostPID() != os.Getpid() || a.win != nil && a.win.IsVisible() {
+// giveFrontBack hands the front back when a card closes and leaves VoxtNew
+// in front, as closing a launcher's window does: to the app the user was
+// in last, else target. The main window may be open behind other apps:
+// it stays there, as macOS would bring it forward once the card is gone.
+// Call it before the card's window goes; the result, after. Main thread.
+func (a *app) giveFrontBack(target int) func() {
+	if a.lastOther.PID != 0 && target != os.Getpid() {
+		target = a.lastOther.PID
+	}
+	if !a.overlayNative() || target == 0 || target == os.Getpid() || a.win != nil && a.win.IsFocused() {
+		return func() {} // the user is in the main window
+	}
+	return func() { a.activateBack(target) }
+}
+
+// activateBack brings target in front if VoxtNew still is.
+func (a *app) activateBack(target int) {
+	if frontmostPID() != os.Getpid() {
 		return
 	}
 	go func() { _, _ = activateTarget(target) }() // it waits: the card is gone, nothing to report

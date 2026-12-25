@@ -72,22 +72,23 @@ func snapshotsAppEnhance(t *testing.T, out string) {
 			a.aeUI.sel = "g-chat"
 			a.navigate("/app-enhancement")
 			save("ae-page")
-			scrollTo("Transcribe clean-up")
-			clickControl(t, tt, i18n.T("Transcribe clean-up"))
+			a.aeUI.editing = true
+			scrollTo("AI polish in these apps")
+			clickControl(t, tt, i18n.T("AI polish in these apps"))
 			save("ae-cleanup-options")
 			tt.Key(0, ui.KeyEnd)
 			tt.Key(0, ui.KeyEnter)
 			save("ae-cleanup-off")
-			clickControl(t, tt, i18n.T("Transcribe clean-up"))
+			clickControl(t, tt, i18n.T("AI polish in these apps"))
 			tt.Key(0, ui.KeyHome)
 			tt.Key(0, ui.KeyEnter)
-			scrollTo("Group prompt")
+			scrollTo("Instruction")
 			save("ae-scene")
 			scrollTo("Apps")
 			save("ae-apps")
 			a.navigate("/home")
 			a.navigate("/app-enhancement")
-			a.aeUI.appsOpen = true
+			a.aeUI.editing, a.aeUI.appsOpen = true, true
 			a.loadApps()
 			save("ae-apps-dialog")
 			a.aeUI.appsOpen = false

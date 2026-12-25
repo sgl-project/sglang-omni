@@ -267,7 +267,7 @@ type onboardingViewStateInput struct {
 
 func onboardingStepTitles(translator *i18n.Translator) [obSteps]string {
 	return [obSteps]string{translator.T("Welcome"), translator.T("Permissions"), translator.T("Models"), translator.T("Transcribe"),
-		translator.T("Translate"), translator.T("Rewrite"), translator.T("More")}
+		translator.T("Translate"), translator.X("voice feature", "Ask"), translator.T("More")}
 }
 
 func obStepTitles() [obSteps]string { return onboardingStepTitles(i18n.CurrentTranslator()) }
@@ -277,7 +277,7 @@ func onboardingKindTitle(translator *i18n.Translator, kind store.Kind) string {
 	case store.KindTranslate:
 		return translator.T("Translate")
 	case store.KindRewrite:
-		return translator.T("Rewrite")
+		return translator.X("voice feature", "Ask")
 	}
 	return translator.T("Transcribe")
 }
@@ -287,7 +287,7 @@ func onboardingFeatureTitle(translator *i18n.Translator, feature string) string 
 	case hotkey.Translate:
 		return translator.T("Translate")
 	case hotkey.Rewrite:
-		return translator.T("Rewrite")
+		return translator.X("voice feature", "Ask")
 	case hotkey.PasteLast:
 		return translator.T("Paste the last result")
 	case hotkey.CancelID:
@@ -307,15 +307,17 @@ func onboardingNoticeActionLabel(translator *i18n.Translator, action string) str
 	case actionUsage:
 		return translator.T("Manage usage")
 	case actionModels:
-		return translator.T("Open Speech models")
+		return translator.T("Open AI and speech")
 	case actionLanguage:
-		return translator.T("Open Language models")
+		return translator.T("Open AI and speech")
 	case actionPermissions:
 		return translator.T("Open Permissions")
 	case actionHelper:
 		return translator.T("Restart helper")
 	case actionRetry:
 		return translator.T("Retry")
+	case actionUndo:
+		return translator.T("Undo")
 	case actionMeeting:
 		return translator.T("View meeting")
 	}
@@ -340,13 +342,13 @@ func buildOnboardingViewState(translator *i18n.Translator, input onboardingViewS
 	switch input.Step {
 	case obWelcome:
 		state.Title = translator.T("Welcome to Voxt")
-		state.Subtitle = translator.T("Speak in any app and get text where your cursor is: transcribe, translate and rewrite. There are a few short steps, and you can skip any of them.")
+		state.Subtitle = translator.T("Speak in any app and get text where your cursor is: transcribe, translate and ask. There are a few short steps, and you can skip any of them.")
 	case obPermissions:
 		state.Title = translator.T("Permissions")
-		state.Subtitle = translator.T("Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings → Permissions.")
+		state.Subtitle = translator.T("Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings › Permissions.")
 	case obModels:
 		state.Title = translator.T("Models")
-		state.Subtitle = i18n.PlatformFor(translator, "Voxt recognises speech with a model on this Mac and cleans up, translates and rewrites with a language model you set up. The model below is the best start, with others in Settings → Speech models.", "Voxt recognises speech with a model on this PC and cleans up, translates and rewrites with a language model you set up. The model below is the best start, with others in Settings → Speech models.")
+		state.Subtitle = i18n.PlatformFor(translator, "Voxt recognises speech with a model on this Mac and polishes, translates and answers with an AI service you set up. The model below is the best start, with others in Settings › AI and speech.", "Voxt recognises speech with a model on this PC and polishes, translates and answers with an AI service you set up. The model below is the best start, with others in Settings › AI and speech.")
 	case obTranscribe:
 		state.Title = translator.T("Try Transcribe")
 		state.Subtitle = translator.T("Transcribe writes down what you say. Press the shortcut (or Start), read the sentence below, then press it again to stop.")
@@ -354,8 +356,8 @@ func buildOnboardingViewState(translator *i18n.Translator, input onboardingViewS
 		state.Title = translator.T("Try Translate")
 		state.Subtitle = translator.T("Translate turns the selected text, or what you say, into the language you choose. Translate the sample below, or press the shortcut (or Start) and say a sentence.")
 	case obRewrite:
-		state.Title = translator.T("Try Rewrite")
-		state.Subtitle = translator.T("Rewrite writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.")
+		state.Title = translator.T("Try Ask")
+		state.Subtitle = translator.T("Ask writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.")
 	default:
 		state.Title = translator.T("More to explore")
 		state.Subtitle = translator.T("Go try Voxt. Two more things make it yours.")

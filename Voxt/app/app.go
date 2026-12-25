@@ -51,7 +51,10 @@ import (
 type app struct {
 	win    *mygo.Window // nil in tests
 	toasts []string     // shown by the next build of the view
-	lib    *library
+	// fromSettings is the way back to Settings from a page it led to.
+	fromSettings settingsReturn
+	undos        []undoToast // the same, with a way back
+	lib          *library
 	// postQueue replaces the window's queue in tests that run real
 	// goroutines (the helper's supervisor): they pump it on the test's
 	// goroutine. nil: post runs fn at once (other tests).
@@ -63,6 +66,8 @@ type app struct {
 	// a system or transparent theme (systemThemeChanged).
 	systemDark bool
 	events     // events.go: the observers of sessions and the history
+	// tabHints counts what the pill's "Tab to switch mode" waits for (voice_pill.go).
+	tabHints tabHintCount
 
 	shellState
 	settingsState
@@ -151,6 +156,11 @@ func (a *app) toast(msg string) {
 	a.toasts = append(a.toasts, msg)
 }
 
+// toastUndo is toast with a way back.
+func (a *app) toastUndo(msg string, undo func()) {
+	a.undos = append(a.undos, undoToast{Text: msg, Undo: undo})
+}
+
 // quit releases what the app holds; it runs in App.OnQuit, before the
 // library closes.
 func (a *app) quit() {
@@ -162,6 +172,8 @@ func (a *app) quit() {
 	if a.stopLearning != nil {
 		a.stopLearning() // learn_link.go: no read goes to a helper that stopped
 	}
+	a.rememberAskDraft()
+	a.savingAskDraft()()
 	a.closeSessions() // session_link.go
 	a.closeTasks()    // tasks_controller.go
 	a.silenceAnswer() // tasks_sglive_speak.go

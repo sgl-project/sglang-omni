@@ -7,12 +7,11 @@
     "kind": "translate",
     "query": "",
     "tabs": [
+      "All",
       "Transcribe",
       "Translate",
-      "Rewrite",
-      "All"
+      "Ask"
     ],
-    "count_label": "",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
@@ -21,7 +20,7 @@
       "search": false,
       "kind": "translate",
       "title": "No translations yet",
-      "body": "Translations show up here with their source.",
+      "body": "Translations show up here with their source",
       "action_label": "Set up Translate"
     }
   }

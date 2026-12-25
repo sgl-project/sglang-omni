@@ -58,7 +58,7 @@ func newSessionDemoActionTester(t *testing.T, host *meetingDemoHost) *ui.Tester 
 	t.Helper()
 	placement := host.sessionDemoPlacement()
 	width := max(placement.width, layout.CardFillW(ovTestArea, 96)+2*layout.Pad)
-	tester := ui.NewTester(func(context *ui.Context) { sessionDemoOverlayView(context, host) }, width, placement.height)
+	tester := ui.NewTester(func(context *ui.Context) { sessionDemoOverlayView(context, host) }, width, placement.height+ovLangMaxH+2*layout.Pad) // a menu opens under it
 	tester.SetLocale(host.current().locale)
 	tester.SetFontSmoothing(hudSmoothing)
 	frames(tester)
@@ -98,12 +98,26 @@ type sessionDemoActionCase struct {
 
 func sessionDemoActionCases() []sessionDemoActionCase {
 	return []sessionDemoActionCase{
-		{name: "skip", fixture: "en/overlay-composing-skip", methods: []string{"skipLLM"}, steps: steps("Use transcript"), want: []string{"skipLLM"}},
+		{name: "skip", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
+			card := host.sessionState.Card
+			card.Writing, card.Busy, card.CanUseTranscript = true, true, true
+		}, methods: []string{"skipLLM"}, steps: steps("Use transcript"), want: []string{"skipLLM"}},
+		{name: "cancel", fixture: "en/overlay-recording", methods: []string{"cancelSession"}, steps: steps("Cancel"), want: []string{"cancelSession"}},
+		{name: "switch mode", fixture: "en/overlay-recording", setup: func(host *meetingDemoHost) { host.sessionState.Pill.CanSwitch = true },
+			methods: []string{"switchNext"}, steps: steps("Switch mode"), want: []string{"switchNext"}},
+		{name: "bar language", fixture: "en/overlay-recording", setup: func(host *meetingDemoHost) {
+			host.sessionState.Pill.CanSwitch, host.sessionState.Pill.LangText = true, "→ Japanese"
+			host.sessionSeed.LanguageMenu = &sessionMenuViewState{Kind: sessionMenuLanguage, Label: "Translate into",
+				Options: []sessionMenuOption{{Language: "en", Label: "English"}, {Language: "ja", Label: "Japanese", Selected: true}}, SelectedIndex: 1}
+		}, methods: []string{"togglePillLangMenu"}, steps: steps("→ Japanese", "English"), want: []string{"togglePillLangMenu", "chooseLanguage en"}},
 		{name: "stop session", fixture: "en/card-follow-up-recording", methods: []string{"stopSession"}, steps: steps("Done"), want: []string{"stopSession"}},
 		{name: "stop answer", fixture: "en/card-follow-up-writing", methods: []string{"stopLLM"}, steps: steps("Stop"), want: []string{"stopLLM"}},
-		{name: "follow up", fixture: "en/card-short", methods: []string{"followUpAnswer"}, steps: steps("Continue"), want: []string{`followUpAnswer ""`}},
+		{name: "follow up", fixture: "en/card-short", methods: []string{"followUpAnswer"}, steps: steps("Ask about this"), want: []string{`followUpAnswer ""`}},
 		{name: "retry", fixture: "en/card-failed", methods: []string{"retryAnswer"}, steps: steps("Try again"), want: []string{`retryAnswer ""`}},
-		{name: "task", fixture: "en/card-rewrite", methods: []string{"answerToTask"}, steps: steps("Hand to DeepSeek Harness"), want: []string{"answerToTask"}},
+		{name: "task", fixture: "en/card-rewrite", methods: []string{"answerToTask", "toggleResultMenu"}, steps: steps("More", "Hand to DeepSeek Harness"), want: []string{"toggleResultMenu", "toggleResultMenu", "answerToTask"}},
+		{name: "reset position", fixture: "en/card-short", methods: []string{"resetVoicePlace"}, steps: steps("More", "Reset position"), want: []string{"toggleResultMenu", "toggleResultMenu", "resetVoicePlace"}},
+		{name: "add a word", fixture: "en/card-short", methods: []string{"addWordFromCard"}, steps: steps("More", "Add a word to Dictionary…"), want: []string{"toggleResultMenu", "toggleResultMenu", "addWordFromCard"}},
+		{name: "save as note", fixture: "en/card-short", methods: []string{"saveAnswerNote"}, steps: steps("More", "Save as note"), want: []string{"toggleResultMenu", "toggleResultMenu", "saveAnswerNote"}},
 		{name: "insert", fixture: "en/card-short", methods: []string{"insertAnswer"}, steps: steps("Insert"), want: []string{"insertAnswer"}},
 		{name: "copy", fixture: "en/card-short", methods: []string{"copyAnswer"}, steps: steps("Copy"), want: []string{"copyAnswer"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			if !host.sessionState.Card.Copied {
@@ -186,14 +200,14 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 				t.Fatalf("language choice did not update and close the local menu: %+v", card)
 			}
 		}},
-		{name: "card thinking open and choose", fixture: "en/card-thinking", methods: []string{"toggleThinkMenu", "chooseThinking"}, steps: steps("Thinking level", "Default"), want: []string{"toggleThinkMenu", `chooseThinking "" "" 0`}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
+		{name: "card thinking open and choose", fixture: "en/card-thinking", methods: []string{"toggleThinkMenu", "chooseThinking"}, steps: steps("More", "Thinking level", "Default"), want: []string{"toggleResultMenu", "toggleResultMenu", "toggleThinkMenu", `chooseThinking "" "" 0`}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			if host.sessionState.Card.Thinking != (sessionThinkingValue{}) || host.sessionState.Menu != nil {
 				t.Fatal("thinking choice did not update and close the local menu")
 			}
 		}},
-		{name: "pill thinking open and choose", fixture: "en/overlay-composing-think", methods: []string{"togglePillThinkMenu", "chooseThinking"}, steps: steps("Thinking level: Off", "Default"), want: []string{"togglePillThinkMenu", `chooseThinking "" "" 0`}},
 		{name: "open card thinking choose", fixture: "en/session-menu-card-thinking", methods: []string{"chooseThinking"}, steps: steps("Default"), want: []string{`chooseThinking "" "" 0`}},
 		{name: "open pill thinking choose", fixture: "en/session-menu-pill-thinking", methods: []string{"chooseThinking"}, steps: steps("Default"), want: []string{`chooseThinking "" "" 0`}},
+		{name: "source open", fixture: "en/overlay-translate-card-long", methods: []string{"toggleSource"}, steps: steps("From English · 196 characters"), want: []string{"toggleSource"}},
 		{name: "quote open", fixture: "en/card-follow-up-selected-long", methods: []string{"toggleQuote"}, steps: steps("Show all"), want: []string{"toggleQuote 3"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
 			block := sessionDemoQuoteBlock(host, 3)
 			if block == nil || !block.Open || block.Quote != block.FullQuote {
@@ -204,11 +218,6 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 			block := sessionDemoQuoteBlock(host, 3)
 			if block == nil || block.Open || !block.Cut || block.Quote == block.FullQuote {
 				t.Fatal("Show less did not truncate the local quote")
-			}
-		}},
-		{name: "bubble copy", fixture: "en/card-conversation", methods: []string{"copyBubble"}, bubble: true, want: []string{`copyBubble "Late\n\nTen minutes late: start without me."`}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
-			if host.sessionUI.bubbleCopied != "Ten minutes late: start without me." {
-				t.Fatalf("bubble copy mark has %q", host.sessionUI.bubbleCopied)
 			}
 		}},
 		{name: "resize from an edge", fixture: "en/card-short", methods: []string{"resizeCard", "endCardResize"}, check: func(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
@@ -254,9 +263,6 @@ func TestSessionDemoActionControls(t *testing.T) {
 				}
 				test.steps = steps(notice.Text + " · " + notice.ActionLabel)
 			}
-			if test.bubble {
-				clickSessionDemoBubbleCopy(t, host, tester)
-			}
 			for _, step := range test.steps {
 				step.label = platformText(step.label)
 				if err := tester.ClickControl(step.label); err != nil {
@@ -292,7 +298,6 @@ func TestSessionDemoMenuChoicesSurviveReopen(t *testing.T) {
 	}{
 		{name: "language", fixture: "en/card-short", kind: sessionMenuLanguage, choose: "English"},
 		{name: "card thinking", fixture: "en/card-thinking", kind: sessionMenuCardThinking, choose: "Default"},
-		{name: "pill thinking", fixture: "en/overlay-composing-think", kind: sessionMenuPillThinking, choose: "Default"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, err := loadMeetingDemoHost("testdata/meeting")
@@ -309,6 +314,12 @@ func TestSessionDemoMenuChoicesSurviveReopen(t *testing.T) {
 				}
 			}
 			for step := range 2 {
+				if test.kind == sessionMenuCardThinking {
+					if err := tester.ClickControl("More"); err != nil {
+						t.Fatal(err)
+					}
+					frames(tester)
+				}
 				if err := tester.ClickControl(open); err != nil {
 					t.Fatalf("open %s: %v", open, err)
 				}
@@ -363,26 +374,6 @@ func sessionDemoQuoteBlock(host *meetingDemoHost, turn int) *sessionCardBlock {
 	return nil
 }
 
-func clickSessionDemoBubbleCopy(t *testing.T, host *meetingDemoHost, tester *ui.Tester) {
-	t.Helper()
-	card := host.sessionState.Card
-	block := card.Blocks[len(card.Blocks)-1]
-	textBounds, ok := tester.Find(block.Text)
-	if !ok {
-		t.Fatalf("bubble text %q is not visible", block.Text)
-	}
-	titleBounds, ok := tester.Find(block.Title)
-	if !ok {
-		t.Fatalf("bubble title %q is not visible", block.Title)
-	}
-	tester.Move(textBounds.X+textBounds.W/2, textBounds.Y+textBounds.H/2)
-	frames(tester)
-	text, _, _ := sessionCardBlockText(block, layout.CardSizes[card.SizeStep].Width(ovTestArea, host.sessionSeed.Overlay.Margin), host.sessionSeed.Overlay.Dark, host.sessionSeed.Overlay.ReadingFont)
-	// The Copy icon (24) right of the bubble, level with its top.
-	tester.ClickAt(textBounds.X+text.wrap+layout.BubblePadX+bubbleCopyGap+12, titleBounds.Y-layout.BubblePadY+12)
-	frames(tester)
-}
-
 func sessionOverlayContentSentinel(state sessionOverlayViewState) string {
 	if state.Mode == ovHidden {
 		return ""
@@ -409,11 +400,11 @@ func sessionOverlayContentSentinel(state sessionOverlayViewState) string {
 			return card.Title
 		}
 	}
+	if state.Mode == ovWorking && state.Pill.WorkingLabel != "" {
+		return state.Pill.WorkingLabel // the capsule shows only its word (spec 4.2)
+	}
 	if state.Pill.LiveText != "" {
 		return state.Pill.LiveText
-	}
-	if state.Mode == ovWorking && state.Pill.WorkingLabel != "" {
-		return state.Pill.WorkingLabel
 	}
 	if state.Pill.Starting && state.Pill.WaitingLabel != "" {
 		return state.Pill.WaitingLabel
@@ -453,6 +444,7 @@ func TestSessionDemoActionCoverage(t *testing.T) {
 	covered := map[string]bool{
 		"overlayTranscriptResult": true, // TestAnswerCardMathRequestsPreview covers this automatic action.
 		"cardHovered":             true, // TestCardHoverFromTheOverlayView covers this automatic action.
+		"editAnswer":              true, // TestCardTextIsEditedInPlace covers the answer's field.
 	}
 	for _, test := range sessionDemoActionCases() {
 		for _, method := range test.methods {
@@ -471,66 +463,48 @@ func TestSessionDemoActionCoverage(t *testing.T) {
 	}
 }
 
-// TestAnswerCardShowsScrollThumb: a body longer than the card shows a
-// thumb with the pointer away from it, which moves as the body scrolls.
-// MyGo draws its scroll bar only under the pointer, so a long translation
-// looked cut off (#4930).
-func TestAnswerCardShowsScrollThumb(t *testing.T) {
+// TestAnswerCardFadesWhatGoesOn: a text longer than the card fades into the
+// face at its foot, without a scroll bar, until it is scrolled to its end.
+func TestAnswerCardFadesWhatGoesOn(t *testing.T) {
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
 		t.Fatal(err)
 	}
 	selectMeetingDemoFixture(t, host, "en/overlay-translate-card-long")
 	block := &host.sessionState.Card.Blocks[0]
-	block.Text = strings.Repeat(block.Text+"\n", 20)
+	block.Text = strings.TrimSpace(strings.Repeat("MMMMMMMMMMMMMMMMMMMMMMMMMMMM\n", 30))
 	host.sessionState.Card.Frame.H = 300 // a size the user dragged: the body scrolls inside it
 	tester := newSessionDemoActionTester(t, host)
-	tester.Move(1, 1) // off the card: MyGo's own bar hides
-	frames(tester)
-	top := slices.Clone(tester.Image().Pix)
-	bounds := tester.Image().Bounds()
-	// The card's middle: the tester is wider than the card.
 	card := host.sessionDemoPlacement().overlay
-	tester.Scroll(float32(card.X+card.Width/2), float32(card.Y+card.Height/2), 0, 400) // down
-	tester.Move(1, 1)
-	frames(tester)
-	scrolled := tester.Image().Pix
-	// The columns the scroll changed, from the right: the thumb is a narrow
-	// band right of the text, apart from it.
-	stride, width := tester.Image().Stride, bounds.Dx()
-	changed := func(x int) bool {
-		for y := range bounds.Dy() {
-			at := y*stride + x*4
-			if !slices.Equal(top[at:at+4], scrolled[at:at+4]) {
-				return true
+	x, y := float32(card.X+card.Width/2), float32(card.Y+card.Height/2)
+	tester.SetScale(1)
+	// The darkest ink of the text's last 24 points, where a line always is.
+	ink := func() int {
+		tester.Move(x, y)
+		frames(tester)
+		img := tester.Image()
+		const scale = float32(1)
+		foot := float32(card.Y + card.Height - layout.Pad - layout.CardPadY - layout.CardFootH - layout.CardFootGap)
+		darkest := 255
+		for py := int((foot - 24) * scale); py < int((foot-2)*scale); py++ {
+			for px := int(float32(card.X+layout.Pad+30) * scale); px < int(x*scale); px++ {
+				r, _, _, _ := img.At(px, py).RGBA()
+				darkest = min(darkest, int(r>>8))
 			}
 		}
-		return false
+		return darkest
 	}
-	right := width - 1
-	for right >= 0 && !changed(right) {
-		right--
-	}
-	if right < 0 {
-		t.Fatal("the scroll changed nothing: the body did not scroll")
-	}
-	left := right
-	for left > 0 && changed(left-1) {
-		left--
-	}
-	gap := 0
-	for x := left - 1; x >= 0 && !changed(x); x-- {
-		gap++
-	}
-	if band := right - left + 1; band > 16 || gap < 1 {
-		t.Fatalf("no thumb right of the text: the rightmost changed band is %dpx wide, %dpx from the next", band, gap)
+	before := ink()
+	tester.Scroll(x, y, 0, 100000)
+	if after := ink(); after >= before-40 {
+		t.Fatalf("the foot's darkest ink is %d with more below and %d at the end: it does not fade", before, after)
 	}
 }
 
-// TestAnswerCardThumbFollowsStreamingText: a scrolling answer that grows
-// draws its thumb for the new text in the frame after the text arrives,
+// TestAnswerCardFadeFollowsStreamingText: a scrolling answer that grows
+// draws its fade for the new text in the frame after the text arrives,
 // not one change late (#4927 review).
-func TestAnswerCardThumbFollowsStreamingText(t *testing.T) {
+func TestAnswerCardFadeFollowsStreamingText(t *testing.T) {
 	answer := func(lines int) *meetingDemoHost {
 		host, err := loadMeetingDemoHost("testdata/meeting")
 		if err != nil {

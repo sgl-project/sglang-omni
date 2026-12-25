@@ -53,20 +53,20 @@ func TestModelsPage(t *testing.T) {
 	frames(tt)
 	texts := tt.Texts()
 	localModelTexts := texts
-	if online := slices.Index(texts, "Online services"); online >= 0 {
+	if online := slices.Index(texts, "Online speech services"); online >= 0 {
 		localModelTexts = texts[:online]
 	}
-	for _, family := range []string{"Qwen3-ASR", "Whisper"} {
-		if slices.Index(texts, family) < 0 {
-			t.Errorf("expected a %s family card: %q", family, texts)
+	for _, model := range []string{"Qwen3-ASR 1.7B (8bit)", "Whisper Large v3 Turbo"} {
+		if slices.Index(texts, model) < 0 {
+			t.Errorf("no %s: %q", model, texts)
 		}
 	}
-	for _, s := range []string{"Qwen3-ASR 1.7B (8bit)", "Qwen3-ASR 0.6B (4bit)", "Default", "2.5 GB download"} {
+	for _, s := range []string{"Qwen3-ASR 1.7B (8bit)", "Qwen3-ASR 0.6B (4bit)", "2.5 GB download"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
 		}
 	}
-	for _, s := range []string{"3 models", "Local", "Accurate", "Fast", "Supports your main language",
+	for _, s := range []string{"3 models", "Local", "Accurate", "Supports your main language",
 		"30 languages and 22 Chinese dialects, including Chinese, English, Cantonese, Japanese and Korean"} {
 		if has(tt, s) {
 			t.Errorf("extra model row content %q in %q", s, tt.Texts())
@@ -85,10 +85,10 @@ func TestModelsPage(t *testing.T) {
 	seedModels(t, a, models.ASRFast, models.VADSilero, models.LLMTranslate)
 	if !has(tt, "Installed") || !has(tt, "712.8 MB on disk") ||
 		!has(tt, "Language models no longer used") || !has(tt, "Hy-MT2 1.8B (Q4_K_M)") ||
-		!has(tt, "Speed-up model") || !has(tt, "262.5 MB download") {
+		has(tt, "Speed-up model") {
 		t.Errorf("installed: %q", tt.Texts())
 	}
-	for _, s := range []string{"3 models · 1 installed", "Used by Transcribe"} {
+	for _, s := range []string{"3 models · 1 installed"} {
 		if has(tt, s) {
 			t.Errorf("extra installed model row content %q in %q", s, tt.Texts())
 		}
@@ -102,8 +102,8 @@ func TestModelsPage(t *testing.T) {
 	if m, ok := a.featureModel(local.LLM, hotkey.Translate); ok {
 		t.Errorf("translate uses a retired model: %+v", m)
 	}
-	a.navigate("/translate")
-	if !has(tt, "No language model is set up. Set one up to translate.") || has(tt, "Automatic (now: Hy-MT2 1.8B (Q4_K_M))") {
+	a.navigate("/settings/translate")
+	if !has(tt, "Translate needs an AI service") || has(tt, "Automatic (now: Hy-MT2 1.8B (Q4_K_M))") {
 		t.Errorf("translate: %q", tt.Texts())
 	}
 
@@ -111,6 +111,7 @@ func TestModelsPage(t *testing.T) {
 	a.navigate("/home")
 	a.navigate(modelsPath)
 	frames(tt)
+	a.modelOpen = models.ASRFast
 	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)…")
 	clickControl(t, tt, "Delete Qwen3-ASR 0.6B (4bit)…")
 	if !has(tt, "Delete Qwen3-ASR 0.6B (4bit)?") || !has(tt, "This frees 712.8 MB. You can download it again later.") {
@@ -136,6 +137,7 @@ func TestModelsPageDraftAlone(t *testing.T) {
 	tt.SetSize(windowWidth, 1600)
 	seedModels(t, a, models.ASRFastDraft)
 	a.navigate(modelsPath)
+	a.modelOpen = models.ASRFast
 	frames(tt)
 	if !has(tt, "Speed-up model") || !has(tt, "262.5 MB on disk") || has(tt, "712.8 MB on disk") {
 		t.Fatalf("the draft alone: %q", tt.Texts())
@@ -156,8 +158,8 @@ func TestModelsPageDraftAlone(t *testing.T) {
 	}
 }
 
-// TestModelsPageSystemDictation: System dictation's card says it is
-// built in and cannot be hidden while the features use it; once a speech
+// TestModelsPageSystemDictation: System dictation's row says it is
+// built in; once a speech
 // model is downloaded, Automatic moves the features to that one.
 func TestModelsPageSystemDictation(t *testing.T) {
 	a, fs, tt := newTestApp(t)
@@ -165,89 +167,49 @@ func TestModelsPageSystemDictation(t *testing.T) {
 	a.dictation.SetHelper(fs) // as helperChanged does for a helper with speech.*
 	a.navigate(modelsPath)
 	frames(tt)
-	if !has(tt, "System dictation") || !has(tt, "Built-in") || slices.Contains(tt.AccessLabels(), "Hide System dictation") {
-		t.Fatalf("no dictation card, or it can be hidden while used: %q", tt.Texts())
+	if !has(tt, "System dictation") || !has(tt, "Built into macOS") {
+		t.Fatalf("no dictation row: %q", tt.Texts())
 	}
 	seedModels(t, a, models.ASRFast, models.VADSilero)
 	a.dictation.SetHelper(fs) // seedModels made the services anew
-	if m, _ := a.featureModel(local.ASR, hotkey.Transcribe); m.ID != models.ASRFast || !slices.Contains(tt.AccessLabels(), "Hide System dictation") || !has(tt, "System dictation") {
+	if m, _ := a.featureModel(local.ASR, hotkey.Transcribe); m.ID != models.ASRFast || !has(tt, "System dictation") {
 		t.Errorf("after a download: transcribe uses %s, controls %q, %q", m.ID, tt.AccessLabels(), tt.Texts())
 	}
 }
 
-// TestHideModel: a speech model's card hides it, as Voxt 1.x's model
-// list did: the features' menus leave it out, its card goes into the
-// folded Hidden models section, whose Show puts it back. A model in use
-// has no Hide, and one in use since it was hidden is listed again.
+// TestHideModel: a model hidden in the settings file (models.hidden) is
+// left out of the features' menus, unless one uses it, and stays in the
+// list, which has no Hide.
 func TestHideModel(t *testing.T) {
 	a, fs, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 4800) // the hidden models under every card
+	tt.SetSize(windowWidth, 4800)
 	seedModels(t, a, models.ASRFast, models.VADSilero)
 	a.dictation.SetHelper(fs) // System dictation after the speech model: not in use
-	fast, systemDictation, accurate := uitext.ModelName(models.ASRFast), uitext.ModelName(dictation.ModelID), uitext.ModelName(models.ASRAccurate)
-	menu := func(path, label string) []string {
+	systemDictation := uitext.ModelName(dictation.ModelID)
+	offered := func() bool {
 		t.Helper()
-		a.navigate(path)
-		click(t, tt, label)
+		a.navigate("/settings/transcribe")
+		clickControl(t, tt, "Speech model for Transcribe")
 		texts := tt.Texts()
 		tt.Key(0, ui.KeyEscape)
 		frames(tt)
-		return texts
+		return slices.Contains(texts, systemDictation)
 	}
-	labels := func() []string {
-		a.navigate("/home")
-		a.navigate(modelsPath)
-		frames(tt)
-		frames(tt)
-		return tt.AccessLabels()
-	}
-	modelClick := func(label string) {
-		t.Helper()
-		a.navigate("/home")
-		a.navigate(modelsPath)
-		frames(tt)
-		scrollSettingsToText(tt, label)
-		clickControl(t, tt, label)
-	}
-	if l := labels(); slices.Contains(l, "Hide "+fast) || !slices.Contains(l, "Hide "+systemDictation) || !slices.Contains(l, "Hide "+accurate) {
-		t.Fatalf("Hide on the model in use, or not on the others: %q", l)
-	}
-	if !slices.Contains(menu("/transcribe", "Speech model for Transcribe"), systemDictation) {
+	if !offered() {
 		t.Fatalf("System dictation is not offered: %q", tt.Texts())
 	}
-
-	modelClick("Hide " + accurate)
-	modelClick("Hide " + systemDictation)
-	if has(tt, systemDictation) || has(tt, accurate) || !has(tt, "Hidden models") {
-		t.Fatalf("hidden cards still listed, or no Hidden models: %q", tt.Texts())
+	a.updateSettings(func(s *settings.Settings) { s.Models.Hidden = []string{dictation.ModelID} })
+	if offered() {
+		t.Error("the menu offers a hidden model")
 	}
-	for _, f := range []struct{ path, label string }{{"/transcribe", "Speech model for Transcribe"}, {"/translate", "Speech model for Translate"}} {
-		if texts := menu(f.path, f.label); slices.Contains(texts, systemDictation) || !slices.Contains(texts, "Automatic (now: "+fast+")") {
-			t.Errorf("%s offers a hidden model: %q", f.path, texts)
-		}
+	a.navigate(modelsPath)
+	frames(tt)
+	if !has(tt, systemDictation) || slices.ContainsFunc(tt.AccessLabels(), func(l string) bool { return strings.HasPrefix(l, "Hide ") }) {
+		t.Errorf("the list lacks the model, or has a Hide: %q", tt.AccessLabels())
 	}
-
-	// A hidden model chosen for a feature (Voxt 1.x's settings, or the
-	// only one left) is in use: listed, offered, and neither hidden nor
-	// shown until the feature leaves it.
-	a.updateSettings(func(s *settings.Settings) { s.Features.Translate.ASR = dictation.ModelID })
-	if l := labels(); !has(tt, systemDictation) || slices.Contains(l, "Hide "+systemDictation) || slices.Contains(l, "Show "+systemDictation) {
-		t.Errorf("the hidden model in use: %q", l)
-	}
-	if !slices.Contains(menu("/transcribe", "Speech model for Transcribe"), systemDictation) {
-		t.Errorf("the model in use is not offered: %q", tt.Texts())
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.Translate.ASR = "" })
-
-	// Show, in the folded section; the section goes with the last one.
-	modelClick("Hidden models")
-	modelClick("Show " + systemDictation)
-	if !slices.Contains(menu("/transcribe", "Speech model for Transcribe"), systemDictation) {
-		t.Errorf("shown again but not offered: %q", tt.Texts())
-	}
-	modelClick("Show " + accurate)
-	if !has(tt, systemDictation) || !has(tt, accurate) || has(tt, "Hidden models") {
-		t.Errorf("after Show: %q", tt.Texts())
+	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.ASR = dictation.ModelID })
+	if !offered() {
+		t.Error("the hidden model in use is not offered")
 	}
 }
 
@@ -306,6 +268,7 @@ func TestModelDownloadStates(t *testing.T) {
 	frames(tt)
 
 	mode.Store("hold")
+	a.modelOpen = models.ASRFast
 	scrollSettingsToText(tt, "Download Qwen3-ASR 0.6B (4bit)")
 	clickControl(t, tt, "Download Qwen3-ASR 0.6B (4bit)")
 	deadline := time.Now().Add(5 * time.Second)
@@ -325,6 +288,7 @@ func TestModelDownloadStates(t *testing.T) {
 
 	// A failure: what the card says, and Try again.
 	mode.Store("missing")
+	a.modelOpen = models.ASRAccurate
 	scrollSettingsToText(tt, "Download Qwen3-ASR 1.7B (8bit)")
 	clickControl(t, tt, "Download Qwen3-ASR 1.7B (8bit)")
 	deadline = time.Now().Add(5 * time.Second)
@@ -336,6 +300,7 @@ func TestModelDownloadStates(t *testing.T) {
 	}
 
 	// Deleting what a stopped download kept.
+	a.modelOpen = models.ASRFast
 	scrollSettingsToText(tt, "Delete the partial download of Qwen3-ASR 0.6B (4bit)")
 	clickControl(t, tt, "Delete the partial download of Qwen3-ASR 0.6B (4bit)")
 	drain()
@@ -476,25 +441,6 @@ func modelShots(t *testing.T, a *app, tt *ui.Tester, save func(string)) {
 	save("settings-storage-erase")
 	a.resetAsk = ""
 	a.settingsOpen = false
-	// The Advanced section under the cards, folded and open
-	// (models_keep.go).
-	a.navigate(modelsPath)
-	frames(tt)
-	scrollSettingsToText(tt, i18n.T("Advanced"))
-	save("models-advanced")
-	a.modelAdvanced = true
-	scrollSettingsToText(tt, i18n.T("Advanced"))
-	save("models-advanced-open")
-	a.modelAdvanced = false
-	// A hidden model, in its section opened (models_cards.go).
-	a.updateSettings(func(s *settings.Settings) { s.Models.Hidden = append(s.Models.Hidden, models.ASRFast) })
-	a.modelHiddenOpen = true
-	a.navigate("/home")
-	a.navigate(modelsPath)
-	frames(tt)
-	scrollSettingsToText(tt, i18n.T("Hidden models"))
-	save("models-hidden")
-	a.updateSettings(func(s *settings.Settings) { s.Models.Hidden = nil })
 	// The page as it was: the setup guide's shots show it behind them.
 	a.navigate("/home")
 	a.navigate(modelsPath)
@@ -503,65 +449,26 @@ func modelShots(t *testing.T, a *app, tt *ui.Tester, save func(string)) {
 	scrollSettingsToText(tt, uitext.ModelName(models.LLMFast))
 }
 
-// TestModelsPageFaster (#3873): Faster transcription is a switch on the
-// speech model's card. Off, the card offers no draft download; on
-// without the draft, it says the draft is needed and offers it; the
-// draft's download does not turn it on, and off keeps the draft on disk
-// (deletable) but unused. A model never switched follows its draft.
+// TestModelsPageFaster (#3873): a downloaded draft is used, with no switch
+// on the page; models.faster in the settings file turns it off and on.
 func TestModelsPageFaster(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 1600)
-	seedModels(t, a, models.ASRFast)
-	a.navigate(modelsPath)
-	frames(tt)
-	const sw, dl = "Faster transcription for Qwen3-ASR 0.6B (4bit)", "Download Qwen3-ASR 0.6B DFlash draft"
-	drain := queuePosts(a)
-	if !has(tt, "Speed-up model") || has(tt, "Download the draft model to use this.") || tt.HasText(dl) {
-		t.Fatalf("off: %q", tt.Texts())
-	}
-	scrollSettingsToText(tt, sw)
-	clickControl(t, tt, sw)
-	drain()
-	frames(tt)
-	if !a.settings.Get().Models.Faster[models.ASRFast] || !has(tt, "Download the draft model to use this.") || !has(tt, "262.5 MB download") || !tt.HasText(dl) {
-		t.Fatalf("on without the draft: %+v %q", a.settings.Get().Models, tt.Texts())
-	}
-	scrollSettingsToText(tt, sw)
-	clickControl(t, tt, sw)
-	drain()
-	frames(tt)
-	if on, set := a.settings.Get().Models.Faster[models.ASRFast]; !set || on {
-		t.Fatalf("switched off: %+v", a.settings.Get().Models)
-	}
-
-	// The draft arrives with the switch off: installed, unused.
 	seedModels(t, a, models.ASRFast, models.ASRFastDraft)
-	a.navigate("/home")
 	a.navigate(modelsPath)
+	a.modelOpen = models.ASRFast
 	frames(tt)
-	if !has(tt, "262.5 MB on disk") || has(tt, "Download the draft model to use this.") || a.omniDraft(models.ASRFast) != "" {
-		t.Fatalf("installed, off: %q, omniDraft %q", tt.Texts(), a.omniDraft(models.ASRFast))
+	if !has(tt, "Speed-up model") || !has(tt, "262.5 MB on disk") || tt.HasText("Faster transcription") {
+		t.Fatalf("the draft's row: %q", tt.Texts())
 	}
-	scrollSettingsToText(tt, sw)
-	clickControl(t, tt, sw)
-	drain()
-	frames(tt)
-	if a.omniDraft(models.ASRFast) == "" {
-		t.Error("switched on with the draft: unused")
-	}
-
-	// Never switched: the installed draft is used, the switch shows on.
-	a.updateSettings(func(s *settings.Settings) { s.Models.Faster = nil })
-	frames(tt)
-	if a.omniDraft(models.ASRFast) == "" {
-		t.Error("never switched, installed: unused")
-	}
-	scrollSettingsToText(tt, sw)
-	clickControl(t, tt, sw)
-	drain()
-	frames(tt)
-	if on, set := a.settings.Get().Models.Faster[models.ASRFast]; !set || on || a.omniDraft(models.ASRFast) != "" {
-		t.Errorf("never switched, then off: %+v", a.settings.Get().Models)
+	for _, c := range []struct {
+		faster map[string]bool
+		used   bool
+	}{{nil, true}, {map[string]bool{models.ASRFast: false}, false}, {map[string]bool{models.ASRFast: true}, true}} {
+		a.updateSettings(func(s *settings.Settings) { s.Models.Faster = c.faster })
+		if used := a.omniDraft(models.ASRFast) != ""; used != c.used {
+			t.Errorf("faster %v: draft used %v", c.faster, used)
+		}
 	}
 }
 
@@ -571,12 +478,7 @@ func TestModelsPageWhisperDraft(t *testing.T) {
 	seedModels(t, a, models.ASRWhisperLarge, models.AuxWhisperLarge)
 	a.navigate(modelsPath)
 	frames(tt)
-	// The models page is a Settings section on the release branch.
-	const toggle = "Faster transcription for Whisper Large v3"
-	drain := queuePosts(a)
-	scrollSettingsToText(tt, toggle)
-	clickControl(t, tt, toggle)
-	drain()
+	a.modelOpen = models.ASRWhisperLarge
 	frames(tt)
 	if !tt.HasText("Download Whisper Large v3 Distil draft") {
 		t.Fatalf("Whisper draft download missing: %q", tt.Texts())
@@ -622,18 +524,21 @@ func TestModelCardsLineUp(t *testing.T) {
 			}
 			var x0 float32
 			for i, id := range ids {
+				scoped, ok := cards[id]
+				if m, _ := models.Lookup(id); !ok && m.NeuralEngine() {
+					continue // one row stands for them
+				}
 				if _, ok := tt.Find(uitext.ModelName(id)); !ok {
 					t.Fatalf("%s %d wide: no name for %s in %q", loc, w, id, firstTexts(tt))
 				}
-				scoped, ok := cards[id]
 				if !ok {
 					t.Fatalf("%s %d wide: no card for %s", loc, w, id)
 				}
 				rowTester := ui.NewTester(func(c *ui.Context) {
-					pageColumn(c).Children(func() { modelCard(c, scoped, nil) })
+					pageColumn(c).Children(func() { modelCard(c, scoped, nil, &modelsLocalUI{}) })
 				}, w, 500)
 				frames(rowTester)
-				r, ok := rowTester.Find(scoped.Rows[0].SizeText)
+				r, ok := rowTester.Find(uitext.ModelName(id))
 				if !ok {
 					t.Fatalf("%s %d wide: no size for %s in %q", loc, w, id, rowTester.Texts())
 				}
@@ -701,9 +606,9 @@ func TestSpeechContextNoteWithoutTaker(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Transcribe.ASR, s.Features.Translate.ASR, s.Features.Rewrite.ASR = models.ASRCohere, models.ASRCohere, models.ASRCohere
 	})
-	a.navigate(modelsPath)
+	a.navigate("/lab")
 	frames(tt)
-	note := "The speech models in use do not take it while they recognise. The language model still gets it when it corrects a meeting's transcript, and your dictionary still guides its clean-up."
+	const note = "The speech models in use don’t take it, but correcting a meeting does"
 	if !has(tt, note) {
 		t.Errorf("Cohere everywhere: no note: %q", tt.Texts())
 	}

@@ -7,12 +7,11 @@
     "kind": "rewrite",
     "query": "",
     "tabs": [
+      "All",
       "Transcribe",
       "Translate",
-      "Rewrite",
-      "All"
+      "Ask"
     ],
-    "count_label": "1 entry",
     "keep_history": true,
     "settings_available": true,
     "folder_notice": "",
@@ -21,7 +20,7 @@
         "id": "history-rewritten",
         "title": "A formal answer",
         "failed_title": false,
-        "meta": "5 minutes ago · Notes · 0:08",
+        "meta": "Ask in Notes, 5 min ago",
         "selected": true,
         "copy_text": "A formal answer",
         "raw_copy_text": "Rewrite formally",
@@ -33,46 +32,23 @@
           "label": "Transcribe again",
           "disabled": false,
           "stage": "",
-          "stage_text": "",
-          "tooltip": "Recognise the recording again. Nothing is inserted."
-        },
-        "marks": [
-          {
-            "label": "Copied",
-            "tooltip": "Copied from the answer card",
-            "tone": ""
-          }
-        ]
+          "stage_text": ""
+        }
       }
     ],
     "detail": {
       "id": "history-rewritten",
-      "error_text": "",
-      "error_detail": "",
-      "error_warning": false,
-      "can_reveal": true,
-      "retry": {
-        "available": true,
-        "wanted": false,
-        "active": false,
-        "label": "Transcribe again",
-        "disabled": false,
-        "stage": "",
-        "stage_text": "",
-        "tooltip": "Recognise the recording again. Nothing is inserted."
-      },
-      "recording_kept_text": "",
+      "meta": "Ask in Notes, 5 min ago",
       "text_blocks": [
         {
           "key": "hist-result",
-          "title": "Result",
           "copy_label": "Copy result",
           "text": "A formal answer",
           "formatted": true
         },
         {
-          "key": "hist-prompt",
-          "title": "Instruction",
+          "key": "hist-said",
+          "title": "You said",
           "copy_label": "Copy instruction",
           "text": "Rewrite formally"
         },
@@ -83,71 +59,46 @@
           "text": "make this formal"
         }
       ],
-      "sections": [
+      "note": "Heard by Fixture speech model, answered by Fixture language model in 1.2 s",
+      "copy_text": "A formal answer",
+      "can_reveal": true,
+      "retry": {
+        "available": true,
+        "wanted": false,
+        "active": false,
+        "label": "Transcribe again",
+        "disabled": false,
+        "stage": "",
+        "stage_text": ""
+      },
+      "facts": [
         {
-          "title": "Details",
-          "facts": [
-            {
-              "label": "Time",
-              "value": "Jan 2 14:59",
-              "empty": false
-            },
-            {
-              "label": "App",
-              "value": "Notes",
-              "empty": false
-            },
-            {
-              "label": "Delivery",
-              "value": "Copied",
-              "empty": false
-            },
-            {
-              "label": "Speech recognition",
-              "value": "Fixture speech model",
-              "empty": false
-            },
-            {
-              "label": "Sound optimisation",
-              "value": "Volume +2.0 dB",
-              "empty": false
-            },
-            {
-              "label": "Language model",
-              "value": "Fixture language model",
-              "empty": false
-            },
-            {
-              "label": "App rule",
-              "value": "Fixture rule (browser)",
-              "empty": false
-            }
-          ]
+          "label": "Time",
+          "value": "Jan 2 14:59"
         },
         {
-          "title": "Timing",
-          "facts": [
-            {
-              "label": "Recording",
-              "value": "7.5 s, 2.5 s sent",
-              "empty": false
-            },
-            {
-              "label": "Recognition",
-              "value": "850 ms",
-              "empty": false
-            },
-            {
-              "label": "Language model",
-              "value": "1.2 s",
-              "empty": false
-            },
-            {
-              "label": "Total",
-              "value": "2.4 s",
-              "empty": false
-            }
-          ]
+          "label": "App rule",
+          "value": "Fixture rule (browser)"
+        },
+        {
+          "label": "Sound",
+          "value": "Volume +2.0 dB"
+        },
+        {
+          "label": "Recording",
+          "value": "7.5 s, 2.5 s sent"
+        },
+        {
+          "label": "Hearing",
+          "value": "850 ms"
+        },
+        {
+          "label": "Answering",
+          "value": "1.2 s"
+        },
+        {
+          "label": "Total",
+          "value": "2.4 s"
         }
       ]
     }

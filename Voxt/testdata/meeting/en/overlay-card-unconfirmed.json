@@ -32,20 +32,19 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
       "id": "shot4",
       "kind": "",
       "title": "Transcription",
-      "message": "The text did not show up where you type. Press ⌘V to paste it from the clipboard.",
-      "why": "The text did not show up where you type. Press ⌘V to paste it from the clipboard, or insert it again.",
       "target_name": "Arc",
       "thinking": {},
-      "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",
-      "insert_tooltip": "The text did not show up where you type. Press ⌘V to paste it from the clipboard, or insert it again.",
-      "copy_tooltip": "Copy (C)",
+      "follow_tooltip": "Ask about this R",
+      "read_only": true,
+      "copy_tooltip": "Copy C",
+      "main_key": "C",
+      "close_key": "Esc",
       "size_step": 0,
       "levels": [
         0,
@@ -96,7 +95,7 @@
       "writing": false,
       "conversation": false,
       "failed": false,
-      "copied": false,
+      "copied": true,
       "heard": false,
       "can_insert": true,
       "can_copy": true,
@@ -111,10 +110,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

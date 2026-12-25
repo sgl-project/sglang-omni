@@ -22,7 +22,7 @@ func checkHomeFixtureValues(t *testing.T, locale string, fixtures map[string]mee
 	t.Helper()
 	for _, name := range []string{
 		"home-loading", "home-empty", "home-normal", "home-error", "home-history-off", "home-history-off-empty",
-		"home-looking-back", "home-looking-back-closed", "home-speech-missing",
+		"home-month", "home-next", "home-recent", "home-llm-failed", "home-speech-missing",
 		"home-speech-on-disk", "home-speech-downloading", "home-speech-dictation-auto", "home-speech-dictation-explicit",
 		"home-permissions-unchecked", "home-access-missing", "home-shortcut-missing", "home-shortcut-double", "home-shortcut-long",
 		"home-shortcut-waiting", "home-shortcut-carbon",
@@ -45,6 +45,11 @@ func checkHomeFixtureValues(t *testing.T, locale string, fixtures map[string]mee
 		for _, readiness := range append(append([]homeReadinessViewState{}, home.Missing...), home.Ready...) {
 			if readiness.Fix != "" {
 				fixes[readiness.Fix] = true
+			}
+		}
+		for _, model := range home.Models {
+			if model.Fix != "" {
+				fixes[model.Fix] = true
 			}
 		}
 	}

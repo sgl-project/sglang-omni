@@ -32,20 +32,21 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
       "id": "shot26",
       "kind": "",
       "title": "Transcription",
-      "why": "No text field is focused. Click where the text should go and insert, or copy it.",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "Follow up by voice (⌃ Right ⌥). Text you select first goes with it.",
-      "insert_tooltip": "No text field is focused. Click where the text should go and insert, or copy it.",
-      "copy_tooltip": "Copy (C)",
+      "follow_tooltip": "Ask about this R",
+      "read_only": true,
+      "copy_tooltip": "Copy C",
+      "main_key": "C",
+      "close_key": "Esc",
       "size_step": 0,
+      "long": true,
       "levels": [
         0,
         0,
@@ -95,7 +96,7 @@
       "writing": false,
       "conversation": false,
       "failed": false,
-      "copied": false,
+      "copied": true,
       "heard": false,
       "can_insert": true,
       "can_copy": true,
@@ -110,10 +111,10 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "bottom",
+      "position": "top",
       "opacity": 0.8,
-      "radius": 24,
-      "margin": 96,
+      "radius": 16,
+      "margin": 152,
       "show_time": false,
       "live_lines": false
     }

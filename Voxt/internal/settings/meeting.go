@@ -5,7 +5,20 @@ package settings
 // match Voxt 1.x defaults (mode "" = full meeting, no extra hotkeys).
 type Meeting struct {
 	Feature
-	Mode string `json:"mode,omitempty"` // "" = meeting; translate | captions | recording; subtitles (system audio only) is kept from before captions
+	// Mode is the mode the user last picked on the card, which a meeting
+	// started by hand takes: meeting | captions | recording, "" = recording.
+	// translate (a translated meeting) and subtitles (system audio only)
+	// are kept from before.
+	Mode string `json:"mode,omitempty"`
+	// TranslateLines translates each line of a meeting.
+	TranslateLines bool `json:"translateLines,omitempty"`
+	// CaptionsTop has the captions at the screen's top edge, not the bottom.
+	CaptionsTop bool `json:"captionsTop,omitempty"`
+	// OnlyTranslation leaves the original out of the captions.
+	OnlyTranslation bool `json:"onlyTranslation,omitempty"`
+	// NoCaptionOffer turns off the card that offers captions while the user
+	// presents or a video plays.
+	NoCaptionOffer bool `json:"noCaptionOffer,omitempty"`
 	// Lang is the language the speech model listens for (a lang code);
 	// "" = the main language, as dictation (session.SpeechLang).
 	Lang string `json:"lang,omitempty"`
@@ -25,8 +38,11 @@ type Meeting struct {
 	// Translate target code); "" = the main language.
 	TranslateTarget     string `json:"translateTarget,omitempty"`
 	PresentationSeconds int    `json:"presentationSeconds,omitempty"` // a caption phrase's maximum length, s (0: 3); captions only
-	// Collapsed keeps the meeting overlay in its compact layout.
+	// Collapsed folds the meeting card into a pill.
 	Collapsed bool `json:"collapsed,omitempty"`
+	// CardAt is the card's bottom right corner on the screen, where the user
+	// dragged it; nil: the bottom right of the screen.
+	CardAt *CardPoint `json:"cardAt,omitempty"`
 	// NoDetect turns off the notice that offers to record when a meeting
 	// app starts using the microphone (internal/meetdetect).
 	NoDetect bool `json:"noDetect,omitempty"`
@@ -44,4 +60,10 @@ type Meeting struct {
 	// NextContext is what the user wrote for the next meeting (topic,
 	// names, terms): the meeting that starts takes it and it is cleared.
 	NextContext string `json:"nextContext,omitempty"`
+}
+
+// CardPoint is a point on the screen, in points from the main display's top left.
+type CardPoint struct {
+	X int `json:"x"`
+	Y int `json:"y"`
 }

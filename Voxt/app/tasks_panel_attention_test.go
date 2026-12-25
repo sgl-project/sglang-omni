@@ -202,7 +202,7 @@ func TestTaskPanelStopControl(t *testing.T) {
 	r.tt.Move(b.X+b.W/2, b.Y+b.H/2)
 	frames(r.tt)
 	r.tt.Advance(time.Second)
-	if !hasExact(r.tt, "Stop task (⌘.)") {
+	if !hasExact(r.tt, withKeys("Stop task", "⌘ .")) {
 		t.Fatalf("missing shortcut hint: %q", r.tt.Texts())
 	}
 	run := (*r.runs)[0]
