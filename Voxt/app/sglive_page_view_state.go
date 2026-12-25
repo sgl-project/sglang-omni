@@ -36,7 +36,7 @@ func buildSGLivePageViewState(translator *i18n.Translator, set settingsSGLiveVie
 		Examples: []string{
 			translator.T("“Open Safari and look up the weather in Paris.”"),
 			translator.T("“Create a note with three ideas for dinner.”"),
-			translator.T("“Start dictation. The meeting is at three.”"),
+			translator.T("“Open the newest PDF in my Downloads folder.”"),
 		},
 	}
 	button := func(action string) *sgliveActionButtonState {
@@ -60,7 +60,7 @@ func buildSGLivePageViewState(translator *i18n.Translator, set settingsSGLiveVie
 	case view.Phase == sgliveOpen:
 		state.Hint = translator.T("Click the microphone on the bar to speak, or type there.")
 	case view.Phase == sgliveClosed:
-		state.Hint = translator.T("The microphone turns on, so you can speak at once or type in the bar.")
+		state.Hint = translator.T("Opening it turns the microphone on. Speak at once, or type in the bar.")
 	}
 	return state
 }

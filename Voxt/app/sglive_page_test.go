@@ -86,7 +86,8 @@ func TestSGLivePageHistory(t *testing.T) {
 }
 
 // TestSGLivePageOpens: one click opens the real bar with the microphone on, also after
-// a failure and after a wait for a permission. The same button closes it.
+// a failure and after a wait for a permission. The same button closes it, and the
+// second click of a double click does nothing.
 func TestSGLivePageOpens(t *testing.T) {
 	b := newBarApp(t, "")
 	waitForPermissions(t, time.Minute)
@@ -95,9 +96,14 @@ func TestSGLivePageOpens(t *testing.T) {
 	open := func() {
 		t.Helper()
 		frames(tt)
+		tt.Advance(sglivePressSettles)
 		clickControl(t, tt, "Open SGLive")
 		if b.sgliveNow().Phase != sgliveStarting || !has(tt, "Starting…") {
 			t.Fatalf("after one click: %+v, %q", b.sgliveNow(), tt.Texts())
+		}
+		tt.Advance(150 * time.Millisecond)
+		if clickControl(t, tt, "Close SGLive"); b.sgliveNow().Phase == sgliveClosed {
+			t.Fatal("the second click closed it")
 		}
 	}
 	listens := func() {
@@ -113,9 +119,14 @@ func TestSGLivePageOpens(t *testing.T) {
 	b.phase(sgliveFailed)
 	open()
 	listens()
+	tt.Advance(sglivePressSettles)
 	clickControl(t, tt, "Close SGLive")
 	if b.sgliveNow() != (sgliveView{}) || !has(tt, "SGLive is closed.") {
 		t.Fatalf("closed: %+v, %q", b.sgliveNow(), tt.Texts())
+	}
+	tt.Advance(150 * time.Millisecond)
+	if clickControl(t, tt, "Open SGLive"); b.sgliveNow() != (sgliveView{}) {
+		t.Fatalf("the second click opened it again: %+v", b.sgliveNow())
 	}
 
 	b.gateway.Allow(t, allowed(false, true, true))
@@ -123,6 +134,10 @@ func TestSGLivePageOpens(t *testing.T) {
 	b.pump("the wait", func() bool { return b.sgliveNow().Missing == proto.PermissionAccessibility })
 	if frames(tt); !has(tt, "Open System Settings") {
 		t.Fatalf("waiting: %q", tt.Texts())
+	}
+	settings, _ := tt.Find("Open System Settings")
+	if shut, ok := tt.Find("Close SGLive"); !ok || settings.Y != shut.Y || settings.X < shut.X {
+		t.Fatalf("System Settings is not the main button: %v beside %v", settings, shut)
 	}
 	b.gateway.Allow(t, allowed(true, true, true))
 	listens()
@@ -190,6 +205,7 @@ func TestSGLivePageDemoActionControls(t *testing.T) {
 		{"closed", "Open SGLive", "openSGLiveToSpeak"},
 		{"starting", "Close SGLive", "closeSGLive"},
 		{"waiting", "Open System Settings", "openPrivacy " + privacyAccessibility},
+		{"waiting", "Close SGLive", "closeSGLive"},
 		{"open", "Close SGLive", "closeSGLive"},
 		{"listening", "Close SGLive", "closeSGLive"},
 		{"failed", "Open SGLive", "openSGLiveToSpeak"},

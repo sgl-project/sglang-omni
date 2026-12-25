@@ -290,7 +290,7 @@ Two consents before SGLive opens, for the model and for an online speech service
 Open button and state of SGLive in Settings, and what to do first	L	TestSGLiveOpenButton	SGLive itself is not started, and no real permission was read
 Shortcut of SGLive in Settings, with the conflict check	L	TestSGLiveShortcutSetting	The key press itself is not checked here
 SGLive's page in the sidebar, the rail and the palette, only while SGLive is on; turning it off leaves the page	L	TestSGLivePageShows	none
-One click on SGLive's page opens its bar with the microphone on, also after a failure or a wait for a permission, and the same button closes it	L	TestSGLivePageOpens	The real gateway and its bar are not checked
+One click on SGLive's page opens its bar with the microphone on, also after a failure or a wait for a permission, and the same button closes it; the second click of a double click does nothing	L	TestSGLivePageOpens	The real gateway and its bar are not checked
 SGLive's page says what is missing, and its button leads to where it is solved	L	TestSGLivePageSetup	none
 SGLive's page after a failure: open again, or go to what was wrong	L	TestSGLivePageAfterAFailure	No real service was asked
 Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked

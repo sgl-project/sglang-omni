@@ -593,6 +593,6 @@
   "Model": "模型",
   "Open SGLive": "打开 SGLive",
   "Close SGLive": "关闭 SGLive",
-  "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并打开麦克风。SGLive 已打开时，用来开关麦克风。",
+  "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并打开麦克风；SGLive 已打开时，用来开关麦克风",
   "SGLive settings": "SGLive 设置"
 }

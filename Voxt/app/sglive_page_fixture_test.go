@@ -108,7 +108,7 @@ func TestSnapshotsSGLive(t *testing.T) {
 		}
 		for _, scenario := range sglivePageFixtureScenarios() {
 			switch scenario.name {
-			case "sglive-page-closed", "sglive-page-listening", "sglive-page-no-model", "sglive-page-cannot-work":
+			case "sglive-page-closed", "sglive-page-waiting", "sglive-page-listening", "sglive-page-no-model", "sglive-page-cannot-work":
 				shoot(scenario.name, scenario.sglivePage)
 			}
 		}
