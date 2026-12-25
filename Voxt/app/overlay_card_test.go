@@ -661,7 +661,7 @@ func TestCardDragged(t *testing.T) {
 	moveVoice(a, -300, 100)
 	a.answer.text = strings.Repeat("A longer answer, a few lines more. ", 12)
 	a.overlaySync()
-	if f := a.ov.frame; f.Height <= anchored.Height || f.X+f.Width/2 != anchored.X+anchored.Width/2-300 || f.Y != anchored.Y+100 {
+	if f := a.ov.frame; f.Height <= anchored.Height || f.X+f.Width/2 != anchored.X+anchored.Width/2-300 || f.Y+f.Height != anchored.Y+anchored.Height+96 { // of the 100: the screen ends there
 		t.Errorf("dragged, then grown: %+v; anchored %+v", f, anchored)
 	}
 	moveVoice(a, 0, -5000)

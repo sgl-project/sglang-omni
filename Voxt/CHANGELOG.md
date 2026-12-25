@@ -28,6 +28,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The Ask card keeps its place when you resize it**: its sides change its width and its height follows what is in it. Its top and bottom edges, which only moved the card's saved place, no longer take a drag.
 - **Resize the meeting card**: drag its edges or corners, as on the other cards. A higher card shows more of what was said, and Voxt keeps the size for the next meeting.
 - **The live text stays while Voxt works on it**: the recording bar shows up to ten lines again, not three, and scrolls back to earlier ones. Its text is 480 points wide again, not 302. After you stop, it keeps its size and words until the result is in, instead of shrinking to a small capsule.
+- **The recording bar is near the bottom of the screen again**, 96 points up and in the middle, and lets the screen behind it show through as before. Cards open upwards from there. A place you dragged it to, or chose in Settings, stays.
 - **Selected text is not replaced unasked** (#5577): when text is selected in a field you can edit, a dictation or a translation waits in the card, and Replace puts it in. If the selection has changed by then, Voxt copies the result instead. Over text you cannot edit, such as a web page, the card offers Copy. With nothing selected, results go in at the cursor as before.
 - **The recording bar quotes the selected text** (#5577), and a new session closes the card of the one before it. History keeps the answer. A Rewrite in which nothing was said keeps its card open for you to type.
 - **Transcribe with a word selected** (#5577) starts recording. It no longer adds the word to the dictionary.
@@ -96,6 +97,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **调整 Ask 卡片大小后位置不变**：拖左右边改宽度，高度跟着内容走。上下边拖了没有效果，还会带偏卡片的位置，现在不能拖了。
 - **会议卡片可以调整大小**：和其他卡片一样，拖边或角即可。拉高后能看到更多说过的话，下次开会沿用这个大小。
 - **转录中保留实时预览**：录音浮窗重新最多显示十行（之前只有三行），可以往回滚动看前面的内容。文字宽度也恢复到 480（之前是 302）。停止录音后，浮窗的大小和文字保持不变，直到结果出来，不再缩成一个小胶囊。
+- **录音条默认回到屏幕底部**：居中，离底部 96 点，也恢复了原来的半透明，能看到后面的内容。卡片从那里向上展开。你拖动过或在设置里选过的位置不变。
 - **不再直接替换选中的文字**（#5577）：在可编辑的输入框里选中文字后转录或翻译，结果先进卡片，按“替换”才写入。如果选区这时已经变了，改为复制结果。网页等不能编辑的选中文字，卡片提供“复制”。没有选中文字时，照旧插入光标处。
 - **录音条会引用选中的文字**（#5577）；开始新会话会关闭上一次的卡片，回答仍在历史里。改写时什么都没说，卡片会留着让你打字。
 - **选中一个词后按转录快捷键**（#5577）会直接开始录音，不再把这个词加进词典。

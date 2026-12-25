@@ -510,12 +510,7 @@ const (
 	MicRingMax = RowH - 4
 )
 
-// PopAlpha is how opaque the design draws the overlays' face.
-const PopAlpha = 0.97
-
-// FaceAlpha is how opaque the face's fill is: the design's at the default
-// Overlay.Opacity, more or less see-through as the user chose, never past
-// solid.
+// FaceAlpha is how opaque the face's fill is: Overlay.Opacity.
 func FaceAlpha(opacity float64) float32 {
-	return float32(min(max(opacity, 0.5)/settings.DefaultOpacity*PopAlpha, 1))
+	return float32(min(max(opacity, 0.5), 1))
 }

@@ -24,7 +24,7 @@ func TestOverlayStaysForTheCard(t *testing.T) {
 		}
 	}
 	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "Meet at three.", Card: true})
-	if !a.ov.shown || a.ov.mode != ovAnswer || !sameTop(a.ov.frame, frame) {
+	if !a.ov.shown || a.ov.mode != ovAnswer || !sameBottom(a.ov.frame, frame) {
 		t.Errorf("the card: %s, shown %v, %+v; the bar was at %+v", a.ov.mode, a.ov.shown, a.ov.frame, frame)
 	}
 }
